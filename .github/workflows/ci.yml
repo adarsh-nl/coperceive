@@ -1013,3 +1013,19 @@ jobs:
           name: intel-macos-smoke-evidence
           path: /tmp/intel-smoke-evidence
           if-no-files-found: warn
+
+  # The OpenCOOD plugin's worker runs in the user's own OpenCOOD environment, and the
+  # official one is Python 3.7. tests/test_opencood_py37.py checks the source on any
+  # Python; this compiles it with a real 3.7 parser and imports the modules that need no
+  # third-party packages (numpy, PyYAML and torch come from the user's environment).
+  opencood-py37:
+    runs-on: ubuntu-latest
+    container: python:3.7-slim
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and import the OpenCOOD plugin under Python 3.7
+        working-directory: plugins/opencood/coperceive_opencood_model
+        run: |
+          python --version
+          python -I -m compileall -q -f .
+          python -I -c "import sys; sys.path.insert(0, '.'); import opencood_convert, opencood_batch, opencood_checkpoint; print('imports ok on', sys.version.split()[0])"
