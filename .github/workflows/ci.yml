@@ -1013,3 +1013,72 @@ jobs:
           name: intel-macos-smoke-evidence
           path: /tmp/intel-smoke-evidence
           if-no-files-found: warn
+
+  # TEMPORARY (removed before #262's successor is marked ready): evidence for the v0.1.2
+  # known-issue note. Runs the *published* v0.1.1 AppImage, unchanged, under xvfb and
+  # records whether a fresh launch can start the bundled Python. Always passes; the
+  # verdict is in the job summary and the APPIMAGE_V011_* log lines.
+  appimage-v011-evidence:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb dbus-x11 imagemagick libfuse2 binutils
+      - name: Download the published v0.1.1 AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/v011 && cd /tmp/v011
+          gh release download v0.1.1 --repo "${GITHUB_REPOSITORY}" --pattern 'Coperceive_0.1.1_amd64.AppImage'
+          chmod +x Coperceive_0.1.1_amd64.AppImage
+          sha256sum Coperceive_0.1.1_amd64.AppImage
+      - name: "A: fresh production launch, 45 s, no test seams"
+        run: |
+          cd /tmp/v011
+          mkdir -p state-a
+          set +e
+          COPERCEIVE_STATE_DIR=/tmp/v011/state-a timeout 45 xvfb-run -a -s "-screen 0 1920x1080x24" \
+            dbus-run-session -- ./Coperceive_0.1.1_amd64.AppImage > a.out 2> a.err &
+          LAUNCH=$!
+          sleep 35
+          echo "=== processes under the launch ==="
+          ps -eo pid,ppid,etimes,args --forest | grep -iE 'coperceive|python|AppRun' | grep -v grep || true
+          wait "${LAUNCH}"; echo "APPIMAGE_V011_A_EXIT=$?"
+          echo "=== stdout (tail) ==="; tail -n 40 a.out
+          echo "=== stderr (tail) ==="; tail -n 60 a.err
+          echo "=== state dir logs ==="
+          find state-a -type f -name '*.log' -print -exec tail -n 40 {} \; 2>/dev/null || true
+          if grep -rqs "encodings" a.out a.err state-a; then echo "APPIMAGE_V011_A_ENCODINGS_ERROR=yes"; else echo "APPIMAGE_V011_A_ENCODINGS_ERROR=no"; fi
+          exit 0
+      - name: "B: v0.1.1 AppImage under this branch's AppImage smoke (sidecar + demo)"
+        run: |
+          set +e
+          xvfb-run -a -s "-screen 0 1920x1080x24" bash scripts/desktop/smoke_test_linux.sh /tmp/v011/Coperceive_0.1.1_amd64.AppImage > /tmp/v011/b.log 2>&1
+          echo "APPIMAGE_V011_B_EXIT=$?"
+          tail -n 80 /tmp/v011/b.log
+          for f in /tmp/coperceive-linux-smoke-*/*.log; do [ -f "$f" ] && { echo "=== $f ==="; tail -n 30 "$f"; }; done
+          if grep -rqs "No module named 'encodings'" /tmp/v011/b.log /tmp/coperceive-linux-smoke-*; then echo "APPIMAGE_V011_B_ENCODINGS_ERROR=yes"; else echo "APPIMAGE_V011_B_ENCODINGS_ERROR=no"; fi
+          exit 0
+      - name: "C: the wrapper's environment and the bundled Python with and without it"
+        run: |
+          cd /tmp/v011
+          ./Coperceive_0.1.1_amd64.AppImage --appimage-extract > /dev/null
+          echo "=== AppRun ==="; head -n 20 squashfs-root/AppRun
+          echo "=== AppRun.wrapped strings naming PYTHON* ==="
+          strings squashfs-root/AppRun.wrapped | grep -E 'PYTHON(HOME|PATH|DONTWRITEBYTECODE)' || echo "(none)"
+          PY="$(find squashfs-root/usr/lib -path '*resources/python/bin/python3' | head -n 1)"
+          echo "bundled python: ${PY}"
+          set +e
+          env -u PYTHONHOME -u PYTHONPATH "${PY}" -c "import encodings, sys; print('clean env ok', sys.prefix)"
+          echo "APPIMAGE_V011_C_CLEAN_EXIT=$?"
+          PYTHONHOME="$PWD/squashfs-root/usr/" PYTHONPATH="$PWD/squashfs-root/usr/share/pyshared/:" "${PY}" -c "import encodings; print('wrapper env ok')"
+          echo "APPIMAGE_V011_C_WRAPPER_ENV_EXIT=$?"
+          exit 0
