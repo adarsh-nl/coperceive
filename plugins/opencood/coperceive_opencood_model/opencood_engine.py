@@ -63,7 +63,7 @@ import re
 import shutil
 import tempfile
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, Dict, cast
 
 import numpy as np
 from opencood_convert import ConvertError, boxes_from_opencood
@@ -521,7 +521,9 @@ class OpenCOODEngine:
             item = self._dataset[0]
             batch = self._dataset.collate_batch_test([item])
             # OpenCOOD's collate_batch_test returns a dict of tensors keyed by agent role.
-            batch = cast(dict[str, object], self._to_device(batch))
+            # typing.Dict, not dict[...]: cast evaluates its first argument at run time, and
+            # the user's OpenCOOD environment may be Python 3.7 (dict[...] needs 3.9).
+            batch = cast(Dict[str, object], self._to_device(batch))
             with self._torch.no_grad():
                 output = self.model(batch["ego"])
             processed = self._dataset.post_process(batch, {"ego": output})
