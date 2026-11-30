@@ -22,35 +22,43 @@ pub static FAKE_SSH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Write an executable test script through a temporary name and rename it into place.
 ///
-/// Writing the file that is about to be executed can leave it with a write descriptor
-/// open across a concurrent `fork`, so Linux answers `ETXTBSY` ("Text file busy") on
-/// the `exec`. The temporary file is synced and closed first, then renamed: the name
-/// that is executed is a complete, closed file. This is the same pattern as
-/// `remote_static::scp_tests::recording_scp` (the #170 fix).
+/// Linux answers `ETXTBSY` ("Text file busy") when a file is executed while any
+/// process holds it open for writing. If this test process wrote the file itself, a
+/// child forked by another test thread during the write would inherit the write
+/// descriptor until its own `exec`, and the closed-and-renamed file could still be
+/// busy (#261 CI: `sh: ... python-old: Text file busy`). So a separate `sh` writes the
+/// temporary file and exits, and this process never holds a write descriptor on it;
+/// the temporary name is then renamed into place, so the name that is executed is a
+/// complete file nobody has open for writing.
 #[cfg(all(test, unix))]
 pub(crate) fn write_executable_atomically(
     path: &Path,
     contents: &str,
 ) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::process::{Command, Stdio};
 
     let name = path
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("script");
     let staging = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "/bin/cat > \"$1\" && /bin/chmod 755 \"$1\"", "sh"])
+        .arg(&staging)
+        .stdin(Stdio::piped())
+        .spawn()?;
     {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o755)
-            .open(&staging)?;
-        file.write_all(contents.as_bytes())?;
-        file.sync_all()?;
+        let mut stdin = writer.stdin.take().expect("piped stdin");
+        stdin.write_all(contents.as_bytes())?;
     }
-    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755))?;
+    let status = writer.wait()?;
+    if !status.success() {
+        return Err(std::io::Error::other(format!(
+            "writing {} failed: {status}",
+            staging.display()
+        )));
+    }
     std::fs::rename(&staging, path)
 }
 
