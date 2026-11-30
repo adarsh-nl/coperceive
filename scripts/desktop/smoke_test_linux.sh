@@ -551,11 +551,13 @@ if [ "${APPIMAGE_MODE}" -eq 1 ]; then
             exit 25
             ;;
     esac
-    # Record whether the wrapper still injects PYTHONHOME (the condition this smoke guards),
-    # and that no Python child of the app inherited it.
-    python3 - "${APP_PID}" <<'PY' || true
+    # No child of the app may carry the launcher's PYTHONHOME/PYTHONPATH: main() clears them
+    # at startup. /proc/<pid>/environ shows a process's environment as it was exec'd, so the
+    # app itself still shows the launcher's values (recorded as evidence the wrapper sets
+    # them); every other process in the tree (Python, WebKit, ...) shows what it inherited.
+    if ! python3 - "${APP_PID}" "$(readlink -f "${APP_EXE}")" <<'PY'
 import os, sys
-root = int(sys.argv[1])
+root, image = int(sys.argv[1]), sys.argv[2]
 tree, changed = {root}, True
 while changed:
     changed = False
@@ -568,7 +570,7 @@ while changed:
                         changed = True
             except OSError:
                 pass
-wrapped, children = False, []
+launched_with, children, leaks = False, [], []
 for pid in sorted(tree):
     try:
         with open(f"/proc/{pid}/environ", "rb") as f:
@@ -576,14 +578,29 @@ for pid in sorted(tree):
         exe = os.readlink(f"/proc/{pid}/exe")
     except OSError:
         continue
-    if os.path.basename(exe).startswith("python"):
-        children.append((pid, b"PYTHONHOME" in env, b"PYTHONPATH" in env))
-    elif b"PYTHONHOME" in env:
-        wrapped = True
-print(f"APPIMAGE_ENV: app_has_PYTHONHOME={wrapped} python_children={len(children)} "
-      f"children_with_PYTHONHOME={sum(c[1] for c in children)} "
-      f"children_with_PYTHONPATH={sum(c[2] for c in children)}")
+    name = os.path.basename(exe)
+    if exe == image:
+        continue  # the AppImage runtime (FUSE), which runs before AppRun sets anything
+    if name == "coperceive-desktop":
+        launched_with = launched_with or b"PYTHONHOME" in env
+        continue
+    children.append(name)
+    for var in (b"PYTHONHOME", b"PYTHONPATH"):
+        if var in env:
+            leaks.append(f"{pid}:{name}:{var.decode()}")
+pythons = sum(n.startswith("python") for n in children)
+print(f"APPIMAGE_ENV: app_launched_with_PYTHONHOME={launched_with} children={len(children)} "
+      f"python_children={pythons} leaks={leaks}")
+if pythons == 0:
+    print("Error: no Python child found under the app to check", file=sys.stderr)
+    sys.exit(1)
+if leaks:
+    print(f"Error: children inherited the launcher's Python variables: {leaks}", file=sys.stderr)
+    sys.exit(1)
 PY
+    then
+        exit 26
+    fi
     echo "Verified: Demo ran with the AppImage's own bundled Python: ${OUTCOME_PYTHON}"
     echo "APPIMAGE_SMOKE_VERIFIED: os=linux appimage=$(basename "${APP_EXE}")"
 fi
@@ -611,6 +628,70 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "- **Outcome**: \`${DEMO_OUTCOME_LINE}\`" >> "${GITHUB_STEP_SUMMARY}"
     echo "- **Viewer**: \`${LAST_VIEWER_STATE}\`" >> "${GITHUB_STEP_SUMMARY}"
     echo "- **Comparison**: \`${LAST_COMPARE_STATE}\`" >> "${GITHUB_STEP_SUMMARY}"
+fi
+
+if [ "${APPIMAGE_MODE}" -eq 1 ]; then
+    # ssh is the product's cluster path, and a user's ProxyCommand may start a system Python.
+    # Run the app's real "Test connection" code (test seam, committed fake ssh, no network)
+    # through a wrapper that records the environment ssh is started with.
+    kill -TERM "${APP_PID}" 2>/dev/null || true
+    wait "${APP_PID}" 2>/dev/null || true
+    APP_PID=""
+    echo "--- AppImage: ssh child environment (real Test connection code, fake ssh) ---"
+    FAKE_SSH="${ROOT_DIR}/src-tauri/tests/fixtures/hpc/fake_ssh.sh"
+    HPC_FIXTURE="${ROOT_DIR}/src-tauri/tests/fixtures/hpc/cluster-a.json"
+    chmod +x "${FAKE_SSH}"
+    ENV_SSH="${SMOKE_TMPDIR}/env_ssh.sh"
+    SSH_ENV_LOG="${SMOKE_TMPDIR}/ssh_env.log"
+    SSH_RESULT="${SMOKE_TMPDIR}/ssh_result.json"
+    SSH_STDOUT="${SMOKE_TMPDIR}/ssh_app_stdout.log"
+    SSH_STDERR="${SMOKE_TMPDIR}/ssh_app_stderr.log"
+    cat > "${ENV_SSH}" <<EOF
+#!/bin/bash
+printf 'PYTHONHOME=%s PYTHONPATH=%s\n' "\${PYTHONHOME-<unset>}" "\${PYTHONPATH-<unset>}" >> "${SSH_ENV_LOG}"
+exec "${FAKE_SSH}" "\$@"
+EOF
+    chmod +x "${ENV_SSH}"
+    COPERCEIVE_TEST_ENV=1 \
+    COPERCEIVE_E2E_REQUIRE_PREFIX=1 \
+    COPERCEIVE_SSH_BIN="${ENV_SSH}" \
+    COPERCEIVE_TEST_HPC_SERVER="${HPC_FIXTURE}" \
+    COPERCEIVE_TEST_HPC_RESULT="${SSH_RESULT}" \
+    COPERCEIVE_STATE_DIR="${SMOKE_TMPDIR}/ssh-state" \
+    "${APP_EXE}" > "${SSH_STDOUT}" 2> "${SSH_STDERR}" &
+    APP_PID=$!
+    for _ in {1..300}; do
+        [ -s "${SSH_RESULT}" ] && break
+        if ! kill -0 "${APP_PID}" 2>/dev/null; then
+            echo "Error: AppImage exited before writing the ssh probe result" >&2
+            cat "${SSH_STDERR}" >&2 || true
+            exit 27
+        fi
+        sleep 0.2
+    done
+    kill -TERM "${APP_PID}" 2>/dev/null || true
+    wait "${APP_PID}" 2>/dev/null || true
+    APP_PID=""
+    if [ ! -s "${SSH_RESULT}" ]; then
+        echo "Error: no ssh probe result within 60 s" >&2
+        cat "${SSH_STDERR}" >&2 || true
+        exit 27
+    fi
+    if ! python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); sys.exit(0 if d.get("ok") and d["report"]["reachable"] else 1)' "${SSH_RESULT}"; then
+        echo "Error: the fake-ssh connection test did not succeed: $(head -c 400 "${SSH_RESULT}")" >&2
+        exit 27
+    fi
+    SSH_CALLS=$(wc -l < "${SSH_ENV_LOG}" 2>/dev/null || echo 0)
+    if [ "${SSH_CALLS}" -eq 0 ]; then
+        echo "Error: the app never started ssh during the connection test" >&2
+        exit 27
+    fi
+    if grep -v -x 'PYTHONHOME=<unset> PYTHONPATH=<unset>' "${SSH_ENV_LOG}" >&2; then
+        echo "Error: ssh was started with the launcher's PYTHONHOME/PYTHONPATH (lines above)" >&2
+        exit 27
+    fi
+    grep -h '^\[appimage\]' "${SSH_STDERR}" || true
+    echo "APPIMAGE_SSH_ENV_VERIFIED: ssh_calls=${SSH_CALLS} pythonhome=unset pythonpath=unset"
 fi
 
 SMOKE_SUCCESS=1

@@ -4633,6 +4633,15 @@ fn handle_fatal_error(err_msg: &str) {
 }
 
 fn main() {
+    // First, while the process is still single-threaded (no Tauri, tokio or helper thread
+    // exists yet): drop the PYTHONHOME/PYTHONPATH the AppImage launcher exports, so no child
+    // inherits them (ssh/scp and a ProxyCommand's Python, xdg-open, clipboard tools, WebKit).
+    // See platform::clear_appimage_python_env for why removing them here is sound.
+    // python_command still strips both for the bundled interpreter, as a second layer.
+    let cleared = platform::clear_appimage_python_env();
+    if !cleared.is_empty() {
+        eprintln!("[appimage] cleared inherited {} from the environment", cleared.join(", "));
+    }
     let test_mode = coperceive_desktop::test_seams::test_env_active();
     std::panic::set_hook(Box::new(move |info| {
         let msg = format!("Panic occurred: {info}");

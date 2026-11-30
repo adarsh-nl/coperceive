@@ -97,3 +97,15 @@ def test_the_guard_allows_literals_markers_and_comments() -> None:
     assert not violations_in(allowed, "a.rs")
     unexplained = "// spawn-guard\nlet c = Command::new(python);"
     assert violations_in(unexplained, "a.rs")
+
+
+def test_main_clears_the_appimage_python_env_before_anything_else() -> None:
+    """The process-wide strip must run while main() is still single-threaded."""
+    source = (SRC / "main.rs").read_text(encoding="utf-8")
+    body = source.split("\nfn main() {\n", 1)[1]
+    first = next(
+        line.strip()
+        for line in body.splitlines()
+        if line.strip() and not line.strip().startswith("//")
+    )
+    assert first == "let cleared = platform::clear_appimage_python_env();", first
