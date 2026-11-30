@@ -105,10 +105,14 @@ streams:
     reader: yaml_record
     path: "{agent_root}/{frame:06d}.yaml"
     missing: skip
-    # The official box_utils.py project_world_objects() docs call the input
-    # objects world-coordinate objects and convert object_pose to lidar with
-    # x1_to_x2(object_pose, lidar_pose).
-    # https://github.com/ucla-mobility/V2X-Real/blob/2b8acd5c15b22fdb47326e30b8805e172d9b1259/opencood/utils/box_utils.py#L490-L554
+    # V2X-Real's loader and QuantV2X's base postprocessor merge the agents'
+    # vehicles mappings and pass them to project_world_objects with the
+    # reference LiDAR pose. The projector maps world-frame boxes into that
+    # LiDAR frame. See v2v4real.yaml for the separate body-frame convention.
+    # V2X-Real caller: https://github.com/ucla-mobility/V2X-Real/blob/2b8acd5c15b22fdb47326e30b8805e172d9b1259/opencood/data_utils/post_processor/base_postprocessor.py#L131-L144
+    # V2X-Real projector: https://github.com/ucla-mobility/V2X-Real/blob/2b8acd5c15b22fdb47326e30b8805e172d9b1259/opencood/utils/box_utils.py#L490-L554
+    # QuantV2X LiDAR dispatch: https://github.com/ucla-mobility/QuantV2X/blob/f02056c574f233f2df16971845927676c2fa74e9/opencood/data_utils/datasets/basedataset/v2xreal_basedataset.py#L786-L815
+    # QuantV2X base caller: https://github.com/ucla-mobility/QuantV2X/blob/f02056c574f233f2df16971845927676c2fa74e9/opencood/data_utils/post_processor/base_postprocessor.py#L231-L244
     frame: world
     records: {path: vehicles, mapping_key: track_id}
     # angle is [roll, yaw, pitch] in degrees; obj_type carries the fine-grained class
