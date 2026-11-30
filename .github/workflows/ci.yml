@@ -476,6 +476,15 @@ jobs:
           echo "Removing installed Debian package..."
           PKG_NAME="$(dpkg-deb -f "${DEB_ABS}" Package 2>/dev/null || echo coperceive)"
           sudo dpkg -r "${PKG_NAME}" || sudo apt-get remove -y "${PKG_NAME}"
+      - name: Run Linux Smoke Test on the AppImage
+        run: |
+          # Launches the .AppImage itself (FUSE mount, AppRun and its linuxdeploy wrapper),
+          # after the .deb is removed, so only the image's own Python can serve the demo.
+          APPIMAGE_FILE=$(find src-tauri/target -iname "*.AppImage" -type f | head -n 1)
+          test -n "${APPIMAGE_FILE}" || { echo "No .AppImage package found" >&2; exit 1; }
+          APPIMAGE_ABS="$(readlink -f "${APPIMAGE_FILE}")"
+          chmod +x "${APPIMAGE_ABS}"
+          xvfb-run -a -s "-screen 0 1920x1080x24" bash scripts/desktop/smoke_test_linux.sh "${APPIMAGE_ABS}"
       - name: Locate Built Linux Packages
         run: |
           DEB_FILE=$(find src-tauri/target -iname "*.deb" -type f | head -n 1)

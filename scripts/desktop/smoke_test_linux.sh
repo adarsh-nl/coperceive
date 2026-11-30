@@ -19,6 +19,14 @@ fi
 
 echo "Using coperceive-desktop binary: ${APP_EXE}"
 
+# AppImage mode: launch the .AppImage itself, as a user does. Its runtime mounts the image
+# and runs AppRun, whose linuxdeploy wrapper (AppRun.wrapped) exports PYTHONHOME/PYTHONPATH;
+# the bundled Python is the one inside the image, never an installed package's.
+APPIMAGE_MODE=0
+case "${APP_EXE}" in
+    *.AppImage|*.appimage) APPIMAGE_MODE=1 ;;
+esac
+
 FIXTURE_ROOT="${ROOT_DIR}/tests/fixtures/synthetic_scene"
 if [ ! -d "${FIXTURE_ROOT}" ]; then
     echo "Error: Synthetic scene fixture directory not found at ${FIXTURE_ROOT}!" >&2
@@ -66,10 +74,24 @@ export WEBKIT_DISABLE_COMPOSITING_MODE=1
 export WEBKIT_DISABLE_DMABUF_RENDERER=1
 export WEBKIT_FORCE_SANDBOX=0
 export LIBGL_ALWAYS_SOFTWARE=1
-export APPIMAGE_EXTRACT_AND_RUN=1
+if [ "${APPIMAGE_MODE}" -eq 0 ]; then
+    export APPIMAGE_EXTRACT_AND_RUN=1
+fi
 
 # Require bundled Python in installed package; never fall back to repo or system python
 PYTHON_BIN=""
+if [ "${APPIMAGE_MODE}" -eq 1 ]; then
+    for installed in \
+        "/usr/lib/Coperceive/resources/python/bin/python3" \
+        "/usr/lib/coperceive-desktop/resources/python/bin/python3" \
+        "/usr/lib/coperceive/resources/python/bin/python3"; do
+        if [ -e "${installed}" ]; then
+            echo "Error: ${installed} exists; remove the installed package before the AppImage smoke so it cannot stand in for the image's own Python." >&2
+            exit 2
+        fi
+    done
+    echo "AppImage mode: the bundled Python is inside the image; the demo outcome below must name it."
+fi
 for candidate in \
     "/usr/lib/Coperceive/resources/python/bin/python3" \
     "/usr/lib/coperceive-desktop/resources/python/bin/python3" \
@@ -82,13 +104,15 @@ for candidate in \
     fi
 done
 
-if [ -z "${PYTHON_BIN}" ]; then
-    echo "Error: Bundled Python interpreter not found in installed package or resources!" >&2
-    exit 2
-fi
+if [ "${APPIMAGE_MODE}" -eq 0 ]; then
+    if [ -z "${PYTHON_BIN}" ]; then
+        echo "Error: Bundled Python interpreter not found in installed package or resources!" >&2
+        exit 2
+    fi
 
-echo "Found bundled Python: ${PYTHON_BIN}"
-echo "Python version: $("${PYTHON_BIN}" --version)"
+    echo "Found bundled Python: ${PYTHON_BIN}"
+    echo "Python version: $("${PYTHON_BIN}" --version)"
+fi
 unset COPERCEIVE_PYTHON
 
 echo ""
@@ -253,6 +277,9 @@ mkdir -p "${SCREENSHOT_DIR}"
 
 capture_screenshot() {
     local name="$1"
+    if [ "${APPIMAGE_MODE}" -eq 1 ]; then
+        name="appimage_${name}"
+    fi
     if command -v import >/dev/null 2>&1; then
         import -window root "${SCREENSHOT_DIR}/${name}.png" 2>/dev/null || true
     elif command -v xwd >/dev/null 2>&1 && command -v convert >/dev/null 2>&1; then
@@ -507,8 +534,63 @@ if [ -z "${DEMO_OUTCOME_LINE}" ]; then
 fi
 echo "${DEMO_OUTCOME_LINE}"
 OUTCOME_PYTHON=$(echo "${DEMO_OUTCOME_LINE}" | sed -n 's/.*python=\([^ ]*\).*/\1/p')
-case "${OUTCOME_PYTHON}" in
-    /usr/lib/Coperceive/resources/python/*|/usr/lib/coperceive-desktop/resources/python/*|/usr/lib/coperceive/resources/python/*)
+if [ "${APPIMAGE_MODE}" -eq 1 ]; then
+    case "${OUTCOME_PYTHON}" in
+        /usr/lib/*|"")
+            echo "Error: Demo did not run with the AppImage's own bundled Python; got '${OUTCOME_PYTHON}'" >&2
+            exit 25
+            ;;
+        */usr/lib/Coperceive/resources/python/*|*/usr/lib/coperceive-desktop/resources/python/*|*/usr/lib/coperceive/resources/python/*)
+            if [ ! -x "${OUTCOME_PYTHON}" ]; then
+                echo "Error: Outcome python is not executable: ${OUTCOME_PYTHON}" >&2
+                exit 25
+            fi
+            ;;
+        *)
+            echo "Error: Demo did not run with the AppImage's bundled Python! Expected <image>/usr/lib/Coperceive/resources/python/, got '${OUTCOME_PYTHON}'" >&2
+            exit 25
+            ;;
+    esac
+    # Record whether the wrapper still injects PYTHONHOME (the condition this smoke guards),
+    # and that no Python child of the app inherited it.
+    python3 - "${APP_PID}" <<'PY' || true
+import os, sys
+root = int(sys.argv[1])
+tree, changed = {root}, True
+while changed:
+    changed = False
+    for entry in os.listdir("/proc"):
+        if entry.isdigit() and int(entry) not in tree:
+            try:
+                with open(f"/proc/{entry}/stat", "rb") as f:
+                    if int(f.read().rsplit(b")", 1)[1].split()[1]) in tree:
+                        tree.add(int(entry))
+                        changed = True
+            except OSError:
+                pass
+wrapped, children = False, []
+for pid in sorted(tree):
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            env = dict(kv.split(b"=", 1) for kv in f.read().split(b"\0") if b"=" in kv)
+        exe = os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        continue
+    if os.path.basename(exe).startswith("python"):
+        children.append((pid, b"PYTHONHOME" in env, b"PYTHONPATH" in env))
+    elif b"PYTHONHOME" in env:
+        wrapped = True
+print(f"APPIMAGE_ENV: app_has_PYTHONHOME={wrapped} python_children={len(children)} "
+      f"children_with_PYTHONHOME={sum(c[1] for c in children)} "
+      f"children_with_PYTHONPATH={sum(c[2] for c in children)}")
+PY
+    echo "Verified: Demo ran with the AppImage's own bundled Python: ${OUTCOME_PYTHON}"
+    echo "APPIMAGE_SMOKE_VERIFIED: os=linux appimage=$(basename "${APP_EXE}")"
+fi
+case "${APPIMAGE_MODE}:${OUTCOME_PYTHON}" in
+    1:*)
+        ;;
+    0:/usr/lib/Coperceive/resources/python/*|0:/usr/lib/coperceive-desktop/resources/python/*|0:/usr/lib/coperceive/resources/python/*)
         if [ ! -x "${OUTCOME_PYTHON}" ]; then
             echo "Error: Outcome python is not executable: ${OUTCOME_PYTHON}" >&2
             exit 25
@@ -519,7 +601,9 @@ case "${OUTCOME_PYTHON}" in
         exit 25
         ;;
 esac
-echo "Verified: Demo ran with bundled Python inside installed package: ${OUTCOME_PYTHON}"
+if [ "${APPIMAGE_MODE}" -eq 0 ]; then
+    echo "Verified: Demo ran with bundled Python inside installed package: ${OUTCOME_PYTHON}"
+fi
 echo "DEMO_SMOKE_VERIFIED: os=linux viewer=${LAST_VIEWER_STATE} predictions=${LAST_COMPARE_STATE} outcome=\"${DEMO_OUTCOME_LINE}\""
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
