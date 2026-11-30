@@ -476,6 +476,15 @@ jobs:
           echo "Removing installed Debian package..."
           PKG_NAME="$(dpkg-deb -f "${DEB_ABS}" Package 2>/dev/null || echo coperceive)"
           sudo dpkg -r "${PKG_NAME}" || sudo apt-get remove -y "${PKG_NAME}"
+      - name: Run Linux Smoke Test on the AppImage
+        run: |
+          # The exact .AppImage that ships: launched itself (FUSE mount, AppRun and its
+          # linuxdeploy wrapper), after the .deb is removed.
+          APPIMAGE_FILE="$(find release-assets-linux -maxdepth 1 -type f -name "*.AppImage" | head -n 1)"
+          test -n "${APPIMAGE_FILE}" || { echo "No .AppImage found in release-assets-linux" >&2; exit 1; }
+          APPIMAGE_ABS="$(readlink -f "${APPIMAGE_FILE}")"
+          chmod +x "${APPIMAGE_ABS}"
+          xvfb-run -a -s "-screen 0 1920x1080x24" bash scripts/desktop/smoke_test_linux.sh "${APPIMAGE_ABS}"
       - uses: actions/upload-artifact@v4
         with:
           name: release-assets-linux

@@ -198,6 +198,7 @@ pub fn run_bytes_local(
     limit: usize,
 ) -> Result<BulkOutput, String> {
     crate::ssh::ensure_control_dir();
+    // spawn-guard: allowed (the ssh binary, not the bundled interpreter)
     let mut child = crate::platform::create_command(bin)
         .args(args)
         .stdin(Stdio::null())

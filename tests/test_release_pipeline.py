@@ -257,3 +257,22 @@ def test_the_release_builds_run_install_and_smoke_checks_on_all_three_oses() -> 
     assert "scripts/desktop/smoke_test_linux.sh" in linux
     assert "dpkg -r" in linux
     assert linux.index("smoke_test_linux.sh") < linux.index("actions/upload-artifact@v4")
+
+
+def _appimage_smoke_order(job: str) -> None:
+    """The job smoke-tests the .AppImage itself, after the .deb is removed, before upload."""
+    step = job.index("- name: Run Linux Smoke Test on the AppImage")
+    body = job[step : job.index("- ", step + 2)]
+    assert "*.AppImage" in body
+    assert 'smoke_test_linux.sh "${APPIMAGE_ABS}"' in body
+    assert "xvfb-run" in body
+    assert job.index("dpkg -r") < step < job.index("actions/upload-artifact@v4")
+
+
+def test_the_release_and_ci_linux_jobs_smoke_test_the_appimage() -> None:
+    release = RELEASE_YML.read_text()
+    _appimage_smoke_order(
+        release[release.index("  build-linux:") : release.index("  publish-release:")]
+    )
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    _appimage_smoke_order(ci[ci.index("  desktop-linux:") : ci.index("  desktop-windows:")])

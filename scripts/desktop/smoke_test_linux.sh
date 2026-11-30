@@ -19,6 +19,14 @@ fi
 
 echo "Using coperceive-desktop binary: ${APP_EXE}"
 
+# AppImage mode: launch the .AppImage itself, as a user does. Its runtime mounts the image
+# and runs AppRun, whose linuxdeploy wrapper (AppRun.wrapped) exports PYTHONHOME/PYTHONPATH;
+# the bundled Python is the one inside the image, never an installed package's.
+APPIMAGE_MODE=0
+case "${APP_EXE}" in
+    *.AppImage|*.appimage) APPIMAGE_MODE=1 ;;
+esac
+
 FIXTURE_ROOT="${ROOT_DIR}/tests/fixtures/synthetic_scene"
 if [ ! -d "${FIXTURE_ROOT}" ]; then
     echo "Error: Synthetic scene fixture directory not found at ${FIXTURE_ROOT}!" >&2
@@ -66,10 +74,24 @@ export WEBKIT_DISABLE_COMPOSITING_MODE=1
 export WEBKIT_DISABLE_DMABUF_RENDERER=1
 export WEBKIT_FORCE_SANDBOX=0
 export LIBGL_ALWAYS_SOFTWARE=1
-export APPIMAGE_EXTRACT_AND_RUN=1
+if [ "${APPIMAGE_MODE}" -eq 0 ]; then
+    export APPIMAGE_EXTRACT_AND_RUN=1
+fi
 
 # Require bundled Python in installed package; never fall back to repo or system python
 PYTHON_BIN=""
+if [ "${APPIMAGE_MODE}" -eq 1 ]; then
+    for installed in \
+        "/usr/lib/Coperceive/resources/python/bin/python3" \
+        "/usr/lib/coperceive-desktop/resources/python/bin/python3" \
+        "/usr/lib/coperceive/resources/python/bin/python3"; do
+        if [ -e "${installed}" ]; then
+            echo "Error: ${installed} exists; remove the installed package before the AppImage smoke so it cannot stand in for the image's own Python." >&2
+            exit 2
+        fi
+    done
+    echo "AppImage mode: the bundled Python is inside the image; the demo outcome below must name it."
+fi
 for candidate in \
     "/usr/lib/Coperceive/resources/python/bin/python3" \
     "/usr/lib/coperceive-desktop/resources/python/bin/python3" \
@@ -82,13 +104,15 @@ for candidate in \
     fi
 done
 
-if [ -z "${PYTHON_BIN}" ]; then
-    echo "Error: Bundled Python interpreter not found in installed package or resources!" >&2
-    exit 2
-fi
+if [ "${APPIMAGE_MODE}" -eq 0 ]; then
+    if [ -z "${PYTHON_BIN}" ]; then
+        echo "Error: Bundled Python interpreter not found in installed package or resources!" >&2
+        exit 2
+    fi
 
-echo "Found bundled Python: ${PYTHON_BIN}"
-echo "Python version: $("${PYTHON_BIN}" --version)"
+    echo "Found bundled Python: ${PYTHON_BIN}"
+    echo "Python version: $("${PYTHON_BIN}" --version)"
+fi
 unset COPERCEIVE_PYTHON
 
 echo ""
@@ -253,6 +277,9 @@ mkdir -p "${SCREENSHOT_DIR}"
 
 capture_screenshot() {
     local name="$1"
+    if [ "${APPIMAGE_MODE}" -eq 1 ]; then
+        name="appimage_${name}"
+    fi
     if command -v import >/dev/null 2>&1; then
         import -window root "${SCREENSHOT_DIR}/${name}.png" 2>/dev/null || true
     elif command -v xwd >/dev/null 2>&1 && command -v convert >/dev/null 2>&1; then
@@ -507,8 +534,80 @@ if [ -z "${DEMO_OUTCOME_LINE}" ]; then
 fi
 echo "${DEMO_OUTCOME_LINE}"
 OUTCOME_PYTHON=$(echo "${DEMO_OUTCOME_LINE}" | sed -n 's/.*python=\([^ ]*\).*/\1/p')
-case "${OUTCOME_PYTHON}" in
-    /usr/lib/Coperceive/resources/python/*|/usr/lib/coperceive-desktop/resources/python/*|/usr/lib/coperceive/resources/python/*)
+if [ "${APPIMAGE_MODE}" -eq 1 ]; then
+    case "${OUTCOME_PYTHON}" in
+        /usr/lib/*|"")
+            echo "Error: Demo did not run with the AppImage's own bundled Python; got '${OUTCOME_PYTHON}'" >&2
+            exit 25
+            ;;
+        */usr/lib/Coperceive/resources/python/*|*/usr/lib/coperceive-desktop/resources/python/*|*/usr/lib/coperceive/resources/python/*)
+            if [ ! -x "${OUTCOME_PYTHON}" ]; then
+                echo "Error: Outcome python is not executable: ${OUTCOME_PYTHON}" >&2
+                exit 25
+            fi
+            ;;
+        *)
+            echo "Error: Demo did not run with the AppImage's bundled Python! Expected <image>/usr/lib/Coperceive/resources/python/, got '${OUTCOME_PYTHON}'" >&2
+            exit 25
+            ;;
+    esac
+    # No child of the app may carry the launcher's PYTHONHOME/PYTHONPATH: main() clears them
+    # at startup. /proc/<pid>/environ shows a process's environment as it was exec'd, so the
+    # app itself still shows the launcher's values (recorded as evidence the wrapper sets
+    # them); every other process in the tree (Python, WebKit, ...) shows what it inherited.
+    if ! python3 - "${APP_PID}" "$(readlink -f "${APP_EXE}")" <<'PY'
+import os, sys
+root, image = int(sys.argv[1]), sys.argv[2]
+tree, changed = {root}, True
+while changed:
+    changed = False
+    for entry in os.listdir("/proc"):
+        if entry.isdigit() and int(entry) not in tree:
+            try:
+                with open(f"/proc/{entry}/stat", "rb") as f:
+                    if int(f.read().rsplit(b")", 1)[1].split()[1]) in tree:
+                        tree.add(int(entry))
+                        changed = True
+            except OSError:
+                pass
+launched_with, children, leaks = False, [], []
+for pid in sorted(tree):
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            env = dict(kv.split(b"=", 1) for kv in f.read().split(b"\0") if b"=" in kv)
+        exe = os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        continue
+    name = os.path.basename(exe)
+    if exe == image:
+        continue  # the AppImage runtime (FUSE), which runs before AppRun sets anything
+    if name == "coperceive-desktop":
+        launched_with = launched_with or b"PYTHONHOME" in env
+        continue
+    children.append(name)
+    for var in (b"PYTHONHOME", b"PYTHONPATH"):
+        if var in env:
+            leaks.append(f"{pid}:{name}:{var.decode()}")
+pythons = sum(n.startswith("python") for n in children)
+print(f"APPIMAGE_ENV: app_launched_with_PYTHONHOME={launched_with} children={len(children)} "
+      f"python_children={pythons} leaks={leaks}")
+if pythons == 0:
+    print("Error: no Python child found under the app to check", file=sys.stderr)
+    sys.exit(1)
+if leaks:
+    print(f"Error: children inherited the launcher's Python variables: {leaks}", file=sys.stderr)
+    sys.exit(1)
+PY
+    then
+        exit 26
+    fi
+    echo "Verified: Demo ran with the AppImage's own bundled Python: ${OUTCOME_PYTHON}"
+    echo "APPIMAGE_SMOKE_VERIFIED: os=linux appimage=$(basename "${APP_EXE}")"
+fi
+case "${APPIMAGE_MODE}:${OUTCOME_PYTHON}" in
+    1:*)
+        ;;
+    0:/usr/lib/Coperceive/resources/python/*|0:/usr/lib/coperceive-desktop/resources/python/*|0:/usr/lib/coperceive/resources/python/*)
         if [ ! -x "${OUTCOME_PYTHON}" ]; then
             echo "Error: Outcome python is not executable: ${OUTCOME_PYTHON}" >&2
             exit 25
@@ -519,7 +618,9 @@ case "${OUTCOME_PYTHON}" in
         exit 25
         ;;
 esac
-echo "Verified: Demo ran with bundled Python inside installed package: ${OUTCOME_PYTHON}"
+if [ "${APPIMAGE_MODE}" -eq 0 ]; then
+    echo "Verified: Demo ran with bundled Python inside installed package: ${OUTCOME_PYTHON}"
+fi
 echo "DEMO_SMOKE_VERIFIED: os=linux viewer=${LAST_VIEWER_STATE} predictions=${LAST_COMPARE_STATE} outcome=\"${DEMO_OUTCOME_LINE}\""
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -527,6 +628,70 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "- **Outcome**: \`${DEMO_OUTCOME_LINE}\`" >> "${GITHUB_STEP_SUMMARY}"
     echo "- **Viewer**: \`${LAST_VIEWER_STATE}\`" >> "${GITHUB_STEP_SUMMARY}"
     echo "- **Comparison**: \`${LAST_COMPARE_STATE}\`" >> "${GITHUB_STEP_SUMMARY}"
+fi
+
+if [ "${APPIMAGE_MODE}" -eq 1 ]; then
+    # ssh is the product's cluster path, and a user's ProxyCommand may start a system Python.
+    # Run the app's real "Test connection" code (test seam, committed fake ssh, no network)
+    # through a wrapper that records the environment ssh is started with.
+    kill -TERM "${APP_PID}" 2>/dev/null || true
+    wait "${APP_PID}" 2>/dev/null || true
+    APP_PID=""
+    echo "--- AppImage: ssh child environment (real Test connection code, fake ssh) ---"
+    FAKE_SSH="${ROOT_DIR}/src-tauri/tests/fixtures/hpc/fake_ssh.sh"
+    HPC_FIXTURE="${ROOT_DIR}/src-tauri/tests/fixtures/hpc/cluster-a.json"
+    chmod +x "${FAKE_SSH}"
+    ENV_SSH="${SMOKE_TMPDIR}/env_ssh.sh"
+    SSH_ENV_LOG="${SMOKE_TMPDIR}/ssh_env.log"
+    SSH_RESULT="${SMOKE_TMPDIR}/ssh_result.json"
+    SSH_STDOUT="${SMOKE_TMPDIR}/ssh_app_stdout.log"
+    SSH_STDERR="${SMOKE_TMPDIR}/ssh_app_stderr.log"
+    cat > "${ENV_SSH}" <<EOF
+#!/bin/bash
+printf 'PYTHONHOME=%s PYTHONPATH=%s\n' "\${PYTHONHOME-<unset>}" "\${PYTHONPATH-<unset>}" >> "${SSH_ENV_LOG}"
+exec "${FAKE_SSH}" "\$@"
+EOF
+    chmod +x "${ENV_SSH}"
+    COPERCEIVE_TEST_ENV=1 \
+    COPERCEIVE_E2E_REQUIRE_PREFIX=1 \
+    COPERCEIVE_SSH_BIN="${ENV_SSH}" \
+    COPERCEIVE_TEST_HPC_SERVER="${HPC_FIXTURE}" \
+    COPERCEIVE_TEST_HPC_RESULT="${SSH_RESULT}" \
+    COPERCEIVE_STATE_DIR="${SMOKE_TMPDIR}/ssh-state" \
+    "${APP_EXE}" > "${SSH_STDOUT}" 2> "${SSH_STDERR}" &
+    APP_PID=$!
+    for _ in {1..300}; do
+        [ -s "${SSH_RESULT}" ] && break
+        if ! kill -0 "${APP_PID}" 2>/dev/null; then
+            echo "Error: AppImage exited before writing the ssh probe result" >&2
+            cat "${SSH_STDERR}" >&2 || true
+            exit 27
+        fi
+        sleep 0.2
+    done
+    kill -TERM "${APP_PID}" 2>/dev/null || true
+    wait "${APP_PID}" 2>/dev/null || true
+    APP_PID=""
+    if [ ! -s "${SSH_RESULT}" ]; then
+        echo "Error: no ssh probe result within 60 s" >&2
+        cat "${SSH_STDERR}" >&2 || true
+        exit 27
+    fi
+    if ! python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); sys.exit(0 if d.get("ok") and d["report"]["reachable"] else 1)' "${SSH_RESULT}"; then
+        echo "Error: the fake-ssh connection test did not succeed: $(head -c 400 "${SSH_RESULT}")" >&2
+        exit 27
+    fi
+    SSH_CALLS=$(wc -l < "${SSH_ENV_LOG}" 2>/dev/null || echo 0)
+    if [ "${SSH_CALLS}" -eq 0 ]; then
+        echo "Error: the app never started ssh during the connection test" >&2
+        exit 27
+    fi
+    if grep -v -x 'PYTHONHOME=<unset> PYTHONPATH=<unset>' "${SSH_ENV_LOG}" >&2; then
+        echo "Error: ssh was started with the launcher's PYTHONHOME/PYTHONPATH (lines above)" >&2
+        exit 27
+    fi
+    grep -h '^\[appimage\]' "${SSH_STDERR}" || true
+    echo "APPIMAGE_SSH_ENV_VERIFIED: ssh_calls=${SSH_CALLS} pythonhome=unset pythonpath=unset"
 fi
 
 SMOKE_SUCCESS=1

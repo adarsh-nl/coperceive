@@ -285,6 +285,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("test-sidecar-root-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
 
+        // spawn-guard: allowed (test-only mock on the system `python3`, not the bundled interpreter)
         let mut child = Command::new(python)
             .arg("-c")
             .arg("import time; time.sleep(10)")
