@@ -10,7 +10,7 @@ import struct
 import subprocess
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -28,6 +28,7 @@ from tests.opencood_plugin import (
     PLUGIN_DIR,
     config_bytes,
     copy_plugin_for_tests,
+    fake_config,
     load,
     torch_weights_bytes,
     write_checkpoint,
@@ -371,7 +372,12 @@ def test_unknown_pinned_ego_is_an_unsupported_error(
 
 
 def _new_engine(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, state: dict[str, object], **kwargs: object
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    state: dict[str, object],
+    *,
+    config: dict[str, Any] | None = None,
+    **kwargs: object,
 ):  # noqa: ANN201 - the engine object, unittest style
     """An OpenCOODEngine over the fake OpenCOOD with ``state`` saved as its weights."""
     torch = pytest.importorskip("torch")
@@ -380,7 +386,7 @@ def _new_engine(
     )
     engine = load("engine")
     config_path = tmp_path / "config.yaml"
-    config_path.write_bytes(config_bytes())
+    config_path.write_bytes(config_bytes(config))
     weights_path = tmp_path / "weights.pth"
     torch.save({"model": state}, weights_path)
     return engine.OpenCOODEngine(
@@ -491,6 +497,171 @@ def test_configure_without_a_work_dir_is_a_clear_error(
     assert "work_dir" in message and "COPERCEIVE_MODEL_WORK" in message
 
 
+# -- trained_with_noise: what the checkpoint was trained with, recorded and never applied ------
+
+
+def test_trained_with_noise_is_none_without_a_wild_setting_mapping() -> None:
+    engine = load("engine")
+    assert engine.trained_with_noise(fake_config()) is None
+    assert engine.trained_with_noise({"wild_setting": None}) is None
+    assert engine.trained_with_noise({"wild_setting": [("async", True)]}) is None
+    assert engine.trained_with_noise({"wild_setting": "async"}) is None
+    assert engine.trained_with_noise(None) is None
+    assert engine.trained_with_noise([("wild_setting", {"async": True})]) is None
+    # A mapping with none of the recorded keys is an empty record, not unknown.
+    assert engine.trained_with_noise({"wild_setting": {}}) == {}
+
+
+def test_trained_with_noise_keeps_the_full_allow_list() -> None:
+    engine = load("engine")
+    setting = {
+        "async": True,
+        "async_mode": "sim",
+        "async_overhead": 100,
+        "loc_err": True,
+        "xyz_std": 0.2,
+        "ryp_std": 0.2,
+        "seed": 25,
+    }
+    recorded = engine.trained_with_noise({**fake_config(), "wild_setting": setting})
+    assert recorded == setting
+    assert recorded is not setting
+    assert engine.trained_with_noise({"wild_setting": {"async_overhead": 12.5}}) == {
+        "async_overhead": 12.5
+    }
+
+
+def test_trained_with_noise_keeps_only_present_keys_and_drops_unknown_ones() -> None:
+    engine = load("engine")
+    setting = {"async": False, "loc_err": True, "backbone_delay": 3, "transmission_speed": 27}
+    assert engine.trained_with_noise({"wild_setting": setting}) == {
+        "async": False,
+        "loc_err": True,
+    }
+
+
+def test_trained_with_noise_coerces_numpy_scalars_to_plain_python() -> None:
+    engine = load("engine")
+    setting = {
+        "async": np.bool_(True),
+        "async_mode": np.str_("real"),
+        "async_overhead": np.int64(60),
+        "loc_err": np.bool_(False),
+        "xyz_std": np.float32(0.5),
+        "ryp_std": np.float64(0.25),
+        "seed": np.int32(7),
+    }
+    recorded = cast(dict[str, object], engine.trained_with_noise({"wild_setting": setting}))
+    assert recorded == {
+        "async": True,
+        "async_mode": "real",
+        "async_overhead": 60,
+        "loc_err": False,
+        "xyz_std": 0.5,
+        "ryp_std": 0.25,
+        "seed": 7,
+    }
+    # Plain Python types, not numpy subclasses (np.float64 is a float subclass, np.str_ a str).
+    kinds = {key: type(value).__name__ for key, value in recorded.items()}
+    assert kinds == {
+        "async": "bool",
+        "async_mode": "str",
+        "async_overhead": "int",
+        "loc_err": "bool",
+        "xyz_std": "float",
+        "ryp_std": "float",
+        "seed": "int",
+    }
+    overhead = cast(
+        dict[str, object],
+        engine.trained_with_noise({"wild_setting": {"async_overhead": np.float64(1.5)}}),
+    )
+    assert type(overhead["async_overhead"]).__name__ == "float"
+
+
+def test_trained_with_noise_drops_values_of_the_wrong_kind() -> None:
+    engine = load("engine")
+    setting = {
+        "async": 1,  # an int is not a bool
+        "async_mode": 3,
+        "async_overhead": True,  # a bool is not a number
+        "loc_err": "yes",
+        "xyz_std": True,  # a bool is not a number
+        "ryp_std": float("nan"),  # no JSON spelling
+        "seed": 2.0,
+    }
+    assert engine.trained_with_noise({"wild_setting": setting}) == {}
+    assert engine.trained_with_noise({"wild_setting": {"seed": True, "xyz_std": [0.2]}}) == {}
+    assert engine.trained_with_noise({"wild_setting": {"async_overhead": float("inf")}}) == {}
+    assert engine.trained_with_noise({"wild_setting": {"seed": np.bool_(True)}}) == {}
+    assert engine.trained_with_noise({"wild_setting": {"async_mode": None}}) == {}
+
+
+def test_trained_with_noise_reads_whole_number_stds_and_any_mapping() -> None:
+    """YAML gives ``xyz_std: 0`` as an int; a config may be any Mapping, not only a dict."""
+    from collections.abc import Mapping
+
+    engine = load("engine")
+    recorded = engine.trained_with_noise({"wild_setting": {"xyz_std": 0, "ryp_std": 1}})
+    assert recorded == {"xyz_std": 0.0, "ryp_std": 1.0}
+    assert all(type(value) is float for value in recorded.values())
+
+    class Frozen(Mapping[str, object]):  # a read-only mapping that is not a dict subclass
+        def __init__(self, data: dict[str, object]) -> None:
+            self._data = data
+
+        def __getitem__(self, key: str) -> object:
+            return self._data[key]
+
+        def __iter__(self):  # noqa: ANN204
+            return iter(self._data)
+
+        def __len__(self) -> int:
+            return len(self._data)
+
+    config = Frozen({"wild_setting": Frozen({"async": True, "seed": 20})})
+    assert engine.trained_with_noise(config) == {"async": True, "seed": 20}
+
+
+def test_engine_records_trained_with_noise_from_the_checkpoint_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    torch = pytest.importorskip("torch")
+    setting = {"async": True, "async_mode": "sim", "loc_err": False, "other": 1}
+    loaded = _new_engine(
+        monkeypatch,
+        tmp_path,
+        {"fake.weight": torch.zeros(1)},
+        config={**fake_config(), "wild_setting": setting},
+    )
+    assert loaded.trained_with_noise == {"async": True, "async_mode": "sim", "loc_err": False}
+    description = loaded.describe()
+    assert description["eval_noise"] == "none"
+    assert '"async": true' in description["trained_with_noise"]
+    plain = _new_engine(monkeypatch, tmp_path, {"fake.weight": torch.zeros(1)})
+    assert plain.trained_with_noise is None
+    assert "unknown" in plain.describe()["trained_with_noise"]
+
+
+def test_configured_reports_noise_free_evaluation_and_the_training_noise(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The stand-in engine has no trained_with_noise attribute: reported as null, not omitted.
+    _, _, emitted, _ = _captured_worker(monkeypatch, tmp_path)
+    configured = [payload for payload in emitted if payload.get("type") == "configured"]
+    assert len(configured) == 1
+    assert configured[0]["eval_noise"] == "none"
+    assert "trained_with_noise" in configured[0]
+    assert configured[0]["trained_with_noise"] is None
+
+    recorded = {"async": True, "loc_err": True, "xyz_std": 0.2}
+    monkeypatch.setattr(_CapturingEngine, "trained_with_noise", recorded, raising=False)
+    _, _, emitted, _ = _captured_worker(monkeypatch, tmp_path)
+    configured = [payload for payload in emitted if payload.get("type") == "configured"]
+    assert configured[0]["eval_noise"] == "none"
+    assert configured[0]["trained_with_noise"] == recorded
+
+
 def test_frame_seed_is_stable_per_scene_and_time() -> None:
     """Two model check passes reseed the same shuffle; different frames do not collide."""
     engine = load("engine")
@@ -570,6 +741,10 @@ def test_model_run_eval_run_chain_with_the_fake_open_cood(
     assert str(FAKE_OPENCOOD_PARENT) in environment["opencood_path"]
     record = cast(dict[str, object], provenance["checkpoint"])
     assert record["md5"] == environment["checkpoint_md5"]
+    # No wild_setting in this checkpoint config: noise-free evaluation, training noise unknown.
+    assert provenance["eval_noise"] == "none"
+    assert "trained_with_noise" in provenance
+    assert provenance["trained_with_noise"] is None
     cache = (
         predictions
         / PREDICTIONS
@@ -605,6 +780,58 @@ def test_model_run_eval_run_chain_with_the_fake_open_cood(
     # The synthetic ground truth has a pedestrian, which this run's categories do not; a
     # warning is fine, the evaluation must still score the scene.
     assert "evaluated 1 skipped 0 errors 0" in out
+
+
+def test_model_run_records_the_checkpoint_training_noise_in_provenance(tmp_path: Path) -> None:
+    """wild_setting reaches run.json only as a record (allow-listed); the run is noise-free."""
+    pytest.importorskip("torch")
+    plugin_manifest = copy_plugin_for_tests(tmp_path)
+    setting = {
+        "async": True,
+        "async_mode": "sim",
+        "async_overhead": 100,
+        "loc_err": True,
+        "xyz_std": 0.2,
+        "ryp_std": 0.2,
+        "seed": 25,
+        "transmission_speed": 27,  # not on the allow-list: dropped
+    }
+    checkpoint = write_checkpoint(
+        tmp_path / "cobevt_lidar_noisy.zip",
+        config={**fake_config(), "wild_setting": setting},
+        weights=torch_weights_bytes(),
+    )
+    scene = replace(cooperative_scene(), scene_id=SCENE_ID)
+    scenes = tmp_path / "scenes"
+    write_scene(scene, scenes / SCENE_ID)
+    predictions = tmp_path / "predictions"
+    main(
+        [
+            "model",
+            "run",
+            "--manifest",
+            str(plugin_manifest),
+            "--scenes",
+            str(scenes),
+            "--out",
+            str(predictions),
+            "--run-id",
+            PREDICTIONS,
+            "--option",
+            f"checkpoint={checkpoint}",
+        ]
+    )
+    # Noise is never applied: the fake OpenCOOD dataset raises on any non-zero time_delay or
+    # non-identity spatial_correction_matrix, so the run completing proves what was sent.
+    rows = read_boxes(predictions, PREDICTIONS, SCENE_ID)
+    assert len(rows) == 1
+    assert rows[0].center == pytest.approx((18.0, -2.0, -1.5), abs=1e-9)
+    provenance = read_run_meta(predictions, PREDICTIONS).provenance
+    assert provenance is not None
+    assert provenance["status"] == "complete"
+    assert provenance["eval_noise"] == "none"
+    expected = {key: value for key, value in setting.items() if key != "transmission_speed"}
+    assert provenance["trained_with_noise"] == expected
 
 
 # -- Slurm -----------------------------------------------------------------------------------
