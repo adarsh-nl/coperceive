@@ -4,8 +4,11 @@ Proposed on 2026-11-28 for v0.1.3. It is built only on Phase 0 (the read-only in
 2026-11-24) and on strict-load job **858174**. That job ran on 2026-11-28 at this branch's
 `cf0309f`, on an A40, with torch 1.12.1+cu113 and spconv-cu113 2.3.6, against OpenCOOD
 `31ba160` with a clean tree. Its per-checkpoint table is on #254. The plugin is cited at
-`cf0309f`. Anything neither source settles is marked **unverified**. No code is written until
-Adarsh approves this note.
+`cf0309f`. Anything neither source settles is marked **unverified**.
+
+**Decided by Adarsh on 2026-11-30:** evaluation noise (option B) and the ship order (as
+proposed). Both are marked DECIDED below. Implementation follows in separate PRs on
+`release/v0.1.3`. Real AP runs of new models are not part of it; Adarsh decides those.
 
 ## What the job found
 
@@ -29,7 +32,7 @@ tensors, and each sits beside its own `config.yaml`.
   `spconv/pytorch/conv.py` L659–673, it permutes twice when `ALL_WEIGHT_IS_KRSC` is true. A
   working fix is **unverified**, and testing one needs a second job.
 
-## DECISION (Adarsh): evaluation noise
+## DECIDED (Adarsh, 2026-11-30): evaluation noise, option B
 
 Three of the 15 strict loaders were trained with simulated noise in `wild_setting`:
 
@@ -73,9 +76,22 @@ Three of the 15 strict loaders were trained with simulated noise in `wild_settin
 
 Either way, checkpoints without noise need neither, so the decision gates only #2, #3 and #11.
 
-## Which checkpoints to ship first
+**Decision: B.** Runs of #2, #3 and #11 stay noise-free and say so.
+- `run.json` records it, for example
+  `"eval_noise": "none", "trained_with_noise": {"async": ..., "loc_err": ...}`, with the values
+  read from the checkpoint's own config.
+- The app labels the run "noise-free (trained with delay + location noise)".
+- Option A stays a possible later item. It is not being built.
 
-**Proposal.** Ship a checkpoint first only if all of these hold:
+## DECIDED (Adarsh, 2026-11-30): which checkpoints to ship first
+
+**Decision: as proposed.**
+1. First: #20, #21, #10, #7, #9.
+2. Next: #6, #8, #12, #17–19.
+3. #2 and #3 once the noise labelling has landed.
+4. Late fusion (#11), SECOND (#13–16) and the rest come later or are not planned.
+
+**The proposal.** Ship a checkpoint first only if all of these hold:
 
 1. It loads strictly at OpenCOOD `31ba160`, the plugin's environment.
 2. The plugin's safe reader reads its config.
@@ -92,7 +108,7 @@ Either way, checkpoints without noise need neither, so the decision gates only #
 | first | 7 | PointPillar attentive fusion | OPV2V | OPV2V's own baseline |
 | first | 9 | PointPillar early fusion | OPV2V | early-fusion path |
 | next | 6, 8, 12, 17–19 | PIXOR early, attentive + compression, V2VNet, VoxelNet ×3 | OPV2V | same criteria; #12 also has an `eval.yaml` |
-| after the decision | 2, 3 | Where2comm, V2X-ViT | V2XSet | noise (above) |
+| after the noise label | 2, 3 | Where2comm, V2X-ViT | V2XSet | noise (above) |
 | later | 11 | PointPillar late fusion | OPV2V | late fusion unsupported; noise too |
 | later | 13–16 | SECOND ×4 | OPV2V | weight layout (above) |
 | not planned | 4, 5, 22–24 | CoSDH, FPVRCNN, CoBEVT camera ×2, v2vreal | — | other codebase, unbuilt ops, or camera |
@@ -109,4 +125,7 @@ Either way, checkpoints without noise need neither, so the decision gates only #
   archive's licence is still unknown, as is OPV2V and V2XSet's.
 - **The plugin's safety rules:** strict weights and no pickle code without
   `trust_checkpoint_pickle`.
-- **Scope:** model entries, tests and any noise path come after approval, each in its own PR.
+- **Scope:** each step comes in its own PR on `release/v0.1.3`:
+  1. the noise record and label;
+  2. the first batch of model entries;
+  3. the next batch.
