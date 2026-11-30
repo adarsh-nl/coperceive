@@ -1,8 +1,10 @@
 # ADR 0020 — The viewer at real dataset scale
 
-Status: proposed on 2026-11-16, revised on 2026-11-26 for `release/v0.1.3` (PR #174).
+Status: accepted (Adarsh, 2026-11-30). Proposed on 2026-11-16 and revised on 2026-11-26 for `release/v0.1.3`
+(PR #174). Adarsh decided all seven DECISION items on 2026-11-30, each as recommended.
 Code is cited from `release/v0.1.3` at `17b4ea0`. Sizes below are arithmetic from the
-formats unless they say measured. No viewer behaviour changes until this is approved.
+formats unless they say measured. This ADR changes no viewer behaviour; each phase does that
+in its own PR.
 
 ## Context
 
@@ -72,25 +74,26 @@ before and after. A change that moves no budgeted number is dropped.
 - **`scripts/bench/stream_bench.py`:** server-side streaming at a chosen shape, with the same
   machine record.
 - **Baseline:** the first measured numbers go into the PR before any phase 1 change. None
-  are recorded yet; see DECISION (Adarsh) 1.
-- **DECISION (Adarsh) 1: where the real-scale numbers come from.**
-  - (a) **CI on every PR:** a report-only step in the `e2e` job runs `viewer_bench.py
-    --quick` (4 × 160k × 16 × 30) and prints the table to the job summary. That is
-    GitHub's Linux runner and SwiftShader, so render numbers measure the CPU. It also
-    lists `tests/test_scale_fixture.py` there, so the bench test stops skipping in CI. It
-    adds CI time to every PR (not measured).
-  - (b) **Once on your Mac, plus a manual-trigger workflow** (`workflow_dispatch`) that runs
-    the same `--quick` bench on demand. The Mac run gives the hardware number; whether
-    headless Chromium gets hardware WebGL there is unverified, and the report's renderer
-    string shows it (`--headed` if not). The PM recommends this.
-  - (c) **A cluster job** that you submit: a CPU job with the fixture in `/local`. This is
-    also SwiftShader.
-  - No CI step or workflow is added until you decide.
-- **DECISION (Adarsh) 2: measurement-only hooks in agy's files.**
-  - Timing marks in `Viewer.tsx` would split the points wait, colour fill and buffer copy
-    in `draw`, and the upload in `render`.
-  - A timing message in the `cameras.tsx` worker would measure image decode.
-  - Without them, those stay combined or unmeasured.
+  are recorded yet.
+- **DECIDED (Adarsh, 2026-11-30) 1: where the real-scale numbers come from.** Real-scale
+  numbers come from option (b): once on Adarsh's Mac, plus a manual-trigger
+  (`workflow_dispatch`-only) workflow. Nothing runs on push or PR.
+  - The workflow is `.github/workflows/viewer-bench.yml`. Someone starts it from the Actions
+    tab, choosing the runner (`ubuntu-latest` or `macos-latest`) and the camera size
+    (default 800×600, decision 7).
+  - It runs `viewer_bench.py --quick` (4 × 160k × 16 × 30) on the shipped bundle. It writes
+    the table to the job summary and the JSON report to an artifact, and asserts nothing
+    about speed.
+  - The Mac run gives the hardware number. Whether headless Chromium gets hardware WebGL
+    there is unverified; the report's renderer string shows it (`--headed` if not).
+  - Not chosen: (a) a report-only step in CI on every PR; (c) a cluster job. Both
+    render with SwiftShader.
+- **DECIDED (Adarsh, 2026-11-30) 2: measurement-only hooks in agy's files.** Timing marks
+  in the viewer: yes, in test builds only.
+  - In `Viewer.tsx` they split the points wait, colour fill and buffer copy in `draw`, and
+    the upload in `render`.
+  - A timing message in the `cameras.tsx` worker measures image decode.
+  - They are added in a later PR, in agy's files as the PM routes it, not in this one.
 
 ### Phase 1: server (unowned files)
 
@@ -104,8 +107,8 @@ before and after. A change that moves no budgeted number is dropped.
    and cacheable.
 5. **Local scenes** read sweeps by byte range with a bounded cache, as remote scenes do.
 
-- **DECISION (Adarsh) 3:** the `/sample` format and stride decimation, before phase 1 is
-  built.
+- **DECIDED (Adarsh, 2026-11-30) 3:** the `/sample` format: proposed in the phase 1 PR, and Adarsh
+  approves it there.
 
 ### Phase 2: client (agy's files; each step routed by the PM)
 
@@ -119,9 +122,9 @@ before and after. A change that moves no budgeted number is dropped.
 | Shared budget | `cache.ts`, `streamBuffer.ts`, `cameras.tsx`, `frustumImages.ts` | one byte account for cache, buffers, GPU and textures; admission from real bytes per sample |
 | Level of detail | `Viewer.tsx`, `streamBuffer.ts` | ask for `max_points` from frame-time headroom; full detail when paused |
 
-- **DECISION (Adarsh, with the PM) 4:** phase 2 on this branch step by step, or routed to agy
-  with the phase 0 and 1 numbers.
-- **DECISION (Adarsh) 5:** one shared byte budget that includes GPU memory and textures.
+- **DECIDED (Adarsh, 2026-11-30) 4:** phase 2 is built from the phase 0 and 1 numbers. Its
+  owner is assigned then (agy is out of quota, so likely this session).
+- **DECIDED (Adarsh, 2026-11-30) 5:** one memory budget, including GPU memory.
 
 ### Budgets in CI
 
@@ -130,14 +133,27 @@ before and after. A change that moves no budgeted number is dropped.
 - They may still assert what does not depend on the GPU:
   - no page errors;
   - the bench completes at real shape.
-- **DECISION (Adarsh) 6: where "p95 under 100 ms" is asserted.**
-  - (a) the macOS CI runner, if its WebGL is hardware-backed (unverified; it reports an
-    "Apple M1 (Virtual)" CPU);
-  - (b) a recorded run on your Mac per phase;
-  - (c) transport and decode budgets only.
-- **DECISION (Adarsh) 7: the target rate and image size.**
-  - 10 Hz is assumed.
-  - Fixture cameras are 160×120. Real camera resolutions are unverified here.
+- **DECIDED (Adarsh, 2026-11-30) 6:** "p95 < 100 ms" is checked by a recorded run on
+  Adarsh's Mac per phase.
+  - Not chosen: (a) the macOS CI runner, whose WebGL is unverified (it reports an
+    "Apple M1 (Virtual)" CPU); (c) transport and decode budgets only.
+- **DECIDED (Adarsh, 2026-11-30) 7:** target 10 Hz at the dataset's real camera size.
+  Checked on 2026-11-30:
+  - **OPV2V, rate:** "The sensor data is streamed at 20 Hz and recorded at 10 Hz" (OPV2V
+    paper, §III-A, arXiv:2109.07644v5).
+  - **OPV2V, cameras:** "4x Camera | RGB, 800×600 resolution, 110° FOV" (same paper,
+    Table I); the project site says "4x Camera: 110° FOV, 800x600 resolution"
+    (https://mobility-lab.seas.ucla.edu/opv2v/, "Sensor Suites").
+  - **OPV2V, files:** one `camera0` PNG of the cluster copy of the OPV2V test split has an
+    800×600 IHDR header.
+  - **V2XSet, rate:** "We record LiDAR point clouds at 10 Hz" (V2X-ViT paper, Appendix C,
+    arXiv:2203.10638v3). The camera rate is not stated there: **unverified**.
+  - **V2XSet, cameras:** neither the V2X-ViT paper nor its README states a camera
+    resolution or count. One `camera0` PNG of the cluster copy of the V2XSet test split is
+    800×600 (from the file; not documented). One vehicle agent folder holds
+    `camera0`–`camera3`. Infrastructure cameras: **unverified**.
+  - So the target is 10 Hz with 800×600 cameras, 4 per vehicle. The fixture keeps its
+    160×120 default for quick local runs; the workflow defaults to 800×600.
 
 ## Consequences
 

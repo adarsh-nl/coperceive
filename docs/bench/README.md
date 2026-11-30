@@ -84,6 +84,15 @@ Read the renderer string before comparing runs: SwiftShader numbers measure the 
 - `0`: measured.
 - `3`: this machine cannot run it (no Playwright, no Chromium build, or no web bundle). The message says which and how to fix it.
 
+## Manual workflow: `viewer-bench`
+
+`.github/workflows/viewer-bench.yml` runs `viewer_bench.py --quick` on a GitHub runner, only when someone starts it from the Actions tab (`workflow_dispatch`). It never runs on push or pull request (ADR 0020, decision 1).
+
+- **Inputs:** the runner (`ubuntu-latest` or `macos-latest`) and the fixture's camera size (default `800x600`, OPV2V's documented camera size; ADR 0020, decision 7).
+- **Output:** the table goes to the job summary, and the JSON report and table to the `viewer-bench-<OS>` artifact.
+- **What it does not do:** assert any speed. Read `browser.renderer` before comparing runs: a runner without a GPU renders with SwiftShader.
+- **Hardware numbers:** these come from a run on Adarsh's Mac (`--headed` if headless Chromium gets no hardware WebGL there).
+
 ## Streaming benchmark: `scripts/bench/stream_bench.py`
 
 `--agents`, `--points` and `--cameras` set the scene's shape. Its report carries the same `machine` record. The default is 2 × 56 000 points with no cameras, and `--smoke` keeps that shape for `tests/test_stream_bench.py`. With cameras, the player also fetches every camera's image at the strip's thumbnail width each frame.
