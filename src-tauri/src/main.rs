@@ -230,7 +230,7 @@ fn bundle_python_args(app: &tauri::AppHandle) -> (std::path::PathBuf,) {
 
 fn run_bundle_python(app: &tauri::AppHandle, args: &[String]) -> Result<String, String> {
     let (python,) = bundle_python_args(app);
-    let output = std::process::Command::new(python)
+    let output = platform::python_command(&python)
         .args(["-m", "coperceive.cli", "bundle"])
         .args(args)
         .output()
