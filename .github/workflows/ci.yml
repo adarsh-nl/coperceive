@@ -1031,7 +1031,9 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb dbus-x11 imagemagick libfuse2 binutils
+          # Run 1 (ad8f0cf) had only xvfb/fuse: the loader exited 127 on a missing libEGL.so.1
+          # before any app code ran. A desktop has EGL/GL; install what desktop-linux has.
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libappindicator3-dev librsvg2-dev libegl1 libgl1 xvfb dbus-x11 imagemagick libfuse2 binutils
       - name: Download the published v0.1.1 AppImage
         env:
           GH_TOKEN: ${{ github.token }}
