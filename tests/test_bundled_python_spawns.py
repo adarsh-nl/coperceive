@@ -9,9 +9,9 @@ AppImage again. This test fails when a new direct spawn appears outside ``src/pl
 
 The rule, for ``src-tauri/src/**/*.rs`` outside ``src/platform/``:
 
-- ``Command::new(...)`` must name its program as a string literal, such as ``"/bin/sh"``
-  or ``"ssh"``. A variable could hold the bundled interpreter.
-- ``Command::new(...)`` and ``create_command(...)`` must not name a Python at all.
+- ``Command::new(...)`` and ``create_command(...)`` must name their program as a string
+  literal, such as ``"/bin/sh"`` or ``"ssh"``. A variable could hold the bundled interpreter.
+- Neither may name a Python at all.
 - A spawn that is not the bundled interpreter may opt out with a comment on the line before
   it: ``// spawn-guard: allowed (<reason>)``.
 """
@@ -52,8 +52,8 @@ def violations_in(text: str, name: str) -> list[str]:
         call, arg = match.group(1), match.group(2)
         if PYTHON_NAME.search(arg):
             found.append(f"{name}:{line_no}: {call}({arg}) names a Python")
-        elif call == "Command::new" and not _is_string_literal(arg):
-            found.append(f"{name}:{line_no}: Command::new({arg}) takes a variable program")
+        elif not _is_string_literal(arg):
+            found.append(f"{name}:{line_no}: {call}({arg}) takes a variable program")
     return found
 
 
@@ -84,11 +84,14 @@ def test_the_guard_catches_each_kind_of_direct_spawn() -> None:
     assert violations_in('let o = Command::new("python3").output();', "a.rs")
     assert violations_in("let c = crate::platform::create_command(py);", "a.rs")
     assert violations_in("let c = tokio::process::Command::new(interp);", "a.rs")
+    assert violations_in("let c = crate::platform::create_command(interp.to_str()?);", "a.rs")
 
 
 def test_the_guard_allows_literals_markers_and_comments() -> None:
     assert not violations_in('let o = std::process::Command::new("/bin/sh").arg("-c");', "a.rs")
-    assert not violations_in("let o = crate::platform::create_command(ssh_bin);", "a.rs")
+    assert not violations_in('let o = crate::platform::create_command("ssh");', "a.rs")
+    marked = "// spawn-guard: allowed (the ssh binary)\nlet c = create_command(&self.ssh_bin);"
+    assert not violations_in(marked, "a.rs")
     assert not violations_in("// let o = Command::new(python);", "a.rs")
     allowed = "// spawn-guard: allowed (system python3 mock)\nlet c = Command::new(python);"
     assert not violations_in(allowed, "a.rs")
