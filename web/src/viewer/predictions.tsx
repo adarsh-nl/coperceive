@@ -3,6 +3,7 @@ import PanelState from "../desktop/PanelState";
 import { sameEvalProtocol } from "../desktop/runPlan";
 import { PANEL_DEFINITIONS } from "../desktop/panelStates";
 import { COOPERATIVE_VIEWS, STATUS_CHIPS, STATUS_STYLES, STATUS_WORDS, type StatusChip } from "./predictionLayer";
+import { noiseLabel } from "./noiseLabel";
 import { outputKey, type CooperativeCounts, type CooperativeView, type RunInfo, type RunTag } from "./predictionTypes";
 
 const COOPERATIVE_WORDS: Record<CooperativeView, string> = {
@@ -122,6 +123,10 @@ export default function PredictionsBlock({
   // comparable ones and says plainly why the others are missing.
   const comparable = others.filter((item) => sameEvalProtocol(run?.config, item.config));
   const incompatible = others.filter((item) => !sameEvalProtocol(run?.config, item.config));
+  // What the checkpoint was trained with, beside an evaluation that applied no noise.
+  const noise = noiseLabel(run);
+  const compareRun = run?.evaluated ? comparable.find((item) => item.run_id === compareId) ?? null : null;
+  const compareNoise = noiseLabel(compareRun);
   const isDemoRun = (item: RunInfo) => item.run_id === "demo";
   const runLabel = (item: RunInfo) => {
     if (isDemoRun(item)) {
@@ -178,6 +183,8 @@ export default function PredictionsBlock({
             onChange={onRun}
           />
           {perturbationSummary(run) ? <p>Perturbation {perturbationSummary(run)}</p> : null}
+          {noise ? <p className="muted pred-noise">{noise}</p> : null}
+          {compareNoise ? <p className="muted pred-noise">B: {compareNoise}</p> : null}
           {run && !run.evaluated ? (
             <PanelState
               compact

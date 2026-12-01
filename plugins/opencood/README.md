@@ -56,6 +56,8 @@ wheelhouse, as for any plugin (compute nodes install nothing):
 The OpenCOOD environment (default conda name `opencood`) is built once on the login node,
 as `docs/models/opencood.md` describes; `coperceive model inspect opencood` prints the
 resolved interpreter.
+The worker runs under that environment's interpreter; the plugin's code supports
+Python 3.7 or newer (`requires-python >=3.7`).
 
 ## Run
 
