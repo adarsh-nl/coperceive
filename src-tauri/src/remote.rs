@@ -250,6 +250,7 @@ impl RemoteClient {
                     }
                 })?,
             None => {
+                // spawn-guard: allowed (the ssh binary, not the bundled interpreter)
                 let output = crate::platform::create_command(&self.ssh_bin)
                     .args(&ssh_args)
                     .output()
@@ -444,6 +445,7 @@ impl SshTunnel {
         let bin = ssh_bin.unwrap_or("ssh");
         let args = build_ssh_tunnel_command(alias, local_port, remote_ip, remote_port);
 
+        // spawn-guard: allowed (the ssh binary, not the bundled interpreter)
         let mut child = crate::platform::create_command(bin)
             .args(&args)
             .stdin(Stdio::null())

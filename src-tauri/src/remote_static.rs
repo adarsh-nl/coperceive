@@ -323,6 +323,7 @@ fn fetch_remote_manifest(
 ) -> Result<Option<String>, String> {
     validate_alias(alias)?;
     let _ = fs::remove_file(destination);
+    // spawn-guard: allowed (the scp binary, not the bundled interpreter)
     let output = crate::platform::create_command(scp)
         .args(["-q", "-p", "--"])
         .arg(format!("{alias}:{remote_rel}/{MANIFEST_NAME}"))
@@ -341,6 +342,7 @@ fn upload_static(alias: &str, local: &Path, remote_rel: &str, scp: &str) -> Resu
     validate_alias(alias)?;
     let source = format!("{}/.", local.display());
     let destination = format!("{alias}:{remote_rel}");
+    // spawn-guard: allowed (the scp binary, not the bundled interpreter)
     let output = crate::platform::create_command(scp)
         .args(["-r", "-q", "-p", "--"])
         .arg(&source)
