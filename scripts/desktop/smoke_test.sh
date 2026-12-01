@@ -918,7 +918,8 @@ python3 "${SCRIPT_DIR}/playback_metrics.py" poll \
     --port "${DEMO_CTRL_PORT}" \
     --secret "${DEMO_CTRL_SECRET}" \
     --polls 25 \
-    --interval 0.2 || exit 26
+    --interval 0.2 \
+    --warmup-polls 2 || exit 26
 
 DEMO_OUTCOME_LINE=$(grep "COPERCEIVE_DEMO_OUTCOME:" "${DEMO_STDOUT}" | tail -n 1 || echo "")
 if [ -z "${DEMO_OUTCOME_LINE}" ]; then
