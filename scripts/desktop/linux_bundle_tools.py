@@ -9,22 +9,31 @@ ureq 3, reports only 4xx and 5xx as errors. In CI run 46640294570 the AppRun
 download got status 618 and a 430-byte XML body; the bundler saved it as AppRun,
 and the AppImage shipped it as ``AppRun.wrapped``.
 
-``fetch`` puts the exact files the bundler would download into its tool cache
-first. Each one is downloaded once, with no retry, and accepted only on HTTP 200
-with the pinned size, SHA-256 and ELF/AppImage magic. ``prepare_tools`` skips a
-download when the file already exists. The appimagetool runtime, which the
-AppImage output plugin would also download, is pinned the same way and passed
-through ``LDAI_RUNTIME_FILE`` (``--runtime-file``).
+``fetch`` puts the files the bundler would download into its tool cache first.
+Each one is downloaded once, with no retry, and accepted only on exactly HTTP 200
+and the right ELF/AppImage magic. Beyond that there are two kinds of tool:
+
+- **Pinned** (tagged releases: AppRun from ``apprun-old``, linuxdeploy
+  ``07333c6``): the exact size and SHA-256.
+- **Type-checked** (``continuous`` releases: the AppImage output plugin and the
+  type-2 runtime): their upstreams rebuild these in place, so a hash pin breaks
+  the build every time they do. Instead the response must carry a
+  ``Content-Length`` equal to the bytes received, and the size must be within a
+  sane range. The SHA-256, size and source URL of the file used are logged, so
+  each build records what it got.
+
+``prepare_tools`` skips a download when the file already exists. The runtime,
+which the AppImage output plugin would also download, is passed through
+``LDAI_RUNTIME_FILE`` (``--runtime-file``).
 
 ``verify-build`` checks the build afterwards: its log shows no tool download and
 appimagetool ran with ``--runtime-file``, and the AppImage's ``AppRun.wrapped``
 is the pinned AppRun.
 
-Updating a pin: the bundler's own URLs and file names change with the Tauri CLI
-(``PINNED_FOR_TAURI_CLI``). The two ``continuous`` assets change whenever their
-upstream rebuilds them, and the build then fails here with the hash it got. Check
-the new asset (GitHub shows its SHA-256 on the release page), then update
-``sha256`` and ``size`` below in a reviewed PR.
+Updating: the bundler's own URLs and file names change with the Tauri CLI
+(``PINNED_FOR_TAURI_CLI``); check its ``prepare_tools`` and update the tools
+below in a reviewed PR. A pinned tool's ``sha256`` and ``size`` are GitHub's
+release-asset digest and size.
 """
 
 from __future__ import annotations
@@ -57,51 +66,74 @@ DOWNLOAD_TIMEOUT_S = 120
 
 @dataclass(frozen=True)
 class Tool:
-    """One file the AppImage build would otherwise download."""
+    """One file the AppImage build would otherwise download.
+
+    Either pinned (``sha256`` and ``size``) or type-checked (``size_range``).
+    """
 
     name: str  # file name in the tool cache
     url: str
-    sha256: str
-    size: int
     appimage: bool  # ELF with the AppImage type-2 magic, not only ELF
+    sha256: str | None = None
+    size: int | None = None
+    size_range: tuple[int, int] | None = None  # inclusive bytes, type-checked only
     # tauri-bundler zeroes the 3 magic bytes of its linuxdeploy copy after each
     # use (``dd ... seek=8 count=3``), so a cache that has been used once differs.
     bundler_zeroes_magic: bool = False
 
+    def __post_init__(self) -> None:
+        pinned = self.sha256 is not None and self.size is not None
+        checked = self.sha256 is None and self.size is None and self.size_range is not None
+        if pinned == checked or (pinned and self.size_range is not None):
+            raise ValueError(f"{self.name}: give sha256 and size, or size_range, not both")
+
+    @property
+    def pinned(self) -> bool:
+        return self.sha256 is not None
+
+
+MIB = 1024 * 1024
+
 
 TOOLS: tuple[Tool, ...] = (
+    # Tagged releases: pinned.
     Tool(
         name="AppRun-x86_64",
         url="https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64",
+        appimage=False,
         sha256="f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f",
         size=31552,
-        appimage=False,
     ),
     Tool(
         name="linuxdeploy-07333c6-x86_64.AppImage",
         url="https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage",
+        appimage=True,
         sha256="36a2d7e274d12e1050d0e9ecfe11d339ed54720b2bec464c286d53f8b07f5c62",
         size=19810808,
-        appimage=True,
         bundler_zeroes_magic=True,
     ),
+    # ``continuous`` releases: type-checked. Each range is generous around the
+    # sizes seen so far, and its floor is far above an error page (run
+    # 46640294570's body was 430 bytes); the magic check is what refuses one.
     Tool(
         name="linuxdeploy-plugin-appimage.AppImage",
         url="https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage",
-        sha256="49d6a17160675a6bd1781699aae6bdf7692d98552e02a3671d2183d10547842e",
-        size=16488952,
         appimage=True,
+        # 16,488,952 bytes when first pinned, 16,529,912 after the rebuild seen on
+        # 2026-12-01: it bundles appimagetool.
+        size_range=(1 * MIB, 100 * MIB),
     ),
     Tool(
         name="runtime-x86_64",
         url="https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64",
-        sha256="617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46",
-        size=944632,
         appimage=True,
+        # 944,632 bytes when first pinned: a small static ELF under 1 MiB, so its
+        # floor is lower than the plugin's.
+        size_range=(256 * 1024, 16 * MIB),
     ),
 )
 
-APPRUN = TOOLS[0]
+APPRUN = TOOLS[0]  # pinned: the after-build check compares AppRun.wrapped to it
 RUNTIME = TOOLS[3]
 
 # Lines that mean a bundling tool was downloaded during ``tauri build``.
@@ -135,9 +167,13 @@ def _where(url: str) -> str:
 
 
 def problems(tool: Tool, data: bytes) -> list[str]:
-    """Every way ``data`` differs from the pinned file; empty when it is the file."""
+    """Every check ``data`` fails for ``tool``; empty when it passes them all."""
     found: list[str] = []
-    if len(data) != tool.size:
+    if tool.size_range is not None:
+        low, high = tool.size_range
+        if not low <= len(data) <= high:
+            found.append(f"size {len(data)} bytes, expected {low} to {high}")
+    elif len(data) != tool.size:
         found.append(f"size {len(data)} bytes, expected {tool.size}")
     if not data.startswith(ELF_MAGIC):
         found.append("not an ELF file")
@@ -146,9 +182,18 @@ def problems(tool: Tool, data: bytes) -> list[str]:
     ):
         found.append("no AppImage type-2 magic at offset 8")
     digest = hashlib.sha256(data).hexdigest()
-    if digest != tool.sha256:
+    if tool.pinned and digest != tool.sha256:
         found.append(f"sha256 {digest}, expected {tool.sha256}")
     return found
+
+
+def _record(tool: Tool, data: bytes, source: str) -> str:
+    """The log line for a file the build will use."""
+    kind = "pinned" if tool.pinned else "type-checked, not hash-pinned"
+    return (
+        f"{tool.name}: sha256 {hashlib.sha256(data).hexdigest()}, {len(data)} bytes, "
+        f"from {source} ({kind})"
+    )
 
 
 def _cached_problems(tool: Tool, data: bytes) -> list[str]:
@@ -159,14 +204,15 @@ def _cached_problems(tool: Tool, data: bytes) -> list[str]:
     return problems(tool, data)
 
 
-def download(tool: Tool) -> bytes:
-    """One GET, no retry. Anything but HTTP 200 with the pinned bytes is an error."""
+def download(tool: Tool) -> tuple[bytes, str]:
+    """One GET, no retry; the body and where it came from. Anything else is an error."""
     request = urllib.request.Request(tool.url, headers={"User-Agent": "coperceive-ci"})
     try:
         with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT_S) as response:
             status = response.status
-            final = response.url
+            final: str = response.url
             content_type = response.headers.get("Content-Type", "?")
+            content_length = response.headers.get("Content-Length")
             data = response.read()
     except urllib.error.HTTPError as err:
         body = err.read() or b""
@@ -182,35 +228,39 @@ def download(tool: Tool) -> bytes:
             f"({content_type}, {len(data)} bytes): {_preview(data)!r}"
         )
     found = problems(tool, data)
+    if not tool.pinned and content_length != str(len(data)):
+        got = "no Content-Length" if content_length is None else f"Content-Length {content_length}"
+        found.insert(0, f"{got} for {len(data)} bytes received")
     if found:
         raise ToolError(
             f"{tool.name}: GET {tool.url} returned HTTP 200 from {_where(final)} "
             f"({content_type}), but {'; '.join(found)}. First bytes: {_preview(data)!r}"
         )
-    return data
+    return data, f"{tool.url} (served by {urllib.parse.urlsplit(final).netloc})"
 
 
 def fetch(tools: tuple[Tool, ...], dest: Path) -> list[str]:
-    """Place each verified tool in ``dest``; return one line per tool for the log."""
+    """Place each verified tool in ``dest``; return one log line per tool."""
     dest.mkdir(parents=True, exist_ok=True)
     report: list[str] = []
     for tool in tools:
         path = dest / tool.name
         if path.exists():
-            found = _cached_problems(tool, path.read_bytes())
+            data = path.read_bytes()
+            found = _cached_problems(tool, data)
             if found:
                 raise ToolError(
-                    f"{tool.name}: {path} is already there and is not the pinned file "
+                    f"{tool.name}: {path} is already there and fails its checks "
                     f"({'; '.join(found)}). The bundler would use it as it is. Remove it."
                 )
-            report.append(f"{tool.name}: already in {dest}, verified ({tool.sha256})")
+            report.append(_record(tool, data, f"{path}, already in place"))
             continue
-        data = download(tool)
+        data, source = download(tool)
         partial = path.with_name(path.name + ".partial")
         partial.write_bytes(data)
         partial.chmod(0o755)
         os.replace(partial, path)
-        report.append(f"{tool.name}: downloaded and verified ({tool.sha256})")
+        report.append(_record(tool, data, source))
     return report
 
 
@@ -234,6 +284,8 @@ def check_build_log(text: str) -> None:
 
 def check_apprun_wrapped(path: Path, expected: Tool = APPRUN) -> None:
     """The AppImage's ``AppRun.wrapped`` is the pinned AppRun, byte for byte."""
+    if not expected.pinned:
+        raise ValueError(f"{expected.name} is not pinned; AppRun.wrapped needs a pin")
     if path.is_symlink() or not path.is_file():
         raise ToolError(f"AppRun.wrapped is missing or not a regular file: {path}")
     found = problems(expected, path.read_bytes())

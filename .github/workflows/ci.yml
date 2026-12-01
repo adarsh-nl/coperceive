@@ -446,8 +446,11 @@ jobs:
         run: bash scripts/desktop/sync_version.sh
       - name: Fetch pinned AppImage bundling tools
         # The bundler would download these itself and keep whatever came back
-        # (run 46640294570 shipped an XML error body as AppRun). One attempt each,
-        # pinned SHA-256 and magic, or the job stops here.
+        # (CI run 46640294570 shipped an XML error body as AppRun). One attempt
+        # each: tagged tools must match their pinned SHA-256; the two `continuous`
+        # ones must be HTTP 200 with a matching Content-Length, a sane size and
+        # ELF/AppImage magic, and their SHA-256 is logged. Otherwise the job
+        # stops here.
         run: python3 scripts/desktop/linux_bundle_tools.py fetch --github-env "$GITHUB_ENV"
       - name: Build Tauri Desktop (AppImage and deb)
         run: |

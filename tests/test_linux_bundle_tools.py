@@ -4,9 +4,10 @@
 CI run 46640294570 shipped an AppImage whose ``AppRun.wrapped`` was a 430-byte XML
 body: the bundler saved an HTTP 618 response as AppRun.
 ``scripts/desktop/linux_bundle_tools.py`` puts verified copies where the bundler
-looks first, and checks the finished build. These tests pin that behaviour, the
-pins themselves and the workflow steps that use them. Nothing here downloads
-from the internet; the HTTP tests use a local server.
+looks first, and checks the finished build. Tagged tools are pinned by SHA-256;
+the ``continuous`` ones are type-checked and their hash logged. These tests pin
+that behaviour, the tool list and the workflow steps that use it. Nothing here
+downloads from the internet; the HTTP tests use a local server.
 """
 
 from __future__ import annotations
@@ -58,9 +59,11 @@ class _Server:
                 status, body = routes.get(self.path, (404, b"not found"))
                 self.send_response(status)
                 self.send_header("Content-Type", "application/octet-stream")
-                # A /cut/ path promises more bytes than it sends, then closes.
-                promised = len(body) + (100 if self.path.startswith("/cut/") else 0)
-                self.send_header("Content-Length", str(promised))
+                # A /cut/ path promises more bytes than it sends, then closes; a
+                # /nolen/ path sends no Content-Length (HTTP/1.0: body until close).
+                if not self.path.startswith("/nolen/"):
+                    promised = len(body) + (100 if self.path.startswith("/cut/") else 0)
+                    self.send_header("Content-Length", str(promised))
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -73,14 +76,22 @@ class _Server:
         self.thread.start()
 
     def tool(self, name: str, body: bytes, *, appimage: bool, **kw: object):  # noqa: ANN201
-        path = f"/{name}"
+        """A pinned tool whose pin is ``body``."""
         return lbt.Tool(
             name=name,
-            url=self.base + path,
+            url=f"{self.base}/{name}",
+            appimage=appimage,
             sha256=hashlib.sha256(body).hexdigest(),
             size=len(body),
-            appimage=appimage,
             **kw,
+        )
+
+    def checked(  # noqa: ANN201
+        self, name: str, *, appimage: bool = True, size_range: tuple[int, int] = (1024, 10**6)
+    ):
+        """A type-checked (``continuous``) tool: no hash, a size range."""
+        return lbt.Tool(
+            name=name, url=f"{self.base}/{name}", appimage=appimage, size_range=size_range
         )
 
     def close(self) -> None:
@@ -100,23 +111,26 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Server]:
 # --- fetch ------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "continuous"])
 def test_the_run_46640294570_response_is_refused_and_nothing_is_written(
-    server: _Server, tmp_path: Path
+    server: _Server, tmp_path: Path, pinned: bool
 ) -> None:
-    good = _elf(appimage=False)
-    tool = server.tool("AppRun-x86_64", good, appimage=False)
-    server.routes["/AppRun-x86_64"] = (618, XML_BODY)
+    name = "AppRun-x86_64" if pinned else "runtime-x86_64"
+    if pinned:
+        tool = server.tool(name, _elf(appimage=False), appimage=False)
+    else:
+        tool = server.checked(name)
+    server.routes[f"/{name}"] = (618, XML_BODY)
 
     with pytest.raises(lbt.ToolError) as err:
         lbt.fetch((tool,), tmp_path)
 
     message = str(err.value)
-    assert "AppRun-x86_64" in message
+    assert name in message
     assert "618" in message
     assert "<?xml" in message  # what came back is shown
-    assert not (tmp_path / "AppRun-x86_64").exists()
     assert list(tmp_path.iterdir()) == []
-    assert server.hits["/AppRun-x86_64"] == 1  # one attempt, no retry
+    assert server.hits[f"/{name}"] == 1  # one attempt, no retry
 
 
 @pytest.mark.parametrize(
@@ -128,7 +142,7 @@ def test_the_run_46640294570_response_is_refused_and_nothing_is_written(
         (_elf(appimage=True)[:-1], "size"),
     ],
 )
-def test_a_200_with_the_wrong_bytes_is_refused(
+def test_a_pinned_tool_with_the_wrong_bytes_is_refused(
     server: _Server, tmp_path: Path, body: bytes, reason: str
 ) -> None:
     tool = server.tool("linuxdeploy-x.AppImage", _elf(appimage=True), appimage=True)
@@ -153,11 +167,17 @@ def test_an_http_error_is_refused_after_one_attempt(
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "continuous"])
 def test_a_download_cut_short_is_a_clear_error_after_one_attempt(
-    server: _Server, tmp_path: Path
+    server: _Server, tmp_path: Path, pinned: bool
 ) -> None:
     body = _elf(appimage=True)
-    tool = replace(server.tool("runtime-x86_64", body, appimage=True), url=server.base + "/cut/rt")
+    tool = (
+        server.tool("runtime-x86_64", body, appimage=True)
+        if pinned
+        else server.checked("runtime-x86_64")
+    )
+    tool = replace(tool, url=server.base + "/cut/rt")
     server.routes["/cut/rt"] = (200, body)
 
     with pytest.raises(lbt.ToolError, match="runtime-x86_64: GET .* failed"):
@@ -166,12 +186,16 @@ def test_a_download_cut_short_is_a_clear_error_after_one_attempt(
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "continuous"])
 @pytest.mark.parametrize("status", [203, 206])
 def test_only_http_200_is_accepted_even_when_the_bytes_verify(
-    server: _Server, tmp_path: Path, status: int
+    server: _Server, tmp_path: Path, status: int, pinned: bool
 ) -> None:
-    body = _elf(appimage=False)
-    tool = server.tool("AppRun-x86_64", body, appimage=False)
+    body = _elf(appimage=not pinned)
+    if pinned:
+        tool = server.tool("AppRun-x86_64", body, appimage=False)
+    else:
+        tool = server.checked("AppRun-x86_64")
     server.routes["/AppRun-x86_64"] = (status, body)
 
     with pytest.raises(lbt.ToolError, match=f"returned HTTP {status}"):
@@ -179,8 +203,100 @@ def test_only_http_200_is_accepted_even_when_the_bytes_verify(
     assert list(tmp_path.iterdir()) == []
 
 
+def test_a_continuous_tool_with_a_new_hash_is_accepted_and_its_hash_logged(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Upstream rebuilt it: any hash is fine if the type checks pass, and it is logged."""
+    rebuilt = _elf(appimage=True, size=8192, fill=b"R")
+    tool = server.checked("linuxdeploy-plugin-appimage.AppImage")
+    server.routes["/linuxdeploy-plugin-appimage.AppImage"] = (200, rebuilt)
+
+    report = lbt.fetch((tool,), tmp_path)
+
+    placed = tmp_path / "linuxdeploy-plugin-appimage.AppImage"
+    assert placed.read_bytes() == rebuilt
+    assert placed.stat().st_mode & 0o111
+    assert report == [
+        f"linuxdeploy-plugin-appimage.AppImage: sha256 {hashlib.sha256(rebuilt).hexdigest()}, "
+        f"8192 bytes, from {tool.url} (served by {server.base[7:]}) "
+        "(type-checked, not hash-pinned)"
+    ]
+    assert server.hits["/linuxdeploy-plugin-appimage.AppImage"] == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "size_range", "reason"),
+    [
+        (XML_BODY.ljust(4096, b" "), (1024, 10**6), "not an ELF file"),
+        (_elf(appimage=False), (1024, 10**6), "no AppImage type-2 magic"),
+        (_elf(appimage=True, size=2048), (4096, 10**6), "size 2048 bytes, expected 4096 to"),
+        (_elf(appimage=True, size=8192), (1024, 4096), "size 8192 bytes, expected 1024 to 4096"),
+    ],
+)
+def test_a_continuous_tool_that_fails_a_type_check_is_refused(
+    server: _Server, tmp_path: Path, body: bytes, size_range: tuple[int, int], reason: str
+) -> None:
+    tool = server.checked("runtime-x86_64", size_range=size_range)
+    server.routes["/runtime-x86_64"] = (200, body)
+
+    with pytest.raises(lbt.ToolError, match=re.escape(reason)):
+        lbt.fetch((tool,), tmp_path)
+    assert list(tmp_path.iterdir()) == []
+    assert server.hits["/runtime-x86_64"] == 1
+
+
+def test_a_continuous_tool_without_a_content_length_is_refused(
+    server: _Server, tmp_path: Path
+) -> None:
+    tool = replace(server.checked("runtime-x86_64"), url=server.base + "/nolen/rt")
+    server.routes["/nolen/rt"] = (200, _elf(appimage=True))
+
+    with pytest.raises(lbt.ToolError, match="no Content-Length for 4096 bytes received"):
+        lbt.fetch((tool,), tmp_path)
+    assert list(tmp_path.iterdir()) == []
+    assert server.hits["/nolen/rt"] == 1
+
+
+def test_a_continuous_tool_already_in_place_is_type_checked_and_logged(
+    server: _Server, tmp_path: Path
+) -> None:
+    body = _elf(appimage=True)
+    tool = server.checked("runtime-x86_64")
+    (tmp_path / "runtime-x86_64").write_bytes(body)
+    assert lbt.fetch((tool,), tmp_path) == [
+        f"runtime-x86_64: sha256 {hashlib.sha256(body).hexdigest()}, 4096 bytes, "
+        f"from {tmp_path / 'runtime-x86_64'}, already in place (type-checked, not hash-pinned)"
+    ]
+
+    (tmp_path / "runtime-x86_64").write_bytes(XML_BODY)
+    with pytest.raises(lbt.ToolError, match="already there and fails its checks"):
+        lbt.fetch((tool,), tmp_path)
+    assert server.hits == {}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"sha256": "0" * 64},  # no size
+        {"size": 1},  # no hash
+        {},  # neither
+        {"sha256": "0" * 64, "size": 1, "size_range": (1, 2)},  # both kinds
+        {"size": 1, "size_range": (1, 2)},
+    ],
+)
+def test_a_tool_is_either_pinned_or_type_checked(fields: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="sha256 and size, or size_range"):
+        lbt.Tool(name="x", url="https://x", appimage=True, **fields)  # pyright: ignore[reportArgumentType]
+
+
 def test_an_unreachable_host_is_a_clear_error(tmp_path: Path) -> None:
-    tool = lbt.Tool("AppRun-x86_64", "http://127.0.0.1:9/AppRun", "0" * 64, 1, False)
+    tool = lbt.Tool(
+        name="AppRun-x86_64",
+        url="http://127.0.0.1:9/AppRun",
+        appimage=False,
+        sha256="0" * 64,
+        size=1,
+    )
     with pytest.raises(lbt.ToolError, match="AppRun-x86_64: GET http://127.0.0.1:9/AppRun failed"):
         lbt.fetch((tool,), tmp_path)
 
@@ -206,7 +322,13 @@ def test_the_pinned_files_are_placed_executable_under_the_bundler_names(
         "AppRun-x86_64",
         "linuxdeploy-07333c6-x86_64.AppImage",
     ]
-    assert all("downloaded and verified" in line for line in report)
+    assert report == [
+        f"AppRun-x86_64: sha256 {hashlib.sha256(apprun).hexdigest()}, {len(apprun)} bytes, "
+        f"from {server.base}/AppRun-x86_64 (served by {server.base[7:]}) (pinned)",
+        f"linuxdeploy-07333c6-x86_64.AppImage: sha256 {hashlib.sha256(linuxdeploy).hexdigest()}, "
+        f"{len(linuxdeploy)} bytes, from {server.base}/linuxdeploy-07333c6-x86_64.AppImage "
+        f"(served by {server.base[7:]}) (pinned)",
+    ]
 
 
 def test_a_verified_file_already_in_place_is_not_downloaded_again(
@@ -216,7 +338,7 @@ def test_a_verified_file_already_in_place_is_not_downloaded_again(
     tool = server.tool("AppRun-x86_64", body, appimage=False)
     (tmp_path / "AppRun-x86_64").write_bytes(body)
 
-    assert "already in" in lbt.fetch((tool,), tmp_path)[0]
+    assert "already in place (pinned)" in lbt.fetch((tool,), tmp_path)[0]
     assert server.hits == {}
 
 
@@ -233,7 +355,7 @@ def test_linuxdeploy_after_the_bundler_zeroed_its_magic_still_verifies(
     # Only that patch: any other tool with zeroed magic is refused.
     other = replace(tool, name="plugin.AppImage", bundler_zeroes_magic=False)
     (tmp_path / "plugin.AppImage").write_bytes(body[:8] + b"\0\0\0" + body[11:])
-    with pytest.raises(lbt.ToolError, match="already there and is not the pinned file"):
+    with pytest.raises(lbt.ToolError, match="already there and fails its checks"):
         lbt.fetch((other,), tmp_path)
 
 
@@ -253,7 +375,17 @@ def test_fetch_exports_the_runtime_for_appimagetool(
     server: _Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bodies = {t.name: _elf(appimage=t.appimage) for t in lbt.TOOLS}
-    tools = tuple(server.tool(t.name, bodies[t.name], appimage=t.appimage) for t in lbt.TOOLS)
+    tools = tuple(
+        server.tool(
+            t.name,
+            bodies[t.name],
+            appimage=t.appimage,
+            bundler_zeroes_magic=t.bundler_zeroes_magic,
+        )
+        if t.pinned
+        else server.checked(t.name)
+        for t in lbt.TOOLS
+    )
     for name, body in bodies.items():
         server.routes[f"/{name}"] = (200, body)
     monkeypatch.setattr(lbt, "TOOLS", tools)
@@ -335,7 +467,13 @@ def test_an_empty_or_partial_build_log_fails(text: str) -> None:
 
 def test_apprun_wrapped_must_be_the_pinned_apprun(tmp_path: Path) -> None:
     good = _elf(appimage=False)
-    pin = lbt.Tool("AppRun-x86_64", "https://x", hashlib.sha256(good).hexdigest(), len(good), False)
+    pin = lbt.Tool(
+        name="AppRun-x86_64",
+        url="https://x",
+        appimage=False,
+        sha256=hashlib.sha256(good).hexdigest(),
+        size=len(good),
+    )
     wrapped = tmp_path / "AppRun.wrapped"
 
     wrapped.write_bytes(good)
@@ -351,6 +489,12 @@ def test_apprun_wrapped_must_be_the_pinned_apprun(tmp_path: Path) -> None:
     with pytest.raises(lbt.ToolError, match="not a regular file"):
         lbt.check_apprun_wrapped(wrapped, pin)
 
+    # AppRun is a tagged tool: its check is never relaxed to a type check.
+    with pytest.raises(ValueError, match="not pinned"):
+        lbt.check_apprun_wrapped(
+            tmp_path / "target", replace(pin, sha256=None, size=None, size_range=(1, 10**6))
+        )
+
 
 def test_a_file_that_is_not_an_appimage_is_refused(tmp_path: Path) -> None:
     fake = tmp_path / "Coperceive.AppImage"
@@ -362,7 +506,7 @@ def test_a_file_that_is_not_an_appimage_is_refused(tmp_path: Path) -> None:
 # --- the pins ------------------------------------------------------------------
 
 
-def test_the_pins_are_complete_and_well_formed() -> None:
+def test_tagged_tools_are_pinned_and_continuous_ones_type_checked() -> None:
     names = [t.name for t in lbt.TOOLS]
     assert names == [
         "AppRun-x86_64",
@@ -370,10 +514,27 @@ def test_the_pins_are_complete_and_well_formed() -> None:
         "linuxdeploy-plugin-appimage.AppImage",
         "runtime-x86_64",
     ]
+    assert [t.name for t in lbt.TOOLS if t.pinned] == names[:2]
     for tool in lbt.TOOLS:
-        assert re.fullmatch(r"[0-9a-f]{64}", tool.sha256), tool.name
         assert tool.url.startswith("https://github.com/"), tool.name
-        assert tool.size > 0
+        # Only a release that is rebuilt in place goes without a hash pin.
+        assert tool.pinned == ("/releases/download/continuous/" not in tool.url), tool.name
+        if tool.pinned:
+            assert re.fullmatch(r"[0-9a-f]{64}", tool.sha256 or ""), tool.name
+            assert tool.size and tool.size > 0
+        else:
+            assert tool.size_range is not None
+            low, high = tool.size_range
+            # Far above an error page (run 46640294570's was 430 bytes), below a runaway.
+            assert 64 * 1024 <= low < high <= 100 * lbt.MIB, tool.name
+    # Sizes seen so far: when first pinned, and the plugin after the rebuild seen on 2026-12-01.
+    seen = {
+        "linuxdeploy-plugin-appimage.AppImage": (16_488_952, 16_529_912),
+        "runtime-x86_64": (944_632,),
+    }
+    for tool in lbt.TOOLS:
+        for size in seen.get(tool.name, ()):
+            assert tool.size_range and tool.size_range[0] <= size <= tool.size_range[1]
     assert [t.name for t in lbt.TOOLS if t.bundler_zeroes_magic] == [
         "linuxdeploy-07333c6-x86_64.AppImage"
     ]
