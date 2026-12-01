@@ -165,14 +165,14 @@ def download(tool: Tool) -> bytes:
     try:
         with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT_S) as response:
             status = response.status
-            final = response.geturl()
+            final = response.url
             content_type = response.headers.get("Content-Type", "?")
             data = response.read()
     except urllib.error.HTTPError as err:
         body = err.read() or b""
         raise ToolError(
             f"{tool.name}: GET {tool.url} returned HTTP {err.code} from "
-            f"{_where(err.geturl() or tool.url)} ({len(body)} bytes): {_preview(body)!r}"
+            f"{_where(err.url or tool.url)} ({len(body)} bytes): {_preview(body)!r}"
         ) from err
     except (urllib.error.URLError, http.client.HTTPException, OSError) as err:
         raise ToolError(f"{tool.name}: GET {tool.url} failed: {err}") from err
@@ -270,7 +270,9 @@ def check_appimage(appimage: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description="Pinned, verified AppImage bundling tools for the Linux build."
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     fetch_cmd = sub.add_parser("fetch", help="place the pinned tools in the bundler's cache")
     fetch_cmd.add_argument("--dest", type=Path, default=None)
