@@ -174,9 +174,9 @@ def test_a_tag_that_is_not_a_version_is_refused(tmp_path: Path) -> None:
 def test_an_untagged_build_reports_the_pyproject_version(tmp_path: Path) -> None:
     """A build that is not at a tag says pyproject's version; one tag on HEAD is that tag."""
     work = _checkout(tmp_path)
-    assert _synced_version(work) == "0.1.1"
-    one_tag = _checkout(tmp_path / "tagged", "v0.1.2")
-    assert _synced_version(one_tag) == "0.1.2"
+    assert _synced_version(work) == "0.1.2"
+    one_tag = _checkout(tmp_path / "tagged", "v0.1.3")
+    assert _synced_version(one_tag) == "0.1.3"
 
 
 def test_the_app_polls_the_file_the_release_uploads() -> None:
@@ -253,3 +253,22 @@ def test_the_release_builds_run_install_and_smoke_checks_on_all_three_oses() -> 
     assert "scripts/desktop/smoke_test_linux.sh" in linux
     assert "dpkg -r" in linux
     assert linux.index("smoke_test_linux.sh") < linux.index("actions/upload-artifact@v4")
+
+
+def _appimage_smoke_order(job: str) -> None:
+    """The job smoke-tests the .AppImage itself, after the .deb is removed, before upload."""
+    step = job.index("- name: Run Linux Smoke Test on the AppImage")
+    body = job[step : job.index("- ", step + 2)]
+    assert "*.AppImage" in body
+    assert 'smoke_test_linux.sh "${APPIMAGE_ABS}"' in body
+    assert "xvfb-run" in body
+    assert job.index("dpkg -r") < step < job.index("actions/upload-artifact@v4")
+
+
+def test_the_release_and_ci_linux_jobs_smoke_test_the_appimage() -> None:
+    release = RELEASE_YML.read_text()
+    _appimage_smoke_order(
+        release[release.index("  build-linux:") : release.index("  publish-release:")]
+    )
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    _appimage_smoke_order(ci[ci.index("  desktop-linux:") : ci.index("  desktop-windows:")])

@@ -284,6 +284,7 @@ pub fn run_local_command(
     stdin: Option<&str>,
 ) -> std::io::Result<CommandResult> {
     ensure_control_dir();
+    // spawn-guard: allowed (the ssh binary, not the bundled interpreter)
     let mut child = crate::platform::create_command(bin)
         .args(args)
         .stdin(if stdin.is_some() {

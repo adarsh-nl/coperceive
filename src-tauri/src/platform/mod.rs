@@ -88,11 +88,54 @@ pub fn resolve_bundled_python_for_layout(
 
 /// Builds a `Command` for invoking Python with `PYTHONSAFEPATH=1` so the
 /// process's working directory cannot shadow the bundled `coperceive` package
-/// (for example when launched from a source checkout whose web bundle is unbuilt).
+/// (for example when launched from a source checkout whose web bundle is unbuilt),
+/// and strips `PYTHONHOME`/`PYTHONPATH` so AppImage wrappers (`linuxdeploy`
+/// `AppRun.wrapped`) cannot hijack the bundled interpreter's stdlib (`encodings`).
 pub fn python_command(python_bin: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut cmd = std::process::Command::new(python_bin);
     cmd.env("PYTHONSAFEPATH", "1");
+    cmd.env_remove("PYTHONHOME");
+    cmd.env_remove("PYTHONPATH");
     cmd
+}
+
+/// The variables linuxdeploy's AppImage launcher (`AppRun.wrapped`) exports for a Python it
+/// does not ship. Inherited by any child, they point a Python's stdlib at the image
+/// (`No module named 'encodings'`): the bundled interpreter, and also a system Python that a
+/// child starts, such as an ssh `ProxyCommand`.
+pub const APPIMAGE_PYTHON_VARS: [&str; 2] = ["PYTHONHOME", "PYTHONPATH"];
+
+/// Which of [`APPIMAGE_PYTHON_VARS`] to clear, given an environment lookup: those that are
+/// set, and only when the process runs from an AppImage (`APPIMAGE` or `APPDIR` set by the
+/// AppImage runtime). Outside an AppImage a user's own `PYTHONHOME`/`PYTHONPATH` are left
+/// alone for every child but the bundled interpreter, which `python_command` still strips.
+pub fn appimage_python_vars_to_clear(
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<&'static str> {
+    if get("APPIMAGE").is_none() && get("APPDIR").is_none() {
+        return Vec::new();
+    }
+    APPIMAGE_PYTHON_VARS
+        .into_iter()
+        .filter(|name| get(name).is_some())
+        .collect()
+}
+
+/// Removes the AppImage launcher's `PYTHONHOME`/`PYTHONPATH` from this process's environment,
+/// so no child inherits them. Returns the names removed.
+///
+/// Call it as the first statement of `main()`, before any thread or async runtime exists.
+/// `std::env::remove_var` is not thread-safe on Unix: libc's `unsetenv` races with a
+/// concurrent `getenv` in another thread. At that point the process is single-threaded, so
+/// nothing can read the environment while it changes. This crate is edition 2021, where
+/// `remove_var` is a safe function; edition 2024 marks it `unsafe` for exactly this reason,
+/// and moving to 2024 needs an `unsafe` block here justified by the same single-thread rule.
+pub fn clear_appimage_python_env() -> Vec<&'static str> {
+    let names = appimage_python_vars_to_clear(|name| std::env::var_os(name));
+    for name in &names {
+        std::env::remove_var(name);
+    }
+    names
 }
 
 /// Resolves the bundled Python interpreter for the current OS layout.
@@ -203,6 +246,43 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> {
+        let owned: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |name| {
+            owned
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| std::ffi::OsString::from(v))
+        }
+    }
+
+    #[test]
+    fn appimage_python_vars_are_cleared_only_inside_an_appimage() {
+        let launcher = [
+            ("PYTHONHOME", "/tmp/.mount_Coper/usr/"),
+            ("PYTHONPATH", "/tmp/.mount_Coper/usr/share/pyshared/:"),
+        ];
+        // Outside an AppImage a user's own settings are kept.
+        assert!(appimage_python_vars_to_clear(env_of(&launcher)).is_empty());
+        // The AppImage runtime sets APPIMAGE (and APPDIR); either one is enough.
+        for marker in ["APPIMAGE", "APPDIR"] {
+            let mut env = launcher.to_vec();
+            env.push((marker, "/home/u/Coperceive.AppImage"));
+            assert_eq!(
+                appimage_python_vars_to_clear(env_of(&env)),
+                vec!["PYTHONHOME", "PYTHONPATH"],
+                "{marker}"
+            );
+        }
+        // Only the variables that are set are removed.
+        let only_home = [("APPIMAGE", "/a"), ("PYTHONHOME", "/tmp/.mount_Coper/usr/")];
+        assert_eq!(appimage_python_vars_to_clear(env_of(&only_home)), vec!["PYTHONHOME"]);
+        assert!(appimage_python_vars_to_clear(env_of(&[("APPIMAGE", "/a")])).is_empty());
+    }
+
     #[test]
     fn python_command_sets_safe_path_env_and_avoids_cwd_shadowing() {
         let cmd = python_command("python3");
@@ -210,6 +290,16 @@ mod tests {
             .get_envs()
             .any(|(k, v)| k == "PYTHONSAFEPATH" && v == Some(std::ffi::OsStr::new("1")));
         assert!(has_safe_path, "python_command must set PYTHONSAFEPATH=1");
+        let removes_pythonhome = cmd
+            .get_envs()
+            .any(|(k, v)| k == "PYTHONHOME" && v.is_none());
+        let removes_pythonpath = cmd
+            .get_envs()
+            .any(|(k, v)| k == "PYTHONPATH" && v.is_none());
+        assert!(
+            removes_pythonhome && removes_pythonpath,
+            "python_command must clear inherited PYTHONHOME and PYTHONPATH"
+        );
 
         // When a Python 3.11+ interpreter is available on PATH (always true in
         // CI and bundled environments), confirm cwd packages are not shadowed.
