@@ -28,6 +28,7 @@ ERROR_CODES = frozenset(
     {"unsupported", "configure_failed", "frame_failed", "cancelled", "bad_message", "internal"}
 )
 POINT_LAYOUTS = frozenset({"xyzi_f32le"})
+NoiseValue = bool | int | float | str
 _MD5 = re.compile(r"^[0-9a-f]{32}$")  # hello.environment.checkpoint_md5 (Adarsh, 2026-10-18)
 
 PoseJson = Mapping[str, object]
@@ -90,6 +91,14 @@ class Configured:
     # Optional (Adarsh, 2026-10-19): what the child measured while setting the scene up, in
     # seconds, e.g. {conversion_s, inference_s}; absent when it measured nothing.
     timings: Mapping[str, float] = field(default_factory=lambda: {})
+    # Optional: the noise the child applies at evaluation ("none" for a noise-free run);
+    # None when the child did not say.
+    eval_noise: str | None = None
+    # Optional: what the checkpoint was trained with, a flat object of scalars (e.g. the
+    # OpenCOOD ``wild_setting`` allow-list), or null when the child reports that it knows of
+    # none. ``trained_with_noise_reported`` tells an explicit null from an absent key.
+    trained_with_noise: Mapping[str, NoiseValue] | None = None
+    trained_with_noise_reported: bool = False
 
 
 @dataclass(frozen=True)
@@ -229,6 +238,11 @@ def _fields(message: Message) -> dict[str, object]:
         out_c: dict[str, object] = {"scene_id": message.scene_id}
         if message.timings:
             out_c["timings"] = dict(message.timings)
+        if message.eval_noise is not None:
+            out_c["eval_noise"] = message.eval_noise
+        if message.trained_with_noise_reported or message.trained_with_noise is not None:
+            noise = message.trained_with_noise
+            out_c["trained_with_noise"] = dict(noise) if noise is not None else None
         return out_c
     if isinstance(message, Frame):
         return {
@@ -487,7 +501,32 @@ def _configured(node: _Obj) -> Configured:
             if value < 0:
                 raise ProtocolError(f"{raw.at(key)}: expected a non-negative number")
             timings[key] = value
-    return Configured(scene_id=node.str("scene_id"), timings=timings)
+    eval_noise = node.payload.get("eval_noise")
+    if eval_noise is not None and not isinstance(eval_noise, str):
+        raise ProtocolError(f"{node.at('eval_noise')}: expected a string or null")
+    reported = "trained_with_noise" in node.payload
+    return Configured(
+        scene_id=node.str("scene_id"),
+        timings=timings,
+        eval_noise=eval_noise,
+        trained_with_noise=_noise_map(node, "trained_with_noise"),
+        trained_with_noise_reported=reported,
+    )
+
+
+def _noise_map(node: _Obj, key: str) -> dict[str, NoiseValue] | None:
+    """A null or a flat object whose values are booleans, finite numbers or strings."""
+    raw = node.obj(key, optional=True)
+    if raw is None:
+        return None
+    out: dict[str, NoiseValue] = {}
+    for name, value in raw.payload.items():
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ProtocolError(f"{raw.at(name)}: expected a finite number")
+        if not isinstance(value, (bool, int, float, str)):
+            raise ProtocolError(f"{raw.at(name)}: expected a boolean, number or string")
+        out[name] = value
+    return out
 
 
 def _frame(node: _Obj) -> Frame:
@@ -652,6 +691,7 @@ __all__ = [
     "ImageInput",
     "LineReader",
     "Message",
+    "NoiseValue",
     "PointsInput",
     "Progress",
     "ProtocolError",

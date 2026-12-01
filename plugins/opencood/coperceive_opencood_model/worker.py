@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import traceback
+from typing import Any, cast
 
 import opencood_batch as batch
 import opencood_checkpoint as checkpoint
@@ -39,7 +40,12 @@ MODELS = ("cobevt-lidar-v2xset",)
 DEFAULT_CATEGORY = "vehicle"  # the V2XSet/OPV2V releases annotate vehicles only
 
 
-def _emit(payload: dict) -> None:
+def _mapping(value: object) -> dict[str, Any] | None:
+    """``value`` as a JSON object (str keys), or ``None``; typed for the checks below."""
+    return cast("dict[str, Any]", value) if isinstance(value, dict) else None
+
+
+def _emit(payload: dict[str, Any]) -> None:
     payload.setdefault("protocol", PROTOCOL)
     sys.stdout.write(json.dumps(payload, allow_nan=False) + "\n")
     sys.stdout.flush()
@@ -62,33 +68,34 @@ def _md5_of(path: str) -> str:
     return checkpoint.md5_of(path)
 
 
-def _option(message: dict, key: str, default: object = "") -> object:
-    options = message.get("options")
-    if not isinstance(options, dict):
+def _option(message: dict[str, Any], key: str, default: object = "") -> object:
+    options = _mapping(message.get("options"))
+    if options is None:
         return default
-    value = options.get(key, default)
+    value: object = options.get(key, default)
     return default if value is None else value
 
 
-def _bool_option(message: dict, key: str, default: bool = False) -> bool:
+def _bool_option(message: dict[str, Any], key: str, default: bool = False) -> bool:
     """A boolean option value from configure; anything that is not a bool falls back."""
     value = _option(message, key, default)
     return value if isinstance(value, bool) else default
 
 
-def _positive_int_option(message: dict, key: str, default: int) -> int:
+def _positive_int_option(message: dict[str, Any], key: str, default: int) -> int:
     """A positive integer option value from configure; anything else falls back."""
     value = _option(message, key, default)
     if isinstance(value, bool):
         return default
+    number: Any = value  # int() decides; anything it refuses falls back below
     try:
-        parsed = int(value)
+        parsed = int(number)
     except (TypeError, ValueError):
         return default
     return parsed if parsed > 0 else default
 
 
-def _score_threshold(message: dict) -> float:
+def _score_threshold(message: dict[str, Any]) -> float:
     """``score_threshold`` from configure: a negative value (or absent) means the config's own.
 
     ``0`` is a real override (drop boxes below score 0, like the checkpoint config can), so
@@ -97,8 +104,9 @@ def _score_threshold(message: dict) -> float:
     value = _option(message, "score_threshold", -1.0)
     if isinstance(value, bool):
         return -1.0
+    number: Any = value  # float() decides; anything it refuses falls back below
     try:
-        return float(value)
+        return float(number)
     except (TypeError, ValueError):
         return -1.0
 
@@ -108,8 +116,9 @@ def _as_str_list(value: object) -> list[dict[str, str]]:
     if not isinstance(value, list):
         return []
     out: list[dict[str, str]] = []
-    for item in value:
-        if isinstance(item, dict):
+    for entry in cast("list[object]", value):
+        item = _mapping(entry)
+        if item is not None:
             agent_id = item.get("agent_id")
             agent_type = item.get("agent_type")
             if isinstance(agent_id, str) and agent_id:
@@ -198,10 +207,12 @@ class Worker:
             except ValueError:
                 _error(None, "bad_message", "not JSON")
                 continue
-            if not isinstance(message, dict):
+            parsed = _mapping(message)
+            if parsed is None:
                 _error(None, "bad_message", "a protocol line is a JSON object")
                 continue
-            kind = message.get("type")
+            message = parsed
+            kind: object = message.get("type")
             if kind == "configure":
                 self._configure(message)
             elif kind == "frame":
@@ -216,7 +227,7 @@ class Worker:
 
     # -- configure -----------------------------------------------------------------------
 
-    def _configure(self, message: dict) -> None:
+    def _configure(self, message: dict[str, Any]) -> None:
         if message.get("model") != self.model:
             _error(None, "unsupported", f"this worker serves {self.model}")
             return
@@ -229,11 +240,9 @@ class Worker:
         except ValueError as exc:
             _error(None, "unsupported", str(exc))
             return
-        sensors = message.get("sensors")
-        if not any(
-            isinstance(sensor, dict) and sensor.get("modality") == "lidar"
-            for sensor in (sensors if isinstance(sensors, list) else [])
-        ):
+        sensors: object = message.get("sensors")
+        listed = cast("list[object]", sensors) if isinstance(sensors, list) else []
+        if not any((_mapping(sensor) or {}).get("modality") == "lidar" for sensor in listed):
             _error(None, "unsupported", "this scene has no lidar sensor")
             return
         self.sensors = sensors
@@ -267,7 +276,14 @@ class Worker:
         ) as exc:
             _error(None, "configure_failed", f"{type(exc).__name__}: {exc}")
             return
-        configured: dict = {"type": "configured", "scene_id": message.get("scene_id")}
+        configured: dict[str, Any] = {
+            "type": "configured",
+            "scene_id": message.get("scene_id"),
+            # Frames go out with time_delay 0 and an identity spatial correction: no noise is
+            # applied at evaluation. What the checkpoint was trained with is only recorded.
+            "eval_noise": "none",
+            "trained_with_noise": getattr(self.engine, "trained_with_noise", None),
+        }
         timings: dict[str, float] = {}
         if self._pending_conversion_s > 0.0:
             timings["conversion_s"] = round(self._pending_conversion_s, 3)
@@ -279,7 +295,7 @@ class Worker:
             configured["timings"] = timings
         _emit(configured)
 
-    def _load_engine(self, message: dict, option_path: str) -> None:
+    def _load_engine(self, message: dict[str, Any], option_path: str) -> None:
         work_dir = str(message.get("work_dir") or os.environ.get("COPERCEIVE_MODEL_WORK") or "")
         if not work_dir:
             # No "." fallback: the extraction and the engine's scratch roots go here, and a
@@ -334,7 +350,7 @@ class Worker:
 
     # -- frames --------------------------------------------------------------------------
 
-    def _frame(self, message: dict) -> None:
+    def _frame(self, message: dict[str, Any]) -> None:
         frame_id = message.get("id")
         try:
             boxes = self._answer(message)
@@ -350,16 +366,15 @@ class Worker:
             return
         _emit({"type": "result", "id": frame_id, "boxes": boxes})
 
-    def _answer(self, message: dict) -> list[dict]:
+    def _answer(self, message: dict[str, Any]) -> list[dict[str, Any]]:
         if self.engine is None or self.ego is None:
             raise engine.EngineError("frame before a successful configure")
-        poses = message.get("poses")
-        if not isinstance(poses, dict):
-            poses = {}
+        poses = _mapping(message.get("poses")) or {}
         points_by_agent: dict[str, tuple[str, str, int, str]] = {}
-        points = message.get("points")
-        for item in points if isinstance(points, list) else []:
-            if not isinstance(item, dict):
+        points: object = message.get("points")
+        for entry in cast("list[object]", points) if isinstance(points, list) else []:
+            item = _mapping(entry)
+            if item is None:
                 continue
             agent_id = item.get("agent_id")
             path = item.get("path")
@@ -376,7 +391,8 @@ class Worker:
                 int(count) if isinstance(count, int) else 0,
                 str(layout or ""),
             )
-        base_data = batch.build_base_data(
+        # point_reader is an unannotated test seam in opencood_batch, so pyright sees it unknown.
+        base_data = batch.build_base_data(  # pyright: ignore[reportUnknownMemberType]
             agents=self.agents,
             sensors=self.sensors,
             poses=poses,
@@ -399,7 +415,7 @@ class Worker:
         if ego_pose is None:
             raise engine.EngineError(f"frame has no pose for the ego agent {self.ego!r}")
         source = self.source
-        boxes: list[dict] = []
+        boxes: list[dict[str, Any]] = []
         for prediction in predictions:
             score = prediction.get("score")
             if not isinstance(score, (int, float)):

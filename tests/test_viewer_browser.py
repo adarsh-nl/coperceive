@@ -2150,3 +2150,93 @@ def test_the_stage_chips_say_the_view_and_the_frame(session: _Session) -> None:
     assert page.locator(".frame-pill").inner_text().endswith(" m")
     assert page.locator(".scale-bar").is_visible()
     assert _viewpoints(session)[0] == "Orbit"
+
+
+NOISE_RUN = "trained-noisy"
+NOISE_LABEL = "noise-free (trained with delay + location noise)"
+
+
+@pytest.fixture
+def noise_viewer_url(tmp_path: Path) -> Iterator[str]:
+    """The usual roots plus a second evaluated run whose ``run.json`` says the plugin sent
+    every frame noise-free (``eval_noise``) for a checkpoint trained with delay and
+    location noise (``trained_with_noise``). Its own server, so the module's runs stay as
+    the other tests expect them."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    scenes, maps, predictions = _write_roots(tmp_path)
+    meta, boxes = synthetic_predictions(_full_scene())
+    provenance: dict[str, object] = {
+        "eval_noise": "none",
+        "trained_with_noise": {
+            "async": True,
+            "async_mode": "sim",
+            "async_overhead": 100,
+            "loc_err": True,
+            "xyz_std": 0.2,
+            "ryp_std": 0.2,
+            "seed": 25,
+        },
+    }
+    noisy = replace(meta, run_id=NOISE_RUN, provenance=provenance)
+    write_run(predictions, NOISE_RUN, noisy, tuple(replace(b, scene_id=SCENE_FULL) for b in boxes))
+    report = evaluate_run(
+        scenes, predictions, NOISE_RUN, DEFAULT_CONFIG, created_utc="2026-10-17T00:00:00Z"
+    )
+    assert report.evaluated == (SCENE_FULL,), report
+    app = create_app(root=scenes, token=None, maps=maps, predictions=predictions, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-noise-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def test_a_noise_free_run_of_a_noisy_checkpoint_says_so(
+    browser: Browser, noise_viewer_url: str
+) -> None:
+    """A run evaluated noise-free with a checkpoint trained with delay and location noise
+    gets one muted line in the Predictions block, for run A and prefixed ``B:`` for the
+    compared run; the run menu keeps the plain run ids."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, noise_viewer_url)
+    try:
+        session.open()
+        block = page.locator("details", has=page.locator("summary", has_text="Predictions"))
+        run = page.locator("#prediction-run")
+        session.wait_for(lambda: run.count() == 1, "the run menu")
+        run.click()
+        options = page.locator("[role=option]")
+        session.wait_for(lambda: options.count() >= 2, "the run options")
+        labels = sorted(options.nth(i).inner_text().strip() for i in range(options.count()))
+        assert labels == sorted(["synthetic", NOISE_RUN]), labels
+        page.get_by_role("option", name=NOISE_RUN, exact=True).click()
+        session.wait_for(lambda: run.inner_text().strip() == NOISE_RUN, "the noisy run chosen")
+        noise = block.locator(".pred-noise")
+        session.wait_for(lambda: noise.count() == 1, "the noise line")
+        assert noise.inner_text().strip() == NOISE_LABEL
+        assert NOISE_LABEL in block.inner_text()
+        assert run.inner_text().strip() == NOISE_RUN  # the menu label is unchanged
+
+        # The synthetic run reported nothing: no line for A, and B's line once compared.
+        run.click()
+        page.get_by_role("option", name="synthetic", exact=True).click()
+        session.wait_for(lambda: run.inner_text().strip() == "synthetic", "the synthetic run")
+        session.wait_for(lambda: noise.count() == 0, "no noise line for a run without one")
+        compare = page.locator("#prediction-compare")
+        session.wait_for(lambda: compare.count() == 1, "the compare menu")
+        compare.click()
+        page.get_by_role("option", name=f"B: {NOISE_RUN}", exact=True).click()
+        session.wait_for(lambda: noise.count() == 1, "the compared run's noise line")
+        assert noise.inner_text().strip() == f"B: {NOISE_LABEL}"
+        assert run.inner_text().strip() == "synthetic"
+        assert session.errors == [], session.errors
+    finally:
+        page.close()

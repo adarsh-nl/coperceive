@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -938,16 +938,61 @@ pub fn spawn_controller<F: Fn() + Send + Sync + 'static>(
                 let cfg_clone = cfg.clone();
                 let cb = on_dialog.clone();
                 std::thread::spawn(move || {
-                    let _ = s.set_read_timeout(Some(Duration::from_millis(5000)));
-                    let mut reader = s.try_clone().unwrap_or_else(|_| s.try_clone().unwrap());
-                    let mut writer = s;
-                    let _ = handle_client(&mut reader, &mut writer, &cfg_clone, &move || cb());
+                    serve_connection(s, &cfg_clone, &move || cb());
                 });
             }
         }
     });
 
     Ok((port, handle))
+}
+
+/// How long a served connection keeps reading the client's leftover request bytes, after its
+/// reply, before it closes.
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Serves one controller connection: one request, one reply, then the close.
+fn serve_connection<F: Fn() + Send + 'static>(
+    stream: TcpStream,
+    config: &ControllerConfig,
+    on_open_dialog: &F,
+) {
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(5000)));
+    // `&TcpStream` reads and writes, so one socket handle serves both sides.
+    let mut reader = &stream;
+    let mut writer = &stream;
+    let _ = handle_client(&mut reader, &mut writer, config, on_open_dialog);
+    finish_connection(&stream);
+}
+
+/// Closes a served connection so that the client gets the reply and a clean end of stream.
+///
+/// Some replies are written without reading the request body: `/close-window`,
+/// `/show-library`, `/open-dialog` and every early error reply. A body that arrived after
+/// the header read is then still unread, and closing a socket with unread received data
+/// makes the OS send RST instead of FIN; the client can get ECONNRESET instead of the reply
+/// (CD-21 on macOS CI). So the write side is shut first, which sends the reply and then
+/// FIN, and the leftover bytes are read and dropped until the client closes or
+/// `DRAIN_TIMEOUT` passes. Bytes that are still arriving after `DRAIN_TIMEOUT` can still
+/// end the connection with a reset: the drain is bounded so that a client that never
+/// closes cannot hold the connection's thread.
+fn finish_connection(stream: &TcpStream) {
+    let _ = stream.shutdown(Shutdown::Write);
+    let deadline = Instant::now() + DRAIN_TIMEOUT;
+    let mut sink = [0u8; 4096];
+    let mut reader = stream;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
+        match reader.read(&mut sink) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1766,5 +1811,131 @@ pub mod tests {
             open_fn.contains("controller::sync_viewer_origin("),
             "open_viewer_window must call controller::sync_viewer_origin so dataset_open and other callers update controller allowed_origin"
         );
+    }
+
+    /// Serves one connection on a real loopback socket with `serve_connection`, as
+    /// `spawn_controller` does, under a config whose port passes the Host check. The
+    /// receiver gets `()` once `serve_connection` has returned. Callers hold
+    /// `PORT_TEST_LOCK` for the whole test.
+    fn serve_one_loopback_connection(
+        configure: impl FnOnce(&mut ControllerConfig),
+    ) -> (
+        std::net::SocketAddr,
+        std::sync::mpsc::Receiver<()>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut config = ControllerConfig::new(addr.port(), "secret-token-test-123".into(), None);
+        configure(&mut config);
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            serve_connection(stream, &config, &|| {});
+            let _ = done_tx.send(());
+        });
+        (addr, done_rx, server)
+    }
+
+    fn close_window_head(port: u16) -> String {
+        format!(
+            "POST /close-window HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Authorization: Bearer secret-token-test-123\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: 2\r\n\r\n"
+        )
+    }
+
+    #[test]
+    fn test_close_window_reply_survives_a_request_body_that_arrives_late() {
+        // CD-21 on macOS CI: /close-window answers without reading the request body. A body
+        // that arrives after the header read is still unread when the connection closes, and
+        // closing a socket with unread data sends RST instead of FIN, so the client got
+        // ECONNRESET instead of the reply. Here the window closer holds the handler until
+        // the client has sent its body, so the body always arrives late.
+        let _port_guard = crate::test_seams::PORT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (in_closer_tx, in_closer_rx) = std::sync::mpsc::channel::<String>();
+        let (body_sent_tx, body_sent_rx) = std::sync::mpsc::channel::<()>();
+        let in_closer_tx = Mutex::new(in_closer_tx);
+        let body_sent_rx = Mutex::new(body_sent_rx);
+        let (addr, done_rx, server) = serve_one_loopback_connection(move |config| {
+            config.window_closer = Some(Arc::new(move |label: &str| {
+                let _ = in_closer_tx.lock().unwrap().send(label.to_string());
+                let _ = body_sent_rx.lock().unwrap().recv();
+                // Give the loopback time to deliver the body before the handler replies.
+                std::thread::sleep(Duration::from_millis(100));
+            }));
+        });
+
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        client
+            .write_all(close_window_head(addr.port()).as_bytes())
+            .unwrap();
+        let closed = in_closer_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the handler reached the window closer");
+        assert_eq!(closed, "viewer");
+        client.write_all(b"{}").unwrap();
+        body_sent_tx.send(()).unwrap();
+
+        let mut reply = Vec::new();
+        let read = client.read_to_end(&mut reply);
+        let text = String::from_utf8_lossy(&reply).into_owned();
+        assert!(
+            read.is_ok(),
+            "reading the reply failed with {:?}; read so far: {text:?}",
+            read.err()
+        );
+        assert!(text.starts_with("HTTP/1.1 200 OK"), "got {text:?}");
+        assert!(text.ends_with("{\"closed\":true}"), "got {text:?}");
+        drop(client);
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("serve_connection returned once the client closed");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn test_a_served_connection_stops_draining_a_client_that_never_closes() {
+        // The drain after the reply is bounded: a client that never sends its body and never
+        // closes still gets the reply and a clean end of stream, and the connection's thread
+        // is released after DRAIN_TIMEOUT instead of waiting on the client.
+        let _port_guard = crate::test_seams::PORT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (addr, done_rx, server) = serve_one_loopback_connection(|_| {});
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        client
+            .write_all(close_window_head(addr.port()).as_bytes())
+            .unwrap();
+
+        let mut reply = Vec::new();
+        client
+            .read_to_end(&mut reply)
+            .expect("the reply, then a clean end of stream");
+        let text = String::from_utf8_lossy(&reply).into_owned();
+        assert!(text.starts_with("HTTP/1.1 200 OK"), "got {text:?}");
+
+        // The reply came with FIN, so the drain started at most now; it must end within
+        // DRAIN_TIMEOUT, with slack for a loaded machine.
+        let bound = DRAIN_TIMEOUT + Duration::from_secs(2);
+        let started = Instant::now();
+        let finished = done_rx.recv_timeout(bound);
+        let waited = started.elapsed();
+        assert!(
+            finished.is_ok(),
+            "the connection's thread still waited on a client that never closed after {waited:?}"
+        );
+        server.join().unwrap();
+        drop(client);
     }
 }

@@ -41,8 +41,15 @@ with ``trust_checkpoint_pickle=true`` and its use is logged.
 
 Priors sent with every frame are the CoBEVT/V2XSet-era defaults, because schema 1 stores no
 speeds or asynchronous delays: ``ego_speed = 0.0``, ``time_delay = 0.0`` and an identity
-``spatial_correction_matrix``. Configs that consume ``wild_setting``/spatial correction
-(V2X-ViT/Where2comm style) are **not supported or tested**; CoBEVT does not use them.
+``spatial_correction_matrix``. Evaluation is therefore noise-free. The checkpoint config's
+top-level ``wild_setting`` block (OpenCOOD's asynchronous-delay and localisation-noise
+settings) is read **only to record what the checkpoint was trained with**
+(``trained_with_noise``, reported in ``configured`` and kept in the run's provenance); it is
+never applied. The dataset's own ``__init__`` may copy the block into attributes, but upstream
+uses them only in ``retrieve_base_data`` (delay and localisation noise), which is overridden,
+and every frame is sent with ``time_delay`` 0 and an identity spatial correction. Keys absent
+from the recorded block mean unknown, not "off". Models whose forward pass itself consumes delay or
+spatial correction (V2X-ViT/Where2comm style) are still not tested.
 
 Ground truth is never fetched: ``params['vehicles']`` is empty, so the label generation that
 the dataset runs on a test item yields empty targets. ``COM_RANGE``, ``max_cav`` and the box
@@ -54,10 +61,12 @@ in the user's conda environment, and the numeric boxes. They are cluster checks 
 
 from __future__ import annotations
 
+import collections.abc
 import copy
 import hashlib
 import importlib
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -73,6 +82,71 @@ SUPPORTED_FUSION = ("IntermediateFusionDataset", "EarlyFusionDataset")
 
 class EngineError(RuntimeError):
     """OpenCOOD is missing or does not expose the API this seam drives, or the config is not one."""
+
+
+# The ``wild_setting`` keys recorded as ``trained_with_noise`` and the kind each must be; any
+# other key, or a value of another kind, is left out rather than guessed at.
+_NOISE_KEYS = (
+    ("async", "bool"),
+    ("async_mode", "str"),
+    ("async_overhead", "number"),
+    ("loc_err", "bool"),
+    ("xyz_std", "float"),
+    ("ryp_std", "float"),
+    ("seed", "int"),
+)
+
+
+def _noise_value(value: Any, kind: str) -> Any:
+    """``value`` as a plain JSON scalar of ``kind`` (numpy scalars coerced), else ``None``."""
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value) if kind == "bool" else None
+    if kind == "bool":
+        return None
+    if kind == "str":
+        return str(value) if isinstance(value, str) else None
+    if isinstance(value, (int, np.integer)):
+        if kind == "float":
+            return float(value)  # YAML reads ``xyz_std: 0`` as an int; OpenCOOD uses it as a number
+        return int(value) if kind in ("int", "number") else None
+    if isinstance(value, (float, np.floating)):
+        number = float(value)
+        if (
+            kind not in ("float", "number")
+            or number != number
+            or number
+            in (
+                float("inf"),
+                float("-inf"),
+            )
+        ):
+            return None  # NaN/inf have no JSON spelling
+        return number
+    return None
+
+
+def trained_with_noise(config: Any) -> dict[str, Any] | None:
+    """What noise the checkpoint config says the model was trained with; never applied here.
+
+    Reads the config's own top-level ``wild_setting`` mapping and keeps only the allow-listed
+    keys that are present with a value of the expected kind (``async``/``loc_err`` bool,
+    ``async_mode`` str, ``async_overhead`` int or float, ``xyz_std``/``ryp_std`` float (a whole
+    number becomes a float),
+    ``seed`` int), as plain Python values. ``None`` when the config or its ``wild_setting`` is
+    not a mapping or has none: the training noise is then unknown. Absent keys mean unknown.
+    """
+    if not isinstance(config, collections.abc.Mapping):
+        return None
+    setting = config.get("wild_setting")
+    if not isinstance(setting, collections.abc.Mapping):
+        return None
+    recorded: dict[str, Any] = {}
+    for key, kind in _NOISE_KEYS:
+        if key in setting:
+            value = _noise_value(setting[key], kind)
+            if value is not None:
+                recorded[key] = value
+    return recorded
 
 
 def _module(name: str):
@@ -404,6 +478,8 @@ class OpenCOODEngine:
         )
         if not isinstance(loaded, dict):
             raise EngineError(f"the checkpoint config {config_path} is not a mapping")
+        # Recorded from the config as loaded, before anything below edits a copy of it.
+        self.trained_with_noise = trained_with_noise(loaded)
         config = copy.deepcopy(loaded)
         self.fusion = _fusion_of(config)
         self.order = _order_of(config)
@@ -567,4 +643,10 @@ class OpenCOODEngine:
             "weights": "partial allowed" if self.partial_weights else "strict",
             "pickle_fallback": "allowed" if self.trust_checkpoint_pickle else "refused",
             "config_loader": self.config_loader,
+            "trained_with_noise": (
+                "unknown (no wild_setting)"
+                if self.trained_with_noise is None
+                else json.dumps(self.trained_with_noise, sort_keys=True)
+            ),
+            "eval_noise": "none",
         }
