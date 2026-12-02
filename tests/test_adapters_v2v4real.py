@@ -351,7 +351,8 @@ def _load(root: Path) -> Scene:
 
 def _rotation_rows(pose: SE3) -> np.ndarray:
     rotation = pose.translation(0.0, 0.0, 0.0)
-    return np.array([rotation.apply(axis) for axis in np.eye(3).tolist()]).T
+    axes = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    return np.array([rotation.apply(axis) for axis in axes]).T
 
 
 def _expected_world_from_body(matrix: list[list[float]]) -> tuple[np.ndarray, np.ndarray]:

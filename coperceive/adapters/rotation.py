@@ -148,7 +148,7 @@ def rigid_matrix_to_se3(values: object, *, column_major: bool = False) -> SE3:
                 shape_ok = False
     if not shape_ok:
         raise RotationError("must be a 4x4 matrix: four rows of four numbers")
-    flat = _flatten(values)
+    flat = _flatten(cast(object, values))
     if len(flat) != 16:
         raise RotationError("must be a 4x4 matrix: four rows of four numbers")
     grid = [[flat[r * 4 + c] for c in range(4)] for r in range(4)]
