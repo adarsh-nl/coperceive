@@ -41,12 +41,14 @@ from coperceive.adapters.rotation import (
     matrix_to_se3,
     quaternion_to_se3,
     remap_transform,
+    rigid_matrix_to_se3,
 )
 from coperceive.adapters.spec import (
     BoxesSpec,
     EulerSpec,
     LidarSpec,
     Manifest,
+    MatrixSpec,
     PlatformValue,
     PosesSpec,
     RotationSpec,
@@ -437,11 +439,17 @@ class ManifestAdapter:
                 want: object = sample if expect == "frame" or expect == "sample" else expect
                 if str(got) != str(want) and got != want:
                     raise BuildError(f"{where}: {key} is {got!r}, expected {want!r}")
-            translation = tuple(
-                _num(_field(record, f, where), f, where) * self._length for f in spec.translation
-            )
-            rotation = self._rotation(spec.rotation, record, where, allow_missing=False)
-            pose = rotation.translation(translation[0], translation[1], translation[2])
+            if spec.matrix is not None:
+                pose = self._pose_matrix(spec.matrix, record, where)
+            else:
+                assert spec.translation is not None and spec.rotation is not None
+                translation = tuple(
+                    _num(_field(record, f, where), f, where) * self._length
+                    for f in spec.translation
+                )
+                rotation = self._rotation(spec.rotation, record, where, allow_missing=False)
+                pose = rotation.translation(translation[0], translation[1], translation[2])
+            # The same orientation, reflection and body remap for either form.
             pose = oriented(pose, spec.direction)
             if self._reflect is not None:
                 pose = self._reflect.se3(pose)
@@ -451,6 +459,17 @@ class ManifestAdapter:
             out.append(StampedPose(time_us=time_us, world_from_body=pose))
             _count(tally, "poses")
         return out, times
+
+    def _pose_matrix(self, spec: MatrixSpec, record: Mapping[str, object], where: str) -> SE3:
+        """A rigid 4×4 pose (``streams.poses.matrix``), checked; translation in metres."""
+        raw = _field(record, spec.field, where)
+        try:
+            pose = rigid_matrix_to_se3(raw, column_major=spec.column_major)
+        except RotationError as exc:
+            raise BuildError(f"{where}: {spec.field} {exc}") from None
+        return pose.translation(
+            pose.tx * self._length, pose.ty * self._length, pose.tz * self._length
+        )
 
     def _sensors(
         self,

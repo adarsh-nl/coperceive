@@ -62,7 +62,8 @@ coperceive eval run RUN_ID --root /data/v2v4real-scenes
 
 - World-frame handedness: **unverified**. The adapter mirrors on a CARLA assumption. See [V4R-1](../geometry/conventions.md#v4r-1).
 - LiDAR +y: **unverified**. See [V4R-2](../geometry/conventions.md#v4r-2).
-- A published pose is a 4×4 matrix where the adapter reads six Euler numbers, and a six-value list would store pitch and roll with the wrong sign. See [V4R-4](../geometry/conventions.md#v4r-4) and [V4R-6](../geometry/conventions.md#v4r-6).
+- `lidar_pose` is a 4×4 LiDAR-to-world matrix. The real test split stores it as nested lists (prepare job 869055, 2026-12-02). Since v0.1.2 the adapter reads that matrix, as nested lists or in numpy YAML tags, and refuses one that is not rigid (last row `0 0 0 1`, rotation orthonormal with determinant +1, within 1e-4), naming the file. A flat six-value `[x, y, z, roll, yaw, pitch]` is refused: no released file or excerpt shows one. The train split's form is **unverified**. See [V4R-4](../geometry/conventions.md#v4r-4) and [V4R-5](../geometry/conventions.md#v4r-5).
+- Box pitch and roll would be stored with the wrong sign if they were non-zero. See [V4R-6](../geometry/conventions.md#v4r-6).
 - Boxes are annotated in the vehicle LiDAR frame. v0.1.1 stored them as world boxes; v0.1.2 reads them in the LiDAR frame. See [V4R-7](../geometry/conventions.md#v4r-7) (checked on real data (6 frames, 4 recordings)).
 - Camera data is not in the release the conventions page cites. Extrinsics are **unverified**. See [V4R-9](../geometry/conventions.md#v4r-9).
 - One stem per 0.1 s is not a source statement of the stem step. See [V4R-11](../geometry/conventions.md#v4r-11).
