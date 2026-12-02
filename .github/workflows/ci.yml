@@ -444,8 +444,23 @@ jobs:
           done
       - name: Sync Desktop Bundle Version
         run: bash scripts/desktop/sync_version.sh
+      - name: Fetch pinned AppImage bundling tools
+        # The bundler would download these itself and keep whatever came back
+        # (CI run 46640294570 shipped an XML error body as AppRun). One attempt
+        # each: tagged tools must match their pinned SHA-256; the two `continuous`
+        # ones must be HTTP 200 with a matching Content-Length, a sane size and
+        # ELF/AppImage magic, and their SHA-256 is logged. Otherwise the job
+        # stops here.
+        run: python3 scripts/desktop/linux_bundle_tools.py fetch --github-env "$GITHUB_ENV"
       - name: Build Tauri Desktop (AppImage and deb)
-        run: ( cd web && npm run tauri build -- --bundles appimage,deb --verbose )
+        run: |
+          set -o pipefail
+          ( cd web && npm run tauri build -- --bundles appimage,deb --verbose ) 2>&1 | tee "$RUNNER_TEMP/tauri-build.log"
+      - name: Verify the AppImage was built with the pinned tools
+        run: |
+          APPIMAGE_FILE=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name "*.AppImage" -type f | head -n 1)
+          test -n "${APPIMAGE_FILE}" || { echo "No .AppImage package found" >&2; exit 1; }
+          python3 scripts/desktop/linux_bundle_tools.py verify-build --log "$RUNNER_TEMP/tauri-build.log" --appimage "${APPIMAGE_FILE}"
       - name: Verify packaged app ships the viewer bundle
         run: |
           DEB_FILE=$(find src-tauri/target -iname "*.deb" -type f | head -n 1)
