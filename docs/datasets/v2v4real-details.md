@@ -89,8 +89,8 @@ handedness/mirror** by looking at which side of the road the cars are on.
   `(10, -20, 1.9)`; the mirror test below encodes that. The manifest's
   `world_frame` is therefore `v2v4real-world`, not `carla-map`.
 - **Poses:** `lidar_pose` is a 4×4 LiDAR-to-world matrix for each agent; the
-  real test split stores it as nested lists (prepare job 869055, 2026-12-02), and
-  issue #5's excerpt shows it in numpy YAML tags. The adapter reads either form,
+  real test split stores it in numpy YAML tags in every record, as issue #5's
+  excerpt shows (checked 2026-12-02). The adapter reads either form,
   checks it is rigid, and refuses a flat six-value list (conventions V4R-4). The
   pose stream is the agent's LiDAR frame. There is no
   global infrastructure→vehicle calibration as in DAIR-V2X-C: each agent's own

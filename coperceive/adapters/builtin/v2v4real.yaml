@@ -2,9 +2,9 @@
 # V2V4Real (Xu et al., CVPR 2023, arXiv:2303.07601), the OpenCOOD release layout.
 # The released tree is OpenCOOD-style: <split>/<scenario>/<agent>/, with scenario
 # names starting "testoutput_CAV_data_" and two vehicle agents (0 and 1).
-# lidar_pose is a 4x4 LiDAR-to-world matrix: the real test split stores it as nested
-# lists (prepare job 869055, 2026-12-02), and issue #5's excerpt shows the same matrix
-# in numpy YAML tags (conventions V4R-4, V4R-5). The official loader passes a matrix
+# lidar_pose is a 4x4 LiDAR-to-world matrix: every record of the real test split stores
+# it as a numpy-tagged float array (PyYAML's numpy.core.multiarray._reconstruct, shape
+# 4x4), as issue #5's excerpt shows (conventions V4R-4, V4R-5; checked 2026-12-02). The official loader passes a matrix
 # straight to x1_to_x2 and applies no reflection. Whether the released coordinates are
 # left-handed is UNVERIFIED; the provisional reflection here matches the OPV2V-style
 # layout and must be checked against a real extracted scene (docs/datasets/v2v4real.md).

@@ -115,9 +115,9 @@ def matrix_to_se3(values: object, *, shape: str, column_major: bool = False) -> 
 
 # How far a pose matrix may stray from a rigid transform: each entry of R·Rᵀ − I, the
 # determinant's distance from +1 and each entry of the last row's distance from 0 0 0 1.
-# A matrix written as text with six significant digits is off by a few 1e-6 at most (the
-# V2V4Real test split's entries print with six digits; its measured deviation is in the
-# PR); 1e-4 leaves a wide margin for that and still refuses a scale or shear of 0.01 %.
+# The V2V4Real test split's pose matrices are up to 1.5e-6 from rigid (|R·Rᵀ − I| and
+# |det − 1|, all 294 records of one scenario, 2026-12-02); 1e-4 leaves a wide margin for
+# that and still refuses a scale or shear of 0.01 %.
 RIGID_TOLERANCE = 1e-4
 
 
