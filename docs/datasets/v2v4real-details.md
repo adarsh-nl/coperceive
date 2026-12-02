@@ -94,8 +94,8 @@ handedness/mirror** by looking at which side of the road the cars are on.
   checks it is rigid, and refuses a flat six-value list (conventions V4R-4). The
   pose stream is the agent's LiDAR frame. There is no
   global infrastructure→vehicle calibration as in DAIR-V2X-C: each agent's own
-  `lidar_pose` is the calibration. The official loader's `x_to_world` is the
-  transform used by OpenCOOD; no reflection is applied there.
+  `lidar_pose` is the calibration. The official loader uses the 4×4 as it is
+  (`x1_to_x2`); no reflection is applied there.
 - **Time:** real stems increase by 1 and the V2V4Real paper (CVPR 2023, §3) says
   “We sample the frames at 10Hz”, so the step is **0.1 s**; a 147-frame scenario
   is 14.6 s from first to last. The manifest uses `time_us = stem * 100000`.

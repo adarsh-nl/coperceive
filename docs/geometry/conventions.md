@@ -186,7 +186,7 @@ Geometry would move at: OPV-6, OPV-13, V4R-6 (sign of box pitch and roll), OPV-7
 | Dataset | What the adapter reads, where the sources support another reading | Rows |
 | --- | --- | --- |
 | OPV2V, V2XSet | Euler as `Rz(yaw)·Ry(pitch)·Rx(roll)` before the reflection; camera extrinsic as camera to LiDAR | OPV-6, OPV-7, OPV-13 |
-| V2V4Real | Left-handed (mirrored) files; boxes in world coordinates; the same Euler order; every class named `vehicle`. The 4×4 pose loads as nested lists and in numpy tags | V4R-1, V4R-6, V4R-7, V4R-10 |
+| V2V4Real | Left-handed (mirrored) files; the same Euler order; every class named `vehicle`. The 4×4 pose loads as nested lists and in numpy tags | V4R-1, V4R-6, V4R-10 |
 | DAIR-V2X-C | One id shared by vehicle, infrastructure and label; per-side paths from the release root; a nested 3×3 rotation with a flat translation; `lidar_to_novatel` at top level. Then every box turns 90° with length and width swapped, under each documented corner order; no camera is ingested | DAIR-1, DAIR-5, DAIR-10, DAIR-13 |
 | Griffin | `info.map_name`, `info.cruise_altitude`, a pose `timestamp`, `.ply` points with property `I`. With those, every check passes | GRF-3, GRF-8, GRF-14 |
 | Generic | Every check passes; with `handedness: left` the LiDAR points are not reflected | GEN-10 |

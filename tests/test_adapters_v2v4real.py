@@ -442,9 +442,22 @@ def test_pure_translation_pose_puts_body_frame_boxes_at_their_world_positions(
             "last row must be 0 0 0 1",
         ),
         ([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], "4x4 matrix"),
+        (
+            [[[1.0, 0.0], [], 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0, 0, 0, 1]],
+            "4x4 matrix",
+        ),
         ([10.0, 20.0, 1.9, 0.0, 90.0, 0.0], "flat list of 6 numbers"),
     ],
-    ids=["scaled", "sheared", "reflection", "last-row-z", "last-row-w", "3x4", "flat-six"],
+    ids=[
+        "scaled",
+        "sheared",
+        "reflection",
+        "last-row-z",
+        "last-row-w",
+        "3x4",
+        "nested-row",
+        "flat-six",
+    ],
 )
 def test_a_pose_that_is_not_a_rigid_4x4_is_refused_naming_the_file(
     tmp_path: Path, matrix: list[object], message: str

@@ -144,6 +144,8 @@ def rigid_matrix_to_se3(values: object, *, column_major: bool = False) -> SE3:
         for row in cast("list[object]", values):
             if not isinstance(row, (list, tuple)) or len(row) != 4:  # type: ignore[arg-type]
                 shape_ok = False
+            elif any(isinstance(v, (list, tuple)) for v in cast("list[object]", row)):
+                shape_ok = False
     if not shape_ok:
         raise RotationError("must be a 4x4 matrix: four rows of four numbers")
     flat = _flatten(values)
