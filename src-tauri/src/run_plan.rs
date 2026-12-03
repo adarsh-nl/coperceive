@@ -1037,13 +1037,15 @@ fi
 /// The test split's fingerprint, after the path check: the sha256 of the sorted list of
 /// every regular file's relative path and byte size. `find -L` follows symlinks, as the
 /// CLI's scene loader does (coperceive/viewdata.py lists scenes with `child.is_dir()`).
+/// A direct scene `raw` symlink is reserved for the dataset, not the prepared cache,
+/// so it is pruned. Real `raw` directories and other symlinks remain in the listing.
 /// A file that cannot be read, or a symlink loop, fails the check with an ERROR line
 /// instead of dropping out of the listing. Only the split is listed: a container
 /// sandbox image or an interpreter folder is never walked.
 const SPLIT_LISTING_BODY: &str = r#"
 # coperceive-check:plan-split
 if [ -d "$P" ]; then
-  W=$(cd -- "$P" 2>/dev/null && find -L . -type f -exec wc -c {} + 2>/dev/null) || { echo "ERROR=A file under the test split $P could not be read (or a symlink in it loops), so its listing cannot be fingerprinted. Check the folder and its permissions."; exit 0; }
+  W=$(cd -- "$P" 2>/dev/null && find -L . -path "./*/raw" ! -path "./*/*/raw" -exec test -L {} \; -prune -o -type f -exec wc -c {} + 2>/dev/null) || { echo "ERROR=A file under the test split $P could not be read (or a symlink in it loops), so its listing cannot be fingerprinted. Check the folder and its permissions."; exit 0; }
   L=$(printf "%s\n" "$W" | grep -v "^ *[0-9][0-9]* total\$" | grep -v "^\$" | sed "s/^ *//" | LC_ALL=C sort)
   N=$(printf "%s" "$L" | grep -c "")
   H=$(printf "%s\n" "$L" | sha256sum 2>/dev/null | cut -d" " -f1)
@@ -5291,6 +5293,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(plan.split.file_count, Some(2), "{:?}", plan.split);
         assert!(plan.is_saveable(), "{:?}", plan.checks);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn prepared_scenes_fingerprint_cache_files_without_walking_raw_links() {
+        use std::os::unix::fs::symlink;
+        let (root, entry, req) = local_scenes("prepared-raw-links");
+        std::fs::create_dir_all(root.join("raw/train")).unwrap();
+        std::fs::write(root.join("raw/train/huge.bin"), b"raw").unwrap();
+        std::fs::create_dir_all(root.join("scenes/val00")).unwrap();
+        std::fs::write(root.join("scenes/val00/COMPLETE.json"), b"{}").unwrap();
+        symlink(root.join("raw"), root.join("scenes/val00/raw")).unwrap();
+        std::fs::create_dir_all(root.join("store/val01")).unwrap();
+        std::fs::write(root.join("store/val01/points.bin"), b"1234").unwrap();
+        symlink(root.join("raw"), root.join("store/val01/raw")).unwrap();
+        symlink(root.join("store/val01"), root.join("scenes/val01")).unwrap();
+        // A real directory named raw is still cache content, not the prepared link.
+        std::fs::create_dir_all(root.join("scenes/val02/raw")).unwrap();
+        std::fs::write(root.join("scenes/val02/raw/cache.bin"), b"cache").unwrap();
+        let runner = LocalPaths { cluster: GriffinCluster::new(), timeouts: Mutex::new(Vec::new()) };
+        let before = build_run_plan(&runner, &entry, &req).expect("build");
+        assert_eq!(before.split.file_count, Some(3), "{:?}", before.split);
+        std::fs::write(root.join("raw/train/huge.bin"), b"changed raw content").unwrap();
+        let changed_raw = build_run_plan(&runner, &entry, &req).expect("build");
+        assert_eq!(before.split.listing_sha256, changed_raw.split.listing_sha256);
+        std::fs::write(root.join("store/val01/points.bin"), b"changed cache").unwrap();
+        let changed_cache = build_run_plan(&runner, &entry, &req).expect("build");
+        assert_ne!(before.split.listing_sha256, changed_cache.split.listing_sha256);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
