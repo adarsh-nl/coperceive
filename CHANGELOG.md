@@ -172,6 +172,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - System log directories, application data directories, and clipboard interactions abstracted into platform-specific implementations.
 
 ### Fixed
+- Run-plan fingerprints no longer traverse a prepared scene's `raw` symlink into the full dataset. Fingerprints cover the prepared cache, not changes in linked raw data or a retargeted raw link. Existing plans whose fingerprints included those raw files need to be rebuilt and saved again.
 - Evaluations of a built-in model submitted from the app now run, and their Slurm job is the one `coperceive model run --slurm` writes for the same inputs. Before, a Griffin evaluation from New evaluation could not run:
   - the form demanded a checkpoint that Griffin does not take;
   - the job passed `--output-dir`, which `model run` refuses at once;
