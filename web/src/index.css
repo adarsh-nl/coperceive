@@ -2562,6 +2562,11 @@ main > .tab-panel:not([hidden]) {
   color: var(--ok);
   font-size: 12px;
 }
+.dv-outcome.is-error {
+  background: rgba(248, 81, 73, 0.1);
+  border-color: rgba(248, 81, 73, 0.45);
+  color: var(--danger);
+}
 .dv-prepare-panel {
   padding: 14px;
   border-radius: 8px;

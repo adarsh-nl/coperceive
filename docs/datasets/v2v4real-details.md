@@ -75,9 +75,8 @@ handedness/mirror** by looking at which side of the road the cars are on.
 - **Agents:** two connected **vehicles** (`0`, `1`). No roadside unit, drone or
   fixed infrastructure in V2V4Real.
 - **World frame: still unverified for the mirror.** The official V2V4Real loader
-  reads `lidar_pose` as `[x, y, z, roll, yaw, pitch]` with angles in degrees
-  (`opencood/data_utils/datasets/basedataset.py`) and builds the source-to-world
-  transform with `x_to_world` in
+  passes `lidar_pose` to `x1_to_x2`, which takes a 4×4 matrix as it is and a
+  six-value `[x, y, z, roll, yaw, pitch]` (degrees) through `x_to_world`, in
   [`opencood/utils/transformation_utils.py`](https://github.com/ucla-mobility/V2V4Real/blob/main/opencood/utils/transformation_utils.py).
   It applies **no reflection** and does not state whether the released
   coordinates were converted to CARLA's left-handed frame; the repository says
@@ -89,11 +88,14 @@ handedness/mirror** by looking at which side of the road the cars are on.
   Under the provisional rule, source pose `(10, 20, 1.9)` becomes schema
   `(10, -20, 1.9)`; the mirror test below encodes that. The manifest's
   `world_frame` is therefore `v2v4real-world`, not `carla-map`.
-- **Poses:** `lidar_pose = [x, y, z, roll, yaw, pitch]` (degrees) in the source
-  frame for each agent; the pose stream is the agent's LiDAR frame. There is no
+- **Poses:** `lidar_pose` is a 4×4 LiDAR-to-world matrix for each agent; the
+  real test split stores it in numpy YAML tags in every record, as issue #5's
+  excerpt shows (checked 2026-12-02). The adapter reads either form,
+  checks it is rigid, and refuses a flat six-value list (conventions V4R-4). The
+  pose stream is the agent's LiDAR frame. There is no
   global infrastructure→vehicle calibration as in DAIR-V2X-C: each agent's own
-  `lidar_pose` is the calibration. The official loader's `x_to_world` is the
-  transform used by OpenCOOD; no reflection is applied there.
+  `lidar_pose` is the calibration. The official loader uses the 4×4 as it is
+  (`x1_to_x2`); no reflection is applied there.
 - **Time:** real stems increase by 1 and the V2V4Real paper (CVPR 2023, §3) says
   “We sample the frames at 10Hz”, so the step is **0.1 s**; a 147-frame scenario
   is 14.6 s from first to last. The manifest uses `time_us = stem * 100000`.
