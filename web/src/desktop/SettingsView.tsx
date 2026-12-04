@@ -34,6 +34,7 @@ import { saveCinemaDrift, saveViewerStyle } from "../viewer/viewerStyle";
 import { ViewerStyleSettings } from "../viewer/ViewerStyleSettings";
 import type { DatasetGrouping } from "./hpc/grouping";
 import { getRevealLabel } from "./platform";
+import { appVersionLine, readSettingsVersion } from "./appVersion";
 import { defaultNote, onOff, SETTINGS_DEFAULTS } from "./settingsDefaults";
 
 function SettingsGroup({
@@ -145,8 +146,20 @@ export function DesktopPreferences() {
   const [autoNextScene, setAutoNextScene] = useState<boolean>(D.viewer.auto_next_scene);
   const [openFirstReady, setOpenFirstReady] = useState<boolean>(D.viewer.open_first_ready_scene);
   const [storageRoot, setStorageRoot] = useState<string>("");
+  const [appVersion, setAppVersion] = useState<string | null>(null);
 
   useEffect(() => subscribeThemeChoice(setThemeChoice), []);
+
+  useEffect(() => {
+    let live = true;
+    void readSettingsVersion().then((version) => {
+      if (live) setAppVersion(version);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  const versionLine = appVersionLine(appVersion);
 
   useEffect(() => {
     void (async () => {
@@ -489,6 +502,18 @@ export function DesktopPreferences() {
           description={`Prompt when new signed releases are available. ${defaultNote(onOff(D.updates.auto_download_updates))}`}
           onChange={handleAutoUpdateToggle}
         />
+        {versionLine ? (
+          <div
+            style={{
+              borderTop: "1px solid var(--line-subtle)",
+              padding: "8px 0",
+              fontSize: "12px",
+              color: "var(--text-tertiary)",
+            }}
+          >
+            {versionLine}
+          </div>
+        ) : null}
       </SettingsGroup>
     </div>
   );
