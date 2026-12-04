@@ -10,28 +10,95 @@ import stat
 import sys
 import warnings
 import zipfile
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
-from coperceive import __version__
-from coperceive.adapters.commands import add_parser as add_adapters_parser
-from coperceive.evaluation.commands import add_parser as add_evaluation_parser
-from coperceive.hdmap.commands import add_parser
 from coperceive.model import SCHEMA_VERSION
-from coperceive.models.commands import add_parser as add_models_parser
-from coperceive.remote.commands import add_parser as add_remote_parser
-from coperceive.repro.commands import add_parser as add_repro_parser
-from coperceive.robustness.commands import add_parser as add_robustness_parser
 
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
+# The commands that live in their own modules, in the order their parsers are added. Each
+# module is imported only when its command runs (or for help and the generated CLI docs):
+# between them they pull in numpy, pyarrow and PyYAML, which the desktop app's login-node
+# commands (``dataset``, ``remote scan``, ``capabilities``, ``--version``) do not need, and
+# which took tens of seconds to import on a busy login node. ``tests/test_lazy_imports.py``
+# checks this table against the parsers the modules add.
+_COMMAND_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("coperceive.hdmap.commands", ("maps",)),
+    ("coperceive.adapters.commands", ("adapters",)),
+    ("coperceive.evaluation.commands", ("predictions", "eval")),
+    ("coperceive.models.commands", ("model",)),
+    ("coperceive.remote.commands", ("remote",)),
+    ("coperceive.repro.commands", ("repro",)),
+    ("coperceive.robustness.commands", ("robustness",)),
+)
+_ALL_MODULES = tuple(module for module, _names in _COMMAND_MODULES)
 
-def build_parser() -> argparse.ArgumentParser:
+
+class _VersionAction(argparse.Action):
+    """``--version``, reading the version only when asked (it reads package metadata)."""
+
+    def __init__(self, option_strings: Sequence[str], dest: str = argparse.SUPPRESS) -> None:
+        super().__init__(
+            option_strings,
+            dest=dest,
+            default=argparse.SUPPRESS,
+            nargs=0,
+            help="show program's version number and exit",
+        )
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        from coperceive._version import version
+
+        # stdout, like argparse's own "version" action (parser.exit(message=...) writes
+        # to stderr, and the desktop app reads `--version` from stdout).
+        print(f"coperceive {version()}", flush=True)
+        parser.exit()
+
+
+def build_parser(command: str | None = None) -> argparse.ArgumentParser:
+    """The CLI parser. With ``command``, only that command's module is imported; without
+    it (help, docs), every command is there."""
+    return _build_parser(_modules_for(command))
+
+
+def _modules_for(command: str | None) -> tuple[str, ...]:
+    for module, names in _COMMAND_MODULES:
+        if command in names:
+            return (module,)
+    if command is not None and command in _top_level_commands(_build_parser(())):
+        return ()
+    return _ALL_MODULES  # no command, or an unknown one: argparse lists every choice
+
+
+def _top_level_commands(parser: argparse.ArgumentParser) -> set[str]:
+    for action in parser._actions:  # pyright: ignore[reportPrivateUsage]
+        if isinstance(action, argparse._SubParsersAction):  # pyright: ignore[reportPrivateUsage]
+            choices = cast(dict[str, Any], action.choices)  # pyright: ignore[reportUnknownMemberType]
+            return set(choices)
+    return set()
+
+
+def _command_of(argv: Sequence[str]) -> str | None:
+    """The top-level command in ``argv``: its first argument that is not an option."""
+    return next((arg for arg in argv if not arg.startswith("-")), None)
+
+
+def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
+    import importlib
+
     parser = argparse.ArgumentParser(
         prog="coperceive",
         description=("Cooperative multi-agent perception data tools."),
     )
-    parser.add_argument("--version", action="version", version=f"coperceive {__version__}")
+    parser.add_argument("--version", action=_VersionAction)
     sub = parser.add_subparsers(dest="command")
 
     schema = sub.add_parser("schema", help="Print the on-disk schema version.")
@@ -233,13 +300,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pack.set_defaults(func=_scene_pack)
 
-    add_parser(sub)
-    add_adapters_parser(sub)
-    add_evaluation_parser(sub)
-    add_models_parser(sub)
-    add_remote_parser(sub)
-    add_repro_parser(sub)
-    add_robustness_parser(sub)
+    for module in _ALL_MODULES:
+        if module in modules:
+            add_parser = cast(Callable[[Any], None], importlib.import_module(module).add_parser)
+            add_parser(sub)
 
     download = sub.add_parser("download", help="Download a dataset.")
     download_sub = download.add_subparsers(dest="dataset", required=True)
@@ -565,6 +629,12 @@ def build_parser() -> argparse.ArgumentParser:
     index_parser.add_argument(
         "--verbose", action="store_true", help="Print the full traceback on failure."
     )
+    index_parser.add_argument(
+        "--progress-json",
+        action="store_true",
+        help="Print NDJSON progress lines (coperceive-progress-1) on stdout, the index "
+        "document last in a 'result' line (for the desktop app).",
+    )
     index_parser.set_defaults(func=_dataset_index)
 
     job_parser = dataset_sub.add_parser("download", help="Download and convert dataset preset.")
@@ -580,8 +650,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments[:1] == ["--version"]:
+        parser = _build_parser(())
+    else:
+        parser = build_parser(_command_of(arguments))
+    args = parser.parse_args(arguments)
     func = getattr(args, "func", None)
     if func is None:
         parser.print_help()
@@ -1073,8 +1147,17 @@ def _dataset_detect(args: argparse.Namespace) -> None:
 
 def _dataset_index(args: argparse.Namespace) -> None:
     import json
+    from contextlib import nullcontext
 
-    from coperceive.cluster_datasets import DatasetError, index_cluster_dataset
+    from coperceive.progress_json import ProgressStream
+
+    # With --progress-json, say "started" before the heavy imports below (numpy alone
+    # took 25 s on a busy login node), and keep saying "loading" while they run.
+    stream = ProgressStream() if args.progress_json else None
+    if stream is not None:
+        stream.started()
+    with stream.loading() if stream is not None else nullcontext():
+        from coperceive.cluster_datasets import DatasetError, index_cluster_dataset
 
     try:
         result = index_cluster_dataset(
@@ -1084,17 +1167,20 @@ def _dataset_index(args: argparse.Namespace) -> None:
             max_entries=args.max_entries,
             timeout_s=args.timeout,
             split=args.split,
+            progress=stream.emit if stream is not None else None,
         )
     except Exception as exc:  # noqa: BLE001 - one line for the user, the rest behind --verbose
         error = _dataset_failure(args, exc, known=DatasetError)
-        print(
-            json.dumps(
-                {"schema": "coperceive-cluster-index-1", "status": "error", "error": error},
-                indent=2,
-            )
-        )
+        document = {"schema": "coperceive-cluster-index-1", "status": "error", "error": error}
+        if stream is not None:
+            stream.result(document)
+        else:
+            print(json.dumps(document, indent=2))
         raise SystemExit(1) from None
-    print(json.dumps(result, indent=2))
+    if stream is not None:
+        stream.result(result)
+    else:
+        print(json.dumps(result, indent=2))
 
 
 def _dataset_catalog(_args: argparse.Namespace) -> None:
@@ -1132,25 +1218,121 @@ def _schema(_args: argparse.Namespace) -> None:
 # cluster-datasets-4: prepare --images originals|previews, dataset previews.
 # cluster-datasets-5: dataset stream (viewing over SSH, no Slurm job).
 # cluster-datasets-6: dataset status --live-claims ("Prepare remaining").
+# cluster-progress-1: dataset index and remote scan --progress-json (NDJSON
+# coperceive-progress-1 lines, coperceive/progress_json.py).
+# remote-scan-shallow-1: remote scan --shallow (one level, child counts unknown).
 CAPABILITIES = (
     "cluster-datasets-2",
     "cluster-datasets-3",
     "cluster-datasets-4",
     "cluster-datasets-5",
     "cluster-datasets-6",
+    "cluster-progress-1",
+    "remote-scan-shallow-1",
 )
 
 
 def _capabilities(_args: argparse.Namespace) -> None:
     import json
 
-    version = __version__
+    from coperceive._version import version as package_version
+
+    version = package_version()
     document = {
         "schema": "coperceive-capabilities-1",
         "version": version,
         "capabilities": list(CAPABILITIES),
+        "install": _install_facts(_package_location()),
     }
     print(json.dumps(document))
+
+
+def _package_location() -> Path:
+    """The directory that holds the ``coperceive`` package: a checkout's root, or
+    site-packages. The same directory the app's older-build probe prints as LOCATION."""
+    return Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _install_facts(location: Path) -> dict[str, object]:
+    """How this copy is installed, for the app's update hint. Reads files only.
+
+    ``editable`` and ``direct_url`` come from the distribution's PEP 610
+    ``direct_url.json``: ``direct_url`` is that file's JSON on one line (its ``url``
+    and, for a pip install from git, ``vcs_info``), ``editable`` its
+    ``dir_info.editable``. Both are None when no ``coperceive`` distribution is
+    installed (a checkout on PYTHONPATH); an install without the file has
+    ``editable`` False. ``git`` is :func:`_git_head` of ``location``.
+    """
+    from importlib import metadata
+
+    editable: bool | None = None
+    direct_url: str | None = None
+    try:
+        text = metadata.distribution("coperceive").read_text("direct_url.json")
+    except metadata.PackageNotFoundError:
+        text = None
+    else:
+        editable = False
+        if text:
+            try:
+                parsed: object = json.loads(text)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                payload = cast(dict[str, object], parsed)
+                direct_url = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+                dir_info = payload.get("dir_info")
+                if isinstance(dir_info, dict):
+                    editable = cast(dict[str, object], dir_info).get("editable") is True
+    return {
+        "location": str(location),
+        "editable": editable,
+        "git": _git_head(location),
+        "direct_url": direct_url,
+    }
+
+
+def _git_head(location: Path) -> dict[str, str | None] | None:
+    """``{"commit", "ref"}`` of the git checkout at ``location``, read from its files.
+
+    No git process: ``.git`` (a directory, or a worktree's file naming its gitdir),
+    ``HEAD``, the loose ref, then ``packed-refs`` (a worktree's refs live in its
+    ``commondir``). ``ref`` is the branch name, as ``git rev-parse --abbrev-ref HEAD``
+    prints it (``HEAD`` when detached); ``commit`` is the full sha, None when the ref
+    cannot be resolved. None when ``location`` is not a checkout or it cannot be read.
+    """
+    dot_git = location / ".git"
+    try:
+        if dot_git.is_file():
+            pointer = dot_git.read_text(encoding="utf-8").strip()
+            if not pointer.startswith("gitdir:"):
+                return None
+            git_dir = location / pointer.removeprefix("gitdir:").strip()
+        elif dot_git.is_dir():
+            git_dir = dot_git
+        else:
+            return None
+        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+        common = git_dir
+        if (git_dir / "commondir").is_file():
+            common = git_dir / (git_dir / "commondir").read_text(encoding="utf-8").strip()
+        if not head.startswith("ref:"):
+            return {"commit": head or None, "ref": "HEAD"}
+        name = head.removeprefix("ref:").strip()
+        ref = name.removeprefix("refs/heads/")
+        for base in (git_dir, common):
+            loose = base / name
+            if loose.is_file():
+                return {"commit": loose.read_text(encoding="utf-8").strip() or None, "ref": ref}
+        packed = common / "packed-refs"
+        if packed.is_file():
+            for line in packed.read_text(encoding="utf-8").splitlines():
+                sha, _, packed_name = line.partition(" ")
+                if packed_name.strip() == name and not line.startswith(("#", "^")):
+                    return {"commit": sha, "ref": ref}
+        return {"commit": None, "ref": ref}
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _download_griffin(args: argparse.Namespace) -> None:

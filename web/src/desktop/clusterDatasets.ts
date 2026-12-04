@@ -8,6 +8,10 @@
  */
 
 import { errorDetails } from "./errors.ts";
+import type { ClusterVersionStatus } from "./hpc.ts";
+
+export type { ClusterVersionStatus };
+
 export function isTauriEnvironment(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -29,6 +33,191 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
   }
   const { invoke } = await import("@tauri-apps/api/core");
   return await invoke<T>(cmd, args);
+}
+
+/**
+ * Invoke a Tauri command through the same seam as this module's own calls, so
+ * other wrappers (`remoteScan` in local.ts) answer to `_setInvokeForTesting` too.
+ */
+export async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  return await tauriInvoke<T>(cmd, args);
+}
+
+type ListenFn = <T>(event: string, handler: (payload: T) => void) => Promise<() => void>;
+
+let testListenMock: ListenFn | null = null;
+
+/** Test seam for `listenTauri`: the tests' bare `__TAURI_INTERNALS__` cannot listen. */
+export function _setListenForTesting(fn: ListenFn | null): void {
+  testListenMock = fn;
+}
+
+let requestCounter = 0;
+
+/**
+ * A fresh id for one cancellable cluster command (`remote_scan`, `dataset_index`,
+ * `dataset_detect`):
+ * its progress events carry it, `cancel_cluster_command` names it, and a reply
+ * for an id that is no longer the latest is ignored. `crypto.randomUUID` where
+ * the page has it, else a time, counter and random suffix.
+ */
+export function newRequestId(): string {
+  const cryptoApi = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (cryptoApi && typeof cryptoApi.randomUUID === "function") {
+    try {
+      return cryptoApi.randomUUID();
+    } catch {
+      // Not a secure context: fall through to the local id.
+    }
+  }
+  requestCounter += 1;
+  return `req-${Date.now().toString(36)}-${requestCounter.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Stop a running cluster command: the app kills its local ssh. Idempotent; an
+ * id that already finished (or never existed) is fine.
+ */
+export async function cancelClusterCommand(requestId: string): Promise<void> {
+  if (isTauriEnvironment()) {
+    await tauriInvoke<void>("cancel_cluster_command", { requestId });
+  }
+}
+
+/**
+ * How the cluster's coperceive compares with this app. Cached per server for
+ * the app session; `refresh` reads it again. Null outside the desktop app.
+ * Callers never wait on it before doing anything else: it only adds a warning.
+ */
+export async function clusterCoperceiveStatus(
+  profileId: string,
+  refresh: boolean,
+): Promise<ClusterVersionStatus | null> {
+  if (isTauriEnvironment()) {
+    return await tauriInvoke<ClusterVersionStatus>("cluster_coperceive_status", { profileId, refresh });
+  }
+  return null;
+}
+
+/**
+ * The fixed start of the paragraph that says an error may come from the
+ * cluster's (older) coperceive. The app's Rust side appends it to errors from
+ * the cluster and sends the same paragraph as the status's `hint`; this module
+ * appends that `hint` to per-scene index errors, so both read the same.
+ * Matching on it keeps the hint from being added twice and lets the view show
+ * it visibly.
+ */
+export const VERSION_HINT_MARKER = "This may come from the cluster's coperceive";
+
+function fallbackVersionMessage(status: ClusterVersionStatus): string {
+  if (status.verdict === "older") {
+    return `The cluster's coperceive is ${status.found ?? "an older version"}, older than this app (${status.appVersion}).`;
+  }
+  if (status.verdict === "unversioned") {
+    return `The cluster's coperceive reports no release version${status.found ? ` (${status.found})` : ""}; this app is ${status.appVersion}.`;
+  }
+  return `The cluster's coperceive version could not be read; this app is ${status.appVersion}.`;
+}
+
+/**
+ * The warning to show for the cluster's coperceive, or null when it is the
+ * same as or newer than this app. `command` is only the runnable update
+ * command (what Copy copies; empty when there is none, so no Copy is shown);
+ * `note` is the plain text that goes with it (where to run it, or what to do
+ * for a container), never copied.
+ */
+export function versionWarning(
+  status: ClusterVersionStatus | null | undefined,
+): { message: string; command: string; note: string } | null {
+  if (!status) return null;
+  if (status.verdict !== "older" && status.verdict !== "unversioned" && status.verdict !== "unreadable") {
+    return null;
+  }
+  const message = status.message?.trim() || fallbackVersionMessage(status);
+  const note = typeof status.updateNote === "string" ? status.updateNote.trim() : "";
+  return { message, command: (status.update ?? "").trim(), note };
+}
+
+/**
+ * The hint paragraph for errors from the cluster, or null when the version
+ * gives no reason for one. It is the status's own `hint` (the paragraph the
+ * Rust side appends to errors, word for word) when that starts with the
+ * marker; the web words it itself only when the status carries no usable
+ * `hint` (an app build that does not send one).
+ */
+export function versionHint(status: ClusterVersionStatus | null | undefined): string | null {
+  const warning = versionWarning(status);
+  if (!warning || !status) return null;
+  const fromApp = typeof status.hint === "string" ? status.hint.trim() : "";
+  if (fromApp.startsWith(VERSION_HINT_MARKER)) return fromApp;
+  const note = warning.note ? ` (${warning.note})` : "";
+  const update = warning.command
+    ? ` Update it with: ${warning.command}${note}`
+    : warning.note
+      ? ` To update it: ${warning.note}`
+      : "";
+  return `${VERSION_HINT_MARKER}, not from the data: ${warning.message}${update}`;
+}
+
+/** `text` with the version hint as its final paragraph; never added twice. */
+export function withVersionHint(text: string, status: ClusterVersionStatus | null | undefined): string {
+  const hint = versionHint(status);
+  if (!hint || text.includes(VERSION_HINT_MARKER)) return text;
+  return text.trim() ? `${text.trimEnd()}\n\n${hint}` : hint;
+}
+
+/**
+ * Split an error into its own text and the version hint paragraph, so the
+ * hint is shown in full and not folded under a "Details" toggle.
+ */
+export function splitVersionHint(text: string): { error: string; hint: string | null } {
+  const at = text.indexOf(VERSION_HINT_MARKER);
+  if (at < 0) return { error: text, hint: null };
+  return { error: text.slice(0, at).trim(), hint: text.slice(at).trim() };
+}
+
+/** The Tauri event that carries one progress line of a running cluster command. */
+export const CLUSTER_PROGRESS_EVENT = "cluster-command-progress";
+
+/**
+ * One progress line of a running cluster command (`coperceive-progress-1`),
+ * as the app forwards it: the request it belongs to, the command kind, the
+ * event name, the app's elapsed time, and the line's own fields.
+ */
+export interface ClusterCommandProgress {
+  requestId: string;
+  kind: "scan" | "index" | string;
+  /**
+   * "started", "loading", "listing", "scenes", "scene", "checking" (or "result");
+   * "plain" is the app's own event when it reran an index without progress for
+   * an older cluster build.
+   */
+  event: string;
+  elapsedMs?: number;
+  /** loading: seconds spent importing the command's modules. */
+  elapsed_s?: number;
+  /** scenes / scene: how many scenes the split holds. */
+  total?: number;
+  /** scene: how many scenes have been read. */
+  done?: number;
+  scene_id?: string;
+  /** checking: files the raw-file check has walked so far. */
+  entries?: number;
+  /** scan listing: the folder being read. */
+  path?: string;
+}
+
+/**
+ * The payload as progress for `requestId`, or null when it belongs to another
+ * request, is malformed, or is the final result (the command's reply carries that).
+ */
+export function progressForRequest(payload: unknown, requestId: string): ClusterCommandProgress | null {
+  if (!payload || typeof payload !== "object") return null;
+  const record = payload as Partial<ClusterCommandProgress>;
+  if (record.requestId !== requestId || typeof record.event !== "string" || record.event === "result") {
+    return null;
+  }
+  return record as ClusterCommandProgress;
 }
 
 export interface ClusterDatasetLicence {
@@ -133,14 +322,20 @@ export function openableDetectDocument(
 export function emptyIndexExplanation(
   index: ClusterIndexDocument | null,
   detectSceneCount: number | null | undefined,
+  versionStatus?: ClusterVersionStatus | null,
 ): { title: string; details: string[]; retry: boolean } {
   const errors = index?.errors ?? [];
   const expected = detectSceneCount ?? 0;
   const indexed = index?.scene_count ?? 0;
   if (errors.length > 0) {
+    // Per-scene errors arrive inside a successful index document, so no app
+    // error path annotated them: an older cluster copy may be the cause.
+    const details = errors.slice(0, 5);
+    const hint = versionHint(versionStatus);
+    if (hint && !details.some((line) => line.includes(VERSION_HINT_MARKER))) details.push(hint);
     return {
       title: `The cluster listed ${Math.max(expected, indexed)} scene${Math.max(expected, indexed) === 1 ? "" : "s"} here but could not read ${errors.length === 1 ? "one" : `${errors.length}`}.`,
-      details: errors.slice(0, 5),
+      details,
       retry: true,
     };
   }
@@ -362,9 +557,42 @@ export function canPrepareWholeDataset(
   return !loading && index !== null && index.scenes.length > 0;
 }
 
-/** The indexing line with elapsed whole seconds: "Indexing… 40 s". */
-export function indexingLabel(elapsedMs: number): string {
+/**
+ * The indexing line with elapsed whole seconds.
+ *
+ * A caller that listens for progress passes the latest event for its request,
+ * or null before the first one; a known event names the phase. Everything else
+ * is the plain "Indexing scenes on the cluster (metadata only)… 40 s": no
+ * argument, no event yet (start-up, or an older cluster build that never sends
+ * one), the app's own `plain` event (it reran the command without progress for
+ * an older build), and any event this app does not know. Saying "starting"
+ * there could be false for the whole run and invite a needless Cancel.
+ */
+export function indexingLabel(elapsedMs: number, progress?: ClusterCommandProgress | null): string {
   const seconds = Math.max(0, Math.floor(elapsedMs / 1000));
+  const event = progress?.event;
+  const total = typeof progress?.total === "number" ? progress.total : null;
+  if (event === "started" || event === "loading") {
+    return `Loading the dataset reader… ${seconds} s`;
+  }
+  if (event === "listing") {
+    return `Listing scenes… ${seconds} s`;
+  }
+  if (event === "scenes") {
+    return total !== null ? `Reading scenes: 0 of ${total} · ${seconds} s` : `Listing scenes… ${seconds} s`;
+  }
+  if (event === "scene") {
+    const done = typeof progress?.done === "number" ? progress.done : 0;
+    return total !== null
+      ? `Reading scenes: ${done} of ${total} · ${seconds} s`
+      : `Reading scenes: ${done} · ${seconds} s`;
+  }
+  if (event === "checking") {
+    const entries = typeof progress?.entries === "number" ? progress.entries : null;
+    return entries !== null
+      ? `Checking files (${entries.toLocaleString("en-US")}) · ${seconds} s`
+      : `Checking files · ${seconds} s`;
+  }
   return `Indexing scenes on the cluster (metadata only)… ${seconds} s`;
 }
 
@@ -541,16 +769,21 @@ export function _setStubSceneState(
 
 /**
  * Run read-only detection on the server for a folder path.
- * Invokes Tauri command `dataset_detect({ profileId, path })`.
+ * Invokes Tauri command `dataset_detect({ profileId, path, requestId })`.
+ * With a `requestId`, `cancelClusterCommand(requestId)` stops the detect on
+ * the login node (the Browse view does when the user moves to another row);
+ * without one it runs to its end.
  */
 export async function datasetDetect(
   profileId: string,
   path: string,
+  requestId?: string,
 ): Promise<ClusterDetectDocument> {
   if (isTauriEnvironment()) {
     return await tauriInvoke<ClusterDetectDocument>("dataset_detect", {
       profileId,
       path,
+      ...(requestId ? { requestId } : {}),
     });
   }
 
@@ -576,15 +809,18 @@ export async function datasetDetect(
 
 /**
  * Run read-only scene indexing on the server for one split of a detected dataset.
- * Invokes Tauri command `dataset_index({ profileId, adapter, rawRoot, split })`.
+ * Invokes Tauri command `dataset_index({ profileId, adapter, rawRoot, split, requestId })`.
  * Pass the `split` detect returned: without it a root holding several splits is
- * refused instead of guessed.
+ * refused instead of guessed. Progress arrives as `cluster-command-progress`
+ * events carrying `requestId`, and `cancelClusterCommand(requestId)` stops it;
+ * a fresh id is made when the caller does not need either.
  */
 export async function datasetIndex(
   profileId: string,
   adapter: string,
   rawRoot: string,
   split: string | null,
+  requestId: string = newRequestId(),
 ): Promise<ClusterIndexDocument> {
   if (isTauriEnvironment()) {
     return await tauriInvoke<ClusterIndexDocument>("dataset_index", {
@@ -592,6 +828,7 @@ export async function datasetIndex(
       adapter,
       rawRoot,
       split,
+      requestId,
     });
   }
 
@@ -776,6 +1013,9 @@ coperceive dataset prepare \\
 
 /** Listen to a Tauri event in the main window; returns the unlisten function. */
 export async function listenTauri<T>(event: string, handler: (payload: T) => void): Promise<() => void> {
+  if (testListenMock) {
+    return await testListenMock<T>(event, handler);
+  }
   if (!isTauriEnvironment()) {
     return () => undefined;
   }

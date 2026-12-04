@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 import pytest
 from coperceive.cli import main
+from coperceive.remote import commands as remote_commands
 from coperceive.remote import scan as scan_module
 from coperceive.remote.scan import ScanError, ScanResult, scan_tree
 
@@ -380,3 +383,291 @@ def test_scan_stops_recognising_at_the_deadline(
     labels = [folder["recognised"] for folder in result["folders"] if folder["depth"] == 1]
     assert labels == ["OPV2V · train", None]
     assert result["truncated"] is True and result["truncated_reason"] == "timeout"
+
+
+def _shallow_tree(root: Path) -> Path:
+    target = root / "ds"
+    _scene(target / "s1", "one")
+    _scene(target / "s2", "two")
+    (target / "plain" / "deeper").mkdir(parents=True)
+    (target / "half").mkdir()
+    (target / "half" / "manifest.json").write_text("{}", encoding="utf-8")
+    (target / "readme.txt").write_text("x", encoding="utf-8")
+    return target
+
+
+def test_shallow_scan_lists_one_level_and_leaves_child_counts_unknown(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    _shallow_tree(root)
+
+    result = scan_tree(root, "ds", shallow=True)
+
+    assert result["status"] == "ok" and result["truncated"] is False
+    assert result["depth"] == 1
+    folders = {folder["path"]: folder for folder in result["folders"]}
+    assert list(folders) == ["ds", "ds/half", "ds/plain", "ds/s1", "ds/s2"]
+    target = folders["ds"]
+    assert (target["depth"], target["subfolder_count"], target["file_count"]) == (0, 4, 1)
+    assert target.get("counted") is True
+    assert (target["dataset"], target["scene_count"]) == (True, 2)
+    assert target["recognised"] == "Schema 1 scenes · 2"
+    for name in ("half", "plain", "s1", "s2"):
+        child = folders[f"ds/{name}"]
+        assert child.get("counted") is False
+        assert (child["depth"], child["subfolder_count"], child["file_count"]) == (1, 0, 0)
+    assert (folders["ds/s1"]["is_scene"], folders["ds/s1"]["recognised"]) == (True, "Scene")
+    # Existence checks only: a scene child's manifest is not read for its id.
+    assert folders["ds/s1"]["scene_id"] is None
+    half = folders["ds/half"]
+    assert (half["is_scene"], half["has_manifest"], half["has_complete"]) == (False, True, False)
+    assert folders["ds/plain"]["recognised"] is None
+    assert result["scenes"] == [
+        {"path": "ds/s1", "scene_id": "s1", "folder_name": "s1"},
+        {"path": "ds/s2", "scene_id": "s2", "folder_name": "s2"},
+    ]
+
+
+def test_shallow_scan_reads_only_the_target_and_recognises_only_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "data"
+    target = root / "ds"
+    for name in ("a", "b"):
+        _opencood(target / name, ("train",), ("641",))
+    (target / "plain" / "child").mkdir(parents=True)
+    (target / "net_epoch30.pth").write_text("x", encoding="utf-8")
+    listed: list[str] = []
+    real_scandir = os.scandir
+
+    def scandir(path: str | Path) -> object:
+        listed.append(str(path))
+        return real_scandir(path)
+
+    # The real recognise, watched: the target label must not list or probe the
+    # children (a full scan would call this folder "OpenCOOD root · 2 datasets").
+    recognised: list[Path] = []
+    real_recognise = scan_module.recognise
+
+    def recognise(folder: Path, *, file_names: Collection[str] | None = None) -> str | None:
+        recognised.append(folder)
+        return real_recognise(folder, file_names=file_names)
+
+    monkeypatch.setattr(scan_module.os, "scandir", scandir)
+    monkeypatch.setattr(scan_module, "recognise", recognise)
+    result = scan_tree(root, "ds", shallow=True)
+
+    assert listed == [str(target.resolve())]
+    assert recognised == [target.resolve()]
+    labels = {folder["path"]: folder["recognised"] for folder in result["folders"]}
+    assert labels == {"ds": "Checkpoints · 1", "ds/a": None, "ds/b": None, "ds/plain": None}
+
+
+def test_a_shallow_scan_still_labels_a_dataset_target_from_its_own_splits(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "data"
+    _opencood(root / "opv2v", ("train", "test"), ("641", "650"))
+
+    assert scan_tree(root, "opv2v", shallow=True)["folders"][0]["recognised"] == (
+        "OPV2V · train, test"
+    )
+    assert scan_tree(root, "opv2v/train", shallow=True)["folders"][0]["recognised"] == (
+        "OPV2V · train split"
+    )
+
+
+def test_an_entry_limited_shallow_scan_still_lists_what_it_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "data"
+    for name in ("a", "b", "c", "d"):
+        (root / "big" / name).mkdir(parents=True)
+    recognised: list[Path] = []
+
+    def recognise(folder: Path, *, file_names: Collection[str] | None = None) -> str | None:
+        recognised.append(folder)
+        return "Recognised target"
+
+    monkeypatch.setattr(scan_module, "recognise", recognise)
+    result = scan_tree(root, "big", shallow=True, max_entries=2)
+
+    assert result["truncated"] is True and result["truncated_reason"] == "entry limit"
+    children = [folder for folder in result["folders"] if folder["depth"] == 1]
+    assert len(children) == 2 and all(child.get("counted") is False for child in children)
+    assert recognised == [(root / "big").resolve()]
+
+
+def test_shallow_scan_stops_at_the_deadline(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    _shallow_tree(root)
+    now = [0.0]
+
+    def clock() -> float:
+        now[0] += 1.0  # every reading takes a second
+        return now[0]
+
+    result = scan_tree(root, "ds", shallow=True, timeout_s=3.0, clock=clock)
+    assert result["truncated"] is True and result["truncated_reason"] == "timeout"
+    assert len(result["folders"]) < 5
+
+
+def test_a_shallow_scan_past_the_deadline_keeps_the_child_names_it_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "data"
+    _shallow_tree(root)
+    now = [0.0]
+    real_read_entries = scan_module._read_entries  # pyright: ignore[reportPrivateUsage]
+
+    def read_entries(*args: object) -> tuple[list[str], list[tuple[str, Path]]]:
+        found = real_read_entries(*args)  # pyright: ignore[reportArgumentType]
+        now[0] = 99.0  # the listing itself used up the time budget
+        return found
+
+    monkeypatch.setattr(scan_module, "_read_entries", read_entries)
+    result = scan_tree(root, "ds", shallow=True, timeout_s=3.0, clock=lambda: now[0])
+
+    assert result["status"] == "ok"
+    assert result["truncated"] is True and result["truncated_reason"] == "timeout"
+    # Every child the listing read is shown; only the two checks were left out.
+    folders = {folder["path"]: folder for folder in result["folders"]}
+    assert list(folders) == ["ds", "ds/half", "ds/plain", "ds/s1", "ds/s2"]
+    for name in ("half", "plain", "s1", "s2"):
+        child = folders[f"ds/{name}"]
+        assert (child["has_manifest"], child["has_complete"], child["is_scene"]) == (
+            False,
+            False,
+            False,
+        )
+        assert child.get("counted") is False and child["recognised"] is None
+    assert result["scenes"] == []
+    assert folders["ds"]["recognised"] is None  # no time left to label the target
+
+
+def test_a_full_scan_document_has_no_counted_field(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    _shallow_tree(root)
+    assert all("counted" not in folder for folder in _scan(root)["folders"])
+
+
+def _is_dir_raising(monkeypatch: pytest.MonkeyPatch, names: set[str]) -> None:
+    """Path.is_dir raises EACCES for these names, as it does below a folder this
+    account cannot enter (os.path.isdir would say False instead)."""
+    real_is_dir = Path.is_dir
+
+    def is_dir(self: Path, **kwargs: bool) -> bool:
+        if self.name in names:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real_is_dir(self, **kwargs)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+
+
+def test_a_path_that_cannot_be_checked_is_a_scan_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "data"
+    (root / "locked" / "sub").mkdir(parents=True)
+    _is_dir_raising(monkeypatch, {"sub"})
+    denied = r"\(Permission denied\)"
+    with pytest.raises(ScanError, match=rf"the path cannot be read: locked/sub {denied}"):
+        scan_tree(root, "locked/sub", shallow=True)
+    _is_dir_raising(monkeypatch, {"data"})
+    with pytest.raises(ScanError, match=rf"the data root cannot be read: .*{denied}"):
+        scan_tree(root, ".", shallow=True)
+
+
+def test_a_typed_path_below_a_folder_that_cannot_be_entered_is_a_scan_error(
+    tmp_path: Path,
+) -> None:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("permissions are not enforced for root")
+    root = tmp_path / "data"
+    (root / "locked" / "sub").mkdir(parents=True)
+    (root / "locked").chmod(0o000)
+    try:
+        with pytest.raises(ScanError, match="locked/sub"):
+            scan_tree(root, "locked/sub", shallow=True)
+    finally:
+        (root / "locked").chmod(0o755)
+
+
+def test_a_symlink_whose_target_cannot_be_checked_is_skipped_not_the_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "data"
+    (root / "good").mkdir(parents=True)
+    (tmp_path / "locked" / "hidden").mkdir(parents=True)
+    (root / "link").symlink_to(tmp_path / "locked" / "hidden", target_is_directory=True)
+    _is_dir_raising(monkeypatch, {"hidden"})
+    for shallow in (True, False):
+        result = scan_tree(root, ".", shallow=shallow, depth=1)
+        assert result["status"] == "ok"
+        assert _paths(result) == [".", "good"]
+        assert result["skipped"] == [
+            {"path": "link", "reason": "symlink target cannot be read: Permission denied"}
+        ]
+
+
+def test_a_name_that_is_not_utf8_is_skipped_and_the_rest_listed(tmp_path: Path) -> None:
+    if sys.getfilesystemencoding().lower().replace("-", "") != "utf8":
+        pytest.skip("names decode without surrogates under a non-UTF-8 file system encoding")
+    root = tmp_path / "data"
+    (root / "good").mkdir(parents=True)
+    try:
+        os.mkdir(os.fsencode(root) + b"/bad\x82")
+    except OSError:
+        pytest.skip("this file system refuses names that are not UTF-8")
+    for shallow in (True, False):
+        result = scan_tree(root, ".", shallow=shallow, depth=1)
+        # No lone surrogate anywhere: the app's JSON reader would refuse the document.
+        json.dumps(result, ensure_ascii=False).encode("utf-8")
+        assert _paths(result) == [".", "good"]
+        assert result["skipped"] == [{"path": "bad\ufffd", "reason": "name is not valid UTF-8"}]
+
+
+def test_scan_cli_prints_a_result_line_for_any_os_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def failing_scan(**_kwargs: object) -> ScanResult:
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(remote_commands, "scan_tree", failing_scan)
+    argv = ["remote", "scan", "--root", str(tmp_path), "--path", "ds", "--shallow"]
+    expected = {"status": "error", "error": "could not read ds: Permission denied"}
+
+    with pytest.raises(SystemExit) as caught:
+        main([*argv, "--progress-json"])
+    assert caught.value.code == 1
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [event["event"] for event in events] == ["started", "result"]
+    assert events[1]["document"] == expected
+
+    with pytest.raises(SystemExit) as caught:
+        main(argv)
+    assert caught.value.code == 1
+    assert json.loads(capsys.readouterr().out) == expected
+
+
+def test_scan_cli_progress_json_lists_then_returns_one_result_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "data"
+    target = _shallow_tree(root)
+
+    main(["remote", "scan", "--root", str(root), "--path", "ds", "--shallow", "--progress-json"])
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [event["event"] for event in events] == ["started", "listing", "result"]
+    assert {event["schema"] for event in events} == {"coperceive-progress-1"}
+    assert events[1]["path"] == str(target.resolve())
+    document = events[2]["document"]
+    assert document["status"] == "ok" and document["depth"] == 1
+    assert document["folder_count"] == 5
+
+    with pytest.raises(SystemExit) as caught:
+        main(["remote", "scan", "--root", str(root), "--path", "../outside", "--progress-json"])
+    assert caught.value.code == 1
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [event["event"] for event in events] == ["started", "result"]
+    assert events[1]["document"]["status"] == "error"
+    assert "must not contain '..'" in events[1]["document"]["error"]

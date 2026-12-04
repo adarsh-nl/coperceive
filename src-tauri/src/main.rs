@@ -60,6 +60,18 @@ pub struct AppState {
     pub validated_scenes_this_run: Mutex<std::collections::HashSet<String>>,
     pub auto_connect_state: Mutex<serde_json::Value>,
     pub last_open_dialog: Mutex<Option<Instant>>,
+    /// Cancel flags of the cluster commands that are running (`remote_scan`,
+    /// `dataset_index`, `dataset_detect`) by the web's request id, and the ids
+    /// cancelled before their command registered; see `cancel_cluster_command`.
+    pub cluster_commands: coperceive_desktop::cluster_datasets::CancelRegistry,
+    /// Profiles whose cluster coperceive refused `--progress-json` this app
+    /// session, so their scans and indexes go straight to the plain command
+    /// until a kept probe answers that the copy has the flags (an update; see
+    /// `ClusterCommand::no_progress`).
+    pub no_progress_profiles: Mutex<std::collections::HashSet<String>>,
+    /// Each profile's cluster coperceive probe (capabilities and version) for
+    /// this app session; see `cluster_coperceive_status`.
+    pub cluster_versions: coperceive_desktop::cluster_datasets::VersionCache,
 }
 
 impl Default for AppState {
@@ -84,6 +96,9 @@ impl Default for AppState {
             validated_scenes_this_run: Mutex::new(std::collections::HashSet::new()),
             auto_connect_state: Mutex::new(serde_json::json!({ "phase": "idle" })),
             last_open_dialog: Mutex::new(None),
+            cluster_commands: coperceive_desktop::cluster_datasets::CancelRegistry::default(),
+            no_progress_profiles: Mutex::new(std::collections::HashSet::new()),
+            cluster_versions: coperceive_desktop::cluster_datasets::VersionCache::default(),
         }
     }
 }
@@ -2971,8 +2986,14 @@ fn validate_ssh_token(label: &str, raw: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// "Test connection". The cluster's coperceive is compared with this app's
+/// bundle version, and the probe replaces the profile's entry in
+/// `AppState::cluster_versions` (Test always refreshes it).
 #[tauri::command]
-async fn test_server_connection(entry: ServerEntry) -> Result<DetectionReport, String> {
+async fn test_server_connection(
+    app: tauri::AppHandle,
+    entry: ServerEntry,
+) -> Result<DetectionReport, String> {
     validate_ssh_token("SSH alias", entry.profile.ssh_alias.as_deref())?;
     validate_ssh_token("host name", entry.profile.host.as_deref())?;
     validate_ssh_token("user name", entry.profile.user.as_deref())?;
@@ -2980,11 +3001,73 @@ async fn test_server_connection(entry: ServerEntry) -> Result<DetectionReport, S
         "proxy jump",
         entry.ssh.as_ref().and_then(|s| s.proxy_jump.as_deref()),
     )?;
+    let options = DetectOptions {
+        ssh_bin: ssh_bin(),
+        app_version: coperceive_desktop::updater::app_version(&app.package_info().version),
+    };
+    let state = Arc::clone(app.state::<Arc<AppState>>().inner());
     tauri::async_runtime::spawn_blocking(move || {
-        detect::detect_server(&entry, &DetectOptions { ssh_bin: ssh_bin() })
+        detect::detect_server_with_versions(&entry, &options, Some(&state.cluster_versions))
     })
     .await
     .map_err(|e| format!("The connection test could not finish: {e}"))
+}
+
+/// This app's version and the shared state holding `cluster_versions`, for a
+/// cluster command's version check (`cluster_datasets::VersionCheck`). The
+/// version is the bundle version, as everywhere the app names its own version.
+fn cluster_versions(app: &tauri::AppHandle) -> (String, Arc<AppState>) {
+    (
+        coperceive_desktop::updater::app_version(&app.package_info().version),
+        Arc::clone(app.state::<Arc<AppState>>().inner()),
+    )
+}
+
+/// A cluster command's error with the version hint appended when this
+/// profile's kept probe says the cluster's copy is older than the app,
+/// unversioned or unreadable (`cluster_version::with_version_hint`). Only the
+/// session's kept probe is read: probing here would add up to 90 s
+/// (`cluster_datasets::PROBE_LIMITS`) after an error that may be a timeout.
+fn with_kept_version_hint(state: &AppState, profile_id: &str, error: String) -> String {
+    match state.cluster_versions.cached(profile_id) {
+        Some(probe) if probe.answered => {
+            coperceive_desktop::cluster_version::with_version_hint(error, &probe.status)
+        }
+        _ => error,
+    }
+}
+
+/// The cluster's coperceive compared with this app: verdict, install facts and
+/// the exact update command. Probed once per profile for the app session (the
+/// Browse and dataset views ask on mount) and again with `refresh`; never
+/// blocks anything. Test connection refreshes the same entry.
+///
+/// A probe without an answer (SSH trouble, or the probe's limit before
+/// `capabilities` answered on a busy login node) is an error with a plain
+/// sentence (`cluster_datasets::PROBE_UNANSWERED_MESSAGE`), not a status: its
+/// verdict would compare nothing the cluster said and show a false "old copy"
+/// banner. It is not kept (`VersionCache::remember`).
+#[tauri::command]
+async fn cluster_coperceive_status(
+    app: tauri::AppHandle,
+    profile_id: String,
+    refresh: Option<bool>,
+) -> Result<coperceive_desktop::cluster_version::ClusterVersionStatus, String> {
+    let (app_version, state) = cluster_versions(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        let probe = state.cluster_versions.probe(
+            &runner,
+            &entry.profile,
+            &profile_id,
+            &app_version,
+            refresh.unwrap_or(false),
+        );
+        probe.known_status()
+    })
+    .await
+    .map_err(|error| format!("Could not check the cluster's coperceive: {error}"))?
 }
 
 /// The saved server profile a plan/command belongs to.
@@ -3001,42 +3084,228 @@ fn plan_runner(entry: &ServerEntry) -> Result<SshRunner, String> {
 }
 
 /// Read-only dataset detection for a raw path on the cluster.
+///
+/// With a `request_id`, `cancel_cluster_command` stops it (the Browse view
+/// does when the user moves to another row): its local ssh is killed and the
+/// error is "Stopped.". Without one it runs to its end or its 45 s limit.
 #[tauri::command]
 async fn dataset_detect(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
     profile_id: String,
     path: String,
+    request_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    let command = ClusterCommand::register(state.inner(), request_id);
+    let (app_version, _) = cluster_versions(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
-        coperceive_desktop::cluster_datasets::detect(
+        let versions = coperceive_desktop::cluster_datasets::VersionCheck {
+            app_version: &app_version,
+            profile_id: &profile_id,
+            cache: &command.state.cluster_versions,
+        };
+        coperceive_desktop::cluster_datasets::detect_with_cancel(
             &runner,
             &entry.profile,
+            &versions,
             &path,
+            &command.cancel,
         )
     })
     .await
     .map_err(|error| format!("Dataset detection could not finish: {error}"))?
 }
 
-/// Read-only scene index for a detected raw dataset.
+/// One running cluster command's cancel flag, listed in
+/// `AppState::cluster_commands` under the web's request id while it runs and
+/// removed when it ends (also when it panics). A cancel for the id that came
+/// before the command registered is kept there, and the flag starts set
+/// (`cluster_datasets::CancelRegistry`). Without a request id the flag is not
+/// listed, so nothing can cancel the command.
+struct ClusterCommand {
+    state: Arc<AppState>,
+    request_id: Option<String>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl ClusterCommand {
+    fn register(state: &Arc<AppState>, request_id: Option<String>) -> Self {
+        let request_id = request_id.filter(|id| !id.trim().is_empty());
+        let cancel = match &request_id {
+            Some(id) => state.cluster_commands.register(id),
+            None => Arc::new(AtomicBool::new(false)),
+        };
+        Self {
+            state: Arc::clone(state),
+            request_id,
+            cancel,
+        }
+    }
+
+    /// The request id the progress events carry ("" without one).
+    fn event_id(&self) -> String {
+        self.request_id.clone().unwrap_or_default()
+    }
+
+    /// The command's "no progress" flag and whether it was set up front.
+    ///
+    /// Set when the session's kept probe answered without one of `needs`, or,
+    /// without a kept answer, when this profile's cluster coperceive refused
+    /// `--progress-json` earlier this session
+    /// (`cluster_datasets::VersionCache::starts_plain`; only the kept probe is
+    /// read, nothing is probed here). A kept answer that lists `needs` wins
+    /// over the earlier refusal: the copy was updated and Test connection (or
+    /// a refresh) kept the new answer. A slow old build, such as a v0.1.2 that
+    /// takes 45-90 s to start on a loaded login node, would otherwise use up
+    /// the first-line limit before argparse refuses the new flags, and the
+    /// plain command would never run.
+    fn no_progress(&self, profile_id: &str, needs: &[&str]) -> (AtomicBool, bool) {
+        let refused_before = self
+            .state
+            .no_progress_profiles
+            .lock()
+            .map(|profiles| profiles.contains(profile_id))
+            .unwrap_or(false);
+        let known = self
+            .state
+            .cluster_versions
+            .starts_plain(profile_id, needs, refused_before);
+        (AtomicBool::new(known), known)
+    }
+
+    /// Remember for the session when the command itself found an old build.
+    /// A flag set up front is not written back: the kept probe may be
+    /// refreshed after an update (Test connection), and scan and index need
+    /// different capabilities. A kept answer that lists `needs` is dropped
+    /// then: it did not describe the build that refused (the command line
+    /// changed since it answered), and it would otherwise win over the refusal
+    /// and send the refused flags first every time.
+    fn remember_no_progress(
+        &self,
+        profile_id: &str,
+        needs: &[&str],
+        no_progress: &AtomicBool,
+        preset: bool,
+    ) {
+        if !preset && no_progress.load(Ordering::SeqCst) {
+            if let Ok(mut profiles) = self.state.no_progress_profiles.lock() {
+                profiles.insert(profile_id.to_string());
+            }
+            self.state.cluster_versions.forget_contradicted(profile_id, needs);
+        }
+    }
+}
+
+impl Drop for ClusterCommand {
+    fn drop(&mut self) {
+        let Some(id) = &self.request_id else {
+            return;
+        };
+        // A later command may have reused the id; only our own flag goes.
+        self.state.cluster_commands.release(id, &self.cancel);
+    }
+}
+
+/// The `cluster-command-progress` event for one progress line: the line's own
+/// fields (`event` and the event's numbers) plus `requestId`, `kind` ("scan" or
+/// "index") and `elapsedMs` since the command started. The final `result` line
+/// is not sent: its document is the command's return value.
+fn cluster_progress_payload(
+    request_id: &str,
+    kind: &str,
+    started: Instant,
+    event: &serde_json::Value,
+) -> serde_json::Value {
+    let mut payload = match event {
+        serde_json::Value::Object(fields) => fields.clone(),
+        _ => serde_json::Map::new(),
+    };
+    payload.insert("requestId".to_string(), serde_json::Value::from(request_id));
+    payload.insert("kind".to_string(), serde_json::Value::from(kind));
+    payload.insert(
+        "elapsedMs".to_string(),
+        serde_json::Value::from(started.elapsed().as_millis() as u64),
+    );
+    serde_json::Value::Object(payload)
+}
+
+/// Stops a running `remote_scan`, `dataset_index` or `dataset_detect` started
+/// with this request id: its local ssh is killed within 25 ms and the command
+/// returns its "Stopped …" message. An id whose command has not registered yet
+/// (the async command had not started running) is kept, so that command starts
+/// cancelled; the last `cluster_datasets::EARLY_CANCELS_KEPT` such ids are
+/// kept. An unknown or finished id is otherwise harmless, and so is a second
+/// call.
+#[tauri::command]
+fn cancel_cluster_command(
+    state: tauri::State<'_, Arc<AppState>>,
+    request_id: String,
+) -> Result<(), String> {
+    state.cluster_commands.cancel(&request_id);
+    Ok(())
+}
+
+/// Read-only scene index for a detected raw dataset, with progress.
+///
+/// Emits `cluster-command-progress` (kind "index") for each progress line of
+/// `dataset index --progress-json`, and stops on `cancel_cluster_command` with
+/// the same `request_id`. Limits: `cluster_datasets::INDEX_STREAM_LIMITS`.
 #[tauri::command]
 async fn dataset_index(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
     profile_id: String,
     adapter: String,
     raw_root: String,
     split: Option<String>,
+    request_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    use tauri::Emitter;
+    let command = ClusterCommand::register(state.inner(), request_id);
+    let started = Instant::now();
+    let (app_version, _) = cluster_versions(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
-        coperceive_desktop::cluster_datasets::index(
+        let event_id = command.event_id();
+        let (no_progress, preset) = command.no_progress(
+            &profile_id,
+            coperceive_desktop::cluster_datasets::INDEX_PROGRESS_CAPABILITIES,
+        );
+        let control = coperceive_desktop::slurm_adapter::ProgressControl {
+            limits: coperceive_desktop::cluster_datasets::INDEX_STREAM_LIMITS,
+            cancel: &*command.cancel,
+            no_progress: &no_progress,
+        };
+        let versions = coperceive_desktop::cluster_datasets::VersionCheck {
+            app_version: &app_version,
+            profile_id: &profile_id,
+            cache: &command.state.cluster_versions,
+        };
+        let result = coperceive_desktop::cluster_datasets::index_with_progress(
             &runner,
             &entry.profile,
+            &versions,
             &adapter,
             &raw_root,
             split.as_deref(),
-        )
+            &control,
+            &mut |event| {
+                let _ = app.emit(
+                    "cluster-command-progress",
+                    cluster_progress_payload(&event_id, "index", started, event),
+                );
+            },
+        );
+        command.remember_no_progress(
+            &profile_id,
+            coperceive_desktop::cluster_datasets::INDEX_PROGRESS_CAPABILITIES,
+            &no_progress,
+            preset,
+        );
+        result
     })
     .await
     .map_err(|error| format!("Dataset indexing could not finish: {error}"))?
@@ -3460,7 +3729,9 @@ async fn list_run_history(
 
 /// Render the CPU-only Slurm script that prepares selected dataset scenes.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn dataset_prepare(
+    app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     profile_id: String,
     adapter: String,
@@ -3492,12 +3763,19 @@ async fn dataset_prepare(
             return Err("scenes must be a list of scene ids, \"all\" or \"remaining\".".to_string())
         }
     };
+    let (app_version, shared) = cluster_versions(&app);
     let (preview, pending) = tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
+        let versions = coperceive_desktop::cluster_datasets::VersionCheck {
+            app_version: &app_version,
+            profile_id: &profile_id,
+            cache: &shared.cluster_versions,
+        };
         let index = coperceive_desktop::cluster_datasets::index(
             &runner,
             &entry.profile,
+            &versions,
             &adapter,
             &raw_root,
             split.as_deref(),
@@ -3530,6 +3808,7 @@ async fn dataset_prepare(
                 coperceive_desktop::cluster_datasets::explain_failure(
                     &runner,
                     &entry.profile,
+                    &versions,
                     format!("Could not read which scenes are already prepared: {error}"),
                 )
             })?;
@@ -3655,6 +3934,7 @@ async fn dataset_prepare_submit(
 
 #[tauri::command]
 async fn dataset_status(
+    app: tauri::AppHandle,
     profile_id: String,
     adapter: String,
     raw_root: String,
@@ -3664,9 +3944,15 @@ async fn dataset_status(
     // The cache split is the one the index named (`cache.relative_path`), as the
     // prepare job writes it; `raw_root` no longer decides the path.
     let _ = raw_root;
+    let (app_version, state) = cluster_versions(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
+        let versions = coperceive_desktop::cluster_datasets::VersionCheck {
+            app_version: &app_version,
+            profile_id: &profile_id,
+            cache: &state.cluster_versions,
+        };
         let cache = coperceive_desktop::dataset_jobs::cache_dir(
             &entry.profile,
             &adapter,
@@ -3678,6 +3964,7 @@ async fn dataset_status(
                 coperceive_desktop::cluster_datasets::explain_failure(
                     &runner,
                     &entry.profile,
+                    &versions,
                     failure,
                 )
             })
@@ -3771,11 +4058,21 @@ fn set_camera_images_setting(
 /// Disk used by camera previews in a profile's cache; `remove` deletes only the
 /// previews (the UI asks for confirmation first).
 #[tauri::command]
-async fn dataset_previews(profile_id: String, remove: bool) -> Result<serde_json::Value, String> {
+async fn dataset_previews(
+    app: tauri::AppHandle,
+    profile_id: String,
+    remove: bool,
+) -> Result<serde_json::Value, String> {
+    let (app_version, state) = cluster_versions(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
-        coperceive_desktop::cluster_datasets::previews(&runner, &entry.profile, remove)
+        let versions = coperceive_desktop::cluster_datasets::VersionCheck {
+            app_version: &app_version,
+            profile_id: &profile_id,
+            cache: &state.cluster_versions,
+        };
+        coperceive_desktop::cluster_datasets::previews(&runner, &entry.profile, &versions, remove)
     })
     .await
     .map_err(|error| format!("Could not read the camera previews: {error}"))?
@@ -4128,22 +4425,32 @@ fn run_dataset_flow_probe(
         let outcome: Result<serde_json::Value, String> = (|| {
             match command.as_str() {
                 "test_server_connection" => {
-                    tauri::async_runtime::block_on(test_server_connection(connection_entry.clone()))
+                    tauri::async_runtime::block_on(test_server_connection(
+                        app.clone(),
+                        connection_entry.clone(),
+                    ))
                         .and_then(|report| {
                             serde_json::to_value(report).map_err(|error| error.to_string())
                         })
                 }
                 "dataset_detect" => tauri::async_runtime::block_on(dataset_detect(
+                    app.clone(),
+                    state,
                     arg_text(&args, "profileId")?,
                     arg_text(&args, "path")?,
+                    optional_text(&args, "requestId"),
                 )),
                 "dataset_index" => tauri::async_runtime::block_on(dataset_index(
+                    app.clone(),
+                    state,
                     arg_text(&args, "profileId")?,
                     arg_text(&args, "adapter")?,
                     arg_text(&args, "rawRoot")?,
                     optional_text(&args, "split"),
+                    optional_text(&args, "requestId"),
                 )),
                 "dataset_prepare" => tauri::async_runtime::block_on(dataset_prepare(
+                    app.clone(),
                     state,
                     arg_text(&args, "profileId")?,
                     arg_text(&args, "adapter")?,
@@ -4170,6 +4477,7 @@ fn run_dataset_flow_probe(
                     ))
                 }
                 "dataset_status" => tauri::async_runtime::block_on(dataset_status(
+                    app.clone(),
                     arg_text(&args, "profileId")?,
                     arg_text(&args, "adapter")?,
                     arg_text(&args, "rawRoot")?,
@@ -4195,6 +4503,7 @@ fn run_dataset_flow_probe(
                 )
                 .and_then(|value| serde_json::to_value(value).map_err(|error| error.to_string())),
                 "dataset_previews" => tauri::async_runtime::block_on(dataset_previews(
+                    app.clone(),
                     arg_text(&args, "profileId")?,
                     args.get("remove").and_then(serde_json::Value::as_bool).unwrap_or(false),
                 )),
@@ -4281,39 +4590,77 @@ fn urlencoding_component(value: &str) -> String {
         .collect()
 }
 
-/// Describes one folder inside a server's chosen data folder, over the same
+/// Lists one folder level inside a server's chosen data folder, over the same
 /// reused SSH connection as the rest of the HPC workspace.
 ///
-/// Metadata only: the remote `coperceive remote scan` reads folder entries and
-/// scene manifests, never scene data, and it bounds depth, entries and time so
-/// the login node stays light. The result is the command's own JSON.
+/// Metadata only: the remote `coperceive remote scan --shallow` reads the
+/// folder's entries, never scene data, and bounds entries and time so the login
+/// node stays light. `path` is relative to `root`, or an absolute path inside
+/// one of the profile's data folders. Emits `cluster-command-progress` (kind
+/// "scan") per progress line and stops on `cancel_cluster_command` with the
+/// same `request_id`. `depth` and `max_total` apply only to the full scan; a
+/// listing is always one level. The result is the command's own JSON.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn remote_scan(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
     profile_id: String,
     root: String,
     path: String,
+    request_id: Option<String>,
     depth: Option<u32>,
     timeout_s: Option<f64>,
     max_entries: Option<u32>,
     max_total: Option<u32>,
 ) -> Result<coperceive_desktop::remote_scan::ScanDocument, String> {
+    use tauri::Emitter;
+    let command = ClusterCommand::register(state.inner(), request_id);
+    let started = Instant::now();
     tauri::async_runtime::spawn_blocking(move || {
         let entry = server_profiles::load_servers()
             .into_iter()
             .find(|entry| entry.id == profile_id)
             .ok_or_else(|| "Choose a server before browsing its folders.".to_string())?;
-        let target = entry.ssh_target()?;
-        coperceive_desktop::remote_scan::validate_target(&entry.profile, &root, &path)?;
+        let target = coperceive_desktop::remote_scan::validate_target(&entry.profile, &root, &path)?;
+        let runner = plan_runner(&entry)?;
         let limits =
             coperceive_desktop::remote_scan::ScanLimits::resolve(depth, timeout_s, max_entries, max_total);
-        coperceive_desktop::remote_scan::run_scan(
-            &ssh_bin(),
-            &target,
+        let event_id = command.event_id();
+        let (no_progress, preset) = command.no_progress(
+            &profile_id,
+            coperceive_desktop::remote_scan::LISTING_CAPABILITIES,
+        );
+        let control = coperceive_desktop::slurm_adapter::ProgressControl {
+            limits: coperceive_desktop::remote_scan::SCAN_STREAM_LIMITS,
+            cancel: &*command.cancel,
+            no_progress: &no_progress,
+        };
+        let result = coperceive_desktop::remote_scan::list_folder(
+            &runner,
             &entry.profile.environment.coperceive_command,
-            &root,
-            &path,
+            &target,
             limits,
-        )
+            &control,
+            &mut |event| {
+                let _ = app.emit(
+                    "cluster-command-progress",
+                    cluster_progress_payload(&event_id, "scan", started, event),
+                );
+            },
+        );
+        command.remember_no_progress(
+            &profile_id,
+            coperceive_desktop::remote_scan::LISTING_CAPABILITIES,
+            &no_progress,
+            preset,
+        );
+        // A listing the user stopped needs no version hint; any other error
+        // may come from an old copy (its start-up alone can outlast the limits).
+        if command.cancel.load(Ordering::SeqCst) {
+            return result;
+        }
+        result.map_err(|error| with_kept_version_hint(&command.state, &profile_id, error))
     })
     .await
     .map_err(|e| format!("The folder scan could not finish: {e}"))?
@@ -4420,6 +4767,8 @@ fn main() {
             read_custom_pipeline,
             dataset_detect,
             dataset_index,
+            cancel_cluster_command,
+            cluster_coperceive_status,
             dataset_prepare,
             dataset_prepare_submit,
             dataset_status,
@@ -4818,20 +5167,22 @@ fn main() {
                                 return serde_json::json!({"ok": false, "error": error});
                             }
                         };
-                        if let Err(error) = coperceive_desktop::remote_scan::validate_target(
+                        let scan_target = match coperceive_desktop::remote_scan::validate_target(
                             &entry.profile,
                             &request.root,
                             &request.path,
                         ) {
-                            return serde_json::json!({"ok": false, "error": error});
-                        }
+                            Ok(scan_target) => scan_target,
+                            Err(error) => return serde_json::json!({"ok": false, "error": error}),
+                        };
+                        // The full depth-2 scan the e2e checks (see run_scan).
                         let limits = coperceive_desktop::remote_scan::ScanLimits::default();
                         match coperceive_desktop::remote_scan::run_scan(
                             &ssh_bin(),
                             &target,
                             &entry.profile.environment.coperceive_command,
-                            &request.root,
-                            &request.path,
+                            &scan_target.root,
+                            &scan_target.path,
                             limits,
                         ) {
                             Ok(document) => serde_json::json!({"ok": true, "scan": document}),
@@ -4848,13 +5199,17 @@ fn main() {
             if let Some((profile_path, result_path)) =
                 coperceive_desktop::test_seams::hpc_probe_request()
             {
+                let app_version = coperceive_desktop::updater::app_version(&handle.package_info().version);
                 std::thread::spawn(move || {
                     let result = match fs::read_to_string(&profile_path) {
                         Ok(json) => match serde_json::from_str::<ServerEntry>(&json) {
                             Ok(entry) => {
                                 let report = detect::detect_server(
                                     &entry,
-                                    &DetectOptions { ssh_bin: ssh_bin() },
+                                    &DetectOptions {
+                                        ssh_bin: ssh_bin(),
+                                        app_version: app_version.clone(),
+                                    },
                                 );
                                 serde_json::json!({"ok": true, "report": report})
                             }
@@ -4938,6 +5293,7 @@ fn main() {
             if let Some(probe) =
                 coperceive_desktop::test_seams::hpc_server_save_probe_request()
             {
+                let app_version = coperceive_desktop::updater::app_version(&handle.package_info().version);
                 std::thread::spawn(move || {
                     let result = (|| -> Result<serde_json::Value, String> {
                         let json = fs::read_to_string(&probe.server)
@@ -4961,7 +5317,10 @@ fn main() {
                             typed_interpreter = Some(interpreter.clone());
                             let report = detect::detect_server(
                                 &entry,
-                                &DetectOptions { ssh_bin: ssh_bin() },
+                                &DetectOptions {
+                                    ssh_bin: ssh_bin(),
+                                    app_version: app_version.clone(),
+                                },
                             );
                             detected_scheduler = Some(report.scheduler);
                             entry.profile.scheduler = report.scheduler;
