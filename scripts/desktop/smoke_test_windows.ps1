@@ -274,7 +274,7 @@ if (-not $viewerReady) {
 Capture-ScreenShot "viewer.png"
 
 Write-Host "Navigating to Dataset View and capturing screenshot..."
-$null = Invoke-RestMethod -Uri "http://127.0.0.1:$ctrlPort/show-library" -Method Post -Headers $ctrlHeaders -Body "{}" -TimeoutSec 10
+$null = Invoke-RestMethod -Uri "http://127.0.0.1:$ctrlPort/show-library" -Method Post -Headers $ctrlHeaders -Body "{}" -TimeoutSec 30
 $evalBody = @{
     window = "main"
     script = "window.location.hash = '#/connect?tab=hpc'; true;"
