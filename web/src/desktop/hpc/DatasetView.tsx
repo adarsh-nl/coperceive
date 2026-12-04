@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import type { ServerEntry } from "../hpc";
+import { PrepareOutcome, type PrepareNotice } from "./PrepareOutcome";
 import {
   canPrepareWholeDataset,
   indexingLabel,
@@ -264,7 +265,7 @@ export default function DatasetView({
   const [preparePreview, setPreparePreview] = useState<DatasetPreparePreview | null>(null);
   const [prepareConfirmed, setPrepareConfirmed] = useState(false);
   const [prepareBusy, setPrepareBusy] = useState(false);
-  const [prepareOutcome, setPrepareOutcome] = useState<string | null>(null);
+  const [prepareOutcome, setPrepareOutcome] = useState<PrepareNotice | null>(null);
   const [prepareError, setPrepareError] = useState<string | null>(null);
   const [throttleDraft, setThrottleDraft] = useState<string | null>(null);
   const [wholeThrottlePending, setWholeThrottlePending] = useState(false);
@@ -471,9 +472,10 @@ export default function DatasetView({
           });
         }
         if (failed.length > 0) {
-          setPrepareOutcome(
-            `Preparation job ${failed.map((job) => `${job.jobId} ended ${job.state}`).join(", ")}. Check the job log on the cluster, then prepare again.`,
-          );
+          setPrepareOutcome({
+            tone: "error",
+            text: `Preparation job ${failed.map((job) => `${job.jobId} ended ${job.state}`).join(", ")}. Check the job log on the cluster, then prepare again.`,
+          });
         }
         submittedRef.current = followed.filter((job) => isJobActive(job.state));
         setSubmittedJobs(submittedRef.current);
@@ -808,7 +810,10 @@ export default function DatasetView({
             .map(([id]) => id),
         );
       }
-      setPrepareOutcome(`Submitted preparation job ${res.job_id}. Scenes show Queued until it reaches them.`);
+      setPrepareOutcome({
+        tone: "ok",
+        text: `Submitted preparation job ${res.job_id}. Scenes show Queued until it reaches them.`,
+      });
       setShowPrepareModal(false);
       startPolling();
     } catch (err) {
@@ -1133,11 +1138,7 @@ export default function DatasetView({
                 <ErrorLines text={openError} />
               </div>
             ) : null}
-            {prepareOutcome ? (
-              <div role="status" className="dv-outcome">
-                ✓ {prepareOutcome}
-              </div>
-            ) : null}
+            {prepareOutcome ? <PrepareOutcome notice={prepareOutcome} /> : null}
             {showPrepareModal ? (
               <div className="dv-prepare-panel">
                 <h2 style={{ margin: "0 0 4px", fontSize: "14px", color: "var(--text)" }}>
