@@ -132,3 +132,40 @@ def test_reflection_is_an_involution_and_refuses_other_axes() -> None:
     assert twice.almost_equal(pose)
     with pytest.raises(RotationError, match="reflect_axis"):
         Reflection.parse("x")
+
+
+def _rotation_rows(pose: SE3) -> list[list[float]]:
+    rotation = pose.translation(0.0, 0.0, 0.0)
+    columns = [rotation.apply(axis) for axis in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))]
+    return [[columns[j][i] for j in range(3)] for i in range(3)]
+
+
+def _det3(r: list[list[float]]) -> float:
+    return (
+        r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+        - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+        + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0])
+    )
+
+
+def test_reflected_rigid_4x4_stays_proper_and_keeps_the_pitch_of_body_x() -> None:
+    from coperceive.adapters.rotation import Reflection, rigid_matrix_to_se3
+
+    # Synthetic pose: yaw 33°, nose 30° down, roll 7°, as a row-major 4x4.
+    r = _rotation_rows(SE3.from_rpy_deg(7.0, 30.0, 33.0))
+    matrix = [[*r[0], 12.5], [*r[1], -40.25], [*r[2], 1.75], [0.0, 0.0, 0.0, 1.0]]
+    reflected = Reflection.parse("y").se3(rigid_matrix_to_se3(matrix))
+    got = _rotation_rows(reflected)
+    assert _det3(got) == pytest.approx(1.0, abs=1e-12)
+    # Body +x is mirrored in y; its world-z (the pitch) is the source R[2][0].
+    assert [got[0][0], got[1][0], got[2][0]] == pytest.approx([r[0][0], -r[1][0], r[2][0]])
+    assert got[2][0] == pytest.approx(-math.sin(math.radians(30.0)))
+    assert (reflected.tx, reflected.ty, reflected.tz) == pytest.approx((12.5, 40.25, 1.75))
+
+
+def test_rigid_4x4_refuses_a_reflection_matrix() -> None:
+    from coperceive.adapters.rotation import rigid_matrix_to_se3
+
+    mirror = [[1.0, 0.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0, 0, 0, 1]]
+    with pytest.raises(RotationError, match="determinant"):
+        rigid_matrix_to_se3(mirror)
