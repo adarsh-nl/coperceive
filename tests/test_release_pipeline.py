@@ -229,6 +229,32 @@ def test_the_release_publish_step_requires_tag_ref() -> None:
     assert "default: true" in dispatch_input
 
 
+def _if_line(step: str) -> str:
+    return [line.strip() for line in step.splitlines() if line.strip().startswith("if:")][0]
+
+
+def test_a_published_release_and_only_that_dispatches_a_pages_rebuild() -> None:
+    """A real release rebuilds the site from main; dry runs and failed publishes do not."""
+    workflow = RELEASE_YML.read_text()
+    publish = workflow[workflow.index("  publish-release:") : workflow.index("  pages-rebuild:")]
+    rebuild = workflow[workflow.index("  pages-rebuild:") :]
+    # Runs only after a successful publish, under the publish step's own condition.
+    assert "needs: [publish-release]" in rebuild
+    create = publish[publish.index("- name: Create GitHub Release") :]
+    assert _if_line(rebuild) == _if_line(create)
+    # Only this job may dispatch workflows, and it holds nothing else.
+    assert [line.strip() for line in workflow.splitlines()].count("actions: write") == 1
+    assert "permissions:\n      actions: write\n    steps:" in rebuild
+    assert "permissions:" not in publish.split("steps:", 1)[0]
+    assert 'gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"' in rebuild
+    assert "GH_TOKEN: ${{ github.token }}" in rebuild
+    # pages.yml deploys on a dispatch.
+    pages = (ROOT / ".github" / "workflows" / "pages.yml").read_text()
+    assert "  workflow_dispatch:" in pages.split("jobs:", 1)[0]
+    deploy = pages[pages.index("  deploy:") :]
+    assert "github.event_name == 'workflow_dispatch'" in _if_line(deploy)
+
+
 def test_the_release_builds_run_install_and_smoke_checks_on_all_three_oses() -> None:
     """Every OS release job installs and smoke-tests its packaged artifact before uploading."""
     workflow = RELEASE_YML.read_text()
