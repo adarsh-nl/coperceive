@@ -120,53 +120,56 @@ test("the index loads and its scenes stay usable while the version probe has not
   const container = dom.window.document.createElement("div");
   dom.window.document.body.appendChild(container);
   const root = createRoot(container);
-  await act(async () => {
-    root.render(
-      React.createElement(DatasetView, {
-        profile,
-        dataset,
-        onBack: () => undefined,
-        onClose: () => undefined,
-        initialStatuses: [],
-      }),
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(DatasetView, {
+          profile,
+          dataset,
+          onBack: () => undefined,
+          onClose: () => undefined,
+          initialStatuses: [],
+        }),
+      );
+    });
+    await act(async () => {
+      await delay(50);
+    });
+
+    // Both were asked for on mount; only the index has answered.
+    assert.ok(calls.includes("cluster_coperceive_status"), calls.join(", "));
+    assert.ok(calls.includes("dataset_index"), calls.join(", "));
+    const rows = () => Array.from(container.querySelectorAll<HTMLElement>("[data-scene-id]"));
+    assert.deepEqual(
+      rows().map((row) => row.dataset.sceneId),
+      ["scene-a", "scene-b"],
     );
-  });
-  await act(async () => {
-    await delay(50);
-  });
+    assert.equal(container.querySelector('[aria-label="Cluster coperceive version"]'), null);
+    assert.doesNotMatch(container.textContent ?? "", /Loading the dataset reader|Listing scenes|Reading scenes/);
 
-  // Both were asked for on mount; only the index has answered.
-  assert.ok(calls.includes("cluster_coperceive_status"), calls.join(", "));
-  assert.ok(calls.includes("dataset_index"), calls.join(", "));
-  const rows = () => Array.from(container.querySelectorAll<HTMLElement>("[data-scene-id]"));
-  assert.deepEqual(
-    rows().map((row) => row.dataset.sceneId),
-    ["scene-a", "scene-b"],
-  );
-  assert.equal(container.querySelector('[aria-label="Cluster coperceive version"]'), null);
-  assert.doesNotMatch(container.textContent ?? "", /Loading the dataset reader|Listing scenes|Reading scenes/);
+    // A scene row still takes a click while the probe is pending.
+    await act(async () => {
+      rows()[1].click();
+      await delay(20);
+    });
+    assert.equal(rows()[1].getAttribute("aria-selected"), "true");
 
-  // A scene row still takes a click while the probe is pending.
-  await act(async () => {
-    rows()[1].click();
-    await delay(20);
-  });
-  assert.equal(rows()[1].getAttribute("aria-selected"), "true");
-
-  // The probe answers late: the warning appears and the scenes stay.
-  await act(async () => {
-    answerProbe(older);
-    await delay(20);
-  });
-  const banner = container.querySelector('[aria-label="Cluster coperceive version"]');
-  assert.ok(banner, "the warning appears once the probe answers");
-  assert.match(banner.textContent ?? "", /older than this app/);
-  assert.equal(rows().length, 2);
-
-  await act(async () => {
-    root.unmount();
-  });
-  container.remove();
-  _setInvokeForTesting(null);
-  _setListenForTesting(null);
+    // The probe answers late: the warning appears and the scenes stay.
+    await act(async () => {
+      answerProbe(older);
+      await delay(20);
+    });
+    const banner = container.querySelector('[aria-label="Cluster coperceive version"]');
+    assert.ok(banner, "the warning appears once the probe answers");
+    assert.match(banner.textContent ?? "", /older than this app/);
+    assert.equal(rows().length, 2);
+  } finally {
+    // Unmount even when an assertion fails: a stuck index keeps DatasetView's 1 s timer alive.
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    _setInvokeForTesting(null);
+    _setListenForTesting(null);
+  }
 });

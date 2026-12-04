@@ -228,11 +228,16 @@ export function resolveTypedPath(
     error:
       `${text} is not inside this server's data folders (${usable.join(", ") || "none yet"}). ` +
       "Type a path inside one of them, or change the data folder: in Servers, choose Edit on this server, " +
-      "set \"Data folder on the cluster\" to a folder that contains this path (it replaces the current data folder), " +
+      "set \"Data folder on the cluster\" to a folder that contains this path (saving replaces this server's data folders with that one), " +
       "choose Save server, then browse again.",
   });
   if (text.startsWith("~")) {
-    return outside();
+    // "~" is never expanded, so changing the data folder cannot help.
+    return {
+      error:
+        `${text} starts with "~", which is not expanded. Type the folder's full path, starting with "/", ` +
+        `inside this server's data folders (${usable.join(", ") || "none yet"}).`,
+    };
   }
   const parts = text.split("/");
   if (parts.some((part) => part === "..")) {

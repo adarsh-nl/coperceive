@@ -238,12 +238,15 @@ test("a typed path outside the data folders, with '..' or '~' is refused in plai
   const outside = resolveTypedPath(ROOTS, "/data", "/elsewhere/raw");
   assert.ok("error" in outside);
   assert.match(outside.error, /\/elsewhere\/raw is not inside this server's data folders \(\/data, \/data\/cv\/, \/data\/cv\/opencood\)/);
-  assert.match(outside.error, /change the data folder: in Servers, choose Edit on this server, set "Data folder on the cluster" to a folder that contains this path \(it replaces the current data folder\)/);
+  assert.match(outside.error, /change the data folder: in Servers, choose Edit on this server, set "Data folder on the cluster" to a folder that contains this path \(saving replaces this server's data folders with that one\)/);
   const dots = resolveTypedPath(ROOTS, "/data", "/data/cv/../../etc");
   assert.ok("error" in dots);
   assert.match(dots.error, /without "\.\."/);
   assert.ok("error" in resolveTypedPath(ROOTS, "/data", "cv/../.."));
-  assert.ok("error" in resolveTypedPath(ROOTS, "/data", "~/data"));
+  const home = resolveTypedPath(ROOTS, "/data", "~/data");
+  assert.ok("error" in home);
+  assert.match(home.error, /~\/data starts with "~", which is not expanded\. Type the folder's full path, starting with "\/"/);
+  assert.doesNotMatch(home.error, /change the data folder/);
   assert.ok("error" in resolveTypedPath(ROOTS, "/data", "/data/cv\n/data"));
 });
 

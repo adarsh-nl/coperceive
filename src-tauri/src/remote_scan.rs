@@ -310,7 +310,22 @@ pub fn validate_target(profile: &ServerProfile, root: &str, path: &str) -> Resul
     if path.split('/').any(|part| part == "..") {
         return Err(format!("{path:?} contains '..' and could leave the data folder."));
     }
-    if path.starts_with('/') || path.starts_with('~') {
+    if path.starts_with('~') {
+        // `~` is never expanded (the scan resolves real paths under a data folder),
+        // so changing the data folder cannot help: ask for the full path.
+        let folders: Vec<&str> = profile
+            .data_roots
+            .iter()
+            .map(|chosen| chosen.trim())
+            .filter(|chosen| !chosen.is_empty())
+            .collect();
+        let listed = if folders.is_empty() { "none yet".to_string() } else { folders.join(", ") };
+        return Err(format!(
+            "{path} starts with '~', which is not expanded. Type the folder's full path, \
+             starting with '/', inside this server's data folders ({listed})."
+        ));
+    }
+    if path.starts_with('/') {
         return resolve_absolute(profile, path);
     }
 
@@ -376,7 +391,7 @@ fn resolve_absolute(profile: &ServerProfile, path: &str) -> Result<ScanTarget, S
     Err(format!(
         "{path} is not inside this server's data folders ({}). Type a path inside one of them, or \
          change the data folder: in Servers, choose Edit on this server, set \"Data folder on the \
-         cluster\" to a folder that contains this path (it replaces the current data folder), \
+         cluster\" to a folder that contains this path (saving replaces this server's data folders with that one), \
          choose Save server, then browse again.",
         folders.join(", ")
     ))
@@ -861,7 +876,7 @@ mod tests {
             absolute.contains("change the data folder: in Servers, choose Edit on this server"),
             "{absolute}"
         );
-        assert!(absolute.contains("(it replaces the current data folder)"), "{absolute}");
+        assert!(absolute.contains("(saving replaces this server's data folders with that one)"), "{absolute}");
 
         let empty = validate_target(&profile, "", ".").expect_err("empty root refused");
         assert!(empty.contains("Choose a data folder"), "{empty}");
@@ -942,6 +957,8 @@ mod tests {
         assert!(outside.starts_with("/data/scenes2/x is not inside"), "{outside}");
         let home = validate_target(&only, "/data/scenes", "~/data").expect_err("home");
         assert!(home.contains("(/data/scenes)"), "{home}");
+        assert!(home.contains("starts with '~', which is not expanded"), "{home}");
+        assert!(!home.contains("change the data folder"), "{home}");
         let climb = validate_target(&only, "/data/scenes", "/data/scenes/../../etc").expect_err("..");
         assert!(climb.contains("'..'"), "{climb}");
         let none = validate_target(&profile_with(&[]), "", "/data/x").expect_err("no roots");
