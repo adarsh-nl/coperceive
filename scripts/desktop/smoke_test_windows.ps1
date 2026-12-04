@@ -240,6 +240,35 @@ function Capture-ScreenShot([string]$filename) {
     }
 }
 
+# TEMPORARY DIAGNOSTIC (PR D, Windows /show-library stall): remove before review.
+# Says which window has the foreground and whose it is: pid, process name and title only.
+function Write-ForegroundOwner([string]$when) {
+    try {
+        if (-not ("SmokeForeground" -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SmokeForeground {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+}
+'@
+        }
+        $hwnd = [SmokeForeground]::GetForegroundWindow()
+        $fgPid = [uint32]0
+        $null = [SmokeForeground]::GetWindowThreadProcessId($hwnd, [ref]$fgPid)
+        $title = New-Object System.Text.StringBuilder 256
+        $null = [SmokeForeground]::GetWindowText($hwnd, $title, 256)
+        $fgName = "?"
+        try { $fgName = (Get-Process -Id $fgPid -ErrorAction Stop).ProcessName } catch {}
+        Write-Host "[diag] foreground ${when}: pid=$fgPid process=$fgName title='$($title.ToString())' app_pid=$($proc.Id)"
+    } catch {
+        Write-Warning "Foreground check failed: $_"
+    }
+}
+
 if (-not $ctrlPort -or $ctrlPort -eq 0 -or $ctrlPort -eq "0" -or -not $ctrlSecret) {
     Stop-AppTree $proc.Id
     Write-Error "Controller port/secret missing in $MarkerFile"
@@ -271,10 +300,16 @@ if (-not $viewerReady) {
     Write-Error "Viewer webview did not respond to controller eval probe within timeout!"
     exit 6
 }
+Write-ForegroundOwner "before viewer screenshot"
 Capture-ScreenShot "viewer.png"
 
 Write-Host "Navigating to Dataset View and capturing screenshot..."
+Write-ForegroundOwner "before show-library"
+$showLibrarySw = [System.Diagnostics.Stopwatch]::StartNew()
 $null = Invoke-RestMethod -Uri "http://127.0.0.1:$ctrlPort/show-library" -Method Post -Headers $ctrlHeaders -Body "{}" -TimeoutSec 30
+$showLibrarySw.Stop()
+Write-Host "[diag] show-library client call took $($showLibrarySw.ElapsedMilliseconds) ms"
+Write-ForegroundOwner "after show-library"
 $evalBody = @{
     window = "main"
     script = "window.location.hash = '#/connect?tab=hpc'; true;"
@@ -307,6 +342,23 @@ Capture-ScreenShot "dataset_view.png"
 
 Stop-AppTree $proc.Id
 Start-Sleep -Seconds 1
+
+# TEMPORARY DIAGNOSTIC (PR D): the app's own timing lines, which a passing run otherwise
+# deletes with $TempDir. Only the three [viewer] lines and each auto-connect phase with its time.
+try {
+    if (Test-Path $StdErrFile) {
+        Get-Content $StdErrFile | Where-Object { $_ -match '^\[viewer\] (opened|reusing|show-library)' } | ForEach-Object { Write-Host "[diag] app: $_" }
+    }
+    if (Test-Path $StdOutFile) {
+        Get-Content $StdOutFile | ForEach-Object {
+            if ($_ -match '"elapsed_ms":(\d+),"phase":"(\w+)"') {
+                Write-Host "[diag] auto-connect phase=$($Matches[2]) elapsed_ms=$($Matches[1])"
+            }
+        }
+    }
+} catch {
+    Write-Warning "Diagnostic log print failed: $_"
+}
 
 Write-Host ""
 Write-Host "--- First-Run Welcome Card & Demo Mode Verification (Windows) ---"
