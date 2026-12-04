@@ -361,9 +361,11 @@ connection (row `cluster-datasets`), the app runs this command through the
 saved argv. A build without it, or without `cluster-datasets-5`, gets one
 message: `coperceive on this server is too old for cluster datasets (found X,
 need a build with cluster-datasets-5). Update it with: <command>`, where the
-command is `git -C <checkout> pull --ff-only && <python> -m pip install -e
-<checkout> --no-deps` for a git checkout, else a `pip install --upgrade` from
-the repository.
+command is `git -C <checkout> fetch --tags origin && git -C <checkout>
+checkout v<app version> && <python> -m pip install -e <checkout>` for a git
+checkout, else `<python> -m pip install --upgrade
+git+<repository>@v<app version>`. Both move the cluster's copy to the app's
+release tag; a development build whose tag is not published yet is internal.
 
 ## Desktop command names
 

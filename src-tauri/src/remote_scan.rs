@@ -368,13 +368,16 @@ fn resolve_absolute(profile: &ServerProfile, path: &str) -> Result<ScanTarget, S
         .collect();
     if folders.is_empty() {
         return Err(format!(
-            "{path} cannot be browsed: this server has no data folders yet. Add one in the \
-             server settings."
+            "{path} cannot be browsed: this server has no data folders yet. To add a data \
+             root: in Servers, choose Edit on this server, then set \"Data folder on the cluster\" \
+             and choose Save server."
         ));
     }
     Err(format!(
-        "{path} is not inside this server's data folders ({}). Add its parent as a data folder \
-         in the server settings, or type a path inside one.",
+        "{path} is not inside this server's data folders ({}). Type a path inside one of them, or \
+         change the data folder: in Servers, choose Edit on this server, set \"Data folder on the \
+         cluster\" to a folder that contains this path (it replaces the current data folder), \
+         choose Save server, then browse again.",
         folders.join(", ")
     ))
 }
@@ -854,7 +857,11 @@ mod tests {
             validate_target(&profile, "/data/scenes", "/etc/passwd").expect_err("absolute refused");
         assert!(absolute.contains("not inside this server's data folders"), "{absolute}");
         assert!(absolute.contains("/data/scenes, /data/more/"), "{absolute}");
-        assert!(absolute.contains("Add its parent as a data folder"), "{absolute}");
+        assert!(
+            absolute.contains("change the data folder: in Servers, choose Edit on this server"),
+            "{absolute}"
+        );
+        assert!(absolute.contains("(it replaces the current data folder)"), "{absolute}");
 
         let empty = validate_target(&profile, "", ".").expect_err("empty root refused");
         assert!(empty.contains("Choose a data folder"), "{empty}");

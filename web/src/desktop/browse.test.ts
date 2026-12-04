@@ -238,7 +238,7 @@ test("a typed path outside the data folders, with '..' or '~' is refused in plai
   const outside = resolveTypedPath(ROOTS, "/data", "/elsewhere/raw");
   assert.ok("error" in outside);
   assert.match(outside.error, /\/elsewhere\/raw is not inside this server's data folders \(\/data, \/data\/cv\/, \/data\/cv\/opencood\)/);
-  assert.match(outside.error, /settings/);
+  assert.match(outside.error, /change the data folder: in Servers, choose Edit on this server, set "Data folder on the cluster" to a folder that contains this path \(it replaces the current data folder\)/);
   const dots = resolveTypedPath(ROOTS, "/data", "/data/cv/../../etc");
   assert.ok("error" in dots);
   assert.match(dots.error, /without "\.\."/);

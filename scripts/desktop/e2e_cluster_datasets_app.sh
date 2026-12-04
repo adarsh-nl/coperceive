@@ -999,11 +999,20 @@ run_flow old "[
   {\"command\": \"dataset_detect\", \"args\": {$(profile_args), \"path\": \"${RAW}/test\"}}
 ]"
 SERVER="${NEW_SERVER}"
-check old "${OLD_CHECKOUT}" "${OLD_PYTHON}" <<'PY'
-import json, sys
-result, ssh_log, tmp, raw, checkout, python = sys.argv[1:7]
+check old "${OLD_CHECKOUT}" "${OLD_PYTHON}" "${ROOT_DIR}/src-tauri/tauri.conf.json" <<'PY'
+import json, re, sys
+result, ssh_log, tmp, raw, checkout, python, tauri_conf = sys.argv[1:8]
 connection, detect = json.load(open(result, encoding="utf-8"))["steps"]
-update = f"git -C {checkout} pull --ff-only && {python} -m pip install -e {checkout} --no-deps"
+# The packaged app's version (package_info().version) is tauri.conf.json's; the
+# update checks out its release tag (cluster_version::target_ref). Quoting
+# mirrors ssh::shell_quote, so the comparison stays exact.
+def quote(arg):
+    if arg and re.fullmatch(r"[A-Za-z0-9_\-./:@%+=,]+", arg):
+        return arg
+    return "'" + arg.replace("'", "'\\''") + "'"
+tag = "v" + json.load(open(tauri_conf, encoding="utf-8"))["version"].strip()
+update = (f"git -C {quote(checkout)} fetch --tags origin && git -C {quote(checkout)} checkout {quote(tag)}"
+          f" && {quote(python)} -m pip install -e {quote(checkout)}")
 expected = ("coperceive on this server is too old for cluster datasets (found coperceive 0.0.0, which "
             "has no capabilities command, need a build with cluster-datasets-5). Update it with: " + update)
 assert not detect["ok"], detect

@@ -227,7 +227,9 @@ export function resolveTypedPath(
   const outside = () => ({
     error:
       `${text} is not inside this server's data folders (${usable.join(", ") || "none yet"}). ` +
-      "Type a path inside one of them, or add the folder as a data folder in this server's settings (Edit) and browse again.",
+      "Type a path inside one of them, or change the data folder: in Servers, choose Edit on this server, " +
+      "set \"Data folder on the cluster\" to a folder that contains this path (it replaces the current data folder), " +
+      "choose Save server, then browse again.",
   });
   if (text.startsWith("~")) {
     return outside();
