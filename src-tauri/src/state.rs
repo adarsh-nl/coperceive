@@ -1068,7 +1068,6 @@ pub fn load_state_from_path(path: &Path) -> AppPersistentState {
 ///
 /// Ensures the parent directory has 0700 permissions and the state file has 0600 permissions.
 pub fn save_state(state: &AppPersistentState) -> Result<(), String> {
-    let _diag = crate::platform::DiagSpan::new("save_state"); // DIAGNOSTIC ONLY (PR D)
     let path = get_state_file_path();
     save_state_to_path(state, &path)
 }

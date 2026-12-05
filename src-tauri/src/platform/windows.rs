@@ -21,7 +21,6 @@ pub fn create_command(bin: &str) -> std::process::Command {
 }
 
 fn find_sh() -> String {
-    let _diag = super::DiagSpan::new("find_sh"); // DIAGNOSTIC ONLY (PR D)
     for candidate in [
         "sh",
         "bash",
@@ -79,7 +78,6 @@ pub fn copy_to_clipboard(text: &str) -> bool {
 }
 
 pub fn terminate_process(pid: u32) -> Result<(), String> {
-    let _diag = super::DiagSpan::new("taskkill"); // DIAGNOSTIC ONLY (PR D)
     let _ = std::process::Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/F"])
         .status();
@@ -161,7 +159,6 @@ fn icacls_command() -> std::process::Command {
 
 /// Restricts file ACLs to the current user only using `icacls`.
 pub fn protect_file_current_user(path: &Path) -> Result<(), String> {
-    let _diag = super::DiagSpan::new("icacls protect"); // DIAGNOSTIC ONLY (PR D)
     let username = std::env::var("USERNAME").unwrap_or_else(|_| "%USERNAME%".to_string());
     let grant = format!("{username}:(F)");
     let output = icacls_command()
@@ -171,7 +168,6 @@ pub fn protect_file_current_user(path: &Path) -> Result<(), String> {
         .arg(&grant)
         .output()
         .map_err(|e| format!("Failed to run icacls: {e}"))?;
-    eprintln!("[diag] icacls protect exit={:?}", output.status.code()); // DIAGNOSTIC ONLY (PR D)
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
         return Err(format!("icacls failed: {err}"));
@@ -181,12 +177,10 @@ pub fn protect_file_current_user(path: &Path) -> Result<(), String> {
 
 /// Verifies that the file ACLs do not grant read access to Everyone or Authenticated Users.
 pub fn verify_file_current_user(path: &Path) -> Result<(), String> {
-    let _diag = super::DiagSpan::new("icacls verify"); // DIAGNOSTIC ONLY (PR D)
     let output = icacls_command()
         .arg(path)
         .output()
         .map_err(|e| format!("Failed to run icacls: {e}"))?;
-    eprintln!("[diag] icacls verify exit={:?} listing_bytes={}", output.status.code(), output.stdout.len()); // DIAGNOSTIC ONLY (PR D)
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
         return Err(format!("icacls check failed: {err}"));

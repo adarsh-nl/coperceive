@@ -502,7 +502,6 @@ fn open_viewer_window(
     query: Option<&str>,
 ) -> Result<(), String> {
     use tauri::Manager;
-    let diag_started = Instant::now(); // DIAGNOSTIC ONLY (PR D; removed before review)
 
     if let Some(existing_viewer) = app.get_webview_window("viewer") {
         let _ = existing_viewer.close();
@@ -660,13 +659,9 @@ fn open_viewer_window(
     }
 
     eprintln!("[viewer] opened viewer window");
-    let diag_before = diag_started.elapsed().as_millis();
     let viewer_window = win_builder
         .build()
         .map_err(|e| format!("Failed to create viewer window: {}", e))?;
-    let diag_build = diag_started.elapsed().as_millis();
-    let _ = viewer_window.is_visible();
-    let diag_built = diag_started.elapsed().as_millis();
 
     if let Some(ref ws) = resolved_ws {
         if ws.is_maximized {
@@ -710,19 +705,9 @@ fn open_viewer_window(
         let _ = state::save_state(&updated_persistent);
     }
 
-    let diag_state = diag_started.elapsed().as_millis();
     if let Some(main_window) = app.get_webview_window("main") {
         let _ = main_window.hide();
     }
-    let _ = viewer_window.is_visible();
-    eprintln!(
-        "[diag] open-viewer steps: done unix_ms={} before build {diag_before} ms, build {} ms, first getter {} ms, window state {} ms, hide main {} ms",
-        diag_unix_ms(),
-        diag_build - diag_before,
-        diag_built - diag_build,
-        diag_state - diag_built,
-        diag_started.elapsed().as_millis() - diag_state
-    );
 
     Ok(())
 }
@@ -1025,49 +1010,15 @@ async fn diagnostics_save_zip(
 /// Bring the main window forward on its Library. The viewer window stays the
 /// one viewer (opening a scene from the Library replaces it); it never renders
 /// the Library itself, because it has no Tauri IPC.
-use coperceive_desktop::platform::diag_unix_ms; // DIAGNOSTIC ONLY (PR D; removed before review)
-
 fn show_library_window(app: &tauri::AppHandle) -> bool {
     use tauri::{Emitter, Manager};
     let Some(main) = app.get_webview_window("main") else {
         return false;
     };
-    // DIAGNOSTIC ONLY (PR D; removed before review). unminimize, show, set_focus and emit only
-    // post a message to the event loop. A getter waits for the event-loop thread, so the time
-    // until a getter returns is the time the loop took to run everything posted before it.
-    let _diag = platform::DiagSpan::new("show-library handler");
-    let started = Instant::now();
-    let sync = |window: &tauri::WebviewWindow| {
-        let _ = window.is_visible();
-        started.elapsed().as_millis()
-    };
-    let visible = main.is_visible().unwrap_or(false);
-    let queued = started.elapsed().as_millis();
-    let focused = main.is_focused().unwrap_or(false);
-    let minimized = main.is_minimized().unwrap_or(false);
-    let viewer_focused = app
-        .get_webview_window("viewer")
-        .map(|viewer| viewer.is_focused().unwrap_or(false));
-    eprintln!(
-        "[diag] show-library before: unix_ms={} main visible={visible} focused={focused} minimized={minimized}, viewer focused={viewer_focused:?}, first getter {queued} ms",
-        diag_unix_ms()
-    );
-    let t0 = sync(&main);
     let _ = main.unminimize();
-    let t1 = sync(&main);
     let _ = main.show();
-    let t2 = sync(&main);
     let _ = main.set_focus();
-    let t3 = sync(&main);
     let _ = main.emit("navigate-library", ());
-    let t4 = sync(&main);
-    eprintln!(
-        "[diag] show-library steps: unminimize {} ms, show {} ms, set_focus {} ms, emit {} ms",
-        t1 - t0,
-        t2 - t1,
-        t3 - t2,
-        t4 - t3
-    );
     main.is_visible().unwrap_or(false)
 }
 
@@ -1279,7 +1230,6 @@ fn run_updater_install(
 
 #[tauri::command]
 fn update_persistent_state(patch: serde_json::Value) -> Result<(), String> {
-    let _diag = platform::DiagSpan::new("command update_persistent_state"); // DIAGNOSTIC ONLY (PR D)
     let mut persistent = state::load_state();
     state::apply_state_patch(&mut persistent, &patch, state::StatePatchScope::Full)?;
     state::save_state(&persistent)
@@ -1446,7 +1396,6 @@ mod viewer_bridge {
         patch: serde_json::Value,
     ) -> Result<(), String> {
         ensure_viewer_window(&window)?;
-        let _diag = super::platform::DiagSpan::new("command viewer_update_preferences"); // DIAGNOSTIC ONLY (PR D)
         let mut persistent = state::load_state();
         state::apply_state_patch(&mut persistent, &patch, state::StatePatchScope::ViewerOnly)?;
         state::save_state(&persistent)
@@ -1790,7 +1739,6 @@ fn schedule_app_menu_refresh(
     let handle = app.clone();
     let recent_roots = updated_recent.to_vec();
     let _ = app.run_on_main_thread(move || {
-        let _diag = platform::DiagSpan::new("menu refresh"); // DIAGNOSTIC ONLY (PR D)
         if let Ok(menu) = build_app_menu(&handle, &recent_roots) {
             let _ = handle.set_menu(menu);
         }
@@ -5445,12 +5393,6 @@ fn main() {
             }
         })
         .on_window_event(move |window, event| {
-            // DIAGNOSTIC ONLY (PR D; removed before review): every window event, start and end.
-            let _diag = platform::DiagSpan::new(format!(
-                "window-event {} {}",
-                window.label(),
-                format!("{event:?}").chars().take(60).collect::<String>()
-            ));
             match event {
                 tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                     if let Some(path) = paths.first() {
