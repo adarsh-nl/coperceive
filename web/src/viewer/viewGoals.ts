@@ -1,3 +1,4 @@
+import { formatClock } from "./playback";
 import { cameraKey, isPose, type FrameDocument, type FrameFrustum, type Pose } from "./types";
 import { birdGoal, cameraGoal, chaseGoal, droneGoal, type CameraGoal, type Viewpoint } from "./viewpoints";
 
@@ -144,7 +145,7 @@ export function holdNote(
     const target = chaseTarget(frame, types, log, null);
     const name = target.agentId === null ? null : labels.get(target.agentId) ?? target.agentId;
     if (target.kind === "held") {
-      return ` No pose for ${name} at this sample, so chase is holding its pose from ${target.heldTimeUs} µs.`;
+      return ` No pose for ${name} at this sample, so chase is holding its pose from ${formatClock(target.heldTimeUs)}.`;
     }
     if (target.kind === "centre") {
       return name === null

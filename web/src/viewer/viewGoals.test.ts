@@ -12,6 +12,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as THREE from "three";
+import { formatClock } from "./playback.ts";
 import type { FrameDocument, Pose } from "./types.ts";
 import { applyGoal, approachGoal, birdGoal, chaseGoal, type CameraGoal } from "./viewpoints.ts";
 import { PoseLog, chaseTarget, chasedAgent, goalFor, holdNote } from "./viewGoals.ts";
@@ -100,7 +101,26 @@ test("bird's-eye, then chase on a sample without the vehicle's pose: the chase c
 
   assert.equal(
     holdNote("chase", missing, TYPES, "", log, LABELS),
-    " No pose for Vehicle 1 at this sample, so chase is holding its pose from 0 µs.",
+    " No pose for Vehicle 1 at this sample, so chase is holding its pose from 0.0 s.",
+  );
+});
+
+test("the hold note gives the held pose's time in seconds, as the timeline does", () => {
+  const log = new PoseLog();
+  log.record(frame("s", 3_500_000, { "1": pose(1, 0, 0) }));
+  const later = frame("s", 3_600_000, { "1": null });
+  log.record(later);
+  assert.equal(
+    holdNote("chase", later, TYPES, "", log, LABELS),
+    " No pose for Vehicle 1 at this sample, so chase is holding its pose from 3.5 s.",
+  );
+  assert.equal(formatClock(3_500_000), "3.5 s", "the timeline's own format");
+  // A later pose held for an earlier sample is named by its own time, not the sample's.
+  const only = new PoseLog();
+  only.record(frame("s", 12_300_000, { "1": pose(5, 0, 0) }));
+  assert.equal(
+    holdNote("chase", frame("s", 100_000, { "1": null }), TYPES, "", only, LABELS),
+    " No pose for Vehicle 1 at this sample, so chase is holding its pose from 12.3 s.",
   );
 });
 

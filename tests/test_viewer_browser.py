@@ -1946,13 +1946,14 @@ def test_chase_holds_the_vehicles_last_pose_and_never_the_birds_eye_view(
 ) -> None:
     """Bird's-eye, then Chase, at a sample where the chased vehicle has no pose. The
     cooperative fixture's vehicle has poses at 0, 100000, 200000 and 300000 µs only, so
-    50000 µs has none: chase names the vehicle and the sample whose pose it holds, however
-    often the view changes. (The camera itself is checked in web/src/viewer/viewGoals.test.ts.)"""
+    50000 µs has none: chase names the vehicle and the time of the pose it holds (in seconds,
+    as on the timeline), however often the view changes. (The camera itself is checked in
+    web/src/viewer/viewGoals.test.ts.)"""
     page = session.page
     session.wait_status(f"{SCENE_FULL} at 0 µs")
     bird = page.locator('button[aria-label="Bird\'s-eye viewpoint (2)"]')
     chase = page.locator("button[aria-label='Chase viewpoint (3)']")
-    held = "No pose for Vehicle 1 at this sample, so chase is holding its pose from 0 µs."
+    held = "No pose for Vehicle 1 at this sample, so chase is holding its pose from 0.0 s."
 
     page.keyboard.press("2")
     session.wait_for(lambda: bird.get_attribute("aria-pressed") == "true", "Bird's-eye")
