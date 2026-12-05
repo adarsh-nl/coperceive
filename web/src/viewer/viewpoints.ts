@@ -22,13 +22,66 @@ export function bodyForward(pose: Pose): THREE.Vector3 {
   return new THREE.Vector3(1, 0, 0).applyQuaternion(rotation).normalize();
 }
 
+// Chase sits CHASE_BACK_M behind and CHASE_HEIGHT_M above the agent and looks at a
+// point CHASE_AHEAD_M ahead and CHASE_TARGET_HEIGHT_M up, along the agent's heading
+// only, so it always looks down by CHASE_PITCH_DEG (about 11.31°).
+export const CHASE_BACK_M = 12;
+export const CHASE_HEIGHT_M = 5;
+export const CHASE_AHEAD_M = 8;
+export const CHASE_TARGET_HEIGHT_M = 1;
+export const CHASE_PITCH_DEG =
+  (Math.atan2(CHASE_HEIGHT_M - CHASE_TARGET_HEIGHT_M, CHASE_BACK_M + CHASE_AHEAD_M) * 180) /
+  Math.PI;
+
+// Below this horizontal length (relative to the nose length) the nose counts as vertical.
+const HEADING_EPSILON = 1e-3;
+
+/**
+ * The agent's heading: body +x projected onto the world XY plane, unit length.
+ *
+ * Pitch and roll of the stored pose are dropped. When the nose is (nearly) vertical,
+ * the projection of body +z stands in: it points along the heading when the nose is
+ * down and against it when the nose is up. That keeps the heading continuous through
+ * ±90° pitch when roll is zero; with roll, the heading jumps by about the roll angle
+ * where the fallback takes over (|f_xy| = 1e-3 |f|, about 0.06° from vertical), since yaw
+ * and roll cannot be told apart at ±90°. Falls back to world +X if neither is defined
+ * (for example a NaN pose).
+ */
+export function chaseHeading(pose: Pose): THREE.Vector3 {
+  const rotation = new THREE.Quaternion(pose.qx, pose.qy, pose.qz, pose.qw);
+  const nose = new THREE.Vector3(1, 0, 0).applyQuaternion(rotation);
+  const scale = nose.length();
+  const flat = new THREE.Vector3(nose.x, nose.y, 0);
+  if (isHorizontalDirection(flat, scale)) {
+    return flat.normalize();
+  }
+  const roof = new THREE.Vector3(0, 0, 1).applyQuaternion(rotation);
+  const sign = nose.z < 0 ? 1 : -1;
+  const fromRoof = new THREE.Vector3(sign * roof.x, sign * roof.y, 0);
+  if (isHorizontalDirection(fromRoof, scale)) {
+    return fromRoof.normalize();
+  }
+  return new THREE.Vector3(1, 0, 0);
+}
+
+function isHorizontalDirection(flat: THREE.Vector3, scale: number): boolean {
+  const length = flat.length();
+  return Number.isFinite(length) && Number.isFinite(scale) && length > HEADING_EPSILON * scale;
+}
+
 export function chaseGoal(vehicle: Pose): CameraGoal {
-  const forward = bodyForward(vehicle);
+  const heading = chaseHeading(vehicle);
   const origin = new THREE.Vector3(vehicle.tx, vehicle.ty, vehicle.tz);
   const up = WORLD_UP();
   return {
-    position: origin.clone().addScaledVector(forward, -12).addScaledVector(up, 5),
-    target: origin.clone().addScaledVector(forward, 8).addScaledVector(up, 1),
+    position: origin
+      .clone()
+      .addScaledVector(heading, -CHASE_BACK_M)
+      .addScaledVector(up, CHASE_HEIGHT_M),
+    target: origin
+      .clone()
+      .addScaledVector(heading, CHASE_AHEAD_M)
+      .addScaledVector(up, CHASE_TARGET_HEIGHT_M),
     up,
     fov: 55,
     near: 0.1,

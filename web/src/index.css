@@ -29,6 +29,10 @@
   --ok-hover: #1a7f37;
   --vehicle: #f58a1f;
   --drone: #3c8dff;
+  /* Agent colours are tuned for the always-dark 3D view (viewer/agentPalette.ts). On the light
+     panels a 1px ring in --text-secondary (>= 3:1 on --panel and --bg, agentPalette.test.ts)
+     marks a swatch's edge; the dark theme needs none. */
+  --swatch-ring: var(--text-secondary);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 10px 28px rgba(0, 0, 0, 0.05);
   --viewport: #141414;
   --radius-sm: 4px;
@@ -69,6 +73,7 @@
   --danger-hover: #f85149;
   --ok: #3fb950;
   --ok-hover: #2ea043;
+  --swatch-ring: transparent;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
   --brand-cursor: #D9482B;
 }
@@ -588,6 +593,12 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   display: inline-block;
 }
 .swatch[aria-pressed="false"] i { opacity: 0.28; }
+/* Agent swatches on a theme panel; the legend sits on dark glass in both themes and has no ring. */
+.swatch i, .tele header i { box-shadow: 0 0 0 1px var(--swatch-ring, transparent); }
+/* The dark-only viewer styles (viewerStyles.css) keep dark panels in the light theme. */
+.viewer[data-viewer-style="studio"],
+.viewer[data-viewer-style="instrument"],
+.viewer[data-viewer-style="cinema"] { --swatch-ring: transparent; }
 .agent-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .agent-list .num { color: var(--muted); font-size: 12px; }
 .menu { position: relative; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -676,7 +687,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   font-size: 11px;
   white-space: nowrap;
 }
-.drone-tag.clamped { box-shadow: 0 0 0 1px rgba(60, 141, 255, 0.7); }
+.drone-tag.clamped { box-shadow: 0 0 0 1px var(--agent, rgba(60, 141, 255, 0.7)); }
 .glass {
   position: absolute;
   z-index: 2;
@@ -872,7 +883,8 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .tele-spark { width: 100%; height: 22px; display: block; margin-top: 8px; }
 .tele-spark path { stroke-width: 1.4; vector-effect: non-scaling-stroke; }
-.tele-spark path:last-child { fill: none; }
+/* The agent ink can be pale on the light panel: the ring token outlines the line there (transparent in dark themes). */
+.tele-spark path:last-child { fill: none; filter: drop-shadow(0 0 0.6px var(--swatch-ring, transparent)); }
 
 .timeline {
   flex: none;
@@ -3069,7 +3081,7 @@ main > .tab-panel:not([hidden]) {
 .viewer .cam-group { border-left: 0; padding-left: 0; }
 .cam-group-head { display: flex; flex-direction: column; gap: 2px; min-width: 96px; }
 .viewer .cam-group-name { font-size: 12.5px; color: var(--text); text-transform: none; letter-spacing: 0; display: inline-flex; align-items: center; gap: 6px; }
-.viewer .cam-group-name::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--agent, var(--vehicle)); }
+.viewer .cam-group-name::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--agent, var(--vehicle)); box-shadow: 0 0 0 1px var(--swatch-ring, transparent); }
 .cam-switch { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--accent); font-size: 12px; cursor: pointer; }
 .cam-switch:hover { text-decoration: underline; }
 .cam-thumb-count {
