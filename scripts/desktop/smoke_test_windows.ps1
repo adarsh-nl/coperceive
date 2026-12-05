@@ -144,6 +144,55 @@ Write-Host "Found bundled Python: $pyExe"
 & $pyExe --version
 Remove-Item Env:\COPERCEIVE_PYTHON -ErrorAction SilentlyContinue
 
+# TEMPORARY DIAGNOSTIC (PR D, Windows /show-library stall): remove before review.
+# A background thread writes one line each time the foreground window changes (Unix time
+# in ms, window handle, pid, process name, title), starting before the app is launched.
+$ForegroundLog = Join-Path $TempDir "foreground.log"
+$ForegroundSampler = $null
+try {
+    if (-not ("SmokeForeground" -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SmokeForeground {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+}
+'@
+    }
+    $ForegroundSampler = Start-ThreadJob -ArgumentList $ForegroundLog -ScriptBlock {
+        param($path)
+        $last = ""
+        $failed = $false
+        while ($true) {
+            try {
+                $hwnd = [SmokeForeground]::GetForegroundWindow()
+                $fgPid = [uint32]0
+                $null = [SmokeForeground]::GetWindowThreadProcessId($hwnd, [ref]$fgPid)
+                $now = "hwnd=$hwnd pid=$fgPid"
+                if ($now -ne $last) {
+                    $last = $now
+                    $title = New-Object System.Text.StringBuilder 256
+                    $null = [SmokeForeground]::GetWindowText($hwnd, $title, 256)
+                    $name = "?"
+                    try { $name = (Get-Process -Id $fgPid -ErrorAction Stop).ProcessName } catch {}
+                    Add-Content -Path $path -Value "$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) $now process=$name title='$($title.ToString())'"
+                }
+            } catch {
+                if (-not $failed) {
+                    $failed = $true
+                    try { Add-Content -Path $path -Value "sampler error: $_" } catch {}
+                }
+            }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+} catch {
+    Write-Warning "Foreground sampler did not start: $_"
+}
+
 $StdOutFile = Join-Path $TempDir "app_stdout.log"
 $StdErrFile = Join-Path $TempDir "app_stderr.log"
 
@@ -263,7 +312,7 @@ public static class SmokeForeground {
         $null = [SmokeForeground]::GetWindowText($hwnd, $title, 256)
         $fgName = "?"
         try { $fgName = (Get-Process -Id $fgPid -ErrorAction Stop).ProcessName } catch {}
-        Write-Host "[diag] foreground ${when}: pid=$fgPid process=$fgName title='$($title.ToString())' app_pid=$($proc.Id)"
+        Write-Host "[diag] foreground ${when}: unix_ms=$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) pid=$fgPid process=$fgName title='$($title.ToString())' app_pid=$($proc.Id)"
     } catch {
         Write-Warning "Foreground check failed: $_"
     }
@@ -344,10 +393,20 @@ Stop-AppTree $proc.Id
 Start-Sleep -Seconds 1
 
 # TEMPORARY DIAGNOSTIC (PR D): the app's own timing lines, which a passing run otherwise
-# deletes with $TempDir. Only the three [viewer] lines and each auto-connect phase with its time.
+# deletes with $TempDir. Only the three [viewer] lines, the app's [diag] timing lines, each
+# auto-connect phase with its time, and the foreground changes recorded above.
 try {
+    if ($ForegroundSampler) {
+        Stop-Job $ForegroundSampler -ErrorAction SilentlyContinue
+        Remove-Job $ForegroundSampler -Force -ErrorAction SilentlyContinue
+    }
+    if ((Test-Path $ForegroundLog) -and ((Get-Item $ForegroundLog).Length -gt 0)) {
+        Get-Content $ForegroundLog | ForEach-Object { Write-Host "[diag] fg: $_" }
+    } else {
+        Write-Host "[diag] fg: no foreground record was written (sampler started: $([bool]$ForegroundSampler))"
+    }
     if (Test-Path $StdErrFile) {
-        Get-Content $StdErrFile | Where-Object { $_ -match '^\[viewer\] (opened|reusing|show-library)' } | ForEach-Object { Write-Host "[diag] app: $_" }
+        Get-Content $StdErrFile | Where-Object { $_ -match '^\[viewer\] (opened|reusing|show-library)|^\[diag\] ' } | ForEach-Object { Write-Host "[diag] app: $_" }
     }
     if (Test-Path $StdOutFile) {
         Get-Content $StdOutFile | ForEach-Object {
