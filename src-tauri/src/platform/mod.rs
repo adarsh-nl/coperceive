@@ -92,14 +92,14 @@ pub fn resolve_bundled_python_for_layout(
 /// and strips `PYTHONHOME`/`PYTHONPATH` so AppImage wrappers (`linuxdeploy`
 /// `AppRun.wrapped`) cannot hijack the bundled interpreter's stdlib (`encodings`).
 ///
-/// On Windows the child is also created with [`PYTHON_CHILD_CREATION_FLAGS`], so no console
+/// On Windows the child is also created with [`CONSOLE_CHILD_CREATION_FLAGS`], so no console
 /// window appears for it.
 pub fn python_command(python_bin: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut cmd = std::process::Command::new(python_bin);
     cmd.env("PYTHONSAFEPATH", "1");
     cmd.env_remove("PYTHONHOME");
     cmd.env_remove("PYTHONPATH");
-    apply_python_child_creation_flags(&mut cmd);
+    hide_console_window(&mut cmd);
     cmd
 }
 
@@ -140,27 +140,31 @@ impl Drop for DiagSpan {
 /// Win32 `CREATE_NO_WINDOW`: a console program runs without a console window.
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// The Win32 process-creation flags every Python child gets on Windows.
+/// The Win32 process-creation flags for the console programs the app runs on Windows: every
+/// Python child, and `icacls`.
 ///
-/// The app is a GUI program with no console of its own, and `python.exe` is a console
-/// program. Without `CREATE_NO_WINDOW` Windows opens a new, visible console window for each
-/// Python child (the viewer server, and every short `python -m coperceive ...` call), and
-/// that window can take the foreground from the app. With the flag the child still has its
-/// standard handles, so piped output is read as before, and programs it starts share its
-/// windowless console.
+/// The app is a GUI program with no console of its own. Without `CREATE_NO_WINDOW` Windows
+/// opens a new, visible console window for each console child, and that window takes the
+/// foreground from the app. With the flag the child still has its standard handles, so
+/// piped output is read as before, and programs it starts share its windowless console.
+///
+/// For `icacls` this is more than cosmetic. It runs each time the app saves its state, often
+/// on the event-loop thread, which then waits for it. While the app's own window held the
+/// foreground, the child took about 5 s to finish (the time after which Windows marks the
+/// waiting window as not responding) instead of about 0.1 s.
 ///
 /// Windows ignores `CREATE_NO_WINDOW` when it is combined with `CREATE_NEW_CONSOLE` or
 /// `DETACHED_PROCESS`, so neither may be added here.
-pub const PYTHON_CHILD_CREATION_FLAGS: u32 = CREATE_NO_WINDOW;
+pub const CONSOLE_CHILD_CREATION_FLAGS: u32 = CREATE_NO_WINDOW;
 
 #[cfg(windows)]
-fn apply_python_child_creation_flags(cmd: &mut std::process::Command) {
+fn hide_console_window(cmd: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;
-    cmd.creation_flags(PYTHON_CHILD_CREATION_FLAGS);
+    cmd.creation_flags(CONSOLE_CHILD_CREATION_FLAGS);
 }
 
 #[cfg(not(windows))]
-fn apply_python_child_creation_flags(_cmd: &mut std::process::Command) {}
+fn hide_console_window(_cmd: &mut std::process::Command) {}
 
 /// The variables linuxdeploy's AppImage launcher (`AppRun.wrapped`) exports for a Python it
 /// does not ship. Inherited by any child, they point a Python's stdlib at the image
@@ -354,12 +358,12 @@ mod tests {
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
         assert_eq!(
-            PYTHON_CHILD_CREATION_FLAGS & CREATE_NO_WINDOW,
+            CONSOLE_CHILD_CREATION_FLAGS & CREATE_NO_WINDOW,
             CREATE_NO_WINDOW,
             "Python children must be created with CREATE_NO_WINDOW"
         );
         assert_eq!(
-            PYTHON_CHILD_CREATION_FLAGS & (CREATE_NEW_CONSOLE | DETACHED_PROCESS),
+            CONSOLE_CHILD_CREATION_FLAGS & (CREATE_NEW_CONSOLE | DETACHED_PROCESS),
             0,
             "CREATE_NEW_CONSOLE or DETACHED_PROCESS would make Windows ignore CREATE_NO_WINDOW"
         );
@@ -368,7 +372,7 @@ mod tests {
     /// `std::process::Command` has no getter for its creation flags, and this crate's tests
     /// cannot be built for Windows off Windows, so the wiring is checked in the source:
     /// `python_command` calls the helper, and the helper's Windows form passes exactly
-    /// `PYTHON_CHILD_CREATION_FLAGS` to `creation_flags`. Nothing else in this file may set
+    /// `CONSOLE_CHILD_CREATION_FLAGS` to `creation_flags`. Nothing else in this file may set
     /// creation flags, because a later `creation_flags` call replaces the earlier value.
     #[test]
     fn python_command_applies_the_creation_flags_on_windows() {
@@ -382,13 +386,31 @@ mod tests {
         let (code, _tests) = source.split_once("#[cfg(test)]").expect("a tests module");
 
         assert!(
-            body_of(code, "pub fn python_command(").contains("apply_python_child_creation_flags(&mut cmd);"),
+            body_of(code, "pub fn python_command(").contains("hide_console_window(&mut cmd);"),
             "python_command must apply the Windows creation flags"
         );
-        let windows_helper = "#[cfg(windows)]\nfn apply_python_child_creation_flags(cmd: &mut std::process::Command) {";
+        let windows_helper = "#[cfg(windows)]\nfn hide_console_window(cmd: &mut std::process::Command) {";
         assert!(
-            body_of(code, windows_helper).contains("cmd.creation_flags(PYTHON_CHILD_CREATION_FLAGS);"),
-            "the Windows helper must pass PYTHON_CHILD_CREATION_FLAGS to creation_flags"
+            body_of(code, windows_helper).contains("cmd.creation_flags(CONSOLE_CHILD_CREATION_FLAGS);"),
+            "the Windows helper must pass CONSOLE_CHILD_CREATION_FLAGS to creation_flags"
+        );
+
+        // windows.rs is compiled on Windows only, so its use of the helper is checked here.
+        let windows = include_str!("windows.rs").replace("\r\n", "\n");
+        assert_eq!(
+            windows.matches("Command::new(\"icacls\")").count(),
+            1,
+            "icacls must be started in one place only"
+        );
+        assert!(
+            body_of(&windows, "fn icacls_command() -> std::process::Command {")
+                .contains("super::hide_console_window(&mut cmd);"),
+            "icacls must be created without a console window"
+        );
+        assert_eq!(
+            windows.matches("icacls_command()").count(),
+            3,
+            "expected the definition of icacls_command and its two uses (protect and verify)"
         );
         assert_eq!(
             code.matches(".creation_flags(").count(),

@@ -150,12 +150,21 @@ pub fn resume_process(pid: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// `icacls`, created without a console window (see `CONSOLE_CHILD_CREATION_FLAGS`): the app
+/// waits for it, often on the event-loop thread, and a console window for it must never
+/// have to be activated while the app's own window holds the foreground.
+fn icacls_command() -> std::process::Command {
+    let mut cmd = std::process::Command::new("icacls");
+    super::hide_console_window(&mut cmd);
+    cmd
+}
+
 /// Restricts file ACLs to the current user only using `icacls`.
 pub fn protect_file_current_user(path: &Path) -> Result<(), String> {
     let _diag = super::DiagSpan::new("icacls protect"); // DIAGNOSTIC ONLY (PR D)
     let username = std::env::var("USERNAME").unwrap_or_else(|_| "%USERNAME%".to_string());
     let grant = format!("{username}:(F)");
-    let output = std::process::Command::new("icacls")
+    let output = icacls_command()
         .arg(path)
         .arg("/inheritance:r")
         .arg("/grant:r")
@@ -172,7 +181,7 @@ pub fn protect_file_current_user(path: &Path) -> Result<(), String> {
 /// Verifies that the file ACLs do not grant read access to Everyone or Authenticated Users.
 pub fn verify_file_current_user(path: &Path) -> Result<(), String> {
     let _diag = super::DiagSpan::new("icacls verify"); // DIAGNOSTIC ONLY (PR D)
-    let output = std::process::Command::new("icacls")
+    let output = icacls_command()
         .arg(path)
         .output()
         .map_err(|e| format!("Failed to run icacls: {e}"))?;
