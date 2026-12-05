@@ -397,6 +397,19 @@ def test_fetch_exports_the_runtime_for_appimagetool(
     assert env_file.read_text() == f"LDAI_RUNTIME_FILE={tmp_path / 'tauri' / 'runtime-x86_64'}\n"
     assert (tmp_path / "tauri" / "runtime-x86_64").read_bytes() == bodies["runtime-x86_64"]
 
+    # The exported path reaches appimagetool through the plugin, and verify-build
+    # expects exactly that path in the build log.
+    def appimage_is_fine(appimage: Path) -> None:
+        return None
+
+    monkeypatch.setattr(lbt, "check_appimage", appimage_is_fine)
+    exported = env_file.read_text().strip().removeprefix("LDAI_RUNTIME_FILE=")
+    log = tmp_path / "build.log"
+    log.write_text(_BUNDLING + f'{_LOGGED}{_TOOL} {_DIR} {_OUT} "--runtime-file" "{exported}"\n')
+    verify = ["verify-build", "--log", str(log), "--appimage", "unused"]
+    assert lbt.main([*verify, "--tools-dir", str(tmp_path / "tauri")]) == 0
+    assert lbt.main([*verify, "--tools-dir", str(tmp_path / "elsewhere")]) == 1
+
 
 def test_main_reports_a_refusal_as_a_workflow_error(
     server: _Server,
@@ -432,10 +445,12 @@ _TOOL_RUN = (
     "[appimage/stderr] Running command: /tmp/appimage_extracted_x/usr/bin/appimagetool "
     '"/w/Coperceive.AppDir" "/w/Coperceive_0.1.2_amd64.AppImage" --runtime-file /c/runtime-x86_64\n'
 )
+# Where fetch put the runtime, in these logs.
+_RUNTIME = Path("/c/runtime-x86_64")
 
 
 def test_a_clean_build_log_passes() -> None:
-    lbt.check_build_log(_BUNDLING + _TOOL_RUN)
+    lbt.check_build_log(_BUNDLING + _TOOL_RUN, _RUNTIME)
 
 
 @pytest.mark.parametrize(
@@ -451,18 +466,274 @@ def test_a_clean_build_log_passes() -> None:
 )
 def test_a_build_that_downloaded_a_tool_fails(line: str) -> None:
     with pytest.raises(lbt.ToolError, match="downloaded a bundling tool"):
-        lbt.check_build_log(_BUNDLING + line + _TOOL_RUN)
+        lbt.check_build_log(_BUNDLING + line + _TOOL_RUN, _RUNTIME)
 
 
 def test_a_build_log_without_the_runtime_file_fails() -> None:
     with pytest.raises(lbt.ToolError, match="without --runtime-file"):
-        lbt.check_build_log(_BUNDLING + _TOOL_RUN.replace(" --runtime-file /c/runtime-x86_64", ""))
+        lbt.check_build_log(
+            _BUNDLING + _TOOL_RUN.replace(" --runtime-file /c/runtime-x86_64", ""), _RUNTIME
+        )
 
 
 @pytest.mark.parametrize("text", ["", "Finished release\n", _BUNDLING])
 def test_an_empty_or_partial_build_log_fails(text: str) -> None:
     with pytest.raises(lbt.ToolError):
-        lbt.check_build_log(text)
+        lbt.check_build_log(text, _RUNTIME)
+
+
+# The command as the AppImage plugin logs it: every argument in double quotes, the
+# flag and its value as two arguments.
+_LOGGED = "[appimage/stderr] Running command: "
+_TOOL = "/tmp/appimage_extracted_x/usr/bin/appimagetool"
+_DIR = '"/w/Coperceive.AppDir"'
+_OUT = '"/w/Coperceive_0.1.2_amd64.AppImage"'
+_FLAG = '"--runtime-file" "/c/runtime-x86_64"'
+_STDOUT = "[appimage/stdout]"
+# The plugin's empty stdout line, copied by linuxdeploy in the middle of the command.
+# linuxdeploy writes a space after the tag; GitHub's log of run 47540041947 shows none.
+_CUTS = (f"{_STDOUT}\n", f"{_STDOUT} \n")
+# What follows the command in a real log.
+_REST = (
+    "[appimage/stderr]\n"
+    f"{_STDOUT} /w/Coperceive.AppDir should be packaged as /w/Coperceive_0.1.2_amd64.AppImage\n"
+    "[appimage/stderr] appimagetool, continuous build (git version 11d54c9)\n"
+)
+_NO_FLAG = "appimagetool ran without --runtime-file"
+_WRONG = "appimagetool was not given the fetched runtime /c/runtime-x86_64 as --runtime-file"
+_UNSPLIT = "cannot read the appimagetool command"
+_CUT_SHORT = "cannot read a command in the build log"
+
+
+def test_the_command_as_the_plugin_logs_it_passes() -> None:
+    lbt.check_build_log(_BUNDLING + f"{_LOGGED}{_TOOL} {_DIR} {_OUT} {_FLAG}\n" + _REST, _RUNTIME)
+
+
+@pytest.mark.parametrize("cut", _CUTS)
+def test_the_command_of_run_47540041947_is_put_back_together(cut: str) -> None:
+    """There the plugin's empty stdout line landed after the command's first argument."""
+    wrapped = f"{_LOGGED}{_TOOL} {_DIR}{cut} {_OUT} {_FLAG}\n"
+    lines = (wrapped + _REST).splitlines()
+    assert lbt.logged_commands(lines) == [(lines[0], f" {_TOOL} {_DIR} {_OUT} {_FLAG}")]
+    lbt.check_build_log(_BUNDLING + wrapped + _REST, _RUNTIME)
+
+
+@pytest.mark.parametrize("cut", _CUTS)
+@pytest.mark.parametrize(
+    "pieces",
+    [
+        # Over two log lines: before the command, between two arguments, between the
+        # flag and its value, inside the flag, and with only the line end left.
+        ["", f"{_TOOL} {_DIR} {_OUT} {_FLAG}"],
+        [f"{_TOOL} {_DIR} {_OUT}", f" {_FLAG}"],
+        [f'{_TOOL} {_DIR} {_OUT} "--runtime-file"', ' "/c/runtime-x86_64"'],
+        [f'{_TOOL} {_DIR} {_OUT} "--runtime-', 'file" "/c/runtime-x86_64"'],
+        [f"{_TOOL} {_DIR} {_OUT} {_FLAG}", ""],
+        # Over three log lines.
+        [f"{_TOOL} {_DIR}", f" {_OUT}", f" {_FLAG}"],
+        [_TOOL, f' {_DIR} {_OUT} "--runtime-file" "/c/runtime', '-x86_64"'],
+    ],
+)
+def test_a_command_wrapped_over_two_or_three_lines_passes(pieces: list[str], cut: str) -> None:
+    lbt.check_build_log(_BUNDLING + _LOGGED + cut.join(pieces) + "\n" + _REST, _RUNTIME)
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        # What the other stream can write while the command is being copied: its earlier
+        # line, that line and its empty line, and the empty line with a later line.
+        f"{_STDOUT} Found appimagetool: {_TOOL}\n",
+        f"{_STDOUT} Found appimagetool: {_TOOL}\n{_STDOUT} \n",
+        f"{_STDOUT}\n{_STDOUT} /w/Coperceive.AppDir should be packaged as /w/C.AppImage\n",
+    ],
+)
+def test_whole_lines_of_the_other_stream_inside_a_command_are_passed_over(between: str) -> None:
+    wrapped = f"{_LOGGED}{_TOOL} {_DIR}{between} {_OUT} {_FLAG}\n"
+    lines = (wrapped + _REST).splitlines()
+    assert lbt.logged_commands(lines) == [(lines[0], f" {_TOOL} {_DIR} {_OUT} {_FLAG}")]
+    lbt.check_build_log(_BUNDLING + wrapped + _REST, _RUNTIME)
+    # The same log without the runtime, or with another one, still fails.
+    for rest, error in (
+        (f" {_OUT}", _NO_FLAG),
+        (f' {_OUT} "--runtime-file" "/c/other-runtime"', _WRONG),
+    ):
+        bad = f"{_LOGGED}{_TOOL} {_DIR}{between}{rest}\n"
+        with pytest.raises(lbt.ToolError, match=re.escape(error)):
+            lbt.check_build_log(_BUNDLING + bad + _REST, _RUNTIME)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "error"),
+    [
+        # No runtime given.
+        (f"{_DIR} {_OUT}", _NO_FLAG),
+        # Another file, however close its name.
+        (f'{_DIR} {_OUT} "--runtime-file" "/c/other-runtime"', _WRONG),
+        (f'{_DIR} {_OUT} "--runtime-file" "/c/runtime-x86_64.partial"', _WRONG),
+        (f'{_DIR} {_OUT} "--runtime-file" "/tmp/c/runtime-x86_64"', _WRONG),
+        # The flag without a value, and the path without the flag.
+        (f'{_DIR} {_OUT} "--runtime-file"', _WRONG),
+        (f'{_DIR} {_OUT} "/c/runtime-x86_64"', _NO_FLAG),
+        # Given twice, once with another file.
+        (f'{_DIR} {_OUT} {_FLAG} "--runtime-file" "/c/other-runtime"', _WRONG),
+        (f'{_DIR} {_OUT} "--runtime-file" "/c/other-runtime" {_FLAG}', _WRONG),
+        # The words are there, but not as the flag followed by its value.
+        (f'{_DIR} {_OUT} "--runtime-file /c/runtime-x86_64"', _NO_FLAG),
+        (f'{_DIR} {_OUT} "--runtime-file" {_DIR} "/c/runtime-x86_64"', _WRONG),
+        (f'{_DIR} {_OUT} "--no-runtime-file" "/c/runtime-x86_64"', _NO_FLAG),
+        (f"{_DIR} {_OUT} \\-\\-runtime-file /c/runtime-x86_64", _NO_FLAG),
+        # Only the form the plugin writes is accepted: two arguments, never one with "=",
+        # even next to a good one (appimagetool would take the later value).
+        (f'{_DIR} {_OUT} "--runtime-file=/c/runtime-x86_64"', _WRONG),
+        (f'{_DIR} {_OUT} {_FLAG} "--runtime-file=/c/other-runtime"', _WRONG),
+        # A quote left open: the command cannot be split into arguments.
+        (f'{_DIR} {_OUT} "--runtime-file" "/c/runtime-x86_64', _UNSPLIT),
+    ],
+)
+def test_a_command_without_exactly_the_fetched_runtime_fails(arguments: str, error: str) -> None:
+    with pytest.raises(lbt.ToolError, match=re.escape(error)):
+        lbt.check_build_log(_BUNDLING + f"{_LOGGED}{_TOOL} {arguments}\n" + _REST, _RUNTIME)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Only double quotes group words, as the plugin writes them: an apostrophe, a
+        # backslash and a "#" are ordinary characters.
+        f"/home/o'brien/appimagetool {_DIR} {_OUT} {_FLAG}",
+        f'{_TOOL} "/w/back\\" {_OUT} {_FLAG}',
+        f'{_TOOL} "/w/#1 dir/Coperceive.AppDir" {_OUT} {_FLAG}',
+    ],
+)
+def test_arguments_are_split_the_way_the_plugin_wrote_them(command: str) -> None:
+    lbt.check_build_log(_BUNDLING + _LOGGED + command + "\n" + _REST, _RUNTIME)
+
+
+@pytest.mark.parametrize("before", [True, False], ids=["before", "after"])
+@pytest.mark.parametrize(
+    "elsewhere",
+    [
+        # Another command's block.
+        '[other/stderr] Running command: /x/othertool "--runtime-file" "/c/runtime-x86_64"\n',
+        # appimagetool's own output, on its stream and on the other one.
+        '[appimage/stderr] "--runtime-file" "/c/runtime-x86_64"\n',
+        f'{_STDOUT} "--runtime-file" "/c/runtime-x86_64"\n',
+        # An untagged line: it continues a command only when that command was cut.
+        ' "--runtime-file" "/c/runtime-x86_64"\n',
+    ],
+)
+def test_the_runtime_must_be_in_the_appimagetool_command_itself(
+    elsewhere: str, before: bool
+) -> None:
+    command = f"{_LOGGED}{_TOOL} {_DIR} {_OUT}\n"
+    text = elsewhere + command if before else command + elsewhere
+    with pytest.raises(lbt.ToolError, match=_NO_FLAG):
+        lbt.check_build_log(_BUNDLING + text + _REST, _RUNTIME)
+
+
+def test_every_appimagetool_command_needs_the_runtime() -> None:
+    good = f"{_LOGGED}{_TOOL} {_DIR} {_OUT} {_FLAG}\n"
+    bad = f"{_LOGGED}{_TOOL} {_DIR} {_OUT}\n"
+    lbt.check_build_log(_BUNDLING + good + good, _RUNTIME)
+    for text in (good + bad, bad + good):
+        with pytest.raises(lbt.ToolError, match=_NO_FLAG):
+            lbt.check_build_log(_BUNDLING + text, _RUNTIME)
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        # The check before this one looked at every log line with "Running command:" and
+        # "appimagetool". Such a line is still checked when the name is not in the command
+        # read from it: in the tag, or in the other stream's text after a cut.
+        f"[appimagetool/stderr] Running command: /x/tool {_DIR} {_OUT}\n",
+        f"{_LOGGED}/x/tool {_DIR}{_STDOUT} Found appimagetool: {_TOOL}\n {_OUT}\n",
+    ],
+)
+def test_every_line_the_check_looked_at_before_is_still_checked(start: str) -> None:
+    with pytest.raises(lbt.ToolError, match=_NO_FLAG):
+        lbt.check_build_log(_BUNDLING + start + _REST, _RUNTIME)
+
+
+@pytest.mark.parametrize(
+    "after_the_cut",
+    [
+        # The log ends, or the other stream's lines are all that follows.
+        "",
+        f"{_STDOUT} more\n",
+        # The command's own stream starts a new line, at once or after the other's lines.
+        "[appimage/stderr]\n",
+        f"[appimage/stderr] {_OUT} {_FLAG}\n",
+        f"{_STDOUT} more\n[appimage/stderr] {_OUT} {_FLAG}\n",
+        # A tag after spaces is still a tag, and another plugin's line is not passed over.
+        f" [appimage/stderr] {_OUT} {_FLAG}\n",
+        f"[gtk/stdout] x\n {_OUT} {_FLAG}\n",
+        # A line that starts a command is never the rest of another one, nor passed over.
+        f" {_OUT} Running command: x {_FLAG}\n",
+        f"{_STDOUT} Running command: {_TOOL} {_DIR} {_OUT} {_FLAG}\n {_OUT} {_FLAG}\n",
+    ],
+)
+def test_a_cut_command_that_is_not_continued_cannot_be_read(after_the_cut: str) -> None:
+    cut = f"{_LOGGED}{_TOOL} {_DIR}{_STDOUT}\n"
+    with pytest.raises(lbt.ToolError, match=_CUT_SHORT):
+        lbt.check_build_log(_BUNDLING + cut + after_the_cut, _RUNTIME)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Found in review. A second appimagetool command, without the runtime, on the line
+        # after a cut one, untagged and tagged after a space:
+        f"{_LOGGED}{_TOOL} {_DIR} {_OUT} {_FLAG} {_STDOUT}\n"
+        f'Running command: {_TOOL} "/w/B.AppDir" "/w/B.AppImage"\n',
+        f"{_LOGGED}{_TOOL} {_DIR} {_OUT} {_FLAG}\n[x/stderr] Running command: foo[x/stdout]\n"
+        f' {_LOGGED}{_TOOL} "/w/B.AppDir" "/w/B.AppImage"\n\n',
+        # The runtime only in another tool's cut command, followed by appimagetool's:
+        f"[other/stderr] Running command: /x/othertool {_FLAG} [other/stdout]\n"
+        f'Running command: {_TOOL} "/w/B.AppDir" "/w/B.AppImage"\n',
+        # A command cut by its own stream's tag, and two commands on one line:
+        f"{_LOGGED}{_TOOL} {_DIR}[appimage/stderr] {_OUT} {_FLAG}\n",
+        f"{_LOGGED}/x/othertool{_STDOUT} Running command: {_TOOL} {_DIR} {_OUT}\n {_FLAG}\n",
+    ],
+)
+def test_one_command_never_swallows_another(text: str) -> None:
+    with pytest.raises(lbt.ToolError, match=_CUT_SHORT):
+        lbt.check_build_log(_BUNDLING + text, _RUNTIME)
+
+
+def test_verify_build_expects_the_runtime_where_fetch_put_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    checked: list[Path] = []
+
+    def appimage_is_fine(appimage: Path) -> None:
+        checked.append(appimage)
+
+    monkeypatch.setattr(lbt, "check_appimage", appimage_is_fine)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    image = tmp_path / "Coperceive.AppImage"
+
+    def verify(runtime: Path, *extra: str) -> int:
+        log = tmp_path / "tauri-build.log"
+        log.write_text(
+            _BUNDLING + f'{_LOGGED}{_TOOL} {_DIR} {_OUT} "--runtime-file" "{runtime}"\n' + _REST
+        )
+        return lbt.main(["verify-build", "--log", str(log), "--appimage", str(image), *extra])
+
+    # By default the bundler's cache, as for fetch.
+    assert verify(tmp_path / "xdg" / "tauri" / "runtime-x86_64") == 0
+    assert checked == [image]
+    # With fetch's --dest, that folder.
+    assert verify(tmp_path / "dest" / "runtime-x86_64", "--tools-dir", str(tmp_path / "dest")) == 0
+    assert checked == [image, image]
+    capsys.readouterr()
+    # A runtime anywhere else is refused, before the AppImage is looked at.
+    assert verify(tmp_path / "dest" / "runtime-x86_64") == 1
+    assert "::error title=AppImage tools::appimagetool was not given the fetched runtime" in (
+        capsys.readouterr().err
+    )
+    assert checked == [image, image]
 
 
 def test_apprun_wrapped_must_be_the_pinned_apprun(tmp_path: Path) -> None:
@@ -615,3 +886,21 @@ def test_the_linux_jobs_build_with_pinned_tools_and_verify_the_appimage(
         assert "|| true" not in body
     # The only tauri build in the job is the one whose log is checked.
     assert job.count("npm run tauri build") == 1
+
+
+@pytest.mark.parametrize(
+    ("path", "start", "end"),
+    [
+        (CI_YML, "  desktop-linux:", "  desktop-windows:"),
+        (RELEASE_YML, "  build-linux:", "  publish-release:"),
+    ],
+)
+def test_fetch_and_verify_build_look_in_the_same_folder(path: Path, start: str, end: str) -> None:
+    """verify-build expects the runtime where fetch put it. Both use the default folder;
+    a job that gives fetch a --dest must give verify-build the same --tools-dir."""
+    job = _job(path, start, end)
+    _, fetch = _step(job, "Fetch pinned AppImage bundling tools")
+    _, verify = _step(job, "Verify the AppImage was built with the pinned tools")
+    assert "--dest" not in fetch
+    assert "--tools-dir" not in verify
+    assert "XDG_CACHE_HOME" not in job
