@@ -562,3 +562,24 @@ jobs:
         with:
           name: release-dry-run-assets
           path: release-assets/*
+
+  # Rebuild the site from main once a real release is public, so its embedded
+  # download links name the new version. The release above is created with
+  # GITHUB_TOKEN, and events made with that token (`release: published`) start
+  # no other workflow; a `workflow_dispatch` made with it is the documented
+  # exception. This job runs only when publish-release succeeded (`needs`) and
+  # under the same condition as its "Create GitHub Release" step: a tag push, or
+  # a dispatch on a tag with dry_run off. Dry runs, branch dispatches and failed
+  # releases never reach it. Its own permissions are only `actions: write`, so the
+  # token that publishes the release never holds it.
+  pages-rebuild:
+    needs: [publish-release]
+    if: ${{ github.ref_type == 'tag' && (github.event_name == 'push' || !inputs.dry_run) }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Rebuild GitHub Pages from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"
