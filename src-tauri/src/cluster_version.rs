@@ -811,18 +811,128 @@ mod tests {
         assert_eq!(verdicts, ["same", "newer", "older", "unversioned", "unreadable"]);
     }
 
+    /// `source` without its comments: `//` to the end of the line (so `///` and `//!`
+    /// too) and `/* ... */`, which nests. String, raw-string and character literals are
+    /// copied whole, so a `//` inside a literal is not taken for a comment and a token
+    /// inside a literal, as in `env!("...")`, is still found. Panics on an unterminated
+    /// literal or comment, so a file this cannot follow fails the test, not passes unread.
+    fn without_comments(source: &str) -> String {
+        let s: Vec<char> = source.chars().collect();
+        let at = |i: usize| s.get(i).copied();
+        let mut out = String::with_capacity(source.len());
+        let mut i = 0;
+        while i < s.len() {
+            let start = i;
+            match s[i] {
+                '/' if at(i + 1) == Some('/') => {
+                    while i < s.len() && s[i] != '\n' {
+                        i += 1;
+                    }
+                    continue; // dropped; the newline is copied on the next turn
+                }
+                '/' if at(i + 1) == Some('*') => {
+                    let mut depth = 1;
+                    i += 2;
+                    while depth > 0 {
+                        match (at(i), at(i + 1)) {
+                            (Some('/'), Some('*')) => {
+                                depth += 1;
+                                i += 2;
+                            }
+                            (Some('*'), Some('/')) => {
+                                depth -= 1;
+                                i += 2;
+                            }
+                            (Some(_), _) => i += 1,
+                            (None, _) => panic!("unterminated block comment"),
+                        }
+                    }
+                    continue; // dropped
+                }
+                '"' => {
+                    i += 1;
+                    loop {
+                        match at(i) {
+                            Some('\\') => i += 2,
+                            Some('"') => {
+                                i += 1;
+                                break;
+                            }
+                            Some(_) => i += 1,
+                            None => panic!("unterminated string literal"),
+                        }
+                    }
+                }
+                'r' => {
+                    // A raw string is `r`, any number of `#`, then `"`; it ends at `"`
+                    // followed by as many `#`. Anything else is an identifier's `r`.
+                    let mut j = i + 1;
+                    while at(j) == Some('#') {
+                        j += 1;
+                    }
+                    let hashes = j - (i + 1);
+                    if at(j) == Some('"') {
+                        j += 1;
+                        loop {
+                            match at(j) {
+                                Some('"') if (1..=hashes).all(|k| at(j + k) == Some('#')) => break,
+                                Some(_) => j += 1,
+                                None => panic!("unterminated raw string literal"),
+                            }
+                        }
+                        i = j + 1 + hashes;
+                    } else {
+                        i += 1;
+                    }
+                }
+                '\'' => {
+                    if at(i + 1) == Some('\\') {
+                        i += 3; // past the escaped character, as in '\'' or '\u{..}'
+                        while at(i).expect("unterminated character literal") != '\'' {
+                            i += 1;
+                        }
+                        i += 1;
+                    } else if at(i + 2) == Some('\'') {
+                        i += 3; // 'x'
+                    } else {
+                        i += 1; // a lifetime or a loop label
+                    }
+                }
+                _ => i += 1,
+            }
+            out.extend(&s[start..i]);
+        }
+        out
+    }
+
     #[test]
     fn the_app_side_is_the_bundle_version_never_cargo() {
         // Cargo.toml keeps its committed version, so the comparison must use
         // updater::app_version(package_info().version) (see updater.rs).
         let forbidden = concat!("CARGO_", "PKG_VERSION");
+        // The rule is about code. A comment that names the token is prose, not a read.
         for (name, source) in [
             ("detect.rs", include_str!("detect.rs")),
             ("cluster_datasets.rs", include_str!("cluster_datasets.rs")),
             ("main.rs", include_str!("main.rs")),
         ] {
-            assert!(!source.contains(forbidden), "{name} reads Cargo's version");
+            assert!(!without_comments(source).contains(forbidden), "{name} reads Cargo's version");
         }
+        // The rule itself: a read in code is caught, the same token in a comment is not.
+        let read = format!("let v = env!(\"{forbidden}\");\n");
+        assert!(without_comments(&read).contains(forbidden), "a read in code must be caught");
+        let doc = format!("/// The bundle version (never {forbidden})\nfn about() {{}}\n");
+        assert_eq!(without_comments(&doc), "\nfn about() {}\n", "a doc comment is not a read");
+        // Comment markers inside literals do not hide a read later on the same line.
+        let after_literals = format!(
+            "let u = \"a//b\"; let q = '\"'; let e = '\\''; let w = r#\"a \" /* b\"#; let v: &'static str = env!(\"{forbidden}\");\n"
+        );
+        assert_eq!(without_comments(&after_literals), after_literals, "literals are kept whole");
+        // The other comment forms are prose too.
+        let prose = format!(
+            "//! {forbidden}\nlet a = 1; // {forbidden}\n/* {forbidden} /* nested */ {forbidden} */ let b = 2;\n"
+        );
+        assert_eq!(without_comments(&prose), "\nlet a = 1; \n let b = 2;\n");
         let main = include_str!("main.rs");
         for anchor in ["async fn test_server_connection(", "fn cluster_versions("] {
             let start = main.find(anchor).unwrap_or_else(|| panic!("{anchor} not found"));
