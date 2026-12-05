@@ -171,6 +171,7 @@ pub fn protect_file_current_user(path: &Path) -> Result<(), String> {
         .arg(&grant)
         .output()
         .map_err(|e| format!("Failed to run icacls: {e}"))?;
+    eprintln!("[diag] icacls protect exit={:?}", output.status.code()); // DIAGNOSTIC ONLY (PR D)
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
         return Err(format!("icacls failed: {err}"));
@@ -185,6 +186,7 @@ pub fn verify_file_current_user(path: &Path) -> Result<(), String> {
         .arg(path)
         .output()
         .map_err(|e| format!("Failed to run icacls: {e}"))?;
+    eprintln!("[diag] icacls verify exit={:?} listing_bytes={}", output.status.code(), output.stdout.len()); // DIAGNOSTIC ONLY (PR D)
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
         return Err(format!("icacls check failed: {err}"));

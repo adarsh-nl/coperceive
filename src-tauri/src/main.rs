@@ -1279,6 +1279,7 @@ fn run_updater_install(
 
 #[tauri::command]
 fn update_persistent_state(patch: serde_json::Value) -> Result<(), String> {
+    let _diag = platform::DiagSpan::new("command update_persistent_state"); // DIAGNOSTIC ONLY (PR D)
     let mut persistent = state::load_state();
     state::apply_state_patch(&mut persistent, &patch, state::StatePatchScope::Full)?;
     state::save_state(&persistent)
@@ -1445,6 +1446,7 @@ mod viewer_bridge {
         patch: serde_json::Value,
     ) -> Result<(), String> {
         ensure_viewer_window(&window)?;
+        let _diag = super::platform::DiagSpan::new("command viewer_update_preferences"); // DIAGNOSTIC ONLY (PR D)
         let mut persistent = state::load_state();
         state::apply_state_patch(&mut persistent, &patch, state::StatePatchScope::ViewerOnly)?;
         state::save_state(&persistent)
