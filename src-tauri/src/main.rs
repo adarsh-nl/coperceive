@@ -1574,6 +1574,21 @@ fn start_desktop_controller(app_handle: tauri::AppHandle, app_state: Arc<AppStat
     Ok(port)
 }
 
+/// The About panel's contents: the bundle version (never CARGO_PKG_VERSION)
+/// and the build's `git describe`, from `updater::about_fields`.
+fn about_metadata(app: &tauri::AppHandle) -> tauri::menu::AboutMetadata<'static> {
+    let about = coperceive_desktop::updater::about_fields(&app.package_info().name, &app.package_info().version, option_env!("GIT_DESCRIBE"), option_env!("BUILD_DATE"));
+    tauri::menu::AboutMetadata {
+        name: Some(about.name),
+        version: Some(about.version),
+        short_version: about.short_version,
+        comments: Some(about.comments),
+        credits: Some(about.credits),
+        license: Some(about.license),
+        ..Default::default()
+    }
+}
+
 fn build_app_menu(
     app: &tauri::AppHandle,
     recent_roots: &[String],
@@ -1581,6 +1596,11 @@ fn build_app_menu(
     use tauri::menu::*;
 
     let is_macos = cfg!(target_os = "macos");
+
+    // About: muda's predefined item opens the native panel itself (macOS
+    // standard About panel; Windows message box; GTK About dialog) and sends
+    // no menu event. Coperceive -> About Coperceive on macOS, Help elsewhere.
+    let about_item = PredefinedMenuItem::about(app, Some("About Coperceive"), Some(about_metadata(app)))?;
 
     // File Submenu
     let mut file_builder = SubmenuBuilder::new(app, "File")
@@ -1670,7 +1690,7 @@ fn build_app_menu(
     let mut help_builder = SubmenuBuilder::new(app, "Help");
     if !is_macos {
         help_builder = help_builder
-            .item(&MenuItem::with_id(app, "about_coperceive", "About Coperceive", true, None::<&str>)?)
+            .item(&about_item)
             .separator();
     }
     let help_submenu = help_builder
@@ -1690,9 +1710,13 @@ fn build_app_menu(
     let menu_builder = MenuBuilder::new(app);
     if is_macos {
         let app_submenu = SubmenuBuilder::new(app, "Coperceive")
-            .item(&MenuItem::with_id(app, "about_coperceive", "About Coperceive", true, None::<&str>)?)
+            .item(&about_item)
             .separator()
             .item(&MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrControl+,"))?)
+            .separator()
+            .hide()
+            .hide_others()
+            .show_all()
             .separator()
             .quit()
             .build()?;
@@ -5527,22 +5551,6 @@ fn main() {
         .on_menu_event(move |app, event| {
             let id = event.id().as_ref();
             match id {
-                "about_coperceive" => {
-                    let version = coperceive_desktop::updater::app_version(&app.package_info().version);
-                    let commit = option_env!("GIT_DESCRIBE")
-                        .or(option_env!("GIT_COMMIT"))
-                        .unwrap_or("580691a");
-                    let build_date = option_env!("BUILD_DATE").unwrap_or("2026-10-21");
-                    let about_text = format!(
-                        "Coperceive v{}\n\nCommit: {}\nBuild Date: {}\nLicence: Apache-2.0\n\nCooperative perception evaluation and dataset workbench.",
-                        version, commit, build_date
-                    );
-                    use tauri_plugin_dialog::DialogExt;
-                    app.dialog()
-                        .message(&about_text)
-                        .title("About Coperceive")
-                        .show(|_| {});
-                }
                 "quit" => {
                     app.exit(0);
                 }
