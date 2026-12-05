@@ -5,6 +5,7 @@
 //! and Slurm session management for the Coperceive Tauri desktop application.
 
 pub mod cluster_datasets;
+pub mod cluster_version;
 pub mod controller;
 pub mod diagnostics;
 pub mod dataset_jobs;

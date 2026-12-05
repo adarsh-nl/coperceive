@@ -890,7 +890,7 @@ options:
 
 ```text
 usage: coperceive remote scan [-h] --root ROOT --path PATH [--depth DEPTH] [--timeout TIMEOUT]
-       [--max-entries MAX_ENTRIES] [--max-total MAX_TOTAL]
+       [--max-entries MAX_ENTRIES] [--max-total MAX_TOTAL] [--shallow] [--progress-json]
 
 options:
   -h, --help  show this help message and exit
@@ -902,6 +902,10 @@ options:
                         Entries read per directory (default 200).
   --max-total MAX_TOTAL
                         Folders described in total (default 2000).
+  --shallow  List one level: --path's entries only, without listing or recognising its
+                        folders (their counts are unknown, 'counted': false). --depth is ignored.
+  --progress-json  Print NDJSON progress lines (coperceive-progress-1) on stdout, the scan
+                        document last in a 'result' line (for the desktop app).
 ```
 
 ## `coperceive repro`
@@ -1371,7 +1375,7 @@ options:
 ```text
 usage: coperceive dataset index [-h] --adapter {griffin,opv2v,v2xset,v2v4real,dair-v2x-c} --raw-root
        RAW_ROOT [--split SPLIT] [--max-scenes MAX_SCENES] [--max-entries MAX_ENTRIES] [--timeout
-       TIMEOUT] [--verbose]
+       TIMEOUT] [--verbose] [--progress-json]
 
 options:
   -h, --help  show this help message and exit
@@ -1382,6 +1386,8 @@ options:
   --max-entries MAX_ENTRIES
   --timeout TIMEOUT
   --verbose  Print the full traceback on failure.
+  --progress-json  Print NDJSON progress lines (coperceive-progress-1) on stdout, the index
+                        document last in a 'result' line (for the desktop app).
 ```
 
 ## `coperceive dataset download`

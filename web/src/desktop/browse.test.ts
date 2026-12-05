@@ -5,17 +5,23 @@ import {
   browseCrumbs,
   browseRows,
   childBrowsePath,
+  detectDelayMs,
   detectionIsCurrent,
+  folderCountsKnown,
+  joinBrowsePath,
   OPEN_BLOCKED_REASON,
   parentBrowsePath,
+  readingLabel,
   relativeBrowsePath,
+  resolveTypedPath,
+  shouldDetectFolder,
   scanSummary,
   selectionIsScene,
   selectionLabel,
   skippedMessages,
   truncatedMessage,
 } from "./browse.ts";
-import type { ScanDocument } from "./hpc.ts";
+import type { FolderInfo, ScanDocument } from "./hpc.ts";
 
 function document(overrides: Partial<ScanDocument> = {}): ScanDocument {
   return {
@@ -197,4 +203,99 @@ test("a folder check only applies to the folder it finished for", () => {
   // No folder is selected.
   assert.equal(detectionIsCurrent(`${root}/v2v4real`, null), false);
   assert.equal(detectionIsCurrent(null, null), false);
+});
+
+const ROOTS = ["/data", "/data/cv/", "/data/cv/opencood"];
+
+test("a typed absolute path resolves under the longest matching data folder", () => {
+  assert.deepStrictEqual(resolveTypedPath(ROOTS, "/data", "/data/cv/opencood/opv2v"), {
+    root: "/data/cv/opencood",
+    relative: "opv2v",
+  });
+  assert.deepStrictEqual(resolveTypedPath(ROOTS, "/data", "/data/cv/griffin/"), { root: "/data/cv/", relative: "griffin" });
+  assert.deepStrictEqual(resolveTypedPath(ROOTS, "/data", "/data/other//raw/./x"), { root: "/data", relative: "other/raw/x" });
+});
+
+test("a typed data folder itself resolves to its root, trailing slashes or not", () => {
+  assert.deepStrictEqual(resolveTypedPath(ROOTS, "/data", "/data/cv"), { root: "/data/cv/", relative: "" });
+  assert.deepStrictEqual(resolveTypedPath(ROOTS, "/data", "/data/cv///"), { root: "/data/cv/", relative: "" });
+  assert.deepStrictEqual(resolveTypedPath(ROOTS, "/data", "  /data  "), { root: "/data", relative: "" });
+});
+
+test("a data folder matches only on a whole folder name", () => {
+  // /data/cv must not claim /data/cv2: that falls back to /data.
+  assert.deepStrictEqual(resolveTypedPath(ROOTS, "/data", "/data/cv2/x"), { root: "/data", relative: "cv2/x" });
+  const outside = resolveTypedPath(["/data/cv"], "/data/cv", "/data/cv2/x");
+  assert.ok("error" in outside);
+});
+
+test("a relative typed path is read from the current data folder", () => {
+  assert.deepStrictEqual(resolveTypedPath(ROOTS, "/data/cv/", "griffin/raw/"), { root: "/data/cv/", relative: "griffin/raw" });
+  assert.deepStrictEqual(resolveTypedPath(ROOTS, "/data", ""), { root: "/data", relative: "" });
+});
+
+test("a typed path outside the data folders, with '..' or '~' is refused in plain words", () => {
+  const outside = resolveTypedPath(ROOTS, "/data", "/elsewhere/raw");
+  assert.ok("error" in outside);
+  assert.match(outside.error, /\/elsewhere\/raw is not inside this server's data folders \(\/data, \/data\/cv\/, \/data\/cv\/opencood\)/);
+  assert.match(outside.error, /change the data folder: in Servers, choose Edit on this server, set "Data folder on the cluster" to a folder that contains this path \(saving replaces this server's data folders with that one\)/);
+  const dots = resolveTypedPath(ROOTS, "/data", "/data/cv/../../etc");
+  assert.ok("error" in dots);
+  assert.match(dots.error, /without "\.\."/);
+  assert.ok("error" in resolveTypedPath(ROOTS, "/data", "cv/../.."));
+  const home = resolveTypedPath(ROOTS, "/data", "~/data");
+  assert.ok("error" in home);
+  assert.match(home.error, /~\/data starts with "~", which is not expanded\. Type the folder's full path, starting with "\/"/);
+  assert.doesNotMatch(home.error, /change the data folder/);
+  assert.ok("error" in resolveTypedPath(ROOTS, "/data", "/data/cv\n/data"));
+});
+
+test("full paths join a data folder and a relative path", () => {
+  assert.strictEqual(joinBrowsePath("/data", ""), "/data");
+  assert.strictEqual(joinBrowsePath("/data/", "cv/griffin"), "/data/cv/griffin");
+  assert.strictEqual(joinBrowsePath("/", "data"), "/data");
+  assert.strictEqual(joinBrowsePath("/data", "../etc"), "/data");
+});
+
+test("a folder being read says which one and for how long", () => {
+  assert.strictEqual(readingLabel("/data/cv", 0), "Reading /data/cv… 0 s");
+  assert.strictEqual(readingLabel("/data/cv", 3_900), "Reading /data/cv… 3 s");
+  assert.strictEqual(readingLabel("/data/cv", -50), "Reading /data/cv… 0 s");
+});
+
+function child(overrides: Partial<FolderInfo>): FolderInfo {
+  return {
+    path: "x",
+    depth: 1,
+    is_scene: false,
+    scene_id: null,
+    dataset: false,
+    scene_count: 0,
+    has_manifest: false,
+    has_complete: false,
+    subfolder_count: 0,
+    file_count: 0,
+    recognised: null,
+    ...overrides,
+  };
+}
+
+test("uncounted children have no counts and are checked only when selected", () => {
+  assert.strictEqual(folderCountsKnown(child({})), true, "older builds always count");
+  assert.strictEqual(folderCountsKnown(child({ counted: true })), true);
+  assert.strictEqual(folderCountsKnown(child({ counted: false })), false);
+  // A one-level listing recognises no child: selecting it asks for the check.
+  assert.strictEqual(shouldDetectFolder(child({ counted: false })), true);
+  // A counted listing that did not recognise the folder: no check.
+  assert.strictEqual(shouldDetectFolder(child({})), false);
+  assert.strictEqual(shouldDetectFolder(child({ recognised: "OPV2V · test" })), true);
+  assert.strictEqual(shouldDetectFolder(child({ recognised: "Checkpoints · 2" })), false);
+  assert.strictEqual(shouldDetectFolder(child({ counted: false, recognised: "Checkpoints · 2" })), false);
+});
+
+test("an uncounted row waits longer before its check starts than a counted one", () => {
+  // Every uncounted row is checked, and each check is a coperceive start-up on the login node.
+  assert.strictEqual(detectDelayMs(child({ counted: false })), 600);
+  assert.strictEqual(detectDelayMs(child({})), 150);
+  assert.strictEqual(detectDelayMs(child({ counted: true, recognised: "OPV2V · test" })), 150);
 });

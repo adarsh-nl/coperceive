@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -597,13 +598,25 @@ def test_remote_list_orphan_on_heartbeat_timeout(
     assert by_uuid["stale-uuid"]["last_heartbeat_age_s"] >= 199.0
 
 
+REAL_SLURM_OPT_IN = "COPERCEIVE_REAL_SLURM_TEST"
+
+
 @pytest.mark.slow
+@pytest.mark.skipif(
+    os.environ.get(REAL_SLURM_OPT_IN) != "1",
+    reason=f"submits a real Slurm job; set {REAL_SLURM_OPT_IN}=1 to run it",
+)
 def test_cluster_remote_session_integration(tmp_path: Path) -> None:
-    """End-to-end integration test on real cluster Slurm (requires sbatch)."""
+    """End-to-end integration test on real cluster Slurm.
+
+    It submits, polls and cancels a real job, so it runs only when
+    COPERCEIVE_REAL_SLURM_TEST=1 is set: finding ``sbatch`` on PATH (a Slurm
+    compute or login node) is not consent to submit.
+    """
     import shutil
 
     if not shutil.which("sbatch"):
-        pytest.skip("sbatch not available on this system")
+        pytest.skip(f"{REAL_SLURM_OPT_IN}=1 is set but sbatch is not on PATH")
 
     data_dir = tmp_path / "scenes"
     data_dir.mkdir()
