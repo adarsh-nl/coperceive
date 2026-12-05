@@ -150,7 +150,6 @@ import {
   isSummary,
   type FrameBox,
   type FrameDocument,
-  type FrameFrustum,
   type Pose,
   type SceneSummary,
   agentLabels,
@@ -158,14 +157,11 @@ import {
 import {
   applyGoal,
   approachGoal,
-  birdGoal,
-  cameraGoal,
-  chaseGoal,
-  droneGoal,
   orbitGoal,
   type CameraGoal,
   type Viewpoint,
 } from "./viewpoints";
+import { PoseLog, agentPose, goalFor, holdNote } from "./viewGoals";
 
 type Stage = {
   points: THREE.Points;
@@ -597,65 +593,6 @@ function replaceColored(geometry: THREE.BufferGeometry, positions: Float32Array,
   }
   geometry.setDrawRange(0, positions.length / 3);
   geometry.computeBoundingSphere();
-}
-
-function agentPose(frame: FrameDocument, types: Map<string, string>, agentType: string): Pose | null {
-  for (const agent of frame.agents) {
-    if (types.get(agent.agent_id) === agentType && isPose(agent.pose)) {
-      return agent.pose;
-    }
-  }
-  return null;
-}
-
-function frustumFor(frame: FrameDocument, key: string): FrameFrustum | null {
-  for (const frustum of frame.frustums) {
-    if (cameraKey(frustum.agent_id, frustum.sensor_id) === key && isPose(frustum.pose)) {
-      return frustum;
-    }
-  }
-  return null;
-}
-
-function holdNote(mode: Viewpoint, frame: FrameDocument, types: Map<string, string>, key: string): string {
-  if (mode === "chase" && !agentPose(frame, types, "vehicle")) {
-    return " No vehicle pose at this sample, so chase is holding.";
-  }
-  if (mode === "bird" && !agentPose(frame, types, "vehicle")) {
-    return " No vehicle pose at this sample, so bird's-eye is holding.";
-  }
-  if (mode === "drone" && (!agentPose(frame, types, "uav") || !agentPose(frame, types, "vehicle"))) {
-    return " No UAV pose at this sample, so the drone view is holding.";
-  }
-  if (mode === "camera" && !frustumFor(frame, key)) {
-    return " That camera has no frustum at this sample.";
-  }
-  return "";
-}
-
-function goalFor(
-  mode: Viewpoint,
-  frame: FrameDocument | null,
-  types: Map<string, string>,
-  key: string,
-  home: CameraGoal | null,
-): CameraGoal | null {
-  if (!frame || mode === "orbit") {
-    return home;
-  }
-  const vehicle = agentPose(frame, types, "vehicle");
-  if (mode === "bird") {
-    return vehicle ? birdGoal(vehicle) : null;
-  }
-  if (mode === "chase") {
-    return vehicle ? chaseGoal(vehicle) : null;
-  }
-  if (mode === "drone") {
-    const drone = agentPose(frame, types, "uav");
-    return drone && vehicle ? droneGoal(drone, vehicle) : null;
-  }
-  const frustum = frustumFor(frame, key);
-  return frustum && isPose(frustum.pose) ? cameraGoal(frustum.pose, frustum.fov_y_rad) : null;
 }
 
 function boxShown(box: FrameDocument["boxes"][number], hidden: Record<string, boolean>, appearance: Appearance) {
@@ -1389,7 +1326,11 @@ export default function Viewer({
     }
   }, [token, activeToken]);
   const effectiveToken = activeToken || token;
-  const cacheRef = useRef<FrameCache>(createFrameCache());
+  // Every agent pose loaded or drawn in this scene: chase holds the chased agent's last
+  // one (viewGoals.ts). The frame cache feeds it every frame it fetches, prefetches included.
+  const [poseLog] = useState(() => new PoseLog());
+  const poseLogRef = useRef(poseLog);
+  const cacheRef = useRef<FrameCache>(createFrameCache(undefined, (frame) => poseLog.record(frame)));
   const [scenes, setScenes] = useState<string[]>([]);
   const [datasetSceneStatuses, setDatasetSceneStatuses] = useState<Record<string, string>>({});
   // Every scene of the open cluster dataset (ready or not), in dataset order.
@@ -2639,6 +2580,7 @@ export default function Viewer({
         latest?.types ?? new Map(),
         cameraKeyRef.current,
         orbitHomeRef.current,
+        poseLogRef.current,
       );
       const orbitFree = mode === "orbit" && !settleRef.current;
       let easing = false;
@@ -2784,6 +2726,7 @@ export default function Viewer({
         latest?.types ?? new Map(),
         cameraKeyRef.current,
         orbitHomeRef.current,
+        poseLogRef.current,
       );
       if (goal && mode !== "orbit") {
         applyGoal(camera, controls.target, goal);
@@ -3164,6 +3107,7 @@ export default function Viewer({
     cacheRef.current.clear();
     cacheEpochRef.current += 1;
     predCacheRef.current.clear();
+    poseLogRef.current.clear();
     stageRef.current?.clearMotion();
     const controller = new AbortController();
     void (async () => {
@@ -3441,7 +3385,7 @@ export default function Viewer({
       const boxes = latest.frame.boxes.filter((box) => boxShown(box, hidden, appearance)).length;
       const frustums = latest.frame.frustums.filter((frustum) => appearance.frustums && !hidden[frustum.agent_id]).length;
       setStatus(
-        `${summary.scene_id} at ${time} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(modeRef.current, latest.frame, types, cameraKeyRef.current)}`,
+        `${summary.scene_id} at ${time} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(modeRef.current, latest.frame, types, cameraKeyRef.current, poseLogRef.current, agentLabels(summary))}`,
       );
     } else {
       setStatus(`${summary.scene_id} at ${time} µs. ${mapNote}`);
@@ -3552,6 +3496,7 @@ export default function Viewer({
             pointsMs = ms;
           },
           () => {
+            poseLogRef.current.record(body);
             latestRef.current = { frame: body, types, inks };
           },
         );
@@ -3579,13 +3524,14 @@ export default function Viewer({
           home.fov = tokens.fov;
           styleDistance.current = tokens.distanceScale;
           orbitHomeRef.current = home;
-          const snap = goalFor(modeRef.current, body, types, cameraKeyRef.current, home) ?? home;
+          const snap = goalFor(modeRef.current, body, types, cameraKeyRef.current, home, poseLogRef.current) ?? home;
           applyGoal(stage.camera, stage.controls.target, snap);
           stage.controls.enabled = modeRef.current === "orbit";
           settleRef.current = false;
           framedScene.current = summary.scene_id;
         }
       } else {
+        poseLogRef.current.record(body);
         latestRef.current = { frame: body, types, inks };
         drawnRef.current = `${summary.scene_id}|${time}`;
       }
@@ -3611,7 +3557,7 @@ export default function Viewer({
       const frustums = body.frustums.filter((frustum) => appearance.frustums && !hidden[frustum.agent_id]).length;
       setCameraFrame(body);
       setStatus(
-        `${summary.scene_id} at ${time} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(modeRef.current, body, types, cameraKeyRef.current)}`,
+        `${summary.scene_id} at ${time} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(modeRef.current, body, types, cameraKeyRef.current, poseLogRef.current, agentLabels(summary))}`,
       );
       paintWait.current?.(time);
     })().catch((error: unknown) => {
@@ -3643,7 +3589,7 @@ export default function Viewer({
     const boxes = latest.frame.boxes.filter((box) => boxShown(box, hidden, appearance)).length;
     const frustums = latest.frame.frustums.filter((frustum) => appearance.frustums && !hidden[frustum.agent_id]).length;
     setStatus(
-      `${summary.scene_id} at ${latest.frame.time_us} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(viewpoint, latest.frame, latest.types, cameraId)}`,
+      `${summary.scene_id} at ${latest.frame.time_us} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(viewpoint, latest.frame, latest.types, cameraId, poseLogRef.current, agentLabels(summary))}`,
     );
   }, [viewpoint, cameraId, summary, mapNote, hidden, appearance, frameIndex, sceneId]);
 

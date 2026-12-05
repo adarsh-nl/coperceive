@@ -1941,6 +1941,41 @@ def test_views_and_layers_follow_what_the_scene_has(session: _Session) -> None:
     assert "frustum" not in layers.lower() and "Boxes" in layers, layers
 
 
+def test_chase_holds_the_vehicles_last_pose_and_never_the_birds_eye_view(
+    session: _Session,
+) -> None:
+    """Bird's-eye, then Chase, at a sample where the chased vehicle has no pose. The
+    cooperative fixture's vehicle has poses at 0, 100000, 200000 and 300000 µs only, so
+    50000 µs has none: chase names the vehicle and the sample whose pose it holds, however
+    often the view changes. (The camera itself is checked in web/src/viewer/viewGoals.test.ts.)"""
+    page = session.page
+    session.wait_status(f"{SCENE_FULL} at 0 µs")
+    bird = page.locator('button[aria-label="Bird\'s-eye viewpoint (2)"]')
+    chase = page.locator("button[aria-label='Chase viewpoint (3)']")
+    held = "No pose for Vehicle 1 at this sample, so chase is holding its pose from 0 µs."
+
+    page.keyboard.press("2")
+    session.wait_for(lambda: bird.get_attribute("aria-pressed") == "true", "Bird's-eye")
+    page.keyboard.press("ArrowRight")
+    session.wait_status("at 50000 µs")
+    session.wait_status("bird's-eye is holding")
+
+    for _ in range(3):  # back and forth: in chase the note is always chase's own
+        page.keyboard.press("3")
+        session.wait_for(lambda: chase.get_attribute("aria-pressed") == "true", "Chase")
+        status = session.wait_status(held)
+        assert "bird's-eye" not in status, status
+        page.keyboard.press("2")
+        session.wait_for(lambda: bird.get_attribute("aria-pressed") == "true", "Bird's-eye")
+        session.wait_status("bird's-eye is holding")
+
+    page.keyboard.press("3")
+    session.wait_status(held)
+    page.keyboard.press("ArrowRight")  # 100000 µs: the vehicle has a pose again
+    session.wait_status("at 100000 µs")
+    session.wait_for(lambda: "holding" not in session.status(), "no hold note with a live pose")
+
+
 def test_the_unified_toolbar_keeps_clear_of_the_traffic_lights(
     browser: Browser, viewer_url: str
 ) -> None:
