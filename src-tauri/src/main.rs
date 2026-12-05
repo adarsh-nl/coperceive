@@ -1025,14 +1025,7 @@ async fn diagnostics_save_zip(
 /// Bring the main window forward on its Library. The viewer window stays the
 /// one viewer (opening a scene from the Library replaces it); it never renders
 /// the Library itself, because it has no Tauri IPC.
-/// DIAGNOSTIC ONLY (PR D; removed before review): wall-clock time, to line the app's log up
-/// with the smoke script's foreground record.
-fn diag_unix_ms() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0)
-}
+use coperceive_desktop::platform::diag_unix_ms; // DIAGNOSTIC ONLY (PR D; removed before review)
 
 fn show_library_window(app: &tauri::AppHandle) -> bool {
     use tauri::{Emitter, Manager};
@@ -1042,6 +1035,7 @@ fn show_library_window(app: &tauri::AppHandle) -> bool {
     // DIAGNOSTIC ONLY (PR D; removed before review). unminimize, show, set_focus and emit only
     // post a message to the event loop. A getter waits for the event-loop thread, so the time
     // until a getter returns is the time the loop took to run everything posted before it.
+    let _diag = platform::DiagSpan::new("show-library handler");
     let started = Instant::now();
     let sync = |window: &tauri::WebviewWindow| {
         let _ = window.is_visible();
@@ -1794,6 +1788,7 @@ fn schedule_app_menu_refresh(
     let handle = app.clone();
     let recent_roots = updated_recent.to_vec();
     let _ = app.run_on_main_thread(move || {
+        let _diag = platform::DiagSpan::new("menu refresh"); // DIAGNOSTIC ONLY (PR D)
         if let Ok(menu) = build_app_menu(&handle, &recent_roots) {
             let _ = handle.set_menu(menu);
         }
@@ -5448,6 +5443,12 @@ fn main() {
             }
         })
         .on_window_event(move |window, event| {
+            // DIAGNOSTIC ONLY (PR D; removed before review): every window event, start and end.
+            let _diag = platform::DiagSpan::new(format!(
+                "window-event {} {}",
+                window.label(),
+                format!("{event:?}").chars().take(60).collect::<String>()
+            ));
             match event {
                 tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                     if let Some(path) = paths.first() {

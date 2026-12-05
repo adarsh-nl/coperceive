@@ -103,6 +103,40 @@ pub fn python_command(python_bin: impl AsRef<std::ffi::OsStr>) -> std::process::
     cmd
 }
 
+/// DIAGNOSTIC ONLY (PR D; removed before review): wall-clock time in Unix ms, to line the
+/// app's log up with the smoke script's foreground record.
+pub fn diag_unix_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+/// DIAGNOSTIC ONLY (PR D; removed before review): logs when a piece of work starts, on which
+/// thread, and when it ends. The event-loop thread is named `main`.
+pub struct DiagSpan {
+    what: String,
+    started: std::time::Instant,
+}
+
+impl DiagSpan {
+    pub fn new(what: impl Into<String>) -> Self {
+        let what = what.into();
+        eprintln!(
+            "[diag] > {what} thread={} unix_ms={}",
+            std::thread::current().name().unwrap_or("?"),
+            diag_unix_ms()
+        );
+        Self { what, started: std::time::Instant::now() }
+    }
+}
+
+impl Drop for DiagSpan {
+    fn drop(&mut self) {
+        eprintln!("[diag] < {} took {} ms", self.what, self.started.elapsed().as_millis());
+    }
+}
+
 /// Win32 `CREATE_NO_WINDOW`: a console program runs without a console window.
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 

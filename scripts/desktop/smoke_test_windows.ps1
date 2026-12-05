@@ -147,6 +147,8 @@ Remove-Item Env:\COPERCEIVE_PYTHON -ErrorAction SilentlyContinue
 # TEMPORARY DIAGNOSTIC (PR D, Windows /show-library stall): remove before review.
 # A background thread writes one line each time the foreground window changes (Unix time
 # in ms, window handle, pid, process name, title), starting before the app is launched.
+# It also records when a window of the app starts or stops counting as hung for Windows,
+# and when the set of short-lived console programs (with their parent pids) changes.
 $ForegroundLog = Join-Path $TempDir "foreground.log"
 $ForegroundSampler = $null
 try {
@@ -159,6 +161,7 @@ public static class SmokeForeground {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+    [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr hWnd);
 }
 '@
     }
@@ -166,6 +169,8 @@ public static class SmokeForeground {
         param($path)
         $last = ""
         $failed = $false
+        $appWindows = @{}
+        $lastProcs = ""
         while ($true) {
             try {
                 $hwnd = [SmokeForeground]::GetForegroundWindow()
@@ -179,6 +184,23 @@ public static class SmokeForeground {
                     $name = "?"
                     try { $name = (Get-Process -Id $fgPid -ErrorAction Stop).ProcessName } catch {}
                     Add-Content -Path $path -Value "$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) $now process=$name title='$($title.ToString())'"
+                    if ($name -eq "coperceive-desktop" -and -not $appWindows.ContainsKey($hwnd)) { $appWindows[$hwnd] = $false }
+                }
+                foreach ($w in @($appWindows.Keys)) {
+                    $hung = [SmokeForeground]::IsHungAppWindow($w)
+                    if ($hung -ne $appWindows[$w]) {
+                        $appWindows[$w] = $hung
+                        Add-Content -Path $path -Value "$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) hung: hwnd=$w hung=$hung"
+                    }
+                }
+                $procs = (Get-Process -Name icacls, conhost, OpenConsole, taskkill, cmd, sh, bash, ssh -ErrorAction SilentlyContinue | Sort-Object Id | ForEach-Object {
+                    $parent = "?"
+                    try { $parent = $_.Parent.Id } catch {}
+                    "$($_.ProcessName):$($_.Id)<-$parent"
+                }) -join " "
+                if ($procs -ne $lastProcs) {
+                    $lastProcs = $procs
+                    Add-Content -Path $path -Value "$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) procs: $procs"
                 }
             } catch {
                 if (-not $failed) {
