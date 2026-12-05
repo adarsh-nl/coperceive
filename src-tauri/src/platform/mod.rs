@@ -91,13 +91,46 @@ pub fn resolve_bundled_python_for_layout(
 /// (for example when launched from a source checkout whose web bundle is unbuilt),
 /// and strips `PYTHONHOME`/`PYTHONPATH` so AppImage wrappers (`linuxdeploy`
 /// `AppRun.wrapped`) cannot hijack the bundled interpreter's stdlib (`encodings`).
+///
+/// On Windows the child is also created with [`CONSOLE_CHILD_CREATION_FLAGS`], so no console
+/// window appears for it.
 pub fn python_command(python_bin: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut cmd = std::process::Command::new(python_bin);
     cmd.env("PYTHONSAFEPATH", "1");
     cmd.env_remove("PYTHONHOME");
     cmd.env_remove("PYTHONPATH");
+    hide_console_window(&mut cmd);
     cmd
 }
+
+/// Win32 `CREATE_NO_WINDOW`: a console program runs without a console window.
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// The Win32 process-creation flags for the console programs the app runs on Windows: every
+/// Python child, and `icacls`.
+///
+/// The app is a GUI program with no console of its own. Without `CREATE_NO_WINDOW` Windows
+/// opens a new, visible console window for each console child, and that window takes the
+/// foreground from the app. With the flag the child still has its standard handles, so
+/// piped output is read as before, and programs it starts share its windowless console.
+///
+/// For `icacls` this is more than cosmetic. It runs each time the app saves its state, often
+/// on the event-loop thread, which then waits for it. While the app's own window held the
+/// foreground, the child took about 5 s to finish (the time after which Windows marks the
+/// waiting window as not responding) instead of about 0.1 s.
+///
+/// Windows ignores `CREATE_NO_WINDOW` when it is combined with `CREATE_NEW_CONSOLE` or
+/// `DETACHED_PROCESS`, so neither may be added here.
+pub const CONSOLE_CHILD_CREATION_FLAGS: u32 = CREATE_NO_WINDOW;
+
+#[cfg(windows)]
+fn hide_console_window(cmd: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(CONSOLE_CHILD_CREATION_FLAGS);
+}
+
+#[cfg(not(windows))]
+fn hide_console_window(_cmd: &mut std::process::Command) {}
 
 /// The variables linuxdeploy's AppImage launcher (`AppRun.wrapped`) exports for a Python it
 /// does not ship. Inherited by any child, they point a Python's stdlib at the image
@@ -281,6 +314,99 @@ mod tests {
         let only_home = [("APPIMAGE", "/a"), ("PYTHONHOME", "/tmp/.mount_Coper/usr/")];
         assert_eq!(appimage_python_vars_to_clear(env_of(&only_home)), vec!["PYTHONHOME"]);
         assert!(appimage_python_vars_to_clear(env_of(&[("APPIMAGE", "/a")])).is_empty());
+    }
+
+    #[test]
+    fn python_children_are_created_without_a_console_window() {
+        // Win32 values (winbase.h). CREATE_NO_WINDOW is ignored when either of the other
+        // two is set, so the flags must hold it and neither of them.
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+        assert_eq!(
+            CONSOLE_CHILD_CREATION_FLAGS & CREATE_NO_WINDOW,
+            CREATE_NO_WINDOW,
+            "Python children must be created with CREATE_NO_WINDOW"
+        );
+        assert_eq!(
+            CONSOLE_CHILD_CREATION_FLAGS & (CREATE_NEW_CONSOLE | DETACHED_PROCESS),
+            0,
+            "CREATE_NEW_CONSOLE or DETACHED_PROCESS would make Windows ignore CREATE_NO_WINDOW"
+        );
+    }
+
+    /// `std::process::Command` has no getter for its creation flags, and this crate's tests
+    /// cannot be built for Windows off Windows, so the wiring is checked in the source:
+    /// `python_command` calls the helper, and the helper's Windows form passes exactly
+    /// `CONSOLE_CHILD_CREATION_FLAGS` to `creation_flags`. Nothing else in this file may set
+    /// creation flags, because a later `creation_flags` call replaces the earlier value.
+    #[test]
+    fn python_command_applies_the_creation_flags_on_windows() {
+        fn body_of<'a>(code: &'a str, signature: &str) -> &'a str {
+            let start = code.find(signature).unwrap_or_else(|| panic!("{signature} not found"));
+            let rest = &code[start..];
+            &rest[..rest.find("\n}\n").expect("the end of the function")]
+        }
+        // A Windows checkout may have CRLF line endings.
+        let source = include_str!("mod.rs").replace("\r\n", "\n");
+        let (code, _tests) = source.split_once("#[cfg(test)]").expect("a tests module");
+
+        assert!(
+            body_of(code, "pub fn python_command(").contains("hide_console_window(&mut cmd);"),
+            "python_command must apply the Windows creation flags"
+        );
+        let windows_helper = "#[cfg(windows)]\nfn hide_console_window(cmd: &mut std::process::Command) {";
+        assert!(
+            body_of(code, windows_helper).contains("cmd.creation_flags(CONSOLE_CHILD_CREATION_FLAGS);"),
+            "the Windows helper must pass CONSOLE_CHILD_CREATION_FLAGS to creation_flags"
+        );
+
+        // windows.rs is compiled on Windows only, so its use of the helper is checked here.
+        let windows = include_str!("windows.rs").replace("\r\n", "\n");
+        assert_eq!(
+            windows.matches("Command::new(\"icacls\")").count(),
+            1,
+            "icacls must be started in one place only"
+        );
+        assert!(
+            body_of(&windows, "fn icacls_command() -> std::process::Command {")
+                .contains("super::hide_console_window(&mut cmd);"),
+            "icacls must be created without a console window"
+        );
+        assert_eq!(
+            windows.matches("icacls_command()").count(),
+            3,
+            "expected the definition of icacls_command and its two uses (protect and verify)"
+        );
+        assert_eq!(
+            code.matches(".creation_flags(").count(),
+            1,
+            "only the Windows helper may set creation flags"
+        );
+    }
+
+    /// The flag must not cost the child its standard handles: the app reads every Python
+    /// child's output through pipes. Runs wherever a Python is on PATH; on Windows this is
+    /// a spawn with `CREATE_NO_WINDOW`.
+    #[test]
+    fn python_command_child_output_is_still_captured() {
+        for candidate in ["python3", "python"] {
+            let Ok(output) = python_command(candidate)
+                .args(["-c", "import sys; print('out'); print('err', file=sys.stderr)"])
+                .output()
+            else {
+                continue;
+            };
+            if !output.status.success() {
+                continue; // e.g. the Microsoft Store stub named python3 on Windows
+            }
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "out");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).lines().any(|line| line.trim() == "err"),
+                "the child's stderr must reach the pipe"
+            );
+            return;
+        }
     }
 
     #[test]
