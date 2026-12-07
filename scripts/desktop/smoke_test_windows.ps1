@@ -26,6 +26,9 @@ if ($PlantedHang) {
 $PSDefaultParameterValues["Invoke-RestMethod:OperationTimeoutSeconds"] = 10
 
 $SmokeBoundProblems = New-Object System.Collections.Generic.List[string]
+# No process of the app can be older than this run (ticks, UTC). Stop-AppTree uses
+# it when the app itself has already ended and only its children are left.
+$SmokeStartedTicks = [DateTime]::UtcNow.Ticks
 
 function Add-SmokeBoundProblem {
     # A bounded call hit its limit or could not answer. The reason goes to the log
@@ -51,7 +54,11 @@ function Stop-AppTree {
     [void]$treePids.Add($RootPid)
     $snapshot = Get-SmokeProcessSnapshot -TimeoutSeconds 30
     if ($snapshot.Ok) {
-        $treePids = Get-SmokeTreePids -Processes $snapshot.Rows -RootPid $RootPid
+        # Only processes created no earlier than their parent count as its children:
+        # a reused pid must never put another program's processes on this list.
+        $refused = New-Object System.Collections.Generic.List[string]
+        $treePids = Get-SmokeTreePids -Processes $snapshot.Rows -RootPid $RootPid -NotBeforeTicks $SmokeStartedTicks -Refused $refused
+        foreach ($line in $refused) { Write-Host "SMOKE_TREE_REFUSED: $line" }
     } else {
         Add-SmokeBoundProblem "stopping the tree of pid ${RootPid}: $($snapshot.Reason)"
     }
@@ -135,8 +142,14 @@ if ($prodOutText -match "Loopback controller listening|\[desktop-ctrl\]") {
 $prodSnapshot = Get-SmokeProcessSnapshot -TimeoutSeconds 30
 $prodSockets = Get-SmokeListeners -TimeoutSeconds 30
 $prodCheck = Resolve-SmokeListenerCheck -Snapshot $prodSnapshot -Listeners $prodSockets -RootPid $prodProc.Id
+foreach ($line in @($prodCheck.Refused)) { Write-Host "SMOKE_TREE_REFUSED: $line" }
 if (-not $prodCheck.Passed) {
     Add-SmokeEvidenceNote "production launch listener check failed: $($prodCheck.Reason)"
+    if ($prodCheck.Detail) {
+        Write-Host "How each listening process was counted in the app's tree:"
+        Write-Host $prodCheck.Detail
+        Add-SmokeEvidenceNote "production launch listener check, parents of the listening processes: $($prodCheck.Detail)"
+    }
     Stop-AppTree $prodProc.Id
     if (@($prodCheck.Owned).Count -gt 0) { $prodCheck.Owned | Format-Table -AutoSize }
     Write-Error "Security failure: the listening-socket check of the normal launch did not pass: $($prodCheck.Reason)"

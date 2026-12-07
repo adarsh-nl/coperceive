@@ -264,6 +264,47 @@ def test_a_failed_or_slow_query_fails_the_production_listener_check() -> None:
         assert case in selftest, case
 
 
+def test_a_reused_pid_does_not_join_the_process_tree() -> None:
+    helpers = HELPERS.read_text(encoding="utf-8")
+    # The process query carries each creation time as a plain number.
+    assert '@{ Name = "Created"; Expression = {' in helpers
+    walk = helpers[helpers.index("function Get-SmokeTreePids") :]
+    walk = walk[: walk.index("\nfunction ")]
+    # A row joins only when it is no older than its parent; an unknown time never joins.
+    assert "if ($floor -le 0 -or $childCreated -le 0 -or $childCreated -lt $floor) {" in walk
+    assert "if ($floor -le 0) { $floor = $NotBeforeTicks }" in walk
+
+    # The listener check, the tree stop and the watchdog all use that one walk.
+    resolve = helpers[helpers.index("function Resolve-SmokeListenerCheck") :]
+    resolve = resolve[: resolve.index("\nfunction ")]
+    walk_call = "Get-SmokeTreePids -Processes $Snapshot.Rows -RootPid $RootPid -Refused $refused"
+    assert walk_call in resolve
+    assert "$check.Detail = Get-SmokeParentChains " in resolve
+    smoke = SMOKE.read_text(encoding="utf-8")
+    stop = smoke[smoke.index("function Stop-AppTree {") :]
+    stop = stop[: stop.index("\n}\n")]
+    assert "-NotBeforeTicks $SmokeStartedTicks -Refused $refused" in stop
+    started = smoke.index("$SmokeStartedTicks = [DateTime]::UtcNow.Ticks")
+    assert started < smoke.index("Test-Path $AppExe")
+    watchdog = WATCHDOG.read_text(encoding="utf-8")
+    assert "Created = [long]$startTime.ToUniversalTime().Ticks" in watchdog
+    assert "Get-SmokeTreePids -Processes $treeRows -RootPid $TargetPid" in watchdog
+
+    # The self-test: an older program that only shares a parent pid is left out, a
+    # real child's socket still fails the check, and a failure says how it was counted.
+    selftest = SELFTEST.read_text(encoding="utf-8")
+    for case in (
+        'if ($reuseList -ne "100,200") {',
+        "sockets of an older program that only shares a parent pid failed the listener check",
+        "the refused joins were not reported",
+        "a listening socket of a real child passed the listener check",
+        "the failed check does not say how the listening process was counted",
+        'if ($orphanList -ne "100,200") {',
+        'if ($bareList -ne "100") {',
+    ):
+        assert case in selftest, case
+
+
 def test_a_bounded_call_that_did_not_answer_cannot_end_as_passed() -> None:
     smoke = SMOKE.read_text(encoding="utf-8")
     passed = smoke.index('Write-Host "Windows Desktop smoke test PASSED successfully."')

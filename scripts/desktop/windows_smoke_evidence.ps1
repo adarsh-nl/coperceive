@@ -266,10 +266,12 @@ function Invoke-SmokeJsonQuery {
 }
 
 function Get-SmokeProcessSnapshot {
-    # Every process with its parent: one WMI query, run in a child with a limit.
+    # Every process with its parent and its creation time (Created: ticks, UTC, 0
+    # when unknown): one WMI query, run in a child with a limit. The time is a plain
+    # number, so it comes back from JSON unchanged.
     param(
         [double]$TimeoutSeconds = 30,
-        [string]$QueryScript = 'Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId, Name | ConvertTo-Json -Compress'
+        [string]$QueryScript = 'Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId, Name, @{ Name = "Created"; Expression = { if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().Ticks } else { 0 } } } | ConvertTo-Json -Compress'
     )
     return Invoke-SmokeJsonQuery -Name "process query" -QueryScript $QueryScript -KeyProperty "ProcessId" -TimeoutSeconds $TimeoutSeconds
 }
@@ -284,38 +286,113 @@ function Get-SmokeListeners {
     return Invoke-SmokeJsonQuery -Name "listening-socket query" -QueryScript $QueryScript -KeyProperty "OwningProcess" -TimeoutSeconds $TimeoutSeconds
 }
 
+function Get-SmokeRowCreated {
+    # When the process of a snapshot row was created, in ticks (UTC); 0 when unknown.
+    param($Row)
+    try {
+        if ($null -eq $Row) { return [long]0 }
+        $created = $Row.PSObject.Properties["Created"]
+        if ($null -ne $created -and $null -ne $created.Value) { return [long]$created.Value }
+    } catch { }
+    return [long]0
+}
+
+function Format-SmokeTicks {
+    param([long]$Ticks)
+    if ($Ticks -le 0) { return "unknown" }
+    try {
+        return ([DateTime]::new($Ticks, [DateTimeKind]::Utc)).ToString("o")
+    } catch {
+        return "$Ticks"
+    }
+}
+
 function Get-SmokeTreePids {
     # The root pid and every descendant of it in the rows of a process snapshot.
+    # Windows hands the pid of an ended process to a new one, and a row keeps the
+    # pid of its parent after the parent has ended. So a matching parent pid alone
+    # proves nothing: a row joins only when its process was created no earlier than
+    # its parent's. Where the parent's creation time is unknown (the root has
+    # already ended), NotBeforeTicks stands in for it; without one, nothing joins
+    # there. Refused, when given, receives one line for every join that was refused.
     param(
         [object[]]$Processes,
-        [int]$RootPid
+        [int]$RootPid,
+        [long]$NotBeforeTicks = 0,
+        [System.Collections.Generic.List[string]]$Refused = $null
     )
+    $createdOf = @{}
+    foreach ($row in $Processes) { $createdOf[[int]$row.ProcessId] = Get-SmokeRowCreated $row }
     $tree = New-Object System.Collections.Generic.HashSet[int]
     [void]$tree.Add($RootPid)
     $queue = New-Object System.Collections.Generic.Queue[int]
     $queue.Enqueue($RootPid)
     while ($queue.Count -gt 0) {
         $parentId = $queue.Dequeue()
+        $floor = [long]0
+        if ($createdOf.ContainsKey($parentId)) { $floor = [long]$createdOf[$parentId] }
+        if ($floor -le 0) { $floor = $NotBeforeTicks }
         foreach ($row in $Processes) {
-            if ([int]$row.ParentProcessId -eq $parentId) {
-                $childId = [int]$row.ProcessId
-                if ($tree.Add($childId)) { $queue.Enqueue($childId) }
+            if ([int]$row.ParentProcessId -ne $parentId) { continue }
+            $childId = [int]$row.ProcessId
+            if ($childId -eq $parentId -or $tree.Contains($childId)) { continue }
+            $childCreated = [long]$createdOf[$childId]
+            if ($floor -le 0 -or $childCreated -le 0 -or $childCreated -lt $floor) {
+                if ($null -ne $Refused) {
+                    $Refused.Add("pid $childId ($($row.Name), created $(Format-SmokeTicks $childCreated)) names pid $parentId as its parent, but a child of the process that has that pid now cannot be older than $(Format-SmokeTicks $floor): not counted as its child")
+                }
+                continue
             }
+            [void]$tree.Add($childId)
+            $queue.Enqueue($childId)
         }
     }
     return , $tree
 }
 
+function Get-SmokeParentChains {
+    # For each pid, its row and the rows of its parents up to RootPid, as one line
+    # of text: how that pid came to be counted in the tree.
+    param(
+        [object[]]$Processes,
+        [int[]]$Pids = @(),
+        [int]$RootPid
+    )
+    $rowOf = @{}
+    foreach ($row in $Processes) { $rowOf[[int]$row.ProcessId] = $row }
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($start in $Pids) {
+        $parts = New-Object System.Collections.Generic.List[string]
+        $id = [int]$start
+        for ($hop = 0; $hop -lt 16; $hop++) {
+            if (-not $rowOf.ContainsKey($id)) {
+                $parts.Add("pid $id (not in the process list)")
+                break
+            }
+            $row = $rowOf[$id]
+            $parts.Add("pid $id ($($row.Name), created $(Format-SmokeTicks (Get-SmokeRowCreated $row)))")
+            if ($id -eq $RootPid) { break }
+            $next = [int]$row.ParentProcessId
+            if ($next -eq $id) { break }
+            $id = $next
+        }
+        $lines.Add(($parts.ToArray() -join ", child of "))
+    }
+    return ($lines.ToArray() -join [Environment]::NewLine)
+}
+
 function Resolve-SmokeListenerCheck {
     # The production-launch check: no process in the app's tree may listen on TCP.
     # It passes only when both queries answered and the process list contains the
-    # app itself. "Could not look" is never "nothing there".
+    # app itself. "Could not look" is never "nothing there". Refused lists the rows
+    # the tree walk did not count (a reused pid); Detail says, for a failed check,
+    # how each listening process came to be counted in the tree.
     param(
         $Snapshot,
         $Listeners,
         [int]$RootPid
     )
-    $check = [pscustomobject]@{ Passed = $false; Reason = ""; Owned = @(); TreePids = @() }
+    $check = [pscustomobject]@{ Passed = $false; Reason = ""; Owned = @(); TreePids = @(); Refused = @(); Detail = "" }
     if ($null -eq $Snapshot -or -not $Snapshot.Ok) {
         $check.Reason = "cannot tell which processes belong to the app: " + $(if ($null -eq $Snapshot) { "no process query result" } else { $Snapshot.Reason })
         return $check
@@ -328,13 +405,17 @@ function Resolve-SmokeListenerCheck {
         $check.Reason = "cannot tell which sockets are listening: " + $(if ($null -eq $Listeners) { "no socket query result" } else { $Listeners.Reason })
         return $check
     }
-    $tree = Get-SmokeTreePids -Processes $Snapshot.Rows -RootPid $RootPid
+    $refused = New-Object System.Collections.Generic.List[string]
+    $tree = Get-SmokeTreePids -Processes $Snapshot.Rows -RootPid $RootPid -Refused $refused
     $check.TreePids = @($tree)
+    $check.Refused = $refused.ToArray()
     $owned = @($Listeners.Rows | Where-Object { $tree.Contains([int]$_.OwningProcess) })
     $check.Owned = $owned
     if ($owned.Count -gt 0) {
         $described = @($owned | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort) (pid $($_.OwningProcess))" }) -join ", "
         $check.Reason = "listening TCP socket(s) in the app's process tree: $described"
+        $ownerPids = @($owned | ForEach-Object { [int]$_.OwningProcess } | Select-Object -Unique -First 6)
+        $check.Detail = Get-SmokeParentChains -Processes $Snapshot.Rows -Pids $ownerPids -RootPid $RootPid
         return $check
     }
     $check.Passed = $true

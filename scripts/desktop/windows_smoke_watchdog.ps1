@@ -94,7 +94,7 @@ function Get-WatchdogProcessRows {
             $parent = $process.Parent
             if ($null -ne $parent) { $parentId = [int]$parent.Id }
         } catch { }
-        $rows.Add([pscustomobject]@{ ProcessId = [int]$process.Id; ParentProcessId = $parentId; Name = $process.ProcessName; Started = $startTime })
+        $rows.Add([pscustomobject]@{ ProcessId = [int]$process.Id; ParentProcessId = $parentId; Name = $process.ProcessName; Started = $startTime; Created = [long]$startTime.ToUniversalTime().Ticks })
     }
     return $rows.ToArray()
 }

@@ -95,6 +95,15 @@ function Test-ProcessOutlived {
     try { return ($process.StartTime -le $Before) } catch { return $true }
 }
 
+function Get-TreeText {
+    # The pids of a tree (Get-SmokeTreePids) in ascending order, as "1,2,3".
+    param($Tree)
+    $ids = New-Object System.Collections.Generic.List[int]
+    foreach ($id in $Tree) { $ids.Add([int]$id) }
+    $ids.Sort()
+    return ($ids.ToArray() -join ",")
+}
+
 function Get-StandInText {
     param($StandIn)
     return (Read-SmokeTextFile (Join-Path $StandIn.Dir "stdout.txt")) + (Read-SmokeTextFile (Join-Path $StandIn.Dir "stderr.txt"))
@@ -150,9 +159,10 @@ try {
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $never = Invoke-SmokeBounded -Name "self-test never-ending call" -ScriptText 'Start-Sleep -Seconds 600' -TimeoutSeconds 2
     $watch.Stop()
+    $afterNever = [DateTime]::Now
     if (-not $never.TimedOut -or $never.Problem -notmatch "timed out") { throw "a never-ending bounded call was not ended at its limit: '$($never.Problem)'" }
     if ($watch.Elapsed.TotalSeconds -gt 10) { throw "ending a never-ending bounded call took too long: $($watch.Elapsed.TotalSeconds)s" }
-    if ($never.ChildPid -le 0 -or (Get-Process -Id $never.ChildPid -ErrorAction SilentlyContinue)) { throw "the never-ending bounded call's process survived (pid $($never.ChildPid))" }
+    if ($never.ChildPid -le 0 -or (Test-ProcessOutlived -ProcessId $never.ChildPid -Before $afterNever)) { throw "the never-ending bounded call's process survived (pid $($never.ChildPid))" }
 
     $pwshExe = Get-SmokePwsh
     $child = Start-Process -FilePath $pwshExe -ArgumentList @("-NoProfile", "-Command", "Start-Sleep -Seconds 600") -PassThru
@@ -161,8 +171,9 @@ try {
     $watch.Stop()
     if ($finished) { throw "the fake hung child exited before the bound" }
     if ($watch.Elapsed.TotalSeconds -gt 8) { throw "the bounded wait took too long: $($watch.Elapsed.TotalSeconds)s" }
+    $beforeKill = [DateTime]::Now
     Stop-SmokeProcessTree -RootPid $child.Id
-    if (Get-Process -Id $child.Id -ErrorAction SilentlyContinue) { throw "the fake hung child survived the process-tree kill" }
+    if (Test-ProcessOutlived -ProcessId $child.Id -Before $beforeKill) { throw "the fake hung child survived the process-tree kill" }
 
     # The production-launch listener check, on real queries and on planted ones.
     $snapshot = Get-SmokeProcessSnapshot -TimeoutSeconds 30
@@ -170,7 +181,10 @@ try {
     $sockets = Get-SmokeListeners -TimeoutSeconds 30
     if (-not $sockets.Ok) { throw "the listening-socket query does not work here: $($sockets.Reason)" }
     $quiet = Resolve-SmokeListenerCheck -Snapshot $snapshot -Listeners $sockets -RootPid $PID
-    if (-not $quiet.Passed) { throw "a process tree without listeners did not pass the check: $($quiet.Reason)" }
+    foreach ($line in @($quiet.Refused)) { Write-Host "SMOKE_TREE_REFUSED: $line" }
+    if (-not $quiet.Passed) {
+        throw ("a process tree without listeners did not pass the check: $($quiet.Reason)" + [Environment]::NewLine + "How each listening process was counted in the tree:" + [Environment]::NewLine + $quiet.Detail)
+    }
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
     $listener.Start()
     try {
@@ -189,8 +203,50 @@ try {
     $emptyQuery = Get-SmokeListeners -TimeoutSeconds 30 -QueryScript '"[]"'
     $afterEmpty = Resolve-SmokeListenerCheck -Snapshot $snapshot -Listeners $emptyQuery -RootPid $PID
     if ($afterEmpty.Passed -or $afterEmpty.Reason -notmatch "no rows") { throw "an empty socket query passed the listener check: $($afterEmpty.Reason)" }
-    $withoutApp = Resolve-SmokeListenerCheck -Snapshot $snapshot -Listeners $sockets -RootPid $child.Id
+    $rowsWithoutApp = @($snapshot.Rows | Where-Object { [int]$_.ProcessId -ne $PID })
+    $snapshotWithoutApp = [pscustomobject]@{ Ok = $true; Reason = ""; Rows = $rowsWithoutApp; Seconds = 0.0 }
+    $withoutApp = Resolve-SmokeListenerCheck -Snapshot $snapshotWithoutApp -Listeners $sockets -RootPid $PID
     if ($withoutApp.Passed -or $withoutApp.Reason -notmatch "does not list the app") { throw "a process list without the app passed the listener check: $($withoutApp.Reason)" }
+
+    # A reused pid joins nothing. Windows hands the pid of an ended process to a new
+    # one, and a row keeps naming that pid as its parent. Made-up rows: pid 100 is
+    # the app; 200 is its child; 300 and 400 are an older program whose parent had
+    # pid 100 before the app did; 500 has no creation time.
+    $reuseRows = @(
+        [pscustomobject]@{ ProcessId = 100; ParentProcessId = 1; Name = "app"; Created = 1000 }
+        [pscustomobject]@{ ProcessId = 200; ParentProcessId = 100; Name = "real-child"; Created = 1100 }
+        [pscustomobject]@{ ProcessId = 300; ParentProcessId = 100; Name = "older-program"; Created = 500 }
+        [pscustomobject]@{ ProcessId = 400; ParentProcessId = 300; Name = "older-program-child"; Created = 600 }
+        [pscustomobject]@{ ProcessId = 500; ParentProcessId = 100; Name = "no-creation-time"; Created = 0 }
+    )
+    $reuseSnapshot = [pscustomobject]@{ Ok = $true; Reason = ""; Rows = $reuseRows; Seconds = 0.0 }
+    $reuseTree = Get-SmokeTreePids -Processes $reuseRows -RootPid 100
+    $reuseList = Get-TreeText -Tree $reuseTree
+    if ($reuseList -ne "100,200") { throw "the tree of the made-up app is '$reuseList', expected '100,200'" }
+    $olderSockets = [pscustomobject]@{ Ok = $true; Reason = ""; Seconds = 0.0; Rows = @(
+            [pscustomobject]@{ LocalAddress = "0.0.0.0"; LocalPort = 135; OwningProcess = 300 }
+            [pscustomobject]@{ LocalAddress = "0.0.0.0"; LocalPort = 445; OwningProcess = 400 }
+        ) }
+    $olderCheck = Resolve-SmokeListenerCheck -Snapshot $reuseSnapshot -Listeners $olderSockets -RootPid 100
+    if (-not $olderCheck.Passed) { throw "sockets of an older program that only shares a parent pid failed the listener check: $($olderCheck.Reason)" }
+    $refusedText = @($olderCheck.Refused) -join [Environment]::NewLine
+    if ($refusedText -notmatch "pid 300 " -or $refusedText -notmatch "pid 500 ") { throw "the refused joins were not reported: $refusedText" }
+    $childSockets = [pscustomobject]@{ Ok = $true; Reason = ""; Seconds = 0.0; Rows = @(
+            [pscustomobject]@{ LocalAddress = "127.0.0.1"; LocalPort = 8731; OwningProcess = 200 }
+        ) }
+    $childCheck = Resolve-SmokeListenerCheck -Snapshot $reuseSnapshot -Listeners $childSockets -RootPid 100
+    if ($childCheck.Passed -or $childCheck.Reason -notmatch "127\.0\.0\.1:8731 \(pid 200\)") { throw "a listening socket of a real child passed the listener check: $($childCheck.Reason)" }
+    if ($childCheck.Detail -notmatch "pid 200 \(real-child, created [^)]+\), child of pid 100 \(app, ") { throw "the failed check does not say how the listening process was counted: $($childCheck.Detail)" }
+    # The app has already ended and only its children are left: the time the run
+    # started stands in for the app's creation time; without it nothing joins.
+    $orphanRows = @($reuseRows | Where-Object { $_.ProcessId -ne 100 })
+    $orphanTree = Get-SmokeTreePids -Processes $orphanRows -RootPid 100 -NotBeforeTicks 1000
+    $orphanList = Get-TreeText -Tree $orphanTree
+    if ($orphanList -ne "100,200") { throw "the tree of an ended app is '$orphanList', expected '100,200'" }
+    $bareTree = Get-SmokeTreePids -Processes $orphanRows -RootPid 100
+    $bareList = Get-TreeText -Tree $bareTree
+    if ($bareList -ne "100") { throw "the tree of an ended app without a start time is '$bareList', expected '100'" }
+
     $noteDir = Join-Path $standInRoot "notes"
     Add-SmokeEvidenceNote -Text "self-test: $($afterTimeout.Reason)" -OutDir $noteDir
     if ((Read-SmokeTextFile (Join-Path $noteDir "deadlines.txt")) -notmatch "timed out") { throw "the reason of a failed check was not written to the evidence folder" }
