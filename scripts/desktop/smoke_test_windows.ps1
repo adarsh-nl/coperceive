@@ -3,41 +3,74 @@
 # starts local sidecar with synthetic scene fixture, and queries /api/scenes health endpoint.
 
 param(
-    [string]$AppExe = "src-tauri\target\release\coperceive-desktop.exe"
+    [string]$AppExe = "src-tauri\target\release\coperceive-desktop.exe",
+    # Self-test only: the planted never-ending step below.
+    [switch]$PlantedHang
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "windows_smoke_evidence.ps1")
+
+if ($PlantedHang) {
+    # A step that never ends, with one child of its own, for the watchdog to stop
+    # (scripts/desktop/test_windows_failfast.ps1). The CI smoke step and the release
+    # workflow never pass this switch (tests/test_windows_smoke_bounds.py).
+    $sleeper = Start-Process -FilePath (Get-SmokePwsh) -ArgumentList @("-NoProfile", "-Command", "Start-Sleep -Seconds 600") -NoNewWindow -PassThru
+    Write-Host "SMOKE_PLANTED_HANG sleeper=$($sleeper.Id)"
+    while ($true) { Start-Sleep -Seconds 1 }
+}
+
+# Every call that can block runs in a child with a limit (windows_smoke_evidence.ps1).
+# HTTP requests stay in this process: each already gives up 10 s into connecting,
+# and with this it also gives up 10 s after the server stops sending.
+$PSDefaultParameterValues["Invoke-RestMethod:OperationTimeoutSeconds"] = 10
+
+$SmokeBoundProblems = New-Object System.Collections.Generic.List[string]
+
+function Add-SmokeBoundProblem {
+    # A bounded call hit its limit or could not answer. The reason goes to the log
+    # and to the evidence folder, and this run can no longer end as passed.
+    param([string]$Reason)
+    $SmokeBoundProblems.Add($Reason)
+    Write-Host "SMOKE_BOUND_PROBLEM: $Reason"
+    Add-SmokeEvidenceNote "smoke_test_windows.ps1: $Reason"
+}
+
+function Assert-SmokeBoundsHeld {
+    param([string]$Where)
+    if ($SmokeBoundProblems.Count -gt 0) {
+        Write-Error "A bounded call did not answer ($Where): $($SmokeBoundProblems -join '; ')"
+        exit 30
+    }
+}
 
 function Stop-AppTree {
     param([int]$RootPid)
     if ($RootPid -le 0) { return }
     $treePids = New-Object System.Collections.Generic.HashSet[int]
     [void]$treePids.Add($RootPid)
-    $q = New-Object System.Collections.Generic.Queue[int]
-    $q.Enqueue($RootPid)
-    while ($q.Count -gt 0) {
-        $p = $q.Dequeue()
-        Get-CimInstance Win32_Process -Filter "ParentProcessId = $p" -ErrorAction SilentlyContinue | ForEach-Object {
-            $cid = [int]$_.ProcessId
-            if ($treePids.Add($cid)) { $q.Enqueue($cid) }
-        }
+    $snapshot = Get-SmokeProcessSnapshot -TimeoutSeconds 30
+    if ($snapshot.Ok) {
+        $treePids = Get-SmokeTreePids -Processes $snapshot.Rows -RootPid $RootPid
+    } else {
+        Add-SmokeBoundProblem "stopping the tree of pid ${RootPid}: $($snapshot.Reason)"
     }
-    $prevEap = $ErrorActionPreference
-    try {
-        $ErrorActionPreference = "Continue"
-        & taskkill /F /T /PID $RootPid *> $null
-    } catch {
-    } finally {
-        $ErrorActionPreference = $prevEap
+    $kill = Invoke-SmokeBoundedProcess -Name "taskkill" -FilePath "taskkill.exe" -ArgumentList @("/F", "/T", "/PID", "$RootPid") -TimeoutSeconds 30
+    if ($kill.Problem) {
+        Add-SmokeBoundProblem "stopping the tree of pid ${RootPid}: taskkill $($kill.Problem)"
     }
     foreach ($pidToStop in $treePids) {
         Stop-Process -Id $pidToStop -Force -ErrorAction SilentlyContinue
     }
     $waitDeadline = [DateTime]::UtcNow.AddSeconds(10)
+    $alive = @()
     while ([DateTime]::UtcNow -lt $waitDeadline) {
         $alive = @($treePids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
         if ($alive.Count -eq 0) { break }
         Start-Sleep -Milliseconds 200
+    }
+    if ($alive.Count -gt 0) {
+        Add-SmokeBoundProblem "stopping the tree of pid ${RootPid}: still alive after 10 s: $($alive -join ', ')"
     }
 }
 
@@ -97,25 +130,20 @@ if ($prodOutText -match "Loopback controller listening|\[desktop-ctrl\]") {
     Write-Error "Security failure: loopback controller started during normal (non-test) launch!"
     exit 8
 }
-$prodPids = New-Object System.Collections.Generic.HashSet[int]
-[void]$prodPids.Add($prodProc.Id)
-$queue = New-Object System.Collections.Generic.Queue[int]
-$queue.Enqueue($prodProc.Id)
-while ($queue.Count -gt 0) {
-    $parentId = $queue.Dequeue()
-    Get-CimInstance Win32_Process -Filter "ParentProcessId = $parentId" -ErrorAction SilentlyContinue | ForEach-Object {
-        $childId = [int]$_.ProcessId
-        if ($prodPids.Add($childId)) { $queue.Enqueue($childId) }
-    }
-}
-$prodListeners = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $prodPids.Contains([int]$_.OwningProcess) })
-if ($prodListeners.Count -gt 0) {
+# A query that fails or does not answer in time fails this check: it must never
+# read as "no listeners".
+$prodSnapshot = Get-SmokeProcessSnapshot -TimeoutSeconds 30
+$prodSockets = Get-SmokeListeners -TimeoutSeconds 30
+$prodCheck = Resolve-SmokeListenerCheck -Snapshot $prodSnapshot -Listeners $prodSockets -RootPid $prodProc.Id
+if (-not $prodCheck.Passed) {
+    Add-SmokeEvidenceNote "production launch listener check failed: $($prodCheck.Reason)"
     Stop-AppTree $prodProc.Id
-    $prodListeners | Format-Table -AutoSize
-    Write-Error "Security failure: unexpected listening TCP socket(s) during normal launch!"
+    if (@($prodCheck.Owned).Count -gt 0) { $prodCheck.Owned | Format-Table -AutoSize }
+    Write-Error "Security failure: the listening-socket check of the normal launch did not pass: $($prodCheck.Reason)"
     exit 8
 }
 Stop-AppTree $prodProc.Id
+Assert-SmokeBoundsHeld "after the production launch check"
 Start-Sleep -Seconds 1
 Write-Host "PROD_LAUNCH_VERIFIED: os=windows listening_ports=0 ctrl_disabled=true"
 
@@ -141,7 +169,13 @@ if (-not $pyExe) {
     exit 2
 }
 Write-Host "Found bundled Python: $pyExe"
-& $pyExe --version
+$pyVersion = Invoke-SmokeBoundedProcess -Name "bundled Python --version" -FilePath $pyExe -ArgumentList @("--version") -TimeoutSeconds 30
+if ($pyVersion.Problem) {
+    Add-SmokeEvidenceNote "bundled Python --version: $($pyVersion.Problem)"
+    Write-Error "Bundled Python did not answer --version: $($pyVersion.Problem)"
+    exit 2
+}
+Write-Host ($pyVersion.StdOut + $pyVersion.StdErr).Trim()
 Remove-Item Env:\COPERCEIVE_PYTHON -ErrorAction SilentlyContinue
 
 $StdOutFile = Join-Path $TempDir "app_stdout.log"
@@ -152,7 +186,8 @@ $proc = Start-Process -FilePath $AppExe -RedirectStandardOutput $StdOutFile -Red
 Write-Host "Waiting for auto-connect and sidecar startup (PID: $($proc.Id))..."
 $timeout = 90
 $elapsed = 0
-while (-not (Test-Path $MarkerFile) -and $elapsed -lt $timeout) {
+$pollDeadline = [DateTime]::UtcNow.AddSeconds($timeout)
+while (-not (Test-Path $MarkerFile) -and $elapsed -lt $timeout -and [DateTime]::UtcNow -lt $pollDeadline) {
     if ($proc.HasExited) {
         Write-Host "=== App stderr ==="
         if (Test-Path $StdErrFile) { Get-Content $StdErrFile }
@@ -167,8 +202,13 @@ while (-not (Test-Path $MarkerFile) -and $elapsed -lt $timeout) {
 
 if (-not (Test-Path $MarkerFile)) {
     Write-Host "=== Live child processes of PID $($proc.Id) ==="
-    Get-CimInstance Win32_Process -Filter "ParentProcessId = $($proc.Id)" -ErrorAction SilentlyContinue |
-        Select-Object ProcessId, Name | Format-Table -AutoSize
+    $liveSnapshot = Get-SmokeProcessSnapshot -TimeoutSeconds 30
+    if ($liveSnapshot.Ok) {
+        $liveSnapshot.Rows | Where-Object { [int]$_.ParentProcessId -eq $proc.Id } |
+            Select-Object ProcessId, Name | Format-Table -AutoSize
+    } else {
+        Write-Host "(not listed: $($liveSnapshot.Reason))"
+    }
     Write-Host "=== Desktop app logs in LOCALAPPDATA ==="
     $desktopLogDir = Join-Path $env:LOCALAPPDATA "nl.adarsh.coperceive\logs"
     if (Test-Path $desktopLogDir) {
@@ -183,10 +223,9 @@ if (-not (Test-Path $MarkerFile)) {
     Write-Host "=== App stdout ==="
     if (Test-Path $StdOutFile) { Get-Content $StdOutFile }
     Write-Host "=== Sidecar logs in temp ==="
-    Get-ChildItem -Path ([System.IO.Path]::GetTempPath()) -Filter "serve-*.log" -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
-        Write-Host "--- $($_.FullName) ---"
-        Get-Content $_.FullName
-    }
+    $sidecarLogScript = ". " + (ConvertTo-SmokeLiteral (Get-SmokeHelperPath)) + [Environment]::NewLine + "Get-SmokeSidecarLogsText -All"
+    $sidecarLogs = Invoke-SmokeBounded -Name "search for sidecar logs" -ScriptText $sidecarLogScript -TimeoutSeconds 30
+    if ($sidecarLogs.Problem) { Write-Host "(not listed: $($sidecarLogs.Problem))" } else { Write-Host $sidecarLogs.Output }
     Write-Error "Auto-connect marker file was not created within $timeout seconds"
     exit 3
 }
@@ -223,20 +262,14 @@ $ScreenshotDir = if ($env:RUNNER_TEMP) { Join-Path $env:RUNNER_TEMP "e2e-shots" 
 New-Item -ItemType Directory -Path $ScreenshotDir -Force | Out-Null
 
 function Capture-ScreenShot([string]$filename) {
-    try {
-        Add-Type -AssemblyName System.Windows.Forms
-        Add-Type -AssemblyName System.Drawing
-        $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-        $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
-        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-        $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-        $dest = Join-Path $ScreenshotDir $filename
-        $bitmap.Save($dest, [System.Drawing.Imaging.ImageFormat]::Png)
-        $graphics.Dispose()
-        $bitmap.Dispose()
+    $dest = Join-Path $ScreenshotDir $filename
+    $shot = Save-SmokeScreenshot -Path $dest -TimeoutSeconds 30
+    if ($shot.TimedOut) {
+        Add-SmokeBoundProblem "screenshot ${filename}: $($shot.Problem)"
+    } elseif ($shot.Problem) {
+        Write-Warning "Screenshot capture failed: $($shot.Problem)"
+    } else {
         Write-Host "Captured screenshot: $dest"
-    } catch {
-        Write-Warning "Screenshot capture failed: $_"
     }
 }
 
@@ -254,7 +287,8 @@ $ctrlHeaders = @{
 Write-Host "Capturing viewer screenshot..."
 $viewerReady = $false
 $waited = 0
-while ($waited -lt 50) {
+$pollDeadline = [DateTime]::UtcNow.AddSeconds(10)
+while ($waited -lt 50 -and [DateTime]::UtcNow -lt $pollDeadline) {
     try {
         $evalBody = @{ script = "Boolean(window.__COPERCEIVE_DESKTOP__)" } | ConvertTo-Json
         $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$ctrlPort/eval" -Method Post -Headers $ctrlHeaders -Body $evalBody -TimeoutSec 10
@@ -283,7 +317,8 @@ $null = Invoke-RestMethod -Uri "http://127.0.0.1:$ctrlPort/eval" -Method Post -H
 
 $hpcReady = $false
 $waited = 0
-while ($waited -lt 30) {
+$pollDeadline = [DateTime]::UtcNow.AddSeconds(6)
+while ($waited -lt 30 -and [DateTime]::UtcNow -lt $pollDeadline) {
     try {
         $checkBody = @{
             window = "main"
@@ -306,6 +341,7 @@ if (-not $hpcReady) {
 Capture-ScreenShot "dataset_view.png"
 
 Stop-AppTree $proc.Id
+Assert-SmokeBoundsHeld "after the dataset view"
 Start-Sleep -Seconds 1
 
 Write-Host ""
@@ -328,7 +364,8 @@ $demoAppProc = Start-Process -FilePath $AppExe -RedirectStandardOutput $DemoStdO
 $demoCtrlPort = 0
 $demoCtrlSecret = ""
 $elapsed = 0
-while ($elapsed -lt 45) {
+$pollDeadline = [DateTime]::UtcNow.AddSeconds(45)
+while ($elapsed -lt 45 -and [DateTime]::UtcNow -lt $pollDeadline) {
     if (Test-Path $DemoMarkerFile) {
         $dLines = @(Get-Content $DemoMarkerFile)
         if ($dLines.Count -ge 5 -and $dLines[3] -and $dLines[3] -ne "0" -and $dLines[4]) {
@@ -363,7 +400,8 @@ $demoHeaders = @{
 
 Write-Host "Polling for first-run library location prompt on empty state dir..."
 $promptReady = $false
-for ($i = 0; $i -lt 120; $i++) {
+$pollDeadline = [DateTime]::UtcNow.AddSeconds(30)
+for ($i = 0; $i -lt 120 -and [DateTime]::UtcNow -lt $pollDeadline; $i++) {
     try {
         $checkBody = @{
             window = "main"
@@ -408,7 +446,8 @@ if ($useDefaultResp.result -ne "clicked") {
 
 Write-Host "Polling for first-run Welcome Card after confirming library location (no injected seed)..."
 $welcomeReady = $false
-for ($i = 0; $i -lt 120; $i++) {
+$pollDeadline = [DateTime]::UtcNow.AddSeconds(30)
+for ($i = 0; $i -lt 120 -and [DateTime]::UtcNow -lt $pollDeadline; $i++) {
     try {
         $checkBody = @{
             window = "main"
@@ -463,7 +502,8 @@ $viewerBody = @{
 
 $demoLoaded = $false
 $lastViewerState = ""
-for ($i = 0; $i -lt 480; $i++) {
+$pollDeadline = [DateTime]::UtcNow.AddSeconds(240)
+for ($i = 0; $i -lt 480 -and [DateTime]::UtcNow -lt $pollDeadline; $i++) {
     if ($demoAppProc.HasExited) {
         if (Test-Path $DemoStdErrFile) { Get-Content $DemoStdErrFile }
         if (Test-Path $DemoStdOutFile) { Get-Content $DemoStdOutFile }
@@ -502,7 +542,8 @@ $compareBody = @{
 
 $compareOk = $false
 $lastCompareState = ""
-for ($i = 0; $i -lt 60; $i++) {
+$pollDeadline = [DateTime]::UtcNow.AddSeconds(15)
+for ($i = 0; $i -lt 60 -and [DateTime]::UtcNow -lt $pollDeadline; $i++) {
     try {
         $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$demoCtrlPort/eval" -Method Post -Headers $demoHeaders -Body $compareBody -TimeoutSec 10
         if ($null -ne $resp.result) {
@@ -526,6 +567,7 @@ Write-Host "Verified predictions/evaluation view: $lastCompareState"
 Capture-ScreenShot "demo_viewer.png"
 
 Stop-AppTree $demoAppProc.Id
+Assert-SmokeBoundsHeld "after the demo"
 Start-Sleep -Seconds 1
 
 $demoOutcomeLine = ""
@@ -594,7 +636,8 @@ $probeProc = Start-Process -FilePath $AppExe -ArgumentList "--dry-run" -Environm
 } -PassThru -NoNewWindow
 
 $waited = 0
-while (-not (Test-Path $tempResult) -and $waited -lt 100) {
+$pollDeadline = [DateTime]::UtcNow.AddSeconds(20)
+while (-not (Test-Path $tempResult) -and $waited -lt 100 -and [DateTime]::UtcNow -lt $pollDeadline) {
     Start-Sleep -Milliseconds 200
     $waited++
 }
@@ -608,5 +651,8 @@ if (Test-Path $tempResult) {
     exit 26
 }
 
-Remove-Item -Path $TempDir -Recurse -Force -ErrorAction SilentlyContinue
+$cleanupScript = "Remove-Item -LiteralPath " + (ConvertTo-SmokeLiteral $TempDir) + " -Recurse -Force -ErrorAction SilentlyContinue"
+$cleanup = Invoke-SmokeBounded -Name "removal of the smoke temp folder" -ScriptText $cleanupScript -TimeoutSeconds 30
+if ($cleanup.TimedOut) { Add-SmokeBoundProblem "removing ${TempDir}: $($cleanup.Problem)" }
+Assert-SmokeBoundsHeld "at the end of the smoke test"
 Write-Host "Windows Desktop smoke test PASSED successfully."

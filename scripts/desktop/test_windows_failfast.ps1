@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-# Self-test for the Windows smoke fail-fast helpers: redaction, bounded wait,
-# process-tree kill and evidence creation. Run before the real smoke test.
+# Self-test for the Windows smoke fail-fast helpers: redaction, bounded calls,
+# process-tree kill, the listener check, evidence creation and the watchdog.
+# Run before the real smoke test, inside a 2-minute step.
 
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "windows_smoke_evidence.ps1")
@@ -26,27 +27,257 @@ $markerRedacted = Redact-MarkerText $marker
 if ($markerRedacted -match [regex]::Escape($secret)) { throw "marker redactor leaked a token" }
 if ($markerRedacted -notmatch '<redacted>') { throw "marker redactor did not mark a token" }
 
+# The smoke test relies on this parameter to end a request whose body stalls.
+if (-not (Get-Command Invoke-RestMethod).Parameters.ContainsKey("OperationTimeoutSeconds")) {
+    throw "Invoke-RestMethod has no -OperationTimeoutSeconds on this PowerShell ($($PSVersionTable.PSVersion))"
+}
+
 $outDir = if ($env:RUNNER_TEMP) { Join-Path $env:RUNNER_TEMP "windows-smoke-evidence" } else { Join-Path ([IO.Path]::GetTempPath()) "windows-smoke-evidence" }
 $testTemp = Join-Path ([IO.Path]::GetTempPath()) ("coperceive-failfast-selftest-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $testTemp -Force | Out-Null
 Set-Content -LiteralPath (Join-Path $testTemp "viewer.log") -Value (@("GET /?token=$secret", "Authorization: Bearer $secret") -join [Environment]::NewLine)
 Set-Content -LiteralPath (Join-Path $testTemp "token-12345.txt") -Value $secret
 
-$pwshExe = Join-Path $PSHOME "pwsh.exe"
-if (-not (Test-Path -LiteralPath $pwshExe)) { $pwshExe = "pwsh" }
-$child = Start-Process -FilePath $pwshExe -ArgumentList @("-NoProfile", "-Command", "Start-Sleep -Seconds 600") -PassThru
-$watch = [System.Diagnostics.Stopwatch]::StartNew()
-$finished = Wait-SmokeChild -Process $child -TimeoutSeconds 2
-$watch.Stop()
-if ($finished) { throw "the fake hung child exited before the bound" }
-if ($watch.Elapsed.TotalSeconds -gt 8) { throw "the bounded wait took too long: $($watch.Elapsed.TotalSeconds)s" }
-Stop-SmokeProcessTree -RootPid $child.Id
-if (Get-Process -Id $child.Id -ErrorAction SilentlyContinue) { throw "the fake hung child survived the process-tree kill" }
+# Stand-ins for the smoke step, each with the real watchdog on itself. They run
+# while the other checks do, and are checked at the end. Their folders are not
+# under a coperceive-* name, so no evidence collector reads them.
+$standInRoot = Join-Path ([IO.Path]::GetTempPath()) ("smoke-selftest-" + [guid]::NewGuid().ToString("N"))
+$smokeScript = Join-Path $PSScriptRoot "smoke_test_windows.ps1"
+$standIns = @{}
 
-$evidence = Write-SmokeEvidence -Label "fail-fast self-test" -TempDir $testTemp -OutDir $outDir
-if (-not (Test-Path -LiteralPath $evidence -PathType Leaf)) { throw "evidence file was not written" }
-$evidenceText = Get-Content -LiteralPath $evidence -Raw
-if ($evidenceText -match [regex]::Escape($secret)) { throw "evidence leaked a token" }
-if ($evidenceText -notmatch '<redacted>') { throw "evidence did not contain a redaction marker" }
-Remove-Item -LiteralPath $testTemp -Recurse -Force -ErrorAction SilentlyContinue
-Write-Host "WINDOWS_FAILFAST_SELFTEST_OK evidence=$evidence"
+function Start-StandInStep {
+    # Body runs after the helpers are loaded. {WATCHDOG} in it becomes the options
+    # that send this stand-in's watchdog evidence to its own folders.
+    param(
+        [string]$Name,
+        [string]$Body
+    )
+    $dir = Join-Path $standInRoot $Name
+    $evidence = Join-Path $dir "evidence"
+    $shots = Join-Path $dir "shots"
+    New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+    New-Item -ItemType Directory -Path $shots -Force | Out-Null
+    $options = "-DumpSeconds 45 -KillSeconds 10 -EvidenceDir " + (ConvertTo-SmokeLiteral $evidence) + " -ScreenshotDir " + (ConvertTo-SmokeLiteral $shots) + " -Label " + (ConvertTo-SmokeLiteral "self-test: $Name")
+    $source = @(
+        '$ErrorActionPreference = "Stop"'
+        (". " + (ConvertTo-SmokeLiteral (Get-SmokeHelperPath)))
+        $Body.Replace("{WATCHDOG}", $options)
+    ) -join [Environment]::NewLine
+    $startArgs = @{
+        FilePath               = (Get-SmokePwsh)
+        ArgumentList           = @("-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", (ConvertTo-SmokeEncodedCommand $source))
+        RedirectStandardOutput = (Join-Path $dir "stdout.txt")
+        RedirectStandardError  = (Join-Path $dir "stderr.txt")
+        NoNewWindow            = $true
+        PassThru               = $true
+    }
+    $process = Start-Process @startArgs
+    # Hold the process handle, so the exit code and exit time can be read later.
+    try { $null = $process.Handle } catch { }
+    $standIns[$Name] = [pscustomobject]@{
+        Name     = $Name
+        Process  = $process
+        Dir      = $dir
+        Evidence = $evidence
+        Shots    = $shots
+    }
+}
+
+function Test-ProcessOutlived {
+    # Whether the process that had this pid before the given moment is still there.
+    # A pid that was handed to a newer process does not count.
+    param(
+        [int]$ProcessId,
+        [DateTime]$Before
+    )
+    $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    if ($null -eq $process) { return $false }
+    try { return ($process.StartTime -le $Before) } catch { return $true }
+}
+
+function Get-StandInText {
+    param($StandIn)
+    return (Read-SmokeTextFile (Join-Path $StandIn.Dir "stdout.txt")) + (Read-SmokeTextFile (Join-Path $StandIn.Dir "stderr.txt"))
+}
+
+function Get-StandInArmedTime {
+    param($StandIn)
+    $text = Get-StandInText $StandIn
+    if ($text -notmatch 'WATCHDOG_ARMED_UTC=(\S+)') { throw "stand-in '$($StandIn.Name)' did not start its watchdog. Output: $text" }
+    return [DateTime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+}
+
+$armedLine = 'Write-Host ("WATCHDOG_ARMED_UTC=" + [DateTime]::UtcNow.ToString("o") + " WATCHDOG_PID=" + $watchdog.Process.Id)'
+$standInsStarted = [System.Diagnostics.Stopwatch]::StartNew()
+try {
+    # A never-ending step, planted in the smoke script's test mode: the step limit (4 s) fires.
+    Start-StandInStep -Name "planted-hang" -Body (@(
+            '$watchdog = Start-SmokeWatchdog -StepSeconds 4 {WATCHDOG}'
+            $armedLine
+            ("& " + (ConvertTo-SmokeLiteral $smokeScript) + " -PlantedHang")
+        ) -join [Environment]::NewLine)
+    # A named wait that runs past its own limit (3 s) long before the step limit.
+    Start-StandInStep -Name "planted-wait" -Body (@(
+            '$watchdog = Start-SmokeWatchdog -StepSeconds 90 {WATCHDOG}'
+            $armedLine
+            'Set-SmokePhase "planted wait" 3'
+            'Start-Sleep -Seconds 600'
+        ) -join [Environment]::NewLine)
+    # A step that finishes in time and stops its watchdog, as the real step does.
+    Start-StandInStep -Name "in-time" -Body (@(
+            '$watchdog = Start-SmokeWatchdog -StepSeconds 90 {WATCHDOG}'
+            $armedLine
+            'Set-SmokePhase "short wait" 60'
+            'Start-Sleep -Seconds 3'
+            '$state = Stop-SmokeWatchdog $watchdog'
+            'if (-not $state.WasRunning) { exit 7 }'
+            'exit 0'
+        ) -join [Environment]::NewLine)
+    # A step that ends without stopping its watchdog: the watchdog must leave by itself.
+    Start-StandInStep -Name "left-alone" -Body (@(
+            '$watchdog = Start-SmokeWatchdog -StepSeconds 90 {WATCHDOG}'
+            $armedLine
+            'Start-Sleep -Seconds 2'
+            'exit 0'
+        ) -join [Environment]::NewLine)
+
+    # Bounded calls: a value comes back; a failure is reported; a never-ending call
+    # is ended at its limit and its process is gone.
+    $value = Invoke-SmokeBounded -Name "self-test value" -ScriptText '"bounded-ok-" + (1 + 1)' -TimeoutSeconds 30
+    if ($value.Problem -or $value.Output.Trim() -ne "bounded-ok-2") { throw "a bounded call did not return its value: '$($value.Output)' $($value.Problem)" }
+    $failing = Invoke-SmokeBounded -Name "self-test failure" -ScriptText 'throw "planted failure"' -TimeoutSeconds 30
+    if ($failing.TimedOut -or $failing.Problem -notmatch "planted failure") { throw "a failing bounded call was not reported: '$($failing.Problem)'" }
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $never = Invoke-SmokeBounded -Name "self-test never-ending call" -ScriptText 'Start-Sleep -Seconds 600' -TimeoutSeconds 2
+    $watch.Stop()
+    if (-not $never.TimedOut -or $never.Problem -notmatch "timed out") { throw "a never-ending bounded call was not ended at its limit: '$($never.Problem)'" }
+    if ($watch.Elapsed.TotalSeconds -gt 10) { throw "ending a never-ending bounded call took too long: $($watch.Elapsed.TotalSeconds)s" }
+    if ($never.ChildPid -le 0 -or (Get-Process -Id $never.ChildPid -ErrorAction SilentlyContinue)) { throw "the never-ending bounded call's process survived (pid $($never.ChildPid))" }
+
+    $pwshExe = Get-SmokePwsh
+    $child = Start-Process -FilePath $pwshExe -ArgumentList @("-NoProfile", "-Command", "Start-Sleep -Seconds 600") -PassThru
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $finished = Wait-SmokeChild -Process $child -TimeoutSeconds 2
+    $watch.Stop()
+    if ($finished) { throw "the fake hung child exited before the bound" }
+    if ($watch.Elapsed.TotalSeconds -gt 8) { throw "the bounded wait took too long: $($watch.Elapsed.TotalSeconds)s" }
+    Stop-SmokeProcessTree -RootPid $child.Id
+    if (Get-Process -Id $child.Id -ErrorAction SilentlyContinue) { throw "the fake hung child survived the process-tree kill" }
+
+    # The production-launch listener check, on real queries and on planted ones.
+    $snapshot = Get-SmokeProcessSnapshot -TimeoutSeconds 30
+    if (-not $snapshot.Ok) { throw "the process query does not work here: $($snapshot.Reason)" }
+    $sockets = Get-SmokeListeners -TimeoutSeconds 30
+    if (-not $sockets.Ok) { throw "the listening-socket query does not work here: $($sockets.Reason)" }
+    $quiet = Resolve-SmokeListenerCheck -Snapshot $snapshot -Listeners $sockets -RootPid $PID
+    if (-not $quiet.Passed) { throw "a process tree without listeners did not pass the check: $($quiet.Reason)" }
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    try {
+        $socketsNow = Get-SmokeListeners -TimeoutSeconds 30
+        $caught = Resolve-SmokeListenerCheck -Snapshot $snapshot -Listeners $socketsNow -RootPid $PID
+        if ($caught.Passed -or @($caught.Owned).Count -lt 1 -or $caught.Reason -notmatch "listening TCP socket") { throw "a listening socket in the tree passed the check: $($caught.Reason)" }
+    } finally {
+        $listener.Stop()
+    }
+    $failedQuery = Get-SmokeProcessSnapshot -TimeoutSeconds 30 -QueryScript 'throw "planted query failure"'
+    $afterFailure = Resolve-SmokeListenerCheck -Snapshot $failedQuery -Listeners $sockets -RootPid $PID
+    if ($afterFailure.Passed -or $afterFailure.Reason -notmatch "planted query failure") { throw "a failed process query passed the listener check: $($afterFailure.Reason)" }
+    $hungQuery = Get-SmokeListeners -TimeoutSeconds 2 -QueryScript 'Start-Sleep -Seconds 600'
+    $afterTimeout = Resolve-SmokeListenerCheck -Snapshot $snapshot -Listeners $hungQuery -RootPid $PID
+    if ($afterTimeout.Passed -or $afterTimeout.Reason -notmatch "timed out") { throw "a timed-out socket query passed the listener check: $($afterTimeout.Reason)" }
+    $emptyQuery = Get-SmokeListeners -TimeoutSeconds 30 -QueryScript '"[]"'
+    $afterEmpty = Resolve-SmokeListenerCheck -Snapshot $snapshot -Listeners $emptyQuery -RootPid $PID
+    if ($afterEmpty.Passed -or $afterEmpty.Reason -notmatch "no rows") { throw "an empty socket query passed the listener check: $($afterEmpty.Reason)" }
+    $withoutApp = Resolve-SmokeListenerCheck -Snapshot $snapshot -Listeners $sockets -RootPid $child.Id
+    if ($withoutApp.Passed -or $withoutApp.Reason -notmatch "does not list the app") { throw "a process list without the app passed the listener check: $($withoutApp.Reason)" }
+    $noteDir = Join-Path $standInRoot "notes"
+    Add-SmokeEvidenceNote -Text "self-test: $($afterTimeout.Reason)" -OutDir $noteDir
+    if ((Read-SmokeTextFile (Join-Path $noteDir "deadlines.txt")) -notmatch "timed out") { throw "the reason of a failed check was not written to the evidence folder" }
+
+    # Evidence: every section is there, nothing leaks, and a collector that never
+    # ends costs only its own section.
+    $evidence = Write-SmokeEvidence -Label "fail-fast self-test" -TempDir $testTemp -OutDir $outDir
+    if (-not (Test-Path -LiteralPath $evidence -PathType Leaf)) { throw "evidence file was not written" }
+    Add-SmokeEvidenceSection -Target $evidence -Title "PLANTED NEVER-ENDING COLLECTOR" -ScriptText 'Start-Sleep -Seconds 600' -Deadline ([DateTime]::UtcNow.AddSeconds(30)) -CollectorSeconds 2
+    Add-SmokeEvidenceSection -Target $evidence -Title "SECTION AFTER THE PLANTED ONE" -ScriptText '"still collected"' -Deadline ([DateTime]::UtcNow.AddSeconds(30)) -CollectorSeconds 10
+    $evidenceText = Get-Content -LiteralPath $evidence -Raw
+    if ($evidenceText -match [regex]::Escape($secret)) { throw "evidence leaked a token" }
+    if ($evidenceText -notmatch '<redacted>') { throw "evidence did not contain a redaction marker" }
+    foreach ($title in @("PROCESS COMMAND LINES", "PROCESSES", "LISTENING SOCKETS", "APP LOGS AND SMOKE FILES", "SIDECAR LOGS UNDER THE TEMP FOLDER")) {
+        if ($evidenceText -notmatch [regex]::Escape("===== $title =====")) { throw "evidence has no section '$title'" }
+    }
+    if ($evidenceText -notmatch '<not collected: timed out after 2 s>') { throw "a never-ending collector was not recorded as timed out" }
+    if ($evidenceText -notmatch 'still collected') { throw "the section after a never-ending collector is missing" }
+
+    # The stand-ins. All four end within the watchdog's own budget.
+    $waitDeadline = [DateTime]::UtcNow.AddSeconds([math]::Max(5, 75 - $standInsStarted.Elapsed.TotalSeconds))
+    foreach ($standIn in $standIns.Values) {
+        $remaining = [int][math]::Max(1, ($waitDeadline - [DateTime]::UtcNow).TotalSeconds)
+        if (-not (Wait-SmokeChild -Process $standIn.Process -TimeoutSeconds $remaining)) {
+            throw "stand-in step '$($standIn.Name)' was still running 75 s after its start. Output: $(Get-StandInText $standIn)"
+        }
+    }
+
+    foreach ($case in @(
+            @{ Name = "planted-hang"; Limit = 4; Because = "the step ran past its limit" }
+            @{ Name = "planted-wait"; Limit = 3; Because = "the wait 'planted wait' ran past its limit of 3 s" }
+        )) {
+        $standIn = $standIns[$case.Name]
+        $output = Get-StandInText $standIn
+        if ($standIn.Process.ExitCode -eq 0) { throw "stand-in step '$($case.Name)' returned 0 after its watchdog fired. Output: $output" }
+        $armed = Get-StandInArmedTime $standIn
+        $ended = ($standIn.Process.ExitTime.ToUniversalTime() - $armed).TotalSeconds
+        if ($ended -lt ($case.Limit - 1)) { throw "stand-in step '$($case.Name)' ended after $ended s, before its limit of $($case.Limit) s. Output: $output" }
+        if ($ended -gt ($case.Limit + 45 + 10)) { throw "stand-in step '$($case.Name)' ended after $ended s, outside the watchdog budget ($($case.Limit) + 45 + 10 s)" }
+        $files = @(Get-ChildItem -LiteralPath $standIn.Evidence -Filter "watchdog-*.txt" -File)
+        if ($files.Count -ne 1) { throw "stand-in step '$($case.Name)': expected one watchdog evidence file, found $($files.Count). Output: $output" }
+        $text = Get-Content -LiteralPath $files[0].FullName -Raw
+        if ($text -match [regex]::Escape($secret)) { throw "watchdog evidence leaked a token ($($case.Name))" }
+        foreach ($needle in @(
+                "fired because: $($case.Because)"
+                "===== APP LOGS AND SMOKE FILES ====="
+                "<redacted>"
+                "===== PROCESS TREE (pid, name; "
+                "<== in the step's tree"
+                "===== FOREGROUND WINDOW AND HUNG-WINDOW FLAGS ====="
+                "foreground window: hwnd="
+                "===== SCREENSHOT ====="
+                "saved as "
+                "===== STOPPING THE STEP ====="
+                "ending the step's own process (pid $($standIn.Process.Id)) now"
+            )) {
+            if (-not $text.Contains($needle)) { throw "watchdog evidence ($($case.Name)) lacks '$needle'. Evidence: $text" }
+        }
+        $shots = @(Get-ChildItem -LiteralPath $standIn.Shots -Filter "watchdog-*.png" -File)
+        if ($shots.Count -ne 1 -or $shots[0].Length -lt 100) { throw "stand-in step '$($case.Name)': the watchdog screenshot is missing or empty" }
+        $magic = [IO.File]::ReadAllBytes($shots[0].FullName)[0..3] -join ","
+        if ($magic -ne "137,80,78,71") { throw "the watchdog screenshot is not a PNG ($magic)" }
+        if ($case.Name -eq "planted-hang") {
+            if ($output -notmatch 'SMOKE_PLANTED_HANG sleeper=(\d+)') { throw "the planted never-ending step did not start. Output: $output" }
+            $sleeperPid = [int]$Matches[1]
+            if (Test-ProcessOutlived -ProcessId $sleeperPid -Before $standIn.Process.ExitTime) { throw "the planted step's child (pid $sleeperPid) survived the watchdog" }
+            if (-not $text.Contains("pid $sleeperPid (pwsh): ended")) { throw "the watchdog did not record ending the planted step's child (pid $sleeperPid). Evidence: $text" }
+        }
+    }
+
+    foreach ($name in @("in-time", "left-alone")) {
+        $standIn = $standIns[$name]
+        $output = Get-StandInText $standIn
+        if ($standIn.Process.ExitCode -ne 0) { throw "stand-in step '$name' returned $($standIn.Process.ExitCode). Output: $output" }
+        if ($output -notmatch 'WATCHDOG_PID=(\d+)') { throw "stand-in step '$name' did not start its watchdog. Output: $output" }
+        $watchdogPid = [int]$Matches[1]
+        $goneBy = [DateTime]::UtcNow.AddSeconds(10)
+        while ((Test-ProcessOutlived -ProcessId $watchdogPid -Before $standIn.Process.ExitTime) -and [DateTime]::UtcNow -lt $goneBy) { Start-Sleep -Milliseconds 200 }
+        if (Test-ProcessOutlived -ProcessId $watchdogPid -Before $standIn.Process.ExitTime) { throw "the watchdog of stand-in step '$name' (pid $watchdogPid) did not leave" }
+        $left = @(Get-ChildItem -LiteralPath $standIn.Evidence -File) + @(Get-ChildItem -LiteralPath $standIn.Shots -File)
+        if ($left.Count -ne 0) { throw "the watchdog of stand-in step '$name' wrote evidence although the step ended in time: $($left.Name -join ', ')" }
+    }
+} finally {
+    foreach ($standIn in $standIns.Values) {
+        if ($standIn.Process -and -not $standIn.Process.HasExited) { Stop-SmokeProcessTree -RootPid $standIn.Process.Id }
+    }
+    Remove-Item -LiteralPath $standInRoot -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $testTemp -Recurse -Force -ErrorAction SilentlyContinue
+}
+Write-Host "WINDOWS_FAILFAST_SELFTEST_OK evidence=$evidence seconds=$([math]::Round($standInsStarted.Elapsed.TotalSeconds, 1))"
