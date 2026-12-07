@@ -29,6 +29,7 @@ import type {
   SubmitOptions,
 } from "./runPlan";
 import { apiBase } from "../api/client";
+import { invokeTauri, newRequestId } from "./clusterDatasets";
 
 interface SessionPayload {
   origin: string;
@@ -266,19 +267,22 @@ export async function deleteServerProfile(id: string): Promise<void> {
  * partitions/GPUs, environment, scratch). Each step is time-bounded in Rust.
  */
 /**
- * Describes one folder inside a server's data folder (metadata only), over the
- * same reused SSH connection as the rest of the HPC workspace.
+ * Describes one folder inside a server's data folder (metadata only, one level),
+ * over the same reused SSH connection as the rest of the HPC workspace.
+ * `requestId` names the request for `cancel_cluster_command` and its
+ * `cluster-command-progress` events. Goes through the cluster datasets invoke
+ * seam, so component tests answer it with `_setInvokeForTesting`.
  */
 export async function remoteScan(
   profileId: string,
   root: string,
   path: string,
+  requestId: string = newRequestId(),
 ): Promise<ScanDocument> {
   if (!isTauriEnvironment()) {
     throw new Error("Browsing a cluster's folders is only available in the desktop app.");
   }
-  const { invoke } = await import("@tauri-apps/api/core");
-  return await invoke<ScanDocument>("remote_scan", { profileId, root, path });
+  return await invokeTauri<ScanDocument>("remote_scan", { profileId, root, path, requestId });
 }
 
 export async function testServerConnection(entry: ServerEntry): Promise<DetectionReport> {

@@ -32,7 +32,6 @@ from coperceive.adapters.readers.numpy_yaml import yaml_loader_kind
 from coperceive.adapters.registry import RegistryError, resolve_adapter
 from coperceive.adapters.scene_paths import safe_scene_id, scene_path
 from coperceive.adapters.spec import SpecError
-from coperceive.camera_images import IMAGE_MODES, stage_images
 from coperceive.errors import CoperceiveError
 from coperceive.remote.recognise import (
     DETECT_PROBE_SCENES,
@@ -53,6 +52,9 @@ CACHE_DIR = "coperceive-cache"
 DEFAULT_MAX_ENTRIES = 200_000
 DEFAULT_MAX_SCENES = 5_000
 DEFAULT_TIMEOUT_S = 30.0
+# Index progress (``dataset index --progress-json``): at most one ``checking`` event per
+# this many seconds of the fingerprint walk.
+CHECKING_EVERY_S = 2.0
 _BUILTIN = ("griffin", "opv2v", "v2xset", "v2v4real", "dair-v2x-c")
 # Shared with the folder scan's "Recognised as" (coperceive/remote/recognise.py).
 _SPLITS = SPLITS
@@ -151,21 +153,29 @@ def _fingerprint(
     max_entries: int = DEFAULT_MAX_ENTRIES,
     deadline: float,
     sizes: dict[str, int] | None = None,
+    checking: Callable[[int], None] | None = None,
 ) -> dict[str, object]:
     """Bounded sha1 over file and directory metadata below ``root``.
 
     With ``sizes``, file bytes are also summed per top-level entry (a scene
-    directory below a split), so the index needs no second walk.
+    directory below a split), so the index needs no second walk. ``checking``
+    is called with the entries read so far, at the start and then at most every
+    ``CHECKING_EVERY_S`` seconds.
     """
     lines: list[str] = []
     prefix = len(str(root)) + 1
     entries = 0
     truncated = False
     pending = [root]
+    next_check = float("-inf")
     while pending:
-        if time.monotonic() >= deadline:
+        now = time.monotonic()
+        if now >= deadline:
             truncated = True
             break
+        if checking is not None and now >= next_check:
+            checking(entries)
+            next_check = now + CHECKING_EVERY_S
         folder = pending.pop()
         try:
             with os.scandir(folder) as iterator:
@@ -538,6 +548,8 @@ def _claim_and_prepare_scene(
     job_id: str | None,
     images: str = "originals",
 ) -> tuple[str, str, str | None, int | None]:
+    from coperceive.camera_images import stage_images  # pyarrow, PIL: preparing only
+
     scene_id = safe_scene_id(scene_id)
     raw = Path(raw_root)
     cache = Path(cache_root)
@@ -738,6 +750,8 @@ def prepare_cluster_dataset(
     ``images`` is the camera-image mode, ``originals`` or ``previews``
     (docs/datasets/cluster-datasets.md, "Camera images").
     """
+    from coperceive.camera_images import IMAGE_MODES  # pyarrow, PIL: preparing only
+
     if adapter_name not in _BUILTIN:
         raise DatasetError(f"{adapter_name!r} is not a built-in cluster adapter")
     if images not in IMAGE_MODES:
@@ -1044,16 +1058,28 @@ def index_cluster_dataset(
     max_entries: int = DEFAULT_MAX_ENTRIES,
     timeout_s: float = DEFAULT_TIMEOUT_S,
     split: str | None = None,
+    progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Every scene of one split of a raw tree, metadata only. Writes nothing."""
+    """Every scene of one split of a raw tree, metadata only. Writes nothing.
+
+    ``progress`` receives, in order: ``{"event": "listing"}``, ``{"event":
+    "scenes", "total": n}``, ``{"event": "checking", "entries": m}`` during the
+    fingerprint walk (at most every ``CHECKING_EVERY_S`` seconds), ``{"event":
+    "scene", "done": 0, "total": n}`` once the walk is over (so a slow first scene
+    is not reported as a file check), and ``{"event": "scene", "done": k, "total":
+    n, "scene_id": id}`` after each scene, an unreadable one included. The returned
+    document is the same with or without it.
+    """
     started = time.monotonic()
     deadline = started + max(1.0, timeout_s)
+    notify = progress or (lambda _event: None)
     if adapter_name not in _BUILTIN:
         raise DatasetError(f"{adapter_name!r} is not a built-in cluster adapter")
     raw = _real(raw_root)
     if not raw.is_dir():
         raise DatasetError(f"raw root is not a directory: {raw}")
     errors: list[str] = []
+    notify({"event": "listing"})
     if adapter_name == "dair-v2x-c":
         split = split or (
             "train" if (raw / "DAIR-V2X-C_Complemented_Anno" / "train.json").is_file() else "val"
@@ -1074,16 +1100,24 @@ def index_cluster_dataset(
         estimate_method = "sum of file sizes under each scene directory, metadata only"
     if len(refs) > max_scenes:
         refs = refs[:max_scenes]
+    total = len(refs)
+    notify({"event": "scenes", "total": total})
     sizes: dict[str, int] = {}
     fingerprint = _fingerprint(
         fingerprint_root,
         max_entries=max_entries,
         deadline=min(deadline, time.monotonic() + max(1.0, timeout_s)),
         sizes=sizes,
+        checking=(
+            None
+            if progress is None
+            else lambda entries: notify({"event": "checking", "entries": entries})
+        ),
     )
+    notify({"event": "scene", "done": 0, "total": total})
     scenes: list[dict[str, Any]] = []
     estimated_cache_bytes = 0
-    for ref in refs:
+    for done, ref in enumerate(refs, start=1):
         try:
             if adapter_name == "dair-v2x-c":
                 dair_scene = adapter.load(raw, ref)  # type: ignore[union-attr]
@@ -1098,6 +1132,7 @@ def index_cluster_dataset(
         except (CoperceiveError, ValueError, OSError) as exc:
             # One unreadable scene is an entry in errors, not a failed index.
             errors.append(_scene_error(ref.scene_id, exc))
+            notify({"event": "scene", "done": done, "total": total, "scene_id": ref.scene_id})
             continue
         duration_s: float | None = None
         if scale_us:
@@ -1127,6 +1162,7 @@ def index_cluster_dataset(
             estimated_cache_bytes += _directory_bytes(
                 scene_dir, max_entries=50_000, deadline=deadline
             )
+        notify({"event": "scene", "done": done, "total": total, "scene_id": ref.scene_id})
     return {
         "schema": INDEX_SCHEMA,
         "adapter": adapter_name,
@@ -1151,6 +1187,7 @@ def index_cluster_dataset(
 __all__ = [
     "CACHE_DIR",
     "CACHE_SCHEMA",
+    "CHECKING_EVERY_S",
     "DEFAULT_MAX_ENTRIES",
     "DEFAULT_MAX_SCENES",
     "DEFAULT_TIMEOUT_S",

@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
+# pyright: reportPrivateUsage=false
 """``coperceive --version`` and ``coperceive.__version__`` are the package metadata's
 version (one source: ``[project] version`` in pyproject.toml, coperceive/_version.py)."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from importlib import metadata
@@ -11,7 +13,7 @@ from pathlib import Path
 
 import coperceive
 import pytest
-from coperceive import _version
+from coperceive import _version, cli
 
 
 def test_the_version_is_the_package_metadata() -> None:
@@ -47,3 +49,126 @@ def test_an_uninstalled_checkout_reads_its_pyproject(
     )
     assert _version._from_pyproject(tmp_path) is None  # pyright: ignore[reportPrivateUsage]
     assert _version._from_pyproject(tmp_path / "none") is None  # pyright: ignore[reportPrivateUsage]
+
+
+_SHA = "0123456789abcdef0123456789abcdef01234567"
+_OTHER_SHA = "89abcdef0123456789abcdef0123456789abcdef"
+
+
+def _git_dir(checkout: Path, head: str) -> Path:
+    git_dir = checkout / ".git"
+    git_dir.mkdir(parents=True)
+    (git_dir / "HEAD").write_text(head + "\n", encoding="utf-8")
+    return git_dir
+
+
+def test_git_head_reads_a_branch_from_a_loose_ref(tmp_path: Path) -> None:
+    git_dir = _git_dir(tmp_path, "ref: refs/heads/release/v0.1.1")
+    (git_dir / "refs" / "heads" / "release").mkdir(parents=True)
+    (git_dir / "refs" / "heads" / "release" / "v0.1.1").write_text(_SHA + "\n", encoding="utf-8")
+    assert cli._git_head(tmp_path) == {"commit": _SHA, "ref": "release/v0.1.1"}
+
+
+def test_git_head_reads_packed_refs_and_a_detached_head(tmp_path: Path) -> None:
+    git_dir = _git_dir(tmp_path / "packed", "ref: refs/heads/main")
+    (git_dir / "packed-refs").write_text(
+        "# pack-refs with: peeled fully-peeled sorted\n"
+        f"{_OTHER_SHA} refs/heads/other\n"
+        f"{_SHA} refs/heads/main\n"
+        f"^{_OTHER_SHA}\n",
+        encoding="utf-8",
+    )
+    assert cli._git_head(tmp_path / "packed") == {"commit": _SHA, "ref": "main"}
+    _git_dir(tmp_path / "detached", _SHA)
+    assert cli._git_head(tmp_path / "detached") == {"commit": _SHA, "ref": "HEAD"}
+    _git_dir(tmp_path / "unborn", "ref: refs/heads/main")
+    assert cli._git_head(tmp_path / "unborn") == {"commit": None, "ref": "main"}
+
+
+def test_git_head_follows_a_worktree_git_file_to_its_common_dir(tmp_path: Path) -> None:
+    main_git = _git_dir(tmp_path / "main", "ref: refs/heads/main")
+    (main_git / "refs" / "heads").mkdir(parents=True)
+    (main_git / "refs" / "heads" / "feature").write_text(_SHA + "\n", encoding="utf-8")
+    worktree_git = main_git / "worktrees" / "wt"
+    worktree_git.mkdir(parents=True)
+    (worktree_git / "HEAD").write_text("ref: refs/heads/feature\n", encoding="utf-8")
+    (worktree_git / "commondir").write_text("../..\n", encoding="utf-8")
+    (tmp_path / "wt").mkdir()
+    (tmp_path / "wt" / ".git").write_text("gitdir: ../main/.git/worktrees/wt\n", encoding="utf-8")
+    assert cli._git_head(tmp_path / "wt") == {"commit": _SHA, "ref": "feature"}
+
+
+def test_git_head_is_none_outside_a_checkout(tmp_path: Path) -> None:
+    assert cli._git_head(tmp_path) is None
+    (tmp_path / ".git").write_text("not a pointer\n", encoding="utf-8")
+    assert cli._git_head(tmp_path) is None
+
+
+class _Distribution:
+    def __init__(self, direct_url: str | None) -> None:
+        self._direct_url = direct_url
+
+    def read_text(self, filename: str) -> str | None:
+        return self._direct_url if filename == "direct_url.json" else None
+
+
+@pytest.mark.parametrize(
+    ("direct_url", "editable"),
+    [
+        ('{"url": "file:///data/coperceive", "dir_info": {"editable": true}}', True),
+        (
+            '{"url": "https://example.org/coperceive.git", '
+            '"vcs_info": {"vcs": "git", "commit_id": "abc", "requested_revision": "v0.1.3"}}',
+            False,
+        ),
+        (None, False),
+    ],
+)
+def test_install_facts_read_pep_610_direct_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, direct_url: str | None, editable: bool
+) -> None:
+    import json
+
+    def distribution(_name: str) -> _Distribution:
+        return _Distribution(direct_url)
+
+    monkeypatch.setattr(metadata, "distribution", distribution)
+    _git_dir(tmp_path, _SHA)
+    facts = cli._install_facts(tmp_path)
+    assert facts["location"] == str(tmp_path)
+    assert facts["editable"] is editable
+    assert facts["git"] == {"commit": _SHA, "ref": "HEAD"}
+    if direct_url is None:
+        assert facts["direct_url"] is None
+    else:
+        stored = facts["direct_url"]
+        assert isinstance(stored, str) and "\n" not in stored and ": " not in stored
+        assert json.loads(stored) == json.loads(direct_url)
+
+
+def test_install_facts_without_a_distribution_are_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def missing(_name: str) -> object:
+        raise metadata.PackageNotFoundError("coperceive")
+
+    monkeypatch.setattr(metadata, "distribution", missing)
+    assert cli._install_facts(tmp_path) == {
+        "location": str(tmp_path),
+        "editable": None,
+        "git": None,
+        "direct_url": None,
+    }
+
+
+def test_capabilities_reports_where_this_copy_is_installed(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+
+    cli.main(["capabilities"])
+    install = json.loads(capsys.readouterr().out)["install"]
+    assert set(install) == {"location", "editable", "git", "direct_url"}
+    # The same directory as the app's older-build probe prints (abspath, not realpath).
+    package = os.path.dirname(os.path.abspath(coperceive.__file__))
+    assert install["location"] == os.path.dirname(package)

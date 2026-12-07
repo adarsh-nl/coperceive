@@ -6,6 +6,12 @@ directory entries, reads a scene's ``manifest.json`` only (never points, images,
 parquet or any other data file), bounds the depth, the entries per directory,
 the total folders and the wall-clock time, and returns partial results with a
 ``truncated`` marker when a bound stops it.
+
+``shallow`` lists one level only, for browsing on a busy login node: one
+``scandir`` of the target, and for each child folder only its name, its kind
+from the directory entry, and whether it holds ``manifest.json`` and
+``COMPLETE.json``. Children are not listed or recognised, so their counts are
+unknown (``counted: false``).
 """
 
 from __future__ import annotations
@@ -16,7 +22,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import NotRequired, TypedDict, cast
 
 from coperceive.remote.recognise import recognise
 
@@ -53,6 +59,9 @@ class FolderInfo(TypedDict):
     # What the folder is ("OPV2V · train, test", "Griffin", "Checkpoints · 2"),
     # for the folders listed directly under the scanned path; None when unknown.
     recognised: str | None
+    # Shallow scans only: False when the folder was not listed, so its
+    # subfolder_count and file_count (0) are unknown. Absent means counted.
+    counted: NotRequired[bool]
 
 
 class SceneInfo(TypedDict):
@@ -187,7 +196,11 @@ def resolve_request(root: str | Path, path: str | Path) -> tuple[Path, Path, str
     if ".." in raw.parts:
         raise ScanError(f"the path must not contain '..': {path}")
     root_real = _real(Path(str(root)))
-    if not root_real.is_dir():
+    try:
+        root_is_dir = root_real.is_dir()
+    except OSError as exc:  # e.g. under a folder this account cannot enter
+        raise ScanError(f"the data root cannot be read: {root} ({exc.strerror or exc})") from exc
+    if not root_is_dir:
         raise ScanError(f"the data root is not a directory: {root}")
     candidate = raw if raw.is_absolute() else root_real / raw
     target_real = _real(candidate)
@@ -196,7 +209,11 @@ def resolve_request(root: str | Path, path: str | Path) -> tuple[Path, Path, str
     # A symlinked directory is followed when its target is a readable directory,
     # including a shared dataset outside the selected root. The listing follows
     # the same rule, so a folder that appears can always be opened.
-    if not target_real.is_dir():
+    try:
+        target_is_dir = target_real.is_dir()
+    except OSError as exc:  # Path.is_dir re-raises EACCES (a typed path below a locked folder)
+        raise ScanError(f"the path cannot be read: {path} ({exc.strerror or exc})") from exc
+    if not target_is_dir:
         raise ScanError(f"the path is not a directory: {path}")
     if not os.access(target_real, os.R_OK | os.X_OK):
         raise ScanError(f"the path is not a readable directory: {path}")
@@ -220,13 +237,21 @@ def _manifest_scene_id(manifest: Path) -> str | None:
     return scene_id if isinstance(scene_id, str) and scene_id else None
 
 
-def _scan_dir(state: _State, real_dir: Path, rel_dir: str, depth: int) -> None:
-    """Scan one folder; records it and recurses while the bounds allow."""
-    if state.processed >= state.limits.max_total:
-        state.mark("total limit")
-        return
-    state.processed += 1
+def _printable_name(name: str) -> str:
+    """A name the JSON reader on the other side accepts: undecodable bytes become U+FFFD."""
+    return name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
+
+def _read_entries(
+    state: _State, real_dir: Path, rel_dir: str
+) -> tuple[list[str], list[tuple[str, Path]]]:
+    """One bounded ``scandir`` of ``real_dir``: (file names, (dir name, real path)),
+    both sorted. Kinds come from the directory entry; only symlinks are resolved.
+
+    An entry that cannot be described is skipped with its reason, never the whole
+    listing: a name that is not valid UTF-8 (its lone surrogates would make the
+    document unreadable for the app) and a symlink whose target cannot be checked.
+    """
     files: list[str] = []
     dirs: list[tuple[str, Path]] = []
     entries_seen = 0
@@ -240,16 +265,36 @@ def _scan_dir(state: _State, real_dir: Path, rel_dir: str, depth: int) -> None:
                     state.mark("entry limit")
                     break
                 try:
+                    entry.name.encode("utf-8")
+                except UnicodeEncodeError:
+                    state.skipped.append(
+                        {
+                            "path": _child_path(rel_dir, _printable_name(entry.name)),
+                            "reason": "name is not valid UTF-8",
+                        }
+                    )
+                    continue
+                try:
                     is_link = entry.is_symlink()
                 except OSError:
                     continue
                 if is_link:
                     link_path = Path(entry.path)
                     target = _real(link_path)
+                    try:
+                        target_is_dir = target.is_dir()
+                    except OSError as exc:  # the target is below a folder we cannot enter
+                        state.skipped.append(
+                            {
+                                "path": _relative(state.root, link_path),
+                                "reason": f"symlink target cannot be read: {exc.strerror or exc}",
+                            }
+                        )
+                        continue
                     # Follow a readable directory even when the target is outside
                     # the selected root (shared dataset trees often do this); the
                     # resolver above applies the same rule on navigation.
-                    if target.is_dir():
+                    if target_is_dir:
                         if os.access(target, os.R_OK | os.X_OK):
                             dirs.append((entry.name, target))
                         else:
@@ -279,6 +324,18 @@ def _scan_dir(state: _State, real_dir: Path, rel_dir: str, depth: int) -> None:
 
     files.sort()
     dirs.sort(key=lambda item: item[0])
+    return files, dirs
+
+
+def _folder_record(
+    state: _State,
+    real_dir: Path,
+    rel_dir: str,
+    depth: int,
+    files: list[str],
+    subfolder_count: int,
+) -> FolderInfo:
+    """Record a listed folder (and the scene it is, if any) in ``state``."""
     has_manifest = MANIFEST in files
     has_complete = COMPLETE in files
     is_scene = has_manifest and has_complete
@@ -292,7 +349,7 @@ def _scan_dir(state: _State, real_dir: Path, rel_dir: str, depth: int) -> None:
         "scene_count": 0,
         "has_manifest": has_manifest,
         "has_complete": has_complete,
-        "subfolder_count": len(dirs),
+        "subfolder_count": subfolder_count,
         "file_count": len(files),
         "recognised": None,
     }
@@ -305,6 +362,18 @@ def _scan_dir(state: _State, real_dir: Path, rel_dir: str, depth: int) -> None:
                 "folder_name": real_dir.name,
             }
         )
+    return record
+
+
+def _scan_dir(state: _State, real_dir: Path, rel_dir: str, depth: int) -> None:
+    """Scan one folder; records it and recurses while the bounds allow."""
+    if state.processed >= state.limits.max_total:
+        state.mark("total limit")
+        return
+    state.processed += 1
+
+    files, dirs = _read_entries(state, real_dir, rel_dir)
+    _folder_record(state, real_dir, rel_dir, depth, files, len(dirs))
 
     if depth >= state.limits.depth:
         return
@@ -316,6 +385,79 @@ def _scan_dir(state: _State, real_dir: Path, rel_dir: str, depth: int) -> None:
             continue
         state.visited.add(child_key)
         _scan_dir(state, child_real, child_rel, depth + 1)
+
+
+def _list_shallow(state: _State, real_dir: Path, rel_dir: str) -> tuple[FolderInfo, list[str]]:
+    """The target (and its file names) and its child folders from one ``scandir``
+    of the target.
+
+    Each child costs at most two existence checks (``manifest.json`` and
+    ``COMPLETE.json``); it is not listed, its manifest is not read (its scene id
+    is its folder name) and it is not recognised. Past the deadline the children
+    already read are still listed, without the checks (``has_manifest`` and
+    ``has_complete`` false), and the document is marked truncated.
+    """
+    state.processed += 1
+    files, dirs = _read_entries(state, real_dir, rel_dir)
+    target = _folder_record(state, real_dir, rel_dir, 0, files, len(dirs))
+    target["counted"] = True
+    checking = True
+    for name, child_real in dirs:
+        child_rel = _child_path(rel_dir, name)
+        child_key = str(child_real)
+        if child_key in state.visited:
+            state.skipped.append({"path": child_rel, "reason": "already visited (symlink loop)"})
+            continue
+        if state.processed >= state.limits.max_total:
+            state.mark("total limit")
+            break
+        # The clock, not state.check(): an entry-limited listing still lists the
+        # children it read. Past the deadline their names are still listed (they
+        # cost nothing more); only the checks are left out.
+        if checking and state.clock() >= state.deadline:
+            state.mark("timeout")
+            checking = False
+        state.visited.add(child_key)
+        state.processed += 1
+        # os.path.isfile, not Path.is_file: an unreadable child is "no", not an error.
+        has_manifest = checking and os.path.isfile(child_real / MANIFEST)
+        has_complete = checking and os.path.isfile(child_real / COMPLETE)
+        is_scene = has_manifest and has_complete
+        state.folders.append(
+            {
+                "path": child_rel,
+                "depth": 1,
+                "is_scene": is_scene,
+                "scene_id": None,
+                "dataset": False,
+                "scene_count": 0,
+                "has_manifest": has_manifest,
+                "has_complete": has_complete,
+                "subfolder_count": 0,
+                "file_count": 0,
+                "recognised": "Scene" if is_scene else None,
+                "counted": False,
+            }
+        )
+        if is_scene:
+            state.scenes.append(
+                {"path": child_rel, "scene_id": child_real.name, "folder_name": child_real.name}
+            )
+    return target, files
+
+
+def _recognise_target(state: _State, target: FolderInfo, real_dir: Path, files: list[str]) -> None:
+    """Label the shallow scan's target: one target-only ``recognise`` call (it does
+    not probe the children; their names come from the listing already read),
+    within the deadline."""
+    if target["is_scene"]:
+        target["recognised"] = "Scene"
+    elif target["dataset"]:
+        target["recognised"] = f"Schema 1 scenes · {target['scene_count']}"
+    elif state.clock() >= state.deadline:
+        state.mark("timeout")
+    else:
+        target["recognised"] = recognise(real_dir, file_names=files)
 
 
 def _mark_datasets(state: _State) -> list[DatasetInfo]:
@@ -365,12 +507,24 @@ def scan_tree(
     max_entries: int = DEFAULT_MAX_ENTRIES,
     max_total: int = DEFAULT_MAX_TOTAL,
     clock: Callable[[], float] = time.monotonic,
+    shallow: bool = False,
+    progress: Callable[[dict[str, object]], None] | None = None,
 ) -> ScanResult:
-    """Describe the folders and coperceive scenes under ``path`` (metadata only)."""
+    """Describe the folders and coperceive scenes under ``path`` (metadata only).
+
+    ``shallow`` lists one level (see the module docstring) and ignores ``depth``:
+    the document's ``depth`` is 1. ``progress`` receives ``{"event": "listing",
+    "path": <target realpath>}`` once the request is resolved.
+    """
     limits = _validate_bounds(
-        depth=depth, timeout_s=timeout_s, max_entries=max_entries, max_total=max_total
+        depth=1 if shallow else depth,
+        timeout_s=timeout_s,
+        max_entries=max_entries,
+        max_total=max_total,
     )
     root_real, target_real, rel_path = resolve_request(root, path)
+    if progress is not None:
+        progress({"event": "listing", "path": str(target_real)})
     started = clock()
     state = _State(
         limits=limits,
@@ -379,9 +533,14 @@ def scan_tree(
         clock=clock,
         visited={str(target_real), str(root_real)},
     )
-    _scan_dir(state, target_real, rel_path, 0)
-    datasets = _mark_datasets(state)
-    _recognise_listed(state)
+    if shallow:
+        target, files = _list_shallow(state, target_real, rel_path)
+        datasets = _mark_datasets(state)
+        _recognise_target(state, target, target_real, files)
+    else:
+        _scan_dir(state, target_real, rel_path, 0)
+        datasets = _mark_datasets(state)
+        _recognise_listed(state)
     elapsed_ms = max(0.0, (clock() - started) * 1000.0)
     state.folders.sort(key=lambda record: record["path"])
     state.skipped.sort(key=lambda item: item["path"])
