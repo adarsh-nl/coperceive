@@ -27,8 +27,9 @@ which the AppImage output plugin would also download, is passed through
 ``LDAI_RUNTIME_FILE`` (``--runtime-file``).
 
 ``verify-build`` checks the build afterwards: its log shows no tool download and
-appimagetool ran with ``--runtime-file``, and the AppImage's ``AppRun.wrapped``
-is the pinned AppRun.
+appimagetool was given the runtime ``fetch`` put in place (``--runtime-file``
+with exactly that path), and the AppImage's ``AppRun.wrapped`` is the pinned
+AppRun.
 
 Updating: the bundler's own URLs and file names change with the Tauri CLI
 (``PINNED_FOR_TAURI_CLI``); check its ``prepare_tools`` and update the tools
@@ -43,6 +44,7 @@ import hashlib
 import http.client
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -142,6 +144,11 @@ _DOWNLOAD_LINES = (
     re.compile(r"Downloading runtime file"),
 )
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# linuxdeploy tags each line a plugin writes with the plugin and the stream:
+# "[appimage/stderr] ".
+_STREAM_TAG = re.compile(r"\[[\w.+-]+/(?:stdout|stderr)\]")
+_RUN = "Running command:"
+_RUNTIME_FLAG = "--runtime-file"
 
 
 class ToolError(Exception):
@@ -264,8 +271,110 @@ def fetch(tools: tuple[Tool, ...], dest: Path) -> list[str]:
     return report
 
 
-def check_build_log(text: str) -> None:
-    """The build downloaded no bundling tool and gave appimagetool the pinned runtime."""
+def logged_commands(lines: list[str]) -> list[tuple[str, str]]:
+    """Each "Running command:" in a linuxdeploy log, put back together.
+
+    Returns, per command, the log line it starts on and the command itself.
+
+    linuxdeploy copies a plugin's stdout and stderr into its own output as the bytes
+    arrive, and tags the start of each stream's lines (linuxdeploy 07333c6,
+    ``src/plugin/plugin_process_handler.cpp``). The AppImage plugin writes the
+    command to stderr a piece at a time and then an empty line to stdout
+    (``src/main.cpp``). linuxdeploy can copy a stdout line before the rest of the
+    command: its tag then lands in the middle of the command, and the rest follows on
+    a later line with no tag. From CI run 47540041947, paths shortened::
+
+        [appimage/stderr] Running command: /x/appimagetool "/w/App.AppDir"[appimage/stdout]
+         "/w/App.AppImage" "--runtime-file" "/c/runtime-x86_64"
+        [appimage/stderr]
+
+    So a command is read the way its stream wrote it:
+
+    - It is the text after "Running command:", up to a tag of the other stream.
+    - A line that is not cut by such a tag is a whole command. Nothing after it is
+      added to it.
+    - After a cut, the rest of that line and any whole lines that start with the same
+      tag are the other stream's (it writes whole lines). They are passed over. The
+      next line must then have no tag at its start: it is the rest of the command.
+    - Anything else cannot be read, and that is an error: the log ends, a line with
+      another tag follows, the command is cut by its own stream's tag, or a line that
+      would be passed over or added holds a "Running command:" of its own. The check
+      does not guess, never looks for an argument outside the command, and never lets
+      one command take in another.
+    """
+    commands: list[tuple[str, str]] = []
+    index = 0
+    while index < len(lines):
+        first = lines[index]
+        index += 1
+        at = first.find(_RUN)
+        if at == -1:
+            continue
+        own_tag = _STREAM_TAG.findall(first, 0, at)[-1:]  # the last tag before the command
+        piece = first[at + len(_RUN) :]
+        command = ""
+        while True:
+            cut = _STREAM_TAG.search(piece)
+            if cut is None:
+                command += piece
+                break
+            command += piece[: cut.start()]
+            other = cut.group()
+            readable = other not in own_tag and _RUN not in piece[cut.end() :]
+            while readable and index < len(lines) and lines[index].lstrip().startswith(other):
+                readable = _RUN not in lines[index]
+                index += 1
+            if (
+                not readable
+                or index == len(lines)
+                or _STREAM_TAG.match(lines[index].lstrip())
+                or _RUN in lines[index]
+            ):
+                raise ToolError(
+                    f"cannot read a command in the build log: it is cut by {other} and "
+                    f"what follows is not the rest of it: {first.strip()}"
+                )
+            piece = lines[index]
+            index += 1
+        commands.append((first, command))
+    return commands
+
+
+def runtime_file_arguments(command: str) -> list[str | None]:
+    """The value of each ``--runtime-file`` in a logged command; None where it has none.
+
+    The plugin logs the program and then each argument in double quotes, with nothing
+    escaped, the flag and its value as two arguments. So only double quotes group
+    words here: a backslash, an apostrophe and "#" are ordinary characters. The
+    one-argument form ``--runtime-file=...`` is not what the plugin writes; it counts
+    as given, with no value this check accepts.
+    """
+    words = shlex.shlex(command, posix=True)
+    words.whitespace_split = True
+    words.quotes = '"'
+    words.escape = ""
+    words.commenters = ""
+    try:
+        argv = list(words)
+    except ValueError as err:
+        raise ToolError(
+            f"cannot read the appimagetool command in the build log ({err}): {command.strip()}"
+        ) from err
+    given: list[str | None] = []
+    for at, argument in enumerate(argv):
+        if argument == _RUNTIME_FLAG:
+            given.append(argv[at + 1] if at + 1 < len(argv) else None)
+        elif argument.startswith(_RUNTIME_FLAG + "="):
+            given.append(None)
+    return given
+
+
+def check_build_log(text: str, runtime_file: Path) -> None:
+    """The build downloaded no bundling tool and gave appimagetool ``runtime_file``.
+
+    ``runtime_file`` is the runtime ``fetch`` put in place. Every appimagetool
+    command in the log must name exactly that path as its ``--runtime-file``.
+    """
     lines = [_ANSI.sub("", line) for line in text.splitlines()]
     if not any("tauri_bundler::bundle::linux::appimage" in line for line in lines):
         raise ToolError("the build log has no AppImage bundling in it; was it captured?")
@@ -275,11 +384,28 @@ def check_build_log(text: str) -> None:
             "the build downloaded a bundling tool instead of using the pinned one:\n  "
             + "\n  ".join(downloads)
         )
-    runs = [line for line in lines if "Running command:" in line and "appimagetool" in line]
+    # Chosen as before this parser existed (the starting line names appimagetool), and
+    # also when the name only shows once the command is put back together.
+    runs = [
+        command
+        for first_line, command in logged_commands(lines)
+        if "appimagetool" in first_line or "appimagetool" in command
+    ]
     if not runs:
         raise ToolError("the build log does not show the appimagetool command")
-    if not all("--runtime-file" in line for line in runs):
-        raise ToolError("appimagetool ran without --runtime-file (LDAI_RUNTIME_FILE not set?)")
+    expected = str(runtime_file)
+    for command in runs:
+        given = runtime_file_arguments(command)
+        if not given:
+            raise ToolError(
+                "appimagetool ran without --runtime-file (LDAI_RUNTIME_FILE not set?): "
+                + command.strip()
+            )
+        if any(value != expected for value in given):
+            raise ToolError(
+                f"appimagetool was not given the fetched runtime {expected} as "
+                f"--runtime-file: {command.strip()}"
+            )
 
 
 def check_apprun_wrapped(path: Path, expected: Tool = APPRUN) -> None:
@@ -337,6 +463,12 @@ def main(argv: list[str] | None = None) -> int:
     verify_cmd = sub.add_parser("verify-build", help="check a finished AppImage build")
     verify_cmd.add_argument("--log", type=Path, required=True)
     verify_cmd.add_argument("--appimage", type=Path, required=True)
+    verify_cmd.add_argument(
+        "--tools-dir",
+        type=Path,
+        default=None,
+        help="where fetch put the tools (its --dest; default: the bundler's cache, as for fetch)",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -349,7 +481,9 @@ def main(argv: list[str] | None = None) -> int:
                     env_file.write(f"LDAI_RUNTIME_FILE={dest / RUNTIME.name}\n")
             print(f"Pinned AppImage tools ready in {dest}")
         else:
-            check_build_log(args.log.read_text(encoding="utf-8", errors="replace"))
+            # The same path fetch exported as LDAI_RUNTIME_FILE.
+            runtime_file = (args.tools_dir or default_tools_dir()) / RUNTIME.name
+            check_build_log(args.log.read_text(encoding="utf-8", errors="replace"), runtime_file)
             check_appimage(args.appimage)
             print(f"{args.appimage}: built with the pinned tools; AppRun.wrapped verified")
     except ToolError as err:
