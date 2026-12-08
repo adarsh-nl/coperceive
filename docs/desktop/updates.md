@@ -45,6 +45,8 @@ The in-app banner can still be exercised in CI against a mock `latest.json` (`CO
 
 - On launch, and again every 6 hours, if Settings → Automatically download updates is on (the default, stored in `state.json` as `auto_download_updates`).
 - Help → Check for Updates… reports checking, up to date, or an error with Retry.
+- On an Intel Mac running v0.1.2, the last Intel version: nothing appears on the background check, and Help → Check for Updates… answers "Coperceive v0.1.2 is the last version for Intel Macs." The Intel build says the same when it runs on an Apple Silicon Mac; install the Apple Silicon build from the release page there.
+- The running version is shown in Settings → Updates (`Coperceive <version>`) and in About Coperceive (the Coperceive menu on macOS, Help on Windows and Linux), from v0.1.3 on.
 - A newer manifest shows a banner: "coperceive X is ready. Restart to update." with What's new, Restart now, and Later. Later leaves the running app alone. Restart is not sent during the automated UI test.
 
 ## Platform update behavior

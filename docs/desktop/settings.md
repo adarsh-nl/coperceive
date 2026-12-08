@@ -61,6 +61,7 @@ Shown in the main window when at least one server profile exists (`ModelRunSetti
 ## Updates
 
 - **Automatically download updates** (`auto_download_updates`, default: **on**): `"Prompt when new signed releases are available."` See [Desktop updates](updates.md).
+- **Version** (from v0.1.3): the line `Coperceive <version>` under that switch is the version of the running app, the same one the updater compares and **About Coperceive** shows. If the app cannot read its version, the line is left out.
 
 ## More detail
 
