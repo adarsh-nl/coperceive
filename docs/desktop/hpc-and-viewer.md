@@ -23,7 +23,7 @@ coperceive-local-<app process id>-<16 hex digits>/
 - `<id>` is the folder's 16 hex digits. No file name contains the port any more; read it from `port-<id>.txt`.
 - Only your account can use the folder (mode `0700` on macOS and Linux, an access list with your account alone on Windows).
 - The folder is removed when the server stops: when you open another dataset, close the window or quit.
-- After a start that failed, the log is kept in that folder and copied to the app's log folder as `serve-<id>.log` (`~/Library/Logs/Coperceive` on macOS, `~/.local/state/coperceive` on Linux, `%LOCALAPPDATA%\Coperceive\logs` on Windows).
+- After a start that failed, the log is kept in that folder. One of the app's three ways of starting a server also copies it to the app's log folder, so look in both places. The copy is named `serve-<id>.log` (`~/Library/Logs/Coperceive` on macOS, `~/.local/state/coperceive` on Linux, `%LOCALAPPDATA%\Coperceive\logs` on Windows).
 - Until v0.1.2 the folder was `coperceive-local-<app process id>` with `token-<port>.txt` and `serve-<port>.log`. A script that looked for those names needs the new ones.
 - The server now picks its own free port when it starts ([ADR 0023](../adr/0023-local-server-binds-its-own-port.md)), so the app can no longer lose the port to another program.
 
@@ -35,6 +35,7 @@ On Windows the app sets the folder's access list with `icacls`, a program that i
 |---|---|---|
 | `Failed to run icacls: …` | Windows could not start `icacls`. | Check that `C:\Windows\System32` is on `PATH`, then start the app again. |
 | `icacls failed: …` | `icacls` ran and refused. The text after the colon is its own message. | Check that the `USERNAME` variable is your account's name and that the temp folder (`%TEMP%`) is inside your own profile. If `TEMP` points somewhere you may not change permissions, set `TEMP` and `TMP` to a folder in your profile and start the app again. |
+| `icacls check failed: …` | `icacls` could not read the folder's access list back. | The same as for `icacls failed`. |
 | `the sidecar folder: File has loose permissions allowing …` | The folder is still open to Everyone, Users or Authenticated Users. | The same as above: use a temp folder inside your own profile. |
 
 These steps come from reading the code. They have not been tried on a Windows machine with such a set-up.

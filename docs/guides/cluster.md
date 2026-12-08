@@ -48,8 +48,8 @@ When you open a dataset split in **Datasets**, the status line names what the cl
 |---|---|
 | `Loading the dataset reader… 12 s` | Python and the adapter are starting on the cluster. This can take a while on a busy node. |
 | `Listing scenes… 14 s` | The split's scene folders are being listed. |
-| `Reading scenes: 3 of 9 · 21 s` | Scene metadata is being read, one scene at a time. |
-| `Checking files (7,999) · 25 s` | The raw files are being compared with the prepared scenes. |
+| `Reading scenes: 3 of 12 · 21 s` | Scene metadata is being read, one scene at a time. |
+| `Checking files (1,234) · 25 s` | The raw files are being compared with the prepared scenes. |
 | `Indexing scenes on the cluster (metadata only)… 40 s` | The cluster's coperceive is older and reports no progress. The index still runs. |
 
 ### When the cluster's coperceive is older than the app
@@ -64,7 +64,7 @@ The app compares its own version with the coperceive installed on the cluster.
     ```
 
 - **In errors:** an error that came from the cluster ends with "This may come from the cluster's coperceive, which is … older than this app (…). Update it with: …". Update first, then try again.
-- The note never blocks anything. Browse, index and prepare still run with an older copy.
+- The note switches nothing off in the app. With an older copy a step can still fail on the cluster; its error then ends with the sentence above.
 
 ## More detail
 
