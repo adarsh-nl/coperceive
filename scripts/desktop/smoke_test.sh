@@ -867,7 +867,7 @@ screencapture -x "${SCREENSHOT_DIR}/demo-viewer.png" 2>/dev/null || true
 
 # Verify /frame and /predictions returned HTTP 200 on the demo sidecar log, and
 # that the demo sidecar process itself ran with bundled Python inside the .app.
-DEMO_SIDECAR_LOG=$(find "${TMPDIR}/coperceive-local-${APP_PID}" -name 'serve-*.log' -type f 2>/dev/null | head -n 1 || echo "")
+DEMO_SIDECAR_LOG=$(find "${TMPDIR}"/coperceive-local-"${APP_PID}"-* -name 'serve-*.log' -type f 2>/dev/null | head -n 1 || echo "")
 if [ -z "${DEMO_SIDECAR_LOG}" ] || ! grep -q '"GET /api/scenes/demo-junction/frame' "${DEMO_SIDECAR_LOG}" || ! grep -q '/frame.*200 OK' "${DEMO_SIDECAR_LOG}" || ! grep -q '/predictions.*200 OK' "${DEMO_SIDECAR_LOG}"; then
     echo "Error: Demo sidecar log missing HTTP 200 OK for /frame or /predictions (${DEMO_SIDECAR_LOG:-none})!" >&2
     [ -n "${DEMO_SIDECAR_LOG}" ] && cat "${DEMO_SIDECAR_LOG}" >&2

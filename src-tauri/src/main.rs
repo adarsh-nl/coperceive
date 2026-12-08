@@ -384,7 +384,10 @@ async fn bundle_open_viewer(
             let session = lock
                 .as_ref()
                 .ok_or_else(|| "the bundle's viewer server is not running".to_string())?;
-            (format!("http://127.0.0.1:{}", session.port), session.token.clone())
+            let origin = session
+                .origin()
+                .ok_or_else(|| "the bundle's viewer server is not running".to_string())?;
+            (origin, session.token.clone())
         };
         let ctrl_port = state.ctrl_port.lock().ok().and_then(|p| *p).unwrap_or(0);
         open_viewer_window(
@@ -755,7 +758,7 @@ async fn switch_data_root(
     let current_viewer_origin = {
         let lock = state.viewer_origin.lock().map_err(|e| e.to_string())?;
         lock.as_ref().cloned().or_else(|| {
-            state.sidecar.lock().ok().and_then(|s| s.as_ref().map(|sess| format!("http://127.0.0.1:{}", sess.port)))
+            state.sidecar.lock().ok().and_then(|s| s.as_ref().and_then(|sess| sess.origin()))
         })
     };
 
@@ -786,10 +789,9 @@ async fn switch_data_root(
     )
         .map_err(|e| format!("Failed to spawn new sidecar: {}", e))?;
 
-    let new_origin = format!("http://127.0.0.1:{}", new_session.port);
     let new_token = new_session.token.clone();
 
-    // Poll until healthy
+    // Wait for the server's port report, then poll until healthy
     if let Err(e) = new_session.wait_until_healthy(Duration::from_secs(60)) {
         new_session.preserve_log = true;
         let _ = new_session.stop();
@@ -802,6 +804,9 @@ async fn switch_data_root(
         }
         return Err(err_msg);
     }
+    let Some(new_origin) = new_session.origin() else {
+        return Err("Failed to start sidecar for new dataset: no port was reported".to_string());
+    };
 
     // Stop old session
     {
@@ -1870,23 +1875,16 @@ async fn start_local_session_inner(
         SidecarSession::spawn_with_args(&python_bin, &root_path, maps_root.as_deref(), None, &extra_args)
         .map_err(|e| format!("Failed to spawn local sidecar: {}", e))?;
 
-    let origin = format!("http://127.0.0.1:{}", session.port);
     let token = session.token.clone();
 
-    if let Ok(lock) = state.controller_config.lock() {
-        if let Some(ref cfg) = *lock {
-            cfg.set_allowed_origin(origin.clone());
-        }
-    }
-
-    // Poll until healthy (up to 60 seconds)
+    // Wait for the server's port report, then poll until healthy (up to 60 seconds together)
     let start_time = Instant::now();
     set_auto_connect_state(
         app,
         state,
         "polling_health",
         serde_json::json!({
-            "port": session.port,
+            "port": session.port(),
             "alive": session.is_alive(),
         }),
     );
@@ -1898,7 +1896,7 @@ async fn start_local_session_inner(
             "error",
             serde_json::json!({
                 "stage": "polling_health",
-                "port": session.port,
+                "port": session.port(),
                 "alive": alive_after_timeout,
                 "poll_elapsed_ms": start_time.elapsed().as_millis() as u64,
                 "error": e,
@@ -1912,12 +1910,11 @@ async fn start_local_session_inner(
             let start = lines.len().saturating_sub(20);
             log_tail = lines[start..].join("\n");
         }
-        // Copy serve-<port>.log to log dir
-        {
+        // Copy the server log (serve-<id>.log) to the log dir under its own name
+        if let Some(name) = session.log_path.file_name() {
             let log_dir = platform::get_log_dir();
             let _ = fs::create_dir_all(&log_dir);
-            let dest_log = log_dir.join(format!("serve-{}.log", session.port));
-            let _ = fs::copy(&session.log_path, &dest_log);
+            let _ = fs::copy(&session.log_path, log_dir.join(name));
         }
         let tail_msg = if log_tail.trim().is_empty() {
             format!("(Log file {} was empty or could not be read)", session.log_path.display())
@@ -1927,6 +1924,14 @@ async fn start_local_session_inner(
         let _ = session.stop();
         return Err(format!("Timed out waiting for local serve (alive={}): {}\n\n{}", alive_after_timeout, e, tail_msg));
     }
+    let Some(origin) = session.origin() else {
+        return Err("Local serve became healthy without a reported port".to_string());
+    };
+    if let Ok(lock) = state.controller_config.lock() {
+        if let Some(ref cfg) = *lock {
+            cfg.set_allowed_origin(origin.clone());
+        }
+    }
 
     let elapsed = start_time.elapsed();
     set_auto_connect_state(
@@ -1934,7 +1939,7 @@ async fn start_local_session_inner(
         state,
         "health_ready",
         serde_json::json!({
-            "port": session.port,
+            "port": session.port(),
             "poll_elapsed_ms": elapsed.as_millis() as u64,
         }),
     );
@@ -4334,7 +4339,8 @@ fn ensure_stream_session(
         match lock.as_mut() {
             Some(session) if current.as_deref() == Some(key.as_str()) => session
                 .is_alive()
-                .then(|| (format!("http://127.0.0.1:{}", session.port), session.token.clone())),
+                .then(|| session.origin().map(|origin| (origin, session.token.clone())))
+                .flatten(),
             _ => None,
         }
     };
@@ -4368,13 +4374,7 @@ fn ensure_stream_session(
     let python_bin = resolve_python_binary(app);
     let mut session = SidecarSession::spawn_with_args(&python_bin, &mirror, None, None, &extra)
         .map_err(|e| format!("Could not start the viewer: {e}"))?;
-    let origin = format!("http://127.0.0.1:{}", session.port);
     let token = session.token.clone();
-    if let Ok(lock) = state.controller_config.lock() {
-        if let Some(ref cfg) = *lock {
-            cfg.set_allowed_origin(origin.clone());
-        }
-    }
     if let Err(error) = session.wait_until_healthy(Duration::from_secs(60)) {
         session.preserve_log = true;
         let tail = fs::read_to_string(&session.log_path)
@@ -4385,6 +4385,14 @@ fn ensure_stream_session(
             .unwrap_or_default();
         let _ = session.stop();
         return Err(format!("The viewer did not start: {error}\n\n{tail}"));
+    }
+    let Some(origin) = session.origin() else {
+        return Err("The viewer did not start: no port was reported".to_string());
+    };
+    if let Ok(lock) = state.controller_config.lock() {
+        if let Some(ref cfg) = *lock {
+            cfg.set_allowed_origin(origin.clone());
+        }
     }
     eprintln!("[viewer] reading {cache} over SSH, no Slurm job");
     let dataset = (profile_id.to_string(), cache.to_string(), raw_root.to_string());

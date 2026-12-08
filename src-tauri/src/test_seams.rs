@@ -62,9 +62,8 @@ pub(crate) fn write_executable_atomically(
     std::fs::rename(&staging, path)
 }
 
-/// Crate-wide mutex serializing unit tests that allocate or re-bind ephemeral
-/// loopback TCP ports so parallel tests do not claim a port between
-/// `find_free_loopback_port` returning and the caller binding it.
+/// Crate-wide mutex serializing unit tests that bind ephemeral loopback TCP ports and
+/// then connect to them, so those tests do not run against each other's listeners.
 pub static PORT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// True when the app was launched by the real-app e2e harness.
