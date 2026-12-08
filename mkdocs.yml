@@ -135,3 +135,4 @@ nav:
           - Viewer at real scale (proposed): adr/0020-viewer-at-real-scale.md
           - App runs follow the CLI job: adr/0021-app-model-runs-follow-the-cli-slurm-job.md
           - Drop macOS Intel: adr/0022-drop-macos-intel.md
+          - Local server port: adr/0023-local-server-binds-its-own-port.md

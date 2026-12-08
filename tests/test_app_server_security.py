@@ -572,7 +572,7 @@ def test_empty_token_file_does_not_fall_back_to_no_token(
 @posix_only
 def test_token_file_the_desktop_writes_is_accepted(tmp_path: Path) -> None:
     """What sidecar.rs and remote/manager.py write: a 0600 regular file, token + newline."""
-    token_file = tmp_path / "coperceive-local-1" / "token-8731.txt"
+    token_file = tmp_path / "coperceive-local-1-0123456789abcdef" / "token-0123456789abcdef.txt"
     token_file.parent.mkdir()
     descriptor = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
