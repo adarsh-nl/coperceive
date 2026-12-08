@@ -4,13 +4,15 @@
 # The smoke step runs on a hosted Windows runner. Nothing in it may wait without
 # a limit, and the step's own process must never be the one that is stuck:
 #
-# - A call that can block (a WMI or socket query, taskkill, a recursive file
+# - A call that can block (a WMI or socket query, a recursive file
 #   search, a screenshot, an evidence collector) runs in a child process through
 #   Invoke-SmokeBounded or Invoke-SmokeBoundedProcess. The caller waits for the
 #   child with a limit, ends it when the limit is hit, and treats that as a
 #   failure with a reason.
 # - Evidence is appended to its file section by section, so a collector that
 #   hangs costs only its own section.
+# - No process tree is ended as a tree (taskkill /T, Kill($true)): Windows reuses
+#   pids. Stop-SmokeProcessTree ends the pids of Get-SmokeStopList, one by one.
 # - windows_smoke_watchdog.ps1 is the backstop: a separate process that writes
 #   evidence and ends the step when the step itself has stopped moving.
 #
@@ -109,16 +111,17 @@ function Get-SmokeEvidenceDir {
 }
 
 function Add-SmokeEvidenceNote {
-    # One dated line in deadlines.txt in the evidence folder. The file is closed
-    # after every line, so the line survives whatever happens to this process next.
+    # One dated line in deadlines.txt (or File) in the evidence folder. The file is
+    # closed after every line, so the line survives whatever happens to this process next.
     param(
         [string]$Text,
-        [string]$OutDir = ""
+        [string]$OutDir = "",
+        [string]$File = "deadlines.txt"
     )
     try {
         $dir = Get-SmokeEvidenceDir -OutDir $OutDir
         $line = [DateTime]::UtcNow.ToString("o") + " " + (Redact-SmokeText $Text)
-        [IO.File]::AppendAllText((Join-Path $dir "deadlines.txt"), $line + [Environment]::NewLine)
+        [IO.File]::AppendAllText((Join-Path $dir $File), $line + [Environment]::NewLine)
     } catch {
         Write-Warning "Could not write a smoke evidence note: $($_.Exception.Message)"
     }
@@ -127,7 +130,7 @@ function Add-SmokeEvidenceNote {
 function Invoke-SmokeBoundedProcess {
     # Runs a program as a child and waits for it for at most TimeoutSeconds. The
     # child gets no new window and writes to files, never to this process's output.
-    # When the limit is hit the child's tree is ended and TimedOut and Problem say so.
+    # When the limit is hit the child alone is ended and TimedOut and Problem say so.
     # A non-zero exit code is reported, not judged: the caller decides.
     param(
         [Parameter(Mandatory = $true)][string]$Name,
@@ -176,7 +179,7 @@ function Invoke-SmokeBoundedProcess {
         } else {
             $result.TimedOut = $true
             $result.Problem = "timed out after $TimeoutSeconds s"
-            try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
+            try { $proc.Kill() } catch { }
             [void]$proc.WaitForExit(2000)
         }
     } catch {
@@ -314,12 +317,14 @@ function Get-SmokeTreePids {
     # proves nothing: a row joins only when its process was created no earlier than
     # its parent's. Where the parent's creation time is unknown (the root has
     # already ended), NotBeforeTicks stands in for it; without one, nothing joins
-    # there. Refused, when given, receives one line for every join that was refused.
+    # there. Refused receives a line for every row older than its parent; Unknown a
+    # line for every row with a missing creation time ("could not tell").
     param(
         [object[]]$Processes,
         [int]$RootPid,
         [long]$NotBeforeTicks = 0,
-        [System.Collections.Generic.List[string]]$Refused = $null
+        [System.Collections.Generic.List[string]]$Refused = $null,
+        [System.Collections.Generic.List[string]]$Unknown = $null
     )
     $createdOf = @{}
     foreach ($row in $Processes) { $createdOf[[int]$row.ProcessId] = Get-SmokeRowCreated $row }
@@ -337,7 +342,13 @@ function Get-SmokeTreePids {
             $childId = [int]$row.ProcessId
             if ($childId -eq $parentId -or $tree.Contains($childId)) { continue }
             $childCreated = [long]$createdOf[$childId]
-            if ($floor -le 0 -or $childCreated -le 0 -or $childCreated -lt $floor) {
+            if ($floor -le 0 -or $childCreated -le 0) {
+                if ($null -ne $Unknown) {
+                    $Unknown.Add("pid $childId ($($row.Name), created $(Format-SmokeTicks $childCreated)) names pid $parentId (created $(Format-SmokeTicks $floor)) as its parent, and a creation time is missing: cannot tell whether it is its child")
+                }
+                continue
+            }
+            if ($childCreated -lt $floor) {
                 if ($null -ne $Refused) {
                     $Refused.Add("pid $childId ($($row.Name), created $(Format-SmokeTicks $childCreated)) names pid $parentId as its parent, but a child of the process that has that pid now cannot be older than $(Format-SmokeTicks $floor): not counted as its child")
                 }
@@ -350,49 +361,30 @@ function Get-SmokeTreePids {
     return , $tree
 }
 
-function Get-SmokeParentChains {
-    # For each pid, its row and the rows of its parents up to RootPid, as one line
-    # of text: how that pid came to be counted in the tree.
-    param(
-        [object[]]$Processes,
-        [int[]]$Pids = @(),
-        [int]$RootPid
-    )
-    $rowOf = @{}
-    foreach ($row in $Processes) { $rowOf[[int]$row.ProcessId] = $row }
-    $lines = New-Object System.Collections.Generic.List[string]
-    foreach ($start in $Pids) {
-        $parts = New-Object System.Collections.Generic.List[string]
-        $id = [int]$start
-        for ($hop = 0; $hop -lt 16; $hop++) {
-            if (-not $rowOf.ContainsKey($id)) {
-                $parts.Add("pid $id (not in the process list)")
-                break
-            }
-            $row = $rowOf[$id]
-            $parts.Add("pid $id ($($row.Name), created $(Format-SmokeTicks (Get-SmokeRowCreated $row)))")
-            if ($id -eq $RootPid) { break }
-            $next = [int]$row.ParentProcessId
-            if ($next -eq $id) { break }
-            $id = $next
-        }
-        $lines.Add(($parts.ToArray() -join ", child of "))
+function Get-SmokeStopList {
+    # What Stop-SmokeProcessTree may end: the root, then the rows the checked walk
+    # found below it. Nothing else is ever on this list.
+    param([object[]]$Processes = @(), [int]$RootPid, [long]$NotBeforeTicks = 0, $Refused = $null, $Unknown = $null)
+    $tree = Get-SmokeTreePids -Processes $Processes -RootPid $RootPid -NotBeforeTicks $NotBeforeTicks -Refused $Refused -Unknown $Unknown
+    $stops = @([pscustomobject]@{ ProcessId = $RootPid; Name = "root" })
+    foreach ($row in $Processes) {
+        $id = [int]$row.ProcessId
+        if ($id -ne $RootPid -and $tree.Contains($id)) { $stops += [pscustomobject]@{ ProcessId = $id; Name = [string]$row.Name } }
     }
-    return ($lines.ToArray() -join [Environment]::NewLine)
+    return $stops
 }
 
 function Resolve-SmokeListenerCheck {
     # The production-launch check: no process in the app's tree may listen on TCP.
     # It passes only when both queries answered and the process list contains the
-    # app itself. "Could not look" is never "nothing there". Refused lists the rows
-    # the tree walk did not count (a reused pid); Detail says, for a failed check,
-    # how each listening process came to be counted in the tree.
+    # app itself. "Could not look" is never "nothing there": a row whose creation
+    # time is missing fails the check. Refused lists the rows the walk did not count.
     param(
         $Snapshot,
         $Listeners,
         [int]$RootPid
     )
-    $check = [pscustomobject]@{ Passed = $false; Reason = ""; Owned = @(); TreePids = @(); Refused = @(); Detail = "" }
+    $check = [pscustomobject]@{ Passed = $false; Reason = ""; Owned = @(); Refused = @() }
     if ($null -eq $Snapshot -or -not $Snapshot.Ok) {
         $check.Reason = "cannot tell which processes belong to the app: " + $(if ($null -eq $Snapshot) { "no process query result" } else { $Snapshot.Reason })
         return $check
@@ -406,16 +398,18 @@ function Resolve-SmokeListenerCheck {
         return $check
     }
     $refused = New-Object System.Collections.Generic.List[string]
-    $tree = Get-SmokeTreePids -Processes $Snapshot.Rows -RootPid $RootPid -Refused $refused
-    $check.TreePids = @($tree)
-    $check.Refused = $refused.ToArray()
+    $unknown = New-Object System.Collections.Generic.List[string]
+    $tree = Get-SmokeTreePids -Processes $Snapshot.Rows -RootPid $RootPid -Refused $refused -Unknown $unknown
+    $check.Refused = $refused.ToArray() + $unknown.ToArray()
+    if ($unknown.Count -gt 0) {
+        $check.Reason = "cannot tell which processes belong to the app: " + ($unknown.ToArray() -join "; ")
+        return $check
+    }
     $owned = @($Listeners.Rows | Where-Object { $tree.Contains([int]$_.OwningProcess) })
     $check.Owned = $owned
     if ($owned.Count -gt 0) {
         $described = @($owned | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort) (pid $($_.OwningProcess))" }) -join ", "
         $check.Reason = "listening TCP socket(s) in the app's process tree: $described"
-        $ownerPids = @($owned | ForEach-Object { [int]$_.OwningProcess } | Select-Object -Unique -First 6)
-        $check.Detail = Get-SmokeParentChains -Processes $Snapshot.Rows -Pids $ownerPids -RootPid $RootPid
         return $check
     }
     $check.Passed = $true
@@ -689,22 +683,57 @@ function Write-SmokeEvidence {
 }
 
 function Stop-SmokeProcessTree {
-    # taskkill /F /T on the root, run as a bounded child; then the old 5 s check.
+    # Ends the root and the processes Get-SmokeStopList found below it, one by one,
+    # root first. TimeoutSeconds: three quarters for the process list, one quarter
+    # for the processes to be gone. A pid that went to another process after the
+    # list was taken is left alone. The list and every outcome are printed and noted
+    # in stops.txt; Problems receives what could not be listed, told or ended.
     param(
         [int]$RootPid,
-        [double]$TimeoutSeconds = 15
+        [long]$NotBeforeTicks = 0,
+        [double]$TimeoutSeconds = 15,
+        [System.Collections.Generic.List[string]]$Problems = (New-Object System.Collections.Generic.List[string])
     )
     if ($RootPid -le 0) { return }
-    $kill = Invoke-SmokeBoundedProcess -Name "taskkill" -FilePath "taskkill.exe" -ArgumentList @("/F", "/T", "/PID", "$RootPid") -TimeoutSeconds $TimeoutSeconds
-    if ($kill.Problem) {
-        Add-SmokeEvidenceNote "taskkill for the tree of pid $RootPid $($kill.Problem)"
+    $record = {
+        param([string]$Text, [bool]$IsProblem = $false)
+        Write-Host "SMOKE_STOP: tree of pid ${RootPid}: $Text"
+        Add-SmokeEvidenceNote -Text "tree of pid ${RootPid}: $Text" -File "stops.txt"
+        if ($IsProblem) { $Problems.Add($Text) }
     }
-    $deadline = [DateTime]::UtcNow.AddSeconds(5)
-    while ([DateTime]::UtcNow -lt $deadline) {
-        if (-not (Get-Process -Id $RootPid -ErrorAction SilentlyContinue)) { return }
-        Start-Sleep -Milliseconds 100
+    $snapshot = Get-SmokeProcessSnapshot -TimeoutSeconds ([math]::Max(1, [math]::Floor($TimeoutSeconds * 0.75)))
+    $listedTicks = [DateTime]::UtcNow.Ticks
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds * 0.25)
+    $rows = @()
+    if ($snapshot.Ok) { $rows = @($snapshot.Rows) } else { & $record "only pid $RootPid itself is ended, the processes below it could not be listed: $($snapshot.Reason)" $true }
+    $refused = New-Object System.Collections.Generic.List[string]
+    $unknown = New-Object System.Collections.Generic.List[string]
+    $stops = @(Get-SmokeStopList -Processes $rows -RootPid $RootPid -NotBeforeTicks $NotBeforeTicks -Refused $refused -Unknown $unknown)
+    foreach ($line in $refused) { Write-Host "SMOKE_TREE_REFUSED: $line" }
+    foreach ($line in $unknown) { & $record "not ended: $line" $true }
+    & $record ("ending " + (@($stops | ForEach-Object { "pid $($_.ProcessId) ($($_.Name))" }) -join ", "))
+    foreach ($stop in $stops) {
+        $outcome, $failed, $note = "already gone", $false, ""
+        try {
+            $process = Get-Process -Id $stop.ProcessId -ErrorAction SilentlyContinue
+            if ($null -ne $process -and $snapshot.Ok -and $process.StartTime.ToUniversalTime().Ticks -gt $listedTicks) {
+                $outcome = "left alone: the pid now belongs to another process (started $($process.StartTime.ToUniversalTime().ToString('o')), list taken $(Format-SmokeTicks $listedTicks))"
+            } elseif ($null -ne $process) {
+                # A process that is already ending refuses the kill. What counts is
+                # that it is gone before the deadline.
+                try { $process.Kill() } catch { $note = " (the kill reported: $($_.Exception.Message))" }
+                $waitMs = [int][math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+                $failed = -not $process.WaitForExit($waitMs)
+                $outcome = $(if ($failed) { "still alive $waitMs ms after the kill" } else { "ended" }) + $note
+            }
+        } catch {
+            $message = $_.Exception.Message
+            while ((Get-Process -Id $stop.ProcessId -ErrorAction SilentlyContinue) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+            $failed = [bool](Get-Process -Id $stop.ProcessId -ErrorAction SilentlyContinue)
+            if ($failed) { $outcome = "not ended: $message" }
+        }
+        & $record "pid $($stop.ProcessId) ($($stop.Name)): $outcome" $failed
     }
-    Stop-Process -Id $RootPid -Force -ErrorAction SilentlyContinue
 }
 
 function Wait-SmokeChild {

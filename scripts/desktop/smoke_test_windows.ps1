@@ -48,37 +48,12 @@ function Assert-SmokeBoundsHeld {
 }
 
 function Stop-AppTree {
+    # Ends the app and its checked tree one by one (windows_smoke_evidence.ps1). What
+    # could not be listed, told or ended means this run cannot end as passed.
     param([int]$RootPid)
-    if ($RootPid -le 0) { return }
-    $treePids = New-Object System.Collections.Generic.HashSet[int]
-    [void]$treePids.Add($RootPid)
-    $snapshot = Get-SmokeProcessSnapshot -TimeoutSeconds 30
-    if ($snapshot.Ok) {
-        # Only processes created no earlier than their parent count as its children:
-        # a reused pid must never put another program's processes on this list.
-        $refused = New-Object System.Collections.Generic.List[string]
-        $treePids = Get-SmokeTreePids -Processes $snapshot.Rows -RootPid $RootPid -NotBeforeTicks $SmokeStartedTicks -Refused $refused
-        foreach ($line in $refused) { Write-Host "SMOKE_TREE_REFUSED: $line" }
-    } else {
-        Add-SmokeBoundProblem "stopping the tree of pid ${RootPid}: $($snapshot.Reason)"
-    }
-    $kill = Invoke-SmokeBoundedProcess -Name "taskkill" -FilePath "taskkill.exe" -ArgumentList @("/F", "/T", "/PID", "$RootPid") -TimeoutSeconds 30
-    if ($kill.Problem) {
-        Add-SmokeBoundProblem "stopping the tree of pid ${RootPid}: taskkill $($kill.Problem)"
-    }
-    foreach ($pidToStop in $treePids) {
-        Stop-Process -Id $pidToStop -Force -ErrorAction SilentlyContinue
-    }
-    $waitDeadline = [DateTime]::UtcNow.AddSeconds(10)
-    $alive = @()
-    while ([DateTime]::UtcNow -lt $waitDeadline) {
-        $alive = @($treePids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
-        if ($alive.Count -eq 0) { break }
-        Start-Sleep -Milliseconds 200
-    }
-    if ($alive.Count -gt 0) {
-        Add-SmokeBoundProblem "stopping the tree of pid ${RootPid}: still alive after 10 s: $($alive -join ', ')"
-    }
+    $problems = New-Object System.Collections.Generic.List[string]
+    Stop-SmokeProcessTree -RootPid $RootPid -NotBeforeTicks $SmokeStartedTicks -TimeoutSeconds 40 -Problems $problems
+    foreach ($problem in $problems) { Add-SmokeBoundProblem "stopping the tree of pid ${RootPid}: $problem" }
 }
 
 if (-not (Test-Path $AppExe)) {
@@ -145,11 +120,6 @@ $prodCheck = Resolve-SmokeListenerCheck -Snapshot $prodSnapshot -Listeners $prod
 foreach ($line in @($prodCheck.Refused)) { Write-Host "SMOKE_TREE_REFUSED: $line" }
 if (-not $prodCheck.Passed) {
     Add-SmokeEvidenceNote "production launch listener check failed: $($prodCheck.Reason)"
-    if ($prodCheck.Detail) {
-        Write-Host "How each listening process was counted in the app's tree:"
-        Write-Host $prodCheck.Detail
-        Add-SmokeEvidenceNote "production launch listener check, parents of the listening processes: $($prodCheck.Detail)"
-    }
     Stop-AppTree $prodProc.Id
     if (@($prodCheck.Owned).Count -gt 0) { $prodCheck.Owned | Format-Table -AutoSize }
     Write-Error "Security failure: the listening-socket check of the normal launch did not pass: $($prodCheck.Reason)"

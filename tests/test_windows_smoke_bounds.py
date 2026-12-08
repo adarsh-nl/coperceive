@@ -92,7 +92,13 @@ def test_no_limit_that_existed_before_was_changed() -> None:
     for loop_head, _, _ in POLLS:
         assert loop_head in smoke, loop_head
     assert smoke.count("for ($i = 0; $i -lt 120") == 2
-    assert smoke.count("Start-Sleep -Milliseconds 200") == 4
+    # Three of the four 200 ms pauses are left: the fourth was the 10 s wait for a
+    # stopped tree to be gone, which is now a quarter of the stop's 40 s.
+    assert smoke.count("Start-Sleep -Milliseconds 200") == 3
+    assert "-NotBeforeTicks $SmokeStartedTicks -TimeoutSeconds 40 -Problems $problems" in smoke
+    stop_limits = HELPERS.read_text(encoding="utf-8")
+    assert "[math]::Floor($TimeoutSeconds * 0.75)" in stop_limits
+    assert "$deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds * 0.25)" in stop_limits
     assert smoke.count("Start-Sleep -Milliseconds 250") == 3
     assert smoke.count("Start-Sleep -Milliseconds 500") == 4
 
@@ -219,10 +225,7 @@ def test_calls_that_can_block_run_in_a_child_process() -> None:
         if "Get-ChildItem" in line and "-Recurse" in line:
             in_collector = collectors_start < index < collectors_end
             assert in_collector or "'" in line[: line.index("Get-ChildItem")], line
-    helpers = HELPERS.read_text(encoding="utf-8")
-    assert '-FilePath "taskkill.exe" -ArgumentList @("/F", "/T", "/PID", "$RootPid")' in helpers
     smoke = SMOKE.read_text(encoding="utf-8")
-    assert '-FilePath "taskkill.exe" -ArgumentList @("/F", "/T", "/PID", "$RootPid")' in smoke
     assert 'Invoke-SmokeBoundedProcess -Name "bundled Python --version" -FilePath $pyExe' in smoke
     # Requests stay in the smoke script's process, each with both of its limits.
     assert '$PSDefaultParameterValues["Invoke-RestMethod:OperationTimeoutSeconds"] = 10\n' in smoke
@@ -270,20 +273,27 @@ def test_a_reused_pid_does_not_join_the_process_tree() -> None:
     assert '@{ Name = "Created"; Expression = {' in helpers
     walk = helpers[helpers.index("function Get-SmokeTreePids") :]
     walk = walk[: walk.index("\nfunction ")]
-    # A row joins only when it is no older than its parent; an unknown time never joins.
-    assert "if ($floor -le 0 -or $childCreated -le 0 -or $childCreated -lt $floor) {" in walk
+    # A row joins only when it is no older than its parent; an unknown time never
+    # joins and is reported apart, as "cannot tell".
+    unknown = walk.index("if ($floor -le 0 -or $childCreated -le 0) {")
+    older = walk.index("if ($childCreated -lt $floor) {")
+    assert unknown < walk.index("$Unknown.Add(") < older < walk.index("$Refused.Add(")
+    assert older < walk.index("[void]$tree.Add($childId)")
     assert "if ($floor -le 0) { $floor = $NotBeforeTicks }" in walk
 
     # The listener check, the tree stop and the watchdog all use that one walk.
     resolve = helpers[helpers.index("function Resolve-SmokeListenerCheck") :]
     resolve = resolve[: resolve.index("\nfunction ")]
     walk_call = "Get-SmokeTreePids -Processes $Snapshot.Rows -RootPid $RootPid -Refused $refused"
-    assert walk_call in resolve
-    assert "$check.Detail = Get-SmokeParentChains " in resolve
+    assert walk_call + " -Unknown $unknown" in resolve
+    # "Cannot tell" fails the check before any socket is looked at.
+    cannot_tell = resolve.index("if ($unknown.Count -gt 0) {")
+    assert cannot_tell < resolve.index("$owned = ") < resolve.index("$check.Passed = $true")
+    assert "cannot tell which processes belong to the app" in resolve[cannot_tell:]
     smoke = SMOKE.read_text(encoding="utf-8")
     stop = smoke[smoke.index("function Stop-AppTree {") :]
     stop = stop[: stop.index("\n}\n")]
-    assert "-NotBeforeTicks $SmokeStartedTicks -Refused $refused" in stop
+    assert "Stop-SmokeProcessTree -RootPid $RootPid -NotBeforeTicks $SmokeStartedTicks " in stop
     started = smoke.index("$SmokeStartedTicks = [DateTime]::UtcNow.Ticks")
     assert started < smoke.index("Test-Path $AppExe")
     watchdog = WATCHDOG.read_text(encoding="utf-8")
@@ -296,11 +306,62 @@ def test_a_reused_pid_does_not_join_the_process_tree() -> None:
     for case in (
         'if ($reuseList -ne "100,200") {',
         "sockets of an older program that only shares a parent pid failed the listener check",
-        "the refused joins were not reported",
+        "the refused join was not reported",
         "a listening socket of a real child passed the listener check",
-        "the failed check does not say how the listening process was counted",
+        "a row without a creation time passed the listener check",
+        "a row without a creation time outside the tree failed the listener check",
         'if ($orphanList -ne "100,200") {',
         'if ($bareList -ne "100") {',
+    ):
+        assert case in selftest, case
+
+
+def test_no_process_tree_is_ended_as_a_tree() -> None:
+    """Only pids of the creation-time-checked stop list are ended, one by one."""
+    step = _step(_windows_job(), SMOKE_STEP)
+    scripts = (SMOKE, HELPERS, WATCHDOG, SELFTEST)
+    for line in step.splitlines() + [line for path in scripts for line in _code_lines(path)]:
+        assert "taskkill" not in line.lower(), line
+        assert "Kill($true)" not in line, line
+        assert "Stop-Process" not in line, line
+    helpers = HELPERS.read_text(encoding="utf-8")
+    listing = helpers[helpers.index("function Get-SmokeStopList {") :]
+    listing = listing[: listing.index("\nfunction ")]
+    # The list is the root and rows of the checked walk, nothing else.
+    assert "$tree = Get-SmokeTreePids -Processes $Processes -RootPid $RootPid " in listing
+    assert "if ($id -ne $RootPid -and $tree.Contains($id)) { $stops += " in listing
+    assert listing.count("$stops ") == 2 and listing.count("$stops += ") == 1
+    ender = helpers[helpers.index("function Stop-SmokeProcessTree {") :]
+    ender = ender[: ender.index("\nfunction ")]
+    # The stop takes its pids only from that list, and ends each on its own.
+    assert "$stops = @(Get-SmokeStopList -Processes $rows -RootPid $RootPid " in ender
+    loop = ender.index("foreach ($stop in $stops) {")
+    assert ender.count(".Kill()") == 1 and ender.index("$process.Kill()") > loop
+    assert "$process = Get-Process -Id $stop.ProcessId " in ender[loop:]
+    # The list is recorded before the first process is ended, each outcome after it.
+    assert ender.index('& $record ("ending "') < loop
+    assert '& $record "pid $($stop.ProcessId) ($($stop.Name)): $outcome" $failed' in ender[loop:]
+    assert 'Add-SmokeEvidenceNote -Text "tree of pid ${RootPid}: $Text" -File "stops.txt"' in ender
+    # A pid that went to another process after the list was taken is left alone.
+    assert "$process.StartTime.ToUniversalTime().Ticks -gt $listedTicks" in ender[loop:]
+    # A bounded child that hits its limit is ended alone.
+    bounded = helpers[helpers.index("function Invoke-SmokeBoundedProcess {") :]
+    bounded = bounded[: bounded.index("\nfunction ")]
+    assert "try { $proc.Kill() } catch { }" in bounded
+    # The watchdog ends the processes of its own checked list, then the step.
+    watchdog = WATCHDOG.read_text(encoding="utf-8")
+    assert watchdog.count(".Kill()") == 2
+    assert "$process.StartTime -ne $victim.Started" in watchdog
+
+    selftest = SELFTEST.read_text(encoding="utf-8")
+    for case in (
+        "stopping a real parent and child reported",
+        "the child of the fake hung child (pid $grandPid) survived the stop",
+        "was not recorded as ended in stops.txt",
+        "the stop list of the made-up app is '$stopList', expected '100,200'",
+        "which is not in the checked tree",
+        "the stop list with a row without a creation time is '$unknownList', expected '100,200'",
+        "the stop list did not report the row without a creation time",
     ):
         assert case in selftest, case
 
@@ -313,8 +374,14 @@ def test_a_bounded_call_that_did_not_answer_cannot_end_as_passed() -> None:
     assert smoke.count("\nAssert-SmokeBoundsHeld ") == 4
     stop = smoke[smoke.index("function Stop-AppTree {") :]
     stop = stop[: stop.index("\n}\n")]
-    assert stop.count("Add-SmokeBoundProblem ") == 3
-    assert "still alive after 10 s" in stop
+    assert "-Problems $problems" in stop
+    assert 'foreach ($problem in $problems) { Add-SmokeBoundProblem "stopping the tree of ' in stop
+    helpers = HELPERS.read_text(encoding="utf-8")
+    ender = helpers[helpers.index("function Stop-SmokeProcessTree {") :]
+    ender = ender[: ender.index("\nfunction ")]
+    for problem in ("could not be listed", '"not ended: $line" $true', "still alive $waitMs ms"):
+        assert problem in ender, problem
+    assert "if ($IsProblem) { $Problems.Add($Text) }" in ender
     capture = smoke[smoke.index("function Capture-ScreenShot(") :]
     capture = capture[: capture.index("\n}\n")]
     assert "if ($shot.TimedOut) {\n        Add-SmokeBoundProblem " in capture
@@ -375,7 +442,9 @@ def test_the_evidence_still_leaves_through_the_two_upload_steps() -> None:
     # Only .txt files in the evidence folder and .png files in the screenshot folder.
     evidence_names = r'Join-Path \$OutDir \("evidence-" \+ \$stamp \+ "(\.\w+)"\)'
     assert re.findall(evidence_names, helpers) == [".txt"]
-    assert 'Join-Path $dir "deadlines.txt"' in helpers
+    assert '[string]$File = "deadlines.txt"' in helpers
+    assert "(Join-Path $dir $File)" in helpers
+    assert helpers.count('-File "') == 1 and '-File "stops.txt"' in helpers
     assert 'Join-Path $outDir ("watchdog-" + $stamp + ".txt")' in watchdog
     assert 'Join-Path $ScreenshotDir ("watchdog-" + $stamp + ".png")' in watchdog
     assert 'Join-Path $env:RUNNER_TEMP "windows-smoke-evidence"' in helpers
