@@ -7,14 +7,17 @@ FOLD-02: the bearer token and CSRF header apply to every ``/api`` route whatever
 own port. FOLD-08: ``jobs.sqlite`` is never opened through a symbolic link.
 FOLD-09: the Rerun export name passes the same check as every other export.
 And ``--token-file`` must be a regular file the current user owns.
+``--port-file`` reports the port of the socket the server already holds.
 """
 
 from __future__ import annotations
 
 import contextlib
 import os
+import re
 import socket
 import sqlite3
+import stat
 import threading
 import time
 from collections.abc import Generator
@@ -577,6 +580,164 @@ def test_token_file_the_desktop_writes_is_accepted(tmp_path: Path) -> None:
     assert _resolve(token_file) == "0123456789abcdef0123456789abcdef"
     token_file.chmod(0o400)
     assert _resolve(token_file) == "0123456789abcdef0123456789abcdef"
+
+
+# --port-file --------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _serve_with_port_file(
+    monkeypatch: pytest.MonkeyPatch, root: Path, port_file: Path
+) -> Generator[uvicorn.Server]:
+    """``serve.run`` with ``--port 0 --port-file`` on a thread, as the desktop app starts it."""
+    servers: list[uvicorn.Server] = []
+
+    class RecordedServer(uvicorn.Server):
+        def __init__(self, config: uvicorn.Config) -> None:
+            super().__init__(config)
+            servers.append(self)
+
+    monkeypatch.setattr(serve.uvicorn, "Server", RecordedServer)
+
+    def target() -> None:
+        serve.run(
+            host="127.0.0.1",
+            port=0,
+            root=str(root),
+            token=TOKEN,
+            root_path="",
+            port_file=str(port_file),
+        )
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 15
+    while not (servers and servers[0].started) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert servers and servers[0].started, "the server did not start"
+    try:
+        yield servers[0]
+    finally:
+        servers[0].should_exit = True
+        thread.join(timeout=10)
+
+
+def test_port_file_names_the_port_the_server_listens_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root_with_notes(tmp_path)
+    report_dir = tmp_path / "report"
+    report_dir.mkdir()
+    port_file = report_dir / "port.txt"
+    with _serve_with_port_file(monkeypatch, root, port_file) as server:
+        text = port_file.read_text(encoding="ascii")
+        found = re.fullmatch(r"port=([1-9][0-9]{0,4})\n", text)
+        assert found is not None, text
+        port = int(found.group(1))
+        # The reported port is the one of the socket the server serves on.
+        listening = [sock.getsockname()[1] for srv in server.servers for sock in srv.sockets]
+        assert listening == [port]
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=10) as http:
+            assert http.get("/api/health", headers=BEARER).status_code == 200
+            assert http.get("/api/health").status_code == 401
+        # Only the report is left in its directory: no temporary file.
+        assert [entry.name for entry in report_dir.iterdir()] == ["port.txt"]
+        if os.name == "posix":
+            assert stat.S_IMODE(port_file.stat().st_mode) == 0o600
+
+
+def test_port_file_is_complete_before_the_server_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The socket is bound and listening when the report is written, and stays the same one."""
+    root = _root_with_notes(tmp_path)
+    port_file = tmp_path / "port.txt"
+    seen: dict[str, Any] = {}
+
+    class NeverStarted(uvicorn.Server):
+        def run(self, sockets: list[socket.socket] | None = None) -> None:
+            assert sockets is not None and len(sockets) == 1
+            seen["report"] = port_file.read_text(encoding="ascii")
+            seen["socket"] = sockets[0]
+            seen["bound"] = sockets[0].getsockname()[1]
+            # Listening already: a client connects before any request is served.
+            with socket.create_connection(("127.0.0.1", seen["bound"]), timeout=5):
+                seen["connected"] = True
+
+    monkeypatch.setattr(serve.uvicorn, "Server", NeverStarted)
+    with pytest.raises(SystemExit) as exc:
+        serve.run(
+            host="127.0.0.1",
+            port=0,
+            root=str(root),
+            token=TOKEN,
+            root_path="",
+            port_file=str(port_file),
+        )
+    # A server that did not start is an error, as with uvicorn.run.
+    assert exc.value.code == 3
+    assert seen["report"] == f"port={seen['bound']}\n"
+    assert seen["connected"] is True
+    # The socket is closed on the way out.
+    assert seen["socket"].fileno() == -1
+
+
+def test_no_port_file_without_the_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without --port-file nothing changes: uvicorn.run binds the given port itself."""
+    root = _root_with_notes(tmp_path)
+
+    def no_server(*_: Any, **__: Any) -> None:
+        raise AssertionError("uvicorn.Server must not be used without --port-file")
+
+    monkeypatch.setattr(serve.uvicorn, "Server", no_server)
+    monkeypatch.setenv("COPERCEIVE_TOKEN", TOKEN)
+    _, options = _capture_serve(monkeypatch, ["serve", "--root", str(root), "--port", "8731"])
+    assert options == {"host": "127.0.0.1", "port": 8731, "root_path": ""}
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["root"]
+
+
+def test_port_file_flag_reaches_serve_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _root_with_notes(tmp_path)
+    port_file = tmp_path / "port.txt"
+    captured: dict[str, Any] = {}
+
+    def fake_run(**kwargs: Any) -> None:
+        captured.update(kwargs)
+
+    monkeypatch.setattr(serve, "run", fake_run)
+    monkeypatch.setenv("COPERCEIVE_TOKEN", TOKEN)
+    main(["serve", "--root", str(root), "--port", "0", "--port-file", str(port_file)])
+    assert captured["port"] == 0
+    assert captured["token"] == TOKEN
+    assert captured["port_file"] == str(port_file)
+
+
+def test_port_file_in_a_missing_directory_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _root_with_notes(tmp_path)
+
+    def must_not_run(**_: Any) -> None:
+        pytest.fail("the server must not start")
+
+    monkeypatch.setattr(serve, "run", must_not_run)
+    with pytest.raises(SystemExit) as exc:
+        main(["serve", "--root", str(root), "--port-file", str(tmp_path / "gone" / "port.txt")])
+    assert exc.value.code == 2
+    assert "its directory does not exist" in capsys.readouterr().err
+
+
+@posix_only
+def test_port_file_replaces_a_symbolic_link_instead_of_writing_through_it(tmp_path: Path) -> None:
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me\n", encoding="utf-8")
+    port_file = tmp_path / "port.txt"
+    port_file.symlink_to(victim)
+    write: Any = serve._write_port_file  # pyright: ignore[reportPrivateUsage]
+    write(port_file, 43210)
+    assert victim.read_text(encoding="utf-8") == "keep me\n"
+    assert not port_file.is_symlink()
+    assert port_file.read_text(encoding="ascii") == "port=43210\n"
 
 
 def test_jobs_database_path_check_ignores_windows_case_and_separators() -> None:

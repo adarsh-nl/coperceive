@@ -180,6 +180,14 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="Serve the local web app.")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8731)
+    serve.add_argument(
+        "--port-file",
+        default=None,
+        metavar="PATH",
+        help="Write the port the server listens on to this file, as the one line "
+        "port=<n>, before the first request is answered. With --port 0 the system picks "
+        "a free port and this file is how the caller learns it. The directory must exist.",
+    )
     serve.add_argument("--root", required=True, help="Directory the server is allowed to touch.")
     serve.add_argument(
         "--token",
@@ -1447,6 +1455,9 @@ def _serve(args: argparse.Namespace) -> None:
     if args.static is not None and not (Path(args.static) / "index.html").is_file():
         print(f"--static {args.static} has no index.html", file=sys.stderr)
         raise SystemExit(2)
+    if args.port_file is not None and not Path(args.port_file).parent.is_dir():
+        print(f"--port-file {args.port_file}: its directory does not exist", file=sys.stderr)
+        raise SystemExit(2)
     for media in args.media_root:
         if not Path(media).is_dir():
             print(f"--media-root {media} is not a directory", file=sys.stderr)
@@ -1488,6 +1499,7 @@ def _serve(args: argparse.Namespace) -> None:
         remote_cache_bytes=args.remote_cache_bytes,
         bundle_info=args.bundle_info,
         heartbeat_file=args.heartbeat_file,
+        port_file=args.port_file,
     )
 
 
