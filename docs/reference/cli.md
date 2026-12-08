@@ -176,16 +176,20 @@ options:
 ## `coperceive serve`
 
 ```text
-usage: coperceive serve [-h] [--host HOST] [--port PORT] --root ROOT [--token TOKEN] [--token-file
-       PATH] [--root-path ROOT_PATH] [--maps MAPS] [--predictions PREDICTIONS] [--static STATIC]
-       [--media-root DIR] [--allow-origin ALLOW_ORIGIN] [--bundle-info PATH] [--remote-stream-argv
-       REMOTE_STREAM_ARGV] [--remote-cache-dir REMOTE_CACHE_DIR] [--remote-cache-bytes
-       REMOTE_CACHE_BYTES] [--heartbeat-file PATH]
+usage: coperceive serve [-h] [--host HOST] [--port PORT] [--port-file PATH] --root ROOT [--token
+       TOKEN] [--token-file PATH] [--root-path ROOT_PATH] [--maps MAPS] [--predictions PREDICTIONS]
+       [--static STATIC] [--media-root DIR] [--allow-origin ALLOW_ORIGIN] [--bundle-info PATH]
+       [--remote-stream-argv REMOTE_STREAM_ARGV] [--remote-cache-dir REMOTE_CACHE_DIR]
+       [--remote-cache-bytes REMOTE_CACHE_BYTES] [--heartbeat-file PATH]
 
 options:
   -h, --help  show this help message and exit
   --host HOST
   --port PORT
+  --port-file PATH  Write the port the server listens on to this file, as the one line
+                        port=<n>, before the first request is answered. With --port 0 the system
+                        picks a free port and this file is how the caller learns it. The directory
+                        must exist.
   --root ROOT  Directory the server is allowed to touch.
   --token TOKEN  Bearer token (deprecated for security; use COPERCEIVE_TOKEN or --token-
                         file).
