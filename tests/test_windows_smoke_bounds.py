@@ -296,6 +296,12 @@ def test_a_reused_pid_does_not_join_the_process_tree() -> None:
     assert "Stop-SmokeProcessTree -RootPid $RootPid -NotBeforeTicks $SmokeStartedTicks " in stop
     started = smoke.index("$SmokeStartedTicks = [DateTime]::UtcNow.Ticks")
     assert started < smoke.index("Test-Path $AppExe")
+    # The tree text of the watchdog's evidence follows the same rule, so a loop of
+    # parent pids cannot hide the step's tree.
+    tree_text = helpers[helpers.index("function Format-SmokeProcessTree") :]
+    tree_text = tree_text[: tree_text.index("\nfunction ")]
+    assert "-and $created.ContainsKey($parentId) -and -not ($created[$id] -gt 0 " in tree_text
+    assert "-and $created[$id] -lt $created[$parentId])) { $key = $parentId }" in tree_text
     watchdog = WATCHDOG.read_text(encoding="utf-8")
     assert "Created = [long]$startTime.ToUniversalTime().Ticks" in watchdog
     assert "Get-SmokeTreePids -Processes $treeRows -RootPid $TargetPid" in watchdog
@@ -312,6 +318,7 @@ def test_a_reused_pid_does_not_join_the_process_tree() -> None:
         "a row without a creation time outside the tree failed the listener check",
         'if ($orphanList -ne "100,200") {',
         'if ($bareList -ne "100") {',
+        "the process tree of a loop of parent pids reads",
     ):
         assert case in selftest, case
 

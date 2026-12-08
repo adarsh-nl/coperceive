@@ -320,6 +320,18 @@ try {
     $bareList = Get-TreeText -Tree $bareTree
     if ($bareList -ne "100") { throw "the tree of an ended app without a start time is '$bareList', expected '100'" }
 
+    # A reused pid can close a loop of parent pids: here the oldest process names
+    # the newest as its parent. The tree text must still show every process, with
+    # the oldest as a root (CI run 48054473581: the step's tree was missing).
+    $loopRows = @(
+        [pscustomobject]@{ ProcessId = 10; ParentProcessId = 30; Name = "old-root"; Created = 100 }
+        [pscustomobject]@{ ProcessId = 20; ParentProcessId = 10; Name = "step"; Created = 200 }
+        [pscustomobject]@{ ProcessId = 30; ParentProcessId = 20; Name = "step-child"; Created = 300 }
+    )
+    $loopText = Format-SmokeProcessTree -Processes $loopRows -Marked @(20, 30)
+    $loopExpected = @("10 old-root", "  20 step   <== in the step's tree", "    30 step-child   <== in the step's tree") -join [Environment]::NewLine
+    if ($loopText -ne $loopExpected) { throw "the process tree of a loop of parent pids reads '$loopText'" }
+
     $noteDir = Join-Path $standInRoot "notes"
     Add-SmokeEvidenceNote -Text "self-test: $($afterTimeout.Reason)" -OutDir $noteDir
     if ((Read-SmokeTextFile (Join-Path $noteDir "deadlines.txt")) -notmatch "timed out") { throw "the reason of a failed check was not written to the evidence folder" }

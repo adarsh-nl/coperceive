@@ -422,14 +422,15 @@ function Format-SmokeProcessTree {
         [object[]]$Processes,
         [int[]]$Marked = @()
     )
-    $ids = New-Object System.Collections.Generic.HashSet[int]
-    foreach ($row in $Processes) { [void]$ids.Add([int]$row.ProcessId) }
+    $created = @{}
+    foreach ($row in $Processes) { $created[[int]$row.ProcessId] = Get-SmokeRowCreated $row }
     $byParent = @{}
     foreach ($row in $Processes) {
         $id = [int]$row.ProcessId
         $parentId = [int]$row.ParentProcessId
         $key = -1
-        if ($parentId -ne $id -and $ids.Contains($parentId)) { $key = $parentId }
+        # A row older than the process that has its parent's pid now is a root (a reused pid).
+        if ($parentId -ne $id -and $created.ContainsKey($parentId) -and -not ($created[$id] -gt 0 -and $created[$parentId] -gt 0 -and $created[$id] -lt $created[$parentId])) { $key = $parentId }
         if (-not $byParent.ContainsKey($key)) { $byParent[$key] = New-Object System.Collections.Generic.List[object] }
         $byParent[$key].Add($row)
     }
