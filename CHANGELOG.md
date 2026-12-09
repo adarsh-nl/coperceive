@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-09
+
+### Added
+- Settings shows the app version, and Coperceive → About Coperceive (Help → About on Windows and Linux) opens an About panel with it (PR #281).
+- Settings → Viewer has **Theme** (System/Light/Dark), **Camera view** (Last used, or a fixed starting view) and **Point size** (1–4 px, default 2 px). Every value in Settings → General, Viewer, Datasets and Updates shows its default, unit and a one-line hint, and each section has **Reset to defaults**; the local library folder is never reset (PR #249).
+- Cluster datasets: the app warns, without blocking, when the cluster's coperceive is older than the app, unversioned or unreadable, and shows the update command for that install (PR #282).
+- A built-in manifest for the V2X-Real dataset. Its conventions are taken from the authors' loader code and are not yet checked against an extracted release; see the dataset page (PR #225).
+- OpenCOOD runs record `eval_noise: "none"` and the checkpoint's own training noise (`trained_with_noise`) in `run.json`, and the viewer labels a run of a noise-trained checkpoint (PR #270).
+- `coperceive serve --port-file PATH` writes the port the server listens on to a file; with `--port 0` the system picks a free port (PR #287).
+
+### Changed
+- **macOS: Apple Silicon only.** v0.1.3 ships for Apple Silicon Macs, Windows x64 and Linux x64. On an Intel Mac, v0.1.2 shows "Coperceive v0.1.2 is the last version for Intel Macs." when you check for updates (PR #237).
+- Browse data on a cluster lists one folder at a time, accepts a typed or pasted path, shows progress with Cancel, and keeps working when one folder is slow or fails (PR #282).
+- Cluster dataset indexing shows its progress instead of failing at a fixed 120 s, and coperceive's cluster commands start faster (PR #282).
+- Colour by Agent gives each agent its own colour (8 colour-blind-safe colours, grey beyond eight), the same for points, boxes, legend and radar. The chase view follows the vehicle's heading at a fixed 11.3° pitch (PR #283).
+- After a release is published, the website rebuilds so its download links name the new release (PR #281).
+- OpenCOOD plugin: declares `requires-python >=3.7`, the official OpenCOOD environment (PR #270).
+
+### Fixed
+- **Windows:** the app could stop responding for 10 seconds or more after opening a scene, or while the viewer window was moved or resized, each time it saved its state. Console windows no longer flash when the app saves its state or starts its Python processes (PR #284).
+- The desktop app no longer picks the local server's port ahead of time. The server binds a free port itself and reports it, so another program can no longer take the port in between (PR #288).
+- Chase never keeps another view's camera. At a moment without the vehicle's pose it holds that vehicle's last loaded pose (or looks from behind the scene centre), and the status line says so (PR #283).
+- A theme chosen while a viewer was open could be reset to System by the viewer's next state save (PR #249).
+
+### Security
+- The local server's token, log and port report now live in a new folder for each server that only your account can use, on macOS, Linux and Windows (on Linux, no longer a predictable folder in `/tmp`). On Windows the app does not start its local server if it cannot make that folder private (PR #288).
+
+### Removed
+- macOS Intel (x86_64) builds; v0.1.2 is the last Intel release. Intel Mac users on v0.1.1: download v0.1.2 from the [v0.1.2 release page](https://github.com/adarsh-nl/coperceive/releases/tag/v0.1.2) (PRs #237, #240).
+
 ## [0.1.2] - 2026-12-04
 
 ### Security
@@ -145,10 +175,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `eval compare` says when its runs were evaluated with different configs (PR #165). It only checked that the threshold lists were equal; two runs scored with another range, score threshold, class map or criterion were put side by side and the `b − a` columns carried the config difference with nothing to show it. A `note:` line above the tables now names each key that differs with both values. The comparison is still printed. **Numbers that change:** none. **On the demo run:** no change.
 - A class named `mean` or `mean_model` is refused by `eval run` (PR #165). The `ap` table of `metrics.json` holds one entry per class beside those two keys, so a class with one of those names had its AP overwritten by the mean and was then averaged into `mean_model` as that mean. The scene now fails with a message that names the class. **Numbers that change:** none for any other class name. **On the demo run:** no change.
 - An evaluation config with `criterion: centre` and no `thresholds` is refused (PR #165). It used to take the default `[0.5, 0.7]`, which are IoU values: the run was scored at a centre distance of 0.5 m and 0.7 m, an increasing list the centre rule itself forbids, and the report still read `mAP@0.5` and `mAP@0.7`. **Numbers that change:** none for a config that names its thresholds. **On the demo run:** no change.
-
-### Removed
-- macOS Intel (x86_64) builds are discontinued; v0.1.2 is the last Intel release.
-- Intel Mac users on v0.1.1: download v0.1.2 manually from the [v0.1.2 release page](https://github.com/adarsh-nl/coperceive/releases/tag/v0.1.2).
 
 ## [0.1.1] - 2026-11-19
 
