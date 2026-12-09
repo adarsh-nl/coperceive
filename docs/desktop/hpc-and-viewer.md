@@ -2,6 +2,44 @@
 
 This note summarizes the `v0.1.2` desktop and remote-viewer changes across cluster datasets, geometry conventions, HPC model evaluation, and viewer job leases.
 
+## Changes in v0.1.3
+
+- **Cluster:** Browse lists one folder level at a time and takes a typed path; indexing shows progress; an older coperceive on the cluster is named with its update command. See [Open a dataset on a cluster](../guides/cluster.md#in-the-desktop-app).
+- **Viewer:** one colour per agent, and chase holds the vehicle's last pose. See [View a scene](../guides/view-a-scene.md#colours-and-the-chase-view).
+- **Version:** shown in Settings and in About Coperceive. See [Desktop settings](settings.md#updates).
+- **Local server:** a private folder for each server, below.
+
+### The local server's folder and files
+
+The app starts a small local server whenever it shows data: a local folder, the demo, or a cluster dataset read over SSH. From v0.1.3 each server has its own folder in the temp folder (`$TMPDIR` on macOS, `/tmp` on Linux unless `TMPDIR` is set, `%TEMP%` on Windows):
+
+```text
+coperceive-local-<app process id>-<16 hex digits>/
+    token-<id>.txt    the session's token; keep it private
+    serve-<id>.log    the server's log (start-up messages and one line per request)
+    port-<id>.txt     one line, port=<n>: the port the server listens on
+```
+
+- `<id>` is the folder's 16 hex digits. No file name contains the port any more; read it from `port-<id>.txt`.
+- Only your account can use the folder (mode `0700` on macOS and Linux, an access list with your account alone on Windows).
+- The folder is removed when the server stops: when you open another dataset, close the window or quit.
+- After a start that failed, the log is kept in that folder. One of the app's three ways of starting a server also copies it to the app's log folder, so look in both places. The copy is named `serve-<id>.log` (`~/Library/Logs/Coperceive` on macOS, `~/.local/state/coperceive` on Linux, `%LOCALAPPDATA%\Coperceive\logs` on Windows).
+- Until v0.1.2 the folder was `coperceive-local-<app process id>` with `token-<port>.txt` and `serve-<port>.log`. A script that looked for those names needs the new ones.
+- The server now picks its own free port when it starts ([ADR 0023](../adr/0023-local-server-binds-its-own-port.md)), so the app can no longer lose the port to another program.
+
+### Windows: "the local server does not start" after the folder could not be made private
+
+On Windows the app sets the folder's access list with `icacls`, a program that is part of Windows. If that fails, the server is not started, because the folder would hold the session's token. The message ends with one of these:
+
+| The message ends with | What it means | What to do |
+|---|---|---|
+| `Failed to run icacls: …` | Windows could not start `icacls`. | Check that `C:\Windows\System32` is on `PATH`, then start the app again. |
+| `icacls failed: …` | `icacls` ran and refused. The text after the colon is its own message. | Check that the `USERNAME` variable is your account's name and that the temp folder (`%TEMP%`) is inside your own profile. If `TEMP` points somewhere you may not change permissions, set `TEMP` and `TMP` to a folder in your profile and start the app again. |
+| `icacls check failed: …` | `icacls` could not read the folder's access list back. | The same as for `icacls failed`. |
+| `the sidecar folder: File has loose permissions allowing …` | The folder is still open to Everyone, Users or Authenticated Users. | The same as above: use a temp folder inside your own profile. |
+
+These steps come from reading the code. They have not been tried on a Windows machine with such a set-up.
+
 ## HPC model evaluation
 
 - **Task guide**: see [Evaluate a model on the HPC from the app](../guides/evaluate-on-hpc.md) for the full **Servers → Datasets → New evaluation → Submit this run → Job watch → Run history → Viewer** flow and verbatim error messages.
