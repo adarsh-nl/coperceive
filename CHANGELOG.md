@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-09
+
+### Added
+- Settings shows the app version, and Coperceive → About Coperceive (Help → About on Windows and Linux) opens an About panel with it (PR #281).
+- Settings → Viewer has **Theme** (System/Light/Dark), **Camera view** (Last used, or a fixed starting view) and **Point size** (1–4 px, default 2 px). Every value in Settings → General, Viewer, Datasets and Updates shows its default, unit and a one-line hint, and each section has **Reset to defaults**; the local library folder is never reset (PR #249).
+- Cluster datasets: the app warns, without blocking, when the cluster's coperceive is older than the app, unversioned or unreadable, and shows the update command for that install (PR #282).
+- A built-in manifest for the V2X-Real dataset. Its conventions are taken from the authors' loader code and are not yet checked against an extracted release; see the dataset page (PR #225).
+- OpenCOOD runs record `eval_noise: "none"` and the checkpoint's own training noise (`trained_with_noise`) in `run.json`, and the viewer labels a run of a noise-trained checkpoint (PR #270).
+- `coperceive serve --port-file PATH` writes the port the server listens on to a file; with `--port 0` the system picks a free port (PR #287).
+
+### Changed
+- **macOS: Apple Silicon only.** v0.1.3 ships for Apple Silicon Macs, Windows x64 and Linux x64. On an Intel Mac, v0.1.2 shows "Coperceive v0.1.2 is the last version for Intel Macs." when you check for updates (PR #237).
+- Browse data on a cluster lists one folder at a time, accepts a typed or pasted path, shows progress with Cancel, and keeps working when one folder is slow or fails (PR #282).
+- Cluster dataset indexing shows its progress instead of failing at a fixed 120 s, and coperceive's cluster commands start faster (PR #282).
+- Colour by Agent gives each agent its own colour (8 colour-blind-safe colours, grey beyond eight), the same for points, boxes, legend and radar. The chase view follows the vehicle's heading at a fixed 11.3° pitch (PR #283).
+- After a release is published, the website rebuilds so its download links name the new release (PR #281).
+- OpenCOOD plugin: declares `requires-python >=3.7`, the official OpenCOOD environment (PR #270).
+
+### Fixed
+- **Windows:** the app could stop responding for 10 seconds or more after opening a scene, or while the viewer window was moved or resized, each time it saved its state. Console windows no longer flash when the app saves its state or starts its Python processes (PR #284).
+- The desktop app no longer picks the local server's port ahead of time. The server binds a free port itself and reports it, so another program can no longer take the port in between (PR #288).
+- Chase never keeps another view's camera. At a moment without the vehicle's pose it holds that vehicle's last loaded pose (or looks from behind the scene centre), and the status line says so (PR #283).
+- A theme chosen while a viewer was open could be reset to System by the viewer's next state save (PR #249).
+
+### Security
+- The local server's token, log and port report now live in a new folder for each server that only your account can use, on macOS, Linux and Windows (on Linux, no longer a predictable folder in `/tmp`). On Windows the app does not start its local server if it cannot make that folder private (PR #288).
+
+### Removed
+- macOS Intel (x86_64) builds; v0.1.2 is the last Intel release. Intel Mac users on v0.1.1: download v0.1.2 from the [v0.1.2 release page](https://github.com/adarsh-nl/coperceive/releases/tag/v0.1.2) (PRs #237, #240).
+
+## [0.1.2] - 2026-12-04
+
 ### Security
 - Remote viewer: the session file is written as data (SCRIPTS-01, security review #170). The cluster job wrote its session file with an unquoted shell heredoc, so a data-root folder name could set the session's `ip` and `port`, and the login node then sent the session bearer token to that address. The job now writes the file with `json.dump` from separate arguments, 0600, through a temporary file. Session ids must be plain names (no `..`, `/` or spaces), and data roots, media roots, the viewer page folder and the interpreter path may not contain control characters. `start` and `status` use a session file only when its job id and session id match the job just submitted. **Behaviour that changes:** `coperceive remote start --uuid` refuses ids that are not 1–128 of `A-Za-z0-9._-`; the app never passes one.
 - **OpenCOOD checkpoints no longer run code from the archive by default.** The plugin used to parse a checkpoint archive's `config.yaml` with OpenCOOD's own `load_yaml`, which uses PyYAML's full loader and runs `eval(yaml_parser)`. So a crafted archive ran code even with `trust_checkpoint_pickle=false`. The plugin now reads the config itself with a safe loader that still accepts genuine training configs: OpenCOOD's float resolver (`1e-3`), plus `!!python/tuple` and the numpy scalar/dtype/array tags that `yaml.dump` writes, rebuilt as data. It applies `yaml_parser` only as a `load_<name>_params` name looked up in the installed OpenCOOD. Any other `!!python/` tag or `yaml_parser` expression is refused with an error naming `--option trust_checkpoint_pickle=true`, and that option now also lets OpenCOOD's own loader parse such a config. Separately, `torch.load(weights_only=True)` is no longer trusted on torch older than 2.6.0 (CVE-2025-32434). On torch 2.5.1 or older, on a 2.6.0 pre-release, or when the torch version cannot be read, loading weights now needs `trust_checkpoint_pickle=true` or a torch upgrade; on torch 2.6.0 and newer nothing changes. The `loaded:` line in `plugin.log` now records `config_loader=safe` or `config_loader=opencood load_yaml (trusted)`.
@@ -106,6 +138,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **On the demo run:** no number changes.
 
 ### Fixed
+- V2V4Real scenes now prepare: the adapter reads `lidar_pose` as the 4×4 LiDAR-to-world matrix the release stores (nested lists or numpy YAML tags), refuses one that is not rigid or a flat six-value pose with a message naming the file, and adapter manifests gain a `streams.poses.matrix` form (PR #277).
+- A prepare job that ends without completing is now shown as an error in the dataset view, without the success check mark (PR #277).
 - **Linux AppImage:** the bundled Python now starts. The AppImage launcher's `PYTHONHOME`/`PYTHONPATH` broke every Python task (viewer, demo, import, datasets, bundles) with "No module named 'encodings'"; in v0.1.1 the AppImage opened but its local server never became healthy. The app now clears those variables at startup, so ssh (including a `ProxyCommand` that runs Python) and other helpers no longer inherit them. CI and release now launch the AppImage itself, not only the `.deb` (PR #264).
 - **OpenCOOD plugin** runs again in the official OpenCOOD environment (Python 3.7). Every frame used to fail with "'type' object is not subscriptable" (PR #267).
 - **Open predictions** in Job watch and Run history works again: it opens the run in the app's own viewer over SSH (as Datasets → Open does), with no viewer job. It had failed since v0.1.0 with "needs an active remote session". A run with no predictions folder now shows a plain error naming the folder (PR #247).
@@ -141,10 +175,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `eval compare` says when its runs were evaluated with different configs (PR #165). It only checked that the threshold lists were equal; two runs scored with another range, score threshold, class map or criterion were put side by side and the `b − a` columns carried the config difference with nothing to show it. A `note:` line above the tables now names each key that differs with both values. The comparison is still printed. **Numbers that change:** none. **On the demo run:** no change.
 - A class named `mean` or `mean_model` is refused by `eval run` (PR #165). The `ap` table of `metrics.json` holds one entry per class beside those two keys, so a class with one of those names had its AP overwritten by the mean and was then averaged into `mean_model` as that mean. The scene now fails with a message that names the class. **Numbers that change:** none for any other class name. **On the demo run:** no change.
 - An evaluation config with `criterion: centre` and no `thresholds` is refused (PR #165). It used to take the default `[0.5, 0.7]`, which are IoU values: the run was scored at a centre distance of 0.5 m and 0.7 m, an increasing list the centre rule itself forbids, and the report still read `mAP@0.5` and `mAP@0.7`. **Numbers that change:** none for a config that names its thresholds. **On the demo run:** no change.
-
-### Removed
-- macOS Intel (x86_64) builds are discontinued; v0.1.2 is the last Intel release.
-- Intel Mac users on v0.1.1: download v0.1.2 manually from the [v0.1.2 release page](https://github.com/adarsh-nl/coperceive/releases/tag/v0.1.2).
 
 ## [0.1.1] - 2026-11-19
 
