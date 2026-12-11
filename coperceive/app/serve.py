@@ -3,11 +3,51 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
+import socket
+import tempfile
 from pathlib import Path
 
 import uvicorn
 
+from coperceive.app.lease import ViewerLease
 from coperceive.app.server import create_app
+
+
+def _bind(host: str, port: int) -> socket.socket:
+    """A listening TCP socket on ``host``:``port``; port 0 is a port the system picks."""
+    sock = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:
+            # Windows: no other process may bind this port while this socket is open.
+            sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, port))
+        sock.listen()
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+def _write_port_file(path: Path, port: int) -> None:
+    """Write the one line ``port=<n>`` so that a reader sees all of it or no file.
+
+    The line goes to a new file in the same directory (created exclusively, mode
+    0600, so never through a symbolic link) and that file is renamed onto ``path``.
+    """
+    descriptor, temporary = tempfile.mkstemp(prefix=f"{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="ascii", newline="\n") as handle:
+            handle.write(f"port={port}\n")
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
 
 
 def run(
@@ -25,6 +65,9 @@ def run(
     remote_stream_argv: list[str] | None = None,
     remote_cache_dir: str | None = None,
     remote_cache_bytes: int | None = None,
+    bundle_info: str | None = None,
+    heartbeat_file: str | None = None,
+    port_file: str | None = None,
 ) -> None:
     remote = None
     if remote_stream_argv:
@@ -50,8 +93,27 @@ def run(
         # Without a token, only this machine's loopback names on this port may
         # reach the app: a DNS-rebinding page keeps its own Host header.
         loopback_port=port if token is None else None,
+        bundle_info=bundle_info,
+        # The viewer job's lease (remote_serve.sbatch), renewed while in use.
+        lease=None if heartbeat_file is None else ViewerLease(heartbeat_file),
     )
-    uvicorn.run(app, host=host, port=port, root_path=root_path)
+    if port_file is None:
+        uvicorn.run(app, host=host, port=port, root_path=root_path)
+        return
+    # The caller starts this server on port 0 and reads the port from the file. The
+    # socket bound here is the one the server serves on, and it is never closed in
+    # between: no other process can take the port after it was chosen.
+    sock = _bind(host, port)
+    try:
+        _write_port_file(Path(port_file), int(sock.getsockname()[1]))
+        server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, root_path=root_path))
+        with contextlib.suppress(KeyboardInterrupt):
+            server.run(sockets=[sock])
+    finally:
+        sock.close()
+    if not server.started:
+        # As uvicorn.run does for a server that did not start.
+        raise SystemExit(3)
 
 
 if __name__ == "__main__":

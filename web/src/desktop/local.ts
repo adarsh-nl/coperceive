@@ -18,6 +18,7 @@ import type {
   JobLogTail,
   JobSubmitOutcome,
   JobWatchStatus,
+  EvaluationRecord,
   MetricsReport,
   PipelineEntry,
   PredictionTail,
@@ -28,6 +29,7 @@ import type {
   SubmitOptions,
 } from "./runPlan";
 import { apiBase } from "../api/client";
+import { invokeTauri, newRequestId } from "./clusterDatasets";
 
 interface SessionPayload {
   origin: string;
@@ -88,6 +90,10 @@ export interface AppPersistentState {
   last_theme?: string;
   recent_roots: string[];
   welcome_card_dismissed?: boolean;
+  /** Settings → Viewer → Point size: 1–4 px a view starts with (default 2). */
+  viewer_point_size?: number;
+  /** Settings → Viewer → Camera view; absent = the last used view. */
+  default_viewpoint?: string | null;
 }
 
 export interface ViewerPreferences {
@@ -97,6 +103,13 @@ export interface ViewerPreferences {
   cinema_drift?: boolean;
   theme_override?: string | null;
   last_loop?: boolean | null;
+  /** Streaming settings (Settings → Viewer); the viewer window only reads them. */
+  buffer_target_seconds?: number;
+  client_memory_limit_bytes?: number;
+  show_stream_stats?: boolean;
+  /** Settings → Viewer display defaults; Settings in the viewer window may write them. */
+  viewer_point_size?: number;
+  default_viewpoint?: string | null;
 }
 
 export function hasDesktopController(): boolean {
@@ -166,18 +179,6 @@ export async function updatePersistentState(patch: Record<string, unknown>): Pro
   if (hasDesktopController()) {
     await controllerPost("/state", patch);
   }
-}
-
-export async function isRemoteEnabled(): Promise<boolean> {
-  if (isTauriEnvironment()) {
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      return await invoke<boolean>("is_remote_enabled");
-    } catch {
-      return false;
-    }
-  }
-  return false;
 }
 
 /** Hosts from the user's ~/.ssh/config (aliases only, no secrets). */
@@ -266,19 +267,22 @@ export async function deleteServerProfile(id: string): Promise<void> {
  * partitions/GPUs, environment, scratch). Each step is time-bounded in Rust.
  */
 /**
- * Describes one folder inside a server's data folder (metadata only), over the
- * same reused SSH connection as the rest of the HPC workspace.
+ * Describes one folder inside a server's data folder (metadata only, one level),
+ * over the same reused SSH connection as the rest of the HPC workspace.
+ * `requestId` names the request for `cancel_cluster_command` and its
+ * `cluster-command-progress` events. Goes through the cluster datasets invoke
+ * seam, so component tests answer it with `_setInvokeForTesting`.
  */
 export async function remoteScan(
   profileId: string,
   root: string,
   path: string,
+  requestId: string = newRequestId(),
 ): Promise<ScanDocument> {
   if (!isTauriEnvironment()) {
     throw new Error("Browsing a cluster's folders is only available in the desktop app.");
   }
-  const { invoke } = await import("@tauri-apps/api/core");
-  return await invoke<ScanDocument>("remote_scan", { profileId, root, path });
+  return await invokeTauri<ScanDocument>("remote_scan", { profileId, root, path, requestId });
 }
 
 export async function testServerConnection(entry: ServerEntry): Promise<DetectionReport> {
@@ -308,6 +312,27 @@ export async function readCustomPipeline(
     return await invoke<PipelineEntry>("read_custom_pipeline", { profileId, scriptPath });
   }
   throw new Error("Reading a pipeline registration is only available in the desktop app.");
+}
+
+/** Settings → Model runs: a server's default plugin interpreter (null = none). */
+export async function getPluginPythonSetting(profileId: string): Promise<string | null> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<string | null>("get_plugin_python_setting", { profileId });
+  }
+  return null;
+}
+
+/** Sets (or, with null, clears) a server's default plugin interpreter. */
+export async function setPluginPythonSetting(
+  profileId: string,
+  path: string | null,
+): Promise<string | null> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<string | null>("set_plugin_python_setting", { profileId, path });
+  }
+  throw new Error("Server settings are only available in the desktop app.");
 }
 
 /**
@@ -695,27 +720,6 @@ export async function getDatasetScenes(): Promise<DatasetSceneList | null> {
   return body.dataset && Array.isArray(body.dataset.scenes) ? body.dataset : null;
 }
 
-/** The Slurm job serving a cluster dataset's viewer, or null for a local scene. */
-export interface ViewerJob {
-  job_id: number | null;
-  status: string;
-  state?: string | null;
-  time_left?: string | null;
-  time_left_seconds?: number | null;
-}
-
-export async function getViewerJob(): Promise<ViewerJob | null> {
-  if (isTauriEnvironment() && isViewerWindow()) {
-    const body = await viewerInvoke<{ session: ViewerJob | null }>("viewer_get_job");
-    return body.session ?? null;
-  }
-  if (!hasDesktopController()) {
-    return null;
-  }
-  const body = await controllerGet<{ session: ViewerJob | null }>("/viewer-session");
-  return body.session ?? null;
-}
-
 /** Name the viewer window after the scene it shows. */
 export async function setViewerTitle(scene: string): Promise<void> {
   if (!isViewerWindow()) return;
@@ -811,6 +815,94 @@ export async function pickSavePath(
     }
   }
   return null;
+}
+
+export async function pickBundleFile(): Promise<string | null> {
+  if (typeof window === "undefined" || !window.__TAURI_INTERNALS__) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<string | null>("pick_bundle_file");
+  } catch {
+    return null;
+  }
+}
+
+export interface BundleFileRow {
+  path: string;
+  sha256: string;
+  size: number;
+  kind: string;
+}
+
+export interface BundleManifest {
+  schema: string;
+  schema_version: number;
+  title: string;
+  run_id: string;
+  app_version: string;
+  contents: BundleFileRow[];
+  total_bytes?: number;
+  licences?: Array<Record<string, string>>;
+  privacy?: Record<string, unknown>;
+  /** The export's sensor decision: included only for demo scenes the exporter opted in for. */
+  sensor_data?: { status: "included" | "omitted"; reason: string; licence?: string | null; bytes?: number };
+  /** Links left out of the bundle by their path in it (a prepared scene's raw camera link). */
+  omitted_links?: string[];
+}
+
+export async function bundlePreview(
+  runId: string,
+  scenesRoot: string,
+  predictionsRoot: string,
+  frames = "worst:6",
+  title = "",
+  datasetId = "",
+  includeSensorData = false,
+  sensorMaxBytes: number | null = null,
+  includeFullPredictions = false,
+  markers: string[] = [],
+): Promise<BundleManifest> {
+  if (typeof window === "undefined" || !window.__TAURI_INTERNALS__) {
+    throw new Error("Bundle export needs the desktop app.");
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<BundleManifest>("bundle_preview", {
+    runId, scenesRoot, predictionsRoot, frames, title,
+    datasetId: datasetId || null, includeSensorData, sensorMaxBytes,
+    includeFullPredictions, markers,
+  });
+}
+
+export async function bundleExport(
+  runId: string,
+  scenesRoot: string,
+  predictionsRoot: string,
+  out: string,
+  frames = "worst:6",
+  title = "",
+  datasetId = "",
+  includeSensorData = false,
+  sensorMaxBytes: number | null = null,
+  includeFullPredictions = false,
+  markers: string[] = [],
+): Promise<string> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<string>("bundle_export", {
+    runId, scenesRoot, predictionsRoot, out, frames, title,
+    datasetId: datasetId || null, includeSensorData, sensorMaxBytes,
+    includeFullPredictions, markers,
+  });
+}
+
+export async function openBundle(file: string): Promise<{ root: string; manifest: BundleManifest }> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<{ root: string; manifest: BundleManifest }>("bundle_open", { file });
+}
+
+
+export async function openBundleViewer(file: string): Promise<{ root: string; manifest: BundleManifest }> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<{ root: string; manifest: BundleManifest }>("bundle_open_viewer", { file });
 }
 
 export async function saveExportedFile(
@@ -989,6 +1081,15 @@ export async function runMetrics(profileId: string, planId: string): Promise<Met
   throw new Error("The run report is only available in the desktop app.");
 }
 
+/** A scored built-in run's evaluation.json, or null when it was not scored (yet). */
+export async function runEvaluation(profileId: string, planId: string): Promise<EvaluationRecord | null> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<EvaluationRecord | null>("run_evaluation", { profileId, planId });
+  }
+  throw new Error("The scoring record is only available in the desktop app.");
+}
+
 /** Imports the run's predictions and opens the viewer on the stored run. */
 export async function openPredictions(
   profileId: string,
@@ -1068,10 +1169,11 @@ export async function onTownMapProgress(
 }
 
 export interface DesktopUpdateCheckResult {
-  status: "available" | "uptodate" | "error";
+  status: "available" | "uptodate" | "unsupported" | "error";
   version?: string;
   notes?: string;
   pub_date?: string;
+  message?: string;
   error?: string;
   is_network?: boolean;
 }

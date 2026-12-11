@@ -48,7 +48,12 @@ from coperceive.models.protocol import (
     Result,
     to_prediction_box,
 )
-from coperceive.models.runner import PluginProcess, RunnerError, RunnerTimeout
+from coperceive.models.runner import (
+    PluginProcess,
+    RunnerError,
+    RunnerTimeout,
+    check_plugin_python,
+)
 from coperceive.models.spec import (
     Manifest,
     ModelSpec,
@@ -66,6 +71,9 @@ EXIT_OK = 0
 EXIT_USER = 1
 EXIT_PROTOCOL = 3
 EXIT_TIMEOUT = 4
+# ``--evaluate``: every selected scene complete, but scoring the run failed. A model
+# failure (1, 3, 4) is never replaced by it (docs/spec/model-plugin.md, §Exit codes).
+EXIT_EVAL = 5
 
 TimedResult = tuple[int, Result]  # (time_us, the child's result for that frame)
 
@@ -93,6 +101,16 @@ class RunOptions:
     force: bool = False
     staging_seconds: float | None = None  # the rsync wall time, measured by the Slurm job
     perturbation: PerturbationSpec | None = None
+    # The evaluation protocol to record for this run, so a later eval run uses it
+    # by default (docs/guides/evaluate.md). None means "do not record one".
+    eval_protocol: str | None = None
+    # ``--evaluate``: score the run after it (``eval run``'s scoring), and the
+    # ``--eval-config`` file for it. run_batch ignores both; the command and the Slurm
+    # job act on them.
+    evaluate: bool = False
+    eval_config: Path | None = None
+    # ``--plugin-python``: the plugin's interpreter, replacing the manifest's environment.
+    plugin_python: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -227,8 +245,15 @@ def provenance_json(
     checkpoint: CheckpointInfo | None = None,
     gpu: str | None = None,
     perturbation: Mapping[str, object] | None = None,
+    eval_protocol: str | None = None,
+    plugin_python: Path | None = None,
+    eval_noise: str | None = None,
+    trained_with_noise: Mapping[str, object] | None = None,
+    trained_with_noise_reported: bool = False,
 ) -> dict[str, object]:
-    """Every key of spec §Provenance."""
+    """Every key of spec §Provenance (``plugin_python`` only when it was given;
+    ``eval_noise`` and ``trained_with_noise`` only when the child reported them, the
+    latter possibly as null)."""
     body: dict[str, object] = {
         "checkpoint": checkpoint.as_json() if checkpoint is not None else None,
         "plugin": manifest.name,
@@ -257,6 +282,16 @@ def provenance_json(
     }
     if perturbation is not None:
         body["perturbation"] = dict(perturbation)
+    if eval_protocol is not None:
+        body["eval_protocol"] = eval_protocol
+    if eval_noise is not None:
+        body["eval_noise"] = eval_noise
+    if trained_with_noise_reported or trained_with_noise is not None:
+        body["trained_with_noise"] = (
+            dict(trained_with_noise) if trained_with_noise is not None else None
+        )
+    if plugin_python is not None:
+        body["plugin_python"] = str(plugin_python)
     return body
 
 
@@ -300,6 +335,45 @@ def _source(spec: ModelSpec, requested: str | None) -> str:
     return requested
 
 
+def resolve_checkpoint_option(spec: ModelSpec, effective: dict[str, object]) -> str | None:
+    """Make the declared checkpoint option an absolute path, in place, and return it.
+
+    The child's cwd is its work directory, so a relative ``--option checkpoint=FILE`` is
+    resolved against the parent's cwd here and the child receives the absolute path.
+    Returns ``None`` for a model without a ``checkpoint:`` key or an unset option.
+    """
+    checkpoint = spec.checkpoint
+    if checkpoint is None:
+        return None
+    value = effective.get(checkpoint.option)
+    if not isinstance(value, str) or not value:
+        return None
+    resolved = str(Path(value).expanduser().resolve())
+    effective[checkpoint.option] = resolved
+    return resolved
+
+
+def require_checkpoint(spec: ModelSpec, effective: dict[str, object]) -> str | None:
+    """Resolve and check the declared checkpoint option; ``None`` when the model declares none.
+
+    The value is a path to the file the worker hashes at ``hello``; an empty value would
+    start a child that cannot report a checkpoint digest, so it is a user error here.
+    """
+    checkpoint = spec.checkpoint
+    if checkpoint is None:
+        return None
+    value = effective.get(checkpoint.option)
+    if not isinstance(value, str) or not value:
+        raise BatchError(
+            f"model {spec.key} needs --option {checkpoint.option}=FILE (declared by "
+            f"models.{spec.key}.checkpoint in the manifest)"
+        )
+    resolved = resolve_checkpoint_option(spec, effective)
+    if resolved is None or not Path(resolved).is_file():
+        raise BatchError(f"model {spec.key}: --option {checkpoint.option}={value!r} is not a file")
+    return resolved
+
+
 class _Stop(Exception):
     """Ends the run: the child is gone, misbehaved, or the run timed out."""
 
@@ -325,6 +399,8 @@ class _SceneRun:
         self.inputs: dict[str, InputFile] = {}
         self.frames = 0
         self.timings: dict[str, float] = {}
+        # Only the keys the child's configured carried: eval_noise, trained_with_noise.
+        self.noise: dict[str, object] = {}
 
 
 def run_batch(
@@ -341,8 +417,13 @@ def run_batch(
     """Run ``manifest``'s model over the scenes and write ``<out_root>/<run_id>``."""
     env: dict[str, str] = dict(os.environ if parent_env is None else parent_env)
     check_run_id(run_id)
+    if options.eval_protocol not in (None, "default", "legacy"):
+        raise BatchError(
+            f"model run --protocol must be default or legacy, got {options.eval_protocol!r}"
+        )
     spec = select_model(manifest, options.model)
     effective = check_options(spec, options.options)
+    declared_checkpoint = require_checkpoint(spec, effective)
     source = _source(spec, options.source)
     if manifest.environment.kind == "container":
         raise BatchError("environment.container is not implemented in this version")
@@ -350,6 +431,11 @@ def run_batch(
         raise BatchError(f"model {spec.key} needs --raw-root for its raw inputs")
     if manifest.source is None:
         raise BatchError("the manifest must come from a file")
+    if options.plugin_python is not None:
+        try:
+            check_plugin_python(options.plugin_python)
+        except ModelSpecError as exc:
+            raise BatchError(str(exc)) from None
     digest = manifest_sha256(manifest)
     plugin_dir = manifest.source.parent
     work_dir = options.work_dir or (out_root / ".work" / run_id)
@@ -388,8 +474,12 @@ def run_batch(
     # on disk (re-hashed only when size or mtime changed), never trusted from run.json.
     checkpoint: CheckpointInfo | None = None
     environment: Mapping[str, str] = {}
+    # eval_noise / trained_with_noise as last reported, present only when reported. A run
+    # that starts no child keeps what the stored run recorded for the same checkpoint.
+    noise: dict[str, object] = {}
     if cache is not None and options.cache:
         checkpoint, environment = _verified_environment(stored)
+        noise = _restored_noise(stored, checkpoint)
     git_commit: str | None = None
     next_frame_id = 1
     device = "cuda:0" if env.get("CUDA_VISIBLE_DEVICES") else "cpu"
@@ -416,6 +506,11 @@ def run_batch(
             timings=_timings(wall, frames, reported, options.staging_seconds),
             parent_env=env,
             perturbation=None if options.perturbation is None else options.perturbation.to_json(),
+            eval_protocol=options.eval_protocol,
+            plugin_python=options.plugin_python,
+            eval_noise=cast("str | None", noise.get("eval_noise")),
+            trained_with_noise=cast("Mapping[str, object] | None", noise.get("trained_with_noise")),
+            trained_with_noise_reported="trained_with_noise" in noise,
         )
         return run_meta_for(
             manifest, spec, run_id=run_id, created_utc=created_utc, provenance=provenance
@@ -470,16 +565,23 @@ def run_batch(
                     work_dir=work_dir,
                     parent_env=env,
                     hello_timeout_s=frame_timeout,
+                    options=effective,
+                    python_override=options.plugin_python,
                 )
                 environment = child.hello.environment
                 git_commit = child.hello.git_commit
-                checkpoint = _check_hello_checkpoint(child, checkpoint)
+                restored_md5 = checkpoint.md5 if checkpoint is not None else None
+                checkpoint = _check_hello_checkpoint(
+                    child, checkpoint, expected=declared_checkpoint
+                )
+                if checkpoint is None or checkpoint.md5 != restored_md5:
+                    noise = {}  # what the stored run recorded is not this checkpoint's
                 hit = lookup(scene)
             meta = meta_now("complete", None)
             if hit is not None:
                 rows = _rows_of(scene, hit)
                 validate_boxes(scene, meta, rows)
-                write_run(out_root, run_id, meta, rows, force=options.force)
+                write_run(out_root, run_id, meta, rows, force=options.force, scene_ids=(scene_id,))
                 completed.append(scene_id)
                 counters["hits"] += 1
                 counters["boxes"] += len(rows)
@@ -515,12 +617,19 @@ def run_batch(
                     prefix = "" if exc.reason.startswith("timeout") else "plugin_error: "
                     reason = prefix + exc.reason
                 continue
+            finally:
+                noise.update(run.noise)  # set at configured, kept even if the scene fails
             counters["frames"] += run.frames
             next_frame_id += run.frames
             for key, value in run.timings.items():
                 reported[key] = reported.get(key, 0.0) + value
+            # Rebuilt so this scene's run.json already carries what the child reported at
+            # configured: if the parent dies before the final write, a cached rerun can restore it.
+            meta = meta_now("complete", None)
             validate_boxes(scene, meta, run.rows)
-            write_run(out_root, run_id, meta, run.rows, force=options.force)
+            # A finished scene gets a boxes.parquet even when the model found nothing
+            # in it, so its ground truth counts (docs/eval-spec.md A.0).
+            write_run(out_root, run_id, meta, run.rows, force=options.force, scene_ids=(scene_id,))
             if cache is not None and options.cache:
                 cache.store(
                     scene,
@@ -676,6 +785,8 @@ def _run_dependency(
         cache=options.cache and not fresh,
         work_dir=work_dir,
         force=options.force or fresh,
+        # The same plugin, so the same interpreter.
+        plugin_python=options.plugin_python,
     )
     report = run_batch(
         manifest,
@@ -749,13 +860,62 @@ def _verified_environment(
     return info, environment
 
 
+def _restored_noise(
+    provenance: Mapping[str, object] | None, checkpoint: CheckpointInfo | None
+) -> dict[str, object]:
+    """``eval_noise`` and ``trained_with_noise`` from the stored run, only while the
+    checkpoint on disk still hashes to the digest that run recorded; never invented."""
+    if provenance is None or checkpoint is None:
+        return {}
+    previous = provenance.get("checkpoint")
+    if not isinstance(previous, Mapping):
+        return {}
+    if cast(Mapping[str, object], previous).get("md5") != checkpoint.md5:
+        return {}
+    out: dict[str, object] = {}
+    eval_noise = provenance.get("eval_noise")
+    if isinstance(eval_noise, str):
+        out["eval_noise"] = eval_noise
+    if "trained_with_noise" in provenance:
+        trained = provenance["trained_with_noise"]
+        if trained is None:
+            out["trained_with_noise"] = None
+        elif isinstance(trained, Mapping):
+            values = cast(Mapping[object, object], trained)
+            flat = {
+                key: value
+                for key, value in values.items()
+                if isinstance(key, str) and isinstance(value, (bool, int, float, str))
+            }
+            if len(flat) == len(values):
+                out["trained_with_noise"] = flat
+    return out
+
+
 def _check_hello_checkpoint(
-    child: PluginProcess, previous: CheckpointInfo | None
+    child: PluginProcess, previous: CheckpointInfo | None, *, expected: str | None = None
 ) -> CheckpointInfo | None:
-    """The parent hashes the file the child names and refuses a digest that disagrees."""
+    """Hash the file the child names, and refuse a wrong file or digest.
+
+    When the manifest declares ``checkpoint: {option: NAME}`` the child *must* report the
+    absolute path it hashed (``expected``); a hello without it would bypass digest
+    verification and the cache key, so it is a protocol violation. Models without the key
+    may omit it.
+    """
     path = child.hello.environment.get("checkpoint_path")
+    if expected is not None and not path:
+        child.close(grace_s=1.0)
+        raise RunnerError(
+            "protocol violation: hello.environment.checkpoint_path is required because the "
+            "model declares checkpoint: {option: NAME}"
+        )
     if not path:
         return None
+    if expected is not None and Path(path).expanduser().resolve() != Path(expected).resolve():
+        child.close(grace_s=1.0)
+        raise RunnerError(
+            f"protocol violation: hello names checkpoint {path!r} but --option names {expected!r}"
+        )
     try:
         info = checkpoint_info(Path(path), previous.as_json() if previous else None)
     except CacheError as exc:
@@ -823,6 +983,11 @@ def _run_scene(
     if not isinstance(answer, Configured):
         raise _Stop(f"plugin_error: expected configured, got {type(answer).__name__}")
     out.timings = dict(answer.timings)
+    if answer.eval_noise is not None:
+        out.noise["eval_noise"] = answer.eval_noise
+    if answer.trained_with_noise_reported or answer.trained_with_noise is not None:
+        noise = answer.trained_with_noise
+        out.noise["trained_with_noise"] = dict(noise) if noise is not None else None
     frame_id = first_id
     for time_us in samples:
         frame, files = build_frame(
@@ -906,6 +1071,7 @@ def _await_result(
 
 
 __all__ = [
+    "EXIT_EVAL",
     "EXIT_OK",
     "EXIT_PROTOCOL",
     "EXIT_TIMEOUT",
@@ -917,6 +1083,8 @@ __all__ = [
     "SceneOutcome",
     "TimedResult",
     "provenance_json",
+    "require_checkpoint",
+    "resolve_checkpoint_option",
     "run_batch",
     "run_meta_for",
     "select_agents",

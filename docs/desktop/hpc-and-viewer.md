@@ -1,0 +1,76 @@
+# Desktop HPC and viewer behaviour
+
+This note summarizes the `v0.1.2` desktop and remote-viewer changes across cluster datasets, geometry conventions, HPC model evaluation, and viewer job leases.
+
+## Changes in v0.1.3
+
+- **Cluster:** Browse lists one folder level at a time and takes a typed path; indexing shows progress; an older coperceive on the cluster is named with its update command. See [Open a dataset on a cluster](../guides/cluster.md#in-the-desktop-app).
+- **Viewer:** one colour per agent, and chase holds the vehicle's last pose. See [View a scene](../guides/view-a-scene.md#colours-and-the-chase-view).
+- **Version:** shown in Settings and in About Coperceive. See [Desktop settings](settings.md#updates).
+- **Local server:** a private folder for each server, below.
+
+### The local server's folder and files
+
+The app starts a small local server whenever it shows data: a local folder, the demo, or a cluster dataset read over SSH. From v0.1.3 each server has its own folder in the temp folder (`$TMPDIR` on macOS, `/tmp` on Linux unless `TMPDIR` is set, `%TEMP%` on Windows):
+
+```text
+coperceive-local-<app process id>-<16 hex digits>/
+    token-<id>.txt    the session's token; keep it private
+    serve-<id>.log    the server's log (start-up messages and one line per request)
+    port-<id>.txt     one line, port=<n>: the port the server listens on
+```
+
+- `<id>` is the folder's 16 hex digits. No file name contains the port any more; read it from `port-<id>.txt`.
+- Only your account can use the folder (mode `0700` on macOS and Linux, an access list with your account alone on Windows).
+- The folder is removed when the server stops: when you open another dataset, close the window or quit.
+- After a start that failed, the log is kept in that folder. One of the app's three ways of starting a server also copies it to the app's log folder, so look in both places. The copy is named `serve-<id>.log` (`~/Library/Logs/Coperceive` on macOS, `~/.local/state/coperceive` on Linux, `%LOCALAPPDATA%\Coperceive\logs` on Windows).
+- Until v0.1.2 the folder was `coperceive-local-<app process id>` with `token-<port>.txt` and `serve-<port>.log`. A script that looked for those names needs the new ones.
+- The server now picks its own free port when it starts ([ADR 0023](../adr/0023-local-server-binds-its-own-port.md)), so the app can no longer lose the port to another program.
+
+### Windows: "the local server does not start" after the folder could not be made private
+
+On Windows the app sets the folder's access list with `icacls`, a program that is part of Windows. If that fails, the server is not started, because the folder would hold the session's token. The message ends with one of these:
+
+| The message ends with | What it means | What to do |
+|---|---|---|
+| `Failed to run icacls: …` | Windows could not start `icacls`. | Check that `C:\Windows\System32` is on `PATH`, then start the app again. |
+| `icacls failed: …` | `icacls` ran and refused. The text after the colon is its own message. | Check that the `USERNAME` variable is your account's name and that the temp folder (`%TEMP%`) is inside your own profile. If `TEMP` points somewhere you may not change permissions, set `TEMP` and `TMP` to a folder in your profile and start the app again. |
+| `icacls check failed: …` | `icacls` could not read the folder's access list back. | The same as for `icacls failed`. |
+| `the sidecar folder: File has loose permissions allowing …` | The folder is still open to Everyone, Users or Authenticated Users. | The same as above: use a temp folder inside your own profile. |
+
+These steps come from reading the code. They have not been tried on a Windows machine with such a set-up.
+
+## HPC model evaluation
+
+- **Task guide**: see [Evaluate a model on the HPC from the app](../guides/evaluate-on-hpc.md) for the full **Servers → Datasets → New evaluation → Submit this run → Job watch → Run history → Viewer** flow and verbatim error messages.
+- **Per-run AP protocol (`PR #211`)**: **New evaluation** offers **Default** (`"OpenCOOD-style: per-frame ranking, ground truth from every connected agent within 70 m"`) and **Legacy (v0.1.1)** (`"for numbers comparable to v0.1.1"`). The choice is saved in the plan, passed as `--protocol legacy` when Legacy is selected, shown in **Job watch**, **Run history**, and **Viewer**, and enforced by the viewer's **Compare** menu.
+- **Plugin interpreter (`PR #244`, `PR #213`)**: **Settings → Model runs** stores an optional per-server `--plugin-python` default, and **New evaluation** exposes **Plugin interpreter (optional)** for built-in models.
+- **In-job scoring for built-in runs (`PR #245`)**: **New evaluation** enables **Score the run after it finishes** by default (`coperceive eval run` after the model finishes, keeping the model's exit code and exiting `5` when the model succeeded but scoring failed); **Job watch** displays the **Scoring** status and `AP protocol` from `evaluation.json`.
+- **Optional roots and required `ckpt_root` (`PR #203`, `PR #204`, `PR #228`)**: **Media root** is optional; **Raw root** is required only when the model manifest declares `inputs.raw`; Griffin models require **Checkpoint root (`ckpt_root`)**.
+- **Open predictions over the SSH stream path (`PR #247`, `PR #250`)**: **Job watch → Open predictions** and **Run history → Open predictions** copy the run's viewer files (`run.json`, `boxes.parquet`, `metrics.json`, `matches.parquet`, up to `512 MiB`) over SSH and open the viewer directly (`#/viewer?predictions=<plan>&scene=<scene>`) with no Slurm viewer job, reusing an already-open stream server for that dataset. Custom pipelines require opening the dataset in **Datasets** first so `predictions.jsonl` can be imported into `<output_dir>/viewer-predictions`. See [Cluster contract](../datasets/cluster-datasets.md#open-predictions-job-watch-run-history).
+
+## Cluster datasets: stale detection and preparation
+
+- **Manifest-change stale detection (`PR #209`)**: every prepared scene's `COMPLETE.json` records `manifest_sha256`. When a dataset's adapter manifest changes—such as `v0.1.2`'s OPV2V, V2XSet, and V2V4Real geometry fixes (`PR #207`)—cluster status marks previously prepared scenes **Stale** (`reason: "adapter manifest changed"`), **DatasetView** explains `"Coperceive now converts this dataset differently than when this scene was prepared (adapter manifest changed). Re-prepare it to view it with the current conversion."` with a **Re-prepare** action, and local `coperceive adapters ingest` rebuilds them instead of skipping. Markers without a recorded digest are kept.
+- **Truncated raw checks (`PR #219`)**: raw-file walks stop at `200,000` entries or `30 s`. An incomplete walk reports `raw_check.state = "incomplete"` and never marks ready scenes stale; the dataset view displays `"Raw check incomplete: the cluster could not check every raw file in time, so prepared scenes stay ready and a change to the raw files may not show here."`
+- **Prepare remaining (`PR #220`, `PR #236`)**: **Prepare remaining** submits only `not_prepared`, `failed`, and `stale` scenes, excluding `ready` scenes and scenes held by live jobs.
+- **Canonical cache path & job naming (`PR #221`)**: cluster dataset caches use one canonical path regardless of trailing slashes, `..`, or symlinks, and prepare array jobs are named per dataset with per-task exit codes.
+
+## Geometry and generic-multiview conventions
+
+- **Adapter convention fixes (`PR #207`)**: fixed `OPV2V` and `V2XSet` roll/pitch Euler signs (`OPV-6`, `OPV-13`) and camera extrinsic inversion (`parent_to_child`, `OPV-7`), plus `V2V4Real` body-frame boxes (`frame: body`, `V4R-7`). See [Geometry conventions](../geometry/conventions.md).
+- **Generic-multiview conventions (`PR #223`)**: [Generic format](../spec/generic-multiview.md) documents the four implicit rules implemented by `GenericAdapter` (`frame_rate_hz` rounding, sensor-frame LiDAR points, 3D geometric box centre in world metres, and `length` along `+x` with right-handed `Rz(yaw_deg)`).
+
+## CLI and remote viewer lease renewal (`PR #248`)
+
+- `coperceive remote start` viewer jobs hold a lease file (`~/.coperceive/sessions/<uuid>.heartbeat`) watched with `COPERCEIVE_HEARTBEAT_TIMEOUT` (default `600` s; `0` disables the lease).
+- `remote_serve.sbatch` passes `coperceive serve --heartbeat-file <lease>` when the lease is enabled (`#248`). While the served viewer answers authenticated `/api` requests (excluding `/api/health` and unauthenticated `401` or `OPTIONS` requests), it renews the lease file at most once every `10` s and never recreates a removed lease.
+- An idle viewer job stops renewing and still ends one lease after its last request. `coperceive remote heartbeat` remains available for manual renewal.
+- Desktop **Datasets → Open scene** streams over SSH via `coperceive serve --remote-stream-argv` without a viewer job or lease. See [CLI reference](../reference/cli.md#coperceive-remote).
+
+## More detail
+
+- [Evaluate a model on the HPC from the app](../guides/evaluate-on-hpc.md)
+- [Desktop settings](settings.md)
+- [Cluster contract](../datasets/cluster-datasets.md)
+- [Geometry conventions](../geometry/conventions.md)

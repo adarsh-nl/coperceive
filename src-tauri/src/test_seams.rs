@@ -20,9 +20,50 @@ use std::path::Path;
 /// process-wide fake SSH environment variables (`FAKE_SSH_LOG`, `FAKE_REMOTE_ROOT`).
 pub static FAKE_SSH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Crate-wide mutex serializing unit tests that allocate or re-bind ephemeral
-/// loopback TCP ports so parallel tests do not claim a port between
-/// `find_free_loopback_port` returning and the caller binding it.
+/// Write an executable test script through a temporary name and rename it into place.
+///
+/// Linux answers `ETXTBSY` ("Text file busy") when a file is executed while any
+/// process holds it open for writing. If this test process wrote the file itself, a
+/// child forked by another test thread during the write would inherit the write
+/// descriptor until its own `exec`, and the closed-and-renamed file could still be
+/// busy (#261 CI: `sh: ... python-old: Text file busy`). So a separate `sh` writes the
+/// temporary file and exits, and this process never holds a write descriptor on it;
+/// the temporary name is then renamed into place, so the name that is executed is a
+/// complete file nobody has open for writing.
+#[cfg(all(test, unix))]
+pub(crate) fn write_executable_atomically(
+    path: &Path,
+    contents: &str,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("script");
+    let staging = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "/bin/cat > \"$1\" && /bin/chmod 755 \"$1\"", "sh"])
+        .arg(&staging)
+        .stdin(Stdio::piped())
+        .spawn()?;
+    {
+        let mut stdin = writer.stdin.take().expect("piped stdin");
+        stdin.write_all(contents.as_bytes())?;
+    }
+    let status = writer.wait()?;
+    if !status.success() {
+        return Err(std::io::Error::other(format!(
+            "writing {} failed: {status}",
+            staging.display()
+        )));
+    }
+    std::fs::rename(&staging, path)
+}
+
+/// Crate-wide mutex serializing unit tests that bind ephemeral loopback TCP ports and
+/// then connect to them, so those tests do not run against each other's listeners.
 pub static PORT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// True when the app was launched by the real-app e2e harness.
@@ -267,8 +308,8 @@ pub fn hpc_share_probe_request() -> Option<(std::path::PathBuf, std::path::PathB
 /// Test-only request for the packaged-app cluster-dataset flow: read
 /// `{"server": <ServerEntry fixture path>, "steps": [{"command": "dataset_detect",
 /// "args": {...}}, ...]}`, save the server, call the real Tauri dataset commands
-/// in order with the UI's camelCase arguments, and write every response or
-/// error for `scripts/desktop/e2e_cluster_datasets_app.sh`.
+/// (and `open_predictions`) in order with the UI's camelCase arguments, and write
+/// every response or error for `scripts/desktop/e2e_cluster_datasets_app.sh`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatasetFlowProbe {
     pub request: std::path::PathBuf,

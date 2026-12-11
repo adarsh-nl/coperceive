@@ -417,10 +417,11 @@ pub struct AppPersistentState {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub camera_images_by_profile: HashMap<String, String>,
 
-    /// Remote viewer sessions to reattach to after a restart, by what they
-    /// serve (server, cache directory, media roots) → session id.
+    /// Settings → Model runs: the plugin interpreter (`--plugin-python`) New evaluation
+    /// starts with for a built-in model, per server profile id. Absent = the manifest's
+    /// `environment`. There is no app-wide value: an interpreter path is a cluster's.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub viewer_sessions: HashMap<String, String>,
+    pub plugin_python_by_profile: HashMap<String, String>,
 
     /// At the end of a scene, move on to the next prepared one. Off by default.
     #[serde(default)]
@@ -456,6 +457,20 @@ pub struct AppPersistentState {
     #[serde(default = "default_camera_strip")]
     pub camera_strip: String,
 
+    /// Seconds of playback the viewer buffers ahead (Settings → Viewer →
+    /// "Streaming buffer"): 1, 3 or 5. 3 by default.
+    #[serde(default = "default_buffer_target_seconds")]
+    pub buffer_target_seconds: u64,
+
+    /// Cap of the viewer's in-memory frame and point cache in bytes (Settings →
+    /// Viewer → "Client memory limit"): 256, 512 or 1024 MB. 512 MB by default.
+    #[serde(default = "default_client_memory_limit_bytes")]
+    pub client_memory_limit_bytes: u64,
+
+    /// Show the small streaming stats line under the viewer's status line. Off
+    /// by default: the line is a diagnostic, not part of the normal view.
+    #[serde(default)]
+    pub show_stream_stats: bool,
     /// Settings → Viewer → Style. "classic" is today's layout and the default.
     #[serde(default = "default_viewer_style")]
     pub viewer_style: String,
@@ -468,6 +483,21 @@ pub struct AppPersistentState {
     /// Whether the first-run welcome card was dismissed. Off (false) by default.
     #[serde(default)]
     pub welcome_card_dismissed: bool,
+
+    /// Settings → Viewer → "Point size": the lidar point size in CSS pixels a
+    /// view starts with, 1–4. 2 by default. The viewer toolbar's Point size
+    /// slider keeps a per-view override (`coperceive-view` in localStorage).
+    /// Display only: it never changes a stored result.
+    #[serde(default = "default_viewer_point_size")]
+    pub viewer_point_size: u8,
+
+    /// Settings → Viewer → "Camera view": the viewpoint a viewer starts in, one
+    /// of [`VIEWPOINTS`]. None ("Last used", the default) starts in
+    /// `last_viewpoint`, as before. A view the scene cannot show still falls
+    /// back to orbit. Its own field because the viewer rewrites `last_viewpoint`
+    /// on every save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_viewpoint: Option<String>,
 }
 
 /// The values "Group scenes" may hold; anything else is ignored.
@@ -483,10 +513,68 @@ fn default_camera_strip() -> String {
     "all".to_string()
 }
 
+/// The point sizes "Point size" may hold, in CSS pixels (the toolbar slider's range).
+pub const VIEWER_POINT_SIZES: [u8; 4] = [1, 2, 3, 4];
+
+/// The viewpoints "Camera view" may name; anything else is ignored.
+pub const VIEWPOINTS: [&str; 5] = ["orbit", "bird", "chase", "drone", "camera"];
+
+fn default_viewer_point_size() -> u8 {
+    2
+}
+
+/// A point size from a settings update, when it is one of [`VIEWER_POINT_SIZES`].
+pub fn viewer_point_size_from(value: &serde_json::Value) -> Option<u8> {
+    let size = u8::try_from(value.as_u64()?).ok()?;
+    VIEWER_POINT_SIZES.contains(&size).then_some(size)
+}
+
+/// A "Camera view" from a settings update: `Some(None)` for null ("Last used"),
+/// `Some(Some(view))` for one of [`VIEWPOINTS`], `None` (ignored) otherwise.
+pub fn default_viewpoint_from(value: &serde_json::Value) -> Option<Option<String>> {
+    if value.is_null() {
+        return Some(None);
+    }
+    let text = value.as_str()?;
+    VIEWPOINTS.contains(&text).then(|| Some(text.to_string()))
+}
+
 /// A camera strip mode from a settings update, when it is one of [`CAMERA_STRIP_MODES`].
 pub fn camera_strip_from(value: &serde_json::Value) -> Option<String> {
     let text = value.as_str()?;
     CAMERA_STRIP_MODES.contains(&text).then(|| text.to_string())
+}
+
+/// The buffer targets "Streaming buffer" may hold, in seconds.
+pub const BUFFER_TARGET_SECONDS_CHOICES: [u64; 3] = [1, 3, 5];
+
+/// The client memory limits "Client memory limit" may hold, in bytes.
+pub const CLIENT_MEMORY_LIMIT_CHOICES_BYTES: [u64; 3] =
+    [256 * 1024 * 1024, 512 * 1024 * 1024, 1024 * 1024 * 1024];
+
+fn default_buffer_target_seconds() -> u64 {
+    3
+}
+
+fn default_client_memory_limit_bytes() -> u64 {
+    512 * 1024 * 1024
+}
+
+/// A buffer target from a settings update, when it is one of [`BUFFER_TARGET_SECONDS_CHOICES`].
+pub fn buffer_target_seconds_from(value: &serde_json::Value) -> Option<u64> {
+    let seconds = value.as_u64()?;
+    BUFFER_TARGET_SECONDS_CHOICES
+        .contains(&seconds)
+        .then_some(seconds)
+}
+
+/// A client memory limit from a settings update, when it is one of
+/// [`CLIENT_MEMORY_LIMIT_CHOICES_BYTES`].
+pub fn client_memory_limit_bytes_from(value: &serde_json::Value) -> Option<u64> {
+    let bytes = value.as_u64()?;
+    CLIENT_MEMORY_LIMIT_CHOICES_BYTES
+        .contains(&bytes)
+        .then_some(bytes)
 }
 
 fn default_viewer_style() -> String {
@@ -531,6 +619,8 @@ const VIEWER_ALLOWED_PATCH_KEYS: &[&str] = &[
     "camera_strip",
     "viewer_style",
     "cinema_drift",
+    "viewer_point_size",
+    "default_viewpoint",
     "agent_visibility",
     "layer_toggles",
     "selected_camera",
@@ -550,6 +640,16 @@ pub struct ViewerPreferences {
     pub theme_override: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_loop: Option<bool>,
+    /// Streaming settings chosen in the main window's Settings; the viewer only reads them.
+    pub buffer_target_seconds: u64,
+    pub client_memory_limit_bytes: u64,
+    pub show_stream_stats: bool,
+    /// Settings → Viewer display defaults; the viewer reads them and Settings in
+    /// the viewer window may write them (they are bounded display preferences).
+    #[serde(default = "default_viewer_point_size")]
+    pub viewer_point_size: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_viewpoint: Option<String>,
 }
 
 /// Projects only viewer UI preferences out of [`AppPersistentState`].
@@ -561,6 +661,11 @@ pub fn viewer_preferences(persistent: &AppPersistentState) -> ViewerPreferences 
         cinema_drift: persistent.cinema_drift,
         theme_override: persistent.theme_override.clone(),
         last_loop: persistent.last_loop,
+        buffer_target_seconds: persistent.buffer_target_seconds,
+        client_memory_limit_bytes: persistent.client_memory_limit_bytes,
+        show_stream_stats: persistent.show_stream_stats,
+        viewer_point_size: persistent.viewer_point_size,
+        default_viewpoint: persistent.default_viewpoint.clone(),
     }
 }
 
@@ -623,6 +728,12 @@ pub fn apply_state_patch(
     if let Some(drift) = val.get("cinema_drift").and_then(|v| v.as_bool()) {
         persistent.cinema_drift = drift;
     }
+    if let Some(size) = val.get("viewer_point_size").and_then(viewer_point_size_from) {
+        persistent.viewer_point_size = size;
+    }
+    if let Some(view) = val.get("default_viewpoint").and_then(default_viewpoint_from) {
+        persistent.default_viewpoint = view;
+    }
     if let Some(vis) = val.get("agent_visibility") {
         if let Ok(map) = serde_json::from_value::<HashMap<String, bool>>(vis.clone()) {
             persistent.agent_visibility = Some(map);
@@ -666,6 +777,18 @@ pub fn apply_state_patch(
                 persistent.window_state = Some(ws);
             }
         }
+        if let Some(seconds) = val.get("buffer_target_seconds").and_then(buffer_target_seconds_from) {
+            persistent.buffer_target_seconds = seconds;
+        }
+        if let Some(bytes) = val
+            .get("client_memory_limit_bytes")
+            .and_then(client_memory_limit_bytes_from)
+        {
+            persistent.client_memory_limit_bytes = bytes;
+        }
+        if let Some(show) = val.get("show_stream_stats").and_then(|v| v.as_bool()) {
+            persistent.show_stream_stats = show;
+        }
     }
 
     Ok(())
@@ -690,6 +813,27 @@ pub struct CameraImagesSetting {
 }
 
 impl AppPersistentState {
+    /// A server's default plugin interpreter for New evaluation, if one is set.
+    pub fn plugin_python(&self, profile_id: &str) -> Option<String> {
+        self.plugin_python_by_profile.get(profile_id).cloned()
+    }
+
+    /// Set (or, with `None` or an empty path, clear) a server's default plugin
+    /// interpreter. Checked as a run's is: a full path, no line break.
+    pub fn set_plugin_python(&mut self, profile_id: &str, path: Option<&str>) -> Result<(), String> {
+        match path.filter(|path| !path.trim().is_empty()) {
+            Some(path) => {
+                crate::run_plan::validate_plugin_python(path)?;
+                self.plugin_python_by_profile
+                    .insert(profile_id.to_string(), path.to_string());
+            }
+            None => {
+                self.plugin_python_by_profile.remove(profile_id);
+            }
+        }
+        Ok(())
+    }
+
     pub fn camera_images(&self, profile_id: Option<&str>) -> CameraImagesSetting {
         let valid = |mode: &String| CAMERA_IMAGE_MODES.contains(&mode.as_str());
         let default = self
@@ -769,7 +913,7 @@ impl Default for AppPersistentState {
             recent_roots: Vec::new(),
             camera_images_default: None,
             camera_images_by_profile: HashMap::new(),
-            viewer_sessions: HashMap::new(),
+            plugin_python_by_profile: HashMap::new(),
             auto_next_scene: false,
             last_cluster_datasets: HashMap::new(),
             last_cluster_profile: None,
@@ -777,9 +921,14 @@ impl Default for AppPersistentState {
             remote_view_cache_bytes: DEFAULT_REMOTE_VIEW_CACHE_BYTES,
             dataset_grouping: default_dataset_grouping(),
             camera_strip: default_camera_strip(),
+            buffer_target_seconds: default_buffer_target_seconds(),
+            client_memory_limit_bytes: default_client_memory_limit_bytes(),
+            show_stream_stats: false,
             viewer_style: default_viewer_style(),
             cinema_drift: true,
             welcome_card_dismissed: false,
+            viewer_point_size: default_viewer_point_size(),
+            default_viewpoint: None,
         }
     }
 }
@@ -1029,6 +1178,49 @@ pub mod tests {
     }
 
     #[test]
+    fn streaming_settings_default_to_3s_512mb_and_no_stats_line() {
+        let defaults = AppPersistentState::default();
+        assert_eq!(defaults.buffer_target_seconds, 3);
+        assert_eq!(defaults.client_memory_limit_bytes, 512 * 1024 * 1024);
+        assert!(!defaults.show_stream_stats);
+        // A state.json written before the settings existed reads as the defaults.
+        let old: AppPersistentState = serde_json::from_str("{}").expect("old state");
+        assert_eq!(old.buffer_target_seconds, 3);
+        assert_eq!(old.client_memory_limit_bytes, 512 * 1024 * 1024);
+        assert!(!old.show_stream_stats);
+        for seconds in BUFFER_TARGET_SECONDS_CHOICES {
+            assert_eq!(
+                buffer_target_seconds_from(&serde_json::json!(seconds)),
+                Some(seconds)
+            );
+        }
+        for value in [
+            serde_json::json!(0),
+            serde_json::json!(2),
+            serde_json::json!(60),
+            serde_json::json!("3"),
+            serde_json::Value::Null,
+        ] {
+            assert_eq!(buffer_target_seconds_from(&value), None, "{value}");
+        }
+        for bytes in CLIENT_MEMORY_LIMIT_CHOICES_BYTES {
+            assert_eq!(
+                client_memory_limit_bytes_from(&serde_json::json!(bytes)),
+                Some(bytes)
+            );
+        }
+        for value in [
+            serde_json::json!(0),
+            serde_json::json!(100 * 1024 * 1024),
+            serde_json::json!(2u64 * 1024 * 1024 * 1024),
+            serde_json::json!("512"),
+            serde_json::Value::Null,
+        ] {
+            assert_eq!(client_memory_limit_bytes_from(&value), None, "{value}");
+        }
+    }
+
+    #[test]
     fn dataset_grouping_defaults_to_none_and_accepts_only_known_values() {
         assert_eq!(AppPersistentState::default().dataset_grouping, "none");
         // A state.json written before the setting existed reads as "none".
@@ -1133,7 +1325,10 @@ pub mod tests {
             recent_roots: vec!["/path/to/data".into(), "/path/to/prev".into()],
             camera_images_default: Some("previews".into()),
             camera_images_by_profile: HashMap::from([("cluster-a".into(), "originals".into())]),
-            viewer_sessions: HashMap::from([("alias|p|/r|".into(), "abc123".into())]),
+            plugin_python_by_profile: HashMap::from([(
+                "cluster-a".into(),
+                "/opt/envs/opencood-official/bin/python".into(),
+            )]),
             auto_next_scene: true,
             last_cluster_datasets: HashMap::from([("p".into(), serde_json::json!({"path": "/d/opv2v/test"}))]),
             last_cluster_profile: Some("p".into()),
@@ -1141,14 +1336,48 @@ pub mod tests {
             remote_view_cache_bytes: 512 * 1024 * 1024,
             dataset_grouping: "day".into(),
             camera_strip: "agent".into(),
+            buffer_target_seconds: 5,
+            client_memory_limit_bytes: 1024 * 1024 * 1024,
+            show_stream_stats: true,
             viewer_style: "cinema".into(),
             cinema_drift: false,
             welcome_card_dismissed: true,
+            viewer_point_size: 3,
+            default_viewpoint: Some("bird".into()),
         };
 
         let json = serde_json::to_string(&state).expect("serialize");
         let deserialized: AppPersistentState = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(state, deserialized);
+    }
+
+    #[test]
+    fn a_servers_plugin_interpreter_default_is_set_checked_and_cleared() {
+        let mut state = AppPersistentState::default();
+        assert_eq!(state.plugin_python("cluster-a"), None);
+        state
+            .set_plugin_python("cluster-a", Some("/opt/envs/opencood official/bin/python"))
+            .expect("a full path");
+        assert_eq!(
+            state.plugin_python("cluster-a").as_deref(),
+            Some("/opt/envs/opencood official/bin/python")
+        );
+        // Another server has its own (none here); an interpreter path is a cluster's.
+        assert_eq!(state.plugin_python("cluster-b"), None);
+        for bad in ["envs/opencood/bin/python", "/opt/envs/x\n/bin/python"] {
+            let error = state.set_plugin_python("cluster-a", Some(bad)).expect_err(bad);
+            assert!(error.starts_with("--plugin-python: "), "{error}");
+        }
+        // A refused value leaves the saved one as it was.
+        assert_eq!(
+            state.plugin_python("cluster-a").as_deref(),
+            Some("/opt/envs/opencood official/bin/python")
+        );
+        state.set_plugin_python("cluster-a", Some("  ")).expect("blank clears");
+        assert_eq!(state.plugin_python("cluster-a"), None);
+        state.set_plugin_python("cluster-a", Some("/usr/bin/python3")).expect("set");
+        state.set_plugin_python("cluster-a", None).expect("clear");
+        assert!(state.plugin_python_by_profile.is_empty());
     }
 
     #[test]
@@ -1668,6 +1897,276 @@ pub mod tests {
         .expect("full scope should apply");
         assert!(!s.reopen_last_session);
         assert!(s.auto_next_scene);
+    }
+
+    /// Release-sync guard: the v0.1.2 streaming settings are written from the main
+    /// window through the Full scope, refused from the viewer window, and readable
+    /// by the viewer through its preferences projection.
+    #[test]
+    fn test_streaming_settings_patch_scopes_and_viewer_projection() {
+        let mut s = AppPersistentState::default();
+        apply_state_patch(
+            &mut s,
+            &serde_json::json!({
+                "buffer_target_seconds": 5,
+                "client_memory_limit_bytes": 268435456u64,
+                "show_stream_stats": true,
+            }),
+            StatePatchScope::Full,
+        )
+        .expect("full scope should apply streaming settings");
+        assert_eq!(s.buffer_target_seconds, 5);
+        assert_eq!(s.client_memory_limit_bytes, 268435456);
+        assert!(s.show_stream_stats);
+
+        // Invalid values are ignored, as the controller did before.
+        apply_state_patch(
+            &mut s,
+            &serde_json::json!({ "buffer_target_seconds": 60, "client_memory_limit_bytes": 8192 }),
+            StatePatchScope::Full,
+        )
+        .expect("invalid values are dropped, not errors");
+        assert_eq!(s.buffer_target_seconds, 5);
+        assert_eq!(s.client_memory_limit_bytes, 268435456);
+
+        assert!(
+            apply_state_patch(
+                &mut s,
+                &serde_json::json!({ "show_stream_stats": false }),
+                StatePatchScope::ViewerOnly,
+            )
+            .is_err(),
+            "viewer scope must not write streaming settings"
+        );
+
+        let prefs = viewer_preferences(&s);
+        assert_eq!(prefs.buffer_target_seconds, 5);
+        assert_eq!(prefs.client_memory_limit_bytes, 268435456);
+        assert!(prefs.show_stream_stats);
+    }
+
+    /// Settings phase 1 (inventory L87 "Point size", L91 "Default camera view"):
+    /// the serde default and the hand-written `Default` agree, so a state.json
+    /// written before the fields existed reads exactly as a fresh install.
+    #[test]
+    fn viewer_display_defaults_agree_between_serde_and_default() {
+        let fresh = AppPersistentState::default();
+        let old: AppPersistentState = serde_json::from_str("{}").expect("old state");
+        assert_eq!(fresh.viewer_point_size, 2);
+        assert_eq!(old.viewer_point_size, 2);
+        assert_eq!(fresh.default_viewpoint, None);
+        assert_eq!(old.default_viewpoint, None);
+        assert_eq!(fresh.theme_override, None);
+        // "Last used" is not serialized, so an unchanged setting leaves state.json as it was.
+        let raw = serde_json::to_string(&fresh).expect("serialize");
+        assert!(!raw.contains("default_viewpoint"), "{raw}");
+        assert!(raw.contains("\"viewer_point_size\":2"), "{raw}");
+    }
+
+    #[test]
+    fn viewer_display_settings_accept_only_known_values() {
+        for size in VIEWER_POINT_SIZES {
+            assert_eq!(viewer_point_size_from(&serde_json::json!(size)), Some(size));
+        }
+        for value in [
+            serde_json::json!(0),
+            serde_json::json!(5),
+            serde_json::json!(256 + 2),
+            serde_json::json!(-1),
+            serde_json::json!(2.5),
+            serde_json::json!("2"),
+            serde_json::Value::Null,
+        ] {
+            assert_eq!(viewer_point_size_from(&value), None, "{value}");
+        }
+        for view in VIEWPOINTS {
+            assert_eq!(
+                default_viewpoint_from(&serde_json::json!(view)),
+                Some(Some(view.to_string()))
+            );
+        }
+        assert_eq!(default_viewpoint_from(&serde_json::Value::Null), Some(None));
+        for value in [serde_json::json!("top"), serde_json::json!(""), serde_json::json!(1), serde_json::json!(true)] {
+            assert_eq!(default_viewpoint_from(&value), None, "{value}");
+        }
+
+        let mut s = AppPersistentState::default();
+        apply_state_patch(
+            &mut s,
+            &serde_json::json!({ "viewer_point_size": 4, "default_viewpoint": "bird", "theme_override": "dark" }),
+            StatePatchScope::Full,
+        )
+        .expect("full scope applies");
+        assert_eq!((s.viewer_point_size, s.default_viewpoint.as_deref(), s.theme_override.as_deref()), (4, Some("bird"), Some("dark")));
+
+        // Bad values are dropped, not errors, and keep the saved value.
+        apply_state_patch(
+            &mut s,
+            &serde_json::json!({ "viewer_point_size": 9, "default_viewpoint": "top", "theme_override": "sepia" }),
+            StatePatchScope::Full,
+        )
+        .expect("invalid values are ignored");
+        assert_eq!((s.viewer_point_size, s.default_viewpoint.as_deref(), s.theme_override.as_deref()), (4, Some("bird"), Some("dark")));
+
+        // null is "Last used" / "System".
+        apply_state_patch(
+            &mut s,
+            &serde_json::json!({ "default_viewpoint": null, "theme_override": null }),
+            StatePatchScope::Full,
+        )
+        .expect("null clears");
+        assert_eq!((s.default_viewpoint.as_deref(), s.theme_override.as_deref()), (None, None));
+
+        // A patch without the keys leaves them alone (the viewer's frequent saves).
+        s.default_viewpoint = Some("chase".into());
+        s.theme_override = Some("light".into());
+        apply_state_patch(
+            &mut s,
+            &serde_json::json!({ "viewpoint": "drone", "sample_index": 3 }),
+            StatePatchScope::ViewerOnly,
+        )
+        .expect("viewer save applies");
+        assert_eq!(s.last_viewpoint.as_deref(), Some("drone"));
+        assert_eq!(s.default_viewpoint.as_deref(), Some("chase"), "last used must not overwrite the setting");
+        assert_eq!(s.theme_override.as_deref(), Some("light"), "a viewer save must not wipe the theme");
+    }
+
+    /// Settings can render inside the viewer window, whose writes use the
+    /// ViewerOnly scope; the three display settings are allowed there and are
+    /// readable through the viewer's preferences projection.
+    #[test]
+    fn viewer_display_settings_patch_from_the_viewer_window_and_project() {
+        let mut s = AppPersistentState::default();
+        apply_state_patch(
+            &mut s,
+            &serde_json::json!({ "viewer_point_size": 1, "default_viewpoint": "camera", "theme_override": "light" }),
+            StatePatchScope::ViewerOnly,
+        )
+        .expect("viewer scope allows the display settings");
+        assert_eq!(s.viewer_point_size, 1);
+        assert_eq!(s.default_viewpoint.as_deref(), Some("camera"));
+        assert_eq!(s.theme_override.as_deref(), Some("light"));
+
+        let prefs = viewer_preferences(&s);
+        assert_eq!(prefs.viewer_point_size, 1);
+        assert_eq!(prefs.default_viewpoint.as_deref(), Some("camera"));
+        assert_eq!(prefs.theme_override.as_deref(), Some("light"));
+        let json = serde_json::to_value(&prefs).expect("serialize prefs");
+        assert_eq!(json["viewer_point_size"], 1);
+        assert_eq!(json["default_viewpoint"], "camera");
+
+        let defaults = viewer_preferences(&AppPersistentState::default());
+        let json = serde_json::to_value(&defaults).expect("serialize prefs");
+        assert_eq!(json["viewer_point_size"], 2);
+        assert!(json.get("default_viewpoint").is_none(), "Last used is omitted: {json}");
+    }
+
+    /// A state.json as release/v0.1.2 wrote it: none of the Settings phase 1
+    /// fields, plus a key this build does not know. It must load with the new
+    /// defaults and keep every other value (not fall back to `Default`).
+    #[test]
+    fn a_v012_state_file_without_the_new_fields_loads_with_their_defaults() {
+        let v012 = r#"{
+            "last_data_root": "/Users/a/coperceive-data/opv2v",
+            "library_root": "/Users/a/coperceive-data",
+            "auto_download_updates": false,
+            "last_scene_id": "Town03-000",
+            "last_sample_index": 42,
+            "last_timestamp_us": 4200000,
+            "last_viewpoint": "chase",
+            "last_loop": false,
+            "theme_override": "dark",
+            "reopen_last_session": false,
+            "agent_visibility": {"vehicle1": true, "drone1": false},
+            "layer_toggles": {"points": true, "boxes": false, "frustums": true, "map": true, "axes": false, "frustum_images": false, "frustum_opacity": 0.75},
+            "selected_camera": "vehicle1/cam_front",
+            "split_view": true,
+            "panel_collapse": {"left_collapsed": true, "right_collapsed": false, "camera_strip_open": false},
+            "layout": {"left_px": 300.0, "right_px": 320.0, "strip_px": 110.0},
+            "recent_roots": ["/Users/a/coperceive-data/opv2v"],
+            "camera_images_default": "previews",
+            "camera_images_by_profile": {"cluster-a": "originals"},
+            "viewer_sessions": {"alias|p|/r|": "abc123"},
+            "auto_next_scene": true,
+            "open_first_ready_scene": false,
+            "remote_view_cache_bytes": 536870912,
+            "dataset_grouping": "day",
+            "camera_strip": "agent",
+            "buffer_target_seconds": 5,
+            "client_memory_limit_bytes": 1073741824,
+            "show_stream_stats": true,
+            "viewer_style": "cinema",
+            "cinema_drift": false,
+            "welcome_card_dismissed": true,
+            "a_field_from_a_newer_build": {"anything": [1, 2, 3]}
+        }"#;
+        let tmp = std::env::temp_dir().join(format!("coperceive-test-state-v012-{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp);
+        let state_path = tmp.join("state.json");
+        fs::write(&state_path, v012).expect("write v0.1.2 state");
+
+        let loaded = load_state_from_path(&state_path);
+        let _ = fs::remove_dir_all(&tmp);
+
+        assert_ne!(loaded, AppPersistentState::default(), "the file must parse, not fall back");
+        // The new fields take their defaults.
+        assert_eq!(loaded.viewer_point_size, 2);
+        assert_eq!(loaded.default_viewpoint, None);
+        // Everything else is kept.
+        assert_eq!(loaded.last_viewpoint.as_deref(), Some("chase"));
+        assert_eq!(loaded.theme_override.as_deref(), Some("dark"));
+        assert!(!loaded.auto_download_updates);
+        assert!(!loaded.reopen_last_session);
+        assert_eq!(loaded.last_sample_index, Some(42));
+        assert_eq!(loaded.dataset_grouping, "day");
+        assert_eq!(loaded.camera_strip, "agent");
+        assert_eq!(loaded.buffer_target_seconds, 5);
+        assert_eq!(loaded.client_memory_limit_bytes, 1024 * 1024 * 1024);
+        assert!(loaded.show_stream_stats);
+        assert_eq!(loaded.viewer_style, "cinema");
+        assert!(!loaded.cinema_drift);
+        assert!(loaded.auto_next_scene);
+        assert!(!loaded.open_first_ready_scene);
+        assert!(loaded.welcome_card_dismissed);
+        assert_eq!(loaded.remote_view_cache_bytes, 512 * 1024 * 1024);
+        assert_eq!(loaded.camera_images(Some("cluster-a")).effective, "originals");
+        assert_eq!(loaded.layout.as_ref().map(|l| l.left_px), Some(300.0));
+    }
+
+    /// The app no longer reattaches to viewer jobs, so `viewer_sessions` is gone
+    /// from the struct. A state.json written before that still has the key: it
+    /// must load with every other value kept, and the next save drops the key.
+    #[test]
+    fn a_state_file_with_viewer_sessions_still_loads_and_the_next_save_drops_them() {
+        let old = r#"{
+            "last_data_root": "/Users/a/coperceive-data/opv2v",
+            "last_scene_id": "Town03-000",
+            "last_viewpoint": "chase",
+            "theme_override": "dark",
+            "viewer_sessions": {"alias|p|/r|": "abc123", "alias|q|/s|": "def456"},
+            "auto_next_scene": true,
+            "dataset_grouping": "day"
+        }"#;
+        let tmp = std::env::temp_dir().join(format!("coperceive-test-state-viewer-sessions-{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp);
+        let state_path = tmp.join("state.json");
+        fs::write(&state_path, old).expect("write old state");
+
+        let loaded = load_state_from_path(&state_path);
+        assert_ne!(loaded, AppPersistentState::default(), "the file must parse, not fall back");
+        assert_eq!(loaded.last_data_root.as_deref(), Some("/Users/a/coperceive-data/opv2v"));
+        assert_eq!(loaded.last_scene_id.as_deref(), Some("Town03-000"));
+        assert_eq!(loaded.last_viewpoint.as_deref(), Some("chase"));
+        assert_eq!(loaded.theme_override.as_deref(), Some("dark"));
+        assert!(loaded.auto_next_scene);
+        assert_eq!(loaded.dataset_grouping, "day");
+
+        save_state_to_path(&loaded, &state_path).expect("save");
+        let saved = fs::read_to_string(&state_path).expect("read saved state");
+        let _ = fs::remove_dir_all(&tmp);
+        let saved: serde_json::Value = serde_json::from_str(&saved).expect("saved state is JSON");
+        assert!(saved.get("viewer_sessions").is_none(), "the next save drops viewer_sessions: {saved}");
+        assert_eq!(saved.get("last_scene_id").and_then(|v| v.as_str()), Some("Town03-000"));
     }
 
     #[test]

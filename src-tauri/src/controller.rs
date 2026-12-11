@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -51,8 +51,6 @@ pub struct ControllerConfig {
     pub finder_revealer: Option<FinderRevealer>,
     pub updater_checker: Option<UpdaterChecker>,
     pub updater_installer: Option<UpdaterInstaller>,
-    /// The remote viewer job (id, state, time left), or null without one.
-    pub viewer_session: Option<Arc<dyn Fn() -> serde_json::Value + Send + Sync>>,
     /// Every scene of the open cluster dataset with its state, as the main
     /// window last saw it, so the viewer can list scenes that are not ready.
     pub dataset_scenes: Arc<Mutex<serde_json::Value>>,
@@ -81,7 +79,6 @@ impl ControllerConfig {
             finder_revealer: None,
             updater_checker: None,
             updater_installer: None,
-            viewer_session: None,
             dataset_scenes: Arc::new(Mutex::new(serde_json::Value::Null)),
             scene_preparer: None,
             viewer_titler: None,
@@ -341,18 +338,6 @@ pub fn handle_client<R: Read, W: Write, F: Fn() + Send + 'static>(
             started.elapsed().as_millis()
         );
         let payload = serde_json::to_vec(&serde_json::json!({ "shown": shown }))
-            .unwrap_or_else(|_| b"{}".to_vec());
-        write_json_response(writer, 200, "OK", cors_origin.as_deref(), &payload)?;
-        return Ok(());
-    }
-
-    if method == "GET" && path == "/viewer-session" {
-        let session = config
-            .viewer_session
-            .as_ref()
-            .map(|session| session())
-            .unwrap_or(serde_json::Value::Null);
-        let payload = serde_json::to_vec(&serde_json::json!({ "session": session }))
             .unwrap_or_else(|_| b"{}".to_vec());
         write_json_response(writer, 200, "OK", cors_origin.as_deref(), &payload)?;
         return Ok(());
@@ -829,7 +814,7 @@ pub fn ctrl_window_init_snippet(
 
 /// Synchronizes the tracked viewer origin and the test controller's allowed
 /// CORS origin whenever the viewer window opens on a new session origin
-/// (local sidecar, dataset stream, or remote SSH tunnel).
+/// (the local sidecar or a dataset stream).
 pub fn sync_viewer_origin(
     viewer_origin: &Mutex<Option<String>>,
     controller_config: &Mutex<Option<ControllerConfig>>,
@@ -953,16 +938,61 @@ pub fn spawn_controller<F: Fn() + Send + Sync + 'static>(
                 let cfg_clone = cfg.clone();
                 let cb = on_dialog.clone();
                 std::thread::spawn(move || {
-                    let _ = s.set_read_timeout(Some(Duration::from_millis(5000)));
-                    let mut reader = s.try_clone().unwrap_or_else(|_| s.try_clone().unwrap());
-                    let mut writer = s;
-                    let _ = handle_client(&mut reader, &mut writer, &cfg_clone, &move || cb());
+                    serve_connection(s, &cfg_clone, &move || cb());
                 });
             }
         }
     });
 
     Ok((port, handle))
+}
+
+/// How long a served connection keeps reading the client's leftover request bytes, after its
+/// reply, before it closes.
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Serves one controller connection: one request, one reply, then the close.
+fn serve_connection<F: Fn() + Send + 'static>(
+    stream: TcpStream,
+    config: &ControllerConfig,
+    on_open_dialog: &F,
+) {
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(5000)));
+    // `&TcpStream` reads and writes, so one socket handle serves both sides.
+    let mut reader = &stream;
+    let mut writer = &stream;
+    let _ = handle_client(&mut reader, &mut writer, config, on_open_dialog);
+    finish_connection(&stream);
+}
+
+/// Closes a served connection so that the client gets the reply and a clean end of stream.
+///
+/// Some replies are written without reading the request body: `/close-window`,
+/// `/show-library`, `/open-dialog` and every early error reply. A body that arrived after
+/// the header read is then still unread, and closing a socket with unread received data
+/// makes the OS send RST instead of FIN; the client can get ECONNRESET instead of the reply
+/// (CD-21 on macOS CI). So the write side is shut first, which sends the reply and then
+/// FIN, and the leftover bytes are read and dropped until the client closes or
+/// `DRAIN_TIMEOUT` passes. Bytes that are still arriving after `DRAIN_TIMEOUT` can still
+/// end the connection with a reset: the drain is bounded so that a client that never
+/// closes cannot hold the connection's thread.
+fn finish_connection(stream: &TcpStream) {
+    let _ = stream.shutdown(Shutdown::Write);
+    let deadline = Instant::now() + DRAIN_TIMEOUT;
+    let mut sink = [0u8; 4096];
+    let mut reader = stream;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
+        match reader.read(&mut sink) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1080,6 +1110,56 @@ pub mod tests {
         assert_eq!(loaded.last_scene_id, Some("synth_001".into()));
         assert_eq!(loaded.last_sample_index, Some(3));
         assert_eq!(loaded.last_timestamp_us, Some(300000));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_streaming_settings_saved_and_invalid_values_ignored() {
+        let temp_dir = std::env::temp_dir().join(format!("cp-stream-state-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let state_file = temp_dir.join("state.json");
+
+        let mut config = make_test_config();
+        config.state_path = Some(state_file.clone());
+
+        let payload = r#"{"buffer_target_seconds":5,"client_memory_limit_bytes":268435456,"show_stream_stats":true}"#;
+        let header = format!(
+            "POST /state HTTP/1.1\r\n\
+             Host: 127.0.0.1:51234\r\n\
+             Origin: http://127.0.0.1:8000\r\n\
+             Authorization: Bearer secret-token-test-123\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n",
+            payload.len()
+        );
+        let mut reader = Cursor::new([header.as_bytes(), payload.as_bytes()].concat());
+        let mut writer = Vec::new();
+        handle_client(&mut reader, &mut writer, &config, &|| {}).unwrap();
+        let resp = String::from_utf8(writer).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "got: {}", resp);
+        let loaded = state::load_state_from_path(&state_file);
+        assert_eq!(loaded.buffer_target_seconds, 5);
+        assert_eq!(loaded.client_memory_limit_bytes, 268435456);
+        assert!(loaded.show_stream_stats);
+
+        // A hand-edited or stale value is ignored, never stored.
+        let payload = r#"{"buffer_target_seconds":60,"client_memory_limit_bytes":8192}"#;
+        let header = format!(
+            "POST /state HTTP/1.1\r\n\
+             Host: 127.0.0.1:51234\r\n\
+             Origin: http://127.0.0.1:8000\r\n\
+             Authorization: Bearer secret-token-test-123\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n",
+            payload.len()
+        );
+        let mut reader = Cursor::new([header.as_bytes(), payload.as_bytes()].concat());
+        let mut writer = Vec::new();
+        handle_client(&mut reader, &mut writer, &config, &|| {}).unwrap();
+        let loaded = state::load_state_from_path(&state_file);
+        assert_eq!(loaded.buffer_target_seconds, 5);
+        assert_eq!(loaded.client_memory_limit_bytes, 268435456);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -1482,7 +1562,7 @@ pub mod tests {
     }
 
     #[test]
-    fn test_viewer_endpoints_report_the_session_dataset_scenes_and_ask_to_prepare() {
+    fn test_viewer_endpoints_report_the_dataset_scenes_and_ask_to_prepare() {
         let mut config = ControllerConfig::new(51234, "secret".to_string(), Some("http://127.0.0.1:8000".to_string()));
         let asked = Arc::new(Mutex::new(Vec::<String>::new()));
         let record = asked.clone();
@@ -1490,7 +1570,6 @@ pub mod tests {
             record.lock().unwrap().push(scene);
             true
         }));
-        config.viewer_session = Some(Arc::new(|| serde_json::json!({"job_id": 7, "time_left": "3:59:00"})));
         *config.dataset_scenes.lock().unwrap() = serde_json::json!({"scenes": [{"scene_id": "a", "state": "ready"}]});
         let call = |request: String| {
             let mut writer = Vec::new();
@@ -1501,8 +1580,7 @@ pub mod tests {
         let get = |path: &str, auth: &str| {
             format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:51234\r\nOrigin: http://127.0.0.1:8000\r\nAuthorization: Bearer {auth}\r\n\r\n")
         };
-        assert!(call(get("/viewer-session", "wrong")).starts_with("HTTP/1.1 401"));
-        assert!(call(get("/viewer-session", "secret")).contains("\"time_left\":\"3:59:00\""));
+        assert!(call(get("/dataset-scenes", "wrong")).starts_with("HTTP/1.1 401"));
         assert!(call(get("/dataset-scenes", "secret")).contains("\"scene_id\":\"a\""));
         let post = |body: &str| {
             format!(
@@ -1648,19 +1726,19 @@ pub mod tests {
     }
 
     #[test]
-    fn test_open_viewer_window_updates_controller_allowed_origin_for_remote_connect() {
+    fn test_open_viewer_window_updates_controller_allowed_origin_for_a_new_viewer_server() {
         let local_origin = "http://127.0.0.1:50681";
-        let remote_origin = "http://127.0.0.1:50726";
+        let new_origin = "http://127.0.0.1:50726";
         let secret = "secret-token-flow-f";
         let config = ControllerConfig::new(51234, secret.into(), Some(local_origin.to_string()));
         let viewer_origin = Mutex::new(Some(local_origin.to_string()));
         let controller_config = Mutex::new(Some(config.clone()));
 
-        // Switch from local viewer to remote SSH tunnel viewer: CORS allowed_origin must move to remote_origin.
-        sync_viewer_origin(&viewer_origin, &controller_config, remote_origin);
+        // A new viewer server (another dataset_open or start_local): CORS allowed_origin must move to new_origin.
+        sync_viewer_origin(&viewer_origin, &controller_config, new_origin);
         assert_eq!(
             viewer_origin.lock().unwrap().as_deref(),
-            Some(remote_origin)
+            Some(new_origin)
         );
 
         let preflight = |req_origin: &str| -> String {
@@ -1677,30 +1755,30 @@ pub mod tests {
             String::from_utf8(w).unwrap()
         };
 
-        let remote_preflight = preflight(remote_origin);
+        let new_preflight = preflight(new_origin);
         assert!(
-            remote_preflight.starts_with("HTTP/1.1 204 No Content"),
-            "remote viewer origin preflight must succeed, got: {remote_preflight}"
+            new_preflight.starts_with("HTTP/1.1 204 No Content"),
+            "new viewer origin preflight must succeed, got: {new_preflight}"
         );
         assert!(
-            remote_preflight.contains(&format!("Access-Control-Allow-Origin: {remote_origin}")),
-            "remote viewer origin must receive ACAO header, got: {remote_preflight}"
+            new_preflight.contains(&format!("Access-Control-Allow-Origin: {new_origin}")),
+            "new viewer origin must receive ACAO header, got: {new_preflight}"
         );
 
         let stale_local_preflight = preflight(local_origin);
         assert!(
             stale_local_preflight.starts_with("HTTP/1.1 403 Forbidden"),
-            "superseded local origin must be rejected after remote_connect, got: {stale_local_preflight}"
+            "superseded local origin must be rejected after the origin moves, got: {stale_local_preflight}"
         );
 
-        // Verify POST /eval-result from remote_origin unblocks /eval waiting callback.
+        // Verify POST /eval-result from new_origin unblocks /eval waiting callback.
         let (tx, rx) = std::sync::mpsc::channel();
         config.eval_callbacks.lock().unwrap().insert(42, tx);
         let payload = r#"{"req_id":42,"result":{"ok":true},"error":null}"#;
         let eval_result_req = format!(
             "POST /eval-result HTTP/1.1\r\n\
              Host: 127.0.0.1:51234\r\n\
-             Origin: {remote_origin}\r\n\
+             Origin: {new_origin}\r\n\
              Authorization: Bearer {secret}\r\n\
              Content-Type: application/json\r\n\
              Content-Length: {}\r\n\r\n{}",
@@ -1714,11 +1792,11 @@ pub mod tests {
         assert!(post_resp.starts_with("HTTP/1.1 200 OK"), "{post_resp}");
         let delivered = rx
             .recv_timeout(Duration::from_millis(200))
-            .expect("eval-result from remote viewer should resolve waiting /eval");
+            .expect("eval-result from the new viewer should resolve waiting /eval");
         assert_eq!(delivered.get("result").and_then(|v| v.get("ok")).and_then(|v| v.as_bool()), Some(true));
 
         // Verify main.rs open_viewer_window synchronizes both viewer_origin and controller allowed_origin
-        // so callers like remote_connect cannot leave allowed_origin stale on a prior session's port.
+        // so callers like dataset_open cannot leave allowed_origin stale on a prior session's port.
         let main = include_str!("main.rs");
         let start = main
             .find("fn open_viewer_window(")
@@ -1731,7 +1809,133 @@ pub mod tests {
         let open_fn = &main[start..end];
         assert!(
             open_fn.contains("controller::sync_viewer_origin("),
-            "open_viewer_window must call controller::sync_viewer_origin so remote_connect and other callers update controller allowed_origin"
+            "open_viewer_window must call controller::sync_viewer_origin so dataset_open and other callers update controller allowed_origin"
         );
+    }
+
+    /// Serves one connection on a real loopback socket with `serve_connection`, as
+    /// `spawn_controller` does, under a config whose port passes the Host check. The
+    /// receiver gets `()` once `serve_connection` has returned. Callers hold
+    /// `PORT_TEST_LOCK` for the whole test.
+    fn serve_one_loopback_connection(
+        configure: impl FnOnce(&mut ControllerConfig),
+    ) -> (
+        std::net::SocketAddr,
+        std::sync::mpsc::Receiver<()>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut config = ControllerConfig::new(addr.port(), "secret-token-test-123".into(), None);
+        configure(&mut config);
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            serve_connection(stream, &config, &|| {});
+            let _ = done_tx.send(());
+        });
+        (addr, done_rx, server)
+    }
+
+    fn close_window_head(port: u16) -> String {
+        format!(
+            "POST /close-window HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Authorization: Bearer secret-token-test-123\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: 2\r\n\r\n"
+        )
+    }
+
+    #[test]
+    fn test_close_window_reply_survives_a_request_body_that_arrives_late() {
+        // CD-21 on macOS CI: /close-window answers without reading the request body. A body
+        // that arrives after the header read is still unread when the connection closes, and
+        // closing a socket with unread data sends RST instead of FIN, so the client got
+        // ECONNRESET instead of the reply. Here the window closer holds the handler until
+        // the client has sent its body, so the body always arrives late.
+        let _port_guard = crate::test_seams::PORT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (in_closer_tx, in_closer_rx) = std::sync::mpsc::channel::<String>();
+        let (body_sent_tx, body_sent_rx) = std::sync::mpsc::channel::<()>();
+        let in_closer_tx = Mutex::new(in_closer_tx);
+        let body_sent_rx = Mutex::new(body_sent_rx);
+        let (addr, done_rx, server) = serve_one_loopback_connection(move |config| {
+            config.window_closer = Some(Arc::new(move |label: &str| {
+                let _ = in_closer_tx.lock().unwrap().send(label.to_string());
+                let _ = body_sent_rx.lock().unwrap().recv();
+                // Give the loopback time to deliver the body before the handler replies.
+                std::thread::sleep(Duration::from_millis(100));
+            }));
+        });
+
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        client
+            .write_all(close_window_head(addr.port()).as_bytes())
+            .unwrap();
+        let closed = in_closer_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the handler reached the window closer");
+        assert_eq!(closed, "viewer");
+        client.write_all(b"{}").unwrap();
+        body_sent_tx.send(()).unwrap();
+
+        let mut reply = Vec::new();
+        let read = client.read_to_end(&mut reply);
+        let text = String::from_utf8_lossy(&reply).into_owned();
+        assert!(
+            read.is_ok(),
+            "reading the reply failed with {:?}; read so far: {text:?}",
+            read.err()
+        );
+        assert!(text.starts_with("HTTP/1.1 200 OK"), "got {text:?}");
+        assert!(text.ends_with("{\"closed\":true}"), "got {text:?}");
+        drop(client);
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("serve_connection returned once the client closed");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn test_a_served_connection_stops_draining_a_client_that_never_closes() {
+        // The drain after the reply is bounded: a client that never sends its body and never
+        // closes still gets the reply and a clean end of stream, and the connection's thread
+        // is released after DRAIN_TIMEOUT instead of waiting on the client.
+        let _port_guard = crate::test_seams::PORT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (addr, done_rx, server) = serve_one_loopback_connection(|_| {});
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        client
+            .write_all(close_window_head(addr.port()).as_bytes())
+            .unwrap();
+
+        let mut reply = Vec::new();
+        client
+            .read_to_end(&mut reply)
+            .expect("the reply, then a clean end of stream");
+        let text = String::from_utf8_lossy(&reply).into_owned();
+        assert!(text.starts_with("HTTP/1.1 200 OK"), "got {text:?}");
+
+        // The reply came with FIN, so the drain started at most now; it must end within
+        // DRAIN_TIMEOUT, with slack for a loaded machine.
+        let bound = DRAIN_TIMEOUT + Duration::from_secs(2);
+        let started = Instant::now();
+        let finished = done_rx.recv_timeout(bound);
+        let waited = started.elapsed();
+        assert!(
+            finished.is_ok(),
+            "the connection's thread still waited on a client that never closed after {waited:?}"
+        );
+        server.join().unwrap();
+        drop(client);
     }
 }

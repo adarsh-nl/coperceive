@@ -83,8 +83,6 @@ def test_a_release_tag_becomes_the_bundle_version_and_names_latest_json(tmp_path
     assets.mkdir()
     (assets / "Coperceive_aarch64.app.tar.gz").write_bytes(b"archive-arm64")
     (assets / "Coperceive_aarch64.app.tar.gz.sig").write_text("c2lnLWFybTY0\n")
-    (assets / "Coperceive_x64.app.tar.gz").write_bytes(b"archive-intel")
-    (assets / "Coperceive_x64.app.tar.gz.sig").write_text("c2lnLWludGVs\n")
     (assets / "Coperceive_0.1.1_x64-setup.exe").write_bytes(b"archive-win")
     (assets / "Coperceive_0.1.1_x64-setup.exe.sig").write_text("c2lnLXdpbg==\n")
     (assets / "Coperceive_0.1.1_amd64.AppImage").write_bytes(b"archive-linux")
@@ -106,9 +104,9 @@ def test_a_release_tag_becomes_the_bundle_version_and_names_latest_json(tmp_path
     assert wlj.main(argv) == 0
     manifest = json.loads(out.read_text())
     assert manifest["version"] == "0.1.1"
+    assert "darwin-x86_64" not in manifest["platforms"]
     assert set(manifest["platforms"].keys()) == {
         "darwin-aarch64",
-        "darwin-x86_64",
         "windows-x86_64",
         "linux-x86_64",
     }
@@ -116,10 +114,6 @@ def test_a_release_tag_becomes_the_bundle_version_and_names_latest_json(tmp_path
         f"https://github.com/{REPO}/releases/download/v0.1.1/Coperceive_aarch64.app.tar.gz"
     )
     assert manifest["platforms"]["darwin-aarch64"]["signature"] == "c2lnLWFybTY0"
-    assert manifest["platforms"]["darwin-x86_64"]["url"] == (
-        f"https://github.com/{REPO}/releases/download/v0.1.1/Coperceive_x64.app.tar.gz"
-    )
-    assert manifest["platforms"]["darwin-x86_64"]["signature"] == "c2lnLWludGVs"
     assert manifest["platforms"]["windows-x86_64"]["url"] == (
         f"https://github.com/{REPO}/releases/download/v0.1.1/Coperceive_0.1.1_x64-setup.exe"
     )
@@ -180,9 +174,9 @@ def test_a_tag_that_is_not_a_version_is_refused(tmp_path: Path) -> None:
 def test_an_untagged_build_reports_the_pyproject_version(tmp_path: Path) -> None:
     """A build that is not at a tag says pyproject's version; one tag on HEAD is that tag."""
     work = _checkout(tmp_path)
-    assert _synced_version(work) == "0.1.1"
-    one_tag = _checkout(tmp_path / "tagged", "v0.1.2")
-    assert _synced_version(one_tag) == "0.1.2"
+    assert _synced_version(work) == "0.1.3"
+    one_tag = _checkout(tmp_path / "tagged", "v0.1.4")
+    assert _synced_version(one_tag) == "0.1.4"
 
 
 def test_the_app_polls_the_file_the_release_uploads() -> None:
@@ -233,3 +227,74 @@ def test_the_release_publish_step_requires_tag_ref() -> None:
     # workflow_dispatch dry_run must default to true so accidental clicks never publish
     dispatch_input = workflow[workflow.index("  workflow_dispatch:") : workflow.index("jobs:")]
     assert "default: true" in dispatch_input
+
+
+def _if_line(step: str) -> str:
+    return [line.strip() for line in step.splitlines() if line.strip().startswith("if:")][0]
+
+
+def test_a_published_release_and_only_that_dispatches_a_pages_rebuild() -> None:
+    """A real release rebuilds the site from main; dry runs and failed publishes do not."""
+    workflow = RELEASE_YML.read_text()
+    publish = workflow[workflow.index("  publish-release:") : workflow.index("  pages-rebuild:")]
+    rebuild = workflow[workflow.index("  pages-rebuild:") :]
+    # Runs only after a successful publish, under the publish step's own condition.
+    assert "needs: [publish-release]" in rebuild
+    create = publish[publish.index("- name: Create GitHub Release") :]
+    assert _if_line(rebuild) == _if_line(create)
+    # Only this job may dispatch workflows, and it holds nothing else.
+    assert [line.strip() for line in workflow.splitlines()].count("actions: write") == 1
+    assert "permissions:\n      actions: write\n    steps:" in rebuild
+    assert "permissions:" not in publish.split("steps:", 1)[0]
+    assert 'gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"' in rebuild
+    assert "GH_TOKEN: ${{ github.token }}" in rebuild
+    # pages.yml deploys on a dispatch.
+    pages = (ROOT / ".github" / "workflows" / "pages.yml").read_text()
+    assert "  workflow_dispatch:" in pages.split("jobs:", 1)[0]
+    deploy = pages[pages.index("  deploy:") :]
+    assert "github.event_name == 'workflow_dispatch'" in _if_line(deploy)
+
+
+def test_the_release_builds_run_install_and_smoke_checks_on_all_three_oses() -> None:
+    """Every OS release job installs and smoke-tests its packaged artifact before uploading."""
+    workflow = RELEASE_YML.read_text()
+
+    macos = workflow[workflow.index("  build-macos:") : workflow.index("  build-windows:")]
+    assert "hdiutil attach" in macos
+    assert "scripts/desktop/smoke_test.sh" in macos
+    # v0.1.3 is Apple Silicon only (ADR 0022): no Intel DMG, no Rosetta smoke.
+    assert "arch -x86_64" not in macos
+    assert "x86_64-apple-darwin" not in macos
+    assert macos.index("smoke_test.sh") < macos.index("actions/upload-artifact@v4")
+
+    windows = workflow[workflow.index("  build-windows:") : workflow.index("  build-linux:")]
+    assert 'ArgumentList "/S" -Wait' in windows
+    assert "scripts/desktop/smoke_test_windows.ps1" in windows
+    assert "uninstall" in windows.lower()
+    assert windows.index("smoke_test_windows.ps1") < windows.index("actions/upload-artifact@v4")
+
+    linux = workflow[workflow.index("  build-linux:") : workflow.index("  publish-release:")]
+    assert "apt-get install -y" in linux
+    assert "xvfb-run" in linux
+    assert "scripts/desktop/smoke_test_linux.sh" in linux
+    assert "dpkg -r" in linux
+    assert linux.index("smoke_test_linux.sh") < linux.index("actions/upload-artifact@v4")
+
+
+def _appimage_smoke_order(job: str) -> None:
+    """The job smoke-tests the .AppImage itself, after the .deb is removed, before upload."""
+    step = job.index("- name: Run Linux Smoke Test on the AppImage")
+    body = job[step : job.index("- ", step + 2)]
+    assert "*.AppImage" in body
+    assert 'smoke_test_linux.sh "${APPIMAGE_ABS}"' in body
+    assert "xvfb-run" in body
+    assert job.index("dpkg -r") < step < job.index("actions/upload-artifact@v4")
+
+
+def test_the_release_and_ci_linux_jobs_smoke_test_the_appimage() -> None:
+    release = RELEASE_YML.read_text()
+    _appimage_smoke_order(
+        release[release.index("  build-linux:") : release.index("  publish-release:")]
+    )
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    _appimage_smoke_order(ci[ci.index("  desktop-linux:") : ci.index("  desktop-windows:")])

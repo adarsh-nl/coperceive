@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import PanelState from "../desktop/PanelState";
 import { PANEL_DEFINITIONS } from "../desktop/panelStates";
+import { agentInk, type AgentInks } from "./agentPalette";
 import { classColor } from "./appearance";
 import type { FrameCache } from "./cache";
 import {
@@ -63,6 +64,10 @@ function EvalFiguresGrid({ summary }: { summary: EvalSummary }) {
           <span className="tag">{a.runId === "demo" ? "synthetic predictions" : a.runId}</span>
         )}
       </h3>
+      <p className="eval-note">
+        protocol: {summary.protocol}
+        {summary.compareProtocol ? ` · B: ${summary.compareProtocol}` : ""}
+      </p>
       <dl className="stat-grid eval-grid">
         {a.map.map((row, index) => (
           <div key={row.threshold}>
@@ -448,16 +453,11 @@ export function Inspector({
   );
 }
 
-const RADAR_INK: Record<string, string> = {
-  vehicle: "#F58A1F",
-  uav: "#3C8DFF",
-  infrastructure: "#B7B1A6",
-};
-
 export function Radar({
   frame,
   pick,
   types,
+  inks,
   names,
   focus = null,
   open = true,
@@ -466,6 +466,8 @@ export function Radar({
   frame: FrameDocument | null;
   pick: PickRecord | null;
   types: Map<string, string>;
+  /** The scene's agent colours (agentPalette.ts). */
+  inks: AgentInks;
   /** `agent_id -> display name`. */
   names?: Map<string, string>;
   /** The agent to centre on (the camera strip's); else the first vehicle with a pose. */
@@ -548,7 +550,7 @@ export function Radar({
                   cx={point[0]}
                   cy={point[1]}
                   r="4"
-                  fill={RADAR_INK[types.get(agent.agent_id) ?? ""] ?? "#B7B1A6"}
+                  fill={agentInk(inks, agent.agent_id).css}
                 />
               );
             })}

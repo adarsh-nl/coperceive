@@ -13,7 +13,7 @@ from pathlib import Path
 
 from coperceive.evaluation.predictions import PredictionError, validate_boxes
 from coperceive.model import Scene
-from coperceive.models.batch import run_meta_for, select_agents
+from coperceive.models.batch import resolve_checkpoint_option, run_meta_for, select_agents
 from coperceive.models.inputs import build_frame, remove_inputs, sensor_json
 from coperceive.models.protocol import (
     AgentRef,
@@ -84,14 +84,27 @@ def check_plugin(
     raw_root: Path | None,
     parent_env: Mapping[str, str],
     options: Mapping[str, str] | None = None,
+    plugin_python: Path | None = None,
 ) -> tuple[RuleResult, ...]:
-    """Run the rules over the synthetic scene for ``model`` or every model of the manifest."""
+    """Run the rules over the synthetic scene for ``model`` or every model of the manifest.
+
+    ``plugin_python`` (``--plugin-python``) replaces the interpreter the manifest names.
+    """
     rules = _Rules()
     work_root.mkdir(parents=True, exist_ok=True)
     models = [manifest.models[model]] if model is not None else list(manifest.models.values())
     try:
         for spec in models:
-            _check_model(manifest, spec, rules, work_root, raw_root, parent_env, options or {})
+            _check_model(
+                manifest,
+                spec,
+                rules,
+                work_root,
+                raw_root,
+                parent_env,
+                options or {},
+                plugin_python,
+            )
     finally:
         if not keep:
             shutil.rmtree(work_root, ignore_errors=True)
@@ -115,9 +128,14 @@ def _check_model(
     raw_root: Path | None,
     parent_env: Mapping[str, str],
     options: Mapping[str, str],
+    plugin_python: Path | None = None,
 ) -> None:
     assert manifest.source is not None
     effective = check_options(spec, options)
+    # A declared checkpoint is optional for `model check` (without it the model is skipped),
+    # but when it is given the child must also receive an absolute path: its cwd is the work
+    # directory, so a relative --option would not resolve there.
+    resolve_checkpoint_option(spec, effective)
     scenes_root = work_root / f"scenes-{spec.key}"
     scene_dir = write_synthetic_scene(scenes_root, spec)
     scene = read_scene(scene_dir)
@@ -139,6 +157,8 @@ def _check_model(
                 work_dir=work_dir,
                 parent_env=parent_env,
                 hello_timeout_s=timeout,
+                options=effective,
+                python_override=plugin_python,
             )
         except RunnerTimeout as exc:
             rules.set(1, "fail", f"no hello within {timeout:g} s: {exc}")

@@ -2,11 +2,12 @@
 # V2V4Real (Xu et al., CVPR 2023, arXiv:2303.07601), the OpenCOOD release layout.
 # The released tree is OpenCOOD-style: <split>/<scenario>/<agent>/, with scenario
 # names starting "testoutput_CAV_data_" and two vehicle agents (0 and 1).
-# The official loader reads lidar_pose [x,y,z,roll,yaw,pitch] and applies no
-# reflection (x_to_world in opencood/utils/transformation_utils.py). Whether the
-# released coordinates are CARLA-left-handed is UNVERIFIED; the provisional
-# reflection here matches the OPV2V-style layout and must be checked against a
-# real extracted scene (docs/datasets/v2v4real.md).
+# lidar_pose is a 4x4 LiDAR-to-world matrix: every record of the real test split stores
+# it as a numpy-tagged float array (PyYAML's numpy.core.multiarray._reconstruct, shape
+# 4x4), as issue #5's excerpt shows (conventions V4R-4, V4R-5; checked 2026-12-02). The official loader passes a matrix
+# straight to x1_to_x2 and applies no reflection. Whether the released coordinates are
+# left-handed is UNVERIFIED; the provisional reflection here matches the OPV2V-style
+# layout and must be checked against a real extracted scene (docs/datasets/v2v4real.md).
 adapter: v2v4real
 spec_version: 1
 
@@ -63,10 +64,13 @@ streams:
     reader: yaml_record
     path: "{agent_root}/{frame:06d}.yaml"
     missing: skip
-    translation: [lidar_pose.0, lidar_pose.1, lidar_pose.2]
-    rotation:
-      # The YAML order is roll, yaw, pitch; euler fields are (about x, about y, about z).
-      euler: {fields: [lidar_pose.3, lidar_pose.5, lidar_pose.4], order: zyx, frame: intrinsic}
+    # A rigid 4x4, LiDAR to world: rotation upper-left 3x3, translation last column
+    # (conventions V4R-4, V4R-5). Nested lists and numpy-tagged arrays both load (the
+    # dataset YAML loader rebuilds numpy arrays as lists without unsafe_load). A flat
+    # six-value [x, y, z, roll, yaw, pitch] is refused: no released file or excerpt shows
+    # one (only the README's "(OPV2V format)" and the loader's six-value branch hint at it).
+    # The train split's pose form is unverified.
+    matrix: {field: lidar_pose, shape: 4x4}
 
   sensors:
     # The extracted release has no camera records (LiDAR-only). The camera block
@@ -94,7 +98,9 @@ streams:
     reader: yaml_record
     path: "{agent_root}/{frame:06d}.yaml"
     missing: skip
-    frame: world
+    # Each vehicle's boxes are in its own LiDAR frame, the frame of lidar_pose, so the body
+    # frame (conventions V4R-7; the paper and the loader; checked on real data, PR #166).
+    frame: body
     records: {path: vehicles, mapping_key: track_id}
     # angle is [roll, yaw, pitch] in degrees (OpenCOOD data-annotation page).
     fields: {roll: angle.0, yaw: angle.1, pitch: angle.2}

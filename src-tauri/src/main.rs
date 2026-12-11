@@ -29,27 +29,24 @@ use coperceive_desktop::job_report::{
 use coperceive_desktop::job_history::{self as job_history, RunHistoryEntry};
 use coperceive_desktop::remote_static;
 use coperceive_desktop::server_profiles::{self, ServerEntry, SshHostSettings};
-use coperceive_desktop::remote::{
-    RemoteClient, RemoteSessionManager, RemoteStartOptions, RemoteStatusResponse,
-};
 use coperceive_desktop::sidecar::SidecarSession;
 use coperceive_desktop::slurm_adapter::SshRunner;
 use coperceive_desktop::state::{self, AppPersistentState};
 
 pub struct AppState {
     pub sidecar: Mutex<Option<SidecarSession>>,
-    pub remote: Mutex<Option<RemoteSessionManager>>,
     pub ctrl_port: Mutex<Option<u16>>,
     pub ctrl_secret: Mutex<Option<String>>,
     pub controller_config: Mutex<Option<ControllerConfig>>,
     pub viewer_origin: Mutex<Option<String>>,
-    /// What the current remote session serves (see `viewer_session_key`).
-    pub remote_key: Mutex<Option<String>>,
     /// The open cluster dataset's scenes and states, for the viewer's scene list.
     pub dataset_scenes: Arc<Mutex<serde_json::Value>>,
     /// What the local sidecar serves when it reads a cluster dataset over SSH
     /// (see `dataset_open`); None for a local folder.
     pub stream_key: Mutex<Option<String>>,
+    /// The profile, prepared scenes and raw root the stream session reads, so Open
+    /// predictions can import a custom pipeline's run against the open dataset.
+    pub stream_dataset: Mutex<Option<(String, String, String)>>,
     pub current_root: Mutex<Option<String>>,
     pub startup_instant: Instant,
     /// One viewer window. A second open focuses the existing window.
@@ -63,20 +60,31 @@ pub struct AppState {
     pub validated_scenes_this_run: Mutex<std::collections::HashSet<String>>,
     pub auto_connect_state: Mutex<serde_json::Value>,
     pub last_open_dialog: Mutex<Option<Instant>>,
+    /// Cancel flags of the cluster commands that are running (`remote_scan`,
+    /// `dataset_index`, `dataset_detect`) by the web's request id, and the ids
+    /// cancelled before their command registered; see `cancel_cluster_command`.
+    pub cluster_commands: coperceive_desktop::cluster_datasets::CancelRegistry,
+    /// Profiles whose cluster coperceive refused `--progress-json` this app
+    /// session, so their scans and indexes go straight to the plain command
+    /// until a kept probe answers that the copy has the flags (an update; see
+    /// `ClusterCommand::no_progress`).
+    pub no_progress_profiles: Mutex<std::collections::HashSet<String>>,
+    /// Each profile's cluster coperceive probe (capabilities and version) for
+    /// this app session; see `cluster_coperceive_status`.
+    pub cluster_versions: coperceive_desktop::cluster_datasets::VersionCache,
 }
 
 impl Default for AppState {
     fn default() -> Self {
         Self {
             sidecar: Mutex::new(None),
-            remote: Mutex::new(None),
             ctrl_port: Mutex::new(None),
             ctrl_secret: Mutex::new(None),
             controller_config: Mutex::new(None),
             viewer_origin: Mutex::new(None),
-            remote_key: Mutex::new(None),
             dataset_scenes: Arc::new(Mutex::new(serde_json::Value::Null)),
             stream_key: Mutex::new(None),
+            stream_dataset: Mutex::new(None),
             current_root: Mutex::new(None),
             startup_instant: Instant::now(),
             viewer_build: Mutex::new(()),
@@ -88,6 +96,9 @@ impl Default for AppState {
             validated_scenes_this_run: Mutex::new(std::collections::HashSet::new()),
             auto_connect_state: Mutex::new(serde_json::json!({ "phase": "idle" })),
             last_open_dialog: Mutex::new(None),
+            cluster_commands: coperceive_desktop::cluster_datasets::CancelRegistry::default(),
+            no_progress_profiles: Mutex::new(std::collections::HashSet::new()),
+            cluster_versions: coperceive_desktop::cluster_datasets::VersionCache::default(),
         }
     }
 }
@@ -111,26 +122,6 @@ fn set_auto_connect_state(
     if let Some(main) = app.get_webview_window("main") {
         let json = serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string());
         let _ = main.eval(&format!("window.__COPERCEIVE_AUTOCONNECT_STATE__ = {json};"));
-    }
-}
-
-/// Disconnects any active remote session off the `state.remote` mutex in a
-/// background thread with a bounded timeout so switching to a local scene
-/// never blocks on SSH teardown.
-fn disconnect_remote_in_background(state: &AppState) {
-    let existing = state.remote.lock().ok().and_then(|mut lock| lock.take());
-    if let Ok(mut current) = state.remote_key.lock() {
-        *current = None;
-    }
-    if let Some(mut remote) = existing {
-        std::thread::spawn(move || {
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = remote.disconnect();
-                let _ = tx.send(());
-            });
-            let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
-        });
     }
 }
 
@@ -189,11 +180,6 @@ async fn get_persistent_state() -> Result<AppPersistentState, String> {
 }
 
 #[tauri::command]
-async fn is_remote_enabled() -> Result<bool, String> {
-    Ok(std::env::var("COPERCEIVE_REMOTE").map(|v| v == "1" || v.to_lowercase() == "true").unwrap_or(false))
-}
-
-#[tauri::command]
 async fn pick_data_root(app: tauri::AppHandle) -> Result<Option<String>, String> {
     // Test-only: e2e writes the answer into COPERCEIVE_MOCK_DIALOG_FILE so the
     // Move library flow can pick a temp folder without a native dialog. Inert
@@ -206,6 +192,228 @@ async fn pick_data_root(app: tauri::AppHandle) -> Result<Option<String>, String>
 
     let folder = app.dialog().file().blocking_pick_folder();
     Ok(folder.and_then(|fp| fp.into_path().ok()).map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+async fn pick_bundle_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    if let Some(path) = coperceive_desktop::test_seams::take_mock_dialog_path() {
+        return Ok(Some(path));
+    }
+    use tauri_plugin_dialog::DialogExt;
+
+    let choice = app
+        .dialog()
+        .file()
+        .add_filter("Coperceive result bundle", &["cpbundle"])
+        .blocking_pick_file();
+    Ok(choice
+        .and_then(|fp| fp.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned()))
+}
+
+fn bundle_python_args(app: &tauri::AppHandle) -> (std::path::PathBuf,) {
+    (resolve_python_binary(app),)
+}
+
+fn run_bundle_python(app: &tauri::AppHandle, args: &[String]) -> Result<String, String> {
+    let (python,) = bundle_python_args(app);
+    let output = platform::python_command(&python)
+        .args(["-m", "coperceive.cli", "bundle"])
+        .args(args)
+        .output()
+        .map_err(|err| format!("could not start bundle command: {err}"))?;
+    if !output.status.success() {
+        let text = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if text.is_empty() {
+            "bundle command failed".to_string()
+        } else {
+            text
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[tauri::command]
+async fn bundle_preview(
+    app: tauri::AppHandle,
+    run_id: String,
+    scenes_root: String,
+    predictions_root: String,
+    frames: String,
+    title: String,
+    dataset_id: Option<String>,
+    include_sensor_data: bool,
+    sensor_max_bytes: Option<u64>,
+    include_full_predictions: bool,
+    markers: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    let mut args = vec![
+        "preview".to_string(), run_id,
+        "--root".to_string(), scenes_root,
+        "--predictions".to_string(), predictions_root,
+        "--frames".to_string(), frames,
+        "--title".to_string(), title,
+    ];
+    if let Some(dataset_id) = dataset_id {
+        args.push("--dataset-id".to_string());
+        args.push(dataset_id);
+    }
+    if include_sensor_data {
+        args.push("--include-sensor-data".to_string());
+    }
+    if let Some(cap) = sensor_max_bytes {
+        args.push("--sensor-max-bytes".to_string());
+        args.push(cap.to_string());
+    }
+    if include_full_predictions {
+        args.push("--include-full-predictions".to_string());
+    }
+    for marker in markers {
+        args.push("--marker".to_string());
+        args.push(marker);
+    }
+    let stdout = run_bundle_python(&app, &args)?;
+    serde_json::from_str(&stdout).map_err(|err| format!("bundle preview is not JSON: {err}"))
+}
+
+#[tauri::command]
+async fn bundle_export(
+    app: tauri::AppHandle,
+    run_id: String,
+    scenes_root: String,
+    predictions_root: String,
+    out: String,
+    frames: String,
+    title: String,
+    dataset_id: Option<String>,
+    include_sensor_data: bool,
+    sensor_max_bytes: Option<u64>,
+    include_full_predictions: bool,
+    markers: Vec<String>,
+) -> Result<String, String> {
+    let mut args = vec![
+        "export".to_string(), run_id,
+        "--root".to_string(), scenes_root,
+        "--predictions".to_string(), predictions_root,
+        "-o".to_string(), out.clone(),
+        "--frames".to_string(), frames,
+        "--title".to_string(), title,
+    ];
+    if let Some(dataset_id) = dataset_id {
+        args.push("--dataset-id".to_string());
+        args.push(dataset_id);
+    }
+    if include_sensor_data {
+        args.push("--include-sensor-data".to_string());
+    }
+    if let Some(cap) = sensor_max_bytes {
+        args.push("--sensor-max-bytes".to_string());
+        args.push(cap.to_string());
+    }
+    if include_full_predictions {
+        args.push("--include-full-predictions".to_string());
+    }
+    for marker in markers {
+        args.push("--marker".to_string());
+        args.push(marker);
+    }
+    run_bundle_python(&app, &args)?;
+    Ok(out)
+}
+
+#[tauri::command]
+async fn bundle_open(
+    app: tauri::AppHandle,
+    _state: tauri::State<'_, Arc<AppState>>,
+    file: String,
+) -> Result<serde_json::Value, String> {
+    use tauri::Manager;
+    let data_root = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("no app data folder: {err}"))?;
+    let mut args = vec![
+        "open".to_string(),
+        file,
+        "--data-root".to_string(),
+        data_root.to_string_lossy().into_owned(),
+    ];
+    // The recipient's local copy of an omitted scene is looked up in the
+    // library (the configured root, else the default one when it exists).
+    let library = state::load_state()
+        .library_root
+        .map(PathBuf::from)
+        .unwrap_or_else(state::default_library_root);
+    if library.is_dir() {
+        args.push("--library-root".to_string());
+        args.push(library.to_string_lossy().into_owned());
+    }
+    let stdout = run_bundle_python(&app, &args)?;
+    let opened = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("opened "))
+        .ok_or_else(|| "bundle open printed no path".to_string())?;
+    let manifest = std::fs::read_to_string(std::path::Path::new(opened).join("bundle.json"))
+        .map_err(|err| format!("bundle manifest cannot be read: {err}"))?;
+    let value: serde_json::Value = serde_json::from_str(&manifest)
+        .map_err(|err| format!("bundle manifest is not JSON: {err}"))?;
+    Ok(serde_json::json!({"root": opened, "manifest": value}))
+}
+
+#[tauri::command]
+async fn bundle_open_viewer(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    file: String,
+) -> Result<serde_json::Value, String> {
+    let opened = bundle_open(app.clone(), state.clone(), file).await?;
+    let root = opened
+        .get("root")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| "bundle open returned no root".to_string())?;
+    // The viewer serves the bundle's scenes folder; switch_data_root adds the
+    // bundle's predictions and open.json (see opened_bundle_dir).
+    let scenes = PathBuf::from(root).join("scenes");
+    switch_data_root(&app, state.inner(), scenes.clone()).await?;
+    // switch_data_root only re-points a viewer window that is already open;
+    // Open bundle… is started from Run history, often with none, so open one.
+    use tauri::Manager;
+    if app.get_webview_window("viewer").is_none() {
+        let (origin, token) = {
+            let lock = state.sidecar.lock().map_err(|e| e.to_string())?;
+            let session = lock
+                .as_ref()
+                .ok_or_else(|| "the bundle's viewer server is not running".to_string())?;
+            let origin = session
+                .origin()
+                .ok_or_else(|| "the bundle's viewer server is not running".to_string())?;
+            (origin, session.token.clone())
+        };
+        let ctrl_port = state.ctrl_port.lock().ok().and_then(|p| *p).unwrap_or(0);
+        open_viewer_window(
+            &app,
+            &origin,
+            &token,
+            &scenes.to_string_lossy(),
+            ctrl_port,
+            state.inner(),
+            None,
+        )?;
+    }
+    Ok(opened)
+}
+
+/// The opened result bundle that `scenes_root` (`<bundles>/<sha>/scenes`) belongs
+/// to, when it is one: its folder holds the bundle's `predictions` and `open.json`.
+fn opened_bundle_dir(scenes_root: &Path, bundles_dir: &Path) -> Option<PathBuf> {
+    if scenes_root.file_name()? != "scenes" {
+        return None;
+    }
+    let bundle = scenes_root.parent()?;
+    if bundle.parent()? != bundles_dir {
+        return None;
+    }
+    bundle.join("open.json").is_file().then(|| bundle.to_path_buf())
 }
 
 fn pick_save_path_inner(
@@ -550,7 +758,7 @@ async fn switch_data_root(
     let current_viewer_origin = {
         let lock = state.viewer_origin.lock().map_err(|e| e.to_string())?;
         lock.as_ref().cloned().or_else(|| {
-            state.sidecar.lock().ok().and_then(|s| s.as_ref().map(|sess| format!("http://127.0.0.1:{}", sess.port)))
+            state.sidecar.lock().ok().and_then(|s| s.as_ref().and_then(|sess| sess.origin()))
         })
     };
 
@@ -559,6 +767,17 @@ async fn switch_data_root(
     if let Some(pred_dir) = coperceive_desktop::demo::demo_predictions_for_path(&new_path) {
         extra_args.push("--predictions".to_string());
         extra_args.push(pred_dir.to_string_lossy().into_owned());
+    }
+    let opened_bundle = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .and_then(|dir| opened_bundle_dir(&new_path, &dir.join("bundles")));
+    if let Some(bundle) = &opened_bundle {
+        extra_args.push("--predictions".to_string());
+        extra_args.push(bundle.join("predictions").to_string_lossy().into_owned());
+        extra_args.push("--bundle-info".to_string());
+        extra_args.push(bundle.join("open.json").to_string_lossy().into_owned());
     }
 
     let mut new_session = SidecarSession::spawn_with_args(
@@ -570,10 +789,9 @@ async fn switch_data_root(
     )
         .map_err(|e| format!("Failed to spawn new sidecar: {}", e))?;
 
-    let new_origin = format!("http://127.0.0.1:{}", new_session.port);
     let new_token = new_session.token.clone();
 
-    // Poll until healthy
+    // Wait for the server's port report, then poll until healthy
     if let Err(e) = new_session.wait_until_healthy(Duration::from_secs(60)) {
         new_session.preserve_log = true;
         let _ = new_session.stop();
@@ -586,6 +804,9 @@ async fn switch_data_root(
         }
         return Err(err_msg);
     }
+    let Some(new_origin) = new_session.origin() else {
+        return Err("Failed to start sidecar for new dataset: no port was reported".to_string());
+    };
 
     // Stop old session
     {
@@ -601,7 +822,6 @@ async fn switch_data_root(
             *scenes = serde_json::Value::Null;
         }
     }
-    disconnect_remote_in_background(&state);
 
     if let Ok(lock) = state.controller_config.lock() {
         if let Some(ref cfg) = *lock {
@@ -609,8 +829,9 @@ async fn switch_data_root(
         }
     }
 
-    // Update state.json with new root and prepend to recent_roots
-    {
+    // Update state.json with new root and prepend to recent_roots. A shared
+    // bundle is not a library root and must not appear in Recent.
+    if opened_bundle.is_none() {
         let mut persistent = state::load_state();
         let previous_recent = persistent.recent_roots.clone();
         persistent.last_data_root = Some(new_path_str.clone());
@@ -821,26 +1042,6 @@ fn show_library_window(app: &tauri::AppHandle) -> bool {
     main.is_visible().unwrap_or(false)
 }
 
-fn viewer_session_status(state: &AppState) -> serde_json::Value {
-    let Ok(lock) = state.remote.lock() else {
-        return serde_json::Value::Null;
-    };
-    let Some(session) = lock.as_ref() else {
-        return serde_json::Value::Null;
-    };
-    match session.job_status() {
-        Ok(status) => serde_json::json!({
-            "job_id": status.job_id.or(session.job_id),
-            "state": status.state,
-            "status": status.status,
-            "time_left": status.time_left,
-            "time_left_seconds": status.time_left_seconds,
-            "elapsed": status.elapsed,
-        }),
-        Err(_) => serde_json::json!({ "job_id": session.job_id, "status": "unknown" }),
-    }
-}
-
 fn sanitize_viewer_scene_title(scene: &str) -> Option<String> {
     let cleaned: String = scene.chars().filter(|c| !c.is_control()).take(200).collect();
     (!cleaned.trim().is_empty()).then_some(cleaned)
@@ -953,6 +1154,17 @@ fn run_updater_check(
                 let outcome = coperceive_desktop::updater::UpdateCheckOutcome::UpToDate {
                     current_version: coperceive_desktop::updater::app_version(&handle.package_info().version),
                 };
+                Ok(serde_json::to_value(&outcome).unwrap_or_default())
+            }
+            tauri_plugin_updater::Error::TargetNotFound(_)
+            | tauri_plugin_updater::Error::TargetsNotFound(_) => {
+                let outcome = coperceive_desktop::updater::missing_target_check_outcome(
+                    cfg!(all(target_os = "macos", target_arch = "x86_64")),
+                )
+                .unwrap_or_else(|| coperceive_desktop::updater::UpdateCheckOutcome::Error {
+                    error: err.to_string(),
+                    is_network: false,
+                });
                 Ok(serde_json::to_value(&outcome).unwrap_or_default())
             }
             _ => {
@@ -1090,15 +1302,6 @@ mod viewer_bridge {
             .map(|s| s.clone())
             .unwrap_or(serde_json::Value::Null);
         Ok(serde_json::json!({ "dataset": scenes }))
-    }
-
-    #[tauri::command]
-    pub fn viewer_get_job(
-        window: tauri::WebviewWindow,
-        state: tauri::State<'_, Arc<AppState>>,
-    ) -> Result<serde_json::Value, String> {
-        ensure_viewer_window(&window)?;
-        Ok(serde_json::json!({ "session": viewer_session_status(&state) }))
     }
 
     #[tauri::command]
@@ -1254,7 +1457,6 @@ fn build_viewer_bridge_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("viewer-bridge")
         .invoke_handler(tauri::generate_handler![
             viewer_bridge::viewer_get_dataset_scenes,
-            viewer_bridge::viewer_get_job,
             viewer_bridge::viewer_set_title,
             viewer_bridge::viewer_prepare_scene,
             viewer_bridge::viewer_show_library,
@@ -1295,8 +1497,6 @@ fn start_desktop_controller(app_handle: tauri::AppHandle, app_state: Arc<AppStat
     let handle_library = app_handle.clone();
     cfg.library_shower = Some(Arc::new(move || show_library_window(&handle_library)));
     cfg.dataset_scenes = app_state.dataset_scenes.clone();
-    let session_state = app_state.clone();
-    cfg.viewer_session = Some(Arc::new(move || viewer_session_status(&session_state)));
     let handle_title = app_handle.clone();
     cfg.viewer_titler = Some(Arc::new(move |scene: String| {
         apply_viewer_window_title(&handle_title, &scene);
@@ -1379,6 +1579,21 @@ fn start_desktop_controller(app_handle: tauri::AppHandle, app_state: Arc<AppStat
     Ok(port)
 }
 
+/// The About panel's contents: the bundle version (never CARGO_PKG_VERSION)
+/// and the build's `git describe`, from `updater::about_fields`.
+fn about_metadata(app: &tauri::AppHandle) -> tauri::menu::AboutMetadata<'static> {
+    let about = coperceive_desktop::updater::about_fields(&app.package_info().name, &app.package_info().version, option_env!("GIT_DESCRIBE"), option_env!("BUILD_DATE"));
+    tauri::menu::AboutMetadata {
+        name: Some(about.name),
+        version: Some(about.version),
+        short_version: about.short_version,
+        comments: Some(about.comments),
+        credits: Some(about.credits),
+        license: Some(about.license),
+        ..Default::default()
+    }
+}
+
 fn build_app_menu(
     app: &tauri::AppHandle,
     recent_roots: &[String],
@@ -1386,6 +1601,11 @@ fn build_app_menu(
     use tauri::menu::*;
 
     let is_macos = cfg!(target_os = "macos");
+
+    // About: muda's predefined item opens the native panel itself (macOS
+    // standard About panel; Windows message box; GTK About dialog) and sends
+    // no menu event. Coperceive -> About Coperceive on macOS, Help elsewhere.
+    let about_item = PredefinedMenuItem::about(app, Some("About Coperceive"), Some(about_metadata(app)))?;
 
     // File Submenu
     let mut file_builder = SubmenuBuilder::new(app, "File")
@@ -1475,7 +1695,7 @@ fn build_app_menu(
     let mut help_builder = SubmenuBuilder::new(app, "Help");
     if !is_macos {
         help_builder = help_builder
-            .item(&MenuItem::with_id(app, "about_coperceive", "About Coperceive", true, None::<&str>)?)
+            .item(&about_item)
             .separator();
     }
     let help_submenu = help_builder
@@ -1495,9 +1715,13 @@ fn build_app_menu(
     let menu_builder = MenuBuilder::new(app);
     if is_macos {
         let app_submenu = SubmenuBuilder::new(app, "Coperceive")
-            .item(&MenuItem::with_id(app, "about_coperceive", "About Coperceive", true, None::<&str>)?)
+            .item(&about_item)
             .separator()
             .item(&MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrControl+,"))?)
+            .separator()
+            .hide()
+            .hide_others()
+            .show_all()
             .separator()
             .quit()
             .build()?;
@@ -1623,7 +1847,6 @@ async fn start_local_session_inner(
             *scenes = serde_json::Value::Null;
         }
     }
-    disconnect_remote_in_background(&state);
 
     let python_bin = resolve_python_binary(app);
     let maps_root = library_maps_root();
@@ -1652,23 +1875,16 @@ async fn start_local_session_inner(
         SidecarSession::spawn_with_args(&python_bin, &root_path, maps_root.as_deref(), None, &extra_args)
         .map_err(|e| format!("Failed to spawn local sidecar: {}", e))?;
 
-    let origin = format!("http://127.0.0.1:{}", session.port);
     let token = session.token.clone();
 
-    if let Ok(lock) = state.controller_config.lock() {
-        if let Some(ref cfg) = *lock {
-            cfg.set_allowed_origin(origin.clone());
-        }
-    }
-
-    // Poll until healthy (up to 60 seconds)
+    // Wait for the server's port report, then poll until healthy (up to 60 seconds together)
     let start_time = Instant::now();
     set_auto_connect_state(
         app,
         state,
         "polling_health",
         serde_json::json!({
-            "port": session.port,
+            "port": session.port(),
             "alive": session.is_alive(),
         }),
     );
@@ -1680,7 +1896,7 @@ async fn start_local_session_inner(
             "error",
             serde_json::json!({
                 "stage": "polling_health",
-                "port": session.port,
+                "port": session.port(),
                 "alive": alive_after_timeout,
                 "poll_elapsed_ms": start_time.elapsed().as_millis() as u64,
                 "error": e,
@@ -1694,12 +1910,11 @@ async fn start_local_session_inner(
             let start = lines.len().saturating_sub(20);
             log_tail = lines[start..].join("\n");
         }
-        // Copy serve-<port>.log to log dir
-        {
+        // Copy the server log (serve-<id>.log) to the log dir under its own name
+        if let Some(name) = session.log_path.file_name() {
             let log_dir = platform::get_log_dir();
             let _ = fs::create_dir_all(&log_dir);
-            let dest_log = log_dir.join(format!("serve-{}.log", session.port));
-            let _ = fs::copy(&session.log_path, &dest_log);
+            let _ = fs::copy(&session.log_path, log_dir.join(name));
         }
         let tail_msg = if log_tail.trim().is_empty() {
             format!("(Log file {} was empty or could not be read)", session.log_path.display())
@@ -1709,6 +1924,14 @@ async fn start_local_session_inner(
         let _ = session.stop();
         return Err(format!("Timed out waiting for local serve (alive={}): {}\n\n{}", alive_after_timeout, e, tail_msg));
     }
+    let Some(origin) = session.origin() else {
+        return Err("Local serve became healthy without a reported port".to_string());
+    };
+    if let Ok(lock) = state.controller_config.lock() {
+        if let Some(ref cfg) = *lock {
+            cfg.set_allowed_origin(origin.clone());
+        }
+    }
 
     let elapsed = start_time.elapsed();
     set_auto_connect_state(
@@ -1716,7 +1939,7 @@ async fn start_local_session_inner(
         state,
         "health_ready",
         serde_json::json!({
-            "port": session.port,
+            "port": session.port(),
             "poll_elapsed_ms": elapsed.as_millis() as u64,
         }),
     );
@@ -2792,8 +3015,14 @@ fn validate_ssh_token(label: &str, raw: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// "Test connection". The cluster's coperceive is compared with this app's
+/// bundle version, and the probe replaces the profile's entry in
+/// `AppState::cluster_versions` (Test always refreshes it).
 #[tauri::command]
-async fn test_server_connection(entry: ServerEntry) -> Result<DetectionReport, String> {
+async fn test_server_connection(
+    app: tauri::AppHandle,
+    entry: ServerEntry,
+) -> Result<DetectionReport, String> {
     validate_ssh_token("SSH alias", entry.profile.ssh_alias.as_deref())?;
     validate_ssh_token("host name", entry.profile.host.as_deref())?;
     validate_ssh_token("user name", entry.profile.user.as_deref())?;
@@ -2801,11 +3030,73 @@ async fn test_server_connection(entry: ServerEntry) -> Result<DetectionReport, S
         "proxy jump",
         entry.ssh.as_ref().and_then(|s| s.proxy_jump.as_deref()),
     )?;
+    let options = DetectOptions {
+        ssh_bin: ssh_bin(),
+        app_version: coperceive_desktop::updater::app_version(&app.package_info().version),
+    };
+    let state = Arc::clone(app.state::<Arc<AppState>>().inner());
     tauri::async_runtime::spawn_blocking(move || {
-        detect::detect_server(&entry, &DetectOptions { ssh_bin: ssh_bin() })
+        detect::detect_server_with_versions(&entry, &options, Some(&state.cluster_versions))
     })
     .await
     .map_err(|e| format!("The connection test could not finish: {e}"))
+}
+
+/// This app's version and the shared state holding `cluster_versions`, for a
+/// cluster command's version check (`cluster_datasets::VersionCheck`). The
+/// version is the bundle version, as everywhere the app names its own version.
+fn cluster_versions(app: &tauri::AppHandle) -> (String, Arc<AppState>) {
+    (
+        coperceive_desktop::updater::app_version(&app.package_info().version),
+        Arc::clone(app.state::<Arc<AppState>>().inner()),
+    )
+}
+
+/// A cluster command's error with the version hint appended when this
+/// profile's kept probe says the cluster's copy is older than the app,
+/// unversioned or unreadable (`cluster_version::with_version_hint`). Only the
+/// session's kept probe is read: probing here would add up to 90 s
+/// (`cluster_datasets::PROBE_LIMITS`) after an error that may be a timeout.
+fn with_kept_version_hint(state: &AppState, profile_id: &str, error: String) -> String {
+    match state.cluster_versions.cached(profile_id) {
+        Some(probe) if probe.answered => {
+            coperceive_desktop::cluster_version::with_version_hint(error, &probe.status)
+        }
+        _ => error,
+    }
+}
+
+/// The cluster's coperceive compared with this app: verdict, install facts and
+/// the exact update command. Probed once per profile for the app session (the
+/// Browse and dataset views ask on mount) and again with `refresh`; never
+/// blocks anything. Test connection refreshes the same entry.
+///
+/// A probe without an answer (SSH trouble, or the probe's limit before
+/// `capabilities` answered on a busy login node) is an error with a plain
+/// sentence (`cluster_datasets::PROBE_UNANSWERED_MESSAGE`), not a status: its
+/// verdict would compare nothing the cluster said and show a false "old copy"
+/// banner. It is not kept (`VersionCache::remember`).
+#[tauri::command]
+async fn cluster_coperceive_status(
+    app: tauri::AppHandle,
+    profile_id: String,
+    refresh: Option<bool>,
+) -> Result<coperceive_desktop::cluster_version::ClusterVersionStatus, String> {
+    let (app_version, state) = cluster_versions(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        let probe = state.cluster_versions.probe(
+            &runner,
+            &entry.profile,
+            &profile_id,
+            &app_version,
+            refresh.unwrap_or(false),
+        );
+        probe.known_status()
+    })
+    .await
+    .map_err(|error| format!("Could not check the cluster's coperceive: {error}"))?
 }
 
 /// The saved server profile a plan/command belongs to.
@@ -2822,42 +3113,228 @@ fn plan_runner(entry: &ServerEntry) -> Result<SshRunner, String> {
 }
 
 /// Read-only dataset detection for a raw path on the cluster.
+///
+/// With a `request_id`, `cancel_cluster_command` stops it (the Browse view
+/// does when the user moves to another row): its local ssh is killed and the
+/// error is "Stopped.". Without one it runs to its end or its 45 s limit.
 #[tauri::command]
 async fn dataset_detect(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
     profile_id: String,
     path: String,
+    request_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    let command = ClusterCommand::register(state.inner(), request_id);
+    let (app_version, _) = cluster_versions(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
-        coperceive_desktop::cluster_datasets::detect(
+        let versions = coperceive_desktop::cluster_datasets::VersionCheck {
+            app_version: &app_version,
+            profile_id: &profile_id,
+            cache: &command.state.cluster_versions,
+        };
+        coperceive_desktop::cluster_datasets::detect_with_cancel(
             &runner,
             &entry.profile,
+            &versions,
             &path,
+            &command.cancel,
         )
     })
     .await
     .map_err(|error| format!("Dataset detection could not finish: {error}"))?
 }
 
-/// Read-only scene index for a detected raw dataset.
+/// One running cluster command's cancel flag, listed in
+/// `AppState::cluster_commands` under the web's request id while it runs and
+/// removed when it ends (also when it panics). A cancel for the id that came
+/// before the command registered is kept there, and the flag starts set
+/// (`cluster_datasets::CancelRegistry`). Without a request id the flag is not
+/// listed, so nothing can cancel the command.
+struct ClusterCommand {
+    state: Arc<AppState>,
+    request_id: Option<String>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl ClusterCommand {
+    fn register(state: &Arc<AppState>, request_id: Option<String>) -> Self {
+        let request_id = request_id.filter(|id| !id.trim().is_empty());
+        let cancel = match &request_id {
+            Some(id) => state.cluster_commands.register(id),
+            None => Arc::new(AtomicBool::new(false)),
+        };
+        Self {
+            state: Arc::clone(state),
+            request_id,
+            cancel,
+        }
+    }
+
+    /// The request id the progress events carry ("" without one).
+    fn event_id(&self) -> String {
+        self.request_id.clone().unwrap_or_default()
+    }
+
+    /// The command's "no progress" flag and whether it was set up front.
+    ///
+    /// Set when the session's kept probe answered without one of `needs`, or,
+    /// without a kept answer, when this profile's cluster coperceive refused
+    /// `--progress-json` earlier this session
+    /// (`cluster_datasets::VersionCache::starts_plain`; only the kept probe is
+    /// read, nothing is probed here). A kept answer that lists `needs` wins
+    /// over the earlier refusal: the copy was updated and Test connection (or
+    /// a refresh) kept the new answer. A slow old build, such as a v0.1.2 that
+    /// takes 45-90 s to start on a loaded login node, would otherwise use up
+    /// the first-line limit before argparse refuses the new flags, and the
+    /// plain command would never run.
+    fn no_progress(&self, profile_id: &str, needs: &[&str]) -> (AtomicBool, bool) {
+        let refused_before = self
+            .state
+            .no_progress_profiles
+            .lock()
+            .map(|profiles| profiles.contains(profile_id))
+            .unwrap_or(false);
+        let known = self
+            .state
+            .cluster_versions
+            .starts_plain(profile_id, needs, refused_before);
+        (AtomicBool::new(known), known)
+    }
+
+    /// Remember for the session when the command itself found an old build.
+    /// A flag set up front is not written back: the kept probe may be
+    /// refreshed after an update (Test connection), and scan and index need
+    /// different capabilities. A kept answer that lists `needs` is dropped
+    /// then: it did not describe the build that refused (the command line
+    /// changed since it answered), and it would otherwise win over the refusal
+    /// and send the refused flags first every time.
+    fn remember_no_progress(
+        &self,
+        profile_id: &str,
+        needs: &[&str],
+        no_progress: &AtomicBool,
+        preset: bool,
+    ) {
+        if !preset && no_progress.load(Ordering::SeqCst) {
+            if let Ok(mut profiles) = self.state.no_progress_profiles.lock() {
+                profiles.insert(profile_id.to_string());
+            }
+            self.state.cluster_versions.forget_contradicted(profile_id, needs);
+        }
+    }
+}
+
+impl Drop for ClusterCommand {
+    fn drop(&mut self) {
+        let Some(id) = &self.request_id else {
+            return;
+        };
+        // A later command may have reused the id; only our own flag goes.
+        self.state.cluster_commands.release(id, &self.cancel);
+    }
+}
+
+/// The `cluster-command-progress` event for one progress line: the line's own
+/// fields (`event` and the event's numbers) plus `requestId`, `kind` ("scan" or
+/// "index") and `elapsedMs` since the command started. The final `result` line
+/// is not sent: its document is the command's return value.
+fn cluster_progress_payload(
+    request_id: &str,
+    kind: &str,
+    started: Instant,
+    event: &serde_json::Value,
+) -> serde_json::Value {
+    let mut payload = match event {
+        serde_json::Value::Object(fields) => fields.clone(),
+        _ => serde_json::Map::new(),
+    };
+    payload.insert("requestId".to_string(), serde_json::Value::from(request_id));
+    payload.insert("kind".to_string(), serde_json::Value::from(kind));
+    payload.insert(
+        "elapsedMs".to_string(),
+        serde_json::Value::from(started.elapsed().as_millis() as u64),
+    );
+    serde_json::Value::Object(payload)
+}
+
+/// Stops a running `remote_scan`, `dataset_index` or `dataset_detect` started
+/// with this request id: its local ssh is killed within 25 ms and the command
+/// returns its "Stopped …" message. An id whose command has not registered yet
+/// (the async command had not started running) is kept, so that command starts
+/// cancelled; the last `cluster_datasets::EARLY_CANCELS_KEPT` such ids are
+/// kept. An unknown or finished id is otherwise harmless, and so is a second
+/// call.
+#[tauri::command]
+fn cancel_cluster_command(
+    state: tauri::State<'_, Arc<AppState>>,
+    request_id: String,
+) -> Result<(), String> {
+    state.cluster_commands.cancel(&request_id);
+    Ok(())
+}
+
+/// Read-only scene index for a detected raw dataset, with progress.
+///
+/// Emits `cluster-command-progress` (kind "index") for each progress line of
+/// `dataset index --progress-json`, and stops on `cancel_cluster_command` with
+/// the same `request_id`. Limits: `cluster_datasets::INDEX_STREAM_LIMITS`.
 #[tauri::command]
 async fn dataset_index(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
     profile_id: String,
     adapter: String,
     raw_root: String,
     split: Option<String>,
+    request_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    use tauri::Emitter;
+    let command = ClusterCommand::register(state.inner(), request_id);
+    let started = Instant::now();
+    let (app_version, _) = cluster_versions(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
-        coperceive_desktop::cluster_datasets::index(
+        let event_id = command.event_id();
+        let (no_progress, preset) = command.no_progress(
+            &profile_id,
+            coperceive_desktop::cluster_datasets::INDEX_PROGRESS_CAPABILITIES,
+        );
+        let control = coperceive_desktop::slurm_adapter::ProgressControl {
+            limits: coperceive_desktop::cluster_datasets::INDEX_STREAM_LIMITS,
+            cancel: &*command.cancel,
+            no_progress: &no_progress,
+        };
+        let versions = coperceive_desktop::cluster_datasets::VersionCheck {
+            app_version: &app_version,
+            profile_id: &profile_id,
+            cache: &command.state.cluster_versions,
+        };
+        let result = coperceive_desktop::cluster_datasets::index_with_progress(
             &runner,
             &entry.profile,
+            &versions,
             &adapter,
             &raw_root,
             split.as_deref(),
-        )
+            &control,
+            &mut |event| {
+                let _ = app.emit(
+                    "cluster-command-progress",
+                    cluster_progress_payload(&event_id, "index", started, event),
+                );
+            },
+        );
+        command.remember_no_progress(
+            &profile_id,
+            coperceive_desktop::cluster_datasets::INDEX_PROGRESS_CAPABILITIES,
+            &no_progress,
+            preset,
+        );
+        result
     })
     .await
     .map_err(|error| format!("Dataset indexing could not finish: {error}"))?
@@ -3082,7 +3559,29 @@ async fn run_metrics(
     .map_err(|error| format!("Could not read the metrics report: {error}"))?
 }
 
-/// Imports the run's predictions as a stored run and opens the viewer on it.
+/// A scored built-in run's `evaluation.json` (None when it was not scored, or not yet).
+#[tauri::command]
+async fn run_evaluation(
+    profile_id: String,
+    plan_id: String,
+) -> Result<Option<job_report::EvaluationRecord>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        let plan = job_submit::load_saved_plan(&runner, &entry.profile, &plan_id)?;
+        job_report::read_evaluation(&runner, &entry.profile, &plan.output_dir, &plan.id)
+    })
+    .await
+    .map_err(|error| format!("Could not read the scoring record: {error}"))?
+}
+
+/// Job watch's and Run history's "Open predictions": opens the run's predictions in
+/// the app's stream viewer, the server `dataset_open` uses (same reuse, same token,
+/// no remote viewer session). A built-in model's run is already a prediction store
+/// (`<output_dir>/<plan>`) on the scenes its run line read. A custom pipeline's
+/// `predictions.jsonl` is first imported on the cluster against the open dataset into
+/// `<output_dir>/viewer-predictions`. The run's viewer files are then copied into the
+/// server's local predictions root and the viewer opens on the run's first scene.
 #[tauri::command]
 async fn open_predictions(
     app: tauri::AppHandle,
@@ -3090,45 +3589,99 @@ async fn open_predictions(
     profile_id: String,
     plan_id: String,
 ) -> Result<ImportedPredictions, String> {
-    // The remote session owns the data root the viewer/server are using; copy
-    // what the blocking import needs, then open the window on this thread.
-    let (origin, token, data_root) = {
-        let lock = state.remote.lock().map_err(|e| e.to_string())?;
-        let mgr = lock.as_ref().ok_or_else(|| {
-            "Open predictions needs an active remote session; connect to the server first."
-                .to_string()
-        })?;
-        (mgr.origin(), mgr.token.clone(), mgr.data_root.clone())
+    use coperceive_desktop::run_predictions::{self, RunSource};
+    let entry = find_server_entry(&profile_id)?;
+    // The dataset the live stream server reads, for a custom pipeline's run: only
+    // while that server is alive and still serves it (a local folder or another
+    // dataset may have replaced it since).
+    let open_dataset = {
+        let current_key = state.stream_key.lock().ok().and_then(|key| key.clone());
+        let alive = state
+            .sidecar
+            .lock()
+            .ok()
+            .map(|mut lock| lock.as_mut().map(|session| session.is_alive()).unwrap_or(false))
+            .unwrap_or(false);
+        state
+            .stream_dataset
+            .lock()
+            .ok()
+            .and_then(|current| current.clone())
+            .filter(|(profile, cache, raw)| {
+                profile == &profile_id
+                    && alive
+                    && current_key.as_deref() == Some(stream_session_key(profile, cache, raw).as_str())
+            })
     };
-    let ctrl_port = state.ctrl_port.lock().ok().and_then(|port| *port).unwrap_or(0);
-    let import_root = data_root.clone();
-    let imported = tauri::async_runtime::spawn_blocking(move || {
-        let entry = find_server_entry(&profile_id)?;
-        let runner = plan_runner(&entry)?;
-        let plan = job_submit::load_saved_plan(&runner, &entry.profile, &plan_id)?;
-        job_report::import_predictions(
-            &runner,
-            &entry.profile,
-            &plan_id,
-            &plan.output_dir,
-            &import_root,
+    // Read the saved plan; for a custom pipeline, import against the open dataset.
+    let (cache, raw_root, store) = {
+        let entry = entry.clone();
+        let plan_id = plan_id.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<(String, String, String), String> {
+            let runner = plan_runner(&entry)?;
+            let plan = job_submit::load_saved_plan(&runner, &entry.profile, &plan_id)?;
+            match run_predictions::run_source(&plan, &entry.profile)? {
+                RunSource::Builtin { dataset, store } => Ok((dataset.scenes, dataset.raw_root, store)),
+                RunSource::Custom { output_dir } => {
+                    let (_, cache, raw_root) = open_dataset.ok_or_else(|| {
+                        "This run is from a custom pipeline, whose plan does not record the \
+                         dataset it ran on. Open that dataset in Datasets first, then Open \
+                         predictions again."
+                            .to_string()
+                    })?;
+                    let cache = run_predictions::check_stream_root(&entry.profile, &cache, "dataset")?;
+                    let store = job_report::viewer_predictions_root(&entry.profile, &output_dir)?;
+                    job_report::import_predictions_into(
+                        &runner,
+                        &entry.profile,
+                        &plan_id,
+                        &output_dir,
+                        &cache,
+                        &store,
+                    )?;
+                    Ok((cache, raw_root, store))
+                }
+            }
+        })
+        .await
+        .map_err(|error| format!("Could not read the run: {error}"))??
+    };
+    // Copy the run into the stream server's predictions root before touching any
+    // running viewer, so a run without predictions changes nothing.
+    let local_root = stream_predictions_dir(&stream_session_key(&profile_id, &cache, &raw_root));
+    let scenes = {
+        let runner = run_predictions::SshBulkRunner { ssh_bin: ssh_bin(), target: entry.ssh_target()? };
+        let store = store.clone();
+        let plan_id = plan_id.clone();
+        let local_root = local_root.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            run_predictions::copy_run(&runner, &store, &plan_id, &local_root)
+        })
+        .await
+        .map_err(|error| format!("Could not copy the predictions: {error}"))??
+    };
+    let scene = scenes.first().cloned().ok_or_else(|| {
+        format!(
+            "Run {plan_id} at {}/{plan_id} has no scene with predictions (no boxes.parquet).",
+            store.trim_end_matches('/')
         )
+    })?;
+    let mut session = ensure_stream_session(&app, state.inner(), &profile_id, &entry, &cache, &raw_root)?;
+    let ctrl_port = state.ctrl_port.lock().ok().and_then(|port| *port).unwrap_or(0);
+    let query = format!(
+        "predictions={}&scene={}",
+        urlencoding_component(&plan_id),
+        urlencoding_component(&scene)
+    );
+    if session.started.is_some() || !show_predictions_in_viewer(&app, state.inner(), &session.origin, &query) {
+        finish_stream_session(&app, state.inner(), &mut session, &cache, ctrl_port, Some(&query))?;
+    }
+    Ok(ImportedPredictions {
+        run_id: plan_id,
+        scenes,
+        predictions_root: session.predictions.to_string_lossy().into_owned(),
+        url: format!("{}/#/viewer?{query}", session.origin),
     })
-    .await
-    .map_err(|error| format!("Could not import the predictions: {error}"))??;
-    let mut imported = imported;
-    imported.url = format!("{}/#/viewer?predictions={}", origin, imported.run_id);
-    let query = format!("predictions={}", imported.run_id);
-    open_viewer_window(
-        &app,
-        &origin,
-        &token,
-        &data_root,
-        ctrl_port,
-        state.inner(),
-        Some(&query),
-    )?;
-    Ok(imported)
 }
 
 /// Build a repro card for one finished run. The card is the same JSON
@@ -3205,7 +3758,9 @@ async fn list_run_history(
 
 /// Render the CPU-only Slurm script that prepares selected dataset scenes.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn dataset_prepare(
+    app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     profile_id: String,
     adapter: String,
@@ -3220,9 +3775,12 @@ async fn dataset_prepare(
     let images = images
         .filter(|mode| !mode.trim().is_empty())
         .unwrap_or_else(|| state::load_state().camera_images(Some(&profile_id)).effective);
+    // "all": every indexed scene. "remaining": resolved below from the cache's
+    // status, at preview time. A list: exactly those scenes.
+    let remaining = matches!(&scenes, Some(serde_json::Value::String(text)) if text == "remaining");
     let scenes: Option<Vec<String>> = match scenes {
         None => None,
-        Some(serde_json::Value::String(text)) if text == "all" => None,
+        Some(serde_json::Value::String(text)) if text == "all" || text == "remaining" => None,
         Some(serde_json::Value::Array(items)) => Some(
             items
                 .iter()
@@ -3230,14 +3788,23 @@ async fn dataset_prepare(
                 .map(str::to_string)
                 .collect(),
         ),
-        Some(_) => return Err("scenes must be a list of scene ids or \"all\".".to_string()),
+        Some(_) => {
+            return Err("scenes must be a list of scene ids, \"all\" or \"remaining\".".to_string())
+        }
     };
+    let (app_version, shared) = cluster_versions(&app);
     let (preview, pending) = tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
+        let versions = coperceive_desktop::cluster_datasets::VersionCheck {
+            app_version: &app_version,
+            profile_id: &profile_id,
+            cache: &shared.cluster_versions,
+        };
         let index = coperceive_desktop::cluster_datasets::index(
             &runner,
             &entry.profile,
+            &versions,
             &adapter,
             &raw_root,
             split.as_deref(),
@@ -3257,6 +3824,32 @@ async fn dataset_prepare(
             .get("estimated_cache_bytes")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
+        // "Prepare remaining": the scenes not prepared, failed or stale, minus the
+        // ones a running job still holds, read from the cache now.
+        let scenes = if remaining {
+            let ids = coperceive_desktop::cluster_datasets::remaining_scenes(
+                &runner,
+                &entry.profile,
+                &cache_relative,
+                &index,
+            )
+            .map_err(|error| {
+                coperceive_desktop::cluster_datasets::explain_failure(
+                    &runner,
+                    &entry.profile,
+                    &versions,
+                    format!("Could not read which scenes are already prepared: {error}"),
+                )
+            })?;
+            if ids.is_empty() {
+                return Err(
+                    "Every scene is prepared or being prepared. Nothing to submit.".to_string()
+                );
+            }
+            Some(ids)
+        } else {
+            scenes
+        };
         // One array task per selected scene; "all" is every scene the index lists.
         let scene_ids: Vec<String> = scenes.clone().unwrap_or_else(|| {
             index
@@ -3370,77 +3963,52 @@ async fn dataset_prepare_submit(
 
 #[tauri::command]
 async fn dataset_status(
+    app: tauri::AppHandle,
     profile_id: String,
     adapter: String,
     raw_root: String,
     split: Option<String>,
+    cache_relative: String,
 ) -> Result<serde_json::Value, String> {
+    // The cache split is the one the index named (`cache.relative_path`), as the
+    // prepare job writes it; `raw_root` no longer decides the path.
+    let _ = raw_root;
+    let (app_version, state) = cluster_versions(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
-        let cache = coperceive_desktop::dataset_jobs::cache_absolute(
+        let versions = coperceive_desktop::cluster_datasets::VersionCheck {
+            app_version: &app_version,
+            profile_id: &profile_id,
+            cache: &state.cluster_versions,
+        };
+        let cache = coperceive_desktop::dataset_jobs::cache_dir(
             &entry.profile,
             &adapter,
-            &raw_root,
             split.as_deref(),
+            &cache_relative,
         )?;
-        let command = coperceive_desktop::ssh::quote_remote_argv(
-            &coperceive_desktop::hpc::coperceive_argv(
-                &entry.profile,
-                &[
-                    "dataset".to_string(),
-                    "status".to_string(),
-                    "--cache".to_string(),
-                    cache,
-                ],
-            ),
-        );
-        let result = coperceive_desktop::slurm_adapter::RemoteRunner::run(
-            &runner,
-            &command,
-            std::time::Duration::from_secs(45),
-            None,
-        )?;
-        let text = result.stdout.trim();
-        let failure = match serde_json::from_str::<serde_json::Value>(text) {
-            // An error document also carries the status schema: check the error first.
-            Ok(document) => match document.get("error").and_then(serde_json::Value::as_str) {
-                Some(error) => error.to_string(),
-                None if document.get("schema").and_then(serde_json::Value::as_str)
-                    == Some("coperceive-cluster-scene-status-1") =>
-                {
-                    return Ok(document);
-                }
-                None => "The cluster returned an unexpected dataset status document.".to_string(),
-            },
-            Err(_) => "The cluster returned an unexpected dataset status document.".to_string(),
-        };
-        Err(coperceive_desktop::cluster_datasets::explain_failure(
-            &runner,
-            &entry.profile,
-            failure,
-        ))
+        coperceive_desktop::cluster_datasets::status_once(&runner, &entry.profile, &cache, false)
+            .map_err(|failure| {
+                coperceive_desktop::cluster_datasets::explain_failure(
+                    &runner,
+                    &entry.profile,
+                    &versions,
+                    failure,
+                )
+            })
     })
     .await
     .map_err(|error| format!("Dataset status could not finish: {error}"))?
-}
-
-fn resolve_viewer_dataset_scenes(has_remote: bool, dataset: serde_json::Value) -> serde_json::Value {
-    if has_remote {
-        dataset
-    } else {
-        serde_json::Value::Null
-    }
 }
 
 /// The open cluster dataset's scenes (id, state) from the dataset view, so the
 /// viewer's scene list can show the ones that are not prepared yet.
 #[tauri::command]
 fn set_viewer_dataset_scenes(state: tauri::State<'_, Arc<AppState>>, dataset: serde_json::Value) {
-    let has_remote = state.stream_key.lock().ok().and_then(|k| k.clone()).is_some()
-        || state.remote_key.lock().ok().and_then(|k| k.clone()).is_some();
+    let has_remote = state.stream_key.lock().ok().and_then(|k| k.clone()).is_some();
     if let Ok(mut scenes) = state.dataset_scenes.lock() {
-        *scenes = resolve_viewer_dataset_scenes(has_remote, dataset);
+        *scenes = coperceive_desktop::remote::resolve_viewer_dataset_scenes(has_remote, dataset);
     }
 }
 
@@ -3480,6 +4048,23 @@ fn last_cluster_dataset() -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
+/// Settings → Model runs → "Plugin interpreter": the server's default for New
+/// evaluation's field (null when the manifest's environment decides).
+#[tauri::command]
+fn get_plugin_python_setting(profile_id: String) -> Option<String> {
+    state::load_state().plugin_python(&profile_id)
+}
+
+/// Sets (or, with `path: null` or an empty path, clears) a server's default plugin
+/// interpreter. Plans already saved keep the interpreter they record.
+#[tauri::command]
+fn set_plugin_python_setting(profile_id: String, path: Option<String>) -> Result<Option<String>, String> {
+    let mut persistent = state::load_state();
+    persistent.set_plugin_python(&profile_id, path.as_deref())?;
+    state::save_state(&persistent).map_err(|error| format!("Could not save the setting: {error}"))?;
+    Ok(persistent.plugin_python(&profile_id))
+}
+
 /// Settings → Cluster datasets → "Camera images when preparing".
 #[tauri::command]
 fn get_camera_images_setting(profile_id: Option<String>) -> state::CameraImagesSetting {
@@ -3502,11 +4087,21 @@ fn set_camera_images_setting(
 /// Disk used by camera previews in a profile's cache; `remove` deletes only the
 /// previews (the UI asks for confirmation first).
 #[tauri::command]
-async fn dataset_previews(profile_id: String, remove: bool) -> Result<serde_json::Value, String> {
+async fn dataset_previews(
+    app: tauri::AppHandle,
+    profile_id: String,
+    remove: bool,
+) -> Result<serde_json::Value, String> {
+    let (app_version, state) = cluster_versions(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
-        coperceive_desktop::cluster_datasets::previews(&runner, &entry.profile, remove)
+        let versions = coperceive_desktop::cluster_datasets::VersionCheck {
+            app_version: &app_version,
+            profile_id: &profile_id,
+            cache: &state.cluster_versions,
+        };
+        coperceive_desktop::cluster_datasets::previews(&runner, &entry.profile, &versions, remove)
     })
     .await
     .map_err(|error| format!("Could not read the camera previews: {error}"))?
@@ -3576,30 +4171,19 @@ async fn dataset_open(
     adapter: String,
     raw_root: String,
     split: Option<String>,
+    cache_relative: String,
     scene_id: Option<String>,
 ) -> Result<SessionPayload, String> {
     let entry = find_server_entry(&profile_id)?;
-    let cache = coperceive_desktop::dataset_jobs::cache_absolute(
+    // The cache split the index named, as for `dataset_status`.
+    let cache = coperceive_desktop::dataset_jobs::cache_dir(
         &entry.profile,
         &adapter,
-        &raw_root,
         split.as_deref(),
+        &cache_relative,
     )?;
-    let target = entry.ssh_target()?;
-    let key = format!("stream|{profile_id}|{cache}|{raw_root}");
     let ctrl_port = state.ctrl_port.lock().ok().and_then(|p| *p).unwrap_or(0);
     let query = scene_id.as_deref().map(|scene| format!("scene={}", urlencoding_component(scene)));
-
-    let reusable = {
-        let mut lock = state.sidecar.lock().map_err(|e| e.to_string())?;
-        let current = state.stream_key.lock().ok().and_then(|lock| lock.clone());
-        match lock.as_mut() {
-            Some(session) if current.as_deref() == Some(key.as_str()) => session
-                .is_alive()
-                .then(|| (format!("http://127.0.0.1:{}", session.port), session.token.clone())),
-            _ => None,
-        }
-    };
     {
         let mut persistent = state::load_state();
         persistent.last_scene_id = scene_id.clone();
@@ -3609,54 +4193,174 @@ async fn dataset_open(
         persistent.agent_visibility = None;
         let _ = state::save_state(&persistent);
     }
-    if let Some((origin, token)) = reusable {
-        if !show_scene_in_viewer(&app, state.inner(), &origin, scene_id.as_deref()) {
-            open_viewer_window(&app, &origin, &token, &cache, ctrl_port, state.inner(), query.as_deref())?;
-        }
-        return Ok(SessionPayload {
-            origin,
-            token,
-            server_version: "0.0.0".to_string(),
-            data_root: cache,
-            target_type: "stream".to_string(),
-        });
-    }
-
-    // Anything else stops: the previous local server and any viewer job.
+    let mut session = ensure_stream_session(&app, state.inner(), &profile_id, &entry, &cache, &raw_root)?;
+    if session.started.is_some()
+        || !show_scene_in_viewer(&app, state.inner(), &session.origin, scene_id.as_deref())
     {
-        let mut lock = state.sidecar.lock().map_err(|e| e.to_string())?;
+        finish_stream_session(&app, state.inner(), &mut session, &cache, ctrl_port, query.as_deref())?;
+    }
+    Ok(SessionPayload {
+        origin: session.origin,
+        token: session.token,
+        server_version: "0.0.0".to_string(),
+        data_root: cache,
+        target_type: "stream".to_string(),
+    })
+}
+
+/// What `ensure_stream_session` serves: the local server's origin and token, and the
+/// local predictions root it was started with.
+struct StreamSession {
+    origin: String,
+    token: String,
+    predictions: PathBuf,
+    /// A server this call started, not yet kept in AppState: it is kept only once
+    /// its viewer window is open (`finish_stream_session`), because closing an
+    /// earlier viewer window stops whatever server AppState holds.
+    started: Option<StartedServer>,
+}
+
+struct StartedServer {
+    session: SidecarSession,
+    key: String,
+    dataset: (String, String, String),
+}
+
+/// Opens the viewer window for a server `ensure_stream_session` just started and
+/// keeps that server; on failure the new server is stopped. A reused server needs
+/// neither: the caller points its open viewer at the scene.
+fn finish_stream_session(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    session: &mut StreamSession,
+    cache: &str,
+    ctrl_port: u16,
+    query: Option<&str>,
+) -> Result<(), String> {
+    let Some(started) = session.started.take() else {
+        return open_viewer_window(app, &session.origin, &session.token, cache, ctrl_port, state, query);
+    };
+    if let Err(error) = open_viewer_window(app, &session.origin, &session.token, cache, ctrl_port, state, query) {
+        let mut server = started.session;
+        let _ = server.stop();
+        return Err(error);
+    }
+    if let Ok(mut lock) = state.sidecar.lock() {
+        *lock = Some(started.session);
+    }
+    if let Ok(mut current) = state.stream_key.lock() {
+        *current = Some(started.key);
+    }
+    if let Ok(mut current) = state.stream_dataset.lock() {
+        *current = Some(started.dataset);
+    }
+    Ok(())
+}
+
+/// Points an open viewer of `origin` at `query` (`predictions=…&scene=…`) and reloads
+/// it, as `show_scene_in_viewer` does for a scene: the window, and so its server,
+/// stay. The viewer reads `predictions=` when the page loads. False when no viewer
+/// of that origin is open.
+fn show_predictions_in_viewer(app: &tauri::AppHandle, state: &AppState, origin: &str, query: &str) -> bool {
+    use tauri::Manager;
+    let same_origin = state
+        .viewer_origin
+        .lock()
+        .ok()
+        .and_then(|lock| lock.clone())
+        .is_some_and(|current| current == origin);
+    let Some(viewer) = app.get_webview_window("viewer").filter(|_| same_origin) else {
+        return false;
+    };
+    let hash = serde_json::to_string(&format!("#/viewer?{query}")).unwrap_or_else(|_| "\"#/viewer\"".to_string());
+    let _ = viewer.eval(&format!("window.location.hash = {hash}; window.location.reload();"));
+    let _ = viewer.show();
+    let _ = viewer.set_focus();
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.hide();
+    }
+    true
+}
+
+fn stream_session_key(profile_id: &str, cache: &str, raw_root: &str) -> String {
+    format!("stream|{profile_id}|{cache}|{raw_root}")
+}
+
+/// The local mirror of one streamed dataset (per session key), and its predictions
+/// root: the server is always started with `--predictions <mirror>/predictions`, so
+/// Open predictions adds runs there without a restart (the server lists runs per
+/// request, `coperceive/evalview.py` `runs_for_scene`).
+fn stream_mirror_dir(key: &str) -> PathBuf {
+    remote_view_cache_dir().join("mirror").join(format!("{:016x}", {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        hasher.finish()
+    }))
+}
+
+fn stream_predictions_dir(key: &str) -> PathBuf {
+    stream_mirror_dir(key).join("predictions")
+}
+
+/// Stops the stream session's local server and forgets what it served.
+fn stop_stream_session(state: &AppState) {
+    if let Ok(mut lock) = state.sidecar.lock() {
         if let Some(mut existing) = lock.take() {
             let _ = existing.stop();
         }
-        if let Ok(mut current) = state.stream_key.lock() {
-            *current = None;
-        }
     }
-    {
-        let mut lock = state.remote.lock().map_err(|e| e.to_string())?;
-        if let Some(mut existing) = lock.take() {
-            let _ = existing.disconnect();
-        }
-        if let Ok(mut current) = state.remote_key.lock() {
-            *current = None;
-        }
+    if let Ok(mut current) = state.stream_key.lock() {
+        *current = None;
     }
+    if let Ok(mut current) = state.stream_dataset.lock() {
+        *current = None;
+    }
+}
+
+/// The app's local viewer server reading `cache` (and `raw_root`) of a cluster over
+/// SSH (`coperceive dataset stream`, no Slurm job): the running one when it already
+/// serves this profile and dataset, else a new one. The dataset view's Open and Open
+/// predictions share it, its token and its SSH connection settings.
+fn ensure_stream_session(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    profile_id: &str,
+    entry: &ServerEntry,
+    cache: &str,
+    raw_root: &str,
+) -> Result<StreamSession, String> {
+    let target = entry.ssh_target()?;
+    let key = stream_session_key(profile_id, cache, raw_root);
+    let predictions = stream_predictions_dir(&key);
+    let reusable = {
+        let mut lock = state.sidecar.lock().map_err(|e| e.to_string())?;
+        let current = state.stream_key.lock().ok().and_then(|lock| lock.clone());
+        match lock.as_mut() {
+            Some(session) if current.as_deref() == Some(key.as_str()) => session
+                .is_alive()
+                .then(|| session.origin().map(|origin| (origin, session.token.clone())))
+                .flatten(),
+            _ => None,
+        }
+    };
+    if let Some((origin, token)) = reusable {
+        return Ok(StreamSession { origin, token, predictions, started: None });
+    }
+
+    // Anything else stops the previous local server.
+    stop_stream_session(state);
 
     let stream = coperceive_desktop::cluster_datasets::stream_argv(
         &ssh_bin(),
         &target,
         &entry.profile,
-        &cache,
-        &raw_root,
+        cache,
+        raw_root,
     );
     let cache_dir = remote_view_cache_dir();
-    let mirror = cache_dir.join("mirror").join(format!("{:016x}", {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        key.hash(&mut hasher);
-        hasher.finish()
-    }));
-    fs::create_dir_all(&mirror).map_err(|error| format!("Could not create the viewing cache: {error}"))?;
+    let mirror = stream_mirror_dir(&key);
+    fs::create_dir_all(&predictions).map_err(|error| format!("Could not create the viewing cache: {error}"))?;
     let extra = vec![
         "--remote-stream-argv".to_string(),
         serde_json::to_string(&stream).map_err(|error| error.to_string())?,
@@ -3664,17 +4368,13 @@ async fn dataset_open(
         cache_dir.join("blocks").to_string_lossy().into_owned(),
         "--remote-cache-bytes".to_string(),
         state::load_state().remote_view_cache_bytes.to_string(),
+        "--predictions".to_string(),
+        predictions.to_string_lossy().into_owned(),
     ];
-    let python_bin = resolve_python_binary(&app);
+    let python_bin = resolve_python_binary(app);
     let mut session = SidecarSession::spawn_with_args(&python_bin, &mirror, None, None, &extra)
         .map_err(|e| format!("Could not start the viewer: {e}"))?;
-    let origin = format!("http://127.0.0.1:{}", session.port);
     let token = session.token.clone();
-    if let Ok(lock) = state.controller_config.lock() {
-        if let Some(ref cfg) = *lock {
-            cfg.set_allowed_origin(origin.clone());
-        }
-    }
     if let Err(error) = session.wait_until_healthy(Duration::from_secs(60)) {
         session.preserve_log = true;
         let tail = fs::read_to_string(&session.log_path)
@@ -3686,24 +4386,21 @@ async fn dataset_open(
         let _ = session.stop();
         return Err(format!("The viewer did not start: {error}\n\n{tail}"));
     }
+    let Some(origin) = session.origin() else {
+        return Err("The viewer did not start: no port was reported".to_string());
+    };
+    if let Ok(lock) = state.controller_config.lock() {
+        if let Some(ref cfg) = *lock {
+            cfg.set_allowed_origin(origin.clone());
+        }
+    }
     eprintln!("[viewer] reading {cache} over SSH, no Slurm job");
-    if let Err(error) = open_viewer_window(&app, &origin, &token, &cache, ctrl_port, state.inner(), query.as_deref()) {
-        let _ = session.stop();
-        return Err(error);
-    }
-    {
-        let mut lock = state.sidecar.lock().map_err(|e| e.to_string())?;
-        *lock = Some(session);
-    }
-    if let Ok(mut current) = state.stream_key.lock() {
-        *current = Some(key);
-    }
-    Ok(SessionPayload {
+    let dataset = (profile_id.to_string(), cache.to_string(), raw_root.to_string());
+    Ok(StreamSession {
         origin,
         token,
-        server_version: "0.0.0".to_string(),
-        data_root: cache,
-        target_type: "stream".to_string(),
+        predictions,
+        started: Some(StartedServer { session, key, dataset }),
     })
 }
 
@@ -3760,22 +4457,32 @@ fn run_dataset_flow_probe(
         let outcome: Result<serde_json::Value, String> = (|| {
             match command.as_str() {
                 "test_server_connection" => {
-                    tauri::async_runtime::block_on(test_server_connection(connection_entry.clone()))
+                    tauri::async_runtime::block_on(test_server_connection(
+                        app.clone(),
+                        connection_entry.clone(),
+                    ))
                         .and_then(|report| {
                             serde_json::to_value(report).map_err(|error| error.to_string())
                         })
                 }
                 "dataset_detect" => tauri::async_runtime::block_on(dataset_detect(
+                    app.clone(),
+                    state,
                     arg_text(&args, "profileId")?,
                     arg_text(&args, "path")?,
+                    optional_text(&args, "requestId"),
                 )),
                 "dataset_index" => tauri::async_runtime::block_on(dataset_index(
+                    app.clone(),
+                    state,
                     arg_text(&args, "profileId")?,
                     arg_text(&args, "adapter")?,
                     arg_text(&args, "rawRoot")?,
                     optional_text(&args, "split"),
+                    optional_text(&args, "requestId"),
                 )),
                 "dataset_prepare" => tauri::async_runtime::block_on(dataset_prepare(
+                    app.clone(),
                     state,
                     arg_text(&args, "profileId")?,
                     arg_text(&args, "adapter")?,
@@ -3802,11 +4509,22 @@ fn run_dataset_flow_probe(
                     ))
                 }
                 "dataset_status" => tauri::async_runtime::block_on(dataset_status(
+                    app.clone(),
                     arg_text(&args, "profileId")?,
                     arg_text(&args, "adapter")?,
                     arg_text(&args, "rawRoot")?,
                     optional_text(&args, "split"),
+                    arg_text(&args, "cacheRelative")?,
                 )),
+                "get_plugin_python_setting" => serde_json::to_value(get_plugin_python_setting(
+                    arg_text(&args, "profileId")?,
+                ))
+                .map_err(|error| error.to_string()),
+                "set_plugin_python_setting" => set_plugin_python_setting(
+                    arg_text(&args, "profileId")?,
+                    optional_text(&args, "path"),
+                )
+                .and_then(|value| serde_json::to_value(value).map_err(|error| error.to_string())),
                 "get_camera_images_setting" => serde_json::to_value(get_camera_images_setting(
                     optional_text(&args, "profileId"),
                 ))
@@ -3817,25 +4535,10 @@ fn run_dataset_flow_probe(
                 )
                 .and_then(|value| serde_json::to_value(value).map_err(|error| error.to_string())),
                 "dataset_previews" => tauri::async_runtime::block_on(dataset_previews(
+                    app.clone(),
                     arg_text(&args, "profileId")?,
                     args.get("remove").and_then(serde_json::Value::as_bool).unwrap_or(false),
                 )),
-                // A remote viewer session as the evaluation viewer opens one.
-                "remote_connect" => {
-                    let entry = find_server_entry(&arg_text(&args, "profileId")?)?;
-                    let alias = entry.profile.ssh_target()?;
-                    tauri::async_runtime::block_on(remote_connect(
-                        app.clone(),
-                        state,
-                        alias,
-                        arg_text(&args, "dataRoot")?,
-                        None,
-                        Some(entry.id.clone()),
-                        None,
-                        None,
-                    ))
-                    .and_then(|payload| serde_json::to_value(payload).map_err(|error| error.to_string()))
-                }
                 "dataset_open" => tauri::async_runtime::block_on(dataset_open(
                     app.clone(),
                     state,
@@ -3843,7 +4546,18 @@ fn run_dataset_flow_probe(
                     arg_text(&args, "adapter")?,
                     arg_text(&args, "rawRoot")?,
                     optional_text(&args, "split"),
+                    arg_text(&args, "cacheRelative")?,
                     optional_text(&args, "sceneId"),
+                ))
+                .and_then(|payload| {
+                    serde_json::to_value(payload).map_err(|error| error.to_string())
+                }),
+                // Job watch's and Run history's "Open predictions" (the same command).
+                "open_predictions" => tauri::async_runtime::block_on(open_predictions(
+                    app.clone(),
+                    state,
+                    arg_text(&args, "profileId")?,
+                    arg_text(&args, "planId")?,
                 ))
                 .and_then(|payload| {
                     serde_json::to_value(payload).map_err(|error| error.to_string())
@@ -3865,11 +4579,6 @@ fn run_dataset_flow_probe(
         });
     }
     Ok(serde_json::json!({"ok": true, "steps": records}))
-}
-
-/// What a remote viewer session serves: reused only for exactly the same thing.
-fn viewer_session_key(alias: &str, profile_id: Option<&str>, data_root: &str, media_roots: &[String]) -> String {
-    format!("{alias}|{}|{data_root}|{}", profile_id.unwrap_or(""), media_roots.join("\n"))
 }
 
 /// Point the open viewer at another scene of the same session, without a new
@@ -3913,255 +4622,77 @@ fn urlencoding_component(value: &str) -> String {
         .collect()
 }
 
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn remote_connect(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, Arc<AppState>>,
-    alias: String,
-    data_root: String,
-    uuid: Option<String>,
-    profile_id: Option<String>,
-    media_roots: Option<Vec<String>>,
-    scene_id: Option<String>,
-) -> Result<SessionPayload, String> {
-    use tauri::Emitter;
-    let media_roots = media_roots.unwrap_or_default();
-    let key = viewer_session_key(&alias, profile_id.as_deref(), &data_root, &media_roots);
-
-    // The same dataset is already being served: reuse that job and its viewer.
-    // Viewing must not submit a Slurm job per Open (docs/datasets/cluster-datasets.md).
-    let reusable = {
-        let mut lock = state.remote.lock().map_err(|e| e.to_string())?;
-        let current_key = state.remote_key.lock().ok().and_then(|lock| lock.clone());
-        match lock.as_mut() {
-            Some(existing) if current_key.as_deref() == Some(key.as_str()) => {
-                if existing.tunnel_alive() {
-                    existing
-                        .job_status()
-                        .ok()
-                        .filter(|status| status.status == "running")
-                        .map(|_| (existing.origin(), existing.token.clone()))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
-    };
-    {
-        let mut persistent = state::load_state();
-        persistent.last_scene_id = scene_id.clone();
-        persistent.last_sample_index = None;
-        persistent.last_timestamp_us = None;
-        persistent._legacy_timestamp_ns = None;
-        persistent.agent_visibility = None;
-        let _ = state::save_state(&persistent);
-    }
-    if let Some((origin, token)) = reusable {
-        if !show_scene_in_viewer(&app, state.inner(), &origin, scene_id.as_deref()) {
-            let ctrl_port = state.ctrl_port.lock().ok().and_then(|p| *p).unwrap_or(0);
-            let query = scene_id.as_deref().map(|scene| format!("scene={}", urlencoding_component(scene)));
-            open_viewer_window(&app, &origin, &token, &data_root, ctrl_port, state.inner(), query.as_deref())?;
-        }
-        eprintln!("[viewer] reused the running viewer job for {data_root}");
-        return Ok(SessionPayload {
-            origin,
-            token,
-            server_version: "0.0.0".to_string(),
-            data_root,
-            target_type: "remote".to_string(),
-        });
-    }
-
-    // Anything else is served by a new (or reattached) session: stop the old one.
-    {
-        let mut lock = state.sidecar.lock().map_err(|e| e.to_string())?;
-        if let Some(mut existing) = lock.take() {
-            let _ = existing.stop();
-        }
-    }
-    {
-        let mut lock = state.remote.lock().map_err(|e| e.to_string())?;
-        if let Some(mut existing) = lock.take() {
-            let _ = existing.disconnect();
-        }
-        if let Ok(mut current) = state.remote_key.lock() {
-            *current = None;
-        }
-    }
-
-    // Resources come from the selected server profile, never from a product
-    // default. Without a profile the remote job cannot choose a partition.
-    let profile = profile_id.as_deref().and_then(|id| {
-        server_profiles::load_servers()
-            .into_iter()
-            .find(|entry| entry.id == id)
-    });
-    // The HPC checkout no longer ships coperceive/app/static (it is built, not
-    // committed). Upload this app's built viewer to a per-version cache dir on
-    // the login home and point the remote server at it; no Node on the login node.
-    let static_dir = coperceive_desktop::remote_static::prepare_remote_static(
-        &alias,
-        env!("CARGO_PKG_VERSION"),
-    )
-    .map_err(|error| format!("Could not prepare the remote viewer page: {error}"))?;
-
-    // A session started for this dataset before a restart may still be running.
-    let saved = uuid.clone().or_else(|| state::load_state().viewer_sessions.get(&key).cloned());
-    let options = RemoteStartOptions {
-        data_root: data_root.clone(),
-        partition: profile
-            .as_ref()
-            .and_then(|p| p.profile.defaults.partition.clone()),
-        walltime: profile
-            .as_ref()
-            .and_then(|p| p.profile.defaults.time_limit.clone()),
-        cpus: profile
-            .as_ref()
-            .and_then(|p| p.profile.defaults.cpus_per_task),
-        mem: profile
-            .as_ref()
-            .and_then(|p| p.profile.defaults.memory.clone()),
-        python: profile
-            .as_ref()
-            .and_then(|p| p.profile.environment.interpreter.clone()),
-        uuid: None,
-        static_dir: Some(static_dir),
-        coperceive_command: profile
-            .as_ref()
-            .map(|p| p.profile.environment.coperceive_command.clone())
-            .unwrap_or_default(),
-        media_roots,
-        // Return quickly with the job id while it queues; we poll and report.
-        wait_timeout: Some(5),
-    };
-
-    let progress_app = app.clone();
-    let alias_for_job = alias.clone();
-    let mgr = tauri::async_runtime::spawn_blocking(move || {
-        let progress = |job: &coperceive_desktop::remote::ViewerJobProgress| {
-            let _ = progress_app.emit("viewer-job", job);
-        };
-        if let Some(saved) = saved {
-            // Waits while that job still starts; only one that ended falls through.
-            match RemoteSessionManager::reattach_with_progress(
-                &alias_for_job,
-                &options,
-                Some(&ssh_bin()),
-                &saved,
-                &progress,
-                Duration::from_secs(3),
-                Duration::from_secs(15 * 60),
-            ) {
-                Ok(mgr) => {
-                    eprintln!("[viewer] reattached to the running viewer job");
-                    return Ok(mgr);
-                }
-                Err(error) => eprintln!("[viewer] could not reattach ({error:?}); starting a new viewer job"),
-            }
-        }
-        RemoteSessionManager::connect_with_progress(
-            &alias_for_job,
-            &options,
-            Some(&ssh_bin()),
-            &progress,
-            Duration::from_secs(3),
-            Duration::from_secs(15 * 60),
-        )
-    })
-    .await
-    .map_err(|error| format!("The viewer job could not start: {error}"))?
-    .map_err(|e| e.to_string())?;
-    eprintln!("[viewer] started viewer job {:?} for {data_root}", mgr.job_id);
-
-    let origin = mgr.origin();
-    let token = mgr.token.clone();
-    let ctrl_port = state.ctrl_port.lock().ok().and_then(|p| *p).unwrap_or(0);
-
-    let query = scene_id.as_deref().map(|scene| format!("scene={}", urlencoding_component(scene)));
-    open_viewer_window(&app, &origin, &token, &data_root, ctrl_port, state.inner(), query.as_deref())?;
-
-    let payload = SessionPayload {
-        origin,
-        token,
-        server_version: "0.0.0".to_string(),
-        data_root,
-        target_type: "remote".to_string(),
-    };
-
-    let mut persistent = state::load_state();
-    persistent.viewer_sessions.insert(key.clone(), mgr.uuid.clone());
-    let _ = state::save_state(&persistent);
-    if let Ok(mut current) = state.remote_key.lock() {
-        *current = Some(key);
-    }
-    let mut lock = state.remote.lock().map_err(|e| e.to_string())?;
-    *lock = Some(mgr);
-
-    Ok(payload)
-}
-
-#[tauri::command]
-async fn remote_status(
-    alias: String,
-    uuid: Option<String>,
-    job_id: Option<u64>,
-) -> Result<RemoteStatusResponse, String> {
-    let command = server_profiles::load_servers()
-        .into_iter()
-        .find(|entry| {
-            entry.profile.ssh_alias.as_deref() == Some(alias.as_str())
-                || entry.profile.ssh_target().ok().as_deref() == Some(alias.as_str())
-        })
-        .map(|entry| entry.profile.environment.coperceive_command)
-        .unwrap_or_else(|| vec!["coperceive".to_string()]);
-    let client = RemoteClient::new(&alias).with_coperceive_command(command);
-    client.status(uuid.as_deref(), job_id).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn remote_disconnect(state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
-    let mut lock = state.remote.lock().map_err(|e| e.to_string())?;
-    if let Some(mut mgr) = lock.take() {
-        mgr.disconnect().map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-/// Describes one folder inside a server's chosen data folder, over the same
+/// Lists one folder level inside a server's chosen data folder, over the same
 /// reused SSH connection as the rest of the HPC workspace.
 ///
-/// Metadata only: the remote `coperceive remote scan` reads folder entries and
-/// scene manifests, never scene data, and it bounds depth, entries and time so
-/// the login node stays light. The result is the command's own JSON.
+/// Metadata only: the remote `coperceive remote scan --shallow` reads the
+/// folder's entries, never scene data, and bounds entries and time so the login
+/// node stays light. `path` is relative to `root`, or an absolute path inside
+/// one of the profile's data folders. Emits `cluster-command-progress` (kind
+/// "scan") per progress line and stops on `cancel_cluster_command` with the
+/// same `request_id`. `depth` and `max_total` apply only to the full scan; a
+/// listing is always one level. The result is the command's own JSON.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn remote_scan(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
     profile_id: String,
     root: String,
     path: String,
+    request_id: Option<String>,
     depth: Option<u32>,
     timeout_s: Option<f64>,
     max_entries: Option<u32>,
     max_total: Option<u32>,
 ) -> Result<coperceive_desktop::remote_scan::ScanDocument, String> {
+    use tauri::Emitter;
+    let command = ClusterCommand::register(state.inner(), request_id);
+    let started = Instant::now();
     tauri::async_runtime::spawn_blocking(move || {
         let entry = server_profiles::load_servers()
             .into_iter()
             .find(|entry| entry.id == profile_id)
             .ok_or_else(|| "Choose a server before browsing its folders.".to_string())?;
-        let target = entry.ssh_target()?;
-        coperceive_desktop::remote_scan::validate_target(&entry.profile, &root, &path)?;
+        let target = coperceive_desktop::remote_scan::validate_target(&entry.profile, &root, &path)?;
+        let runner = plan_runner(&entry)?;
         let limits =
             coperceive_desktop::remote_scan::ScanLimits::resolve(depth, timeout_s, max_entries, max_total);
-        coperceive_desktop::remote_scan::run_scan(
-            &ssh_bin(),
-            &target,
+        let event_id = command.event_id();
+        let (no_progress, preset) = command.no_progress(
+            &profile_id,
+            coperceive_desktop::remote_scan::LISTING_CAPABILITIES,
+        );
+        let control = coperceive_desktop::slurm_adapter::ProgressControl {
+            limits: coperceive_desktop::remote_scan::SCAN_STREAM_LIMITS,
+            cancel: &*command.cancel,
+            no_progress: &no_progress,
+        };
+        let result = coperceive_desktop::remote_scan::list_folder(
+            &runner,
             &entry.profile.environment.coperceive_command,
-            &root,
-            &path,
+            &target,
             limits,
-        )
+            &control,
+            &mut |event| {
+                let _ = app.emit(
+                    "cluster-command-progress",
+                    cluster_progress_payload(&event_id, "scan", started, event),
+                );
+            },
+        );
+        command.remember_no_progress(
+            &profile_id,
+            coperceive_desktop::remote_scan::LISTING_CAPABILITIES,
+            &no_progress,
+            preset,
+        );
+        // A listing the user stopped needs no version hint; any other error
+        // may come from an old copy (its start-up alone can outlast the limits).
+        if command.cancel.load(Ordering::SeqCst) {
+            return result;
+        }
+        result.map_err(|error| with_kept_version_hint(&command.state, &profile_id, error))
     })
     .await
     .map_err(|e| format!("The folder scan could not finish: {e}"))?
@@ -4172,6 +4703,15 @@ fn handle_fatal_error(err_msg: &str) {
 }
 
 fn main() {
+    // First, while the process is still single-threaded (no Tauri, tokio or helper thread
+    // exists yet): drop the PYTHONHOME/PYTHONPATH the AppImage launcher exports, so no child
+    // inherits them (ssh/scp and a ProxyCommand's Python, xdg-open, clipboard tools, WebKit).
+    // See platform::clear_appimage_python_env for why removing them here is sound.
+    // python_command still strips both for the bundled interpreter, as a second layer.
+    let cleared = platform::clear_appimage_python_env();
+    if !cleared.is_empty() {
+        eprintln!("[appimage] cleared inherited {} from the environment", cleared.join(", "));
+    }
     let test_mode = coperceive_desktop::test_seams::test_env_active();
     std::panic::set_hook(Box::new(move |info| {
         let msg = format!("Panic occurred: {info}");
@@ -4218,7 +4758,6 @@ fn main() {
             update_persistent_state,
             check_desktop_update,
             install_desktop_update,
-            is_remote_enabled,
             pick_data_root,
             start_local,
             stop_local,
@@ -4260,12 +4799,16 @@ fn main() {
             read_custom_pipeline,
             dataset_detect,
             dataset_index,
+            cancel_cluster_command,
+            cluster_coperceive_status,
             dataset_prepare,
             dataset_prepare_submit,
             dataset_status,
             dataset_open,
             get_camera_images_setting,
             set_camera_images_setting,
+            get_plugin_python_setting,
+            set_plugin_python_setting,
             set_viewer_dataset_scenes,
             remember_cluster_dataset,
             last_cluster_dataset,
@@ -4284,15 +4827,18 @@ fn main() {
             cancel_run_job,
             prediction_stream,
             run_metrics,
+            run_evaluation,
             open_predictions,
             list_run_history,
             preview_repro_card,
-            remote_connect,
             remote_view_cache,
-            remote_status,
-            remote_disconnect,
             remote_scan,
             pick_save_path,
+            pick_bundle_file,
+            bundle_preview,
+            bundle_export,
+            bundle_open,
+            bundle_open_viewer,
             save_exported_file,
         ])
         .on_page_load(|webview, payload| {
@@ -4653,20 +5199,22 @@ fn main() {
                                 return serde_json::json!({"ok": false, "error": error});
                             }
                         };
-                        if let Err(error) = coperceive_desktop::remote_scan::validate_target(
+                        let scan_target = match coperceive_desktop::remote_scan::validate_target(
                             &entry.profile,
                             &request.root,
                             &request.path,
                         ) {
-                            return serde_json::json!({"ok": false, "error": error});
-                        }
+                            Ok(scan_target) => scan_target,
+                            Err(error) => return serde_json::json!({"ok": false, "error": error}),
+                        };
+                        // The full depth-2 scan the e2e checks (see run_scan).
                         let limits = coperceive_desktop::remote_scan::ScanLimits::default();
                         match coperceive_desktop::remote_scan::run_scan(
                             &ssh_bin(),
                             &target,
                             &entry.profile.environment.coperceive_command,
-                            &request.root,
-                            &request.path,
+                            &scan_target.root,
+                            &scan_target.path,
                             limits,
                         ) {
                             Ok(document) => serde_json::json!({"ok": true, "scan": document}),
@@ -4683,13 +5231,17 @@ fn main() {
             if let Some((profile_path, result_path)) =
                 coperceive_desktop::test_seams::hpc_probe_request()
             {
+                let app_version = coperceive_desktop::updater::app_version(&handle.package_info().version);
                 std::thread::spawn(move || {
                     let result = match fs::read_to_string(&profile_path) {
                         Ok(json) => match serde_json::from_str::<ServerEntry>(&json) {
                             Ok(entry) => {
                                 let report = detect::detect_server(
                                     &entry,
-                                    &DetectOptions { ssh_bin: ssh_bin() },
+                                    &DetectOptions {
+                                        ssh_bin: ssh_bin(),
+                                        app_version: app_version.clone(),
+                                    },
                                 );
                                 serde_json::json!({"ok": true, "report": report})
                             }
@@ -4773,6 +5325,7 @@ fn main() {
             if let Some(probe) =
                 coperceive_desktop::test_seams::hpc_server_save_probe_request()
             {
+                let app_version = coperceive_desktop::updater::app_version(&handle.package_info().version);
                 std::thread::spawn(move || {
                     let result = (|| -> Result<serde_json::Value, String> {
                         let json = fs::read_to_string(&probe.server)
@@ -4796,7 +5349,10 @@ fn main() {
                             typed_interpreter = Some(interpreter.clone());
                             let report = detect::detect_server(
                                 &entry,
-                                &DetectOptions { ssh_bin: ssh_bin() },
+                                &DetectOptions {
+                                    ssh_bin: ssh_bin(),
+                                    app_version: app_version.clone(),
+                                },
                             );
                             detected_scheduler = Some(report.scheduler);
                             entry.profile.scheduler = report.scheduler;
@@ -5003,22 +5559,6 @@ fn main() {
         .on_menu_event(move |app, event| {
             let id = event.id().as_ref();
             match id {
-                "about_coperceive" => {
-                    let version = coperceive_desktop::updater::app_version(&app.package_info().version);
-                    let commit = option_env!("GIT_DESCRIBE")
-                        .or(option_env!("GIT_COMMIT"))
-                        .unwrap_or("580691a");
-                    let build_date = option_env!("BUILD_DATE").unwrap_or("2026-10-21");
-                    let about_text = format!(
-                        "Coperceive v{}\n\nCommit: {}\nBuild Date: {}\nLicence: Apache-2.0\n\nCooperative perception evaluation and dataset workbench.",
-                        version, commit, build_date
-                    );
-                    use tauri_plugin_dialog::DialogExt;
-                    app.dialog()
-                        .message(&about_text)
-                        .title("About Coperceive")
-                        .show(|_| {});
-                }
                 "quit" => {
                     app.exit(0);
                 }
@@ -5333,11 +5873,6 @@ fn main() {
                                 let _ = s.stop();
                             }
                         }
-                        if let Ok(mut lock) = state_for_window.remote.lock() {
-                            if let Some(mut r) = lock.take() {
-                                let _ = r.disconnect();
-                            }
-                        }
                         window.app_handle().exit(0);
                     }
                 }
@@ -5364,11 +5899,6 @@ fn main() {
                         if let Ok(mut lock) = state_for_window.sidecar.lock() {
                             if let Some(mut s) = lock.take() {
                                 let _ = s.stop();
-                            }
-                        }
-                        if let Ok(mut lock) = state_for_window.remote.lock() {
-                            if let Some(mut r) = lock.take() {
-                                let _ = r.disconnect();
                             }
                         }
                     }
@@ -5407,35 +5937,9 @@ fn main() {
                         let _ = s.stop();
                     }
                 }
-                if let Ok(mut lock) = state_for_exit.remote.lock() {
-                    if let Some(mut r) = lock.take() {
-                        let _ = r.disconnect();
-                    }
-                }
             }
             _ => {}
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::resolve_viewer_dataset_scenes;
-
-    #[test]
-    fn dataset_scenes_is_cleared_when_no_remote_session_is_active() {
-        let cluster_dataset = serde_json::json!({
-            "scenes": [{ "scene_id": "train_0000", "state": "ready" }],
-            "about": { "label": "V2XSET train", "server": "HPC" }
-        });
-        assert_eq!(
-            resolve_viewer_dataset_scenes(false, cluster_dataset.clone()),
-            serde_json::Value::Null
-        );
-        assert_eq!(
-            resolve_viewer_dataset_scenes(true, cluster_dataset.clone()),
-            cluster_dataset
-        );
-    }
 }
 

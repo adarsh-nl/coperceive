@@ -13,6 +13,7 @@ import IdentifierInput from "./IdentifierInput";
 import JobWatch from "./JobWatch";
 import {
   buildRunPlan,
+  getPluginPythonSetting,
   listPipelineOptions,
   listServerProfiles,
   previewSubmission,
@@ -27,6 +28,7 @@ import {
   type ServerEntry,
 } from "./hpc";
 import {
+  builtinPlanInputProblem,
   collectValues,
   emptyEnvironmentOverride,
   environmentSummary,
@@ -37,7 +39,15 @@ import {
   walltimeProblem,
   artifactFingerprintText,
   pipelineNeedsCheckpoint,
+  pipelineNeedsCkptRoot,
+  pipelineNeedsRawRoot,
   pipelineNeedsSplit,
+  EVAL_PROTOCOL_CHOICES,
+  DEFAULT_EVAL_PROTOCOL,
+  evalProtocolLabel,
+  type EvalProtocol,
+  pluginPythonLabel,
+  pluginPythonProblem,
   planSummary,
   jobStateLabel,
   validateArgumentForm,
@@ -171,6 +181,13 @@ export default function NewEvaluation() {
   const [model, setModel] = useState("vehicle-side");
   const [rawRoot, setRawRoot] = useState("");
   const [mediaRoot, setMediaRoot] = useState("");
+  const [ckptRoot, setCkptRoot] = useState("");
+  const [evalProtocol, setEvalProtocol] = useState<EvalProtocol>(DEFAULT_EVAL_PROTOCOL);
+  // "Score the run after it finishes": on by default for a built-in model.
+  const [evaluate, setEvaluate] = useState(true);
+  // The plugin's interpreter (--plugin-python); starts from the server's default
+  // (Settings → Model runs), empty = the manifest's environment.
+  const [pluginPython, setPluginPython] = useState("");
   const [overrideEnv, setOverrideEnv] = useState(false);
   const [environment, setEnvironment] = useState<EnvironmentSetup>(emptyEnvironmentOverride());
   const [plan, setPlan] = useState<RunPlan | null>(null);
@@ -194,6 +211,8 @@ export default function NewEvaluation() {
   // pipeline gets these fields when its registration declares the role; otherwise its
   // own typed arguments are the complete input set.
   const needsCheckpoint = pipelineNeedsCheckpoint(selectedPipeline, model);
+  const needsCkptRoot = pipelineNeedsCkptRoot(selectedPipeline, model);
+  const needsRawRoot = pipelineNeedsRawRoot(selectedPipeline, model);
   const needsSplit = pipelineNeedsSplit(selectedPipeline);
   const seeded = useRef(false);
   const stepArguments = (selectedPipeline?.spec.arguments ?? []).filter(
@@ -238,6 +257,22 @@ export default function NewEvaluation() {
     return () => window.removeEventListener("coperceive-test-evaluation-seed", handleSeed);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Each server starts New evaluation with its own default interpreter, if one is set.
+  useEffect(() => {
+    if (!profileId) return;
+    let current = true;
+    void getPluginPythonSetting(profileId)
+      .then((value) => {
+        if (current) setPluginPython(typeof value === "string" ? value : "");
+      })
+      .catch(() => {
+        if (current) setPluginPython("");
+      });
+    return () => {
+      current = false;
+    };
+  }, [profileId]);
 
   useEffect(() => {
     if (!profileId || seeded.current) return;
@@ -392,11 +427,27 @@ export default function NewEvaluation() {
       );
       return;
     }
-    if (
-      selectedPipeline.source === "builtin" &&
-      (!model.trim() || !rawRoot.trim() || !mediaRoot.trim())
-    ) {
-      setError("Choose the model key, raw root and media root for this built-in model.");
+    if (selectedPipeline.source === "builtin") {
+      const inputProblem = builtinPlanInputProblem({
+        model,
+        rawRoot,
+        mediaRoot,
+        needsRawInputs: needsRawRoot,
+      });
+      if (inputProblem) {
+        setError(inputProblem);
+        return;
+      }
+      const interpreterProblem = pluginPythonProblem(pluginPython);
+      if (interpreterProblem) {
+        setError(interpreterProblem);
+        return;
+      }
+    }
+    if (needsCkptRoot && !ckptRoot.trim()) {
+      setError(
+        "Choose the ckpt_root parameter (the released checkpoints root) for this built-in model.",
+      );
       return;
     }
     setError("");
@@ -416,7 +467,12 @@ export default function NewEvaluation() {
         model: selectedPipeline.source === "builtin" ? model.trim() : "",
         raw_root: selectedPipeline.source === "builtin" ? rawRoot.trim() : "",
         media_root: selectedPipeline.source === "builtin" ? mediaRoot.trim() : "",
+        ckpt_root: selectedPipeline.source === "builtin" && needsCkptRoot ? ckptRoot.trim() : "",
+        eval_protocol: evalProtocol,
+        // Exactly as typed (the job passes it as given); blank = the manifest's environment.
+        plugin_python: selectedPipeline.source === "builtin" && pluginPython.trim() ? pluginPython : "",
         environment_override: overrideEnv ? environment : null,
+        evaluate: selectedPipeline.source === "builtin" && evaluate,
       };
       const built = await buildRunPlan(selectedProfile.id, request);
       setLastRequest(request);
@@ -494,8 +550,22 @@ export default function NewEvaluation() {
                     <dd className="c-mono">{model.trim() || "—"}</dd>
                     <dt>Raw root</dt>
                     <dd className="c-mono">{rawRoot.trim() || "—"}</dd>
+                    {needsCkptRoot ? (
+                      <>
+                        <dt>Checkpoint root</dt>
+                        <dd className="c-mono">{ckptRoot.trim() || "—"}</dd>
+                      </>
+                    ) : null}
                     <dt>Media root</dt>
                     <dd className="c-mono">{mediaRoot.trim() || "—"}</dd>
+                    <dt>AP protocol</dt>
+                    <dd>{evalProtocolLabel(evalProtocol)}</dd>
+                    <dt>Scoring</dt>
+                    <dd>{evaluate ? "In the same job, after the run (eval run)" : "Not scored in the job"}</dd>
+                    <dt>Plugin interpreter</dt>
+                    <dd className={pluginPython.trim() ? "c-mono" : undefined}>
+                      {pluginPythonLabel(pluginPython)}
+                    </dd>
                   </>
                 ) : null}
                 <dt>Environment</dt>
@@ -629,7 +699,29 @@ export default function NewEvaluation() {
                             onChange={(event) => setRawRoot(event.target.value)}
                             placeholder="/data/griffin-release"
                           />
+                          {needsRawRoot ? null : (
+                            <span className="c-step-note">
+                              Optional: this model declares no raw inputs. Leave it empty and the job passes no --raw-root.
+                            </span>
+                          )}
                         </div>
+                        {needsCkptRoot ? (
+                          <div style={field}>
+                            <label style={labelStyle} htmlFor="plan-ckpt-root">
+                              Checkpoint root (ckpt_root)
+                            </label>
+                            <input
+                              id="plan-ckpt-root"
+                              className="c-path-input"
+                              value={ckptRoot}
+                              onChange={(event) => setCkptRoot(event.target.value)}
+                              placeholder="/data/griffin/ckpts"
+                            />
+                            <span className="c-step-note">
+                              Required: the released checkpoints folder. The model declares no default.
+                            </span>
+                          </div>
+                        ) : null}
                         <div style={field}>
                           <label style={labelStyle} htmlFor="plan-media">Media root</label>
                           <input
@@ -639,6 +731,64 @@ export default function NewEvaluation() {
                             onChange={(event) => setMediaRoot(event.target.value)}
                             placeholder="/data/griffin-release"
                           />
+                          <span className="c-step-note">
+                            Optional: leave it empty and the job passes no --media-root, as the CLI does.
+                          </span>
+                        </div>
+                        <div style={field} role="radiogroup" aria-label="AP protocol">
+                          <span style={labelStyle}>AP protocol</span>
+                          {EVAL_PROTOCOL_CHOICES.map((choice) => (
+                            <label
+                              key={choice.value}
+                              style={{ display: "flex", gap: "0.5rem", alignItems: "flex-start", fontSize: "0.82rem", color: "var(--text)" }}
+                            >
+                              <input
+                                type="radio"
+                                name="plan-eval-protocol"
+                                value={choice.value}
+                                checked={evalProtocol === choice.value}
+                                onChange={() => setEvalProtocol(choice.value)}
+                              />
+                              <span>
+                                <strong>{choice.label}</strong>: {choice.description}
+                              </span>
+                            </label>
+                          ))}
+                          <span className="c-step-note">
+                            Recorded with the run; a later eval run uses it unless told otherwise.
+                          </span>
+                        </div>
+                        <div style={field}>
+                          <label style={{ display: "flex", gap: "0.5rem", alignItems: "center", fontSize: "0.82rem", color: "var(--text)" }}>
+                            <input
+                              id="plan-evaluate"
+                              type="checkbox"
+                              checked={evaluate}
+                              onChange={(event) => setEvaluate(event.target.checked)}
+                            />
+                            <strong>Score the run after it finishes</strong>
+                          </label>
+                          <span className="c-step-note">
+                            The job runs eval run on the run under the AP protocol above, as coperceive model run --evaluate does, and writes metrics.json per scene and evaluation.json. If scoring fails after the model finished, the job exits 5.
+                          </span>
+                        </div>
+                        <div style={field}>
+                          <label style={labelStyle} htmlFor="plan-plugin-python">
+                            Plugin interpreter (optional)
+                          </label>
+                          <input
+                            id="plan-plugin-python"
+                            className="c-path-input"
+                            value={pluginPython}
+                            onChange={(event) => setPluginPython(event.target.value)}
+                            placeholder="/path/to/envs/<env>/bin/python"
+                            aria-invalid={pluginPythonProblem(pluginPython) ? true : undefined}
+                            spellCheck={false}
+                          />
+                          <span className="c-step-note">
+                            {pluginPythonProblem(pluginPython) ??
+                              "A full path on the cluster, passed as --plugin-python. Empty: the model's manifest environment. The default is per server (Settings → Model runs)."}
+                          </span>
                         </div>
                       </>
                     ) : null}
@@ -1076,6 +1226,9 @@ export default function NewEvaluation() {
                         profileId={profileId}
                         planId={plan.id}
                         initialOutcome={submitOutcome}
+                        evalProtocol={plan.eval_protocol}
+                        builtin={plan.pipeline.source === "builtin"}
+                        evaluate={plan.evaluate ?? false}
                       />
                     </div>
                   ) : null}

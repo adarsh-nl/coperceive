@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::hpc::{EnvironmentKind, JobState, ServerProfile};
 use crate::run_plan::{
     environment_lines, model_run_output_checks, quoted_command_with, strip_output_dir,
-    validate_plan_id, verify_plan_inputs, RunPlan, WORK_IN_SCRATCH,
+    validate_plan_id, validate_plugin_python, verify_plan_inputs, RunPlan, EVAL_PROTOCOLS,
+    PLUGIN_PYTHON_FLAG, WORK_IN_SCRATCH,
 };
 use crate::slurm_adapter::{RemoteRunner, map_slurm_state};
 use crate::ssh::shell_quote;
@@ -172,13 +173,38 @@ pub fn render_run_script(
     if !plan.nothing_submitted {
         return Err("This plan records a submission; it cannot be submitted again.".to_string());
     }
+    // A genuinely old plan is one saved before model/raw_root/media_root/work_dir were
+    // introduced (9b4d9a0): serde defaults leave all of them empty. work_dir is the marker
+    // for that schema version: every built-in plan saved since then records the job's work
+    // directory, so an empty one means the plan predates those fields. The media root is
+    // not the marker: it is optional. The raw root is not the marker either: a model whose
+    // manifest declares no inputs.raw (OpenCOOD CoBEVT) saves a valid plan with an empty
+    // one. An empty model is still refused: a built-in plan without one cannot run.
     if plan.pipeline.source == "builtin"
-        && (plan.model.trim().is_empty()
-            || plan.raw_root.path.trim().is_empty()
-            || plan.media_root.path.trim().is_empty())
+        && (plan.model.trim().is_empty() || plan.work_dir.trim().is_empty())
     {
         return Err(
-            "This saved plan predates the model/raw/media fields. Rebuild this plan before submitting."
+            "This saved plan predates the model/raw/work fields. Rebuild this plan before submitting."
+                .to_string(),
+        );
+    }
+    // A model option with no manifest default (Griffin's ckpt_root) cannot be guessed: a
+    // saved plan that records the model's option keys but no value is refused here, before
+    // anything is submitted. A plan saved before model_options existed has none recorded;
+    // its argv then lacks the option and `coperceive model run` refuses it by name.
+    if plan.pipeline.source == "builtin" && !EVAL_PROTOCOLS.contains(&plan.eval_protocol.trim())
+    {
+        return Err(
+            "This saved plan records an unknown AP protocol. Rebuild this plan before submitting."
+                .to_string(),
+        );
+    }
+    if plan.pipeline.source == "builtin"
+        && plan.model_options.iter().any(|option| option == "ckpt_root")
+        && plan.ckpt_root.path.trim().is_empty()
+    {
+        return Err(
+            "This saved plan has no ckpt_root value, but its model declares the required ckpt_root parameter. Rebuild this plan before submitting."
                 .to_string(),
         );
     }
@@ -200,6 +226,7 @@ pub fn render_run_script(
     validate_plan_id(&plan.id)?;
     if builtin {
         check_builtin_run_words(plan)?;
+        check_plugin_python_words(plan)?;
     }
     profile.validate()?;
     plan.environment.validate()?;
@@ -374,16 +401,19 @@ pub fn render_run_script(
     } else {
         format!("{} --output-dir \"$OUT_DIR\"", quoted_command(&command))
     };
+    let container_image = match plan.environment.kind {
+        EnvironmentKind::Container => plan
+            .environment
+            .container_image
+            .as_deref()
+            .filter(|image| !image.is_empty()),
+        _ => None,
+    };
     let run_line = match plan.environment.kind {
         EnvironmentKind::Container => {
-            let image = plan
-                .environment
-                .container_image
-                .as_deref()
-                .filter(|image| !image.is_empty())
-                .ok_or_else(|| {
-                    "This plan uses a container environment but has no image path.".to_string()
-                })?;
+            let image = container_image.ok_or_else(|| {
+                "This plan uses a container environment but has no image path.".to_string()
+            })?;
             format!(
                 "apptainer exec --cleanenv --bind \"$SCRATCH_DIR\" --bind \"$OUT_DIR\" {} {run_command}",
                 shell_quote(image)
@@ -419,6 +449,15 @@ pub fn render_run_script(
             "rsync -a {} \"$SCRATCH_DIR/work/\" \"$OUT_DIR/work/\"",
             work_copy_filter(plan)?.join(" ")
         ));
+        if plan.evaluate {
+            lines.extend(evaluate_lines(plan, &|command| match container_image {
+                Some(image) => format!(
+                    "apptainer exec --cleanenv --bind \"$SCRATCH_DIR\" --bind \"$OUT_DIR\" {} {command}",
+                    shell_quote(image)
+                ),
+                None => command,
+            })?);
+        }
         lines.push("if [ \"$RC\" -ne 0 ]; then exit \"$RC\"; fi".to_string());
         lines.push(String::new());
         // What `model run` writes: <out>/<run_id>/run.json and one
@@ -707,6 +746,87 @@ fn capture_interpreter(plan: &RunPlan) -> Result<(String, Option<String>), Strin
 /// output directory, `--run-id` its id and `--work` the job's scratch. The post-run
 /// checks and the results views rely on it, so a saved plan that says otherwise (stale
 /// or edited) is refused, as `--output-dir` is.
+/// "Score the run after it finishes": the job's scoring step, as the CLI's
+/// `model run --evaluate --slurm` job writes it (`coperceive/models/slurm.py`
+/// `evaluate_lines`): `eval run` on the run's scenes and predictions, guarded by its
+/// `run.json` (none = a failure, never a silent skip), and `RC=5` only when the model
+/// exited 0 and scoring did not. The model's own non-zero code always wins. Unlike the
+/// CLI's job, the app's run writes straight to `$OUT_DIR` and reads its scenes in place,
+/// so there is nothing to stage or copy home. `wrap` puts a container's
+/// `apptainer exec` in front, as on the run line.
+fn evaluate_lines(plan: &RunPlan, wrap: &dyn Fn(String) -> String) -> Result<Vec<String>, String> {
+    let start = plan
+        .argv
+        .windows(2)
+        .position(|pair| pair[0] == "model" && pair[1] == "run")
+        .ok_or_else(|| "This saved built-in plan does not run coperceive model run.".to_string())?;
+    let scenes = plan.argv[start + 2..]
+        .windows(2)
+        .find(|pair| pair[0] == "--scenes")
+        .map(|pair| pair[1].clone())
+        .ok_or_else(|| {
+            "This saved built-in plan's run line names no --scenes to score. Rebuild this plan \
+             before submitting."
+                .to_string()
+        })?;
+    let mut words: Vec<String> = plan.argv[..start].to_vec();
+    words.extend(
+        ["eval", "run", plan.id.as_str(), "--root", scenes.as_str(), "--predictions", "$OUT_DIR"]
+            .map(str::to_string),
+    );
+    // The run's AP protocol, passed only when not the default, as on the run line.
+    if plan.eval_protocol.trim() == "legacy" {
+        words.extend(["--protocol".to_string(), "legacy".to_string()]);
+    }
+    let score = wrap(quoted_command_with(&words, &[("--predictions", "\"$OUT_DIR\"")]));
+    let run_json = format!("\"$OUT_DIR/{}/run.json\"", plan.id);
+    Ok(vec![
+        String::new(),
+        "# Score the run after it finishes: as 'eval run' does, on the run's scenes.".to_string(),
+        "EVAL_RC=0".to_string(),
+        format!("if [ -f {run_json} ]; then"),
+        "  set +e".to_string(),
+        format!("  {score}"),
+        "  EVAL_RC=$?".to_string(),
+        "  set -e".to_string(),
+        "  echo \"eval run exit $EVAL_RC\"".to_string(),
+        "else".to_string(),
+        "  # No run.json means nothing to score: a failure, never a silent skip.".to_string(),
+        format!("  echo \"eval run skipped: no run.json for {}\" >&2", plan.id),
+        "  EVAL_RC=1".to_string(),
+        "fi".to_string(),
+        "# The model's own failure wins; a complete run whose scoring failed exits 5.".to_string(),
+        "if [ \"$RC\" -eq 0 ] && [ \"$EVAL_RC\" -ne 0 ]; then RC=5; fi".to_string(),
+    ])
+}
+
+/// A saved plan's plugin interpreter, checked again before submitting: a full path with
+/// no line break, and on the run line exactly once, last, as the plan records it (or not
+/// at all without one). A plan edited by hand cannot slip another path into the job.
+fn check_plugin_python_words(plan: &RunPlan) -> Result<(), String> {
+    validate_plugin_python(&plan.plugin_python)
+        .map_err(|error| format!("{error} Rebuild this plan before submitting."))?;
+    let flags = plan.argv.iter().filter(|word| word.starts_with(PLUGIN_PYTHON_FLAG)).count();
+    let tail = match plan.argv.as_slice() {
+        [.., flag, value] if flag == PLUGIN_PYTHON_FLAG => Some(value.as_str()),
+        _ => None,
+    };
+    let matches = if plan.plugin_python.is_empty() {
+        flags == 0
+    } else {
+        flags == 1 && tail == Some(plan.plugin_python.as_str())
+    };
+    if matches {
+        Ok(())
+    } else {
+        Err(format!(
+            "This saved plan's run line does not pass {PLUGIN_PYTHON_FLAG} as the plan records \
+             it ({:?}). Rebuild this plan before submitting.",
+            plan.plugin_python
+        ))
+    }
+}
+
 fn check_builtin_run_words(plan: &RunPlan) -> Result<(), String> {
     let Some(start) = plan
         .argv
@@ -1012,7 +1132,12 @@ mod tests {
             model: String::new(),
             raw_root: crate::run_plan::PlanArtifact::default(),
             media_root: crate::run_plan::PlanArtifact::default(),
+            ckpt_root: crate::run_plan::PlanArtifact::default(),
+            model_options: Vec::new(),
+            eval_protocol: "default".to_string(),
+            plugin_python: String::new(),
             work_dir: String::new(),
+            evaluate: false,
             staging_seconds: None,
             checkpoint: crate::run_plan::PlanArtifact {
                 path: "/data/code/checkpoints/model.pt".to_string(),
@@ -1226,15 +1351,302 @@ mod tests {
 
     #[test]
     fn an_old_builtin_plan_asks_for_a_rebuild_instead_of_submitting() {
+        // A plan saved before 9b4d9a0 has none of model/raw_root/media_root/work_dir; the
+        // work_dir marker alone must still refuse it, with or without a media root.
         let profile = profile("ps");
         let mut plan = plan(&profile);
         plan.pipeline.source = "builtin".to_string();
         plan.model = String::new();
         plan.raw_root = crate::run_plan::PlanArtifact::default();
         plan.media_root = crate::run_plan::PlanArtifact::default();
+        plan.work_dir = String::new();
         let error = render_run_script(&profile, &plan, &SubmitOptions::default())
             .expect_err("old plan");
         assert!(error.contains("Rebuild this plan"), "{error}");
+
+        // model and raw root are present, but the plan predates work_dir: still old.
+        let mut no_work = builtin_plan(&profile);
+        no_work.work_dir = String::new();
+        let error = render_run_script(&profile, &no_work, &SubmitOptions::default())
+            .expect_err("plan without work_dir");
+        assert!(error.contains("Rebuild this plan"), "{error}");
+    }
+
+    #[test]
+    fn a_new_builtin_plan_without_a_media_root_is_accepted_and_omits_the_flag() {
+        // The CLI's --media-root is optional; the app now accepts an empty one and the job
+        // script must contain no --media-root word at all (not an empty one).
+        let profile = profile("ps");
+        let mut plan = builtin_plan(&profile);
+        plan.media_root = crate::run_plan::PlanArtifact::default();
+        let at = plan
+            .argv
+            .iter()
+            .position(|word| word == "--media-root")
+            .expect("fixture passes --media-root");
+        plan.argv.drain(at..at + 2);
+        let preview =
+            render_run_script(&profile, &plan, &SubmitOptions::default()).expect("render");
+        assert!(!preview.script.contains("--media-root"), "{}", preview.script);
+        assert!(preview.script.contains("--raw-root /data/scenes/raw"), "{}", preview.script);
+    }
+
+    #[test]
+    fn a_new_builtin_plan_without_a_raw_root_is_accepted_and_omits_the_flag() {
+        // work_dir is the marker of a plan saved since 9b4d9a0. An empty raw root is a
+        // valid new plan for a model whose manifest declares no raw inputs; the job
+        // script must contain no --raw-root word at all (not an empty one).
+        let profile = profile("ps");
+        let mut plan = builtin_plan(&profile);
+        plan.raw_root = crate::run_plan::PlanArtifact::default();
+        let at = plan
+            .argv
+            .iter()
+            .position(|word| word == "--raw-root")
+            .expect("fixture passes --raw-root");
+        plan.argv.drain(at..at + 2);
+        let preview =
+            render_run_script(&profile, &plan, &SubmitOptions::default()).expect("render");
+        assert!(!preview.script.contains("--raw-root"), "{}", preview.script);
+        assert!(preview.script.contains("--work"), "{}", preview.script);
+        assert!(!plan.work_dir.trim().is_empty());
+    }
+
+    #[test]
+    fn a_saved_plan_missing_its_required_ckpt_root_is_refused_before_submission() {
+        // ckpt_root has no manifest default: a plan that records the model's options but
+        // no value must be rebuilt, not submitted with a guessed path.
+        let profile = profile("ps");
+        let mut plan = builtin_plan(&profile);
+        plan.ckpt_root = crate::run_plan::PlanArtifact::default();
+        let at = plan
+            .argv
+            .iter()
+            .position(|word| word == "ckpt_root=/data/scenes/ckpts")
+            .expect("fixture passes ckpt_root");
+        plan.argv.drain(at - 1..at + 1);
+        let error = render_run_script(&profile, &plan, &SubmitOptions::default())
+            .expect_err("missing ckpt_root");
+        assert!(error.contains("ckpt_root"), "{error}");
+        assert!(error.contains("Rebuild this plan"), "{error}");
+    }
+
+    const EXIT_LINE: &str = "if [ \"$RC\" -ne 0 ]; then exit \"$RC\"; fi";
+
+    #[test]
+    fn a_scored_plan_scores_after_the_work_copy_and_before_the_exit() {
+        let profile = profile("ps");
+        let plain = render_run_script(&profile, &builtin_plan(&profile), &SubmitOptions::default())
+            .expect("unscored");
+        assert!(!plain.script.contains("eval run") && !plain.script.contains("EVAL_RC"));
+        let mut plan = builtin_plan(&profile);
+        plan.evaluate = true;
+        let script = render_run_script(&profile, &plan, &SubmitOptions::default())
+            .expect("scored")
+            .script;
+        let lines: Vec<&str> = script.lines().collect();
+        let at = |needle: &str| {
+            lines.iter().position(|line| line.contains(needle)).unwrap_or_else(|| panic!("{needle}\n{script}"))
+        };
+        let (run, work, score, rc5, exit) = (
+            at(" model run --manifest "),
+            at("\"$SCRATCH_DIR/work/\" \"$OUT_DIR/work/\""),
+            at(" eval run "),
+            at("then RC=5; fi"),
+            lines.iter().position(|line| *line == EXIT_LINE).expect("exit line"),
+        );
+        assert!(run < work && work < score && score < rc5 && rc5 + 1 == exit, "{script}");
+        // The run's own scenes and predictions, the default protocol left out as on the run line.
+        assert_eq!(
+            lines[score],
+            format!(
+                "  /opt/venv/bin/python -m coperceive eval run {id} --root /data/scenes/val \
+                 --predictions \"$OUT_DIR\"",
+                id = plan.id
+            )
+        );
+        assert!(script.contains(&format!("if [ -f \"$OUT_DIR/{}/run.json\" ]; then", plan.id)));
+        assert!(script.contains(&format!("  echo \"eval run skipped: no run.json for {}\" >&2", plan.id)));
+        // The run line itself is unchanged: scoring is a step of the job, not a flag.
+        assert_eq!(lines[run], plain.script.lines().find(|l| l.contains(" model run --manifest ")).unwrap());
+        // A legacy run is scored legacy.
+        plan.eval_protocol = "legacy".to_string();
+        plan.argv.extend(["--protocol".to_string(), "legacy".to_string()]);
+        let legacy = render_run_script(&profile, &plan, &SubmitOptions::default()).expect("legacy");
+        let score = legacy.script.lines().find(|line| line.contains(" eval run ")).unwrap();
+        assert!(score.ends_with("--predictions \"$OUT_DIR\" --protocol legacy"), "{score}");
+    }
+
+    #[test]
+    fn a_container_plan_scores_inside_the_same_container() {
+        let profile = profile("ps");
+        let mut plan = builtin_plan(&profile);
+        plan.evaluate = true;
+        plan.environment.kind = EnvironmentKind::Container;
+        plan.environment.container_image = Some("/data/images/coperceive.sif".to_string());
+        let preview = render_run_script(&profile, &plan, &SubmitOptions::default()).expect("container");
+        let score = preview.script.lines().find(|line| line.contains(" eval run ")).expect("score");
+        assert!(
+            score.starts_with("  apptainer exec --cleanenv --bind \"$SCRATCH_DIR\" --bind \"$OUT_DIR\" /data/images/coperceive.sif "),
+            "{score}"
+        );
+    }
+
+    /// The scoring step and the exit after it, run in bash with a stand-in interpreter
+    /// that exits `eval_rc`: the same combinations as the CLI's job test.
+    #[cfg(unix)]
+    #[test]
+    fn the_scored_jobs_exit_code_combines_as_the_clis() {
+        let profile = profile("ps");
+        let root = std::env::temp_dir().join(format!("coperceive-app-evaluate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        let fake = root.join("python");
+        for (model_rc, eval_rc, has_run_json, expected, skipped) in [
+            (0, 0, true, 0, false),
+            (0, 1, true, 5, false),
+            (3, 0, true, 3, false),
+            (3, 1, true, 3, false),
+            (4, 1, true, 4, false),
+            (1, 0, true, 1, false),
+            // The model exited 0 without run.json: never scored silently.
+            (0, 0, false, 5, true),
+            (3, 0, false, 3, true),
+        ] {
+            std::fs::write(&fake, format!("#!/bin/sh\nexit {eval_rc}\n")).expect("fake");
+            std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+            let mut plan = builtin_plan(&profile);
+            plan.evaluate = true;
+            plan.argv[0] = fake.display().to_string();
+            let script = render_run_script(&profile, &plan, &SubmitOptions::default()).expect("render").script;
+            let lines: Vec<&str> = script.lines().collect();
+            let start = lines.iter().position(|line| line.starts_with("# Score the run after")).expect("block");
+            let exit = lines.iter().position(|line| *line == EXIT_LINE).expect("exit");
+            let out = root.join("out");
+            let _ = std::fs::remove_dir_all(&out);
+            std::fs::create_dir_all(out.join(&plan.id)).expect("run dir");
+            if has_run_json {
+                std::fs::write(out.join(&plan.id).join("run.json"), "{}").expect("run.json");
+            }
+            let tail = [
+                "set -euo pipefail".to_string(),
+                format!("RC={model_rc}"),
+                format!("OUT_DIR={}", shell_quote(&out.display().to_string())),
+            ]
+            .into_iter()
+            .chain(lines[start..=exit].iter().map(|line| line.to_string()))
+            .chain(["exit 0".to_string()])
+            .collect::<Vec<_>>()
+            .join("\n");
+            let done = std::process::Command::new("/bin/bash").arg("-c").arg(&tail).output().expect("bash");
+            let stderr = String::from_utf8_lossy(&done.stderr);
+            assert_eq!(done.status.code(), Some(expected), "{model_rc}/{eval_rc}/{has_run_json}: {stderr}");
+            assert_eq!(
+                stderr.contains(&format!("eval run skipped: no run.json for {}", plan.id)),
+                skipped,
+                "{stderr}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_legacy_plan_renders_the_protocol_and_a_default_plan_does_not() {
+        let profile = profile("ps");
+        let mut plan = builtin_plan(&profile);
+        let plain = render_run_script(&profile, &plan, &SubmitOptions::default()).expect("default");
+        assert!(!plain.script.contains("--protocol"), "{}", plain.script);
+        plan.eval_protocol = "legacy".to_string();
+        plan.argv.push("--protocol".to_string());
+        plan.argv.push("legacy".to_string());
+        let legacy = render_run_script(&profile, &plan, &SubmitOptions::default()).expect("legacy");
+        assert!(legacy.script.contains("--protocol legacy"), "{}", legacy.script);
+    }
+
+    /// A built-in plan with `--plugin-python <path>` as save_run_plan writes it.
+    fn with_plugin_python(mut plan: RunPlan, path: &str) -> RunPlan {
+        plan.plugin_python = path.to_string();
+        crate::run_plan::push_plugin_python(&mut plan.argv, path).expect("a valid path");
+        plan
+    }
+
+    /// Interpreter paths a job script must carry as one inert word: a space, quotes,
+    /// and command substitution.
+    const AWKWARD_PLUGIN_PYTHONS: [&str; 4] = [
+        "/opt/envs/opencood-official/bin/python",
+        "/opt/envs/opencood official/bin/python",
+        "/opt/envs/it's \"x\"/bin/python",
+        "/opt/envs/$(touch pwned)/`touch pwned2`/$HOME/bin/python",
+    ];
+
+    #[test]
+    fn the_plugin_interpreter_reaches_the_run_line_last_and_quoted() {
+        let profile = profile("ps");
+        let plain = render_run_script(&profile, &builtin_plan(&profile), &SubmitOptions::default())
+            .expect("no override");
+        assert!(!plain.script.contains("--plugin-python"), "{}", plain.script);
+        for path in AWKWARD_PLUGIN_PYTHONS {
+            let plan = with_plugin_python(builtin_plan(&profile), path);
+            let script = render_run_script(&profile, &plan, &SubmitOptions::default())
+                .expect(path)
+                .script;
+            let run_line = script
+                .lines()
+                .find(|line| line.contains(" model run --manifest "))
+                .expect("run line");
+            // Last on the line, quoted by the job script's one quoting helper.
+            assert!(
+                run_line.ends_with(&format!(" --plugin-python {}", shell_quote(path))),
+                "{run_line}"
+            );
+        }
+    }
+
+    /// Bash reads each quoted word back as exactly the path and expands nothing (the
+    /// job script runs under bash on the cluster; Windows CI has no /bin/bash).
+    #[cfg(unix)]
+    #[test]
+    fn bash_reads_the_quoted_plugin_interpreter_back_unchanged() {
+        let dir = std::env::temp_dir().join(format!("coperceive-plugin-python-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        for path in AWKWARD_PLUGIN_PYTHONS {
+            let echoed = std::process::Command::new("/bin/bash")
+                .arg("-c")
+                .arg(format!("printf '%s' {}", shell_quote(path)))
+                .current_dir(&dir)
+                .output()
+                .expect("bash");
+            assert_eq!(String::from_utf8_lossy(&echoed.stdout), path);
+            assert!(!dir.join("pwned").exists() && !dir.join("pwned2").exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_plan_with_a_bad_or_mismatched_plugin_interpreter_is_refused() {
+        let profile = profile("ps");
+        let render = |plan: &RunPlan| {
+            render_run_script(&profile, plan, &SubmitOptions::default()).expect_err("refused")
+        };
+        // A relative path, or one with a line break, recorded by hand in a saved plan.
+        let mut relative = builtin_plan(&profile);
+        relative.plugin_python = "envs/opencood/bin/python".to_string();
+        relative.argv.extend(["--plugin-python".to_string(), relative.plugin_python.clone()]);
+        assert!(render(&relative).contains("--plugin-python: give a full path"), "{}", render(&relative));
+        let mut newline = builtin_plan(&profile);
+        newline.plugin_python = "/opt/envs/x\n/bin/python".to_string();
+        newline.argv.extend(["--plugin-python".to_string(), newline.plugin_python.clone()]);
+        assert!(render(&newline).contains("line break"), "{}", render(&newline));
+        // The plan records one interpreter and the run line passes another, or none.
+        let mut other = with_plugin_python(builtin_plan(&profile), "/opt/envs/a/bin/python");
+        other.plugin_python = "/opt/envs/b/bin/python".to_string();
+        assert!(render(&other).contains("does not pass --plugin-python"), "{}", render(&other));
+        let mut unrecorded = with_plugin_python(builtin_plan(&profile), "/opt/envs/a/bin/python");
+        unrecorded.plugin_python = String::new();
+        assert!(render(&unrecorded).contains("does not pass --plugin-python"));
+        let mut missing = builtin_plan(&profile);
+        missing.plugin_python = "/opt/envs/a/bin/python".to_string();
+        assert!(render(&missing).contains("does not pass --plugin-python"));
     }
 
     #[test]
@@ -1326,6 +1738,17 @@ mod tests {
             ..crate::run_plan::PlanArtifact::default()
         };
         plan.media_root = plan.raw_root.clone();
+        plan.ckpt_root = crate::run_plan::PlanArtifact {
+            path: "/data/scenes/ckpts".to_string(),
+            kind: "folder".to_string(),
+            ..crate::run_plan::PlanArtifact::default()
+        };
+        plan.model_options = [
+            "ckpt_root", "det_json", "min_score", "nusc_root", "subset",
+        ]
+        .iter()
+        .map(|option| option.to_string())
+        .collect();
         plan.work_dir = "$SCRATCH_DIR/work".to_string();
         plan.checkpoint = crate::run_plan::PlanArtifact::default();
         plan.split = crate::run_plan::PlanArtifact {
@@ -1345,6 +1768,7 @@ mod tests {
             "--model", "vehicle-side",
             "--raw-root", "/data/scenes/raw",
             "--media-root", "/data/scenes/raw",
+            "--option", "ckpt_root=/data/scenes/ckpts",
             "--work", "$SCRATCH_DIR/work",
         ]
         .iter()
@@ -2002,7 +2426,6 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_good_builtin_run_exits_zero_and_one_without_output_does_not() {
-        use std::os::unix::fs::PermissionsExt;
         if !std::path::Path::new("/bin/bash").exists() {
             return;
         }
@@ -2012,7 +2435,7 @@ mod tests {
         let python = root.join("venv/bin/python");
         std::fs::create_dir_all(python.parent().unwrap()).unwrap();
         std::fs::create_dir_all(root.join("results")).unwrap();
-        std::fs::write(
+        crate::test_seams::write_executable_atomically(
             &python,
             r#"#!/bin/bash
 if [ "$1" = "-" ]; then cat >/dev/null; printf '{}\n' > "$2"; exit 0; fi
@@ -2038,8 +2461,7 @@ printf '{\n  "provenance": {\n    "boxes_written": %s\n  }\n}\n' "$N" > "$OUT/$R
 exit "${FAKE_EXIT:-0}"
 "#,
         )
-        .unwrap();
-        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        .expect("write fake python");
         let mut profile = profile("ps");
         profile.data_roots = vec![root.join("data").to_string_lossy().to_string()];
         profile.code_roots = Vec::new();
@@ -2060,7 +2482,8 @@ exit "${FAKE_EXIT:-0}"
             .expect("render")
             .script;
         let path = root.join("job.sbatch");
-        std::fs::write(&path, &script).unwrap();
+        crate::test_seams::write_executable_atomically(&path, &script)
+            .expect("write job script");
         let run_full = |no_boxes: bool, zero_boxes: bool, exit: &str| {
             let mut command = std::process::Command::new("/bin/bash");
             command.arg(&path).env("SLURM_JOB_ID", "7").env("USER", "tester").env("FAKE_EXIT", exit);
@@ -2112,7 +2535,8 @@ exit "${FAKE_EXIT:-0}"
             r#"printf '{\n  "provenance": {\n    "seed": 0\n  }\n}\n'"#,
         );
         assert_ne!(older, fake, "the fake's run.json line moved");
-        std::fs::write(&python, &older).unwrap();
+        crate::test_seams::write_executable_atomically(&python, &older)
+            .expect("write fake python");
         let unknown = run(true);
         assert!(
             unknown.status.success(),
@@ -2121,14 +2545,20 @@ exit "${FAKE_EXIT:-0}"
         );
         assert!(run_dir.join("run.json").is_file());
         assert!(!run_dir.join("val00/boxes.parquet").exists());
-        std::fs::write(&python, &fake).unwrap();
+        crate::test_seams::write_executable_atomically(&python, &fake)
+            .expect("write fake python");
         // No run.json at all: a failed run.
         std::fs::remove_dir_all(&plan.output_dir).unwrap();
-        std::fs::write(&python, fake.replace("> \"$OUT/$RID/run.json\"", "> /dev/null")).unwrap();
+        crate::test_seams::write_executable_atomically(
+            &python,
+            &fake.replace("> \"$OUT/$RID/run.json\"", "> /dev/null"),
+        )
+        .expect("write fake python");
         let missing = run(false);
         assert_eq!(missing.status.code(), Some(1), "{}", String::from_utf8_lossy(&missing.stderr));
         assert!(String::from_utf8_lossy(&missing.stderr).contains("run.json"));
-        std::fs::write(&python, fake).unwrap();
+        crate::test_seams::write_executable_atomically(&python, &fake)
+            .expect("write fake python");
         // A partial run (exit 3) still records environment.json and brings its logs home,
         // then the job exits with the run's status.
         std::fs::remove_dir_all(&plan.output_dir).unwrap();

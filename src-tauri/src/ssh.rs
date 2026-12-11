@@ -5,9 +5,11 @@
 //! command line is a string that SSH hands to the remote login shell, so every
 //! user-provided value in it is quoted with [`shell_quote`].
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -95,7 +97,7 @@ pub fn quote_remote_argv(argv: &[String]) -> String {
 }
 
 /// Ensures `~/.coperceive` exists so ssh ControlMaster can create its socket.
-fn ensure_control_dir() {
+pub(crate) fn ensure_control_dir() {
     if let Some(home) = std::env::var_os("HOME") {
         let dir = PathBuf::from(home).join(".coperceive");
         let _ = std::fs::create_dir_all(&dir);
@@ -109,7 +111,24 @@ fn ensure_control_dir() {
 
 /// Standard SSH arguments enforcing BatchMode, ControlMaster and an 8 s connect
 /// timeout. BatchMode makes 2FA/passphrase prompts fail fast instead of hanging.
+///
+/// The destination always follows `--`, so ssh can never read it as an option
+/// (an alias or host such as `-oProxyCommand=...` would otherwise run a local
+/// command). Everything after the destination is the remote command.
 pub fn standard_ssh_args(target: &SshTarget) -> Vec<String> {
+    let mut args = ssh_option_args(target);
+    push_destination(&mut args, target);
+    args
+}
+
+/// Ends ssh's options with `--` and appends the destination.
+fn push_destination(args: &mut Vec<String>, target: &SshTarget) {
+    args.push("--".to_string());
+    args.push(target.destination.clone());
+}
+
+/// The options of [`standard_ssh_args`], without the destination.
+fn ssh_option_args(target: &SshTarget) -> Vec<String> {
     let mut args = vec![
         "-o".to_string(),
         "BatchMode=yes".to_string(),
@@ -146,7 +165,6 @@ pub fn standard_ssh_args(target: &SshTarget) -> Vec<String> {
             args.push(jump.clone());
         }
     }
-    args.push(target.destination.clone());
     args
 }
 
@@ -169,10 +187,14 @@ pub fn build_ssh_tunnel_command(
     remote_host: &str,
     remote_port: u16,
 ) -> Vec<String> {
-    let mut args = standard_ssh_args(&SshTarget::alias(alias));
+    let target = SshTarget::alias(alias);
+    let mut args = ssh_option_args(&target);
+    // Options must come before `--`; after the destination they would be the
+    // remote command.
     args.push("-N".to_string());
     args.push("-L".to_string());
     args.push(format!("127.0.0.1:{}:{}:{}", local_port, remote_host, remote_port));
+    push_destination(&mut args, &target);
     args
 }
 
@@ -234,11 +256,20 @@ pub fn run_ssh_command(
 
 /// Runs `ssh -G <alias>` to read effective host settings locally. This never
 /// contacts the cluster and never prints key material.
+///
+/// An alias starting with '-' is refused before ssh runs: ssh would read it as
+/// an option.
 pub fn run_ssh_g(
     ssh_bin: &str,
     alias: &str,
     timeout: Duration,
 ) -> std::io::Result<CommandResult> {
+    if alias.trim_start().starts_with('-') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("the SSH host name {alias:?} may not start with '-'"),
+        ));
+    }
     run_local_command(
         ssh_bin,
         &["-G".to_string(), alias.to_string()],
@@ -255,6 +286,7 @@ pub fn run_local_command(
     stdin: Option<&str>,
 ) -> std::io::Result<CommandResult> {
     ensure_control_dir();
+    // spawn-guard: allowed (the ssh binary, not the bundled interpreter)
     let mut child = crate::platform::create_command(bin)
         .args(args)
         .stdin(if stdin.is_some() {
@@ -302,6 +334,290 @@ pub fn run_local_command(
     })
 }
 
+/// Most stdout one streamed command may send. Far above any document the app
+/// asks for (an index lists at most 5000 scenes, a listing at most 1000
+/// entries); it only bounds memory if a command misbehaves.
+pub const STREAM_STDOUT_LIMIT: usize = 64 * 1024 * 1024;
+
+/// How much of stderr a streamed command keeps (the rest is read and dropped,
+/// so the command never blocks on a full pipe).
+const STREAM_STDERR_KEEP: usize = 64 * 1024;
+
+/// How often the owner of a streamed command checks its cancel flag and limits.
+const STREAM_POLL: Duration = Duration::from_millis(25);
+
+/// The time limits of one streamed command; see [`run_local_streaming`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamLimits {
+    /// From the start until the first stdout line the caller counts (its
+    /// `on_line` returned true): SSH, the login shell and the remote program's
+    /// start-up. A line the caller does not count, such as a login-shell
+    /// banner, does not end it.
+    pub first_line: Duration,
+    /// Between two counted stdout lines once the first one arrived.
+    pub idle: Duration,
+    /// The whole command, however often it prints.
+    pub total: Duration,
+    /// Most stdout bytes kept; past it the command is stopped.
+    pub max_stdout: usize,
+}
+
+impl StreamLimits {
+    pub const fn new(first_line: Duration, idle: Duration, total: Duration) -> Self {
+        Self {
+            first_line,
+            idle,
+            total,
+            max_stdout: STREAM_STDOUT_LIMIT,
+        }
+    }
+
+    /// One wall clock, for a command that prints nothing until it ends (the
+    /// same bound as [`run_local_command`]'s timeout).
+    pub const fn wall(timeout: Duration) -> Self {
+        Self::new(timeout, timeout, timeout)
+    }
+}
+
+/// Why a streamed command did not finish. The limits carry their duration so
+/// callers can name it in their own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamError {
+    /// No counted stdout line within [`StreamLimits::first_line`].
+    FirstLine(Duration),
+    /// No counted stdout line for [`StreamLimits::idle`] after the first one.
+    Idle(Duration),
+    /// The command ran past [`StreamLimits::total`].
+    Total(Duration),
+    /// The cancel flag was set.
+    Cancelled,
+    /// More stdout than [`StreamLimits::max_stdout`].
+    TooLarge(usize),
+    /// The command could not run (spawn or wait failed), or a runner's own error.
+    Failed(String),
+}
+
+impl StreamError {
+    /// True when the command was stopped by a limit or by the user rather than
+    /// failing on its own: asking the server anything more cannot explain it.
+    pub fn is_stop(&self) -> bool {
+        !matches!(self, StreamError::Failed(_))
+    }
+}
+
+/// `n s` for whole seconds, else one decimal (the tests use short limits).
+pub fn seconds_text(duration: Duration) -> String {
+    if duration.subsec_millis() == 0 {
+        format!("{} s", duration.as_secs())
+    } else {
+        format!("{:.1} s", duration.as_secs_f64())
+    }
+}
+
+impl std::fmt::Display for StreamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            // The same words run_local_command uses for its timeout.
+            StreamError::FirstLine(limit) => write!(
+                f,
+                "The cluster did not answer within {} seconds.",
+                limit.as_secs()
+            ),
+            StreamError::Idle(limit) => write!(
+                f,
+                "The cluster stopped answering for {}.",
+                seconds_text(*limit)
+            ),
+            StreamError::Total(limit) => write!(
+                f,
+                "The cluster command ran longer than {} and was stopped.",
+                seconds_text(*limit)
+            ),
+            StreamError::Cancelled => write!(f, "Stopped."),
+            StreamError::TooLarge(limit) => write!(
+                f,
+                "The cluster sent more than {} MiB, so the command was stopped.",
+                limit / (1024 * 1024)
+            ),
+            StreamError::Failed(message) => write!(f, "{message}"),
+        }
+    }
+}
+
+impl std::error::Error for StreamError {}
+
+/// What a streamed command's reader threads hand to the thread that owns it.
+enum Piece {
+    Line(Vec<u8>),
+    StdoutEnd,
+    TooLarge,
+    StderrEnd(String),
+}
+
+/// Runs `bin args…` for a long login-node command that prints progress lines.
+///
+/// Unlike [`run_local_command`], which keeps one wall clock and reads the pipes
+/// only after the child exits, this:
+/// - drains stdout and stderr on reader threads while the command runs, so a
+///   large reply never stalls the child on a full pipe;
+/// - hands each stdout line to `on_line` as it arrives (on this thread);
+///   `on_line` returns whether the line counts for the limits: a progress
+///   reader counts only its progress events, so a login-shell line printed
+///   before the program started neither ends `first_line` nor resets `idle`,
+///   and a wall-clock caller counts every line;
+/// - stops the child when no counted line arrived within `limits.first_line`,
+///   when no counted line arrived for `limits.idle` after that, at
+///   `limits.total`, or when `cancel` is set (checked every 25 ms).
+///
+/// A stopped command's reader threads are not joined: a process the child
+/// started can keep the pipe open after the kill, and waiting for it would
+/// defeat the limit. They end when the pipe closes.
+pub fn run_local_streaming(
+    bin: &str,
+    args: &[String],
+    limits: StreamLimits,
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(&str) -> bool,
+) -> Result<CommandResult, StreamError> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(StreamError::Cancelled);
+    }
+    ensure_control_dir();
+    // spawn-guard: allowed (the ssh binary, not the bundled interpreter)
+    let mut child = crate::platform::create_command(bin)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| StreamError::Failed(error.to_string()))?;
+    let started = Instant::now();
+    let (sender, receiver) = mpsc::channel::<Piece>();
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let max_stdout = limits.max_stdout;
+    let out_sender = sender.clone();
+    std::thread::spawn(move || {
+        let Some(pipe) = stdout else {
+            let _ = out_sender.send(Piece::StdoutEnd);
+            return;
+        };
+        let mut reader = BufReader::new(pipe);
+        let mut used = 0usize;
+        loop {
+            let mut line = Vec::new();
+            // One byte past the limit is enough to know it was passed.
+            let budget = (max_stdout + 1).saturating_sub(used) as u64;
+            match (&mut reader).take(budget).read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => {
+                    let _ = out_sender.send(Piece::StdoutEnd);
+                    return;
+                }
+                Ok(read) => {
+                    used += read;
+                    if used > max_stdout {
+                        let _ = out_sender.send(Piece::TooLarge);
+                        return;
+                    }
+                    if out_sender.send(Piece::Line(line)).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        if let Some(mut pipe) = stderr {
+            let mut chunk = [0u8; 8 * 1024];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => {
+                        let room = STREAM_STDERR_KEEP.saturating_sub(kept.len());
+                        kept.extend_from_slice(&chunk[..read.min(room)]);
+                    }
+                }
+            }
+        }
+        let _ = sender.send(Piece::StderrEnd(String::from_utf8_lossy(&kept).to_string()));
+    });
+
+    let stop = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    let mut stdout_text = String::new();
+    let mut stdout_open = true;
+    let mut stderr_text: Option<String> = None;
+    let mut last_line: Option<Instant> = None;
+    let mut status: Option<std::process::ExitStatus> = None;
+    loop {
+        let mut pieces = Vec::new();
+        match receiver.recv_timeout(STREAM_POLL) {
+            Ok(piece) => pieces.push(piece),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            // Both readers are done; wait for the child without spinning.
+            Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(STREAM_POLL),
+        }
+        pieces.extend(receiver.try_iter());
+        for piece in pieces {
+            match piece {
+                Piece::Line(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes);
+                    if on_line(text.trim_end_matches(['\n', '\r'])) {
+                        last_line = Some(Instant::now());
+                    }
+                    stdout_text.push_str(&text);
+                }
+                Piece::StdoutEnd => stdout_open = false,
+                Piece::TooLarge => {
+                    stop(&mut child);
+                    return Err(StreamError::TooLarge(max_stdout));
+                }
+                Piece::StderrEnd(text) => stderr_text = Some(text),
+            }
+        }
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(done) => status = done,
+                Err(error) => {
+                    stop(&mut child);
+                    return Err(StreamError::Failed(error.to_string()));
+                }
+            }
+        }
+        if let (Some(done), false, Some(stderr)) = (status, stdout_open, stderr_text.as_ref()) {
+            return Ok(CommandResult {
+                success: done.success(),
+                stdout: stdout_text,
+                stderr: stderr.clone(),
+            });
+        }
+        if cancel.load(Ordering::SeqCst) {
+            stop(&mut child);
+            return Err(StreamError::Cancelled);
+        }
+        let now = Instant::now();
+        match last_line {
+            None if now.duration_since(started) >= limits.first_line => {
+                stop(&mut child);
+                return Err(StreamError::FirstLine(limits.first_line));
+            }
+            Some(at) if now.duration_since(at) >= limits.idle => {
+                stop(&mut child);
+                return Err(StreamError::Idle(limits.idle));
+            }
+            _ => {}
+        }
+        if now.duration_since(started) >= limits.total {
+            stop(&mut child);
+            return Err(StreamError::Total(limits.total));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,7 +625,7 @@ mod tests {
     #[test]
     fn test_classify_public_key_denied() {
         let err = classify_ssh_error(
-            "alice@hpc-head1: Permission denied (publickey,gssapi-keyex,gssapi-with-mic).",
+            "alice@cluster-login: Permission denied (publickey,gssapi-keyex,gssapi-with-mic).",
         );
         match &err {
             SshErrorKind::PublicKeyAuthRequired(msg) => {
@@ -408,6 +724,115 @@ mod tests {
         );
     }
 
+    /// Index of the `--` that ends ssh's options, which must come right before
+    /// the destination.
+    fn end_of_options(args: &[String], destination: &str) -> usize {
+        let at = args
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or_else(|| panic!("no '--' before the destination: {args:?}"));
+        assert_eq!(args.get(at + 1).map(String::as_str), Some(destination), "{args:?}");
+        at
+    }
+
+    #[test]
+    fn the_destination_follows_double_dash_so_ssh_never_reads_it_as_an_option() {
+        let hostile = "-oProxyCommand=touch /tmp/coperceive-marker";
+        let target = SshTarget {
+            destination: hostile.to_string(),
+            port: Some(2222),
+            proxy_jump: Some("jump.example.org".to_string()),
+        };
+        let args = build_ssh_command_for(&target, "true");
+        let at = end_of_options(&args, hostile);
+        assert_eq!(args.len(), at + 3, "only the remote command follows: {args:?}");
+        assert_eq!(args.last().map(String::as_str), Some("true"));
+        for option in ["BatchMode=yes", "ConnectTimeout=8", "-p", "-J"] {
+            let index = args.iter().position(|arg| arg == option).expect(option);
+            assert!(index < at, "{option} must come before '--': {args:?}");
+        }
+
+        let plain = build_ssh_command("cluster-a", "coperceive --version");
+        let at = end_of_options(&plain, "cluster-a");
+        assert_eq!(plain[at + 2], "coperceive --version");
+    }
+
+    #[test]
+    fn the_tunnel_options_come_before_double_dash() {
+        let args = build_ssh_tunnel_command("cluster-a", 49152, "10.20.240.48", 8731);
+        let at = end_of_options(&args, "cluster-a");
+        assert_eq!(args.len(), at + 2, "nothing follows the alias: {args:?}");
+        let n = args.iter().position(|arg| arg == "-N").expect("-N");
+        assert_eq!(args[n + 1], "-L", "-N -L stay together: {args:?}");
+        assert_eq!(args[n + 2], "127.0.0.1:49152:10.20.240.48:8731");
+        assert!(n < at, "{args:?}");
+    }
+
+    #[test]
+    fn ssh_g_refuses_an_alias_that_looks_like_an_option() {
+        // A missing binary proves nothing was spawned: spawning would fail with
+        // NotFound, the guard fails with InvalidInput first.
+        let error = run_ssh_g(
+            "/nonexistent/coperceive-test-ssh",
+            "-oProxyCommand=touch /tmp/coperceive-marker",
+            Duration::from_secs(1),
+        )
+        .expect_err("option-like alias");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+        let error = run_ssh_g(
+            "/nonexistent/coperceive-test-ssh",
+            "cluster-a",
+            Duration::from_secs(1),
+        )
+        .expect_err("missing binary");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+    }
+
+    /// The real OpenSSH client, without connecting (`-G` prints the resolved
+    /// configuration and exits; `-F /dev/null` ignores every config file).
+    #[test]
+    #[cfg(unix)]
+    fn openssh_accepts_double_dash_before_the_destination() {
+        let run = |target: &SshTarget| {
+            let mut args = vec!["-G".to_string(), "-F".to_string(), "/dev/null".to_string()];
+            args.extend(build_ssh_command_for(target, "true"));
+            std::process::Command::new("ssh").args(&args).output()
+        };
+        let plain = SshTarget {
+            destination: "alice@cluster.example.org".to_string(),
+            port: Some(2222),
+            proxy_jump: Some("jump.example.org".to_string()),
+        };
+        let output = match run(&plain) {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("ssh is not installed; skipping the OpenSSH argv check");
+                return;
+            }
+            Err(error) => panic!("could not run ssh -G: {error}"),
+        };
+        let config = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{config}");
+        for line in [
+            "hostname cluster.example.org",
+            "user alice",
+            "port 2222",
+            "proxyjump jump.example.org",
+            "batchmode yes",
+            "connecttimeout 8",
+        ] {
+            assert!(config.lines().any(|have| have == line), "{line}: {config}");
+        }
+
+        let hostile = SshTarget::alias("-oProxyCommand=touch /nonexistent/coperceive-marker");
+        let output = run(&hostile).expect("ssh -G");
+        let config = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !config.contains("proxycommand touch"),
+            "the destination was read as an option: {config}"
+        );
+    }
+
     #[test]
     #[cfg(unix)]
     fn test_run_local_command_returns_timed_out_error() {
@@ -419,5 +844,239 @@ mod tests {
         )
         .expect_err("must time out");
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    /// Runs `script` with the real streaming function and `/bin/sh` as the binary.
+    #[cfg(unix)]
+    fn stream_sh(
+        script: &str,
+        limits: StreamLimits,
+        cancel: &AtomicBool,
+    ) -> (Result<CommandResult, StreamError>, Vec<String>, Duration) {
+        let mut lines = Vec::new();
+        let started = Instant::now();
+        let result = run_local_streaming(
+            "/bin/sh",
+            &["-c".to_string(), script.to_string()],
+            limits,
+            cancel,
+            &mut |line| {
+                lines.push(line.to_string());
+                true
+            },
+        );
+        (result, lines, started.elapsed())
+    }
+
+    /// [`stream_sh`] counting only lines that start with `{`, as the progress
+    /// readers count only progress events; every line is still handed over.
+    #[cfg(unix)]
+    fn stream_sh_counting_braces(
+        script: &str,
+        limits: StreamLimits,
+    ) -> (Result<CommandResult, StreamError>, Vec<String>, Duration) {
+        let cancel = AtomicBool::new(false);
+        let mut lines = Vec::new();
+        let started = Instant::now();
+        let result = run_local_streaming(
+            "/bin/sh",
+            &["-c".to_string(), script.to_string()],
+            limits,
+            &cancel,
+            &mut |line| {
+                lines.push(line.to_string());
+                line.starts_with('{')
+            },
+        );
+        (result, lines, started.elapsed())
+    }
+
+    #[cfg(unix)]
+    fn ms(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn streaming_hands_over_each_line_and_the_whole_stdout() {
+        let cancel = AtomicBool::new(false);
+        let (result, lines, _) = stream_sh(
+            "echo one; echo two >&2; printf 'three'; exit 3",
+            StreamLimits::wall(Duration::from_secs(10)),
+            &cancel,
+        );
+        let result = result.expect("ran");
+        assert!(!result.success);
+        assert_eq!(lines, ["one", "three"]);
+        assert_eq!(result.stdout, "one\nthree");
+        assert_eq!(result.stderr.trim(), "two");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn streaming_progress_lines_keep_a_long_command_alive_past_idle() {
+        // Eight lines 0.25 s apart: 2 s in all, twice the idle limit.
+        let cancel = AtomicBool::new(false);
+        let limits = StreamLimits::new(Duration::from_secs(10), Duration::from_secs(1), Duration::from_secs(20));
+        let (result, lines, elapsed) = stream_sh(
+            "i=0; while [ $i -lt 8 ]; do i=$((i + 1)); echo line$i; sleep 0.25; done",
+            limits,
+            &cancel,
+        );
+        assert!(result.expect("chatty command finishes").success);
+        assert_eq!(lines.len(), 8, "{lines:?}");
+        assert!(elapsed > limits.idle, "{elapsed:?}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn streaming_silence_after_the_first_line_stops_at_idle() {
+        let cancel = AtomicBool::new(false);
+        let (result, lines, elapsed) = stream_sh(
+            "echo started; sleep 30",
+            StreamLimits::new(Duration::from_secs(10), ms(300), Duration::from_secs(20)),
+            &cancel,
+        );
+        assert_eq!(result.expect_err("idle"), StreamError::Idle(ms(300)));
+        assert_eq!(lines, ["started"]);
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn streaming_without_a_first_line_stops_at_first_line() {
+        let cancel = AtomicBool::new(false);
+        let (result, lines, elapsed) = stream_sh(
+            "sleep 30",
+            StreamLimits::new(ms(200), Duration::from_secs(10), Duration::from_secs(20)),
+            &cancel,
+        );
+        let error = result.expect_err("first line");
+        assert_eq!(error, StreamError::FirstLine(ms(200)));
+        assert!(error.is_stop());
+        assert!(lines.is_empty());
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_line_the_caller_does_not_count_keeps_the_first_line_allowance() {
+        // A login-shell banner, then the program's first progress line 0.5 s
+        // later: past the 200 ms idle limit but within the 2 s start-up
+        // allowance, which the banner must not end.
+        let limits = StreamLimits::new(Duration::from_secs(2), ms(200), Duration::from_secs(20));
+        let (result, lines, _) = stream_sh_counting_braces(
+            r#"echo noise; sleep 0.5; echo '{"schema":"coperceive-progress-1","event":"started"}'"#,
+            limits,
+        );
+        let result = result.expect("the banner does not start the idle clock");
+        assert!(result.success);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0], "noise");
+        assert_eq!(result.stdout.lines().next(), Some("noise"));
+
+        // Uncounted lines alone never start the command: the start-up limit
+        // ends it, not the idle one.
+        let (result, lines, elapsed) = stream_sh_counting_braces(
+            "echo noise; sleep 0.1; echo more noise; exec sleep 30",
+            StreamLimits::new(ms(600), ms(200), Duration::from_secs(20)),
+        );
+        assert_eq!(result.expect_err("first line"), StreamError::FirstLine(ms(600)));
+        assert_eq!(lines, ["noise", "more noise"]);
+        assert!(elapsed >= ms(600), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+
+        // Once a counted line arrived, uncounted lines do not keep it alive.
+        let (result, _, elapsed) = stream_sh_counting_braces(
+            "echo '{}'; i=0; while [ $i -lt 40 ]; do i=$((i + 1)); echo noise; sleep 0.05; done",
+            StreamLimits::new(Duration::from_secs(10), ms(300), Duration::from_secs(20)),
+        );
+        assert_eq!(result.expect_err("idle"), StreamError::Idle(ms(300)));
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn streaming_a_chatty_command_still_stops_at_the_total_cap() {
+        let cancel = AtomicBool::new(false);
+        let (result, lines, elapsed) = stream_sh(
+            "while :; do echo tick; sleep 0.05; done",
+            StreamLimits::new(Duration::from_secs(10), Duration::from_secs(10), ms(500)),
+            &cancel,
+        );
+        assert_eq!(result.expect_err("total"), StreamError::Total(ms(500)));
+        assert!(!lines.is_empty());
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn streaming_cancel_kills_the_child() {
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let setter = std::sync::Arc::clone(&cancel);
+        let flip = std::thread::spawn(move || {
+            std::thread::sleep(ms(200));
+            setter.store(true, Ordering::SeqCst);
+        });
+        let (result, lines, elapsed) = stream_sh(
+            "echo started; sleep 30",
+            StreamLimits::wall(Duration::from_secs(20)),
+            &cancel,
+        );
+        flip.join().expect("flag thread");
+        assert_eq!(result.expect_err("cancelled"), StreamError::Cancelled);
+        assert_eq!(lines, ["started"]);
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+
+        // A flag set before the start runs nothing.
+        let (result, _, _) = stream_sh("echo never", StreamLimits::wall(Duration::from_secs(5)), &cancel);
+        assert_eq!(result.expect_err("cancelled"), StreamError::Cancelled);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn streaming_drains_a_large_reply_without_stalling() {
+        // 300 KB on one line and 330 KB over 30,000 lines: both far past any pipe
+        // buffer, which run_local_command would only read after the child exits.
+        let cancel = AtomicBool::new(false);
+        let (result, lines, _) = stream_sh(
+            "head -c 300000 /dev/zero | tr '\\0' a",
+            StreamLimits::wall(Duration::from_secs(20)),
+            &cancel,
+        );
+        let result = result.expect("one long line");
+        assert_eq!(result.stdout.len(), 300_000);
+        assert_eq!(lines.len(), 1);
+
+        let (result, lines, _) = stream_sh(
+            "i=0; while [ $i -lt 30000 ]; do i=$((i + 1)); echo abcdefghij; done",
+            StreamLimits::wall(Duration::from_secs(30)),
+            &cancel,
+        );
+        let result = result.expect("many lines");
+        assert_eq!(lines.len(), 30_000);
+        assert_eq!(result.stdout.len(), 330_000);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn streaming_stops_a_reply_over_the_limit() {
+        let cancel = AtomicBool::new(false);
+        let mut limits = StreamLimits::wall(Duration::from_secs(20));
+        limits.max_stdout = 1000;
+        let (result, _, _) = stream_sh("head -c 5000 /dev/zero | tr '\\0' a", limits, &cancel);
+        assert_eq!(result.expect_err("too large"), StreamError::TooLarge(1000));
+    }
+
+    #[test]
+    fn stream_errors_read_in_plain_words() {
+        assert_eq!(
+            StreamError::FirstLine(Duration::from_secs(120)).to_string(),
+            "The cluster did not answer within 120 seconds."
+        );
+        assert_eq!(seconds_text(Duration::from_secs(30)), "30 s");
+        assert_eq!(seconds_text(Duration::from_millis(300)), "0.3 s");
+        assert!(!StreamError::Failed("ssh: not found".to_string()).is_stop());
+        assert!(StreamError::Cancelled.is_stop());
     }
 }

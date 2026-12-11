@@ -38,6 +38,11 @@ export interface BuiltinModel {
   gpu: boolean;
   /** The `--option` keys the model's manifest declares. */
   options: string[];
+  /**
+   * True when the manifest's `inputs.raw` is non-empty. Absent on a listing from an
+   * older coperceive: the raw root stays required.
+   */
+  raw_inputs?: boolean;
   cpus?: number | null;
   memory_gb?: number | null;
   transient_artifacts?: string[];
@@ -78,7 +83,18 @@ export interface RunPlanRequest {
   model: string;
   raw_root: string;
   media_root: string;
+  /** A model parameter the plan records as a path (Griffin's required ckpt_root). */
+  ckpt_root: string;
+  /** The AP protocol the run is made for: `default` or `legacy`. */
+  eval_protocol: string;
+  /**
+   * The plugin's interpreter for a built-in model (`--plugin-python`): a full path on
+   * the cluster, or empty for the manifest's environment.
+   */
+  plugin_python?: string;
   environment_override: EnvironmentSetup | null;
+  /** "Score the run after it finishes" (built-in models): the job runs eval run after the model. */
+  evaluate?: boolean;
 }
 
 export interface PlanArtifact {
@@ -124,6 +140,16 @@ export interface RunPlan {
   model: string;
   raw_root: PlanArtifact;
   media_root: PlanArtifact;
+  /** The model's ckpt_root parameter; empty for a model that declares none. */
+  ckpt_root: PlanArtifact;
+  /** The --option keys the model's manifest declared when the plan was saved. */
+  model_options?: string[];
+  /** The AP protocol recorded with the plan; old plans are `default`. */
+  eval_protocol: string;
+  /** The job scores the run after the model (exit 5: model completed, scoring failed). */
+  evaluate?: boolean;
+  /** The `--plugin-python` the run line passes; empty or absent = the manifest's environment. */
+  plugin_python?: string;
   work_dir: string;
   staging_seconds: number | null;
   output_dir: string;
@@ -241,11 +267,137 @@ export function pipelineNeedsCheckpoint(entry: PipelineEntry | null, model: stri
   return entry.spec.arguments.some((argument) => argument.role === "checkpoint");
 }
 
+/**
+ * Whether a built-in model declares the required ckpt_root parameter (Griffin's released
+ * checkpoints folder). Like the checkpoint rule, the cluster's model list is the authority:
+ * a model the listing does not know gets no field, and the plan check names the reason.
+ */
+export function pipelineNeedsCkptRoot(entry: PipelineEntry | null, model: string): boolean {
+  if (!entry || entry.source !== "builtin") return false;
+  return entry.builtin?.models[model.trim()]?.options.includes("ckpt_root") ?? false;
+}
+
+export type EvalProtocol = "default" | "legacy";
+
+export const DEFAULT_EVAL_PROTOCOL: EvalProtocol = "default";
+
+/** The two choices New evaluation offers, with the wording of docs/eval.md. */
+export const EVAL_PROTOCOL_CHOICES: ReadonlyArray<{
+  value: EvalProtocol;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: "default",
+    label: "Default",
+    description:
+      "OpenCOOD-style: per-frame ranking, ground truth from every connected agent within 70 m",
+  },
+  {
+    value: "legacy",
+    label: "Legacy (v0.1.1)",
+    description: "for numbers comparable to v0.1.1",
+  },
+];
+
+/**
+ * Why a plugin interpreter path cannot be used, or null when it can (empty = none).
+ * The same rules as the app's Rust check and `coperceive model run --plugin-python`:
+ * a full path (the job passes it exactly as given, so a relative one would resolve
+ * against the compute node's directory) and no line break or other control character.
+ */
+export function pluginPythonProblem(value: string): string | null {
+  if (value.trim() === "") return null;
+  // Control characters (U+0000–U+001F, U+007F–U+009F): a job-script line must stay one line.
+  const isControl = (code: number) => code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+  if ([...value].some((char) => isControl(char.codePointAt(0) ?? 0))) {
+    return "--plugin-python: the interpreter path contains a line break or another control character.";
+  }
+  if (!value.startsWith("/")) return `--plugin-python: give a full path (got ${value})`;
+  return null;
+}
+
+/** The plan review's line for the plugin interpreter. */
+export function pluginPythonLabel(value: string | null | undefined): string {
+  return value && value.trim() !== "" ? value : "From the model's manifest (environment)";
+}
+
+/** One line for the plan review, the run history and the job watch. */
+export function evalProtocolLabel(value: string | null | undefined): string {
+  const found = EVAL_PROTOCOL_CHOICES.find((choice) => choice.value === value);
+  return found ? `${found.label} — ${found.description}` : `${DEFAULT_EVAL_PROTOCOL} (not recorded)`;
+}
+
+/** The `metrics.json` config keys that identify an evaluated run's protocol. */
+export interface EvalProtocolConfig {
+  ranking_scope?: string | null;
+  gt_scope?: string | null;
+  comm_range_m?: number | null;
+}
+
+/**
+ * The label `coperceive eval report` prints (coperceive/evaluation/report.py,
+ * config_protocol_label): a config without the keys, or pooled + ego-only, is the
+ * legacy protocol. `eval compare` refuses two runs whose labels differ.
+ */
+export function evalProtocolConfigLabel(config: EvalProtocolConfig | null | undefined): string {
+  if (!config || config.ranking_scope == null || config.gt_scope == null) {
+    return "legacy (pooled, ego-only)";
+  }
+  if (config.ranking_scope === "pooled" && config.gt_scope === "ego_only") {
+    return "legacy (pooled, ego-only)";
+  }
+  let text = `ranking ${config.ranking_scope}, ground truth ${config.gt_scope}`;
+  if (config.gt_scope === "connected_union" && typeof config.comm_range_m === "number") {
+    text += ` (${config.comm_range_m} m)`;
+  }
+  return text;
+}
+
+/** Whether two evaluated runs can be compared (same ranking scope, GT scope and range). */
+export function sameEvalProtocol(
+  a: EvalProtocolConfig | null | undefined,
+  b: EvalProtocolConfig | null | undefined,
+): boolean {
+  return evalProtocolConfigLabel(a) === evalProtocolConfigLabel(b);
+}
+
+/**
+ * Whether a built-in model reads raw files (`inputs.raw` in its manifest). The cluster's
+ * model list reports that as `raw_inputs`. A listing that omits the field, or a model it
+ * does not name, keeps the raw root required.
+ */
+export function pipelineNeedsRawRoot(entry: PipelineEntry | null, model: string): boolean {
+  if (!entry || entry.source !== "builtin") return false;
+  return entry.builtin?.models[model.trim()]?.raw_inputs !== false;
+}
+
 /** A built-in model always runs over its scenes; a custom pipeline when it declares one. */
 export function pipelineNeedsSplit(entry: PipelineEntry | null): boolean {
   if (!entry) return false;
   if (entry.source === "builtin") return true;
   return entry.spec.arguments.some((argument) => argument.role === "test_data");
+}
+
+/**
+ * Why a built-in model's plan inputs cannot be checked, or null. The model key is required.
+ * The raw root is required only when the model declares raw inputs (`needsRawInputs`,
+ * from `inputs.raw`); omitted means required, as an older listing does. The media root is
+ * optional, exactly as the CLI's repeatable `--media-root` is (the job script then leaves
+ * the flag out).
+ */
+export function builtinPlanInputProblem(input: {
+  model: string;
+  rawRoot: string;
+  mediaRoot: string;
+  needsRawInputs?: boolean;
+}): string | null {
+  const needsRaw = input.needsRawInputs !== false;
+  if (!input.model.trim() || (needsRaw && !input.rawRoot.trim())) {
+    return "Choose the model key and raw root for this built-in model.";
+  }
+  // input.mediaRoot is deliberately not checked: it is optional.
+  return null;
 }
 
 /** A file with its sha256, or a non-empty folder with its listing fingerprint (as Rust's
@@ -373,6 +525,109 @@ export interface JobWatchStatus {
   elapsed: string | null;
   time_left: string | null;
   node: string | null;
+  /** The job's exit code once it ended (sacct ExitCode); absent while live. */
+  exit_code?: number | null;
+}
+
+/**
+ * A scored run's `<run>/evaluation.json` (docs/spec/predictions.md): that scoring ran,
+ * under which protocol, and how it went. AP numbers are not in it.
+ */
+export interface EvaluationRecord {
+  status: "ok" | "errors" | "failed";
+  error: string | null;
+  protocol: string | null;
+  config_sha256: string | null;
+  created_utc: string | null;
+  command: string | null;
+  evaluated: string[];
+  skipped: string[];
+  errors: string[];
+}
+
+/** The job exit code that means "the model completed, but scoring it failed". */
+export const EXIT_SCORING_FAILED = 5;
+
+export interface ScoringSummary {
+  headline: string;
+  /** Lines under the headline; the protocol is always one of them when known. */
+  detail: string[];
+  /** True when scoring itself did not succeed (not when the model failed). */
+  failed: boolean;
+  /** The job ended with exit 5: the model is fine, only scoring failed. */
+  modelFinished: boolean;
+}
+
+/**
+ * What the job watch says about scoring once a job that scores its run has ended:
+ * `record` is its evaluation.json (undefined while being read, null when absent).
+ * Exit 5 is "Model finished, scoring failed" with the record's error, never a model
+ * failure; a model failure (any other non-zero exit, a timeout) keeps its own panel.
+ * No AP number is shown here: the pooled AP of a run is what `eval report` prints.
+ */
+export function scoringSummary(input: {
+  evaluate: boolean;
+  state: string;
+  exitCode?: number | null;
+  record: EvaluationRecord | null | undefined;
+}): ScoringSummary | null {
+  const { evaluate, state, exitCode, record } = input;
+  if (!evaluate || isJobActive(state)) return null;
+  const modelFinished = state === "failed" && exitCode === EXIT_SCORING_FAILED;
+  if (record === undefined) {
+    return { headline: "Reading the scoring record…", detail: [], failed: false, modelFinished };
+  }
+  const detail = (lines: Array<string | null | undefined>) =>
+    lines.filter((line): line is string => typeof line === "string" && line.trim() !== "");
+  const facts = record
+    ? [
+        record.protocol ? `AP protocol: ${record.protocol}` : "AP protocol: not recorded",
+        `${record.evaluated.length} scene${record.evaluated.length === 1 ? "" : "s"} scored` +
+          (record.skipped.length ? `, ${record.skipped.length} skipped` : "") +
+          (record.errors.length ? `, ${record.errors.length} failed to score` : ""),
+      ]
+    : [];
+  if (modelFinished) {
+    return {
+      headline: "Model finished, scoring failed.",
+      detail: detail([
+        record
+          ? (record.error ?? `Scoring status: ${record.status}.`)
+          : "No evaluation.json was written (the run left no run.json to score); the stderr tail below says why.",
+        ...(record?.errors.slice(0, 5) ?? []),
+        ...facts,
+      ]),
+      failed: true,
+      modelFinished,
+    };
+  }
+  if (!record) {
+    return state === "completed"
+      ? { headline: "Not scored: the job wrote no evaluation.json.", detail: [], failed: true, modelFinished }
+      : {
+          headline: "Not scored: the model did not finish, so the job did not score it.",
+          detail: [],
+          failed: false,
+          modelFinished,
+        };
+  }
+  if (record.status === "ok") {
+    return {
+      headline: state === "completed" ? "Scored." : "The model's finished scenes were scored.",
+      detail: detail([
+        ...facts,
+        "Per-scene AP is in each scene's metrics.json; the run's pooled AP is what coperceive eval report prints.",
+      ]),
+      failed: false,
+      modelFinished,
+    };
+  }
+  return {
+    headline: record.status === "errors" ? "Scoring had errors." : "Scoring failed.",
+    detail: detail([record.error, ...record.errors.slice(0, 5), ...facts]),
+    failed: true,
+    modelFinished,
+  };
 }
 
 /** A bounded tail of one log stream. */
@@ -518,6 +773,8 @@ export interface RunHistoryEntry {
   started: string | null;
   ended: string | null;
   plan_available: boolean;
+  /** The protocol the saved plan records; old plans are `default`. */
+  eval_protocol?: string;
 }
 
 /** Seconds in a Slurm duration ("[D-]HH:MM:SS", "MM:SS"), or null. */

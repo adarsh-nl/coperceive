@@ -3,6 +3,10 @@ import test from "node:test";
 import assert from "node:assert";
 import { readFileSync } from "node:fs";
 import {
+  scoringSummary,
+  type EvaluationRecord,
+  pluginPythonLabel,
+  pluginPythonProblem,
   collectValues,
   emptyEnvironmentOverride,
   environmentKindLabel,
@@ -24,8 +28,16 @@ import {
   initialArgumentForm,
   planIsSaveable,
   artifactFingerprintText,
+  builtinPlanInputProblem,
   pipelineNeedsCheckpoint,
+  pipelineNeedsCkptRoot,
+  pipelineNeedsRawRoot,
   pipelineNeedsSplit,
+  DEFAULT_EVAL_PROTOCOL,
+  EVAL_PROTOCOL_CHOICES,
+  evalProtocolConfigLabel,
+  evalProtocolLabel,
+  sameEvalProtocol,
   planSummary,
   progressLabel,
   validateArgumentForm,
@@ -75,6 +87,9 @@ function plan(overrides: Partial<RunPlan> = {}): RunPlan {
     environment_note: "Environment from the server profile.",
     checkpoint: { path: "/data/code/checkpoints/model.pt", sha256: "abc", kind: "file", real_path: "/data/code/checkpoints/model.pt" },
     split: { path: "/data/code/splits/test.txt", sha256: "def", kind: "file", real_path: "/data/code/splits/test.txt" },
+    ckpt_root: { path: "", sha256: null, kind: "", real_path: null },
+    model_options: [],
+    eval_protocol: "default",
     output_dir: "/data/results/runs/plan-1",
     scratch_dir: "/work/alice",
     checks: [{ name: "checkpoint", label: "Checkpoint", ok: true, detail: "", hint: null, duration_ms: 1 }],
@@ -163,7 +178,7 @@ function griffinEntry(builtin: PipelineEntry["builtin"] | undefined = undefined)
             error: null,
             modules: ["nvidia/cuda-11.8"],
             models: {
-              "vehicle-side": { gpu: true, options: ["det_json", "min_score", "nusc_root", "subset"] },
+              "vehicle-side": { gpu: true, options: ["ckpt_root", "det_json", "min_score", "nusc_root", "subset"] },
               "weights-from-option": { gpu: false, options: ["checkpoint"] },
             },
           }
@@ -188,6 +203,132 @@ test("a built-in model needs a checkpoint only when its manifest declares the op
   assert.strictEqual(pipelineNeedsCheckpoint(bare, ""), false);
   assert.strictEqual(pipelineNeedsSplit(bare), false);
   assert.strictEqual(pipelineNeedsCheckpoint(null, ""), false);
+});
+
+test("a built-in plan requires the model and raw root but not a media root", () => {
+  const base = { model: "vehicle-side", rawRoot: "/data/griffin-release", mediaRoot: "" };
+  // An empty media root is a valid plan: the CLI's --media-root is optional, and the job
+  // script then contains no --media-root at all.
+  assert.strictEqual(builtinPlanInputProblem(base), null);
+  assert.strictEqual(builtinPlanInputProblem({ ...base, mediaRoot: "/data/griffin-release" }), null);
+  // The model key and the raw root are still required.
+  const message = "Choose the model key and raw root for this built-in model.";
+  assert.strictEqual(builtinPlanInputProblem({ ...base, model: "  " }), message);
+  assert.strictEqual(builtinPlanInputProblem({ ...base, rawRoot: " " }), message);
+});
+
+test("a model with no raw inputs allows an empty raw root, and Griffin still requires one", () => {
+  const message = "Choose the model key and raw root for this built-in model.";
+  const griffin = griffinEntry();
+  griffin.builtin!.models["vehicle-side"].raw_inputs = true;
+  assert.strictEqual(pipelineNeedsRawRoot(griffin, "vehicle-side"), true);
+  assert.strictEqual(
+    builtinPlanInputProblem({
+      model: "vehicle-side",
+      rawRoot: "",
+      mediaRoot: "",
+      needsRawInputs: pipelineNeedsRawRoot(griffin, "vehicle-side"),
+    }),
+    message,
+  );
+  // An older listing omits the field: the raw root stays required.
+  assert.strictEqual(pipelineNeedsRawRoot(griffinEntry(), "vehicle-side"), true);
+
+  const cobevt = griffinEntry();
+  cobevt.builtin!.models["cobevt-lidar-v2xset"] = {
+    gpu: true,
+    options: ["checkpoint"],
+    raw_inputs: false,
+  };
+  assert.strictEqual(pipelineNeedsRawRoot(cobevt, "cobevt-lidar-v2xset"), false);
+  assert.strictEqual(
+    builtinPlanInputProblem({
+      model: "cobevt-lidar-v2xset",
+      rawRoot: " ",
+      mediaRoot: "",
+      needsRawInputs: pipelineNeedsRawRoot(cobevt, "cobevt-lidar-v2xset"),
+    }),
+    null,
+  );
+  // The model key is still required.
+  assert.notStrictEqual(
+    builtinPlanInputProblem({
+      model: " ",
+      rawRoot: "",
+      mediaRoot: "",
+      needsRawInputs: false,
+    }),
+    null,
+  );
+});
+
+test("a built-in model needs a checkpoint root only when its manifest declares ckpt_root", () => {
+  // Griffin's released checkpoints root is a required parameter with no default.
+  assert.strictEqual(pipelineNeedsCkptRoot(griffinEntry(), "vehicle-side"), true);
+  assert.strictEqual(pipelineNeedsCkptRoot(griffinEntry(), "weights-from-option"), false);
+  assert.strictEqual(pipelineNeedsCkptRoot(griffinEntry(), "nope"), false);
+  assert.strictEqual(pipelineNeedsCkptRoot(griffinEntry(null), "vehicle-side"), false);
+  assert.strictEqual(pipelineNeedsCkptRoot({ ...griffinEntry(), source: "custom" }, "vehicle-side"), false);
+});
+
+test("the New evaluation panel shows the declared checkpoint root next to the raw root", () => {
+  const source = readFileSync(new URL("./NewEvaluation.tsx", import.meta.url), "utf8");
+  assert.ok(source.includes("pipelineNeedsCkptRoot(selectedPipeline, model)"), "ckpt_root rule");
+  assert.ok(source.includes('id="plan-ckpt-root"'), "ckpt_root field");
+  assert.ok(source.includes('ckpt_root: selectedPipeline.source === "builtin" && needsCkptRoot'), "request field");
+  assert.ok(source.includes("pipelineNeedsRawRoot(selectedPipeline, model)"), "raw root rule");
+  assert.ok(source.includes("needsRawInputs: needsRawRoot"), "raw root reaches the check");
+});
+
+test("the AP protocol choice defaults to OpenCOOD-style and records legacy when chosen", () => {
+  assert.strictEqual(DEFAULT_EVAL_PROTOCOL, "default");
+  assert.deepStrictEqual(
+    EVAL_PROTOCOL_CHOICES.map((choice) => choice.value),
+    ["default", "legacy"],
+  );
+  assert.strictEqual(EVAL_PROTOCOL_CHOICES[0]?.label, "Default");
+  assert.strictEqual(
+    EVAL_PROTOCOL_CHOICES[0]?.description,
+    "OpenCOOD-style: per-frame ranking, ground truth from every connected agent within 70 m",
+  );
+  assert.strictEqual(EVAL_PROTOCOL_CHOICES[1]?.label, "Legacy (v0.1.1)");
+  assert.strictEqual(EVAL_PROTOCOL_CHOICES[1]?.description, "for numbers comparable to v0.1.1");
+  assert.ok(evalProtocolLabel("legacy").includes("for numbers comparable to v0.1.1"));
+  // The form sends the choice; it starts on the default.
+  const source = readFileSync(new URL("./NewEvaluation.tsx", import.meta.url), "utf8");
+  assert.ok(source.includes("plan-eval-protocol"), "protocol radios");
+  assert.ok(source.includes("eval_protocol: evalProtocol"), "request field");
+  assert.ok(source.includes("useState<EvalProtocol>(DEFAULT_EVAL_PROTOCOL)"), "default preselected");
+});
+
+test("the evaluated-run protocol label matches eval report and eval compare", () => {
+  assert.strictEqual(evalProtocolConfigLabel(null), "legacy (pooled, ego-only)");
+  assert.strictEqual(
+    evalProtocolConfigLabel({ ranking_scope: "pooled", gt_scope: "ego_only" }),
+    "legacy (pooled, ego-only)",
+  );
+  assert.strictEqual(
+    evalProtocolConfigLabel({
+      ranking_scope: "per_frame",
+      gt_scope: "connected_union",
+      comm_range_m: 70,
+    }),
+    "ranking per_frame, ground truth connected_union (70 m)",
+  );
+  assert.strictEqual(
+    sameEvalProtocol(
+      { ranking_scope: "per_frame", gt_scope: "connected_union", comm_range_m: 70 },
+      { ranking_scope: "per_frame", gt_scope: "connected_union", comm_range_m: 50 },
+    ),
+    false,
+  );
+  assert.strictEqual(
+    sameEvalProtocol(
+      { ranking_scope: "pooled", gt_scope: "ego_only" },
+      { ranking_scope: "pooled", gt_scope: "ego_only", comm_range_m: 70 },
+    ),
+    true,
+  );
 });
 
 test("a Griffin plan with no checkpoint and a fingerprinted scenes folder can be saved", () => {
@@ -406,4 +547,99 @@ test("a walltime over the partition's discovered limit is refused before the pre
   assert.match(walltimeProblem("48:00:00", plan) ?? "", /1-00:00:00/);
   // No discovered limit: nothing to refuse.
   assert.strictEqual(walltimeProblem("7-00:00:00", { time_estimate: "01:00:00", partition_max_time: null }), null);
+});
+
+const record = (over: Partial<EvaluationRecord> = {}): EvaluationRecord => ({
+  status: "ok",
+  error: null,
+  protocol: "default (ranking per_frame, GT connected_union)",
+  config_sha256: "ab12",
+  created_utc: "2026-11-23T12:00:00Z",
+  command: "eval run",
+  evaluated: ["coop", "coop2"],
+  skipped: [],
+  errors: [],
+  ...over,
+});
+
+test("a scored job's result: exit 5 is the model finished and scoring failed, never a model failure", () => {
+  // Not a scored plan, or still running: nothing about scoring.
+  assert.equal(scoringSummary({ evaluate: false, state: "completed", exitCode: 0, record: record() }), null);
+  assert.equal(scoringSummary({ evaluate: true, state: "running", record: undefined }), null);
+  assert.equal(scoringSummary({ evaluate: true, state: "completed", exitCode: 0, record: undefined })?.headline,
+    "Reading the scoring record…");
+
+  const ok = scoringSummary({ evaluate: true, state: "completed", exitCode: 0, record: record() });
+  assert.equal(ok?.headline, "Scored.");
+  assert.equal(ok?.failed, false);
+  // The protocol always comes with the result; no AP number is shown without it.
+  assert.ok(ok?.detail.includes("AP protocol: default (ranking per_frame, GT connected_union)"), ok?.detail.join("\n"));
+  assert.ok(ok?.detail.includes("2 scenes scored"));
+
+  const failed = scoringSummary({
+    evaluate: true,
+    state: "failed",
+    exitCode: 5,
+    record: record({ status: "failed", error: "KeyError: 'ap'", evaluated: [] }),
+  });
+  assert.equal(failed?.headline, "Model finished, scoring failed.");
+  assert.equal(failed?.modelFinished, true);
+  assert.equal(failed?.detail[0], "KeyError: 'ap'");
+  assert.ok(failed?.detail.some((line) => line.startsWith("AP protocol: ")));
+
+  // Exit 5 without a record: the run left no run.json; the stderr tail explains.
+  const norecord = scoringSummary({ evaluate: true, state: "failed", exitCode: 5, record: null });
+  assert.equal(norecord?.headline, "Model finished, scoring failed.");
+  assert.match(norecord?.detail[0] ?? "", /no run\.json/);
+
+  // Scene errors under exit 5 list the failing scenes.
+  const errors = scoringSummary({
+    evaluate: true,
+    state: "failed",
+    exitCode: 5,
+    record: record({ status: "errors", errors: ["coop2: ValueError"], evaluated: ["coop"] }),
+  });
+  assert.deepEqual(errors?.detail.slice(0, 2), ["Scoring status: errors.", "coop2: ValueError"]);
+
+  // A model failure keeps its own panel: a partial run (exit 3) scored on its finished scenes,
+  // a timeout or a model failure with no record is "not scored", not "scoring failed".
+  const partial = scoringSummary({ evaluate: true, state: "failed", exitCode: 3, record: record({ skipped: ["coop2"] }) });
+  assert.equal(partial?.modelFinished, false);
+  assert.equal(partial?.headline, "The model's finished scenes were scored.");
+  assert.ok(partial?.detail.includes("2 scenes scored, 1 skipped"));
+  for (const [state, exitCode] of [["timeout", null], ["failed", 1], ["out_of_memory", null]] as const) {
+    const summary = scoringSummary({ evaluate: true, state, exitCode, record: null });
+    assert.equal(summary?.modelFinished, false, state);
+    assert.equal(summary?.failed, false, state);
+    assert.match(summary?.headline ?? "", /^Not scored: the model did not finish/);
+  }
+  // A completed job that left no record is reported, not silently passed.
+  assert.equal(scoringSummary({ evaluate: true, state: "completed", exitCode: 0, record: null })?.failed, true);
+});
+
+test("a plugin interpreter must be a full path on one line, as model run --plugin-python checks", () => {
+  // Empty or blank: no override, the manifest's environment decides.
+  assert.equal(pluginPythonProblem(""), null);
+  assert.equal(pluginPythonProblem("   "), null);
+  // Full paths pass as typed: spaces, quotes and $(...) are quoted by the job script, not refused.
+  for (const path of [
+    "/opt/envs/opencood-official/bin/python",
+    "/opt/envs/opencood official/bin/python",
+    "/opt/envs/it's \"x\"/bin/python",
+    "/opt/envs/$(touch pwned)/bin/python",
+  ]) {
+    assert.equal(pluginPythonProblem(path), null, path);
+  }
+  // A relative path would resolve against the compute node's directory.
+  assert.equal(
+    pluginPythonProblem("envs/opencood/bin/python"),
+    "--plugin-python: give a full path (got envs/opencood/bin/python)",
+  );
+  assert.match(pluginPythonProblem("~/envs/x/bin/python") ?? "", /give a full path/);
+  // A line break (or any control character) would split the job-script line.
+  for (const path of ["/opt/envs/x\n/bin/python", "/opt/envs/x\r/bin/python", "/opt/envs/x\u0000/python"]) {
+    assert.match(pluginPythonProblem(path) ?? "", /line break or another control character/, JSON.stringify(path));
+  }
+  assert.equal(pluginPythonLabel(""), "From the model's manifest (environment)");
+  assert.equal(pluginPythonLabel("/opt/envs/a/bin/python"), "/opt/envs/a/bin/python");
 });

@@ -14,11 +14,13 @@
           "gpu": true,
           "memory_gb": 64,
           "options": [
+            "ckpt_root",
             "det_json",
             "min_score",
             "nusc_root",
             "subset"
           ],
+          "raw_inputs": true,
           "seconds_per_sample": 0.461,
           "slurm_constraint": "a40",
           "staging_seconds": 930.0,
@@ -33,11 +35,13 @@
           "gpu": true,
           "memory_gb": 64,
           "options": [
+            "ckpt_root",
             "det_json",
             "min_score",
             "nusc_root",
             "subset"
           ],
+          "raw_inputs": true,
           "seconds_per_sample": 0.538,
           "slurm_constraint": "a40",
           "staging_seconds": 1611.0,
@@ -52,11 +56,13 @@
           "gpu": true,
           "memory_gb": 64,
           "options": [
+            "ckpt_root",
             "det_json",
             "min_score",
             "nusc_root",
             "subset"
           ],
+          "raw_inputs": true,
           "seconds_per_sample": 0.421,
           "slurm_constraint": "a40",
           "staging_seconds": 700.0,
@@ -69,11 +75,13 @@
           "gpu": true,
           "memory_gb": 64,
           "options": [
+            "ckpt_root",
             "det_json",
             "min_score",
             "nusc_root",
             "subset"
           ],
+          "raw_inputs": true,
           "seconds_per_sample": 0.394,
           "slurm_constraint": "a40",
           "staging_seconds": 700.0,

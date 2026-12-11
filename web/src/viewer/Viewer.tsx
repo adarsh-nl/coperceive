@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
+import BundleBanner from "./BundleBanner";
 import { downloadTownMap, onTownMapProgress, isTauriEnvironment } from "../desktop/local";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -15,16 +16,24 @@ import {
   showCameraImage,
   toggleFrustumImages,
   toggleOneFrustumImage,
-  systemTheme,
-  setThemeOverride,
   type Appearance,
 } from "./appearance";
+import { AGENT_FALLBACK, AGENT_PALETTE, agentColors, agentInk, agentOrder, type AgentInks } from "./agentPalette";
 import { BLOOM_LAYER, createBloom, enableBloom, type BloomRig } from "./bloom";
 import CameraStrip, { CameraSplit, loadImage } from "./cameras";
 import { createFrameCache, isAbortError, type FrameCache } from "./cache";
 import { EyeToggle, IconMoon, IconSun, Menu, Segmented, Slider, SwatchToggle } from "./controls";
 import { otherSeenLabel, seenDash, seenKind, type SeenKind } from "./seenBy";
 import { effectiveCinemaDrift, useViewerStyle, VIEWER_STYLE_TOKENS, type ViewerStyle } from "./viewerStyle";
+import { isViewpoint, startViewpoint, useViewerDefaults } from "./viewerDefaults";
+import {
+  initialThemeChoice,
+  resolveThemeChoice,
+  saveThemeChoice,
+  subscribeThemeChoice,
+  systemPrefersDark,
+  type ThemeChoice,
+} from "./themeSetting";
 import { createImagePlane, disposeImageTextures, FRUSTUM_DEPTH, FRUSTUM_TEXTURE, textureForBitmap } from "./frustumImages";
 import { boxCenter, followPick, type PickRecord } from "./inspect";
 import { pickFromObject, syncFrustumPicks, syncPicks } from "./picks";
@@ -32,7 +41,6 @@ import { Inspector, Radar, SceneCard } from "./SidePanel";
 import ExportDialog from "./ExportDialog";
 import {
   getDatasetScenes,
-  getViewerJob,
   hasDesktopController,
   openFolderDialog,
   pickSavePath,
@@ -41,12 +49,23 @@ import {
   setViewerTitle,
   saveExportedFile,
   updatePersistentState,
-  type ViewerJob,
 } from "../desktop/local";
 import { getRevealLabel, getModifierKey } from "../desktop/platform";
 import PaperExportPanel from "./PaperExportPanel";
 import { defaultPaperOptions, paperRequestBody, paperSavedNote, type PaperOptions } from "./paperExport";
-import { formatClock, indexAfter, isEndZone, neighborSpeed, stepIndex, type Speed } from "./playback";
+import {
+  formatClock,
+  indexAfter,
+  isEndZone,
+  neighborSpeed,
+  PLAYBACK_BUFFERING_AFTER_MS,
+  shouldClearBufferingOnDraw,
+  shouldRunSyncStageRedraw,
+  stepDrawnHoldWait,
+  stepIndex,
+  type Speed,
+  type SyncRedrawDeps,
+} from "./playback";
 import {
   clampLeft,
   clampRight,
@@ -75,7 +94,17 @@ import {
 import PredictionsBlock, { LineSample } from "./predictions";
 import PanelState from "../desktop/PanelState";
 import { PANEL_DEFINITIONS } from "../desktop/panelStates";
+import { sameEvalProtocol } from "../desktop/runPlan";
 import { useCameraStripMode } from "./cameraStripSetting";
+import { useStreamingSettings } from "./streamingSettings";
+import {
+  createStreamBuffer,
+  percentile,
+  rollingMegabytesPerSecond,
+  type FrameInfo,
+  type StreamBuffer,
+  type StreamProgress,
+} from "./streamBuffer";
 import { imageNote, isMapInfo, lidarNote, mapNoteFor, missingNotes, type MapInfo } from "./emptyState";
 import {
   collectWebglDiagnostics,
@@ -121,7 +150,6 @@ import {
   isSummary,
   type FrameBox,
   type FrameDocument,
-  type FrameFrustum,
   type Pose,
   type SceneSummary,
   agentLabels,
@@ -129,14 +157,11 @@ import {
 import {
   applyGoal,
   approachGoal,
-  birdGoal,
-  cameraGoal,
-  chaseGoal,
-  droneGoal,
   orbitGoal,
   type CameraGoal,
   type Viewpoint,
 } from "./viewpoints";
+import { PoseLog, agentPose, goalFor, holdNote } from "./viewGoals";
 
 type Stage = {
   points: THREE.Points;
@@ -258,26 +283,6 @@ function toggleIn<T>(set: ReadonlySet<T>, item: T): Set<T> {
   return next;
 }
 
-const COLORS: Record<string, number> = {
-  vehicle: 0xf58a1f,
-  uav: 0x3c8dff,
-};
-
-const AGENT_INK: Record<string, string> = {
-  vehicle: "#F58A1F",
-  uav: "#3C8DFF",
-  infrastructure: "#b7b1a6",
-  other: "#b7b1a6",
-};
-/** Legend words per agent type, in legend order; only the types present in the scene are shown. */
-const LEGEND_ORDER = ["vehicle", "uav", "infrastructure", "other"] as const;
-const LEGEND_LABELS: Record<string, string> = {
-  vehicle: "Vehicle",
-  uav: "Drone",
-  infrastructure: "RSU",
-  other: "Agent",
-};
-
 const EXPORT_SIZES = [
   { id: "640x360", width: 640, height: 360, label: "640×360" },
   { id: "960x540", width: 960, height: 540, label: "960×540" },
@@ -295,15 +300,33 @@ const VIEWPOINTS: { id: Viewpoint; label: string; shortcut: string }[] = [
   { id: "camera", label: "Camera", shortcut: "5" },
 ];
 
-const PREFETCH_FRAMES = 4;
 /**
- * A playback hold longer than this shows "Buffering…". It stays up until a sample
- * advances on time again, so a slow link reads as one steady state, not a flicker.
+ * Prediction runs keep the small fixed horizon (their frames are tiny); the
+ * point-cloud/frame stream uses the time-based buffer in `streamBuffer.ts`.
  */
-const BUFFERING_AFTER_MS = 60;
+const PREDICTION_PREFETCH_FRAMES = 4;
+/**
+ * Stream underrun hold threshold before showing "Buffering…" in `tick()`, imported
+ * from `./playback` (`PLAYBACK_BUFFERING_AFTER_MS` = 250 ms).
+ */
+const _PLAYBACK_BUFFERING_AFTER_MS = PLAYBACK_BUFFERING_AFTER_MS;
+/**
+ * An underrun has to persist this long before playback pauses for the buffer:
+ * a single slow frame should hold the clock (the drawn-hold logic above) but not
+ * flip Play into Pause and back.
+ */
+const UNDERRUN_GRACE_MS = 150;
+/**
+ * After an explicit Play the underrun guard stands down for this long, so a
+ * click on Play always gets the current sample drawn before a pause can win.
+ */
+const PLAY_GRACE_MS = 1000;
+/** How often the optional streaming stats line re-reads the cache and frame timings. */
+const STREAM_STATS_INTERVAL_MS = 500;
 
-function colorFor(agentType: string): number {
-  return COLORS[agentType] ?? 0xb7b1a6;
+/** The agent's colour for THREE (agentPalette.ts); an agent outside the scene's set is the fallback grey. */
+function colorFor(inks: AgentInks, agentId: string): number {
+  return agentInk(inks, agentId).hex;
 }
 
 function fadingGrid(): THREE.LineSegments {
@@ -572,65 +595,6 @@ function replaceColored(geometry: THREE.BufferGeometry, positions: Float32Array,
   geometry.computeBoundingSphere();
 }
 
-function agentPose(frame: FrameDocument, types: Map<string, string>, agentType: string): Pose | null {
-  for (const agent of frame.agents) {
-    if (types.get(agent.agent_id) === agentType && isPose(agent.pose)) {
-      return agent.pose;
-    }
-  }
-  return null;
-}
-
-function frustumFor(frame: FrameDocument, key: string): FrameFrustum | null {
-  for (const frustum of frame.frustums) {
-    if (cameraKey(frustum.agent_id, frustum.sensor_id) === key && isPose(frustum.pose)) {
-      return frustum;
-    }
-  }
-  return null;
-}
-
-function holdNote(mode: Viewpoint, frame: FrameDocument, types: Map<string, string>, key: string): string {
-  if (mode === "chase" && !agentPose(frame, types, "vehicle")) {
-    return " No vehicle pose at this sample, so chase is holding.";
-  }
-  if (mode === "bird" && !agentPose(frame, types, "vehicle")) {
-    return " No vehicle pose at this sample, so bird's-eye is holding.";
-  }
-  if (mode === "drone" && (!agentPose(frame, types, "uav") || !agentPose(frame, types, "vehicle"))) {
-    return " No UAV pose at this sample, so the drone view is holding.";
-  }
-  if (mode === "camera" && !frustumFor(frame, key)) {
-    return " That camera has no frustum at this sample.";
-  }
-  return "";
-}
-
-function goalFor(
-  mode: Viewpoint,
-  frame: FrameDocument | null,
-  types: Map<string, string>,
-  key: string,
-  home: CameraGoal | null,
-): CameraGoal | null {
-  if (!frame || mode === "orbit") {
-    return home;
-  }
-  const vehicle = agentPose(frame, types, "vehicle");
-  if (mode === "bird") {
-    return vehicle ? birdGoal(vehicle) : null;
-  }
-  if (mode === "chase") {
-    return vehicle ? chaseGoal(vehicle) : null;
-  }
-  if (mode === "drone") {
-    const drone = agentPose(frame, types, "uav");
-    return drone && vehicle ? droneGoal(drone, vehicle) : null;
-  }
-  const frustum = frustumFor(frame, key);
-  return frustum && isPose(frustum.pose) ? cameraGoal(frustum.pose, frustum.fov_y_rad) : null;
-}
-
 function boxShown(box: FrameDocument["boxes"][number], hidden: Record<string, boolean>, appearance: Appearance) {
   if (!appearance.boxes || hidden[box.agent_id]) {
     return false;
@@ -638,11 +602,11 @@ function boxShown(box: FrameDocument["boxes"][number], hidden: Record<string, bo
   return typeof box.category !== "string" || !appearance.hiddenClasses.includes(box.category);
 }
 
-function boxColor(box: FrameDocument["boxes"][number], types: Map<string, string>, appearance: Appearance) {
+function boxColor(box: FrameDocument["boxes"][number], inks: AgentInks, appearance: Appearance) {
   if (appearance.colorBy === "class" && typeof box.category === "string") {
     return classColor(box.category);
   }
-  return colorFor(types.get(box.agent_id) ?? "");
+  return colorFor(inks, box.agent_id);
 }
 
 /** The key a frame box shares with its `matches.parquet` ground-truth row: track id, else the world centre. */
@@ -665,10 +629,10 @@ function seenWire(stage: Stage, appearance: Appearance, box: FrameBox, frame: Fr
   return seenKind(box, frame.boxes, stage.seenEgo);
 }
 
-function paintColor(stage: Stage, appearance: Appearance, box: FrameBox, types: Map<string, string>, frame: FrameDocument): THREE.Color {
+function paintColor(stage: Stage, appearance: Appearance, box: FrameBox, inks: AgentInks, frame: FrameDocument): THREE.Color {
   const kind = seenWire(stage, appearance, box, frame);
   if (kind) return new THREE.Color(stage.seenColors[kind]);
-  return new THREE.Color(boxColor(box, types, appearance));
+  return new THREE.Color(boxColor(box, inks, appearance));
 }
 
 /** Ground-truth wires and solids. A box in `dimmed` (matched by a shown prediction) goes to the 40% layer.
@@ -676,7 +640,7 @@ function paintColor(stage: Stage, appearance: Appearance, box: FrameBox, types: 
 function drawBoxes(
   stage: Stage,
   frame: FrameDocument,
-  types: Map<string, string>,
+  inks: AgentInks,
   hidden: Record<string, boolean>,
   appearance: Appearance,
   dimmed: Dimmed | null,
@@ -705,7 +669,7 @@ function drawBoxes(
   };
   shown.forEach((box, index) => {
     const bucket = buffers[bucketOf(box, index)];
-    bucket.cursor = fillWire(bucket.positions, bucket.colors, bucket.cursor, box, paintColor(stage, appearance, box, types, frame));
+    bucket.cursor = fillWire(bucket.positions, bucket.colors, bucket.cursor, box, paintColor(stage, appearance, box, inks, frame));
   });
   const commit = (line: THREE.LineSegments, positions: Float32Array, colors: Float32Array) => {
     replaceColored(line.geometry, positions, colors);
@@ -730,7 +694,7 @@ function drawBoxes(
       const mesh = new THREE.Mesh(
         new THREE.BoxGeometry(length, width, height),
         new THREE.MeshBasicMaterial({
-          color: paintColor(stage, appearance, box, types, frame),
+          color: paintColor(stage, appearance, box, inks, frame),
           transparent: true,
           opacity: dims[index] ? 0.28 * 0.4 : 0.28,
           depthWrite: false,
@@ -761,10 +725,52 @@ function poseImagePlanes(stage: Stage, frame: FrameDocument, hidden: Record<stri
   }
 }
 
+/** The scheduler's state before the first fetch; keeps the buffer bar at zero. */
+const EMPTY_STREAM_PROGRESS: StreamProgress = {
+  sceneId: "",
+  index: 0,
+  bufferedAheadUs: 0,
+  targetUs: 0,
+  stalled: false,
+  resumable: true,
+  readyFrames: 0,
+  pending: 0,
+  lastNeeded: 0,
+  atEnd: true,
+};
+
+/** The scheduler only needs the sweeps and cameras a frame document lists. */
+function frameInfo(body: FrameDocument): FrameInfo {
+  return {
+    timeUs: body.time_us,
+    pointSensors: body.point_sensors
+      .filter((sensor) => sensor.count > 0)
+      .map((sensor) => ({ agentId: sensor.agent_id, sensorId: sensor.sensor_id, count: sensor.count })),
+    cameras: body.frustums.map((frustum) => ({
+      agentId: frustum.agent_id,
+      sensorId: frustum.sensor_id,
+      hasImage: frustum.has_image !== false,
+    })),
+  };
+}
+
+/** The optional streaming stats line (Settings → Viewer → Show streaming stats). */
+type StreamStatsLine = {
+  bufferedSeconds: number;
+  targetSeconds: number;
+  mbPerSecond: number;
+  loadP50: number | null;
+  loadP95: number | null;
+  cacheMegabytes: number;
+  readyFrames: number;
+  cancelledRequests: number;
+};
+
 async function drawFrame(
   stage: Stage,
   frame: FrameDocument,
   types: Map<string, string>,
+  inks: AgentInks,
   hidden: Record<string, boolean>,
   appearance: Appearance,
   token: string,
@@ -799,7 +805,7 @@ async function drawFrame(
     const sensor = activeSensors[i]!;
     const xyz = new Float32Array(buffers[i]!);
     pointCount += xyz.length / 3;
-    sweeps.push({ xyz, color: new THREE.Color(colorFor(types.get(sensor.agent_id) ?? "")) });
+    sweeps.push({ xyz, color: new THREE.Color(colorFor(inks, sensor.agent_id)) });
   }
   if (stale()) {
     (window as unknown as { __LAST_DRAW__?: unknown }).__LAST_DRAW__ = { stale: true, where: "post-sensor" };
@@ -834,7 +840,7 @@ async function drawFrame(
   };
   // Read the dim set now, not at call time: the prediction frame for this sample may have arrived while
   // the point buffers were loading.
-  drawBoxes(stage, frame, types, hidden, appearance, dimmed());
+  drawBoxes(stage, frame, inks, hidden, appearance, dimmed());
 
   clearGroup(stage.frustums);
   const pickable: { key: string; fovY: number; aspect: number; pose: Pose }[] = [];
@@ -842,7 +848,7 @@ async function drawFrame(
     if (!appearance.frustums || hidden[frustum.agent_id] || !isPose(frustum.pose)) {
       continue;
     }
-    const lines = frustumLines(frustum.fov_y_rad, frustum.aspect, colorFor(types.get(frustum.agent_id) ?? ""));
+    const lines = frustumLines(frustum.fov_y_rad, frustum.aspect, colorFor(inks, frustum.agent_id));
     lines.userData.cameraKey = cameraKey(frustum.agent_id, frustum.sensor_id);
     applyPose(lines, frustum.pose);
     stage.frustums.add(lines);
@@ -952,42 +958,13 @@ function recordShownTimes(times: { points: number | null; boxes: number | null }
   if (list.length > 2000) list.splice(0, list.length - 2000);
 }
 
-function prefetchAhead(
-  cache: FrameCache,
-  summary: SceneSummary,
-  frameIndex: number,
-  token: string,
-  stillWanted: () => boolean,
+function syncMotion(
+  stage: Stage,
+  frame: FrameDocument,
+  types: Map<string, string>,
+  inks: AgentInks,
+  hidden: Record<string, boolean>,
 ) {
-  const times = summary.times_us.slice(frameIndex + 1, frameIndex + 1 + PREFETCH_FRAMES);
-  for (const time of times) {
-    // Choosing another scene stops the old scene's prefetch at once: the choice changes the
-    // scene id synchronously, while the old summary lives on until the new one arrives. Without
-    // this check every frame tick between the two keeps asking for old-scene frames, and their
-    // requests queue the new scene's summary behind them.
-    if (!stillWanted()) {
-      return;
-    }
-    void cache
-      .loadFrame(summary.scene_id, time, token)
-      .then((frame) => {
-        if (!stillWanted()) {
-          return;
-        }
-        for (const sensor of frame.point_sensors) {
-          if (sensor.count === 0) {
-            continue;
-          }
-          void cache
-            .loadPoints(summary.scene_id, time, sensor.agent_id, sensor.sensor_id, token)
-            .catch(() => undefined);
-        }
-      })
-      .catch(() => undefined);
-  }
-}
-
-function syncMotion(stage: Stage, frame: FrameDocument, types: Map<string, string>, hidden: Record<string, boolean>) {
   const alive = new Set<string>();
   for (const agent of frame.agents) {
     if (!isPose(agent.pose)) {
@@ -1015,7 +992,7 @@ function syncMotion(stage: Stage, frame: FrameDocument, types: Map<string, strin
     if (!line) {
       line = new THREE.Line(
         new THREE.BufferGeometry(),
-        new THREE.LineBasicMaterial({ color: colorFor(types.get(agent.agent_id) ?? "") }),
+        new THREE.LineBasicMaterial({ color: colorFor(inks, agent.agent_id) }),
       );
       line.frustumCulled = false;
       enableBloom(line);
@@ -1026,7 +1003,7 @@ function syncMotion(stage: Stage, frame: FrameDocument, types: Map<string, strin
     line.geometry.computeBoundingSphere();
     const material = line.material;
     if (material instanceof THREE.LineBasicMaterial) {
-      material.color.setHex(colorFor(types.get(agent.agent_id) ?? ""));
+      material.color.setHex(colorFor(inks, agent.agent_id));
     }
     line.visible = !hidden[agent.agent_id] && times.length > 1;
 
@@ -1035,12 +1012,16 @@ function syncMotion(stage: Stage, frame: FrameDocument, types: Map<string, strin
     if (drone && !leader) {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(6), 3));
-      leader = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: COLORS.uav }));
+      leader = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: colorFor(inks, agent.agent_id) }));
       leader.frustumCulled = false;
       stage.leaders.add(leader);
       stage.leaderLines.set(agent.agent_id, leader);
     }
     if (leader) {
+      const leaderMaterial = leader.material;
+      if (leaderMaterial instanceof THREE.LineBasicMaterial) {
+        leaderMaterial.color.setHex(colorFor(inks, agent.agent_id));
+      }
       const attribute = leader.geometry.getAttribute("position");
       if (attribute instanceof THREE.BufferAttribute && attribute.array instanceof Float32Array) {
         const array = attribute.array;
@@ -1065,6 +1046,7 @@ function syncMotion(stage: Stage, frame: FrameDocument, types: Map<string, strin
     }
     if (label) {
       label.position.set(agent.pose.tx, agent.pose.ty, agent.pose.tz);
+      label.element.style.setProperty("--agent", agentInk(inks, agent.agent_id).css);
       label.element.textContent = `${agent.agent_id}  ${agent.pose.tz.toFixed(1)} m`;
       label.visible = drone && !hidden[agent.agent_id];
     }
@@ -1094,6 +1076,8 @@ declare global {
       last_timestamp_us?: number;
       last_timestamp_ns?: number;
       last_viewpoint?: string;
+      default_viewpoint?: string;
+      viewer_point_size?: number;
       theme_override?: string;
       last_theme?: string;
       reopen_last_session?: boolean;
@@ -1119,6 +1103,9 @@ declare global {
         strip_px?: number;
       };
       last_loop?: boolean;
+      buffer_target_seconds?: number;
+      client_memory_limit_bytes?: number;
+      show_stream_stats?: boolean;
     };
     __COPERCEIVE_VIEWER_STATE__?: unknown;
     __COPERCEIVE_SHOW_TOAST__?: (text: string, type?: "error" | "info") => void;
@@ -1154,6 +1141,23 @@ declare global {
       frame_misses: number;
       point_hits: number;
       point_misses: number;
+      frame_bytes: number;
+      point_bytes: number;
+      total_bytes: number;
+      cancelled: number;
+      evicted: number;
+      loaded_bytes: number;
+    };
+    __COPERCEIVE_BUFFER_STATS__?: {
+      buffered_seconds: number;
+      target_seconds: number;
+      buffered_us: number;
+      target_us: number;
+      stalled: boolean;
+      resumable: boolean;
+      ready_frames: number;
+      pending: number;
+      cache_bytes: number;
     };
     __COPERCEIVE_FORCE_MOTION__?: boolean;
     __COPERCEIVE_VIEW_SETTINGS__?: () => {
@@ -1191,13 +1195,6 @@ function hashScene(): string {
   } catch {
     return "";
   }
-}
-
-/** "3:59:10 left" from the scheduler's time left, for the cluster job badge. */
-function jobBadge(job: ViewerJob | null): string | null {
-  if (!job || job.job_id == null) return null;
-  const left = job.time_left && job.time_left !== "UNLIMITED" ? ` · ${job.time_left} left` : "";
-  return `Cluster job ${job.job_id}${left}`;
 }
 
 function clearStage(stage: Stage) {
@@ -1271,13 +1268,10 @@ function savedLoopChoice(): boolean | null {
 }
 
 function initialSavedViewpoint(): Viewpoint {
-  if (typeof window !== "undefined" && window.__COPERCEIVE_INITIAL_STATE__?.last_viewpoint) {
-    const vp = window.__COPERCEIVE_INITIAL_STATE__.last_viewpoint as Viewpoint;
-    if (vp === "orbit" || vp === "chase" || vp === "drone" || vp === "bird" || vp === "camera") {
-      return vp;
-    }
-  }
-  return "orbit";
+  // Settings → Viewer → Camera view, else the last used view, else orbit; the
+  // scene's capabilities are applied once its summary arrives (viewpointFor).
+  const init = typeof window !== "undefined" ? window.__COPERCEIVE_INITIAL_STATE__ : undefined;
+  return startViewpoint(init?.default_viewpoint, init?.last_viewpoint);
 }
 
 function initialSavedAppearance(): Appearance {
@@ -1332,12 +1326,15 @@ export default function Viewer({
     }
   }, [token, activeToken]);
   const effectiveToken = activeToken || token;
-  const cacheRef = useRef<FrameCache>(createFrameCache());
+  // Every agent pose loaded or drawn in this scene: chase holds the chased agent's last
+  // one (viewGoals.ts). The frame cache feeds it every frame it fetches, prefetches included.
+  const [poseLog] = useState(() => new PoseLog());
+  const poseLogRef = useRef(poseLog);
+  const cacheRef = useRef<FrameCache>(createFrameCache(undefined, (frame) => poseLog.record(frame)));
   const [scenes, setScenes] = useState<string[]>([]);
   const [datasetSceneStatuses, setDatasetSceneStatuses] = useState<Record<string, string>>({});
   // Every scene of the open cluster dataset (ready or not), in dataset order.
   const [datasetScenes, setDatasetScenes] = useState<string[]>([]);
-  const [viewerJob, setViewerJob] = useState<ViewerJob | null>(null);
   // The cluster dataset's name ("V2XSET train") and server, from the main window.
   const [datasetAbout, setDatasetAbout] = useState<{ label: string; server: string } | null>(null);
   // The agent whose cameras the strip shows and the radar centres on.
@@ -1485,27 +1482,16 @@ export default function Viewer({
         // No controller answer: keep what we have.
       }
     };
-    const pollJob = async () => {
-      try {
-        const job = await getViewerJob();
-        if (!stopped) setViewerJob(job);
-      } catch {
-        // Keep the last answer.
-      }
-    };
     void pollScenes();
-    void pollJob();
     const scenesTimer = window.setInterval(() => void pollScenes(), 5000);
-    const jobTimer = window.setInterval(() => void pollJob(), 60_000);
     return () => {
       stopped = true;
       window.clearInterval(scenesTimer);
-      window.clearInterval(jobTimer);
     };
   }, []);
 
   // The app shows another scene of the same session by changing the hash
-  // (`#/viewer?scene=…`): no new window, no new viewer job.
+  // (`#/viewer?scene=…`): no new window.
   useEffect(() => {
     const onHash = () => {
       const asked = hashScene();
@@ -1605,6 +1591,34 @@ export default function Viewer({
   const userThemeOverrideRef = useRef<boolean>(
     typeof window !== "undefined" && Boolean(window.__COPERCEIVE_INITIAL_STATE__?.theme_override)
   );
+  // Settings → Viewer → Theme as last read or chosen; a scene load applies it
+  // instead of the theme the window was opened with.
+  const themeChoiceRef = useRef<ThemeChoice>(initialThemeChoice());
+  useEffect(
+    () =>
+      subscribeThemeChoice((choice) => {
+        themeChoiceRef.current = choice;
+        userThemeOverrideRef.current = choice !== "system";
+        const next = resolveThemeChoice(choice, systemPrefersDark());
+        setAppearance((curr) => (curr.theme === next ? curr : { ...curr, theme: next }));
+        onTheme?.(next);
+      }),
+    [onTheme],
+  );
+  // Settings → Viewer → Point size and Camera view, kept live.
+  const [viewerDefaults] = useViewerDefaults();
+  const viewerDefaultsRef = useRef(viewerDefaults);
+  useEffect(() => {
+    viewerDefaultsRef.current = viewerDefaults;
+  }, [viewerDefaults]);
+  useEffect(() => {
+    // A view whose point size was not chosen in its toolbar follows Settings.
+    setAppearance((curr) =>
+      curr.pointSizeChosen || curr.pointSize === viewerDefaults.pointSize
+        ? curr
+        : { ...curr, pointSize: viewerDefaults.pointSize },
+    );
+  }, [viewerDefaults.pointSize]);
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
@@ -1675,11 +1689,8 @@ export default function Viewer({
       }
     };
     window.__COPERCEIVE_TOGGLE_THEME__ = () => {
-      setAppearance((curr) => {
-        const next = curr.theme === "dark" ? "light" : "dark";
-        onTheme?.(next);
-        return { ...curr, theme: next };
-      });
+      // The menu's toggle is the toolbar button's: it saves the choice too.
+      saveThemeChoice(appearanceRef.current.theme === "dark" ? "light" : "dark");
     };
     window.__COPERCEIVE_TOGGLE_FULLSCREEN__ = () => {
       setIsFullScreen((prev) => !prev);
@@ -1725,7 +1736,6 @@ export default function Viewer({
       setDatasetScenes([]);
       setDatasetAbout(null);
       setDatasetSceneStatuses({});
-      setViewerJob(null);
       setPlaying(false);
 
       bumpSceneDrawToken();
@@ -1862,11 +1872,10 @@ export default function Viewer({
   );
   // People-facing labels ("Vehicle 1"); the raw agent_id stays the key and the tooltip.
   const agentNames = useMemo(() => agentLabels(summary), [summary]);
-  // The legend names the agent types this scene has (OPV2V: Vehicle; V2XSet: Vehicle, RSU; Griffin: Vehicle, Drone).
-  const legendTypes = useMemo(
-    () => LEGEND_ORDER.filter((kind) => (summary?.agents ?? []).some((agent) => agent.agent_type === kind)),
-    [summary],
-  );
+  // One colour per agent of the scene's agent set (agentPalette.ts), the same in every frame.
+  const agentInks = useMemo(() => agentColors(summary?.agents ?? []), [summary]);
+  // The legend names each agent in palette-slot order; past the eighth they share the fallback grey.
+  const legendAgents = useMemo(() => agentOrder(summary?.agents ?? []), [summary]);
   // Predictions (ADR 0010). Fetched state is keyed by scene and run, so a change of either reads as "not loaded"
   // without a reset; nothing here persists except `appearance.predictionScore`.
   const [runList, setRunList] = useState<{ sceneId: string; runs: RunInfo[]; note: string } | null>(null);
@@ -1910,11 +1919,16 @@ export default function Viewer({
   const scaleBarRef = useRef<HTMLDivElement>(null);
   const extentRef = useRef<HTMLSpanElement>(null);
   const cameraKeyRef = useRef("");
-  const latestRef = useRef<{ frame: FrameDocument; types: Map<string, string> } | null>(null);
+  const latestRef = useRef<{ frame: FrameDocument; types: Map<string, string>; inks: AgentInks } | null>(null);
   // "scene|time" of the sample whose points and boxes are on screen. Playback waits
   // for it before moving on, so the clock never runs ahead of what is drawn.
   const drawnRef = useRef<string | null>(null);
+  const syncRedrawDepsRef = useRef<SyncRedrawDeps | null>(null);
   const [buffering, setBuffering] = useState(false);
+  // The time-based stream buffer's last report (samples ready ahead, stall state).
+  const [bufferProgress, setBufferProgress] = useState<StreamProgress>(EMPTY_STREAM_PROGRESS);
+  // The optional streaming stats line; null unless Settings → Viewer turns it on.
+  const [streamStats, setStreamStats] = useState<StreamStatsLine | null>(null);
   const orbitHomeRef = useRef<CameraGoal | null>(null);
   const settleRef = useRef(false);
   // What this scene can show, from its own data (5d): views it cannot use are
@@ -1962,6 +1976,92 @@ export default function Viewer({
   const summaryRef = useRef(summary);
   summaryRef.current = summary;
 
+  // Streaming settings (Settings → Viewer): the buffer target, the client memory
+  // limit and the stats line, kept live like the camera strip setting.
+  const [streamSettings] = useStreamingSettings();
+  const effectiveTokenRef = useRef(effectiveToken);
+  effectiveTokenRef.current = effectiveToken;
+  const speedRef = useRef<Speed>(speed);
+  speedRef.current = speed;
+  const streamProgressRef = useRef<StreamProgress>(EMPTY_STREAM_PROGRESS);
+  const progressSinkRef = useRef<(progress: StreamProgress) => void>(() => undefined);
+  const streamByteSamplesRef = useRef<{ at: number; bytes: number }[]>([]);
+  // Bumped when the cache is emptied/shrunk behind the scheduler's back, so its
+  // "loaded" model is rebuilt rather than promising samples the cache dropped.
+  const cacheEpochRef = useRef(0);
+  // Set while playback is paused by an underrun: only the refill (or the user) resumes it.
+  const stallPausedRef = useRef(false);
+  // Set when the user presses Play during an underrun: their intent beats the guard.
+  const stallOverrideRef = useRef(false);
+  // The underrun guard stands down for PLAY_GRACE_MS after an explicit Play.
+  const playGraceUntilRef = useRef(0);
+  const underrunTimerRef = useRef<number | null>(null);
+  const streamBufferRef = useRef<StreamBuffer | null>(null);
+  if (streamBufferRef.current === null) {
+    // The scheduler cannot create React state itself; it reports into this ref,
+    // whose sink the effect below installs.
+    streamBufferRef.current = createStreamBuffer({
+      source: {
+        frame: (index, options) => {
+          const sum = summaryRef.current;
+          const scene = sceneIdRef.current;
+          const time = sum?.times_us[index];
+          if (!sum || sum.scene_id !== scene || typeof time !== "number") {
+            return Promise.reject(
+              new DOMException("The scene changed while the frame was loading.", "AbortError"),
+            );
+          }
+          return cacheRef.current
+            .loadFrame(scene, time, effectiveTokenRef.current, options)
+            .then((body) => frameInfo(body));
+        },
+        points: (index, sensor, options) => {
+          const sum = summaryRef.current;
+          const scene = sceneIdRef.current;
+          const time = sum?.times_us[index];
+          if (!sum || sum.scene_id !== scene || typeof time !== "number") {
+            return Promise.reject(
+              new DOMException("The scene changed while the points were loading.", "AbortError"),
+            );
+          }
+          return cacheRef.current.loadPoints(
+            scene,
+            time,
+            sensor.agentId,
+            sensor.sensorId,
+            effectiveTokenRef.current,
+            options,
+          );
+        },
+        image: (index, camera) => {
+          const sum = summaryRef.current;
+          const scene = sceneIdRef.current;
+          const time = sum?.times_us[index];
+          if (!sum || sum.scene_id !== scene || typeof time !== "number") {
+            return Promise.reject(
+              new DOMException("The scene changed while the image was loading.", "AbortError"),
+            );
+          }
+          return loadImage(scene, time, camera.agentId, camera.sensorId, effectiveTokenRef.current).then(
+            () => undefined,
+          );
+        },
+      },
+      onProgress: (progress) => progressSinkRef.current(progress),
+    });
+  }
+
+  /** Leave the buffering state on purpose: a seek, a step or an explicit pause. */
+  const releaseStall = () => {
+    stallPausedRef.current = false;
+    stallOverrideRef.current = false;
+    if (underrunTimerRef.current !== null) {
+      window.clearTimeout(underrunTimerRef.current);
+      underrunTimerRef.current = null;
+    }
+    setBuffering(false);
+  };
+
   const handleTogglePlay = () => {
     canvasRef.current?.focus();
     const sum = summaryRef.current;
@@ -1969,6 +2069,8 @@ export default function Viewer({
       return;
     }
     if (playingRef.current) {
+      // An explicit pause wins over any underrun bookkeeping.
+      releaseStall();
       setPlaying(false);
       return;
     }
@@ -1976,6 +2078,17 @@ export default function Viewer({
       setFrameIndex(0);
       frameRef.current = 0;
     }
+    // Pressing Play during an underrun resumes at once; otherwise a fresh start
+    // gets a grace period before the underrun guard may pause it.
+    const resumingFromStall = stallPausedRef.current;
+    stallPausedRef.current = false;
+    stallOverrideRef.current = resumingFromStall;
+    if (underrunTimerRef.current !== null) {
+      window.clearTimeout(underrunTimerRef.current);
+      underrunTimerRef.current = null;
+    }
+    playGraceUntilRef.current = performance.now() + PLAY_GRACE_MS;
+    setBuffering(false);
     setPlaying(true);
   };
   const handleTogglePlayRef = useRef(handleTogglePlay);
@@ -1986,6 +2099,221 @@ export default function Viewer({
   onPickRef.current = setPick;
   const onFrustumRef = useRef<(key: string) => void>(() => undefined);
   const cameraKeysRef = useRef<string[]>([]);
+
+  // A memory-limit change evicts entries: the scheduler's loaded set must be
+  // rebuilt so it knows which samples the cache still holds.
+  useEffect(() => {
+    cacheEpochRef.current += 1;
+  }, [streamSettings.memoryLimitBytes]);
+
+  // Keep the scheduler in step with the scene, the settings and the playback
+  // clock: a new scene starts with a clean loaded set, and a settings change
+  // re-plans against the new target or memory limit.
+  useEffect(() => {
+    const stream = streamBufferRef.current;
+    const sum = summary;
+    if (!stream || !sum || sum.scene_id !== sceneId) {
+      return;
+    }
+    const time = sum.times_us[Math.min(frameRef.current, sum.times_us.length - 1)];
+    cacheRef.current.setMemoryLimit(streamSettings.memoryLimitBytes);
+    cacheRef.current.setPlayhead(typeof time === "number" ? time : 0);
+    stream.configure({
+      sceneId: sum.scene_id,
+      epoch: cacheEpochRef.current,
+      times: sum.times_us,
+      targetSeconds: streamSettings.bufferTargetSeconds,
+      speed,
+      memoryLimitBytes: streamSettings.memoryLimitBytes,
+      cachedBytes: () => cacheRef.current.bytes(),
+      bytesPerFrame: cacheRef.current.estimateFrameBytes(),
+      // Camera images stay the strip's and split pane's business: they know which
+      // thumbnails are on screen, and the 160 px thumbnails are reused from the
+      // same download. Prefetching all nine cameras per sample is exactly the
+      // bandwidth mistake the strip already fixed (see docs/viewer.md).
+      wantsImages: false,
+    });
+    stream.setIndex(frameRef.current);
+    stream.setPlaying(playingRef.current);
+  }, [
+    summary,
+    sceneId,
+    speed,
+    effectiveToken,
+    streamSettings.bufferTargetSeconds,
+    streamSettings.memoryLimitBytes,
+    appearance.stripOpen,
+  ]);
+
+  useEffect(() => {
+    const stream = streamBufferRef.current;
+    const sum = summary;
+    if (!stream || !sum || sum.scene_id !== sceneIdRef.current) {
+      return;
+    }
+    stream.setIndex(frameIndex);
+    const time = sum.times_us[Math.min(frameIndex, sum.times_us.length - 1)];
+    cacheRef.current.setPlayhead(typeof time === "number" ? time : 0);
+  }, [frameIndex, summary, sceneId]);
+
+  useEffect(() => {
+    streamBufferRef.current?.setPlaying(playing);
+  }, [playing]);
+
+  // A scene change ends any underrun pause from the old scene.
+  useEffect(() => {
+    stallPausedRef.current = false;
+    stallOverrideRef.current = false;
+    setBuffering(false);
+  }, [sceneId]);
+
+  // The scheduler reports after every fetch; render at most ten times a second
+  // (playback re-renders at its own rate; the paused fill is the case that matters).
+  useEffect(() => {
+    let timer: number | null = null;
+    let latest: StreamProgress | null = null;
+    let lastShown = "";
+    progressSinkRef.current = (progress) => {
+      streamProgressRef.current = progress;
+      const playbackSeconds = progress.bufferedAheadUs / 1_000_000 / Math.max(0.25, speedRef.current);
+      window.__COPERCEIVE_BUFFER_STATS__ = {
+        buffered_seconds: playbackSeconds,
+        target_seconds: streamSettings.bufferTargetSeconds,
+        buffered_us: progress.bufferedAheadUs,
+        target_us: progress.targetUs,
+        stalled: progress.stalled,
+        resumable: progress.resumable,
+        ready_frames: progress.readyFrames,
+        pending: progress.pending,
+        cache_bytes: cacheRef.current.stats.total_bytes,
+      };
+      // Only re-render when something the buffer bar shows changed: during
+      // steady playback the scheduler reports on every request without moving
+      // the numbers, and an extra render per report would tax the draw loop.
+      const shown = [
+        progress.bufferedAheadUs,
+        progress.targetUs,
+        progress.stalled,
+        progress.resumable,
+        progress.readyFrames,
+        progress.lastNeeded,
+        progress.atEnd,
+      ].join("|");
+      if (shown === lastShown) {
+        return;
+      }
+      lastShown = shown;
+      latest = progress;
+      if (timer === null) {
+        timer = window.setTimeout(() => {
+          timer = null;
+          if (latest) {
+            setBufferProgress(latest);
+            latest = null;
+          }
+        }, 100);
+      }
+    };
+    return () => {
+      progressSinkRef.current = () => undefined;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      delete window.__COPERCEIVE_BUFFER_STATS__;
+    };
+  }, [streamSettings.bufferTargetSeconds]);
+
+  // An underrun has to persist for UNDERRUN_GRACE_MS before playback pauses: a
+  // single slow frame holds the clock (the existing drawn-hold) without flipping
+  // Play into Pause and back. An explicit Play stands the guard down for a moment.
+  useEffect(() => {
+    const clearTimer = () => {
+      if (underrunTimerRef.current !== null) {
+        window.clearTimeout(underrunTimerRef.current);
+        underrunTimerRef.current = null;
+      }
+    };
+    if (!playing || stallOverrideRef.current || !bufferProgress.stalled) {
+      clearTimer();
+      return;
+    }
+    if (underrunTimerRef.current !== null) {
+      return;
+    }
+    const pauseForBuffer = () => {
+      underrunTimerRef.current = null;
+      if (!playingRef.current || stallOverrideRef.current) {
+        return;
+      }
+      if (!streamProgressRef.current.stalled) {
+        return;
+      }
+      const wait = playGraceUntilRef.current - performance.now();
+      if (wait > 0) {
+        underrunTimerRef.current = window.setTimeout(pauseForBuffer, wait);
+        return;
+      }
+      stallPausedRef.current = true;
+      setBuffering(true);
+      setPlaying(false);
+    };
+    underrunTimerRef.current = window.setTimeout(pauseForBuffer, UNDERRUN_GRACE_MS);
+    return clearTimer;
+  }, [playing, bufferProgress.stalled]);
+
+  // Resume a stall-pause as soon as a playback second is buffered again. Only a
+  // stall-initiated pause is resumed here; a user pause is never overridden.
+  useEffect(() => {
+    if (playing || !stallPausedRef.current || !bufferProgress.resumable) {
+      return;
+    }
+    stallPausedRef.current = false;
+    setBuffering(false);
+    setPlaying(true);
+  }, [playing, bufferProgress.resumable]);
+
+  // The optional stats line: buffer ahead, a rolling MB/s over recent fetches,
+  // and frame-load p50/p95 from the viewer's existing frame-timing log.
+  useEffect(() => {
+    if (!streamSettings.showStreamStats) {
+      setStreamStats(null);
+      return;
+    }
+    let lastLoaded = cacheRef.current.stats.loaded_bytes;
+    const sample = () => {
+      const now = performance.now();
+      const cacheStats = cacheRef.current.stats;
+      const bytes = Math.max(0, cacheStats.loaded_bytes - lastLoaded);
+      lastLoaded = cacheStats.loaded_bytes;
+      streamByteSamplesRef.current.push({ at: now, bytes });
+      while (
+        streamByteSamplesRef.current.length > 0 &&
+        now - (streamByteSamplesRef.current[0]?.at ?? 0) > 2000
+      ) {
+        streamByteSamplesRef.current.shift();
+      }
+      const records = (window.__COPERCEIVE_FRAME_STATS__ ?? [])
+        .filter((record) => record.result === "applied")
+        .slice(-60);
+      const loads = records.map((record) => record.load_ms);
+      const progress = streamProgressRef.current;
+      setStreamStats({
+        // The target is playback seconds; the buffer is media time, so divide by speed.
+        bufferedSeconds: progress.bufferedAheadUs / 1_000_000 / Math.max(0.25, speedRef.current),
+        targetSeconds: streamSettings.bufferTargetSeconds,
+        mbPerSecond: rollingMegabytesPerSecond(streamByteSamplesRef.current, now, 2000),
+        loadP50: percentile(loads, 0.5),
+        loadP95: percentile(loads, 0.95),
+        cacheMegabytes: cacheStats.total_bytes / (1024 * 1024),
+        readyFrames: progress.readyFrames,
+        cancelledRequests: cacheStats.cancelled,
+      });
+    };
+    sample();
+    const timer = window.setInterval(sample, STREAM_STATS_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [streamSettings.showStreamStats, streamSettings.bufferTargetSeconds]);
 
   useEffect(() => {
     onEvalPickRef.current = setEvalPick;
@@ -2252,6 +2580,7 @@ export default function Viewer({
         latest?.types ?? new Map(),
         cameraKeyRef.current,
         orbitHomeRef.current,
+        poseLogRef.current,
       );
       const orbitFree = mode === "orbit" && !settleRef.current;
       let easing = false;
@@ -2397,6 +2726,7 @@ export default function Viewer({
         latest?.types ?? new Map(),
         cameraKeyRef.current,
         orbitHomeRef.current,
+        poseLogRef.current,
       );
       if (goal && mode !== "orbit") {
         applyGoal(camera, controls.target, goal);
@@ -2650,22 +2980,29 @@ export default function Viewer({
         origin = performance.now();
       }
       // Hold on a sample until its points and boxes are drawn: never show points
-      // from another time than the boxes. The clock restarts from here once it is.
+      // from another time than the boxes. Keep the wall clock anchored unless an
+      // active stream stall exceeds `_PLAYBACK_BUFFERING_AFTER_MS`.
       if (drawnRef.current !== `${sceneKey}|${times[cursor]}`) {
         const now = performance.now();
-        waitingSince ??= now;
-        if (now - waitingSince > BUFFERING_AFTER_MS) {
+        const hold = stepDrawnHoldWait({
+          nowMs: now,
+          waitingSinceMs: waitingSince,
+          stalled: streamProgressRef.current.stalled,
+          bufferingAfterMs: _PLAYBACK_BUFFERING_AFTER_MS,
+        });
+        waitingSince = hold.waitingSinceMs;
+        if (hold.showBuffering) {
           setBuffering(true);
         }
-        originIndex = cursor;
-        origin = now;
+        if (hold.resetOrigin) {
+          originIndex = cursor;
+          origin = now;
+        }
         timeoutId = window.setTimeout(tick, 16);
         return;
       }
-      if (waitingSince !== null) {
-        // Held, now drawn: keep the label until a sample comes in on time.
-        waitingSince = null;
-      } else {
+      waitingSince = null;
+      if (shouldClearBufferingOnDraw(stallPausedRef.current)) {
         setBuffering(false);
       }
       let place = indexAfter(times, originIndex, performance.now() - origin, speed, loopRef.current);
@@ -2699,7 +3036,10 @@ export default function Viewer({
     return () => {
       stopped = true;
       window.clearTimeout(timeoutId);
-      setBuffering(false);
+      // A stall-pause keeps the label: playback did not move because data is late.
+      if (!stallPausedRef.current) {
+        setBuffering(false);
+      }
     };
   }, [playing, summary, speed, loop]);
 
@@ -2765,7 +3105,9 @@ export default function Viewer({
       return;
     }
     cacheRef.current.clear();
+    cacheEpochRef.current += 1;
     predCacheRef.current.clear();
+    poseLogRef.current.clear();
     stageRef.current?.clearMotion();
     const controller = new AbortController();
     void (async () => {
@@ -2787,21 +3129,17 @@ export default function Viewer({
       if (typeof window !== "undefined" && window.__COPERCEIVE_INITIAL_STATE__) {
         const init = window.__COPERCEIVE_INITIAL_STATE__;
         initialFrame = initialSampleIndex(init, body.scene_id, body.times_us);
-        if (init.last_viewpoint) {
-          const vp = init.last_viewpoint as Viewpoint;
-          if (vp === "orbit" || vp === "chase" || vp === "drone" || vp === "bird" || vp === "camera") {
-            modeRef.current = vp;
-            setViewpoint(vp);
-          }
+        // Settings → Viewer → Camera view (read live), else the last used view.
+        const defaultView = viewerDefaultsRef.current.defaultViewpoint;
+        if (isViewpoint(defaultView) || isViewpoint(init.last_viewpoint)) {
+          const vp = startViewpoint(defaultView, init.last_viewpoint);
+          modeRef.current = vp;
+          setViewpoint(vp);
         }
-        if (init.theme_override && (init.theme_override === "dark" || init.theme_override === "light")) {
-          onTheme?.(init.theme_override);
-          setAppearance((curr) => ({ ...curr, theme: init.theme_override as "dark" | "light" }));
-        } else {
-          const sys = systemTheme();
-          onTheme?.(sys);
-          setAppearance((curr) => ({ ...curr, theme: sys }));
-        }
+        // The current Settings theme, not the one the window was opened with.
+        const openTheme = resolveThemeChoice(themeChoiceRef.current, systemPrefersDark());
+        onTheme?.(openTheme);
+        setAppearance((curr) => ({ ...curr, theme: openTheme }));
         if (init.agent_visibility && (!init.last_scene_id || init.last_scene_id === body.scene_id)) {
           initialHidden = init.agent_visibility;
         }
@@ -2958,7 +3296,9 @@ export default function Viewer({
         sample_index: frameIndex,
         timestamp_us: typeof timeUs === "number" ? timeUs : undefined,
         viewpoint,
-        theme_override: userThemeOverrideRef.current ? appearance.theme : null,
+        // No theme_override here: the theme is saved only when it is chosen
+        // (toolbar, menu or Settings), so these frequent saves never undo a
+        // theme chosen in Settings while this viewer is open.
         agent_visibility: hidden,
         layer_toggles: {
           points: appearance.points,
@@ -3032,6 +3372,7 @@ export default function Viewer({
     const stage = stageRef.current;
     const gen = ++drawGen.current;
     const types = new Map(summary.agents.map((agent) => [agent.agent_id, agent.agent_type]));
+    const inks = agentColors(summary.agents);
     const stale = () => drawGen.current !== gen || summary.scene_id !== sceneIdRef.current;
 
     // Update status line immediately on every frame tick during playback. Counts are
@@ -3044,16 +3385,26 @@ export default function Viewer({
       const boxes = latest.frame.boxes.filter((box) => boxShown(box, hidden, appearance)).length;
       const frustums = latest.frame.frustums.filter((frustum) => appearance.frustums && !hidden[frustum.agent_id]).length;
       setStatus(
-        `${summary.scene_id} at ${time} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(modeRef.current, latest.frame, types, cameraKeyRef.current)}`,
+        `${summary.scene_id} at ${time} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(modeRef.current, latest.frame, types, cameraKeyRef.current, poseLogRef.current, agentLabels(summary))}`,
       );
     } else {
       setStatus(`${summary.scene_id} at ${time} µs. ${mapNote}`);
     }
 
-    // Immediately remove hidden agents' objects and trigger immediate redraw when WebGL stage exists
-    if (stage && latestRef.current) {
-      const { frame: curFrame, types: curTypes } = latestRef.current;
-      drawBoxes(stage, curFrame, curTypes, hidden, appearance, dimmedRef.current);
+    const nextRedrawDeps: SyncRedrawDeps = {
+      sceneId,
+      summarySceneId: summary.scene_id,
+      hidden,
+      appearance,
+    };
+    const runSyncRedraw = shouldRunSyncStageRedraw(syncRedrawDepsRef.current, nextRedrawDeps);
+    syncRedrawDepsRef.current = nextRedrawDeps;
+
+    // Immediately remove hidden agents' objects and trigger immediate redraw only
+    // when visibility/appearance changed; skip on plain playback frameIndex ticks.
+    if (runSyncRedraw && stage && latestRef.current) {
+      const { frame: curFrame, types: curTypes, inks: curInks } = latestRef.current;
+      drawBoxes(stage, curFrame, curInks, hidden, appearance, dimmedRef.current);
 
       clearGroup(stage.frustums);
       const pickable: { key: string; fovY: number; aspect: number; pose: Pose }[] = [];
@@ -3061,7 +3412,7 @@ export default function Viewer({
         if (!appearance.frustums || hidden[frustum.agent_id] || !isPose(frustum.pose)) {
           continue;
         }
-        const lines = frustumLines(frustum.fov_y_rad, frustum.aspect, colorFor(curTypes.get(frustum.agent_id) ?? ""));
+        const lines = frustumLines(frustum.fov_y_rad, frustum.aspect, colorFor(curInks, frustum.agent_id));
         lines.userData.cameraKey = cameraKey(frustum.agent_id, frustum.sensor_id);
         applyPose(lines, frustum.pose);
         stage.frustums.add(lines);
@@ -3092,7 +3443,7 @@ export default function Viewer({
         }
       }
 
-      syncMotion(stage, curFrame, curTypes, hidden);
+      syncMotion(stage, curFrame, curTypes, curInks, hidden);
       syncPicks(stage.picks, curFrame.boxes, (box) => boxShown(box, hidden, appearance));
 
       const anyPointsShown = appearance.points && curFrame.point_sensors.some((sensor) => !hidden[sensor.agent_id] && sensor.count > 0);
@@ -3134,6 +3485,7 @@ export default function Viewer({
           stage,
           body,
           types,
+          inks,
           hidden,
           appearance,
           effectiveToken,
@@ -3144,7 +3496,8 @@ export default function Viewer({
             pointsMs = ms;
           },
           () => {
-            latestRef.current = { frame: body, types };
+            poseLogRef.current.record(body);
+            latestRef.current = { frame: body, types, inks };
           },
         );
         frameDrawn = performance.now();
@@ -3157,7 +3510,7 @@ export default function Viewer({
         // frame whose points have not arrived (over a slow tunnel the boxes ran ahead of
         // frozen points).
         drawnRef.current = `${summary.scene_id}|${time}`;
-        syncMotion(stage, body, types, hidden);
+        syncMotion(stage, body, types, inks, hidden);
         syncPicks(stage.picks, body.boxes, (box) => boxShown(box, hidden, appearance));
         stage.renderNow();
         frameRendered = performance.now();
@@ -3171,14 +3524,15 @@ export default function Viewer({
           home.fov = tokens.fov;
           styleDistance.current = tokens.distanceScale;
           orbitHomeRef.current = home;
-          const snap = goalFor(modeRef.current, body, types, cameraKeyRef.current, home) ?? home;
+          const snap = goalFor(modeRef.current, body, types, cameraKeyRef.current, home, poseLogRef.current) ?? home;
           applyGoal(stage.camera, stage.controls.target, snap);
           stage.controls.enabled = modeRef.current === "orbit";
           settleRef.current = false;
           framedScene.current = summary.scene_id;
         }
       } else {
-        latestRef.current = { frame: body, types };
+        poseLogRef.current.record(body);
+        latestRef.current = { frame: body, types, inks };
         drawnRef.current = `${summary.scene_id}|${time}`;
       }
       const cacheStats = cacheRef.current.stats;
@@ -3203,9 +3557,8 @@ export default function Viewer({
       const frustums = body.frustums.filter((frustum) => appearance.frustums && !hidden[frustum.agent_id]).length;
       setCameraFrame(body);
       setStatus(
-        `${summary.scene_id} at ${time} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(modeRef.current, body, types, cameraKeyRef.current)}`,
+        `${summary.scene_id} at ${time} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(modeRef.current, body, types, cameraKeyRef.current, poseLogRef.current, agentLabels(summary))}`,
       );
-      prefetchAhead(cacheRef.current, summary, frameIndex, effectiveToken, () => summary.scene_id === sceneIdRef.current);
       paintWait.current?.(time);
     })().catch((error: unknown) => {
       if (!stale() && !isAbortError(error)) {
@@ -3236,7 +3589,7 @@ export default function Viewer({
     const boxes = latest.frame.boxes.filter((box) => boxShown(box, hidden, appearance)).length;
     const frustums = latest.frame.frustums.filter((frustum) => appearance.frustums && !hidden[frustum.agent_id]).length;
     setStatus(
-      `${summary.scene_id} at ${latest.frame.time_us} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(viewpoint, latest.frame, latest.types, cameraId)}`,
+      `${summary.scene_id} at ${latest.frame.time_us} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(viewpoint, latest.frame, latest.types, cameraId, poseLogRef.current, agentLabels(summary))}`,
     );
   }, [viewpoint, cameraId, summary, mapNote, hidden, appearance, frameIndex, sceneId]);
 
@@ -3389,7 +3742,14 @@ export default function Viewer({
   const runNote = runList && runList.sceneId === sceneKey ? runList.note : "";
   const run = runs?.find((item) => item.run_id === runId) ?? null;
   const compareRun =
-    compareId && compareId !== runId ? (runs?.find((item) => item.run_id === compareId && item.evaluated) ?? null) : null;
+    compareId && compareId !== runId
+      ? (runs?.find(
+          (item) =>
+            item.run_id === compareId &&
+            item.evaluated &&
+            sameEvalProtocol(run?.config, item.config),
+        ) ?? null)
+      : null;
   const activeCompare = compareRun?.run_id ?? "";
   const predKey = `${sceneKey}|${runId}|${activeCompare}`;
   const livePred =
@@ -3544,7 +3904,10 @@ export default function Viewer({
         }
         setPredFrame({ sceneId, runId: id, compareId: other, frame });
         setPredNote({ key, text: "" });
-        for (const ahead of summary.times_us.slice(frameIndex + 1, frameIndex + 1 + PREFETCH_FRAMES)) {
+        for (const ahead of summary.times_us.slice(
+          frameIndex + 1,
+          frameIndex + 1 + PREDICTION_PREFETCH_FRAMES,
+        )) {
           void cache.load(sceneId, id, other, ahead, effectiveToken).catch(() => undefined);
         }
       })
@@ -3601,7 +3964,7 @@ export default function Viewer({
     }
     const latest = latestRef.current;
     if (latest) {
-      drawBoxes(stage, latest.frame, latest.types, hidden, appearanceRef.current, dimmedRef.current);
+      drawBoxes(stage, latest.frame, latest.inks, hidden, appearanceRef.current, dimmedRef.current);
     }
     stage.requestRender();
     return () => {
@@ -4525,33 +4888,20 @@ export default function Viewer({
     }
   };
 
-  const jobText = jobBadge(viewerJob);
   // Where the scene comes from, as the app knows it: the cluster over SSH, this
   // Mac's folder, or the server this page was loaded from.
   const connectionText = activeDatasetAbout?.server
     ? `Streaming over SSH from ${activeDatasetAbout.server}`
-    : viewerJob && activeDataset.scenes.length > 0
-      ? "Streaming over SSH"
-      : isDesktop
-        ? `Local folder${dataBasename ? ` · ${dataBasename}` : ""}`
-        : `Server · ${typeof window !== "undefined" ? window.location.host : ""}`;
+    : isDesktop
+      ? `Local folder${dataBasename ? ` · ${dataBasename}` : ""}`
+      : `Server · ${typeof window !== "undefined" ? window.location.host : ""}`;
   // In the crumb row, after the scene counter: the one part of the top bar that
   // gives way (ellipsis, full text in the tooltip) before anything overlaps.
   const connectionState = (
-    <>
-      <span className={`conn-state ${tone}`} title={status ? `${connectionText}\n${status}` : connectionText}>
-        <i aria-hidden="true" />
-        <span className="conn-text">{connectionText}</span>
-      </span>
-      {jobText ? (
-        <span
-          className="job-badge"
-          title={`${jobText}. This viewer runs as a small CPU job on the cluster; it is reused while it runs.`}
-        >
-          {jobText}
-        </span>
-      ) : null}
-    </>
+    <span className={`conn-state ${tone}`} title={status ? `${connectionText}\n${status}` : connectionText}>
+      <i aria-hidden="true" />
+      <span className="conn-text">{connectionText}</span>
+    </span>
   );
   const sceneStem = sceneId.includes("-") ? sceneId.slice(0, sceneId.lastIndexOf("-")) : sceneId || "Scene";
   const crumb = (
@@ -4679,10 +5029,9 @@ export default function Viewer({
         onClick={() => {
           userThemeOverrideRef.current = true;
           const next = appearance.theme === "dark" ? "light" : "dark";
-          setThemeOverride(next);
           setAppearance((current) => ({ ...current, theme: next }));
           onTheme?.(next);
-          postControllerState({ theme_override: next });
+          saveThemeChoice(next);
         }}
       >
         {appearance.theme === "dark" ? <IconMoon /> : <IconSun />}
@@ -4697,6 +5046,7 @@ export default function Viewer({
       data-overlay={VIEWER_STYLE_TOKENS[viewerStyle.style].overlay}
       style={{ fontFamily: VIEWER_STYLE_TOKENS[viewerStyle.style].font }}
     >
+      {summary?.bundle ? <BundleBanner bundle={summary.bundle} /> : null}
       {datasetError && (
         <div className="dataset-error-banner" role="alert">
           <div className="dataset-error-content">
@@ -4891,7 +5241,7 @@ export default function Viewer({
                       on={!hidden[agent.agent_id]}
                       label={agentNames.get(agent.agent_id) ?? agent.agent_id}
                       title={agent.agent_id}
-                      color={AGENT_INK[agent.agent_type] ?? "#b7b1a6"}
+                      color={agentInk(agentInks, agent.agent_id).css}
                       meta={
                         <>
                           <span className="agent-role">{agentRole(agent.agent_type)}</span>
@@ -4948,9 +5298,15 @@ export default function Viewer({
                 max={4}
                 step={1}
                 valueText={`${appearance.pointSize} px`}
-                onChange={(value) => setAppearance((current) => ({ ...current, pointSize: Math.round(value) }))}
+                onChange={(value) =>
+                  setAppearance((current) => ({ ...current, pointSize: Math.round(value), pointSizeChosen: true }))
+                }
               />
-              <button type="button" className="ghost" onClick={() => setAppearance(defaultAppearance())}>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => setAppearance(defaultAppearance(viewerDefaultsRef.current.pointSize))}
+              >
                 Reset view
               </button>
             </div>
@@ -5158,11 +5514,19 @@ export default function Viewer({
                   </span>
                 </>
               ) : (
-                legendTypes.map((kind) => (
-                  <span key={kind}>
-                    <i style={{ background: AGENT_INK[kind] ?? "#b7b1a6" }} /> {LEGEND_LABELS[kind] ?? kind}
-                  </span>
-                ))
+                <>
+                  {legendAgents.slice(0, AGENT_PALETTE.length).map((agent) => (
+                    <span key={agent.agent_id}>
+                      <i style={{ background: agentInk(agentInks, agent.agent_id).css }} />{" "}
+                      {agentNames.get(agent.agent_id) ?? agent.agent_id}
+                    </span>
+                  ))}
+                  {legendAgents.length > AGENT_PALETTE.length ? (
+                    <span>
+                      <i style={{ background: AGENT_FALLBACK }} /> +{legendAgents.length - AGENT_PALETTE.length} more (grey)
+                    </span>
+                  ) : null}
+                </>
               )}
               <span>
                 <i style={{ background: "#c6f3dc" }} /> Lane
@@ -5195,7 +5559,7 @@ export default function Viewer({
                 camera={splitCamera}
                 boxes={cameraFrame.boxes}
                 pointSensors={cameraFrame.point_sensors}
-                types={agentTypes}
+                inks={agentInks}
                 names={agentNames}
                 hidden={hidden}
                 cacheRef={cacheRef}
@@ -5231,7 +5595,7 @@ export default function Viewer({
               timeUs={cameraFrame.time_us}
               nextTimeUs={summary.times_us[frameIndex + 1] ?? null}
               frustums={cameraFrame.frustums}
-              types={agentTypes}
+              inks={agentInks}
               names={agentNames}
               open={appearance.stripOpen}
               playing={playing}
@@ -5288,6 +5652,29 @@ export default function Viewer({
             </div>
           ) : null}
           <p className="status-line">{status}</p>
+          {streamSettings.showStreamStats && streamStats ? (
+            <p
+              className="stream-stats num"
+              data-testid="stream-stats"
+              style={{
+                margin: 0,
+                padding: "2px 16px 6px",
+                background: "var(--panel)",
+                color: "var(--muted)",
+                fontSize: "10.5px",
+                fontVariantNumeric: "tabular-nums",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              {`buffer ${streamStats.bufferedSeconds.toFixed(1)} s / ${streamStats.targetSeconds} s · ${streamStats.mbPerSecond.toFixed(1)} MB/s · frame load p50 ${
+                streamStats.loadP50 === null ? "—" : `${Math.round(streamStats.loadP50)} ms`
+              } · p95 ${streamStats.loadP95 === null ? "—" : `${Math.round(streamStats.loadP95)} ms`} · cache ${streamStats.cacheMegabytes.toFixed(
+                0,
+              )} MB · ${streamStats.readyFrames} samples ready · ${streamStats.cancelledRequests} cancelled`}
+            </p>
+          ) : null}
           <Timeline
             length={summary?.times_us.length ?? 0}
             index={Math.min(frameIndex, last)}
@@ -5295,6 +5682,8 @@ export default function Viewer({
             times={summary?.times_us ?? []}
             playing={playing}
             buffering={buffering}
+            bufferedAheadUs={bufferProgress.bufferedAheadUs}
+            bufferTargetUs={bufferProgress.targetUs}
             speed={speed}
             loop={loop}
             disabled={!summary || (summary.times_us.length < 2)}
@@ -5303,8 +5692,13 @@ export default function Viewer({
             sweepGaps={findSweepGaps(series.sweeps, (summary?.point_sweeps ?? 0) > 0 || series.sweeps.some((count) => count > 0))}
             evalSeries={evalSeries}
             evalCompare={evalCompare}
-            onIndex={(index) => setFrameIndex(index)}
+            onIndex={(index) => {
+              releaseStall();
+              setPlaying(false);
+              setFrameIndex(index);
+            }}
             onStep={(delta) => {
+              releaseStall();
               setPlaying(false);
               setFrameIndex((current) => stepIndex(current, delta, lengthRef.current, loop));
             }}
@@ -5347,6 +5741,7 @@ export default function Viewer({
                 frame={cameraFrame}
                 pick={pick}
                 types={agentTypes}
+                inks={agentInks}
                 names={agentNames}
                 focus={focusAgent}
                 open={appearance.radarOpen}
@@ -5373,7 +5768,7 @@ export default function Viewer({
                   cameraFrame?.point_sensors
                     .filter((sensor) => sensor.agent_id === agent.agent_id)
                     .reduce((sum, sensor) => sum + sensor.count, 0) ?? 0;
-                const ink = AGENT_INK[agent.agent_type] ?? "#b7b1a6";
+                const ink = agentInk(agentInks, agent.agent_id).css;
                 return (
                   <article key={agent.agent_id} className="tele">
                     <header>

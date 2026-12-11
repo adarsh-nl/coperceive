@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
+import pyarrow.parquet as pq
 import pytest
 import yaml
 from coperceive.cli import main
@@ -79,6 +80,20 @@ def test_batch_writes_a_complete_run(roots: tuple[Path, Path, Scene]) -> None:
     timings = cast(Mapping[str, float], provenance["timings"])
     assert timings["wall_s"] > 0 and timings["staging_s"] == 0
     assert (out / "r1" / ".." / ".work" / "r1" / "parent.log").resolve().is_file()
+
+
+def test_a_run_records_the_evaluation_protocol_it_was_made_for(
+    roots: tuple[Path, Path, Scene],
+) -> None:
+    """model run --protocol writes the intended eval protocol into run.json provenance;
+    a run that did not choose one records nothing (eval run keeps its own default)."""
+    _, out = _run(roots, eval_protocol="legacy")
+    provenance = read_run_meta(out, "r1").provenance
+    assert provenance is not None and provenance["eval_protocol"] == "legacy"
+
+    _, out = _run(roots, run_id="r2")
+    provenance = read_run_meta(out, "r2").provenance
+    assert provenance is not None and "eval_protocol" not in provenance
 
 
 def test_rows_are_time_major_and_single(roots: tuple[Path, Path, Scene]) -> None:
@@ -326,6 +341,44 @@ def test_known_answer_model_misses_everything_beyond_the_threshold(
         )
 
 
+def test_a_finished_scene_with_no_box_still_gets_a_prediction_file(tmp_path: Path) -> None:
+    """A model that finds nothing in a scene still covers it (docs/eval-spec.md A.0).
+
+    The known-answer model returns the requested agent's ground truth; in scene
+    "quiet" the mast has none, so the model returns no box there. Before, no
+    boxes.parquet was written for that scene and eval run skipped it.
+    """
+    from coperceive.diagnostics import shared_objects
+
+    scene = replace(cooperative_scene(), scene_id="busy")
+    quiet_annotations = tuple(a for a in scene.annotations if a.agent_id != "mast")
+    quiet = replace(
+        scene,
+        scene_id="quiet",
+        annotations=quiet_annotations,
+        objects=shared_objects(quiet_annotations),
+    )
+    scenes = tmp_path / "scenes"
+    write_scene(scene, scenes / "busy")
+    write_scene(quiet, scenes / "quiet")
+    out = tmp_path / "predictions"
+    report = run_batch(
+        load_manifest(FAKE),
+        scenes,
+        out,
+        "quiet-run",
+        RunOptions(model="known-answer", agent_ids=("mast",)),
+        created_utc=CREATED,
+        parent_env=_env(),
+    )
+    assert report.completed == ("busy", "quiet")
+    quiet_boxes = out / "quiet-run" / "quiet" / "boxes.parquet"
+    assert quiet_boxes.is_file()
+    assert pq.read_table(quiet_boxes).num_rows == 0
+    evaluated = evaluate_run(scenes, out, "quiet-run", DEFAULT_CONFIG, created_utc=CREATED)
+    assert evaluated.evaluated == ("busy", "quiet") and evaluated.skipped == ()
+
+
 def test_scrambled_labels_collapse_ap_while_known_answer_scores_perfectly(
     roots: tuple[Path, Path, Scene],
 ) -> None:
@@ -398,3 +451,169 @@ def test_a_child_that_reports_nothing_has_no_split(roots: tuple[Path, Path, Scen
     assert provenance is not None
     timings = cast(Mapping[str, float], provenance["timings"])
     assert "inference_s" not in timings and timings["staging_s"] == 0.0
+
+
+TRAINED = {"async": True, "async_mode": "sim", "async_overhead": 100, "loc_err": True}
+CONFIGURED_LINE = (
+    'configured: dict[str, Any] = {"type": "configured", "scene_id": message.get("scene_id")}'
+)
+
+
+def _noise_plugin(tmp_path: Path, trained: object, manifest: str = "model.yaml") -> Path:
+    """A copy of the fake plugin whose configured also says eval_noise "none" and
+    trained_with_noise ``trained`` (with model.yaml, worker.py is its checkpoint)."""
+    plugin = tmp_path / "plugin"
+    plugin.mkdir()
+    (plugin / manifest).write_bytes((FAKE.parent / manifest).read_bytes())
+    source = (FAKE.parent / "worker.py").read_text(encoding="utf-8")
+    assert source.count(CONFIGURED_LINE) == 1
+    extra = f'"eval_noise": "none", "trained_with_noise": {trained!r}, '
+    patched = CONFIGURED_LINE.replace('"type": "configured", ', '"type": "configured", ' + extra)
+    (plugin / "worker.py").write_text(source.replace(CONFIGURED_LINE, patched), encoding="utf-8")
+    return plugin / manifest
+
+
+def _run_manifest(
+    manifest_path: Path, roots: tuple[Path, Path, Scene], **kwargs: object
+) -> dict[str, object]:
+    scenes, out, _ = roots
+    options = RunOptions(**kwargs)  # type: ignore[arg-type]
+    report = run_batch(
+        load_manifest(manifest_path),
+        scenes,
+        out,
+        "r1",
+        options,
+        created_utc=CREATED,
+        parent_env=_env(),
+    )
+    _run.last = report  # type: ignore[attr-defined]
+    provenance = read_run_meta(out, "r1").provenance
+    assert provenance is not None
+    return dict(provenance)
+
+
+def _no_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: object, **kwargs: object) -> object:
+        raise AssertionError("a cached run must not start a plugin process")
+
+    monkeypatch.setattr("coperceive.models.batch.PluginProcess.start", refuse)
+
+
+def test_a_child_that_reports_no_noise_records_none(roots: tuple[Path, Path, Scene]) -> None:
+    _, out = _run(roots)
+    provenance = read_run_meta(out, "r1").provenance
+    assert provenance is not None
+    assert "eval_noise" not in provenance and "trained_with_noise" not in provenance
+
+
+def test_reported_noise_is_recorded_in_provenance(
+    roots: tuple[Path, Path, Scene], tmp_path: Path
+) -> None:
+    provenance = _run_manifest(_noise_plugin(tmp_path, TRAINED), roots)
+    assert provenance["eval_noise"] == "none"
+    assert provenance["trained_with_noise"] == TRAINED
+
+
+def test_reported_null_trained_with_noise_is_recorded_as_null(
+    roots: tuple[Path, Path, Scene], tmp_path: Path
+) -> None:
+    provenance = _run_manifest(_noise_plugin(tmp_path, None), roots)
+    assert provenance["eval_noise"] == "none"
+    assert "trained_with_noise" in provenance and provenance["trained_with_noise"] is None
+
+
+def test_noise_reported_before_a_scene_fails_is_still_recorded(
+    roots: tuple[Path, Path, Scene], tmp_path: Path
+) -> None:
+    """configured came, then the scene failed: the run is partial but keeps what was said."""
+    provenance = _run_manifest(
+        _noise_plugin(tmp_path, TRAINED), roots, options={"misbehave": "bad-agent"}
+    )
+    report = _run.last  # type: ignore[attr-defined]
+    assert report.failed == ("coop",) and report.status == "partial"
+    assert provenance["status"] == "partial"
+    assert provenance["eval_noise"] == "none"
+    assert provenance["trained_with_noise"] == TRAINED
+
+
+@pytest.mark.parametrize("trained", [TRAINED, None])
+def test_a_cached_rerun_keeps_the_reported_noise(
+    roots: tuple[Path, Path, Scene],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    trained: object,
+) -> None:
+    manifest_path = _noise_plugin(tmp_path, trained)
+    first = _run_manifest(manifest_path, roots)
+    assert first["trained_with_noise"] == trained
+    _no_child(monkeypatch)
+    second = _run_manifest(manifest_path, roots, force=True)
+    report = _run.last  # type: ignore[attr-defined]
+    assert report.cache_hits == 1 and report.frames_run == 0
+    assert second["eval_noise"] == "none"
+    assert "trained_with_noise" in second and second["trained_with_noise"] == trained
+
+
+def test_a_cached_rerun_of_a_run_that_never_reported_stays_without_noise(
+    roots: tuple[Path, Path, Scene], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, out = _run(roots)
+    _no_child(monkeypatch)
+    _run(roots, force=True)
+    assert _run.last.cache_hits == 1  # type: ignore[attr-defined]
+    provenance = read_run_meta(out, "r1").provenance
+    assert provenance is not None
+    assert "eval_noise" not in provenance and "trained_with_noise" not in provenance
+
+
+def test_noise_is_not_restored_when_the_checkpoint_md5_differs(
+    roots: tuple[Path, Path, Scene], tmp_path: Path
+) -> None:
+    """New checkpoint bytes: the stored values belong to another checkpoint. A child that
+    does not report them leaves them out; a skipped rerun does not carry them over."""
+    manifest_path = _noise_plugin(tmp_path, TRAINED)
+    first = _run_manifest(manifest_path, roots)
+    assert first["trained_with_noise"] == TRAINED
+    worker = manifest_path.parent / "worker.py"
+    worker.write_bytes((FAKE.parent / "worker.py").read_bytes())  # reports no noise
+    second = _run_manifest(manifest_path, roots, force=True)
+    report = _run.last  # type: ignore[attr-defined]
+    assert report.cache_hits == 0 and report.frames_run > 0
+    checkpoint = cast(Mapping[str, object], second["checkpoint"])
+    assert checkpoint["md5"] != cast(Mapping[str, object], first["checkpoint"])["md5"]
+    assert "eval_noise" not in second and "trained_with_noise" not in second
+
+
+def test_noise_is_not_restored_for_a_skipped_scene_after_the_checkpoint_changed(
+    roots: tuple[Path, Path, Scene], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest_path = _noise_plugin(tmp_path, TRAINED)
+    _run_manifest(manifest_path, roots)
+    worker = manifest_path.parent / "worker.py"
+    worker.write_bytes(worker.read_bytes() + b"\n# a new checkpoint\n")
+    _no_child(monkeypatch)
+    second = _run_manifest(manifest_path, roots)  # no --force: the scene is skipped
+    assert _run.last.skipped == ("coop",)  # type: ignore[attr-defined]
+    assert "eval_noise" not in second and "trained_with_noise" not in second
+
+
+def test_a_child_on_another_checkpoint_drops_the_restored_noise(
+    roots: tuple[Path, Path, Scene], tmp_path: Path
+) -> None:
+    """The stored checkpoint still verifies, so its values are restored at start; but the
+    child then hashes a different checkpoint and reports nothing, so none are kept."""
+    manifest_path = _noise_plugin(tmp_path, TRAINED, manifest="model-checkpoint.yaml")
+    first_ckpt, second_ckpt = tmp_path / "a.pth", tmp_path / "b.pth"
+    first_ckpt.write_bytes(b"weights a\n")
+    second_ckpt.write_bytes(b"weights b\n")
+    first = _run_manifest(manifest_path, roots, options={"checkpoint": str(first_ckpt)})
+    assert first["eval_noise"] == "none" and first["trained_with_noise"] == TRAINED
+    worker = manifest_path.parent / "worker.py"
+    worker.write_bytes((FAKE.parent / "worker.py").read_bytes())  # reports no noise
+    second = _run_manifest(
+        manifest_path, roots, options={"checkpoint": str(second_ckpt)}, force=True
+    )
+    assert _run.last.frames_run > 0  # type: ignore[attr-defined]
+    assert cast(Mapping[str, object], second["checkpoint"])["path"] == str(second_ckpt)
+    assert "eval_noise" not in second and "trained_with_noise" not in second

@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import type { ServerEntry } from "../hpc";
+import { PrepareOutcome, type PrepareNotice } from "./PrepareOutcome";
 import {
   canPrepareWholeDataset,
   indexingLabel,
@@ -22,17 +23,40 @@ import {
   formatStorageEstimate,
   prepareEstimateLine,
   recoverFromRefusedPrepareSubmit,
+  wholeDatasetScenes,
   type ClusterDetectDocument,
   type ClusterIndexDocument,
   type ClusterIndexScene,
+  type ClusterRawCheck,
   type ClusterSceneStatusEntry,
   type DatasetPreparePreview,
   type CameraImagesMode,
   cameraImageChoices,
   datasetPrepareJobStatus,
+  clusterIndexRequest,
+  emptyIndexExplanation,
   listenTauri,
   shareDatasetScenesWithViewer,
+  CLUSTER_PROGRESS_EVENT,
+  cancelClusterCommand,
+  clusterCoperceiveStatus,
+  newRequestId,
+  progressForRequest,
+  splitVersionHint,
+  versionHint,
+  versionWarning,
+  withVersionHint,
+  type ClusterCommandProgress,
+  type ClusterVersionStatus,
 } from "../clusterDatasets";
+import {
+  forgetCachedIndex,
+  indexRefreshMessage,
+  readCachedIndex,
+  shouldCacheIndex,
+  shouldReplaceIndex,
+  writeCachedIndex,
+} from "../indexCache";
 import { SettingRow } from "../SettingRow";
 import { datasetJobs, publishDatasetJobs, setViewerOpen, subscribeDatasetJobs } from "../jobsStore";
 import { getPersistentState } from "../local";
@@ -43,6 +67,8 @@ import {
   STATE_LABEL,
   groupScenes,
   recordingTime,
+  rawCheckNotice,
+  staleExplanation,
   type DatasetGrouping,
   type RecordingTime,
   type SceneRowState,
@@ -124,7 +150,7 @@ function stateExplanation(row: SceneRow, server: string): string {
     case "queued":
       return row.jobId ? `Waiting for prepare job ${row.jobId} to reach this scene.` : "Waiting for its prepare job to reach this scene.";
     case "stale":
-      return `The raw files changed since this scene was prepared (${row.reason ?? "fingerprint changed"}). Re-prepare it to view the data as it is now.`;
+      return staleExplanation(row.reason);
     case "failed":
       return row.reason ?? "The prepare step failed.";
     default:
@@ -175,11 +201,83 @@ function CameraImagesChoice({
   );
 }
 
+/**
+ * The warning that the cluster's coperceive is older than this app (or its
+ * version is unknown), with the command that updates it and its note. Copy
+ * copies only the command and is hidden when there is none. Shown on the
+ * server card and in the dataset view; it never blocks anything.
+ */
+export function ClusterVersionBanner({
+  status,
+  onDismiss,
+  style,
+}: {
+  status: ClusterVersionStatus | null | undefined;
+  onDismiss?: () => void;
+  /** Placement overrides (the server card puts it inside its own row). */
+  style?: React.CSSProperties;
+}) {
+  const [copied, setCopied] = useState(false);
+  const warning = versionWarning(status);
+  if (!warning) return null;
+  return (
+    <div
+      role="status"
+      aria-label="Cluster coperceive version"
+      className="c-banner"
+      style={{
+        alignItems: "flex-start",
+        flexWrap: "wrap",
+        borderColor: "rgba(210, 153, 34, 0.5)",
+        background: "rgba(210, 153, 34, 0.1)",
+        ...style,
+      }}
+    >
+      <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: 0, flex: "1 1 320px" }}>
+        <span>{warning.message}</span>
+        {warning.command ? (
+          <code className="c-mono" style={{ fontSize: "11.5px", overflowWrap: "anywhere", whiteSpace: "pre-wrap", userSelect: "all" }}>
+            {warning.command}
+          </code>
+        ) : null}
+        {/* Where to run it, or what to do for a container: words, not part of the command. */}
+        {warning.note ? <span style={{ fontSize: "12px", color: "var(--text-subtle)" }}>{warning.note}</span> : null}
+      </div>
+      <span style={{ display: "flex", gap: "8px" }}>
+        {warning.command ? (
+          <button
+            type="button"
+            className="c-secondary"
+            onClick={() => {
+              void navigator.clipboard?.writeText(warning.command).then(
+                () => setCopied(true),
+                () => setCopied(false),
+              );
+            }}
+          >
+            {copied ? "Copied" : "Copy command"}
+          </button>
+        ) : null}
+        {onDismiss ? (
+          <button type="button" className="c-link" onClick={onDismiss}>
+            Dismiss
+          </button>
+        ) : null}
+      </span>
+    </div>
+  );
+}
+
 function ErrorLines({ text }: { text: string }) {
-  const { line, details } = splitErrorText(text);
+  // The version hint is shown in full, never folded under Details.
+  const { error, hint } = splitVersionHint(text);
+  const { line, details } = splitErrorText(error);
   return (
     <>
-      <span>{line || "Something went wrong. Try again."}</span>
+      <span>{line || (hint ? null : "Something went wrong. Try again.")}</span>
+      {hint ? (
+        <span style={{ display: "block", marginTop: "0.35rem", whiteSpace: "pre-wrap" }}>{hint}</span>
+      ) : null}
       {details ? (
         <details style={{ marginTop: "0.35rem" }}>
           <summary style={{ cursor: "pointer", fontSize: "0.76rem" }}>Details</summary>
@@ -226,6 +324,24 @@ export default function DatasetView({
   indexRef.current = indexDoc;
   const [loadingIndex, setLoadingIndex] = useState(initialIndexDoc === null);
   const [indexError, setIndexError] = useState<string | null>(null);
+  // True when indexError quotes the per-scene errors of a successful index: no
+  // app error path saw those, so the view adds the version hint itself.
+  const [indexErrorFromScenes, setIndexErrorFromScenes] = useState(false);
+  // The latest progress line of the running index, null before the first one.
+  const [indexProgress, setIndexProgress] = useState<ClusterCommandProgress | null>(null);
+  // The running index's request id (for Cancel), and one the user cancelled.
+  const indexRequestRef = useRef<string | null>(null);
+  const cancelledRequestRef = useRef<string | null>(null);
+  // The cluster's coperceive compared with this app: only ever a warning.
+  const [versionStatus, setVersionStatus] = useState<ClusterVersionStatus | null>(null);
+  const [versionDismissed, setVersionDismissed] = useState(false);
+  // A cached index is shown at once while the same command checks for changes.
+  const [checkingIndex, setCheckingIndex] = useState(false);
+  const [indexNotice, setIndexNotice] = useState<string | null>(null);
+  // The latest status's raw check; "incomplete" shows a note (a partial check marks nothing stale).
+  const [rawCheck, setRawCheck] = useState<ClusterRawCheck | null>(null);
+  // Retry re-runs the same index effect after forgetting a stale cache.
+  const [indexAttempt, setIndexAttempt] = useState(0);
 
   const [statuses, setStatuses] = useState<Map<string, ClusterSceneStatusEntry>>(() => {
     const map = new Map<string, ClusterSceneStatusEntry>();
@@ -243,7 +359,7 @@ export default function DatasetView({
   const [preparePreview, setPreparePreview] = useState<DatasetPreparePreview | null>(null);
   const [prepareConfirmed, setPrepareConfirmed] = useState(false);
   const [prepareBusy, setPrepareBusy] = useState(false);
-  const [prepareOutcome, setPrepareOutcome] = useState<string | null>(null);
+  const [prepareOutcome, setPrepareOutcome] = useState<PrepareNotice | null>(null);
   const [prepareError, setPrepareError] = useState<string | null>(null);
   const [throttleDraft, setThrottleDraft] = useState<string | null>(null);
   const [wholeThrottlePending, setWholeThrottlePending] = useState(false);
@@ -322,47 +438,151 @@ export default function DatasetView({
     if (initialIndexDoc !== null) {
       setIndexDoc(initialIndexDoc);
       setLoadingIndex(false);
+      setCheckingIndex(false);
       return;
     }
     let active = true;
+    // Settled once the index answered; until then, leaving cancels it on the cluster.
+    let settled = false;
+    let stopListening: (() => void) | undefined;
+    const requestId = newRequestId();
+    indexRequestRef.current = requestId;
     setIndexStartedAt(Date.now());
     setNow(Date.now());
-    setLoadingIndex(true);
     setIndexError(null);
+    setIndexErrorFromScenes(false);
+    setIndexNotice(null);
+    setIndexProgress(null);
+    void listenTauri<unknown>(CLUSTER_PROGRESS_EVENT, (payload) => {
+      const progress = progressForRequest(payload, requestId);
+      if (active && progress) setIndexProgress(progress);
+    }).then(
+      (stop) => {
+        if (active) stopListening = stop;
+        else stop();
+      },
+      () => undefined,
+    );
 
-    const adapter = dataset.adapter || "opv2v";
-    const rawRoot = dataset.raw_root || dataset.path;
+    const { adapter, rawRoot, split } = clusterIndexRequest(dataset);
+    const cached = readCachedIndex(profile.id, adapter, rawRoot, split);
+    if (cached) {
+      // Show the last index at once; the command below only checks for changes.
+      setIndexDoc(cached.document);
+      setLoadingIndex(false);
+      setCheckingIndex(true);
+    } else {
+      setIndexDoc(null);
+      setLoadingIndex(true);
+      setCheckingIndex(false);
+    }
 
-    datasetIndex(profile.id, adapter, rawRoot, dataset.split)
+    datasetIndex(profile.id, adapter, rawRoot, split, requestId)
       .then((res) => {
-        if (!active) return;
-        setIndexDoc(res);
+        settled = true;
+        if (!active || cancelledRequestRef.current === requestId) return;
+        indexRequestRef.current = null;
+        const previous = cached?.document ?? null;
+        if (shouldCacheIndex(res)) {
+          writeCachedIndex(profile.id, adapter, rawRoot, split, res);
+        }
+        const changed = previous ? indexRefreshMessage(previous, res) : null;
+        setCheckingIndex(false);
         setLoadingIndex(false);
+        if (shouldReplaceIndex(previous, res)) {
+          setIndexDoc(res);
+          setIndexError(null);
+          if (changed) setIndexNotice(changed);
+        } else {
+          // Keep the scenes already on screen and say the change check failed.
+          setIndexError(
+            `The check read no scenes this time. ${(res.errors ?? [])[0] ?? ""}`.trim(),
+          );
+          setIndexErrorFromScenes((res.errors ?? []).length > 0);
+        }
       })
       .catch((err: unknown) => {
-        if (!active) return;
-        setIndexError(errorDetails(err) || errorText(err));
+        settled = true;
+        if (!active || cancelledRequestRef.current === requestId) return;
+        indexRequestRef.current = null;
+        const message = errorDetails(err) || errorText(err);
+        setCheckingIndex(false);
+        // A failed change check keeps the cached scenes on screen and says so.
+        setIndexError(message);
+        setIndexErrorFromScenes(false);
         setLoadingIndex(false);
       });
 
     return () => {
       active = false;
+      stopListening?.();
+      // Leaving the view (or Retry) stops an index still running on the login node.
+      if (!settled) void cancelClusterCommand(requestId).catch(() => undefined);
+      if (indexRequestRef.current === requestId) indexRequestRef.current = null;
     };
-  }, [profile.id, dataset, initialIndexDoc]);
+  }, [profile.id, dataset, initialIndexDoc, indexAttempt]);
+
+  // Never waited on: an older cluster copy only adds a warning and a hint to errors.
+  useEffect(() => {
+    let active = true;
+    setVersionStatus(null);
+    setVersionDismissed(false);
+    clusterCoperceiveStatus(profile.id, false).then(
+      (status) => {
+        if (active) setVersionStatus(status);
+      },
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
+  }, [profile.id]);
+
+  /** Stop the running index: a first index shows that it stopped; a change check keeps the cached list. */
+  const handleCancelIndex = () => {
+    const requestId = indexRequestRef.current;
+    if (!requestId) return;
+    indexRequestRef.current = null;
+    cancelledRequestRef.current = requestId;
+    void cancelClusterCommand(requestId).catch(() => undefined);
+    setIndexProgress(null);
+    setCheckingIndex(false);
+    if (loadingIndex) {
+      setLoadingIndex(false);
+      setIndexError(`Stopped indexing ${datasetLabel}. Retry index to start it again.`);
+      setIndexErrorFromScenes(false);
+    }
+  };
+
+  // Per-scene errors get the version hint at render time: the status may answer after them.
+  const shownIndexError =
+    indexError !== null && indexErrorFromScenes ? withVersionHint(indexError, versionStatus) : indexError;
+  const sceneErrorsHint = versionHint(versionStatus);
+
+  const handleRetryIndex = () => {
+    const { adapter, rawRoot, split } = clusterIndexRequest(dataset);
+    forgetCachedIndex(profile.id, adapter, rawRoot, split);
+    setIndexAttempt((attempt) => attempt + 1);
+  };
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const fetchStatus = async () => {
     if (initialStatuses) return;
+    // The cache split is the one the index named; without an index there is nothing to read yet.
+    const cacheRelative = indexRef.current?.cache?.relative_path;
+    if (!cacheRelative) return;
     try {
       const statusDoc = await datasetStatus(profile.id, {
         adapter: dataset.adapter || "opv2v",
         rawRoot: dataset.raw_root || dataset.path,
         split: dataset.split,
+        cacheRelative,
       });
       if (statusDoc.cache_root) {
         setServerCacheRoot(statusDoc.cache_root);
       }
+      setRawCheck(statusDoc.raw_check ?? null);
       const nextMap = new Map<string, ClusterSceneStatusEntry>();
       for (const entry of statusDoc.scenes) {
         nextMap.set(entry.scene_id, entry);
@@ -410,9 +630,10 @@ export default function DatasetView({
           });
         }
         if (failed.length > 0) {
-          setPrepareOutcome(
-            `Preparation job ${failed.map((job) => `${job.jobId} ended ${job.state}`).join(", ")}. Check the job log on the cluster, then prepare again.`,
-          );
+          setPrepareOutcome({
+            tone: "error",
+            text: `Preparation job ${failed.map((job) => `${job.jobId} ended ${job.state}`).join(", ")}. Check the job log on the cluster, then prepare again.`,
+          });
         }
         submittedRef.current = followed.filter((job) => isJobActive(job.state));
         setSubmittedJobs(submittedRef.current);
@@ -482,10 +703,16 @@ export default function DatasetView({
     }, 5000);
   };
 
+  // Status is read once the index (cached or fresh) names the cache split, and again if it
+  // names another one.
+  const cacheRelative = indexDoc?.cache?.relative_path ?? null;
   useEffect(() => {
-    if (!initialStatuses) {
+    if (!initialStatuses && cacheRelative) {
       void fetchStatus();
     }
+  }, [cacheRelative]);
+
+  useEffect(() => {
     return () => {
       if (pollTimerRef.current) {
         clearInterval(pollTimerRef.current);
@@ -511,10 +738,13 @@ export default function DatasetView({
     setOpenError(null);
     setViewerStart(sceneId);
     try {
+      const cacheRelative = indexRef.current?.cache?.relative_path;
+      if (!cacheRelative) throw new Error("The scene list is still loading. Try again in a moment.");
       await datasetOpen(profile.id, sceneId, {
         adapter: dataset.adapter || "opv2v",
         rawRoot: dataset.raw_root || dataset.path,
         split: dataset.split,
+        cacheRelative,
       });
       if (indexDoc && !initialStatuses) {
         await shareDatasetScenesWithViewer(
@@ -665,7 +895,7 @@ export default function DatasetView({
           adapter: dataset.adapter || "opv2v",
           rawRoot: dataset.raw_root || dataset.path,
           split: dataset.split,
-          scenes: "all",
+          scenes: wholeDatasetScenes(statuses.size),
           images: preparePreview.images,
           workers: value,
         }),
@@ -688,7 +918,7 @@ export default function DatasetView({
           adapter: dataset.adapter || "opv2v",
           rawRoot: dataset.raw_root || dataset.path,
           split: dataset.split,
-          scenes: "all",
+          scenes: wholeDatasetScenes(statuses.size),
           images,
           workers: preparePreview.throttle,
         }),
@@ -711,7 +941,7 @@ export default function DatasetView({
         adapter: dataset.adapter || "opv2v",
         rawRoot: dataset.raw_root || dataset.path,
         split: dataset.split,
-        scenes: "all",
+        scenes: wholeDatasetScenes(statuses.size),
       });
       if (preview.cache_root) {
         setServerCacheRoot(preview.cache_root);
@@ -738,7 +968,10 @@ export default function DatasetView({
             .map(([id]) => id),
         );
       }
-      setPrepareOutcome(`Submitted preparation job ${res.job_id}. Scenes show Queued until it reaches them.`);
+      setPrepareOutcome({
+        tone: "ok",
+        text: `Submitted preparation job ${res.job_id}. Scenes show Queued until it reaches them.`,
+      });
       setShowPrepareModal(false);
       startPolling();
     } catch (err) {
@@ -748,7 +981,7 @@ export default function DatasetView({
           adapter: dataset.adapter || "opv2v",
           rawRoot: dataset.raw_root || dataset.path,
           split: dataset.split,
-          scenes: "all",
+          scenes: wholeDatasetScenes(statuses.size),
           images: preparePreview.images,
           workers: preparePreview.throttle,
         },
@@ -1019,6 +1252,44 @@ export default function DatasetView({
           </span>
         </header>
 
+        {checkingIndex ? (
+          <div role="status" className="dv-checking">
+            Cached scene list · checking for changes…{" "}
+            <button type="button" className="c-link" onClick={handleCancelIndex}>
+              Cancel
+            </button>
+          </div>
+        ) : null}
+        {indexNotice ? (
+          <p role="status" className="c-page-note dv-index-notice">
+            {indexNotice}{" "}
+            <button type="button" className="c-link" onClick={() => setIndexNotice(null)}>
+              Dismiss
+            </button>
+          </p>
+        ) : null}
+        {rawCheckNotice(rawCheck) ? (
+          <p role="status" className="c-page-note dv-raw-check">
+            {rawCheckNotice(rawCheck)}
+          </p>
+        ) : null}
+        {shownIndexError && indexDoc ? (
+          <p role="alert" className="dv-index-warning">
+            Could not check for changes: {splitErrorText(splitVersionHint(shownIndexError).error).line}{" "}
+            <button type="button" className="c-link" onClick={handleRetryIndex}>
+              Retry index
+            </button>
+            {splitVersionHint(shownIndexError).hint ? (
+              <span style={{ display: "block", marginTop: "0.35rem", whiteSpace: "pre-wrap" }}>
+                {splitVersionHint(shownIndexError).hint}
+              </span>
+            ) : null}
+          </p>
+        ) : null}
+        {versionDismissed ? null : (
+          <ClusterVersionBanner status={versionStatus} onDismiss={() => setVersionDismissed(true)} />
+        )}
+
         {indexDoc ? (
           <div className="dv-progress" role="img" aria-label={`${counts.by.ready} of ${counts.total} scenes ready`}>
             {segments.map(([state, color]) =>
@@ -1036,11 +1307,7 @@ export default function DatasetView({
                 <ErrorLines text={openError} />
               </div>
             ) : null}
-            {prepareOutcome ? (
-              <div role="status" className="dv-outcome">
-                ✓ {prepareOutcome}
-              </div>
-            ) : null}
+            {prepareOutcome ? <PrepareOutcome notice={prepareOutcome} /> : null}
             {showPrepareModal ? (
               <div className="dv-prepare-panel">
                 <h2 style={{ margin: "0 0 4px", fontSize: "14px", color: "var(--text)" }}>
@@ -1240,13 +1507,40 @@ export default function DatasetView({
           </span>
         </div>
 
+        {indexDoc && indexDoc.errors.length > 0 ? (
+          <details className="dv-index-errors">
+            <summary>
+              {indexDoc.errors.length} scene{indexDoc.errors.length === 1 ? "" : "s"} could not be read
+            </summary>
+            <ul>
+              {indexDoc.errors.slice(0, 20).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
+        {/* With no scene read, the empty-list explanation below carries the hint instead. */}
+        {indexDoc && indexDoc.errors.length > 0 && indexDoc.scenes.length > 0 && sceneErrorsHint ? (
+          <p className="c-page-note dv-version-hint" style={{ whiteSpace: "pre-wrap" }}>
+            {sceneErrorsHint}
+          </p>
+        ) : null}
+
         {/* The scene table */}
         <div className="dv-table-scroll">
           {loadingIndex ? (
-            <div className="dv-empty">{indexingLabel(now - indexStartedAt)}</div>
-          ) : indexError ? (
+            <div role="status" className="dv-empty">
+              <span>{indexingLabel(now - indexStartedAt, indexProgress)}</span>
+              <button type="button" className="c-link" onClick={handleCancelIndex}>
+                Cancel
+              </button>
+            </div>
+          ) : shownIndexError ? (
             <div role="alert" className="dv-empty is-error">
-              <ErrorLines text={indexError} />
+              <ErrorLines text={shownIndexError} />
+              <button type="button" className="c-link" onClick={handleRetryIndex}>
+                Retry index
+              </button>
             </div>
           ) : (
             <div
@@ -1268,9 +1562,28 @@ export default function DatasetView({
                 <span role="columnheader" aria-label="Action" />
               </div>
               {ordered.length === 0 ? (
-                <div className="dv-empty">
-                  {rows.length === 0 ? "No scenes in this split." : "No scenes match this filter."}
-                </div>
+                rows.length === 0 ? (
+                  (() => {
+                    const empty = emptyIndexExplanation(indexDoc, dataset.scene_count, versionStatus);
+                    return (
+                      <div className="dv-empty">
+                        <span>{empty.title}</span>
+                        {empty.details.map((line) => (
+                          <span key={line} className="dv-empty-detail">
+                            {line}
+                          </span>
+                        ))}
+                        {empty.retry ? (
+                          <button type="button" className="c-link" onClick={handleRetryIndex}>
+                            Retry index
+                          </button>
+                        ) : null}
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <div className="dv-empty">No scenes match this filter.</div>
+                )
               ) : (
                 groups.map((group) => (
                   <div key={group.key} role="rowgroup" aria-label={group.label || "Scenes"}>

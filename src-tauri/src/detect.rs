@@ -4,14 +4,18 @@
 //! Every step is individually bounded and the whole check is designed to finish
 //! in under a minute on any login node. Nothing is written on the cluster: all
 //! commands are reads (`true`, `command -v`, `sinfo`, `scontrol show partition`,
-//! `df`, `quota`, `coperceive --version`). Missing things are reported with a
-//! plain-language explanation, never silently filled with a guessed default.
+//! `df`, `quota`, `coperceive --version`, `coperceive capabilities`). Missing
+//! things are reported with a plain-language explanation, never silently filled
+//! with a guessed default. A cluster copy of coperceive older than this app is
+//! reported as a failing check that blocks nothing (`cluster_version`).
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::cluster_datasets::VersionCache;
+use crate::cluster_version::{ClusterVersionStatus, VersionVerdict, NOTHING_BLOCKED_HINT};
 use crate::hpc::{
     DiscoveredPartition, EnvironmentSetup, SchedulerAdapter, SchedulerKind, ServerProfile,
 };
@@ -69,19 +73,19 @@ pub struct DetectionReport {
     #[serde(default)]
     pub ssh: SshHostSettings,
     pub total_ms: u64,
+    /// The cluster's coperceive compared with this app, when coperceive was
+    /// found (`cluster_coperceive_status` returns the same object).
+    #[serde(default)]
+    pub cluster_version: Option<ClusterVersionStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectOptions {
     pub ssh_bin: String,
-}
-
-impl Default for DetectOptions {
-    fn default() -> Self {
-        Self {
-            ssh_bin: std::env::var("COPERCEIVE_SSH_BIN").unwrap_or_else(|_| "ssh".to_string()),
-        }
-    }
+    /// This app's version, from `updater::app_version(&app.package_info().version)`:
+    /// the cluster's coperceive is compared with it. No default: Cargo's own
+    /// version is not the app's (see `updater::app_version`).
+    pub app_version: String,
 }
 
 const REACHABLE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -343,6 +347,16 @@ fn record(
 
 /// Runs the full read-only connection test for one server entry.
 pub fn detect_server(entry: &ServerEntry, opts: &DetectOptions) -> DetectionReport {
+    detect_server_with_versions(entry, opts, None)
+}
+
+/// [`detect_server`], also keeping the version probe in the session's
+/// `versions` cache under the entry's id: Test connection always refreshes it.
+pub fn detect_server_with_versions(
+    entry: &ServerEntry,
+    opts: &DetectOptions,
+    versions: Option<&VersionCache>,
+) -> DetectionReport {
     let started = Instant::now();
     let settings = host_settings(entry, &opts.ssh_bin);
     let mut checks: Vec<CheckReport> = Vec::new();
@@ -359,6 +373,7 @@ pub fn detect_server(entry: &ServerEntry, opts: &DetectOptions) -> DetectionRepo
         checks: Vec::new(),
         ssh: settings.clone(),
         total_ms: 0,
+        cluster_version: None,
     };
 
     let target: SshTarget = match entry.ssh_target() {
@@ -802,43 +817,67 @@ pub fn detect_server(entry: &ServerEntry, opts: &DetectOptions) -> DetectionRepo
         }
         if let Some(version) = version {
             env.coperceive_version = Some(version.clone());
-            let app_version = env!("CARGO_PKG_VERSION");
-            let detail = if version == app_version {
-                format!("coperceive {version} is installed.")
-            } else {
-                format!(
-                    "coperceive {version} is installed (this desktop app is {app_version}); \
-                     the version difference is reported, not treated as a failure. \
-                     Job-submission compatibility was not checked."
-                )
-            };
-            record(
-                &mut checks,
-                "coperceive",
-                "Coperceive on the cluster",
-                version_started,
-                true,
-                detail,
-                if version == app_version {
-                    None
-                } else {
-                    Some(
-                        "If job submission later fails on the cluster, align the app and \
-                         cluster coperceive versions."
-                            .to_string(),
-                    )
-                },
-            );
-            // Cluster datasets need a newer build than plain job submission does.
-            let datasets_started = Instant::now();
+            // One probe answers the version check and the cluster-datasets
+            // check: `capabilities`, how the copy is installed, `--version`.
+            let probe_started = Instant::now();
             let runner = crate::slurm_adapter::SshRunner::new(opts.ssh_bin.clone(), target.clone());
-            let support = crate::cluster_datasets::probe_support(&runner, &entry.profile);
-            match &support {
+            let mut probe =
+                crate::cluster_datasets::probe_cluster(&runner, &entry.profile, &opts.app_version);
+            // A probe that read no version is compared with the version found above.
+            if probe.status.found.is_none() {
+                probe.status = crate::cluster_datasets::version_status(
+                    &entry.profile,
+                    &opts.app_version,
+                    Some(version.clone()),
+                    probe.status.install.clone(),
+                );
+            }
+            if let Some(versions) = versions {
+                versions.remember(&entry.id, &probe);
+            }
+            let status = probe.status.clone();
+            let found = status.found.clone().unwrap_or_else(|| version.clone());
+            match (&status.message, status.verdict) {
+                (Some(warning), _) => record(
+                    &mut checks,
+                    "coperceive",
+                    "Coperceive on the cluster",
+                    version_started,
+                    false,
+                    warning.clone(),
+                    Some(NOTHING_BLOCKED_HINT.to_string()),
+                ),
+                (None, VersionVerdict::Newer) => record(
+                    &mut checks,
+                    "coperceive",
+                    "Coperceive on the cluster",
+                    version_started,
+                    true,
+                    format!(
+                        "coperceive {found} is installed, newer than this app ({}).",
+                        status.app_version
+                    ),
+                    None,
+                ),
+                (None, _) => record(
+                    &mut checks,
+                    "coperceive",
+                    "Coperceive on the cluster",
+                    version_started,
+                    true,
+                    format!("coperceive {found} is installed, the same version as this app."),
+                    None,
+                ),
+            }
+            report.cluster_version = Some(status);
+            // Cluster datasets need a newer build than plain job submission does.
+            let support = &probe.support;
+            match support {
                 crate::cluster_datasets::RemoteSupport::Supported { .. } => record(
                     &mut checks,
                     "cluster-datasets",
                     "Cluster datasets",
-                    datasets_started,
+                    probe_started,
                     true,
                     "This coperceive can detect, index and prepare cluster datasets.",
                     None,
@@ -847,7 +886,7 @@ pub fn detect_server(entry: &ServerEntry, opts: &DetectOptions) -> DetectionRepo
                     &mut checks,
                     "cluster-datasets",
                     "Cluster datasets",
-                    datasets_started,
+                    probe_started,
                     false,
                     support.too_old_message().unwrap_or_default(),
                     Some(
@@ -856,10 +895,14 @@ pub fn detect_server(entry: &ServerEntry, opts: &DetectOptions) -> DetectionRepo
                             .to_string(),
                     ),
                 ),
-                // No answer: nothing to report beyond the version line above.
+                // No answer: nothing to report beyond the version row above.
                 crate::cluster_datasets::RemoteSupport::Unknown => {}
             }
         } else {
+            // No coperceive answered: an earlier verdict for this server is stale.
+            if let Some(versions) = versions {
+                versions.forget(&entry.id);
+            }
             let detail = if let Some(interpreter) = configured_interpreter {
                 format!(
                     "coperceive was not found through the saved command, PATH or the interpreter \
@@ -1027,21 +1070,135 @@ pub fn detect_server(entry: &ServerEntry, opts: &DetectOptions) -> DetectionRepo
     report
 }
 
-/// Accept `0.0.0`, `coperceive 0.0.0`, and lines with trailing punctuation.
-fn parse_coperceive_version(stdout: &str) -> Option<String> {
+/// Accept `0.0.0`, `coperceive 0.0.0`, a PEP 440 public or local version
+/// (`0.1.2rc1`, `0.1.2.dev0`, `0+unknown`), and the same with trailing punctuation.
+/// The returned text is the version as printed. The version check compares it
+/// with this app's version, so a pre-release or local part is kept.
+pub(crate) fn parse_coperceive_version(stdout: &str) -> Option<String> {
     for line in stdout.lines() {
         for raw in line.split_whitespace() {
-            let token = raw.trim_matches(|ch: char| !ch.is_ascii_digit() && ch != '.');
-            if token.contains('.')
-                && !token.starts_with('.')
-                && !token.ends_with('.')
-                && token.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
-            {
+            if let Some(token) = pep440_token(raw) {
                 return Some(token.to_string());
             }
         }
     }
     None
+}
+
+/// One whitespace token, with wrapping punctuation removed, when it is a PEP 440 version.
+/// A bare integer is refused: a warning's `0` or `1` is not an installed version.
+fn pep440_token(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim_matches(|ch: char| {
+        matches!(ch, ',' | ';' | ':' | '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'')
+    });
+    if is_pep440_version(trimmed) {
+        return Some(trimmed);
+    }
+    // A sentence period after the version (`0.1.2.`).
+    let without_period = trimmed.strip_suffix('.').unwrap_or(trimmed);
+    if without_period != trimmed && is_pep440_version(without_period) {
+        return Some(without_period);
+    }
+    None
+}
+
+fn is_pep440_version(input: &str) -> bool {
+    let s = input
+        .strip_prefix('v')
+        .or_else(|| input.strip_prefix('V'))
+        .unwrap_or(input);
+    if s.is_empty() || s.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    if let Some(bang) = bytes.iter().position(|byte| *byte == b'!') {
+        if bang > 0 && bytes[..bang].iter().all(|byte| byte.is_ascii_digit()) {
+            i = bang + 1;
+        }
+    }
+    if !consume_digits(bytes, &mut i) {
+        return false;
+    }
+    while i < bytes.len() && bytes[i] == b'.' {
+        let dot = i;
+        i += 1;
+        if !consume_digits(bytes, &mut i) {
+            i = dot;
+            break;
+        }
+    }
+    let _ = consume_tagged(bytes, &mut i, &["preview", "alpha", "beta", "rc", "pre", "a", "b", "c"]);
+    let _ = consume_tagged(bytes, &mut i, &["post", "rev", "r"]);
+    let _ = consume_tagged(bytes, &mut i, &["dev"]);
+    if i < bytes.len() && bytes[i] == b'+' {
+        i += 1;
+        if !consume_local(bytes, &mut i) {
+            return false;
+        }
+    }
+    i == bytes.len()
+}
+
+fn consume_digits(bytes: &[u8], i: &mut usize) -> bool {
+    let start = *i;
+    while *i < bytes.len() && bytes[*i].is_ascii_digit() {
+        *i += 1;
+    }
+    *i > start
+}
+
+fn consume_sep(bytes: &[u8], i: &mut usize) {
+    if *i < bytes.len() && matches!(bytes[*i], b'.' | b'_' | b'-') {
+        *i += 1;
+    }
+}
+
+/// Optional separator, a label, an optional separator, and a number. Labels are
+/// tried longest first so `rc` is not read as post-release `r`.
+fn consume_tagged(bytes: &[u8], i: &mut usize, labels: &[&str]) -> bool {
+    let start = *i;
+    consume_sep(bytes, i);
+    for label in labels {
+        let label_bytes = label.as_bytes();
+        let end = *i + label_bytes.len();
+        let matched = bytes
+            .get(*i..end)
+            .is_some_and(|window| window.eq_ignore_ascii_case(label_bytes));
+        if matched {
+            let mut next = end;
+            consume_sep(bytes, &mut next);
+            if consume_digits(bytes, &mut next) {
+                *i = next;
+                return true;
+            }
+        }
+    }
+    *i = start;
+    false
+}
+
+fn consume_local(bytes: &[u8], i: &mut usize) -> bool {
+    if !consume_alnum(bytes, i) {
+        return false;
+    }
+    while *i < bytes.len() && matches!(bytes[*i], b'.' | b'_' | b'-') {
+        let sep = *i;
+        *i += 1;
+        if !consume_alnum(bytes, i) {
+            *i = sep;
+            return false;
+        }
+    }
+    true
+}
+
+fn consume_alnum(bytes: &[u8], i: &mut usize) -> bool {
+    let start = *i;
+    while *i < bytes.len() && bytes[*i].is_ascii_alphanumeric() {
+        *i += 1;
+    }
+    *i > start
 }
 
 fn now_unix() -> u64 {
@@ -1094,10 +1251,24 @@ mod tests {
         serde_json::from_str(json).expect("fixture parses as ServerEntry")
     }
 
+    /// This app's version in the tests: the fixture clusters report 0.4.x
+    /// (newer), 0.0.0 (cluster-save) and, for the `cluster-a-*` aliases, the
+    /// same version, an older one and an unreadable one.
+    const APP: &str = "0.1.3";
+
     fn options(fake: &FakeSsh) -> DetectOptions {
         DetectOptions {
             ssh_bin: fake.bin.clone(),
+            app_version: APP.to_string(),
         }
+    }
+
+    fn check<'a>(report: &'a DetectionReport, name: &str) -> &'a CheckReport {
+        report
+            .checks
+            .iter()
+            .find(|check| check.name == name)
+            .unwrap_or_else(|| panic!("no {name} check in {:?}", report.checks))
     }
 
     #[test]
@@ -1111,6 +1282,50 @@ mod tests {
             Some("0.4.1".to_string())
         );
         assert_eq!(parse_coperceive_version("not a version"), None);
+    }
+
+    #[test]
+    fn version_parser_accepts_pep440_public_and_local_versions() {
+        // importlib.metadata and `coperceive --version` print PEP 440, including
+        // a pre-release, a dev release, and a local version. Each must stay the
+        // whole version: the "versions differ" hint compares that text with the
+        // desktop app's version, so trimming to digits and dots would hide it.
+        assert_eq!(
+            parse_coperceive_version("coperceive 0.1.2rc1\n"),
+            Some("0.1.2rc1".to_string())
+        );
+        assert_eq!(
+            parse_coperceive_version("0.1.2.dev0\n"),
+            Some("0.1.2.dev0".to_string())
+        );
+        assert_eq!(
+            parse_coperceive_version("0+unknown\n"),
+            Some("0+unknown".to_string())
+        );
+        assert_eq!(
+            parse_coperceive_version("1!2.0a1.post2.dev3+ubuntu.1\n"),
+            Some("1!2.0a1.post2.dev3+ubuntu.1".to_string())
+        );
+        let release = "0.1.2";
+        for form in ["0.1.2rc1", "0.1.2.dev0", "0+unknown"] {
+            let parsed = parse_coperceive_version(form).expect(form);
+            assert_ne!(
+                parsed, release,
+                "{form} must stay different from {release} so the differ hint still shows"
+            );
+        }
+        assert_eq!(parse_coperceive_version("0.1.2").as_deref(), Some("0.1.2"));
+    }
+
+    #[test]
+    fn version_parser_does_not_panic_on_non_ascii() {
+        assert_eq!(parse_coperceive_version("0.1é\n"), None);
+        assert_eq!(parse_coperceive_version("coperceive 0.1.2é"), None);
+        assert_eq!(
+            parse_coperceive_version("版本 0.1.2"),
+            Some("0.1.2".to_string())
+        );
+        assert_eq!(parse_coperceive_version("只是警告\n"), None);
     }
 
     #[test]
@@ -1163,6 +1378,16 @@ mod tests {
         assert!(report.scratch.writable);
         assert_eq!(report.scratch.path.as_deref(), Some("/scratch/alice"));
         assert!(report.scratch.free_bytes.unwrap() > 0);
+        // 0.4.0 is newer than the app: reported, not warned.
+        let coperceive = check(&report, "coperceive");
+        assert!(coperceive.ok, "{}", coperceive.detail);
+        assert_eq!(
+            coperceive.detail,
+            "coperceive 0.4.0 is installed, newer than this app (0.1.3)."
+        );
+        let status = report.cluster_version.as_ref().expect("version status");
+        assert_eq!(status.verdict, VersionVerdict::Newer);
+        assert_eq!(status.message, None);
         assert!(report.total_ms < 60_000);
     }
 
@@ -1186,6 +1411,35 @@ mod tests {
             report.environment.coperceive_command,
             vec![interpreter.to_string(), "-m".to_string(), "coperceive".to_string()]
         );
+        // Changed on purpose: 0.0.0 is a placeholder version, so the row now
+        // fails (it was ok with a "versions differ" note) and blocks nothing.
+        let coperceive = check(&report, "coperceive");
+        assert!(!coperceive.ok);
+        assert!(
+            coperceive.detail.starts_with(
+                "The cluster's coperceive reports the placeholder version 0.0.0, so it may be \
+                 older than this app (0.1.3)."
+            ),
+            "{}",
+            coperceive.detail
+        );
+        assert_eq!(coperceive.hint.as_deref(), Some(NOTHING_BLOCKED_HINT));
+        let status = report.cluster_version.as_ref().expect("version status");
+        assert_eq!(status.verdict, VersionVerdict::Unversioned);
+        assert_eq!(status.found.as_deref(), Some("0.0.0"));
+        assert_eq!(status.message.as_deref(), Some(coperceive.detail.as_str()));
+        // The saved argv is empty, so the probe ran bare `coperceive`.
+        // The command is runnable as copied; the environment note is separate.
+        assert_eq!(
+            status.update,
+            "pip install --upgrade git+https://github.com/adarsh-nl/coperceive@v0.1.3"
+        );
+        assert_eq!(
+            status.update_note.as_deref(),
+            Some("in the environment that provides coperceive")
+        );
+        // Running jobs and cluster datasets still work with it.
+        assert!(check(&report, "cluster-datasets").ok);
     }
 
     #[test]
@@ -1224,7 +1478,106 @@ mod tests {
             .find(|check| check.name == "cluster-datasets")
             .expect("Test connection reports cluster-dataset support");
         assert!(datasets.ok, "{}", datasets.detail);
+        assert!(check(&report, "coperceive").ok);
+        assert_eq!(
+            report.cluster_version.as_ref().map(|status| status.verdict),
+            Some(VersionVerdict::Newer)
+        );
         assert!(report.total_ms < 60_000);
+    }
+
+    #[test]
+    fn the_coperceive_row_warns_only_for_an_older_or_unreadable_copy() {
+        let fake = FakeSsh::create();
+        let cases = [
+            ("cluster-a-same", true, VersionVerdict::Same, "coperceive 0.1.3 is installed, the same version as this app."),
+            (
+                "cluster-a-older",
+                false,
+                VersionVerdict::Older,
+                "The cluster's coperceive is 0.1.1, older than this app (0.1.3).",
+            ),
+            (
+                "cluster-a-garbled",
+                false,
+                VersionVerdict::Unreadable,
+                "The cluster's coperceive did not report a version this app can read, so it may \
+                 be older than this app (0.1.3).",
+            ),
+        ];
+        for (alias, ok, verdict, detail) in cases {
+            let mut entry = entry_from_fixture(CLUSTER_A);
+            entry.profile.ssh_alias = Some(alias.to_string());
+            let report = detect_server(&entry, &options(&fake));
+            assert!(report.signed_in, "{alias}: {:?}", report.checks);
+            let coperceive = check(&report, "coperceive");
+            assert_eq!(coperceive.ok, ok, "{alias}: {}", coperceive.detail);
+            assert!(coperceive.detail.starts_with(detail), "{alias}: {}", coperceive.detail);
+            let status = report.cluster_version.as_ref().expect("version status");
+            assert_eq!(status.verdict, verdict, "{alias}");
+            assert_eq!(status.app_version, APP);
+            if ok {
+                assert_eq!(coperceive.hint, None, "{alias}");
+                assert_eq!(status.message, None, "{alias}");
+            } else {
+                assert_eq!(coperceive.hint.as_deref(), Some(NOTHING_BLOCKED_HINT), "{alias}");
+                assert_eq!(status.message.as_deref(), Some(coperceive.detail.as_str()), "{alias}");
+                // cluster-a runs a bare command from its venv.
+                assert_eq!(
+                    status.update,
+                    "pip install --upgrade git+https://github.com/adarsh-nl/coperceive@v0.1.3",
+                    "{alias}"
+                );
+                assert_eq!(
+                    status.update_note.as_deref(),
+                    Some("in the environment that provides /home/alice/venvs/coperceive/bin/coperceive"),
+                    "{alias}"
+                );
+            }
+            // A version warning never fails the cluster-datasets check.
+            assert!(check(&report, "cluster-datasets").ok, "{alias}");
+        }
+    }
+
+    #[test]
+    fn test_connection_keeps_the_probe_for_the_session() {
+        let fake = FakeSsh::create();
+        let cache = VersionCache::default();
+        let entry = entry_from_fixture(CLUSTER_SAVE);
+        let report = detect_server_with_versions(&entry, &options(&fake), Some(&cache));
+        let kept = cache.cached(&entry.id).expect("kept under the entry's id");
+        assert_eq!(Some(&kept.status), report.cluster_version.as_ref());
+        assert_eq!(kept.status.verdict, VersionVerdict::Unversioned);
+        // cluster-none's --version prints 0.0.0 but its capability probe gets no
+        // answer (exit 127): the row compares the --version text, and nothing
+        // is kept, so a later dataset error probes again.
+        let none = entry_from_fixture(CLUSTER_NONE);
+        let report = detect_server_with_versions(&none, &options(&fake), Some(&cache));
+        let status = report.cluster_version.as_ref().expect("compared with --version");
+        assert_eq!(status.verdict, VersionVerdict::Unversioned);
+        assert_eq!(status.found.as_deref(), Some("0.0.0"));
+        assert!(!check(&report, "coperceive").ok);
+        assert!(report.checks.iter().all(|row| row.name != "cluster-datasets"), "{:?}", report.checks);
+        assert!(cache.cached(&none.id).is_none());
+        assert!(cache.cached(&entry.id).is_some());
+    }
+
+    #[test]
+    fn test_connection_that_finds_no_coperceive_forgets_the_kept_verdict() {
+        let fake = FakeSsh::create();
+        let cache = VersionCache::default();
+        let mut entry = entry_from_fixture(CLUSTER_SAVE);
+        detect_server_with_versions(&entry, &options(&fake), Some(&cache));
+        assert!(cache.cached(&entry.id).is_some());
+        // The same server after its coperceive was removed: Test finds none,
+        // so the earlier "0.0.0" verdict no longer describes it.
+        entry.profile.ssh_alias = Some("cluster-save-gone".to_string());
+        let report = detect_server_with_versions(&entry, &options(&fake), Some(&cache));
+        let coperceive = check(&report, "coperceive");
+        assert!(!coperceive.ok);
+        assert!(coperceive.detail.contains("was not found"), "{}", coperceive.detail);
+        assert!(report.cluster_version.is_none());
+        assert!(cache.cached(&entry.id).is_none());
     }
 
     #[test]
@@ -1317,6 +1670,33 @@ mod tests {
         assert!(report.writable);
         assert_eq!(report.free_bytes, Some(500_000 * 1024));
         assert!(report.quota.as_deref().unwrap_or("").contains("Disk quotas"));
+    }
+
+    #[test]
+    fn an_option_like_destination_is_never_handed_to_ssh() {
+        // Test connection can receive an entry that was never saved (so never
+        // validated); the destination check must still stop it before ssh runs.
+        let options = DetectOptions {
+            ssh_bin: "/nonexistent/coperceive-test-ssh".to_string(),
+            app_version: APP.to_string(),
+        };
+        let mut alias = entry_from_fixture(CLUSTER_A);
+        alias.profile.ssh_alias = Some("-oProxyCommand=touch /tmp/coperceive-marker".to_string());
+        let mut host = entry_from_fixture(CLUSTER_A);
+        host.profile.ssh_alias = None;
+        host.profile.host = Some("-oProxyCommand=touch /tmp/coperceive-marker".to_string());
+        let mut user = entry_from_fixture(CLUSTER_A);
+        user.profile.ssh_alias = None;
+        user.profile.host = Some("login.example".to_string());
+        user.profile.user = Some("-oProxyJump=x@evil.example,y".to_string());
+        for entry in [alias, host, user] {
+            let report = detect_server(&entry, &options);
+            assert!(!report.reachable, "{:?}", report.checks);
+            assert_eq!(report.checks.len(), 1, "{:?}", report.checks);
+            assert_eq!(report.checks[0].name, "target", "{:?}", report.checks);
+            assert!(!report.checks[0].ok);
+            assert!(report.checks[0].detail.contains("'-'"), "{:?}", report.checks);
+        }
     }
 
     #[test]

@@ -3,9 +3,15 @@ import test from "node:test";
 import assert from "node:assert";
 import {
   canPrepareWholeDataset,
+  clusterIndexRequest,
+  datasetSplits,
+  detectForSplit,
+  emptyIndexExplanation,
   formatDetectBannerTitle,
   formatIndexHeader,
   indexingLabel,
+  openableDetectDocument,
+  splitLabel,
   wholeDatasetOffer,
   splitErrorText,
   formatDuration,
@@ -24,8 +30,22 @@ import {
   _resetStubStore,
   _setStubSceneState,
   _setInvokeForTesting,
+  _setListenForTesting,
   type ClusterDetectDocument,
   type ClusterIndexDocument,
+  type ClusterCommandProgress,
+  type ClusterVersionStatus,
+  wholeDatasetScenes,
+  cancelClusterCommand,
+  clusterCoperceiveStatus,
+  listenTauri,
+  newRequestId,
+  progressForRequest,
+  splitVersionHint,
+  versionHint,
+  versionWarning,
+  withVersionHint,
+  VERSION_HINT_MARKER,
 } from "./clusterDatasets.ts";
 
 test("formatDetectBannerTitle formats adapter, split, and scene count plainly", () => {
@@ -180,7 +200,7 @@ test("datasetDetect and datasetIndex provide typed cluster contract shapes", asy
 
 test("datasetStatus tracks scene status states plainly", async () => {
   _resetStubStore();
-  const ds = { adapter: "opv2v", rawRoot: "/datasets/opv2v", split: "test" };
+  const ds = { adapter: "opv2v", rawRoot: "/datasets/opv2v", split: "test", cacheRelative: "coperceive-cache/opv2v/3b1e2f0a9c77/test" };
 
   // Initially empty
   const initialStatus = await datasetStatus("profile-1", ds);
@@ -239,7 +259,7 @@ test("datasetPrepareSubmit requires a valid preview hash and confirmation", asyn
 });
 
 test("opening a ready scene completes with contract return shape", async () => {
-  const ds = { adapter: "opv2v", rawRoot: "/datasets/opv2v", split: "test" };
+  const ds = { adapter: "opv2v", rawRoot: "/datasets/opv2v", split: "test", cacheRelative: "coperceive-cache/opv2v/3b1e2f0a9c77/test" };
   const openRes = await datasetOpen("profile-1", "scene_0001", ds);
   assert.strictEqual(openRes.target_type, "remote");
   assert.ok(openRes.origin.length > 0);
@@ -290,6 +310,7 @@ test("in Tauri mode, a rejected invoke throws an error and returns no job id (no
           adapter: "opv2v",
           rawRoot: "/datasets/opv2v",
           split: "test",
+          cacheRelative: "coperceive-cache/opv2v/3b1e2f0a9c77/test",
         });
       },
       {
@@ -305,6 +326,7 @@ test("in Tauri mode, a rejected invoke throws an error and returns no job id (no
           adapter: "opv2v",
           rawRoot: "/datasets/opv2v",
           split: "test",
+          cacheRelative: "coperceive-cache/opv2v/3b1e2f0a9c77/test",
         });
       },
       {
@@ -461,22 +483,32 @@ test("datasetIndex sends the detected split to the backend", async () => {
     return { schema: "coperceive-cluster-index-1", adapter: "opv2v", split: "test" } as T;
   });
   try {
-    await datasetIndex("profile-1", "opv2v", "/datasets/opencood/opv2v", "test");
+    await datasetIndex("profile-1", "opv2v", "/datasets/opencood/opv2v", "test", "request-1");
+    await datasetIndex("profile-1", "griffin", "/datasets/griffin", null, "request-2");
+    // Without an id from the caller, one is made: the backend always gets one.
     await datasetIndex("profile-1", "griffin", "/datasets/griffin", null);
   } finally {
     _setInvokeForTesting(null);
     globals.window = previous;
   }
-  assert.deepStrictEqual(calls, [
+  assert.deepStrictEqual(calls.slice(0, 2), [
     {
       cmd: "dataset_index",
-      args: { profileId: "profile-1", adapter: "opv2v", rawRoot: "/datasets/opencood/opv2v", split: "test" },
+      args: {
+        profileId: "profile-1",
+        adapter: "opv2v",
+        rawRoot: "/datasets/opencood/opv2v",
+        split: "test",
+        requestId: "request-1",
+      },
     },
     {
       cmd: "dataset_index",
-      args: { profileId: "profile-1", adapter: "griffin", rawRoot: "/datasets/griffin", split: null },
+      args: { profileId: "profile-1", adapter: "griffin", rawRoot: "/datasets/griffin", split: null, requestId: "request-2" },
     },
   ]);
+  const generated = calls[2]?.args?.requestId;
+  assert.ok(typeof generated === "string" && generated.length > 0);
 });
 
 test("formatIndexHeader titles the view from the index document, not detect", () => {
@@ -538,4 +570,506 @@ test("prepareEstimateLine states the time, its basis and that queueing is extra"
     prepareEstimateLine({ estimated_seconds: 720, estimate_note: "from the last run's timing on this cluster (3 scenes, 100 ms per raw file)" }),
     "Estimated time once running: ~12 min (from the last run's timing on this cluster (3 scenes, 100 ms per raw file)). Queue time comes on top.",
   );
+});
+
+
+function detect(overrides: Partial<ClusterDetectDocument> = {}): ClusterDetectDocument {
+  return {
+    schema: "coperceive-cluster-detect-1",
+    path: "/datasets/opencood/v2v4real",
+    adapter: "v2v4real",
+    raw_root: "/datasets/opencood/v2v4real",
+    split: "test",
+    params: { split: "test" },
+    licence: null,
+    scene_count: 9,
+    status: "ok",
+    reason: null,
+    ...overrides,
+  };
+}
+
+test("the sidebar lists every recognised split, and only those", () => {
+  const doc = detect({
+    splits: [
+      { name: "train", scene_count: 9, adapter: "v2v4real" },
+      { name: "test", scene_count: 9, adapter: "v2v4real" },
+    ],
+  });
+  assert.deepStrictEqual(datasetSplits(doc).map((split) => split.name), ["train", "test"]);
+  assert.deepStrictEqual(
+    datasetSplits(detect()).map((split) => [split.name, split.scene_count]),
+    [["test", 9]],
+  );
+  // An older server build has no `splits`: the opened split is still listed.
+  assert.deepStrictEqual(datasetSplits(detect({ split: null, adapter: "griffin" })), [
+    { name: "all", scene_count: 9, adapter: "griffin" },
+  ]);
+  assert.strictEqual(splitLabel({ name: "all" }), "all");
+  assert.strictEqual(splitLabel({ name: "test" }), "test");
+});
+
+test("opening another split reuses detect's adapter and count, with no second check", () => {
+  const doc = detect({
+    splits: [
+      { name: "train", scene_count: 48, adapter: "v2v4real" },
+      { name: "test", scene_count: 9, adapter: "v2v4real" },
+    ],
+  });
+  const train = detectForSplit(doc, { name: "train", scene_count: 48, adapter: "v2v4real" });
+  assert.strictEqual(train.adapter, "v2v4real");
+  assert.strictEqual(train.split, "train");
+  assert.deepStrictEqual(train.params, { split: "train" });
+  assert.strictEqual(train.scene_count, 48);
+  assert.strictEqual(train.status, "ok");
+  const all = detectForSplit(detect({ split: null, adapter: "griffin" }), { name: "all", scene_count: 1, adapter: "griffin" });
+  assert.strictEqual(all.split, null);
+});
+
+test("only an ok detection may open a dataset", () => {
+  assert.strictEqual(openableDetectDocument(detect()), true);
+  assert.strictEqual(openableDetectDocument(null), false);
+  assert.strictEqual(openableDetectDocument(undefined), false);
+  assert.strictEqual(openableDetectDocument(detect({ status: "none", adapter: null })), false);
+  assert.strictEqual(openableDetectDocument(detect({ status: "error", reason: "nope" })), false);
+  assert.strictEqual(openableDetectDocument(detect({ adapter: null })), false);
+});
+
+function indexDoc(overrides: Partial<ClusterIndexDocument> = {}): ClusterIndexDocument {
+  return {
+    schema: "coperceive-cluster-index-1",
+    adapter: "v2v4real",
+    raw_root: "/datasets/opencood/v2v4real",
+    split: "test",
+    params: { split: "test" },
+    licence: null,
+    fingerprint: { algorithm: "sha1-mtime-size-v1", digest: "abc", entries: 1, truncated: false },
+    cache: { relative_path: "coperceive-cache/v2v4real/abc/test" },
+    scene_count: 0,
+    scenes: [],
+    errors: [],
+    truncated: false,
+    elapsed_ms: 1_000,
+    ...overrides,
+  };
+}
+
+test("an empty index says why, never a bare 'no scenes' that contradicts the browser", () => {
+  const unreadable = emptyIndexExplanation(
+    indexDoc({ errors: ["testoutput_CAV_data_1: no samples found with streams.poses"] }),
+    9,
+  );
+  assert.match(unreadable.title, /9 scenes/);
+  assert.deepStrictEqual(unreadable.details, ["testoutput_CAV_data_1: no samples found with streams.poses"]);
+  assert.strictEqual(unreadable.retry, true);
+
+  const mismatch = emptyIndexExplanation(indexDoc(), 9);
+  assert.match(mismatch.title, /reported 9 scenes/);
+  assert.match(mismatch.title, /found none in test/);
+  assert.strictEqual(mismatch.retry, true);
+
+  const empty = emptyIndexExplanation(indexDoc(), 0);
+  assert.strictEqual(empty.title, "No scenes in this split.");
+  assert.deepStrictEqual(empty.details, []);
+  assert.strictEqual(empty.retry, false);
+});
+
+
+test("the view indexes detect's raw root and split, not the browsed path", () => {
+  // The browser shows a folder that is itself a dataset root.
+  const fromRoot = detect();
+  assert.deepStrictEqual(clusterIndexRequest(fromRoot), {
+    adapter: "v2v4real",
+    rawRoot: "/datasets/opencood/v2v4real",
+    split: "test",
+  });
+  // The browser shows the split directory itself: detect returned its parent
+  // as the raw root, so index must receive the parent, not the split path.
+  const fromSplitDir = detect({ path: "/datasets/opencood/v2v4real/test" });
+  assert.deepStrictEqual(clusterIndexRequest(fromSplitDir), {
+    adapter: "v2v4real",
+    rawRoot: "/datasets/opencood/v2v4real",
+    split: "test",
+  });
+  // No split (Griffin) stays null, and a missing adapter falls back to OPV2V.
+  assert.deepStrictEqual(clusterIndexRequest(detect({ adapter: "griffin", split: null, raw_root: "/datasets/griffin" })), {
+    adapter: "griffin",
+    rawRoot: "/datasets/griffin",
+    split: null,
+  });
+  assert.deepStrictEqual(clusterIndexRequest(detect({ adapter: null, split: null, raw_root: "" })), {
+    adapter: "opv2v",
+    rawRoot: "/datasets/opencood/v2v4real",
+    split: null,
+  });
+});
+
+test("the browser-test index mock keeps the requested null split, so the cache key matches", async () => {
+  const globals = globalThis as unknown as { window?: unknown };
+  const previous = globals.window;
+  delete globals.window;
+  try {
+    const griffin = await datasetIndex("profile-1", "griffin", "/datasets/griffin", null);
+    assert.strictEqual(griffin.split, null);
+    assert.deepStrictEqual(griffin.params, {});
+    const opv2v = await datasetIndex("profile-1", "opv2v", "/datasets/opencood/opv2v", "test");
+    assert.strictEqual(opv2v.split, "test");
+    assert.deepStrictEqual(opv2v.params, { split: "test" });
+  } finally {
+    globals.window = previous;
+  }
+});
+
+test("status and open send the index's cache path, never one the app computed", async () => {
+  (globalThis as unknown as { window?: { __TAURI_INTERNALS__?: unknown } }).window = {
+    __TAURI_INTERNALS__: {},
+  };
+  const sent: Array<{ cmd: string; args: unknown }> = [];
+  _setInvokeForTesting(async (cmd, args) => {
+    sent.push({ cmd, args });
+    if (cmd === "dataset_status") {
+      return { schema: "coperceive-cluster-scene-status-1", scenes: [] } as never;
+    }
+    return { target_type: "remote", origin: "http://127.0.0.1:1", token: "t" } as never;
+  });
+  try {
+    const params = {
+      adapter: "opv2v",
+      rawRoot: "/data/opv2v/",
+      split: "test",
+      cacheRelative: "coperceive-cache/opv2v/3b1e2f0a9c77/test",
+    };
+    await datasetStatus("profile-1", params);
+    await datasetOpen("profile-1", "scene_0001", params);
+    assert.deepStrictEqual(
+      sent.map(({ cmd, args }) => [cmd, (args as { cacheRelative?: string }).cacheRelative]),
+      [
+        ["dataset_status", "coperceive-cache/opv2v/3b1e2f0a9c77/test"],
+        ["dataset_open", "coperceive-cache/opv2v/3b1e2f0a9c77/test"],
+      ],
+    );
+  } finally {
+    _setInvokeForTesting(null);
+    delete (globalThis as unknown as { window?: unknown }).window;
+  }
+});
+
+test("the whole-dataset button asks for the remaining scenes once a status is known", () => {
+  // No cache yet (no status): every indexed scene.
+  assert.equal(wholeDatasetScenes(0), "all");
+  // The cache knows the split: the app resolves the not prepared, failed and stale scenes,
+  // minus live claims, so ready scenes are never submitted again.
+  assert.equal(wholeDatasetScenes(1), "remaining");
+  assert.equal(wholeDatasetScenes(1500), "remaining");
+});
+
+// ---------------------------------------------------------------------------
+// Cancellable cluster commands: request ids, progress, cancel
+// ---------------------------------------------------------------------------
+
+test("request ids are unique", () => {
+  const ids = new Set(Array.from({ length: 50 }, () => newRequestId()));
+  assert.strictEqual(ids.size, 50);
+});
+
+test("request ids fall back to a local id without crypto.randomUUID", (t) => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  if (descriptor && !descriptor.configurable) {
+    t.skip("this runtime does not let a test replace crypto");
+    return;
+  }
+  Object.defineProperty(globalThis, "crypto", { value: {}, configurable: true, writable: true });
+  try {
+    const first = newRequestId();
+    const second = newRequestId();
+    assert.match(first, /^req-/);
+    assert.notStrictEqual(first, second);
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, "crypto", descriptor);
+    else delete (globalThis as { crypto?: unknown }).crypto;
+  }
+});
+
+function progress(overrides: Partial<ClusterCommandProgress>): ClusterCommandProgress {
+  return { requestId: "request-1", kind: "index", event: "started", ...overrides };
+}
+
+test("indexing names the phase once progress is followed", () => {
+  // Without a progress argument the line stays as it was.
+  assert.equal(indexingLabel(12_400), "Indexing scenes on the cluster (metadata only)… 12 s");
+  // No event seen yet (start-up, or an older build that never sends one): the
+  // neutral line, never a "starting" claim that may be false for the whole run.
+  assert.equal(indexingLabel(12_400, null), "Indexing scenes on the cluster (metadata only)… 12 s");
+  assert.equal(indexingLabel(20_000, progress({ event: "started" })), "Loading the dataset reader… 20 s");
+  assert.equal(indexingLabel(25_000, progress({ event: "loading", elapsed_s: 5 })), "Loading the dataset reader… 25 s");
+  assert.equal(indexingLabel(30_000, progress({ event: "listing" })), "Listing scenes… 30 s");
+  assert.equal(indexingLabel(31_000, progress({ event: "scenes", total: 9 })), "Reading scenes: 0 of 9 · 31 s");
+  assert.equal(
+    indexingLabel(40_500, progress({ event: "scene", done: 4, total: 9, scene_id: "scene_0004" })),
+    "Reading scenes: 4 of 9 · 40 s",
+  );
+  assert.equal(indexingLabel(45_000, progress({ event: "checking", entries: 7999 })), "Checking files (7,999) · 45 s");
+  assert.equal(
+    indexingLabel(45_000, progress({ event: "something-new" })),
+    "Indexing scenes on the cluster (metadata only)… 45 s",
+  );
+});
+
+test("an index rerun without progress for an older cluster build shows the neutral line", () => {
+  // The app's own `plain` event: the command runs without progress lines.
+  for (const elapsed of [0, 61_000, 95_500]) {
+    const seconds = Math.floor(elapsed / 1000);
+    assert.equal(
+      indexingLabel(elapsed, progress({ event: "plain" })),
+      `Indexing scenes on the cluster (metadata only)… ${seconds} s`,
+    );
+  }
+  assert.doesNotMatch(indexingLabel(95_500, progress({ event: "plain" })), /Starting coperceive/);
+  assert.doesNotMatch(indexingLabel(95_500, null), /Starting coperceive/);
+});
+
+test("progress is taken only for its own request, and never the result line", () => {
+  const scene = { requestId: "request-1", kind: "index", event: "scene", done: 4, total: 9 };
+  assert.deepStrictEqual(progressForRequest(scene, "request-1"), scene);
+  assert.strictEqual(progressForRequest(scene, "request-2"), null);
+  assert.strictEqual(progressForRequest({ ...scene, event: "result" }, "request-1"), null);
+  assert.strictEqual(progressForRequest(null, "request-1"), null);
+  assert.strictEqual(progressForRequest("scene", "request-1"), null);
+  assert.strictEqual(progressForRequest({ requestId: "request-1" }, "request-1"), null);
+});
+
+test("cancel and version status go through the invoke seam with the backend's argument names", async () => {
+  const globals = globalThis as unknown as { window?: { __TAURI_INTERNALS__?: unknown } };
+  const previous = globals.window;
+  globals.window = { __TAURI_INTERNALS__: {} };
+  const calls: Array<{ cmd: string; args: Record<string, unknown> | undefined }> = [];
+  _setInvokeForTesting(async <T,>(cmd: string, args?: Record<string, unknown>) => {
+    calls.push({ cmd, args });
+    return (cmd === "cluster_coperceive_status" ? versionStatus("older") : undefined) as T;
+  });
+  try {
+    await cancelClusterCommand("request-7");
+    const status = await clusterCoperceiveStatus("profile-1", true);
+    assert.strictEqual(status?.verdict, "older");
+  } finally {
+    _setInvokeForTesting(null);
+    globals.window = previous;
+  }
+  assert.deepStrictEqual(calls, [
+    { cmd: "cancel_cluster_command", args: { requestId: "request-7" } },
+    { cmd: "cluster_coperceive_status", args: { profileId: "profile-1", refresh: true } },
+  ]);
+});
+
+test("dataset_detect carries its request id under the backend's argument name, so it can be cancelled", async () => {
+  const globals = globalThis as unknown as { window?: { __TAURI_INTERNALS__?: unknown } };
+  const previous = globals.window;
+  globals.window = { __TAURI_INTERNALS__: {} };
+  const calls: Array<{ cmd: string; args: Record<string, unknown> | undefined }> = [];
+  _setInvokeForTesting(async <T,>(cmd: string, args?: Record<string, unknown>) => {
+    calls.push({ cmd, args });
+    return { schema: "coperceive-cluster-detect-1", status: "none" } as T;
+  });
+  try {
+    await datasetDetect("profile-1", "/data/cv", "request-9");
+    await cancelClusterCommand("request-9");
+    // Without an id (a caller that never cancels) the argument is left out.
+    await datasetDetect("profile-1", "/data/cv");
+  } finally {
+    _setInvokeForTesting(null);
+    globals.window = previous;
+  }
+  assert.deepStrictEqual(calls, [
+    { cmd: "dataset_detect", args: { profileId: "profile-1", path: "/data/cv", requestId: "request-9" } },
+    { cmd: "cancel_cluster_command", args: { requestId: "request-9" } },
+    { cmd: "dataset_detect", args: { profileId: "profile-1", path: "/data/cv" } },
+  ]);
+});
+
+test("outside the desktop app there is no version status and nothing to cancel", async () => {
+  const globals = globalThis as unknown as { window?: unknown };
+  const previous = globals.window;
+  delete globals.window;
+  try {
+    assert.strictEqual(await clusterCoperceiveStatus("profile-1", false), null);
+    await cancelClusterCommand("request-1");
+  } finally {
+    globals.window = previous;
+  }
+});
+
+test("listenTauri answers to the listen seam", async () => {
+  const handlers = new Map<string, (payload: unknown) => void>();
+  let stopped = 0;
+  _setListenForTesting(async <T,>(event: string, handler: (payload: T) => void) => {
+    handlers.set(event, handler as (payload: unknown) => void);
+    return () => {
+      stopped += 1;
+    };
+  });
+  const seen: unknown[] = [];
+  try {
+    const stop = await listenTauri<unknown>("cluster-command-progress", (payload) => seen.push(payload));
+    handlers.get("cluster-command-progress")?.({ requestId: "request-1", event: "listing" });
+    stop();
+  } finally {
+    _setListenForTesting(null);
+  }
+  assert.deepStrictEqual(seen, [{ requestId: "request-1", event: "listing" }]);
+  assert.strictEqual(stopped, 1);
+});
+
+// ---------------------------------------------------------------------------
+// Cluster coperceive version: warning, hint
+// ---------------------------------------------------------------------------
+
+const UPDATE = "<python> -m pip install --upgrade 'git+<repo-url>@v0.1.3'";
+
+function versionStatus(
+  verdict: ClusterVersionStatus["verdict"],
+  overrides: Partial<ClusterVersionStatus> = {},
+): ClusterVersionStatus {
+  const found: Record<ClusterVersionStatus["verdict"], string | null> = {
+    same: "0.1.3",
+    newer: "0.2.0",
+    older: "0.1.1",
+    unversioned: "0.0.0",
+    unreadable: null,
+  };
+  const warns = verdict === "older" || verdict === "unversioned" || verdict === "unreadable";
+  return {
+    verdict,
+    found: found[verdict],
+    appVersion: "0.1.3",
+    install: { kind: "pip_git", location: "<data-root>/env", gitCommit: null, gitRef: null },
+    update: UPDATE,
+    updateNote: null,
+    message: warns ? `The cluster's coperceive is ${found[verdict] ?? "unreadable"}; this app is 0.1.3.` : null,
+    ...overrides,
+  };
+}
+
+test("only an older, unversioned or unreadable cluster copy warns, with its update command", () => {
+  assert.strictEqual(versionWarning(versionStatus("same")), null);
+  assert.strictEqual(versionWarning(versionStatus("newer")), null);
+  assert.strictEqual(versionWarning(null), null);
+  assert.strictEqual(versionWarning(undefined), null);
+  for (const verdict of ["older", "unversioned", "unreadable"] as const) {
+    const warning = versionWarning(versionStatus(verdict));
+    assert.ok(warning, `${verdict} warns`);
+    assert.strictEqual(warning.command, UPDATE);
+    assert.match(warning.message, /this app is 0\.1\.3/);
+  }
+  assert.match(versionWarning(versionStatus("older"))?.message ?? "", /0\.1\.1/);
+});
+
+test("the update command is only what runs; its note is separate and never part of the command", () => {
+  const note = "in the environment that provides <cluster-command>";
+  const bare = versionWarning(versionStatus("older", { updateNote: note }));
+  assert.ok(bare);
+  assert.strictEqual(bare.command, UPDATE, "Copy copies only the runnable command");
+  assert.strictEqual(bare.note, note);
+  assert.doesNotMatch(bare.command, /environment that provides/);
+  // A container has no command to run: no Copy, only the note.
+  const container = versionWarning(
+    versionStatus("older", { update: "", updateNote: "Rebuild the image <image> with coperceive 0.1.3." }),
+  );
+  assert.ok(container);
+  assert.strictEqual(container.command, "");
+  assert.strictEqual(container.note, "Rebuild the image <image> with coperceive 0.1.3.");
+  // No note (or an app build that does not send one): an empty note.
+  assert.strictEqual(versionWarning(versionStatus("older"))?.note, "");
+  const withoutNote: Partial<ClusterVersionStatus> = { ...versionStatus("older") };
+  delete withoutNote.updateNote;
+  assert.strictEqual(versionWarning(withoutNote as ClusterVersionStatus)?.note, "");
+});
+
+test("the web's own hint wording carries the update note, also without a command", () => {
+  const note = "in the environment that provides <cluster-command>";
+  const bare = versionHint(versionStatus("older", { updateNote: note }));
+  assert.ok(bare?.includes(`Update it with: ${UPDATE} (${note})`));
+  const container = versionHint(
+    versionStatus("older", { update: "", updateNote: "Rebuild the image <image> with coperceive 0.1.3." }),
+  );
+  assert.ok(container?.startsWith(VERSION_HINT_MARKER));
+  assert.ok(container?.includes("Rebuild the image <image> with coperceive 0.1.3."));
+  assert.doesNotMatch(container ?? "", /Update it with:/, "no empty command is offered");
+});
+
+test("a warning without the backend's sentence still says what was found", () => {
+  assert.match(versionWarning(versionStatus("older", { message: null }))?.message ?? "", /0\.1\.1, older than this app \(0\.1\.3\)/);
+  assert.match(versionWarning(versionStatus("unversioned", { message: null }))?.message ?? "", /no release version \(0\.0\.0\)/);
+  assert.match(versionWarning(versionStatus("unreadable", { message: null }))?.message ?? "", /could not be read/);
+});
+
+test("the version hint is appended once, only for a warning verdict", () => {
+  const error = "scene_0001: no key starts with 'camera'";
+  for (const verdict of ["same", "newer"] as const) {
+    assert.strictEqual(versionHint(versionStatus(verdict)), null);
+    assert.strictEqual(withVersionHint(error, versionStatus(verdict)), error);
+  }
+  for (const verdict of ["older", "unversioned", "unreadable"] as const) {
+    const hinted = withVersionHint(error, versionStatus(verdict));
+    assert.ok(hinted.startsWith(`${error}\n\n${VERSION_HINT_MARKER}`), `${verdict} appends the hint paragraph`);
+    assert.ok(hinted.includes(UPDATE));
+    // Idempotent: a hinted text (from the app or this module) is not hinted again.
+    assert.strictEqual(withVersionHint(hinted, versionStatus(verdict)), hinted);
+  }
+  assert.strictEqual(withVersionHint(error, null), error);
+});
+
+test("the version hint is the app's own paragraph when the status carries one", () => {
+  // The paragraph Rust appends to errors, sent as the status's `hint`.
+  const fromRust = `${VERSION_HINT_MARKER}, which is 0.1.1 (a git checkout in <data-root>/coperceive), older than this app (0.1.3). Update it with: ${UPDATE}`;
+  const error = "scene_0001: no key starts with 'camera'";
+  const older = versionStatus("older", { hint: fromRust });
+  assert.strictEqual(versionHint(older), fromRust, "the web shows Rust's paragraph word for word");
+  const hinted = withVersionHint(error, older);
+  assert.strictEqual(hinted, `${error}\n\n${fromRust}`);
+  assert.strictEqual(withVersionHint(hinted, older), hinted, "still added once");
+  assert.deepStrictEqual(splitVersionHint(hinted), { error, hint: fromRust });
+  // Per-scene errors of a successful index read the same as an error Rust annotated.
+  const explained = emptyIndexExplanation(indexDoc({ errors: [error] }), 9, older);
+  assert.deepStrictEqual(explained.details, [error, fromRust]);
+  // Same and newer never hint, whatever the status carries.
+  for (const verdict of ["same", "newer"] as const) {
+    assert.strictEqual(versionHint(versionStatus(verdict, { hint: fromRust })), null);
+  }
+});
+
+test("a status without a usable hint falls back to the web's own wording", () => {
+  for (const hint of [undefined, null, "", "an unrelated paragraph"]) {
+    const text = versionHint(versionStatus("older", { hint }));
+    assert.ok(text?.startsWith(`${VERSION_HINT_MARKER}, not from the data:`), `hint ${String(hint)} falls back`);
+    assert.ok(text?.includes(UPDATE));
+  }
+});
+
+test("an error splits from its version hint so the hint stays visible", () => {
+  const hinted = withVersionHint("could not read scene_0001\nTraceback line", versionStatus("older"));
+  const split = splitVersionHint(hinted);
+  assert.strictEqual(split.error, "could not read scene_0001\nTraceback line");
+  assert.ok(split.hint?.startsWith(VERSION_HINT_MARKER));
+  assert.deepStrictEqual(splitVersionHint("plain error"), { error: "plain error", hint: null });
+  // The app's own Rust hint uses the same marker.
+  const fromApp = `Indexing failed.\n\n${VERSION_HINT_MARKER} 0.1.1 install: update it.`;
+  assert.deepStrictEqual(splitVersionHint(fromApp), {
+    error: "Indexing failed.",
+    hint: `${VERSION_HINT_MARKER} 0.1.1 install: update it.`,
+  });
+});
+
+test("per-scene errors of a successful index carry the version hint when the copy is older", () => {
+  const doc = indexDoc({ errors: ["scene_0001: no key starts with 'camera'"] });
+  const older = emptyIndexExplanation(doc, 9, versionStatus("older"));
+  assert.strictEqual(older.details.length, 2);
+  assert.strictEqual(older.details[0], "scene_0001: no key starts with 'camera'");
+  assert.ok(older.details[1]?.startsWith(VERSION_HINT_MARKER));
+  for (const verdict of ["same", "newer"] as const) {
+    assert.deepStrictEqual(emptyIndexExplanation(doc, 9, versionStatus(verdict)).details, [
+      "scene_0001: no key starts with 'camera'",
+    ]);
+  }
+  // No per-scene errors: nothing to explain with the version.
+  assert.deepStrictEqual(emptyIndexExplanation(indexDoc(), 0, versionStatus("older")).details, []);
 });

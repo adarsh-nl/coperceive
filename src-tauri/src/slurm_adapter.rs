@@ -7,13 +7,17 @@
 //! command line. Job names must already carry the `coperceive-` prefix, and only
 //! jobs with that prefix are listed as ours.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::hpc::{
     DiscoveredPartition, Discovery, EnvironmentKind, JobRequest, JobState, SchedulerAdapter,
     SchedulerKind, ServerProfile,
 };
-use crate::ssh::{run_ssh_command, shell_quote, CommandResult, SshTarget};
+use crate::ssh::{
+    build_ssh_command_for, run_local_streaming, run_ssh_command, shell_quote, CommandResult,
+    SshTarget, StreamError, StreamLimits,
+};
 
 pub const JOB_PREFIX: &str = "coperceive-";
 
@@ -118,6 +122,101 @@ pub trait RemoteRunner: Send + Sync {
         timeout: Duration,
         stdin: Option<&str>,
     ) -> Result<CommandResult, String>;
+
+    /// Runs one long login-node command that prints progress lines, handing
+    /// each stdout line to `on_line` as it arrives and stopping at the limits
+    /// or when `cancel` is set (see [`crate::ssh::run_local_streaming`]).
+    /// `on_line` returns whether the line counts for the first-line and idle
+    /// limits: progress readers count only [`progress_event`] lines, wall-clock
+    /// callers every line.
+    ///
+    /// The default runs [`RemoteRunner::run`] with `limits.total` and replays
+    /// its stdout lines afterwards, so a runner that only answers whole
+    /// commands (the test fakes) works unchanged; it cannot stop early.
+    fn run_streaming(
+        &self,
+        remote_cmd: &str,
+        limits: StreamLimits,
+        cancel: &AtomicBool,
+        on_line: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<CommandResult, StreamError> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(StreamError::Cancelled);
+        }
+        let result = self
+            .run(remote_cmd, limits.total, None)
+            .map_err(StreamError::Failed)?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(StreamError::Cancelled);
+        }
+        for line in result.stdout.lines() {
+            // Nothing is timed after the whole command: whether it counts is moot.
+            let _ = on_line(line);
+        }
+        Ok(result)
+    }
+}
+
+/// The NDJSON progress lines that `dataset index` and `remote scan` print with
+/// `--progress-json` (`coperceive/progress_json.py`): `started`, `loading`,
+/// the command's own events, and last one `result` line with the document.
+pub const PROGRESS_SCHEMA: &str = "coperceive-progress-1";
+
+/// One stdout line as a progress event, if it is one.
+pub fn progress_event(line: &str) -> Option<serde_json::Value> {
+    let line = line.trim();
+    if !line.starts_with('{') {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    (value.get("schema").and_then(serde_json::Value::as_str) == Some(PROGRESS_SCHEMA)
+        && value.get("event").and_then(serde_json::Value::as_str).is_some())
+    .then_some(value)
+}
+
+/// The `result` event's document, or the stdout left once the progress lines
+/// are taken out (an older build, or a command that failed before printing a
+/// result, prints a plain document or nothing).
+pub fn progress_document(stdout: &str) -> String {
+    let mut rest = String::new();
+    let mut document = None;
+    for line in stdout.lines() {
+        match progress_event(line) {
+            Some(mut event) => {
+                if event.get("event").and_then(serde_json::Value::as_str) == Some("result") {
+                    document = event.get_mut("document").map(serde_json::Value::take);
+                }
+            }
+            None => {
+                rest.push_str(line);
+                rest.push('\n');
+            }
+        }
+    }
+    match document {
+        Some(document) => document.to_string(),
+        None => rest,
+    }
+}
+
+/// A coperceive build from before `--progress-json` (and `remote scan
+/// --shallow`): argparse refuses the flag, exits 2 and prints nothing on stdout.
+pub fn lacks_progress_flags(result: &CommandResult) -> bool {
+    !result.success
+        && result.stdout.trim().is_empty()
+        && result.stderr.contains("unrecognized arguments")
+}
+
+/// How one progress-printing command is bounded and stopped.
+#[derive(Clone, Copy)]
+pub struct ProgressControl<'a> {
+    pub limits: StreamLimits,
+    /// Set by the UI's Cancel; the command's ssh is killed within 25 ms.
+    pub cancel: &'a AtomicBool,
+    /// True when the server's coperceive is known to refuse `--progress-json`;
+    /// set when a command finds that out. The caller keeps it per profile for
+    /// the app session, so the refused attempt is made only once.
+    pub no_progress: &'a AtomicBool,
 }
 
 /// SSH-backed runner. The remote command line is built locally with quoted
@@ -146,6 +245,22 @@ impl RemoteRunner for SshRunner {
     ) -> Result<CommandResult, String> {
         run_ssh_command(&self.ssh_bin, &self.target, remote_cmd, timeout, stdin)
             .map_err(|e| e.to_string())
+    }
+
+    fn run_streaming(
+        &self,
+        remote_cmd: &str,
+        limits: StreamLimits,
+        cancel: &AtomicBool,
+        on_line: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<CommandResult, StreamError> {
+        run_local_streaming(
+            &self.ssh_bin,
+            &build_ssh_command_for(&self.target, remote_cmd),
+            limits,
+            cancel,
+            on_line,
+        )
     }
 }
 
@@ -1047,5 +1162,70 @@ mod tests {
         ] {
             assert!(message.contains("no scheduler"), "{message}");
         }
+    }
+
+    #[test]
+    fn progress_lines_are_told_apart_from_the_result_document() {
+        let stdout = concat!(
+            "{\"schema\":\"coperceive-progress-1\",\"event\":\"started\"}\n",
+            "{\"schema\":\"coperceive-progress-1\",\"event\":\"loading\",\"elapsed_s\":5.0}\n",
+            "{\"schema\":\"coperceive-progress-1\",\"event\":\"result\",\"document\":{\"status\":\"ok\",\"n\":1}}\n",
+        );
+        let events: Vec<_> = stdout.lines().filter_map(progress_event).collect();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[1]["elapsed_s"], 5.0);
+        let document: serde_json::Value =
+            serde_json::from_str(&progress_document(stdout)).expect("document");
+        assert_eq!(document, serde_json::json!({"status": "ok", "n": 1}));
+        // A plain document (an older build) is passed through unchanged.
+        assert_eq!(progress_document("{\"a\": 1}\n").trim(), "{\"a\": 1}");
+        assert!(progress_event("{\"schema\":\"other\",\"event\":\"x\"}").is_none());
+    }
+
+    #[test]
+    fn an_unrecognised_flag_marks_a_build_without_progress() {
+        let refused = |stdout: &str, stderr: &str| CommandResult {
+            success: false,
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+        };
+        assert!(lacks_progress_flags(&refused(
+            "",
+            "usage: coperceive [-h]\ncoperceive: error: unrecognized arguments: --progress-json\n"
+        )));
+        assert!(!lacks_progress_flags(&refused(
+            "",
+            "coperceive dataset: error: argument dataset_command: invalid choice: 'index'"
+        )));
+        assert!(!lacks_progress_flags(&refused("{\"status\":\"error\"}", "unrecognized arguments")));
+    }
+
+    /// Answers whole commands only, like the test fakes.
+    struct WholeRunner;
+
+    impl RemoteRunner for WholeRunner {
+        fn run(&self, _remote_cmd: &str, _timeout: Duration, _stdin: Option<&str>) -> Result<CommandResult, String> {
+            Ok(CommandResult { success: true, stdout: "a\nb\n".to_string(), stderr: String::new() })
+        }
+    }
+
+    #[test]
+    fn the_default_streaming_runs_the_whole_command_and_replays_its_lines() {
+        let mut lines = Vec::new();
+        let cancel = AtomicBool::new(false);
+        let limits = StreamLimits::wall(Duration::from_secs(1));
+        let result = WholeRunner
+            .run_streaming("x", limits, &cancel, &mut |line| {
+                lines.push(line.to_string());
+                true
+            })
+            .expect("ran");
+        assert_eq!(result.stdout, "a\nb\n");
+        assert_eq!(lines, ["a", "b"]);
+        cancel.store(true, Ordering::SeqCst);
+        assert_eq!(
+            WholeRunner.run_streaming("x", limits, &cancel, &mut |_| true).expect_err("cancelled"),
+            StreamError::Cancelled
+        );
     }
 }

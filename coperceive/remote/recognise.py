@@ -10,6 +10,7 @@ bounded. A folder it cannot place is left unrecognised (``None``), never guessed
 from __future__ import annotations
 
 import os
+from collections.abc import Collection
 from pathlib import Path
 
 SPLITS = {
@@ -103,8 +104,15 @@ def _opencood(folder: Path) -> tuple[str, list[str]] | None:
     return name, splits
 
 
-def recognise(folder: Path) -> str | None:
-    """A short label for a folder, or None when nothing here says what it is."""
+def recognise(folder: Path, *, file_names: Collection[str] | None = None) -> str | None:
+    """A short label for a folder, or None when nothing here says what it is.
+
+    ``file_names`` (the folder's own file names, from a listing the caller already
+    read) makes it target-only, for the shallow browse scan: the folder is not
+    listed again and its child folders are not probed, so an "OpenCOOD root"
+    (which needs every child probed) is not recognised; checkpoints are counted
+    from these names. Only the folder's own markers and splits are checked.
+    """
     try:
         if (folder / "scene.yaml").is_file():
             return "Generic multi-view"
@@ -122,6 +130,13 @@ def recognise(folder: Path) -> str | None:
             parent = _opencood(folder.parent)
             if parent:
                 return f"{parent[0]} · {folder.name} split"
+        if file_names is not None:
+            checkpoints = sum(
+                1
+                for name in file_names
+                if not name.startswith(".") and name.endswith(CHECKPOINT_SUFFIXES)
+            )
+            return f"Checkpoints · {checkpoints}" if checkpoints else None
         datasets = 0
         checkpoints = 0
         with os.scandir(folder) as entries:

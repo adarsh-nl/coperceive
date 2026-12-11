@@ -960,18 +960,19 @@ def test_agent_display_names_label_the_panels_and_raw_ids_stay_in_tooltips(
     assert page.locator(".agent-list .swatch span").first.text_content() == "vehicle"
 
 
-def test_legend_names_the_agent_types_of_the_scene(session: _Session) -> None:
-    """The 3D legend lists the types present: Vehicle, Drone, RSU and Lane for the
-    cooperative scene; Vehicle and Lane for the single-vehicle scene."""
+def test_legend_names_each_agent_of_the_scene(session: _Session) -> None:
+    """The 3D legend names each agent with its own colour, in palette-slot order (type,
+    then id): Vehicle 1, Drone 1, RSU 1 and Lane for the cooperative scene; the bare
+    scene's one agent (no display name, so its id) and Lane for the single-vehicle scene."""
 
-    # The status chips of an evaluated run follow "Lane"; the agent types come first.
+    # The status chips of an evaluated run follow "Lane"; the agents come first.
     def through_lane() -> list[str]:
         texts = [text.strip() for text in session.page.locator(".legend span").all_text_contents()]
         return texts[: texts.index("Lane") + 1]
 
-    assert through_lane() == ["Vehicle", "Drone", "RSU", "Lane"]
+    assert through_lane() == ["Vehicle 1", "Drone 1", "RSU 1", "Lane"]
     session.choose_scene(SCENE_BARE)
-    assert through_lane() == ["Vehicle", "Lane"]
+    assert through_lane() == ["vehicle", "Lane"]
 
 
 def test_agent_visibility_toggles_remove_objects_from_scene_graph(session: _Session) -> None:
@@ -1940,6 +1941,42 @@ def test_views_and_layers_follow_what_the_scene_has(session: _Session) -> None:
     assert "frustum" not in layers.lower() and "Boxes" in layers, layers
 
 
+def test_chase_holds_the_vehicles_last_pose_and_never_the_birds_eye_view(
+    session: _Session,
+) -> None:
+    """Bird's-eye, then Chase, at a sample where the chased vehicle has no pose. The
+    cooperative fixture's vehicle has poses at 0, 100000, 200000 and 300000 µs only, so
+    50000 µs has none: chase names the vehicle and the time of the pose it holds (in seconds,
+    as on the timeline), however often the view changes. (The camera itself is checked in
+    web/src/viewer/viewGoals.test.ts.)"""
+    page = session.page
+    session.wait_status(f"{SCENE_FULL} at 0 µs")
+    bird = page.locator('button[aria-label="Bird\'s-eye viewpoint (2)"]')
+    chase = page.locator("button[aria-label='Chase viewpoint (3)']")
+    held = "No pose for Vehicle 1 at this sample, so chase is holding its pose from 0.0 s."
+
+    page.keyboard.press("2")
+    session.wait_for(lambda: bird.get_attribute("aria-pressed") == "true", "Bird's-eye")
+    page.keyboard.press("ArrowRight")
+    session.wait_status("at 50000 µs")
+    session.wait_status("bird's-eye is holding")
+
+    for _ in range(3):  # back and forth: in chase the note is always chase's own
+        page.keyboard.press("3")
+        session.wait_for(lambda: chase.get_attribute("aria-pressed") == "true", "Chase")
+        status = session.wait_status(held)
+        assert "bird's-eye" not in status, status
+        page.keyboard.press("2")
+        session.wait_for(lambda: bird.get_attribute("aria-pressed") == "true", "Bird's-eye")
+        session.wait_status("bird's-eye is holding")
+
+    page.keyboard.press("3")
+    session.wait_status(held)
+    page.keyboard.press("ArrowRight")  # 100000 µs: the vehicle has a pose again
+    session.wait_status("at 100000 µs")
+    session.wait_for(lambda: "holding" not in session.status(), "no hold note with a live pose")
+
+
 def test_the_unified_toolbar_keeps_clear_of_the_traffic_lights(
     browser: Browser, viewer_url: str
 ) -> None:
@@ -2150,3 +2187,93 @@ def test_the_stage_chips_say_the_view_and_the_frame(session: _Session) -> None:
     assert page.locator(".frame-pill").inner_text().endswith(" m")
     assert page.locator(".scale-bar").is_visible()
     assert _viewpoints(session)[0] == "Orbit"
+
+
+NOISE_RUN = "trained-noisy"
+NOISE_LABEL = "noise-free (trained with delay + location noise)"
+
+
+@pytest.fixture
+def noise_viewer_url(tmp_path: Path) -> Iterator[str]:
+    """The usual roots plus a second evaluated run whose ``run.json`` says the plugin sent
+    every frame noise-free (``eval_noise``) for a checkpoint trained with delay and
+    location noise (``trained_with_noise``). Its own server, so the module's runs stay as
+    the other tests expect them."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    scenes, maps, predictions = _write_roots(tmp_path)
+    meta, boxes = synthetic_predictions(_full_scene())
+    provenance: dict[str, object] = {
+        "eval_noise": "none",
+        "trained_with_noise": {
+            "async": True,
+            "async_mode": "sim",
+            "async_overhead": 100,
+            "loc_err": True,
+            "xyz_std": 0.2,
+            "ryp_std": 0.2,
+            "seed": 25,
+        },
+    }
+    noisy = replace(meta, run_id=NOISE_RUN, provenance=provenance)
+    write_run(predictions, NOISE_RUN, noisy, tuple(replace(b, scene_id=SCENE_FULL) for b in boxes))
+    report = evaluate_run(
+        scenes, predictions, NOISE_RUN, DEFAULT_CONFIG, created_utc="2026-10-17T00:00:00Z"
+    )
+    assert report.evaluated == (SCENE_FULL,), report
+    app = create_app(root=scenes, token=None, maps=maps, predictions=predictions, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-noise-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def test_a_noise_free_run_of_a_noisy_checkpoint_says_so(
+    browser: Browser, noise_viewer_url: str
+) -> None:
+    """A run evaluated noise-free with a checkpoint trained with delay and location noise
+    gets one muted line in the Predictions block, for run A and prefixed ``B:`` for the
+    compared run; the run menu keeps the plain run ids."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, noise_viewer_url)
+    try:
+        session.open()
+        block = page.locator("details", has=page.locator("summary", has_text="Predictions"))
+        run = page.locator("#prediction-run")
+        session.wait_for(lambda: run.count() == 1, "the run menu")
+        run.click()
+        options = page.locator("[role=option]")
+        session.wait_for(lambda: options.count() >= 2, "the run options")
+        labels = sorted(options.nth(i).inner_text().strip() for i in range(options.count()))
+        assert labels == sorted(["synthetic", NOISE_RUN]), labels
+        page.get_by_role("option", name=NOISE_RUN, exact=True).click()
+        session.wait_for(lambda: run.inner_text().strip() == NOISE_RUN, "the noisy run chosen")
+        noise = block.locator(".pred-noise")
+        session.wait_for(lambda: noise.count() == 1, "the noise line")
+        assert noise.inner_text().strip() == NOISE_LABEL
+        assert NOISE_LABEL in block.inner_text()
+        assert run.inner_text().strip() == NOISE_RUN  # the menu label is unchanged
+
+        # The synthetic run reported nothing: no line for A, and B's line once compared.
+        run.click()
+        page.get_by_role("option", name="synthetic", exact=True).click()
+        session.wait_for(lambda: run.inner_text().strip() == "synthetic", "the synthetic run")
+        session.wait_for(lambda: noise.count() == 0, "no noise line for a run without one")
+        compare = page.locator("#prediction-compare")
+        session.wait_for(lambda: compare.count() == 1, "the compare menu")
+        compare.click()
+        page.get_by_role("option", name=f"B: {NOISE_RUN}", exact=True).click()
+        session.wait_for(lambda: noise.count() == 1, "the compared run's noise line")
+        assert noise.inner_text().strip() == f"B: {NOISE_LABEL}"
+        assert run.inner_text().strip() == "synthetic"
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
