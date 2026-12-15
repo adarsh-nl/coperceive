@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.3] - 2026-12-09
+## [0.1.3] - 2026-12-15
 
 ### Added
 - Settings shows the app version, and Coperceive → About Coperceive (Help → About on Windows and Linux) opens an About panel with it (PR #281).
