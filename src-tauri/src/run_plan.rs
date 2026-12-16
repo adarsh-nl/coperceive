@@ -6975,17 +6975,17 @@ mod tests {
         let empty_home = root.join("empty_home");
         std::fs::create_dir_all(&empty_home).unwrap();
 
-        let run_probe = |shell: &str,
+        let run_probe = |mut cmd: std::process::Command,
                          prelude: &str,
                          home: &std::path::Path,
                          path: &str,
                          extra: &[(&str, &str)]| {
-            let mut cmd = std::process::Command::new(shell);
+            let shell = cmd.get_program().to_string_lossy().into_owned();
             if prelude.is_empty() {
                 cmd.args(["-c", PLAN_ENV_SCRIPT]);
             } else {
                 let script = format!("{prelude}; eval \"$1\"");
-                cmd.args(["-c", script.as_str(), shell, PLAN_ENV_SCRIPT]);
+                cmd.args(["-c", script.as_str(), shell.as_str(), PLAN_ENV_SCRIPT]);
             }
             cmd.env_clear()
                 .env("HOME", home)
@@ -7004,7 +7004,7 @@ mod tests {
 
         // 1. Exported bash function (Environment Modules) with LMOD_CMD unset.
         let out = run_probe(
-            "bash",
+            std::process::Command::new("bash"),
             "module() { :; }; export -f module",
             &empty_home,
             "/usr/bin:/bin",
@@ -7018,7 +7018,7 @@ mod tests {
         let mod_init = root.join("mod_init.sh");
         std::fs::write(&mod_init, "printf 'Welcome to cluster'\nmodule() { :; }\n").unwrap();
         let out = run_probe(
-            "bash",
+            std::process::Command::new("bash"),
             "",
             &empty_home,
             "/usr/bin:/bin",
@@ -7036,7 +7036,13 @@ mod tests {
             "printf 'Welcome to cluster'\nmodule() { :; }\n",
         )
         .unwrap();
-        let out = run_probe("/bin/sh", "", &login_home, "/usr/bin:/bin", &[]);
+        let out = run_probe(
+            std::process::Command::new("/bin/sh"),
+            "",
+            &login_home,
+            "/usr/bin:/bin",
+            &[],
+        );
         let values = parse_key_values(&out);
         assert_eq!(values.get("MODULE").map(String::as_str), Some(""), "{out}");
         assert!(!module_available(&values), "{out}");
@@ -7056,7 +7062,13 @@ mod tests {
         )
         .unwrap();
         let path_with_mod = format!("{}:{}:/usr/bin:/bin", bad_file_dir.display(), bin_mod.display());
-        let out = run_probe("bash", "", &empty_home, &path_with_mod, &[]);
+        let out = run_probe(
+            std::process::Command::new("bash"),
+            "",
+            &empty_home,
+            &path_with_mod,
+            &[],
+        );
         let values = parse_key_values(&out);
         assert_eq!(values.get("MODULE").map(String::as_str), Some(mod_exe.to_str().unwrap()), "{out}");
         assert!(module_available(&values), "{out}");
@@ -7065,7 +7077,13 @@ mod tests {
         let no_bash_bin = root.join("no_bash_bin");
         std::fs::create_dir_all(&no_bash_bin).unwrap();
         std::os::unix::fs::symlink("/bin/sh", no_bash_bin.join("sh")).unwrap();
-        let out = run_probe("/bin/sh", "", &empty_home, no_bash_bin.to_str().unwrap(), &[]);
+        let out = run_probe(
+            std::process::Command::new("/bin/sh"),
+            "",
+            &empty_home,
+            no_bash_bin.to_str().unwrap(),
+            &[],
+        );
         let values = parse_key_values(&out);
         assert_eq!(values.get("MODULE").map(String::as_str), Some(""), "{out}");
         assert_eq!(values.get("HOME").map(String::as_str), Some(empty_home.to_str().unwrap()), "{out}");
@@ -7073,7 +7091,13 @@ mod tests {
 
         // 6. Nonexistent modules: no false positives.
         // 6a. Plain environment without module.
-        let out = run_probe("bash", "", &empty_home, "/usr/bin:/bin", &[]);
+        let out = run_probe(
+            std::process::Command::new("bash"),
+            "",
+            &empty_home,
+            "/usr/bin:/bin",
+            &[],
+        );
         let values = parse_key_values(&out);
         assert_eq!(values.get("MODULE").map(String::as_str), Some(""), "{out}");
         assert!(!module_available(&values), "{out}");
@@ -7089,7 +7113,13 @@ mod tests {
         .unwrap();
         for dir in [&bad_file_dir, &plain_file_dir] {
             let bad_path = format!("{}:/usr/bin:/bin", dir.display());
-            let out = run_probe("bash", "", &empty_home, &bad_path, &[]);
+            let out = run_probe(
+                std::process::Command::new("bash"),
+                "",
+                &empty_home,
+                &bad_path,
+                &[],
+            );
             let values = parse_key_values(&out);
             assert_eq!(values.get("MODULE").map(String::as_str), Some(""), "{out}");
             assert!(!module_available(&values), "{out}");
@@ -7103,7 +7133,7 @@ mod tests {
         )
         .unwrap();
         let out = run_probe(
-            "bash",
+            std::process::Command::new("bash"),
             "",
             &empty_home,
             "/usr/bin:/bin",
@@ -7119,7 +7149,7 @@ mod tests {
         std::fs::create_dir_all(bad_dir.join("module")).unwrap();
         let bad_path = format!("{}:/usr/bin:/bin", bad_dir.display());
         let out = run_probe(
-            "bash",
+            std::process::Command::new("bash"),
             "module_helper() { :; }; export -f module_helper",
             &empty_home,
             &bad_path,
