@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Run plan: the environment probe now finds `module` on clusters where `/bin/sh` is `dash` and `module` is an Environment Modules bash function.
+
 ## [0.1.3] - 2026-12-15
 
 ### Added

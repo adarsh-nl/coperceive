@@ -1184,14 +1184,57 @@ fn path_check_error(values: &BTreeMap<String, String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-pub const PLAN_ENV_SCRIPT: &str = r#"sh -c '# coperceive-check:plan-env
-printf "MODULE=%s\n" "$(command -v module 2>/dev/null || true)"
+/// Login-node environment probe (read-only): reports whether `module` (as an executable
+/// file, exported bash function or `BASH_ENV` function in a non-login bash shell),
+/// `LMOD_CMD`, a container runtime, `python3`, `coperceive` and `HOME` exist.
+///
+/// Runs under non-login `bash -c` first rather than `sh -c`: when `/bin/sh` is `dash`,
+/// `sh` ignores and strips exported bash functions (`BASH_FUNC_module%%`) and ignores
+/// `BASH_ENV`, missing Environment Modules while matching the non-login `#!/bin/bash`
+/// environment of generated Slurm batch scripts. Does not run `bash -lc`, so login-only
+/// functions unavailable to a non-login batch script are not falsely accepted. Checks
+/// `[ -f "$CAND" ] && [ -x "$CAND" ]` for file matches because `bash`'s `command -v` can
+/// return non-executable files on `PATH`. Emits a leading newline before `MODULE=` so a
+/// `BASH_ENV` banner without a trailing newline cannot merge onto the `MODULE=` line.
+/// Falls back to `sh -c` if `bash` is absent.
+pub const PLAN_ENV_SCRIPT: &str = r#"bash -c '# coperceive-check:plan-env
+MOD=""
+case "$(type -t module 2>/dev/null || true)" in
+  function|builtin) MOD=module ;;
+  file)
+    CAND=$(command -v module 2>/dev/null || true)
+    if [ -f "$CAND" ] && [ -x "$CAND" ]; then MOD=$CAND; fi
+    ;;
+esac
+printf "\nMODULE=%s\n" "$MOD"
+printf "LMOD=%s\n" "${LMOD_CMD:-}"
+printf "APPTAINER=%s\n" "$(command -v apptainer 2>/dev/null || true)"
+printf "SINGULARITY=%s\n" "$(command -v singularity 2>/dev/null || true)"
+printf "PYTHON3=%s\n" "$(command -v python3 2>/dev/null || true)"
+printf "COPERCEIVE=%s\n" "$(command -v coperceive 2>/dev/null || true)"
+printf "HOME=%s\n" "${HOME:-}"' || sh -c '# coperceive-check:plan-env
+MOD=$(command -v module 2>/dev/null || true)
+case "$MOD" in
+  */*) if [ ! -f "$MOD" ] || [ ! -x "$MOD" ]; then MOD=""; fi ;;
+esac
+printf "\nMODULE=%s\n" "$MOD"
 printf "LMOD=%s\n" "${LMOD_CMD:-}"
 printf "APPTAINER=%s\n" "$(command -v apptainer 2>/dev/null || true)"
 printf "SINGULARITY=%s\n" "$(command -v singularity 2>/dev/null || true)"
 printf "PYTHON3=%s\n" "$(command -v python3 2>/dev/null || true)"
 printf "COPERCEIVE=%s\n" "$(command -v coperceive 2>/dev/null || true)"
 printf "HOME=%s\n" "${HOME:-}"'"#;
+
+/// Whether the environment probe (`PLAN_ENV_SCRIPT`) found a `module` command or Lmod.
+fn module_available(env_values: &BTreeMap<String, String>) -> bool {
+    let present = |key: &str| {
+        env_values
+            .get(key)
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+    };
+    present("MODULE") || present("LMOD")
+}
 
 /// Reads the interpreter that runs `coperceive model run` (read-only): `$1` is a python
 /// (`$2` = `python`) or a `<dir>/coperceive` console script (`$2` = `script`). For a
@@ -2554,11 +2597,7 @@ pub fn build_run_plan(
         ENVIRONMENT_TIMEOUT,
     )?
     .unwrap_or_default();
-    let module_available = !env_values
-        .get("MODULE")
-        .unwrap_or(&String::new())
-        .is_empty()
-        || !env_values.get("LMOD").unwrap_or(&String::new()).is_empty();
+    let module_available = module_available(&env_values);
     let container_available = !env_values
         .get("APPTAINER")
         .unwrap_or(&String::new())
@@ -3472,8 +3511,7 @@ fn revalidate_plan_on_server(
         ENVIRONMENT_TIMEOUT,
     )?
     .unwrap_or_default();
-    let module_available = !env_values.get("MODULE").unwrap_or(&String::new()).is_empty()
-        || !env_values.get("LMOD").unwrap_or(&String::new()).is_empty();
+    let module_available = module_available(&env_values);
     let container_available = !env_values.get("APPTAINER").unwrap_or(&String::new()).is_empty()
         || !env_values.get("SINGULARITY").unwrap_or(&String::new()).is_empty();
     if builtin
@@ -6803,5 +6841,324 @@ mod tests {
             .position(|element| element == "--manifest")
             .expect("manifest flag");
         assert!(!saved.argv[manifest_at + 1].is_empty());
+    }
+
+    #[test]
+    fn module_available_accepts_bash_function_or_lmod_and_rejects_missing() {
+        for (output, expected) in [
+            ("MODULE=module\nLMOD=\n", true),
+            ("Welcome to cluster\nMODULE=module\nLMOD=\n", true),
+            ("MODULE=/usr/bin/module\nLMOD=\n", true),
+            ("MODULE=\nLMOD=/usr/share/lmod/lmod/libexec/lmod\n", true),
+            ("MODULE=\nLMOD=\n", false),
+            ("MODULE=   \nLMOD=\t\n", false),
+            ("Welcome to cluster\nMODULE=\nLMOD=\n", false),
+            ("HOME=/home/bob\n", false),
+        ] {
+            let values = parse_key_values(output);
+            assert_eq!(module_available(&values), expected, "output={output:?}");
+        }
+    }
+
+    #[test]
+    fn plan_env_script_probes_bash_before_sh_without_path_heuristics() {
+        assert!(PLAN_ENV_SCRIPT.starts_with("bash -c '# coperceive-check:plan-env\n"));
+        assert!(PLAN_ENV_SCRIPT.contains("|| sh -c '# coperceive-check:plan-env\n"));
+        assert!(PLAN_ENV_SCRIPT.contains(r#"printf "\nMODULE=%s\n" "$MOD""#));
+        assert!(PLAN_ENV_SCRIPT.contains(r#"[ -f "$CAND" ] && [ -x "$CAND" ]"#));
+        assert!(!PLAN_ENV_SCRIPT.contains("-lc"));
+        assert!(!PLAN_ENV_SCRIPT.contains("MODULESHOME"));
+        assert!(!PLAN_ENV_SCRIPT.contains("/etc/profile.d/modules.sh"));
+    }
+
+    #[test]
+    fn venv_builtin_plan_saves_with_env_modules_function_and_refuses_without_module() {
+        struct EnvOverrideRunner {
+            cluster: GriffinCluster,
+            env_stdout: String,
+        }
+        impl RemoteRunner for EnvOverrideRunner {
+            fn run(
+                &self,
+                remote_cmd: &str,
+                timeout: Duration,
+                stdin: Option<&str>,
+            ) -> Result<CommandResult, String> {
+                if remote_cmd.contains("coperceive-check:plan-env") {
+                    return Ok(CommandResult {
+                        success: true,
+                        stdout: self.env_stdout.clone(),
+                        stderr: String::new(),
+                    });
+                }
+                self.cluster.run(remote_cmd, timeout, stdin)
+            }
+        }
+
+        let mut venv_entry = entry();
+        venv_entry.profile.environment = EnvironmentSetup {
+            kind: EnvironmentKind::Venv,
+            interpreter: Some("/data/code/venv/bin/python".to_string()),
+            coperceive_command: vec![
+                "/data/code/venv/bin/python".to_string(),
+                "-m".to_string(),
+                "coperceive".to_string(),
+            ],
+            ..EnvironmentSetup::default()
+        };
+        let make_cluster = || {
+            GriffinCluster::new().with_interpreter(
+                "/data/code/venv/bin/python",
+                &venv_answer("/data/code/venv/bin/python", "/software/python/3.13.14/bin", "3.13.14"),
+            )
+        };
+
+        // Environment Modules as a bash function (LMOD_CMD empty): probe reports MODULE=module.
+        let with_env_modules = EnvOverrideRunner {
+            cluster: make_cluster(),
+            env_stdout: "MODULE=module\nLMOD=\nAPPTAINER=\nSINGULARITY=\n\
+                         PYTHON3=/usr/bin/python3\nCOPERCEIVE=\nHOME=/home/bob\n"
+                .to_string(),
+        };
+        let built = build_run_plan(&with_env_modules, &venv_entry, &griffin_request()).expect("build");
+        let model_modules = built
+            .checks
+            .iter()
+            .find(|row| row.name == "env-manifest-modules")
+            .expect("Model modules check");
+        assert!(model_modules.ok, "{model_modules:?}");
+        assert!(built.is_saveable(), "{:?}", built.checks);
+        let saved =
+            save_run_plan(&with_env_modules, &venv_entry, &built, &griffin_request()).expect("save");
+        assert!(saved.environment.modules.iter().any(|m| m == "python/3.13.14"));
+
+        // No module command on the login node: must fail Model modules and refuse save.
+        let without_modules = EnvOverrideRunner {
+            cluster: make_cluster(),
+            env_stdout: "MODULE=\nLMOD=\nAPPTAINER=\nSINGULARITY=\n\
+                         PYTHON3=/usr/bin/python3\nCOPERCEIVE=\nHOME=/home/bob\n"
+                .to_string(),
+        };
+        let failed_build =
+            build_run_plan(&without_modules, &venv_entry, &griffin_request()).expect("build");
+        let model_modules = failed_build
+            .checks
+            .iter()
+            .find(|row| row.name == "env-manifest-modules")
+            .expect("Model modules check");
+        assert!(!model_modules.ok, "nonexistent module must fail check: {model_modules:?}");
+        assert!(!failed_build.is_saveable());
+        let error = save_run_plan(&without_modules, &venv_entry, &built, &griffin_request())
+            .expect_err("save must refuse when module is missing");
+        assert!(error.contains("Model modules"), "{error}");
+
+        // Modules profile without a module command must fail env-modules and refuse save.
+        let modules_entry = entry();
+        let failed_modules =
+            build_run_plan(&without_modules, &modules_entry, &griffin_request()).expect("build");
+        let env_modules = failed_modules
+            .checks
+            .iter()
+            .find(|row| row.name == "env-modules")
+            .expect("Module system check");
+        assert!(!env_modules.ok, "{env_modules:?}");
+        assert!(!failed_modules.is_saveable());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn plan_env_script_finds_module_bash_function_and_avoids_false_positives() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("cp-plan-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let empty_home = root.join("empty_home");
+        std::fs::create_dir_all(&empty_home).unwrap();
+
+        let run_probe = |mut cmd: std::process::Command,
+                         prelude: &str,
+                         home: &std::path::Path,
+                         path: &str,
+                         extra: &[(&str, &str)]| {
+            let shell = cmd.get_program().to_string_lossy().into_owned();
+            if prelude.is_empty() {
+                cmd.args(["-c", PLAN_ENV_SCRIPT]);
+            } else {
+                let script = format!("{prelude}; eval \"$1\"");
+                cmd.args(["-c", script.as_str(), shell.as_str(), PLAN_ENV_SCRIPT]);
+            }
+            cmd.env_clear()
+                .env("HOME", home)
+                .env("PATH", path);
+            for (k, v) in extra {
+                cmd.env(k, v);
+            }
+            let output = cmd.output().expect("run probe");
+            assert!(
+                output.status.success(),
+                "{shell} failed: stderr={}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).to_string()
+        };
+
+        // 1. Exported bash function (Environment Modules) with LMOD_CMD unset.
+        let out = run_probe(
+            std::process::Command::new("bash"),
+            "module() { :; }; export -f module",
+            &empty_home,
+            "/usr/bin:/bin",
+            &[],
+        );
+        let values = parse_key_values(&out);
+        assert_eq!(values.get("MODULE").map(String::as_str), Some("module"), "{out}");
+        assert!(module_available(&values), "{out}");
+
+        // 2. BASH_ENV defines module() and prints a banner without a trailing newline.
+        let mod_init = root.join("mod_init.sh");
+        std::fs::write(&mod_init, "printf 'Welcome to cluster'\nmodule() { :; }\n").unwrap();
+        let out = run_probe(
+            std::process::Command::new("bash"),
+            "",
+            &empty_home,
+            "/usr/bin:/bin",
+            &[("BASH_ENV", mod_init.to_str().unwrap())],
+        );
+        let values = parse_key_values(&out);
+        assert_eq!(values.get("MODULE").map(String::as_str), Some("module"), "{out}");
+        assert!(module_available(&values), "{out}");
+
+        // 3. Login-only profile defining module() is not accepted (matches non-login #!/bin/bash batch script).
+        let login_home = root.join("login_home");
+        std::fs::create_dir_all(&login_home).unwrap();
+        std::fs::write(
+            login_home.join(".bash_profile"),
+            "printf 'Welcome to cluster'\nmodule() { :; }\n",
+        )
+        .unwrap();
+        let out = run_probe(
+            std::process::Command::new("/bin/sh"),
+            "",
+            &login_home,
+            "/usr/bin:/bin",
+            &[],
+        );
+        let values = parse_key_values(&out);
+        assert_eq!(values.get("MODULE").map(String::as_str), Some(""), "{out}");
+        assert!(!module_available(&values), "{out}");
+
+        // 4. Executable `module` binary on PATH (including after a non-executable 0644 file).
+        let bin_mod = root.join("bin_mod");
+        std::fs::create_dir_all(&bin_mod).unwrap();
+        let mod_exe = bin_mod.join("module");
+        std::fs::write(&mod_exe, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&mod_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bad_file_dir = root.join("bad_bin_file");
+        std::fs::create_dir_all(&bad_file_dir).unwrap();
+        std::fs::write(bad_file_dir.join("module"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(
+            bad_file_dir.join("module"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let path_with_mod = format!("{}:{}:/usr/bin:/bin", bad_file_dir.display(), bin_mod.display());
+        let out = run_probe(
+            std::process::Command::new("bash"),
+            "",
+            &empty_home,
+            &path_with_mod,
+            &[],
+        );
+        let values = parse_key_values(&out);
+        assert_eq!(values.get("MODULE").map(String::as_str), Some(mod_exe.to_str().unwrap()), "{out}");
+        assert!(module_available(&values), "{out}");
+
+        // 5. Fallback to `sh` when `bash` is absent from PATH.
+        let no_bash_bin = root.join("no_bash_bin");
+        std::fs::create_dir_all(&no_bash_bin).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", no_bash_bin.join("sh")).unwrap();
+        let out = run_probe(
+            std::process::Command::new("/bin/sh"),
+            "",
+            &empty_home,
+            no_bash_bin.to_str().unwrap(),
+            &[],
+        );
+        let values = parse_key_values(&out);
+        assert_eq!(values.get("MODULE").map(String::as_str), Some(""), "{out}");
+        assert_eq!(values.get("HOME").map(String::as_str), Some(empty_home.to_str().unwrap()), "{out}");
+        assert!(!module_available(&values), "{out}");
+
+        // 6. Nonexistent modules: no false positives.
+        // 6a. Plain environment without module.
+        let out = run_probe(
+            std::process::Command::new("bash"),
+            "",
+            &empty_home,
+            "/usr/bin:/bin",
+            &[],
+        );
+        let values = parse_key_values(&out);
+        assert_eq!(values.get("MODULE").map(String::as_str), Some(""), "{out}");
+        assert!(!module_available(&values), "{out}");
+
+        // 6b. Non-executable mode-0644 files (shebang and plain text) on PATH must not match.
+        let plain_file_dir = root.join("plain_bin_file");
+        std::fs::create_dir_all(&plain_file_dir).unwrap();
+        std::fs::write(plain_file_dir.join("module"), "not executable\n").unwrap();
+        std::fs::set_permissions(
+            plain_file_dir.join("module"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        for dir in [&bad_file_dir, &plain_file_dir] {
+            let bad_path = format!("{}:/usr/bin:/bin", dir.display());
+            let out = run_probe(
+                std::process::Command::new("bash"),
+                "",
+                &empty_home,
+                &bad_path,
+                &[],
+            );
+            let values = parse_key_values(&out);
+            assert_eq!(values.get("MODULE").map(String::as_str), Some(""), "{out}");
+            assert!(!module_available(&values), "{out}");
+        }
+
+        // 6c. Noisy BASH_ENV printing fake MODULE=/LMOD= lines without defining module.
+        let noisy_env = root.join("noisy_env.sh");
+        std::fs::write(
+            &noisy_env,
+            "printf 'Welcome!'\necho 'MODULE=/fake/module'\necho 'LMOD=/fake/lmod'\nprintf 'trailing'",
+        )
+        .unwrap();
+        let out = run_probe(
+            std::process::Command::new("bash"),
+            "",
+            &empty_home,
+            "/usr/bin:/bin",
+            &[("BASH_ENV", noisy_env.to_str().unwrap())],
+        );
+        let values = parse_key_values(&out);
+        assert_eq!(values.get("MODULE").map(String::as_str), Some(""), "{out}");
+        assert_eq!(values.get("LMOD").map(String::as_str), Some(""), "{out}");
+        assert!(!module_available(&values), "{out}");
+
+        // 6d. MODULESHOME pointing nowhere, unrelated exported function, and directory named `module`.
+        let bad_dir = root.join("bad_bin_dir");
+        std::fs::create_dir_all(bad_dir.join("module")).unwrap();
+        let bad_path = format!("{}:/usr/bin:/bin", bad_dir.display());
+        let out = run_probe(
+            std::process::Command::new("bash"),
+            "module_helper() { :; }; export -f module_helper",
+            &empty_home,
+            &bad_path,
+            &[("MODULESHOME", "/nonexistent/modules")],
+        );
+        let values = parse_key_values(&out);
+        assert_eq!(values.get("MODULE").map(String::as_str), Some(""), "{out}");
+        assert!(!module_available(&values), "{out}");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
