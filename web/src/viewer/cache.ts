@@ -147,7 +147,14 @@ export function emptyCacheStats(): FrameCacheStats {
   };
 }
 
-export function createFrameCache(limitBytes = DEFAULT_CACHE_MEMORY_LIMIT_BYTES): FrameCache {
+/**
+ * `onFrame` sees every frame document this cache fetches, prefetches included
+ * (the viewer keeps each agent's poses from it for chase; see viewGoals.ts).
+ */
+export function createFrameCache(
+  limitBytes = DEFAULT_CACHE_MEMORY_LIMIT_BYTES,
+  onFrame?: (frame: FrameDocument) => void,
+): FrameCache {
   const frames = new Map<string, FrameEntry>();
   const points = new Map<string, PointEntry>();
   const inflight = new Map<string, Inflight>();
@@ -338,6 +345,7 @@ export function createFrameCache(limitBytes = DEFAULT_CACHE_MEMORY_LIMIT_BYTES):
           throw abortError("The scene changed while the frame was loading.");
         }
         rememberFrame(key, timeUs, body);
+        onFrame?.(body);
         return body;
       } finally {
         if (inflight.get(key) === entry) {

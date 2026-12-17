@@ -13,11 +13,14 @@ import {
   groupPartitions,
   partitionNames,
   profileSummary,
+  rememberVersionStatus,
+  cardVersionStatus,
   reportSummary,
   schedulerLabel,
   scratchTemplateError,
   validateConnectionShape,
   validateDraft,
+  type ClusterVersionStatus,
   type DetectionReport,
   type DiscoveredPartition,
 } from "./hpc.ts";
@@ -324,4 +327,51 @@ test("scratch templates reject shell syntax but keep the known tokens", () => {
   }
   const error = scratchTemplateError("/scratch/$(id)");
   assert.ok(error?.includes("scratch folder"));
+});
+
+test("a background version read never replaces a status a Test already stored", () => {
+  const status = (verdict: ClusterVersionStatus["verdict"], found: string | null): ClusterVersionStatus => ({
+    verdict,
+    found,
+    appVersion: "0.1.3",
+    install: { kind: "pip_git", location: "<data-root>/env", gitCommit: null, gitRef: null },
+    update: "<python> -m pip install --upgrade 'git+<repo-url>@v0.1.3'",
+    updateNote: null,
+    message: verdict === "same" ? null : `The cluster's coperceive is ${found ?? "unreadable"}.`,
+  });
+  const stale = status("older", "0.1.1");
+  const tested = status("same", "0.1.3");
+  // Nothing stored yet: the background read is kept.
+  assert.deepStrictEqual(rememberVersionStatus({}, "profile-1", stale), { "profile-1": stale });
+  // Test finished first: its fresher status stays.
+  const afterTest = { "profile-1": tested };
+  assert.strictEqual(rememberVersionStatus(afterTest, "profile-1", stale), afterTest);
+  // A Test that stored null (no status from that build) is also kept.
+  const afterNullTest = { "profile-1": null };
+  assert.strictEqual(rememberVersionStatus(afterNullTest, "profile-1", stale), afterNullTest);
+  // Other servers are untouched.
+  assert.deepStrictEqual(rememberVersionStatus(afterTest, "profile-2", stale), { "profile-1": tested, "profile-2": stale });
+});
+
+test("the server card shows the freshest version status, not its older card Test", () => {
+  const status = (verdict: ClusterVersionStatus["verdict"], found: string | null): ClusterVersionStatus => ({
+    verdict,
+    found,
+    appVersion: "0.1.3",
+    install: { kind: "pip_git", location: "<data-root>/env", gitCommit: null, gitRef: null },
+    update: "<python> -m pip install --upgrade 'git+<repo-url>@v0.1.3'",
+    updateNote: null,
+    message: verdict === "same" ? null : `The cluster's coperceive is ${found ?? "unreadable"}.`,
+  });
+  const older = status("older", "0.1.1");
+  const same = status("same", "0.1.3");
+  const cardReport = { cluster_version: older } as unknown as DetectionReport;
+  // The card's Test said older; a later Test from the editor stored same: the card shows same.
+  assert.strictEqual(cardVersionStatus({ "profile-1": same }, "profile-1", cardReport), same);
+  // A stored null is fresher than the card report too.
+  assert.strictEqual(cardVersionStatus({ "profile-1": null }, "profile-1", cardReport), null);
+  // Nothing stored for this server: the card report's status.
+  assert.strictEqual(cardVersionStatus({ "profile-2": same }, "profile-1", cardReport), older);
+  assert.strictEqual(cardVersionStatus({}, "profile-1", undefined), null);
+  assert.strictEqual(cardVersionStatus({ "profile-1": same }, null, cardReport), older);
 });

@@ -112,6 +112,12 @@ class IntermediateFusionDataset:
             projected = matrix @ homogeneous
             correction = cav["params"]["spatial_correction_matrix"]
             _ = correction @ np.eye(4)  # ndarray @ ndarray; a Python list has no matmul
+            # The plugin evaluates noise-free whatever the config's wild_setting says
+            # (docs/models/opencood.md): fail loudly if delay or a pose correction ever arrives.
+            if cav.get("time_delay", 0.0) != 0.0:
+                raise AssertionError(f"CAV {cav_id} sent with time_delay {cav['time_delay']}")
+            if not np.array_equal(correction, np.eye(4)):
+                raise AssertionError(f"CAV {cav_id} sent with a non-identity spatial correction")
             processed[cav_id] = {
                 "projected_lidar": projected,
                 "lidar_pose": cav["params"]["lidar_pose"],

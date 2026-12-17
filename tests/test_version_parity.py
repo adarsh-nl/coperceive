@@ -74,7 +74,7 @@ def assert_versions_agree(root: Path) -> dict[str, str]:
 
 def test_all_version_sources_agree() -> None:
     versions = assert_versions_agree(ROOT)
-    assert versions["pyproject.toml"] == "0.1.2"
+    assert versions["pyproject.toml"] == "0.1.3"
 
 
 def test_version_mismatch_is_detected(tmp_path: Path) -> None:
@@ -99,8 +99,8 @@ def test_version_mismatch_is_detected(tmp_path: Path) -> None:
     for rel in files:
         backup = (tmp_path / rel).read_text(encoding="utf-8")
         try:
-            mutated = backup.replace("0.1.2", "0.1.1", 1)
-            assert mutated != backup, f"expected 0.1.2 in {rel}"
+            mutated = backup.replace("0.1.3", "0.1.2", 1)
+            assert mutated != backup, f"expected 0.1.3 in {rel}"
             (tmp_path / rel).write_text(mutated, encoding="utf-8")
             with pytest.raises(AssertionError, match="Version sources disagree"):
                 assert_versions_agree(tmp_path)

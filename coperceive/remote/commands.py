@@ -189,6 +189,18 @@ def add_parser(
         default=DEFAULT_MAX_TOTAL,
         help=f"Folders described in total (default {DEFAULT_MAX_TOTAL}).",
     )
+    scan_parser.add_argument(
+        "--shallow",
+        action="store_true",
+        help="List one level: --path's entries only, without listing or recognising its "
+        "folders (their counts are unknown, 'counted': false). --depth is ignored.",
+    )
+    scan_parser.add_argument(
+        "--progress-json",
+        action="store_true",
+        help="Print NDJSON progress lines (coperceive-progress-1) on stdout, the scan "
+        "document last in a 'result' line (for the desktop app).",
+    )
     scan_parser.set_defaults(func=_remote_scan)
 
 
@@ -258,6 +270,11 @@ def _remote_heartbeat(args: argparse.Namespace) -> None:
 
 
 def _remote_scan(args: argparse.Namespace) -> None:
+    from coperceive.progress_json import ProgressStream
+
+    stream = ProgressStream() if args.progress_json else None
+    if stream is not None:
+        stream.started()
     try:
         result = scan_tree(
             root=args.root,
@@ -266,10 +283,25 @@ def _remote_scan(args: argparse.Namespace) -> None:
             timeout_s=args.timeout,
             max_entries=args.max_entries,
             max_total=args.max_total,
+            shallow=args.shallow,
+            progress=stream.emit if stream is not None else None,
         )
-    except ScanError as exc:
-        print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
+    except (ScanError, OSError) as exc:
+        # Any OSError too, so stdout never ends without a result line (the app would
+        # otherwise read the traceback on stderr as an SSH failure).
+        if isinstance(exc, ScanError):
+            reason = str(exc)
+        else:
+            reason = f"could not read {args.path}: {exc.strerror or exc}"
+        error = {"status": "error", "error": reason}
+        if stream is not None:
+            stream.result(error)
+        else:
+            print(json.dumps(error, indent=2))
         sys.exit(1)
-    print(json.dumps(result, indent=2))
+    if stream is not None:
+        stream.result(result)
+    else:
+        print(json.dumps(result, indent=2))
     if result.get("status") == "error":
         sys.exit(1)

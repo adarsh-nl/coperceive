@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFrameCache, isAbortError } from "./cache.ts";
+import type { FrameDocument } from "./types.ts";
+import { PoseLog, chaseTarget } from "./viewGoals.ts";
 
 /**
  * The cache talks to `apiBase()` (which reads `document`) and `fetch`. Node has
@@ -255,5 +257,51 @@ test("clear aborts everything and forgets the bytes; the estimate uses the cache
     respondFrame(fetch[2], "scene", 200);
     await again;
     assert.ok(cache.stats.total_bytes > 0);
+  });
+});
+
+test("onFrame sees every fetched frame, a prefetch included, and not a cache hit twice", async () => {
+  await withFetch(async (fetch) => {
+    const seen: number[] = [];
+    const cache = createFrameCache(undefined, (frame) => seen.push(frame.time_us));
+    const prefetch = cache.loadFrame("scene", 100, "token", { needed: false });
+    respondFrame(fetch[0], "scene", 100);
+    await prefetch;
+    const shown = cache.loadFrame("scene", 200, "token");
+    respondFrame(fetch[1], "scene", 200);
+    await shown;
+    await cache.loadFrame("scene", 100, "token");
+    assert.deepEqual(seen, [100, 200]);
+  });
+});
+
+test("a prefetched frame's poses reach the chase pose log through onFrame", async () => {
+  await withFetch(async (fetch) => {
+    const log = new PoseLog();
+    const cache = createFrameCache(undefined, (frame) => log.record(frame));
+    const pose = { qw: 1, qx: 0, qy: 0, qz: 0, tx: 3, ty: 4, tz: 5 };
+    // Sample 100 is only prefetched: the viewer never draws it.
+    const prefetch = cache.loadFrame("scene", 100, "token", { needed: false });
+    assert.ok(fetch[0], "a frame request was made");
+    fetch[0].respond(
+      new Response(
+        JSON.stringify({ ...frameDocument("scene", 100), agents: [{ agent_id: "1", pose }] }),
+        { status: 200 },
+      ),
+    );
+    await prefetch;
+    assert.deepEqual(log.lookup("scene", "1", 200), { pose, time_us: 100 });
+    // Chase at a later sample without that vehicle's pose holds the prefetched one.
+    const later: FrameDocument = {
+      scene_id: "scene",
+      time_us: 200,
+      agents: [{ agent_id: "1", pose: null }],
+      boxes: [],
+      frustums: [],
+      point_sensors: [],
+    };
+    const target = chaseTarget(later, new Map([["1", "vehicle"]]), log, null);
+    assert.equal(target.kind, "held");
+    assert.equal(target.kind === "held" && target.heldTimeUs, 100);
   });
 });

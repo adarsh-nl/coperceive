@@ -17,9 +17,12 @@ import {
   testServerConnection,
 } from "./local";
 import HpcBrowse from "./HpcBrowse";
+import { ClusterVersionBanner } from "./hpc/DatasetView";
+import { clusterCoperceiveStatus } from "./clusterDatasets";
 import { ImportPanel, SharePanel } from "./LabShare";
 import {
   applyDiscovery,
+  cardVersionStatus,
   emptyEntry,
   environmentLabel,
   formatBytes,
@@ -27,9 +30,11 @@ import {
   gpuTypesFor,
   missingExplanations,
   partitionNames,
+  rememberVersionStatus,
   reportSummary,
   validateConnectionShape,
   validateDraft,
+  type ClusterVersionStatus,
   type DetectionReport,
   type EnvironmentKind,
   type SchedulerKind,
@@ -115,6 +120,8 @@ export default function HpcServers() {
   const [draft, setDraft] = useState<ServerEntry | null>(null);
   const [report, setReport] = useState<DetectionReport | null>(null);
   const [cardReports, setCardReports] = useState<Record<string, DetectionReport>>({});
+  // The cluster's coperceive per server, from the status command or the last Test.
+  const [versionStatuses, setVersionStatuses] = useState<Record<string, ClusterVersionStatus | null>>({});
   const [busy, setBusy] = useState<"test" | "save" | "card" | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -274,6 +281,11 @@ export default function HpcServers() {
     try {
       const result = await testServerConnection(entry);
       setReport(result);
+      // Test always reads the version again; it replaces what the card showed.
+      if (result.cluster_version !== undefined) {
+        const tested = result.cluster_version;
+        setVersionStatuses((current) => ({ ...current, [entry.id]: tested }));
+      }
       if (forCard) {
         setCardReports((current) => ({ ...current, [entry.id]: result }));
       }
@@ -383,6 +395,24 @@ export default function HpcServers() {
   const selectedServer = profiles.find((entry) => entry.id === selectedServerId) ?? profiles[0] ?? null;
   const cardReport = selectedServer ? cardReports[selectedServer.id] : undefined;
   const partitionsKnown = cardReport?.partitions?.length ?? selectedServer?.discovered?.partitions?.length ?? 0;
+  const selectedId = selectedServer?.id ?? null;
+  // Read once per server for the session (the app caches it); never waited on.
+  // A Test that answered first stored a fresher status: this reply keeps it.
+  useEffect(() => {
+    if (!selectedId) return;
+    let active = true;
+    clusterCoperceiveStatus(selectedId, false).then(
+      (status) => {
+        if (active) setVersionStatuses((current) => rememberVersionStatus(current, selectedId, status));
+      },
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
+  }, [selectedId]);
+  // The freshest status wins: a Test from the editor updates it, not the card report.
+  const cardVersion = cardVersionStatus(versionStatuses, selectedId, cardReport);
 
   const serverRow = selectedServer ? (
     <section className="c-server-row" aria-label={`Server ${selectedServer.profile.name}`}>
@@ -503,6 +533,7 @@ export default function HpcServers() {
             .join(" ") || "Connection works."}
         </div>
       ) : null}
+      <ClusterVersionBanner status={cardVersion} style={{ flexBasis: "100%", margin: 0 }} />
     </section>
   ) : null;
 
@@ -1109,6 +1140,7 @@ export default function HpcServers() {
                   hint={check.hint}
                 />
               ))}
+              <ClusterVersionBanner status={report.cluster_version} style={{ margin: "8px 0 0" }} />
 
               {report.partitions.length > 0 ? (
                 <div style={{ marginTop: "10px" }}>

@@ -26,7 +26,6 @@ from coperceive.adapters.prefetch import current_stats
 from coperceive.adapters.scene_paths import ScenePathError, safe_scene_id, scene_path
 from coperceive.errors import CoperceiveError
 from coperceive.model import SCHEMA_VERSION, Scene
-from coperceive.store import write_scene
 
 COMPLETE = "COMPLETE.json"
 # The key of COMPLETE.json that records the digest of the adapter manifest used.
@@ -211,6 +210,8 @@ def ingest_one(job: _Job) -> _Result:
         shutil.rmtree(partial)
     partial.parent.mkdir(parents=True, exist_ok=True)
     partial.mkdir()
+    from coperceive.store import write_scene  # pyarrow: only when a scene is written
+
     try:
         stats = current_stats()
         started = time.perf_counter()

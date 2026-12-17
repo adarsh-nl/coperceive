@@ -1233,13 +1233,24 @@ def run_playback_requirement_c(ctrl: ControllerClient) -> None:
     )
 
     ctrl.eval_js("window.__COPERCEIVE_PLAYBACK__('seek', 120)")
+    # Start gap recording and click Play in one /eval round-trip so cross-process
+    # IPC dispatch latency is never folded into the first frame interval. The first
+    # two frame-change transitions after Play (startup commit + cold warm-up,
+    # matching tests/test_viewer_browser.py's [2:] slice) are excluded from the
+    # steady-state 300 ms assertion and reported separately.
     ctrl.eval_js(
         """
 (() => {
+    const st0 = window.__COPERCEIVE_PLAYBACK_STATE__
+        ? window.__COPERCEIVE_PLAYBACK_STATE__() : null;
     window.__RECORD_GAPS__ = {
-        lastFrame: null,
+        lastFrame: st0 ? st0.frameIndex : null,
         lastChange: performance.now(),
         maxGapMs: 0,
+        rawMaxGapMs: 0,
+        warmupGapsMs: [],
+        warmupSkipped: 0,
+        measuredIntervals: 0,
         wraps: 0,
         framesSeen: 0
     };
@@ -1249,26 +1260,36 @@ def run_playback_requirement_c(ctrl: ControllerClient) -> None:
             ? window.__COPERCEIVE_PLAYBACK_STATE__() : null;
         if (!st) return;
         const now = performance.now();
-        if (st.frameIndex !== window.__RECORD_GAPS__.lastFrame) {
-            if (window.__RECORD_GAPS__.lastFrame !== null) {
-                const gap = now - window.__RECORD_GAPS__.lastChange;
-                if (gap > window.__RECORD_GAPS__.maxGapMs) {
-                    window.__RECORD_GAPS__.maxGapMs = gap;
+        const rec = window.__RECORD_GAPS__;
+        if (st.frameIndex !== rec.lastFrame) {
+            if (rec.lastFrame !== null) {
+                const gap = now - rec.lastChange;
+                if (gap > rec.rawMaxGapMs) {
+                    rec.rawMaxGapMs = gap;
                 }
-                if (window.__RECORD_GAPS__.lastFrame > 140 && st.frameIndex < 10) {
-                    window.__RECORD_GAPS__.wraps++;
+                if (rec.warmupSkipped < 2) {
+                    rec.warmupGapsMs.push(gap);
+                    rec.warmupSkipped++;
+                } else {
+                    rec.measuredIntervals++;
+                    if (gap > rec.maxGapMs) {
+                        rec.maxGapMs = gap;
+                    }
+                }
+                if (rec.lastFrame > 140 && st.frameIndex < 10) {
+                    rec.wraps++;
                 }
             }
-            window.__RECORD_GAPS__.lastFrame = st.frameIndex;
-            window.__RECORD_GAPS__.lastChange = now;
-            window.__RECORD_GAPS__.framesSeen++;
+            rec.lastFrame = st.frameIndex;
+            rec.lastChange = now;
+            rec.framesSeen++;
         }
     }, 10);
+    document.querySelector('button.icon.primary')?.click();
 })()
 """
     )
 
-    ctrl.eval_js("document.querySelector('button.icon.primary')?.click()")
     time.sleep(15.5)
 
     try:
@@ -1287,13 +1308,26 @@ def run_playback_requirement_c(ctrl: ControllerClient) -> None:
 
     report = _as_dict(ctrl.eval_retry("2-read-gaps", "window.__RECORD_GAPS__"))
     max_gap_ms = _as_float(report["maxGapMs"], "maxGapMs")
+    raw_max_gap_ms = _as_float(report.get("rawMaxGapMs", max_gap_ms), "rawMaxGapMs")
+    measured_intervals = _as_int(report.get("measuredIntervals", 0), "measuredIntervals")
+    warmup_skipped = _as_int(report.get("warmupSkipped", 0), "warmupSkipped")
+    raw_warmups = report.get("warmupGapsMs", [])
+    warmup_list = (
+        [round(_as_float(g, "warmupGapMs"), 1) for g in cast(list[object], raw_warmups)]
+        if isinstance(raw_warmups, list)
+        else []
+    )
     wraps = _as_int(report["wraps"], "wraps")
     frames_seen = _as_int(report["framesSeen"], "framesSeen")
     print(
-        f"Playback requirement (c) verified: max frame gap = {max_gap_ms:.1f}ms, "
+        f"Playback requirement (c) verified: max frame gap = {max_gap_ms:.1f}ms "
+        f"(steady-state over {measured_intervals} intervals; "
+        f"excluded first {warmup_skipped} warm-up transitions {warmup_list}; "
+        f"raw max = {raw_max_gap_ms:.1f}ms), "
         f"loop wraps observed = {wraps}, frames seen = {frames_seen}",
         flush=True,
     )
+    assert measured_intervals >= 1, f"Expected steady-state frame intervals, got {report}"
     assert wraps >= 1, f"Expected at least 1 loop wrap over 15s, got {wraps}"
     assert max_gap_ms <= 300.0, f"Frame change gap exceeded 300ms: {max_gap_ms:.1f}ms"
 

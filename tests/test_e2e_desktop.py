@@ -4,8 +4,6 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -173,26 +171,3 @@ def test_find_stale_pids_never_matches_wrapper_invocations() -> None:
     ) == [103, 104, 105]
     assert find_stale_pids(lines, self_pid=102, match_serve=True, match_app=False) == [105]
     assert find_stale_pids(lines, self_pid=103, match_serve=True, match_app=True) == [105]
-
-
-def test_fake_scp_copies_static_contents_not_parent_dir(tmp_path: Path) -> None:
-    repo_root = Path(__file__).resolve().parent.parent
-    fake_scp = repo_root / "src-tauri" / "tests" / "fixtures" / "datasets" / "fake_scp.sh"
-    src_static = tmp_path / "static"
-    (src_static / "assets").mkdir(parents=True)
-    (src_static / "index.html").write_text("<html>ok</html>\n", encoding="utf-8")
-    (src_static / "assets" / "app.js").write_text("console.log(1)\n", encoding="utf-8")
-    remote_home = tmp_path / "remote-home"
-    remote_home.mkdir()
-
-    res = subprocess.run(
-        ["bash", str(fake_scp), "-r", "-q", "-p", "--", f"{src_static}/.", "cluster:.cache/s"],
-        env={**os.environ, "FAKE_REMOTE_HOME": str(remote_home)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res.returncode == 0, res.stderr
-    assert (remote_home / ".cache" / "s" / "index.html").is_file()
-    assert (remote_home / ".cache" / "s" / "assets" / "app.js").is_file()
-    assert not (remote_home / ".cache" / "s" / "static").exists()

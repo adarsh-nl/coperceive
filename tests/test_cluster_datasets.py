@@ -793,3 +793,102 @@ def test_capabilities_lists_cluster_datasets(capsys: pytest.CaptureFixture[str])
     assert "cluster-datasets-5" in document["capabilities"]
     assert "cluster-datasets-6" in document["capabilities"]
     assert document["version"]
+
+
+def test_index_progress_reports_listing_scenes_then_each_scene(tmp_path: Path) -> None:
+    raw = tmp_path / "opv2v"
+    write_opencood(
+        raw,
+        "test",
+        [two_cav_scene(name) for name in ("scene_0001", "scene_0002", "scene_0003")],
+    )
+    broken = raw / "test" / "scene_0002" / "641" / "000069.yaml"
+    broken.write_text('camera0: !!python/object/apply:os.system ["true"]\n', encoding="utf-8")
+    plain = index_cluster_dataset("opv2v", raw / "test")
+    events: list[dict[str, object]] = []
+
+    result = index_cluster_dataset("opv2v", raw / "test", progress=events.append)
+
+    names = [event["event"] for event in events]
+    assert names[:2] == ["listing", "scenes"]
+    assert events[1] == {"event": "scenes", "total": 3}
+    checking = [event for event in events if event["event"] == "checking"]
+    assert checking and checking[0] == {"event": "checking", "entries": 0}
+    assert names.index("checking") < names.index("scene")
+    # Once the walk is over the stage moves on to the scenes ("0 of 3"), so a slow
+    # first scene is not reported as a file check.
+    last_checking = len(names) - 1 - names[::-1].index("checking")
+    assert events[last_checking + 1] == {"event": "scene", "done": 0, "total": 3}
+    # The unreadable scene counts too, so "done" reaches "total".
+    assert [event for event in events if event["event"] == "scene"] == [
+        {"event": "scene", "done": 0, "total": 3},
+        {"event": "scene", "done": 1, "total": 3, "scene_id": "scene_0001"},
+        {"event": "scene", "done": 2, "total": 3, "scene_id": "scene_0002"},
+        {"event": "scene", "done": 3, "total": 3, "scene_id": "scene_0003"},
+    ]
+    assert names[-1] == "scene"
+    # The document is the same with or without progress.
+    assert {**result, "elapsed_ms": 0} == {**plain, "elapsed_ms": 0}
+
+
+def test_cli_index_progress_json_is_ndjson_with_a_one_line_result(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from coperceive import cli
+
+    raw = _opv2v(tmp_path / "opv2v")
+    argv = ["dataset", "index", "--adapter", "opv2v", "--raw-root", str(raw / "test")]
+    cli.main(argv)
+    plain = json.loads(capsys.readouterr().out)
+    cli.main([*argv, "--progress-json"])
+    lines = capsys.readouterr().out.splitlines()
+    events = [json.loads(line) for line in lines]
+    assert {event["schema"] for event in events} == {"coperceive-progress-1"}
+    names = [event["event"] for event in events]
+    assert names[0] == "started"
+    assert names.count("result") == 1 and names[-1] == "result"
+    work = [name for name in names[1:-1] if name != "loading"]
+    # Two scenes, after the "0 of 2" that ends the file check.
+    assert work[:2] == ["listing", "scenes"] and work.count("scene") == 3
+    document = events[-1]["document"]
+    assert document["schema"] == INDEX_SCHEMA and document["scene_count"] == 2
+    assert {**document, "elapsed_ms": 0} == {**plain, "elapsed_ms": 0}
+
+
+def test_cli_index_progress_json_error_is_a_result_event(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from coperceive import cli
+
+    missing = tmp_path / "missing"
+    argv = ["dataset", "index", "--adapter", "opv2v", "--raw-root", str(missing)]
+    with pytest.raises(SystemExit) as exited:
+        cli.main([*argv, "--progress-json"])
+    assert exited.value.code == 1
+    captured = capsys.readouterr()
+    events = [json.loads(line) for line in captured.out.splitlines()]
+    assert events[0]["event"] == "started"
+    assert [event["event"] for event in events].count("result") == 1
+    assert events[-1]["event"] == "result"
+    assert events[-1]["document"] == {
+        "schema": INDEX_SCHEMA,
+        "status": "error",
+        "error": f"raw root is not a directory: {missing}",
+    }
+    assert captured.err.splitlines()[0] == (
+        f"coperceive dataset index: raw root is not a directory: {missing}"
+    )
+
+
+def test_capabilities_lists_progress_and_the_shallow_scan(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from coperceive import cli
+
+    cli.main(["capabilities"])
+    out = capsys.readouterr().out
+    assert len(out.splitlines()) == 1, "the app's probe reads one JSON line"
+    document = json.loads(out)
+    assert "cluster-progress-1" in document["capabilities"]
+    assert "remote-scan-shallow-1" in document["capabilities"]
+    assert list(document) == ["schema", "version", "capabilities", "install"]

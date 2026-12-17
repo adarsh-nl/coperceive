@@ -418,7 +418,8 @@ def adapter_readings(manifest: Any) -> dict[str, str | None]:
 
     streams = manifest.streams
     found: set[str | None] = set()
-    rotations = [streams.poses.rotation]
+    # A 4 x 4 pose (``streams.poses.matrix``, V2V4Real) has no Euler reading of its own.
+    rotations = [streams.poses.rotation] if streams.poses.rotation is not None else []
     if streams.boxes is not None:
         rotations.append(streams.boxes.rotation)
     for rotation in rotations:

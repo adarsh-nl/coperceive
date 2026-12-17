@@ -77,7 +77,7 @@ jobs:
       - run: bash scripts/build_web_static.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
+          targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -117,16 +117,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: bash scripts/desktop/build_dmg.sh aarch64-apple-darwin
-      - name: Bundle Python Standalone Runtime for Intel Mac
-        run: python3 scripts/desktop/bundle_python.py --target x86_64-apple-darwin --skip-web-build
-      - name: Build Tauri Desktop & Updater Bundle (Intel x86_64)
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: bash scripts/desktop/build_dmg.sh x86_64-apple-darwin
       - name: Verify packaged app ships the viewer bundle
         run: |
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+          for target in aarch64-apple-darwin; do
             APP="src-tauri/target/${target}/release/bundle/macos/Coperceive.app"
             test -d "${APP}" || { echo "No Coperceive.app found for ${target} at ${APP}" >&2; exit 1; }
             python3 scripts/check_bundle_assets.py --app "${APP}"
@@ -138,44 +131,30 @@ jobs:
         run: |
           mkdir -p release-assets-macos
           ARM64_BUNDLE="src-tauri/target/aarch64-apple-darwin/release/bundle"
-          INTEL_BUNDLE="src-tauri/target/x86_64-apple-darwin/release/bundle"
 
           test -f "${ARM64_BUNDLE}/macos/Coperceive.app.tar.gz" || { echo "::error::Missing arm64 updater tar.gz" >&2; exit 1; }
-          test -f "${INTEL_BUNDLE}/macos/Coperceive.app.tar.gz" || { echo "::error::Missing Intel updater tar.gz" >&2; exit 1; }
 
           cp "${ARM64_BUNDLE}/macos/Coperceive.app.tar.gz" release-assets-macos/Coperceive_aarch64.app.tar.gz
-          cp "${INTEL_BUNDLE}/macos/Coperceive.app.tar.gz" release-assets-macos/Coperceive_x64.app.tar.gz
 
           ARM64_DMG="$(find "${ARM64_BUNDLE}/dmg" -name "*.dmg" 2>/dev/null | head -n 1)"
           test -n "${ARM64_DMG}" && test -f "${ARM64_DMG}" || { echo "::error::Missing arm64 DMG" >&2; exit 1; }
           cp "${ARM64_DMG}" release-assets-macos/
 
-          INTEL_DMG="$(find "${INTEL_BUNDLE}/dmg" -name "*.dmg" 2>/dev/null | head -n 1)"
-          test -n "${INTEL_DMG}" && test -f "${INTEL_DMG}" || { echo "::error::Missing Intel DMG" >&2; exit 1; }
-          cp "${INTEL_DMG}" release-assets-macos/
-
           APP_VERSION="$(python3 -c "import tomllib; f = open('pyproject.toml', 'rb'); print(tomllib.load(f)['project']['version'])")"
           (cd web && npx tauri signer sign "../release-assets-macos/Coperceive_aarch64.app.tar.gz" --app-version "${APP_VERSION}")
-          (cd web && npx tauri signer sign "../release-assets-macos/Coperceive_x64.app.tar.gz" --app-version "${APP_VERSION}")
 
           test -f "release-assets-macos/Coperceive_aarch64.app.tar.gz" || { echo "::error::Missing Coperceive_aarch64.app.tar.gz" >&2; exit 1; }
           test -f "release-assets-macos/Coperceive_aarch64.app.tar.gz.sig" || { echo "::error::Missing Coperceive_aarch64.app.tar.gz.sig" >&2; exit 1; }
-          test -f "release-assets-macos/Coperceive_x64.app.tar.gz" || { echo "::error::Missing Coperceive_x64.app.tar.gz" >&2; exit 1; }
-          test -f "release-assets-macos/Coperceive_x64.app.tar.gz.sig" || { echo "::error::Missing Coperceive_x64.app.tar.gz.sig" >&2; exit 1; }
           test -f "release-assets-macos/$(basename "${ARM64_DMG}")" || { echo "::error::Missing ARM64 DMG in release-assets" >&2; exit 1; }
-          test -f "release-assets-macos/$(basename "${INTEL_DMG}")" || { echo "::error::Missing Intel DMG in release-assets" >&2; exit 1; }
           ls -la release-assets-macos/
-      - name: Run macOS Smoke Test on Installed DMGs (arm64 and Intel via Rosetta)
+      - name: Run macOS Smoke Test on Installed DMG (arm64)
         run: |
           ARM64_DMG="$(find release-assets-macos -maxdepth 1 -type f \( -name "*aarch64*.dmg" -o -name "*arm64*.dmg" \) | head -n 1)"
-          INTEL_DMG="$(find release-assets-macos -maxdepth 1 -type f \( -name "*x64*.dmg" -o -name "*x86_64*.dmg" \) | head -n 1)"
           test -n "${ARM64_DMG}" && test -f "${ARM64_DMG}" || { echo "::error::Missing arm64 DMG in release-assets-macos" >&2; exit 1; }
-          test -n "${INTEL_DMG}" && test -f "${INTEL_DMG}" || { echo "::error::Missing Intel DMG in release-assets-macos" >&2; exit 1; }
 
           smoke_dmg() {
             local dmg="$1"
-            local arch_prefix="$2"
-            local tag="$3"
+            local tag="$2"
             (
               set -euo pipefail
               local mount_dir="${RUNNER_TEMP}/mnt-${tag}"
@@ -191,24 +170,11 @@ jobs:
               hdiutil attach "${dmg}" -nobrowse -readonly -mountpoint "${mount_dir}"
               cp -R "${mount_dir}/Coperceive.app" "${app_path}"
               hdiutil detach "${mount_dir}" || hdiutil detach "${mount_dir}" -force || true
-              if [ -n "${arch_prefix}" ]; then
-                local py_intel="${app_path}/Contents/Resources/resources/python/bin/python3"
-                test -x "${py_intel}" || { echo "::error::Bundled Intel python3 missing at ${py_intel}" >&2; exit 1; }
-                ${arch_prefix} "${py_intel}" -c "import coperceive, numpy, pyarrow, PIL; print('Intel Python loaded successfully; PIL version:', PIL.__version__)"
-                ${arch_prefix} bash scripts/desktop/smoke_test.sh "${app_path}" "${dmg}"
-              else
-                bash scripts/desktop/smoke_test.sh "${app_path}" "${dmg}"
-              fi
+              bash scripts/desktop/smoke_test.sh "${app_path}" "${dmg}"
             )
           }
 
-          smoke_dmg "${ARM64_DMG}" "" "arm64"
-          if arch -x86_64 /usr/bin/true 2>/dev/null; then
-            smoke_dmg "${INTEL_DMG}" "arch -x86_64" "intel"
-          else
-            echo "::error title=Rosetta-Test::Rosetta 2 is not available on this runner" >&2
-            exit 1
-          fi
+          smoke_dmg "${ARM64_DMG}" "arm64"
       - uses: actions/upload-artifact@v4
         with:
           name: release-assets-macos
@@ -433,12 +399,26 @@ jobs:
           with open(path, "w") as f:
               json.dump(conf, f, indent=2)
           PY
+      - name: Fetch pinned AppImage bundling tools
+        # The bundler would download these itself and keep whatever came back
+        # (CI run 46640294570 shipped an XML error body as AppRun). One attempt
+        # each: tagged tools must match their pinned SHA-256; the two `continuous`
+        # ones must be HTTP 200 with a matching Content-Length, a sane size and
+        # ELF/AppImage magic, and their SHA-256 is logged. Otherwise the release
+        # stops here.
+        run: python3 scripts/desktop/linux_bundle_tools.py fetch --github-env "$GITHUB_ENV"
       - name: Build Tauri Desktop (deb, AppImage & updater)
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          cd web && npm run tauri build -- --bundles deb,appimage --verbose
+          set -o pipefail
+          ( cd web && npm run tauri build -- --bundles deb,appimage --verbose ) 2>&1 | tee "$RUNNER_TEMP/tauri-build.log"
+      - name: Verify the AppImage was built with the pinned tools
+        run: |
+          APPIMAGE_FILE="$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -type f -name "*.AppImage" | head -n 1)"
+          test -n "${APPIMAGE_FILE}" || { echo "::error::Missing Linux .AppImage" >&2; exit 1; }
+          python3 scripts/desktop/linux_bundle_tools.py verify-build --log "$RUNNER_TEMP/tauri-build.log" --appimage "${APPIMAGE_FILE}"
       - name: Verify packaged app ships the viewer bundle
         run: |
           DEB_FILE=$(find src-tauri/target -iname "*.deb" -type f | head -n 1)
@@ -476,6 +456,15 @@ jobs:
           echo "Removing installed Debian package..."
           PKG_NAME="$(dpkg-deb -f "${DEB_ABS}" Package 2>/dev/null || echo coperceive)"
           sudo dpkg -r "${PKG_NAME}" || sudo apt-get remove -y "${PKG_NAME}"
+      - name: Run Linux Smoke Test on the AppImage
+        run: |
+          # The exact .AppImage that ships: launched itself (FUSE mount, AppRun and its
+          # linuxdeploy wrapper), after the .deb is removed.
+          APPIMAGE_FILE="$(find release-assets-linux -maxdepth 1 -type f -name "*.AppImage" | head -n 1)"
+          test -n "${APPIMAGE_FILE}" || { echo "No .AppImage found in release-assets-linux" >&2; exit 1; }
+          APPIMAGE_ABS="$(readlink -f "${APPIMAGE_FILE}")"
+          chmod +x "${APPIMAGE_ABS}"
+          xvfb-run -a -s "-screen 0 1920x1080x24" bash scripts/desktop/smoke_test_linux.sh "${APPIMAGE_ABS}"
       - uses: actions/upload-artifact@v4
         with:
           name: release-assets-linux
@@ -534,7 +523,6 @@ jobs:
           cat minisign.pub
           for file in \
             release-assets/Coperceive_aarch64.app.tar.gz \
-            release-assets/Coperceive_x64.app.tar.gz \
             release-assets/Coperceive_*_amd64.AppImage \
             release-assets/Coperceive_*_x64-setup.exe; do
             if [ -f "${file}" ]; then
@@ -574,3 +562,24 @@ jobs:
         with:
           name: release-dry-run-assets
           path: release-assets/*
+
+  # Rebuild the site from main once a real release is public, so its embedded
+  # download links name the new version. The release above is created with
+  # GITHUB_TOKEN, and events made with that token (`release: published`) start
+  # no other workflow; a `workflow_dispatch` made with it is the documented
+  # exception. This job runs only when publish-release succeeded (`needs`) and
+  # under the same condition as its "Create GitHub Release" step: a tag push, or
+  # a dispatch on a tag with dry_run off. Dry runs, branch dispatches and failed
+  # releases never reach it. Its own permissions are only `actions: write`, so the
+  # token that publishes the release never holds it.
+  pages-rebuild:
+    needs: [publish-release]
+    if: ${{ github.ref_type == 'tag' && (github.event_name == 'push' || !inputs.dry_run) }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Rebuild GitHub Pages from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"

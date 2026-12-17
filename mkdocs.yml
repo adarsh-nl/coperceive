@@ -56,6 +56,7 @@ nav:
       - OPV2V: datasets/opv2v.md
       - V2XSet: datasets/v2xset.md
       - V2V4Real: datasets/v2v4real.md
+      - V2X-Real: datasets/v2x-real.md
       - DAIR-V2X-C: datasets/dair-v2x-c.md
       - Griffin: datasets/griffin.md
       - Demo: datasets/demo.md
@@ -104,10 +105,12 @@ nav:
       - Geometry conventions: geometry/conventions.md
       - Add a dataset: datasets/add-a-dataset.md
       - Contributing: notes/contributing.md
+      - Rust checks on a headless Linux host: contributing/hpc-dev.md
       - Design decisions: notes/decisions.md
       - "OpenCOOD's AP, read by room A": notes/opencood-ap-behaviour.md
       - Security review: security/review-2026-11.md
       - Updates: desktop/updates.md
+      - Viewer benchmarks: bench/README.md
       - Desktop settings: desktop/settings.md
       - Desktop HPC and viewer: desktop/hpc-and-viewer.md
       - Decisions:
@@ -129,4 +132,7 @@ nav:
           - Cluster profiles: adr/0015-cluster-profiles-scheduler-adapter.md
           - Plan parity: adr/0018-plan-parity.md
           - Security review: adr/0019-security-review.md
+          - Viewer at real scale (proposed): adr/0020-viewer-at-real-scale.md
           - App runs follow the CLI job: adr/0021-app-model-runs-follow-the-cli-slurm-job.md
+          - Drop macOS Intel: adr/0022-drop-macos-intel.md
+          - Local server port: adr/0023-local-server-binds-its-own-port.md

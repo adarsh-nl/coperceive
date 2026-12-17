@@ -17,6 +17,16 @@ Open one schema 1 scene in the app or in the local page. The screenshot is the s
 
 In the desktop app, open the scene from the library after **Open the demo** or **Open Folder**.
 
+## Colours and the chase view
+
+Both changed in v0.1.3.
+
+- **Colour by → Agent** gives each agent its own colour. It is the same in the points, the boxes, the agent list, the legend and the radar, and it stays the same in every frame of the scene. There are eight colours; the ninth and later agents are grey, and the legend says "+N more (grey)".
+- **Chase** (key `3`) looks from behind and above the scene's first vehicle. At a sample where that vehicle has no pose, the camera holds the vehicle's last known pose, and the status line says so: "No pose for Vehicle 1 at this sample, so chase is holding its pose from 3.5 s." It never keeps the camera of the view you came from.
+- Exported figures (**Bird's-eye**, **Camera overlay**) still colour agents by type, so they do not match the viewer's agent colours.
+
+The details are in [Viewer](../viewer.md).
+
 ## More detail
 
 - [Viewer](../viewer.md)

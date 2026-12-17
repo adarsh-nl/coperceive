@@ -149,6 +149,10 @@ Reading it top to bottom:
   all `1`) multiplies each angle first, for a source whose rotation negates some
   of its angles: CARLA and OpenCOOD build `Rz(yaw) Ry(-pitch) Rx(-roll)`, so the
   OPV2V and V2XSet manifests say `signs: [-1, -1, 1]` (conventions OPV-6).
+  A pose stored as one 4×4 matrix is `matrix: {field: lidar_pose, shape: 4x4}`
+  in place of `translation` and `rotation` (V2V4Real). It is checked as a rigid
+  transform: last row `0 0 0 1`, rotation orthonormal with determinant +1, each
+  within 1e-4.
 - `sensors` reads one calibration file per sensor. The extrinsic is a 4×4
   matrix (`matrix: {field: extrinsic, shape: 4x4}`) or a translation plus a
   rotation. `direction` says which way the matrix goes. The first matching

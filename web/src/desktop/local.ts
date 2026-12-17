@@ -29,6 +29,7 @@ import type {
   SubmitOptions,
 } from "./runPlan";
 import { apiBase } from "../api/client";
+import { invokeTauri, newRequestId } from "./clusterDatasets";
 
 interface SessionPayload {
   origin: string;
@@ -89,6 +90,10 @@ export interface AppPersistentState {
   last_theme?: string;
   recent_roots: string[];
   welcome_card_dismissed?: boolean;
+  /** Settings → Viewer → Point size: 1–4 px a view starts with (default 2). */
+  viewer_point_size?: number;
+  /** Settings → Viewer → Camera view; absent = the last used view. */
+  default_viewpoint?: string | null;
 }
 
 export interface ViewerPreferences {
@@ -102,6 +107,9 @@ export interface ViewerPreferences {
   buffer_target_seconds?: number;
   client_memory_limit_bytes?: number;
   show_stream_stats?: boolean;
+  /** Settings → Viewer display defaults; Settings in the viewer window may write them. */
+  viewer_point_size?: number;
+  default_viewpoint?: string | null;
 }
 
 export function hasDesktopController(): boolean {
@@ -171,18 +179,6 @@ export async function updatePersistentState(patch: Record<string, unknown>): Pro
   if (hasDesktopController()) {
     await controllerPost("/state", patch);
   }
-}
-
-export async function isRemoteEnabled(): Promise<boolean> {
-  if (isTauriEnvironment()) {
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      return await invoke<boolean>("is_remote_enabled");
-    } catch {
-      return false;
-    }
-  }
-  return false;
 }
 
 /** Hosts from the user's ~/.ssh/config (aliases only, no secrets). */
@@ -271,19 +267,22 @@ export async function deleteServerProfile(id: string): Promise<void> {
  * partitions/GPUs, environment, scratch). Each step is time-bounded in Rust.
  */
 /**
- * Describes one folder inside a server's data folder (metadata only), over the
- * same reused SSH connection as the rest of the HPC workspace.
+ * Describes one folder inside a server's data folder (metadata only, one level),
+ * over the same reused SSH connection as the rest of the HPC workspace.
+ * `requestId` names the request for `cancel_cluster_command` and its
+ * `cluster-command-progress` events. Goes through the cluster datasets invoke
+ * seam, so component tests answer it with `_setInvokeForTesting`.
  */
 export async function remoteScan(
   profileId: string,
   root: string,
   path: string,
+  requestId: string = newRequestId(),
 ): Promise<ScanDocument> {
   if (!isTauriEnvironment()) {
     throw new Error("Browsing a cluster's folders is only available in the desktop app.");
   }
-  const { invoke } = await import("@tauri-apps/api/core");
-  return await invoke<ScanDocument>("remote_scan", { profileId, root, path });
+  return await invokeTauri<ScanDocument>("remote_scan", { profileId, root, path, requestId });
 }
 
 export async function testServerConnection(entry: ServerEntry): Promise<DetectionReport> {
@@ -719,27 +718,6 @@ export async function getDatasetScenes(): Promise<DatasetSceneList | null> {
   }
   const body = await controllerGet<{ dataset: DatasetSceneList | null }>("/dataset-scenes");
   return body.dataset && Array.isArray(body.dataset.scenes) ? body.dataset : null;
-}
-
-/** The Slurm job serving a cluster dataset's viewer, or null for a local scene. */
-export interface ViewerJob {
-  job_id: number | null;
-  status: string;
-  state?: string | null;
-  time_left?: string | null;
-  time_left_seconds?: number | null;
-}
-
-export async function getViewerJob(): Promise<ViewerJob | null> {
-  if (isTauriEnvironment() && isViewerWindow()) {
-    const body = await viewerInvoke<{ session: ViewerJob | null }>("viewer_get_job");
-    return body.session ?? null;
-  }
-  if (!hasDesktopController()) {
-    return null;
-  }
-  const body = await controllerGet<{ session: ViewerJob | null }>("/viewer-session");
-  return body.session ?? null;
 }
 
 /** Name the viewer window after the scene it shows. */

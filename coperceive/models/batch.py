@@ -247,8 +247,13 @@ def provenance_json(
     perturbation: Mapping[str, object] | None = None,
     eval_protocol: str | None = None,
     plugin_python: Path | None = None,
+    eval_noise: str | None = None,
+    trained_with_noise: Mapping[str, object] | None = None,
+    trained_with_noise_reported: bool = False,
 ) -> dict[str, object]:
-    """Every key of spec §Provenance (``plugin_python`` only when it was given)."""
+    """Every key of spec §Provenance (``plugin_python`` only when it was given;
+    ``eval_noise`` and ``trained_with_noise`` only when the child reported them, the
+    latter possibly as null)."""
     body: dict[str, object] = {
         "checkpoint": checkpoint.as_json() if checkpoint is not None else None,
         "plugin": manifest.name,
@@ -279,6 +284,12 @@ def provenance_json(
         body["perturbation"] = dict(perturbation)
     if eval_protocol is not None:
         body["eval_protocol"] = eval_protocol
+    if eval_noise is not None:
+        body["eval_noise"] = eval_noise
+    if trained_with_noise_reported or trained_with_noise is not None:
+        body["trained_with_noise"] = (
+            dict(trained_with_noise) if trained_with_noise is not None else None
+        )
     if plugin_python is not None:
         body["plugin_python"] = str(plugin_python)
     return body
@@ -388,6 +399,8 @@ class _SceneRun:
         self.inputs: dict[str, InputFile] = {}
         self.frames = 0
         self.timings: dict[str, float] = {}
+        # Only the keys the child's configured carried: eval_noise, trained_with_noise.
+        self.noise: dict[str, object] = {}
 
 
 def run_batch(
@@ -461,8 +474,12 @@ def run_batch(
     # on disk (re-hashed only when size or mtime changed), never trusted from run.json.
     checkpoint: CheckpointInfo | None = None
     environment: Mapping[str, str] = {}
+    # eval_noise / trained_with_noise as last reported, present only when reported. A run
+    # that starts no child keeps what the stored run recorded for the same checkpoint.
+    noise: dict[str, object] = {}
     if cache is not None and options.cache:
         checkpoint, environment = _verified_environment(stored)
+        noise = _restored_noise(stored, checkpoint)
     git_commit: str | None = None
     next_frame_id = 1
     device = "cuda:0" if env.get("CUDA_VISIBLE_DEVICES") else "cpu"
@@ -491,6 +508,9 @@ def run_batch(
             perturbation=None if options.perturbation is None else options.perturbation.to_json(),
             eval_protocol=options.eval_protocol,
             plugin_python=options.plugin_python,
+            eval_noise=cast("str | None", noise.get("eval_noise")),
+            trained_with_noise=cast("Mapping[str, object] | None", noise.get("trained_with_noise")),
+            trained_with_noise_reported="trained_with_noise" in noise,
         )
         return run_meta_for(
             manifest, spec, run_id=run_id, created_utc=created_utc, provenance=provenance
@@ -550,9 +570,12 @@ def run_batch(
                 )
                 environment = child.hello.environment
                 git_commit = child.hello.git_commit
+                restored_md5 = checkpoint.md5 if checkpoint is not None else None
                 checkpoint = _check_hello_checkpoint(
                     child, checkpoint, expected=declared_checkpoint
                 )
+                if checkpoint is None or checkpoint.md5 != restored_md5:
+                    noise = {}  # what the stored run recorded is not this checkpoint's
                 hit = lookup(scene)
             meta = meta_now("complete", None)
             if hit is not None:
@@ -594,10 +617,15 @@ def run_batch(
                     prefix = "" if exc.reason.startswith("timeout") else "plugin_error: "
                     reason = prefix + exc.reason
                 continue
+            finally:
+                noise.update(run.noise)  # set at configured, kept even if the scene fails
             counters["frames"] += run.frames
             next_frame_id += run.frames
             for key, value in run.timings.items():
                 reported[key] = reported.get(key, 0.0) + value
+            # Rebuilt so this scene's run.json already carries what the child reported at
+            # configured: if the parent dies before the final write, a cached rerun can restore it.
+            meta = meta_now("complete", None)
             validate_boxes(scene, meta, run.rows)
             # A finished scene gets a boxes.parquet even when the model found nothing
             # in it, so its ground truth counts (docs/eval-spec.md A.0).
@@ -832,6 +860,38 @@ def _verified_environment(
     return info, environment
 
 
+def _restored_noise(
+    provenance: Mapping[str, object] | None, checkpoint: CheckpointInfo | None
+) -> dict[str, object]:
+    """``eval_noise`` and ``trained_with_noise`` from the stored run, only while the
+    checkpoint on disk still hashes to the digest that run recorded; never invented."""
+    if provenance is None or checkpoint is None:
+        return {}
+    previous = provenance.get("checkpoint")
+    if not isinstance(previous, Mapping):
+        return {}
+    if cast(Mapping[str, object], previous).get("md5") != checkpoint.md5:
+        return {}
+    out: dict[str, object] = {}
+    eval_noise = provenance.get("eval_noise")
+    if isinstance(eval_noise, str):
+        out["eval_noise"] = eval_noise
+    if "trained_with_noise" in provenance:
+        trained = provenance["trained_with_noise"]
+        if trained is None:
+            out["trained_with_noise"] = None
+        elif isinstance(trained, Mapping):
+            values = cast(Mapping[object, object], trained)
+            flat = {
+                key: value
+                for key, value in values.items()
+                if isinstance(key, str) and isinstance(value, (bool, int, float, str))
+            }
+            if len(flat) == len(values):
+                out["trained_with_noise"] = flat
+    return out
+
+
 def _check_hello_checkpoint(
     child: PluginProcess, previous: CheckpointInfo | None, *, expected: str | None = None
 ) -> CheckpointInfo | None:
@@ -923,6 +983,11 @@ def _run_scene(
     if not isinstance(answer, Configured):
         raise _Stop(f"plugin_error: expected configured, got {type(answer).__name__}")
     out.timings = dict(answer.timings)
+    if answer.eval_noise is not None:
+        out.noise["eval_noise"] = answer.eval_noise
+    if answer.trained_with_noise_reported or answer.trained_with_noise is not None:
+        noise = answer.trained_with_noise
+        out.noise["trained_with_noise"] = dict(noise) if noise is not None else None
     frame_id = first_id
     for time_us in samples:
         frame, files = build_frame(

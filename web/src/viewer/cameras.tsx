@@ -3,6 +3,7 @@ import PanelState from "../desktop/PanelState";
 import { PANEL_DEFINITIONS } from "../desktop/panelStates";
 import { apiBase, authHeaders, errorDetail } from "../api/client";
 import type { FrameCache } from "./cache";
+import { agentInk, type AgentInks } from "./agentPalette";
 import { IconImage } from "./controls";
 import { cameraKey, type FrameBox, type FrameFrustum, type FrameSensor } from "./types";
 import { projectToImage, type Pinhole } from "./project";
@@ -10,11 +11,6 @@ import { stripAgents } from "./sceneStats";
 import type { CameraStripMode } from "./cameraStripSetting";
 
 type Cloud = { agentId: string; xyz: Float32Array };
-
-const INK: Record<string, string> = {
-  vehicle: "#F58A1F",
-  uav: "#3C8DFF",
-};
 
 const STRIP_WIDTH = 640;
 /** Width of the previews a cluster dataset can prepare (docs/datasets/cluster-datasets.md). */
@@ -111,10 +107,6 @@ function decodeBitmap(buffer: ArrayBuffer, type: string, width: number): Promise
 const bitmaps = new Map<string, ImageBitmap>();
 const missing = new Set<string>();
 const inflight = new Map<string, Promise<ImageBitmap | null>>();
-
-function colorFor(agentType: string): string {
-  return INK[agentType] ?? "#b7b1a6";
-}
 
 function rememberBitmap(key: string, bitmap: ImageBitmap): ImageBitmap {
   const existing = bitmaps.get(key);
@@ -271,7 +263,7 @@ function drawOverlay(
   camera: Pinhole,
   boxes: FrameBox[],
   clouds: Cloud[],
-  types: Map<string, string>,
+  inks: AgentInks,
   hidden: Record<string, boolean>,
   showBoxes: boolean,
   showLidar: boolean,
@@ -313,7 +305,7 @@ function drawOverlay(
       if (hidden[box.agent_id] || !Array.isArray(box.lines)) {
         continue;
       }
-      ctx.strokeStyle = colorFor(types.get(box.agent_id) ?? "");
+      ctx.strokeStyle = agentInk(inks, box.agent_id).css;
       ctx.beginPath();
       for (let index = 0; index + 5 < box.lines.length; index += 6) {
         const start = projectToImage(
@@ -386,7 +378,7 @@ function CameraPanel({
   bitmap,
   boxes,
   clouds,
-  types,
+  inks,
   hidden,
   showBoxes,
   showLidar,
@@ -400,7 +392,7 @@ function CameraPanel({
   missingText: string;
   boxes: FrameBox[];
   clouds: Cloud[];
-  types: Map<string, string>;
+  inks: AgentInks;
   hidden: Record<string, boolean>;
   showBoxes: boolean;
   showLidar: boolean;
@@ -416,14 +408,14 @@ function CameraPanel({
     let paintFrame = 0;
     paintFrame = window.requestAnimationFrame(() => {
       paintFrame = 0;
-      drawOverlay(canvas, bitmap, model, boxes, clouds, types, hidden, showBoxes, showLidar);
+      drawOverlay(canvas, bitmap, model, boxes, clouds, inks, hidden, showBoxes, showLidar);
     });
     return () => {
       if (paintFrame !== 0) {
         window.cancelAnimationFrame(paintFrame);
       }
     };
-  }, [camera, boxes, clouds, types, hidden, showBoxes, showLidar, bitmap, model]);
+  }, [camera, boxes, clouds, inks, hidden, showBoxes, showLidar, bitmap, model]);
 
   const label = `${camera.sensor_id} · ${agentLabel}`;
   return (
@@ -617,7 +609,7 @@ export default function CameraStrip({
   timeUs,
   nextTimeUs,
   frustums,
-  types,
+  inks,
   names,
   open,
   onToggleOpen,
@@ -641,7 +633,8 @@ export default function CameraStrip({
   timeUs: number;
   nextTimeUs: number | null;
   frustums: FrameFrustum[];
-  types: Map<string, string>;
+  /** The scene's agent colours (agentPalette.ts): the group swatch and edge. */
+  inks: AgentInks;
   /** `agent_id -> display name`; an agent missing here is labelled by its id. */
   names: Map<string, string>;
   /** Collapsed strips render no thumbnails and request nothing. */
@@ -825,7 +818,7 @@ export default function CameraStrip({
             <div
               key={group.agentId}
               className="cam-group"
-              style={{ ["--agent" as string]: colorFor(types.get(group.agentId) ?? "") }}
+              style={{ ["--agent" as string]: agentInk(inks, group.agentId).css }}
             >
               {filmstrip ? null : (
               <div className="cam-group-head">
@@ -909,7 +902,7 @@ export function CameraSplit({
   camera,
   boxes,
   pointSensors,
-  types,
+  inks,
   names,
   hidden,
   cacheRef,
@@ -925,7 +918,8 @@ export function CameraSplit({
   camera: FrameFrustum;
   boxes: FrameBox[];
   pointSensors: FrameSensor[];
-  types: Map<string, string>;
+  /** The scene's agent colours (agentPalette.ts): projected box strokes. */
+  inks: AgentInks;
   names: Map<string, string>;
   hidden: Record<string, boolean>;
   cacheRef: RefObject<FrameCache>;
@@ -1028,7 +1022,7 @@ export function CameraSplit({
           bitmap={shown ? shown.bitmap : undefined}
           boxes={shown?.boxes ?? []}
           clouds={shown && cloudTime === shown.timeUs ? clouds : []}
-          types={types}
+          inks={inks}
           hidden={hidden}
           showBoxes={showBoxes}
           showLidar={showLidar}

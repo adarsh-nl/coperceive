@@ -113,6 +113,80 @@ def matrix_to_se3(values: object, *, shape: str, column_major: bool = False) -> 
     return SE3.from_matrix(rotation, translation)
 
 
+# How far a pose matrix may stray from a rigid transform: each entry of R·Rᵀ − I, the
+# determinant's distance from +1 and each entry of the last row's distance from 0 0 0 1.
+# The V2V4Real test split's pose matrices are up to 1.5e-6 from rigid (|R·Rᵀ − I| and
+# |det − 1|, all 294 records of one scenario, 2026-12-02); 1e-4 leaves a wide margin for
+# that and still refuses a scale or shear of 0.01 %.
+RIGID_TOLERANCE = 1e-4
+
+
+def rigid_matrix_to_se3(values: object, *, column_major: bool = False) -> SE3:
+    """Decode a nested 4×4 rigid transform: rotation upper-left 3×3, translation last column.
+
+    Refused: anything that is not four rows of four numbers (a flat six-value
+    ``[x, y, z, roll, yaw, pitch]`` list is named as such; nested values inside a row are
+    refused), a last row other than
+    ``0 0 0 1``, and a rotation block that is not orthonormal with determinant +1, each
+    within :data:`RIGID_TOLERANCE`.
+    """
+    if isinstance(values, (list, tuple)):
+        items = cast("list[object] | tuple[object, ...]", values)
+        if len(items) == 6 and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) for v in items
+        ):
+            raise RotationError(
+                "is a flat list of 6 numbers, not a 4x4 matrix; a six-value "
+                "[x, y, z, roll, yaw, pitch] pose is not read here"
+            )
+    shape_ok = isinstance(values, (list, tuple)) and len(values) == 4  # type: ignore[arg-type]
+    if shape_ok:
+        for row in cast("list[object]", values):
+            if not isinstance(row, (list, tuple)) or len(row) != 4:  # type: ignore[arg-type]
+                shape_ok = False
+            elif any(isinstance(v, (list, tuple)) for v in cast("list[object]", row)):
+                shape_ok = False
+    if not shape_ok:
+        raise RotationError("must be a 4x4 matrix: four rows of four numbers")
+    flat = _flatten(cast(object, values))
+    if len(flat) != 16:
+        raise RotationError("must be a 4x4 matrix: four rows of four numbers")
+    grid = [[flat[r * 4 + c] for c in range(4)] for r in range(4)]
+    if column_major:
+        grid = [[grid[c][r] for c in range(4)] for r in range(4)]
+    if any(not math.isfinite(v) for v in flat):
+        raise RotationError("matrix entries must be finite")
+    last = max(abs(v - w) for v, w in zip(grid[3], (0.0, 0.0, 0.0, 1.0), strict=True))
+    if last > RIGID_TOLERANCE:
+        raise RotationError("matrix 4x4 last row must be 0 0 0 1")
+    r: Rows3 = (
+        (grid[0][0], grid[0][1], grid[0][2]),
+        (grid[1][0], grid[1][1], grid[1][2]),
+        (grid[2][0], grid[2][1], grid[2][2]),
+    )
+    off = max(
+        abs(sum(r[i][k] * r[j][k] for k in range(3)) - (1.0 if i == j else 0.0))
+        for i in range(3)
+        for j in range(3)
+    )
+    if off > RIGID_TOLERANCE:
+        raise RotationError(
+            f"the rotation block is not orthonormal (largest |R·Rᵀ − I| entry {off:.3g}, "
+            f"tolerance {RIGID_TOLERANCE:g})"
+        )
+    det = _det(r)
+    if abs(det - 1.0) > RIGID_TOLERANCE:
+        raise RotationError(
+            f"the rotation block has determinant {det:.6g}, not +1 (tolerance {RIGID_TOLERANCE:g})"
+        )
+    pose = SE3.from_matrix(r, (grid[0][3], grid[1][3], grid[2][3]))
+    # Six-digit entries leave the quaternion a few 1e-6 off unit length: normalise it.
+    norm = math.sqrt(pose.qw**2 + pose.qx**2 + pose.qy**2 + pose.qz**2)
+    return SE3(
+        pose.qw / norm, pose.qx / norm, pose.qy / norm, pose.qz / norm, pose.tx, pose.ty, pose.tz
+    )
+
+
 def _flatten(values: object) -> list[float]:
     if isinstance(values, (list, tuple)):
         out: list[float] = []

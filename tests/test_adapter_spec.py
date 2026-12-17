@@ -30,6 +30,8 @@ def test_griffin_manifest_loads() -> None:
     assert [agent.id for agent in spec.agents.fixed] == ["vehicle", "drone"]
     assert spec.agents.fixed[1].type.value == "uav"
     assert spec.conventions.body_axes == "FLU"
+    assert spec.streams.poses.matrix is None
+    assert spec.streams.poses.rotation is not None
     assert spec.streams.poses.rotation.euler is not None
     assert spec.streams.poses.rotation.euler.order == "zyx"
     assert spec.streams.boxes is not None
@@ -80,6 +82,32 @@ def test_rotation_needs_exactly_one_encoding(tmp_path: Path) -> None:
     payload = _griffin()
     payload["streams"]["poses"]["rotation"]["quaternion"] = {"fields": ["a", "b", "c", "d"]}  # type: ignore[index]
     with pytest.raises(SpecError, match=r"streams\.poses\.rotation: exactly one"):
+        load_manifest(_write(tmp_path, payload))
+
+
+def test_v2v4real_reads_the_pose_as_one_4x4_matrix() -> None:
+    poses = load_manifest(builtin_manifest_path("v2v4real")).streams.poses
+    assert poses.matrix is not None
+    assert (poses.matrix.field, poses.matrix.shape, poses.matrix.column_major) == (
+        "lidar_pose",
+        "4x4",
+        False,
+    )
+    assert poses.translation is None and poses.rotation is None
+
+
+def test_pose_matrix_replaces_translation_and_rotation(tmp_path: Path) -> None:
+    payload = _griffin()
+    poses = payload["streams"]["poses"]  # type: ignore[index]
+    poses["matrix"] = {"field": "pose", "shape": "4x4"}  # type: ignore[index]
+    with pytest.raises(SpecError, match=r"streams\.poses: matrix replaces translation"):
+        load_manifest(_write(tmp_path, payload))
+    del poses["translation"], poses["rotation"]  # type: ignore[attr-defined]
+    assert load_manifest(_write(tmp_path, payload)).streams.poses.matrix is not None
+    poses["matrix"] = {"field": "pose", "shape": "3x4"}  # type: ignore[index]
+    with pytest.raises(
+        SpecError, match=r"streams\.poses\.matrix\.shape: a pose matrix must be 4x4"
+    ):
         load_manifest(_write(tmp_path, payload))
 
 

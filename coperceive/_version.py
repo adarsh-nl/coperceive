@@ -14,8 +14,6 @@ An editable install records the version at install time: after a bump in
 
 from __future__ import annotations
 
-import tomllib
-from importlib import metadata
 from pathlib import Path
 
 DISTRIBUTION = "coperceive"
@@ -24,6 +22,8 @@ UNKNOWN = "0+unknown"
 
 def _from_pyproject(root: Path) -> str | None:
     """``[project] version`` of ``root/pyproject.toml`` when that project is coperceive."""
+    import tomllib
+
     try:
         data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
@@ -40,6 +40,8 @@ def _from_pyproject(root: Path) -> str | None:
 def version() -> str:
     """The installed distribution's version, else the checkout's ``pyproject.toml``, else
     ``0+unknown``."""
+    from importlib import metadata  # loaded here: it costs seconds on a network file system
+
     try:
         return metadata.version(DISTRIBUTION)
     except metadata.PackageNotFoundError:

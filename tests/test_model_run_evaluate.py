@@ -296,6 +296,8 @@ def test_a_bad_eval_config_is_refused_before_a_job_is_written_or_submitted(
         raise AssertionError("sbatch must not be called")
 
     monkeypatch.setattr(slurm, "submit", no_submit)
+    # commands.py binds `submit` at import; patch the name it calls too.
+    monkeypatch.setattr(commands, "submit", no_submit)
     out = tmp_path / "predictions"
     argv = _run(scenes, out, "r1", "--evaluate", "--eval-config", str(tmp_path / "missing.yaml"))
     assert _code([*argv, *_slurm(tmp_path), "--submit"]) == 1

@@ -177,11 +177,24 @@ case "$*" in
         ;;
 esac
 
+# The version-check aliases `cluster-a-same`, `cluster-a-older` and
+# `cluster-a-garbled` answer like cluster-a except for coperceive's version
+# (the Rust tests compare it with an app version of 0.1.3).
+capabilities_reply() {
+    # $1: the version `capabilities` reports; $2: the first line of `--version`.
+    printf '{"schema": "coperceive-capabilities-1", "version": "%s", "capabilities": ["cluster-datasets-2", "cluster-datasets-3", "cluster-datasets-4", "cluster-datasets-5"]}\n' "$1"
+    printf 'VERSION=%s\n' "$2"
+}
+
 case "${remote}" in
     *"coperceive --version"*)
         case "${all_args}" in
+            *cluster-a-same*) echo "coperceive 0.1.3" ;;
+            *cluster-a-older*) echo "coperceive 0.1.1" ;;
             *cluster-a*) echo "coperceive 0.4.0" ;;
             *cluster-b*) echo "coperceive 0.4.1" ;;
+            # cluster-save-gone: cluster-save after its coperceive was removed.
+            *cluster-save-gone*) ;;
             *cluster-save*) echo "coperceive 0.0.0" ;;
             *) echo "coperceive 0.0.0" ;;
         esac
@@ -288,10 +301,16 @@ EOF
         exit 0
         ;;
     *"coperceive-check:capabilities"*)
+        # The probe script's output: the capabilities line (these builds have
+        # no install block and run a bare command or an interpreter outside
+        # this fake, so no LOCATION lines), then the --version line.
         case "${all_args}" in
-            *cluster-a*|*cluster-b*|*cluster-save*)
-                echo '{"schema": "coperceive-capabilities-1", "version": "0.1.0", "capabilities": ["cluster-datasets-2", "cluster-datasets-3", "cluster-datasets-4", "cluster-datasets-5"]}'
-                ;;
+            *cluster-a-same*) capabilities_reply 0.1.3 "coperceive 0.1.3" ;;
+            *cluster-a-older*) capabilities_reply 0.1.1 "coperceive 0.1.1" ;;
+            *cluster-a-garbled*) capabilities_reply garbled "coperceive: error: unreadable version" ;;
+            *cluster-a*) capabilities_reply 0.4.0 "coperceive 0.4.0" ;;
+            *cluster-b*) capabilities_reply 0.4.1 "coperceive 0.4.1" ;;
+            *cluster-save*) capabilities_reply 0.0.0 "coperceive 0.0.0" ;;
             *) exit 127 ;;
         esac
         exit 0
@@ -300,6 +319,7 @@ EOF
         case "${all_args}" in
             *cluster-a*) echo "coperceive 0.4.0" ;;
             *cluster-b*) echo "coperceive 0.4.1" ;;
+            *cluster-save-gone*) exit 1 ;;
             *cluster-save*) echo "coperceive 0.0.0" ;;
             *) exit 1 ;;
         esac
@@ -415,11 +435,92 @@ esac
 # (depth/entries/time) are exercised by the Rust and Python unit tests; here the
 # fake answers with the same JSON shape, including one truncated listing and one
 # refused path so the UI's plain-language messages are covered end to end.
+#
+# Targets are matched on `--root R --path P`, so the depth-limited scan, the
+# old-build `--depth 1` listing and the one-level `--shallow --progress-json`
+# listing all get the same document. With `--progress-json` it arrives as the
+# NDJSON envelope of coperceive/progress_json.py: `started`, `listing`, then one
+# `result` line. Test-only targets under `--root /data/scenes`: `--path slow`
+# (start-up lines 0.3 s apart, then a listing), `--path stuck` (started, then
+# silence); `--root /data/old` is a build without `--shallow`/`--progress-json`.
+scan_reply() {
+    # $1: exit code; the document on stdin.
+    local document listing_path
+    document="$(cat)"
+    if [[ "${remote}" == *"--progress-json"* ]]; then
+        listing_path="$(printf '%s\n' "${document}" | sed -n 's/^  "path": "\(.*\)",$/\1/p' | head -n 1)"
+        printf '%s\n' '{"schema":"coperceive-progress-1","event":"started"}'
+        printf '{"schema":"coperceive-progress-1","event":"listing","path":"%s"}\n' "${listing_path}"
+        printf '{"schema":"coperceive-progress-1","event":"result","document":%s}\n' \
+            "$(printf '%s' "${document}" | tr -d '\n')"
+    else
+        printf '%s\n' "${document}"
+    fi
+    exit "$1"
+}
+
 case "${remote}" in
     *"coperceive remote scan"*)
         case "${remote}" in
+            *"--root /data/old"*"--progress-json"*|*"--root /data/old"*"--shallow"*)
+                echo "usage: coperceive [-h] [--version] {schema,serve,dataset,remote} ..." >&2
+                echo "coperceive: error: unrecognized arguments: --shallow --progress-json" >&2
+                exit 2
+                ;;
+            *"--root /data/old"*)
+                scan_reply 0 <<'JSON'
+{
+  "status": "ok",
+  "root": "/data/old",
+  "path": "/data/old",
+  "relative_path": ".",
+  "depth": 1,
+  "timeout_s": 10.0,
+  "max_entries": 200,
+  "max_total": 2000,
+  "elapsed_ms": 2.0,
+  "truncated": false,
+  "truncated_reason": null,
+  "folder_count": 2,
+  "scene_count": 0,
+  "dataset_count": 0,
+  "folders": [
+    {"path": ".", "depth": 0, "is_scene": false, "scene_id": null, "dataset": false,
+     "scene_count": 0, "has_manifest": false, "has_complete": false,
+     "subfolder_count": 1, "file_count": 0},
+    {"path": "raw", "depth": 1, "is_scene": false, "scene_id": null, "dataset": false,
+     "scene_count": 0, "has_manifest": false, "has_complete": false,
+     "subfolder_count": 0, "file_count": 2}
+  ],
+  "scenes": [],
+  "datasets": [],
+  "skipped": []
+}
+JSON
+                ;;
+            *"--root /data/scenes"*"--path stuck"*)
+                if [[ "${remote}" == *"--progress-json"* ]]; then
+                    printf '%s\n' '{"schema":"coperceive-progress-1","event":"started"}'
+                fi
+                exec sleep 600
+                ;;
+            *"--root /data/scenes"*"--path slow"*)
+                if [[ "${remote}" == *"--progress-json"* ]]; then
+                    printf '%s\n' '{"schema":"coperceive-progress-1","event":"started"}'
+                    for elapsed in 5 10 15; do
+                        sleep 0.3
+                        printf '{"schema":"coperceive-progress-1","event":"loading","elapsed_s":%s}\n' "${elapsed}"
+                    done
+                    printf '%s\n' '{"schema":"coperceive-progress-1","event":"listing","path":"/data/scenes/slow"}'
+                    printf '%s\n' '{"schema":"coperceive-progress-1","event":"result","document":{"status":"ok","root":"/data/scenes","path":"/data/scenes/slow","relative_path":"slow","depth":0,"folder_count":1,"folders":[{"path":"slow","depth":0,"counted":true}],"scenes":[],"datasets":[],"skipped":[]}}'
+                    exit 0
+                fi
+                sleep 1
+                printf '%s\n' '{"status":"ok","root":"/data/scenes","path":"/data/scenes/slow","relative_path":"slow","depth":1,"folder_count":1,"folders":[{"path":"slow","depth":0}],"scenes":[],"datasets":[],"skipped":[]}'
+                exit 0
+                ;;
             *"coperceive remote scan"*"--root /data/files"*)
-                cat <<'JSON'
+                scan_reply 0 <<'JSON'
 {
   "status": "ok",
   "root": "/data/files",
@@ -448,10 +549,9 @@ case "${remote}" in
   "skipped": []
 }
 JSON
-                exit 0
                 ;;
             *"--root /data/scenes"*"--path linked"*)
-                cat <<'JSON'
+                scan_reply 0 <<'JSON'
 {
   "status": "ok",
   "root": "/data/scenes",
@@ -480,10 +580,9 @@ JSON
   "skipped": []
 }
 JSON
-                exit 0
                 ;;
             *"--root /data/scenes"*"--path datasets"*)
-                cat <<'JSON'
+                scan_reply 0 <<'JSON'
 {
   "status": "ok",
   "root": "/data/scenes",
@@ -521,16 +620,14 @@ JSON
   "skipped": [{"path": "datasets/camera-link", "reason": "symlink target is outside the data root"}]
 }
 JSON
-                exit 0
                 ;;
             *"--root /data/scenes"*"--path escape-link"*)
-                cat <<'JSON'
+                scan_reply 1 <<'JSON'
 {"status": "error", "error": "the path is a symlink that points outside the data root: /data/scenes/escape-link -> /etc"}
 JSON
-                exit 1
                 ;;
             *"--root /data/scenes"*"--path loose-folder"*)
-                cat <<'JSON'
+                scan_reply 0 <<'JSON'
 {
   "status": "ok",
   "root": "/data/scenes",
@@ -556,14 +653,14 @@ JSON
   "skipped": []
 }
 JSON
-                exit 0
                 ;;
             *"escape"*)
-                printf '{"status": "error", "error": "the path is outside the data root: /etc"}'
-                exit 1
+                scan_reply 1 <<'JSON'
+{"status": "error", "error": "the path is outside the data root: /etc"}
+JSON
                 ;;
             *"--root /data/scenes"*)
-                cat <<'JSON'
+                scan_reply 0 <<'JSON'
 {
   "status": "ok",
   "root": "/data/scenes",
@@ -598,7 +695,6 @@ JSON
   "skipped": []
 }
 JSON
-                exit 0
                 ;;
         esac
         echo "fake_ssh: unsupported scan target: ${remote}" >&2

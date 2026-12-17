@@ -16,16 +16,24 @@ import {
   showCameraImage,
   toggleFrustumImages,
   toggleOneFrustumImage,
-  systemTheme,
-  setThemeOverride,
   type Appearance,
 } from "./appearance";
+import { AGENT_FALLBACK, AGENT_PALETTE, agentColors, agentInk, agentOrder, type AgentInks } from "./agentPalette";
 import { BLOOM_LAYER, createBloom, enableBloom, type BloomRig } from "./bloom";
 import CameraStrip, { CameraSplit, loadImage } from "./cameras";
 import { createFrameCache, isAbortError, type FrameCache } from "./cache";
 import { EyeToggle, IconMoon, IconSun, Menu, Segmented, Slider, SwatchToggle } from "./controls";
 import { otherSeenLabel, seenDash, seenKind, type SeenKind } from "./seenBy";
 import { effectiveCinemaDrift, useViewerStyle, VIEWER_STYLE_TOKENS, type ViewerStyle } from "./viewerStyle";
+import { isViewpoint, startViewpoint, useViewerDefaults } from "./viewerDefaults";
+import {
+  initialThemeChoice,
+  resolveThemeChoice,
+  saveThemeChoice,
+  subscribeThemeChoice,
+  systemPrefersDark,
+  type ThemeChoice,
+} from "./themeSetting";
 import { createImagePlane, disposeImageTextures, FRUSTUM_DEPTH, FRUSTUM_TEXTURE, textureForBitmap } from "./frustumImages";
 import { boxCenter, followPick, type PickRecord } from "./inspect";
 import { pickFromObject, syncFrustumPicks, syncPicks } from "./picks";
@@ -33,7 +41,6 @@ import { Inspector, Radar, SceneCard } from "./SidePanel";
 import ExportDialog from "./ExportDialog";
 import {
   getDatasetScenes,
-  getViewerJob,
   hasDesktopController,
   openFolderDialog,
   pickSavePath,
@@ -42,7 +49,6 @@ import {
   setViewerTitle,
   saveExportedFile,
   updatePersistentState,
-  type ViewerJob,
 } from "../desktop/local";
 import { getRevealLabel, getModifierKey } from "../desktop/platform";
 import PaperExportPanel from "./PaperExportPanel";
@@ -144,7 +150,6 @@ import {
   isSummary,
   type FrameBox,
   type FrameDocument,
-  type FrameFrustum,
   type Pose,
   type SceneSummary,
   agentLabels,
@@ -152,14 +157,11 @@ import {
 import {
   applyGoal,
   approachGoal,
-  birdGoal,
-  cameraGoal,
-  chaseGoal,
-  droneGoal,
   orbitGoal,
   type CameraGoal,
   type Viewpoint,
 } from "./viewpoints";
+import { PoseLog, agentPose, goalFor, holdNote } from "./viewGoals";
 
 type Stage = {
   points: THREE.Points;
@@ -281,26 +283,6 @@ function toggleIn<T>(set: ReadonlySet<T>, item: T): Set<T> {
   return next;
 }
 
-const COLORS: Record<string, number> = {
-  vehicle: 0xf58a1f,
-  uav: 0x3c8dff,
-};
-
-const AGENT_INK: Record<string, string> = {
-  vehicle: "#F58A1F",
-  uav: "#3C8DFF",
-  infrastructure: "#b7b1a6",
-  other: "#b7b1a6",
-};
-/** Legend words per agent type, in legend order; only the types present in the scene are shown. */
-const LEGEND_ORDER = ["vehicle", "uav", "infrastructure", "other"] as const;
-const LEGEND_LABELS: Record<string, string> = {
-  vehicle: "Vehicle",
-  uav: "Drone",
-  infrastructure: "RSU",
-  other: "Agent",
-};
-
 const EXPORT_SIZES = [
   { id: "640x360", width: 640, height: 360, label: "640×360" },
   { id: "960x540", width: 960, height: 540, label: "960×540" },
@@ -342,8 +324,9 @@ const PLAY_GRACE_MS = 1000;
 /** How often the optional streaming stats line re-reads the cache and frame timings. */
 const STREAM_STATS_INTERVAL_MS = 500;
 
-function colorFor(agentType: string): number {
-  return COLORS[agentType] ?? 0xb7b1a6;
+/** The agent's colour for THREE (agentPalette.ts); an agent outside the scene's set is the fallback grey. */
+function colorFor(inks: AgentInks, agentId: string): number {
+  return agentInk(inks, agentId).hex;
 }
 
 function fadingGrid(): THREE.LineSegments {
@@ -612,65 +595,6 @@ function replaceColored(geometry: THREE.BufferGeometry, positions: Float32Array,
   geometry.computeBoundingSphere();
 }
 
-function agentPose(frame: FrameDocument, types: Map<string, string>, agentType: string): Pose | null {
-  for (const agent of frame.agents) {
-    if (types.get(agent.agent_id) === agentType && isPose(agent.pose)) {
-      return agent.pose;
-    }
-  }
-  return null;
-}
-
-function frustumFor(frame: FrameDocument, key: string): FrameFrustum | null {
-  for (const frustum of frame.frustums) {
-    if (cameraKey(frustum.agent_id, frustum.sensor_id) === key && isPose(frustum.pose)) {
-      return frustum;
-    }
-  }
-  return null;
-}
-
-function holdNote(mode: Viewpoint, frame: FrameDocument, types: Map<string, string>, key: string): string {
-  if (mode === "chase" && !agentPose(frame, types, "vehicle")) {
-    return " No vehicle pose at this sample, so chase is holding.";
-  }
-  if (mode === "bird" && !agentPose(frame, types, "vehicle")) {
-    return " No vehicle pose at this sample, so bird's-eye is holding.";
-  }
-  if (mode === "drone" && (!agentPose(frame, types, "uav") || !agentPose(frame, types, "vehicle"))) {
-    return " No UAV pose at this sample, so the drone view is holding.";
-  }
-  if (mode === "camera" && !frustumFor(frame, key)) {
-    return " That camera has no frustum at this sample.";
-  }
-  return "";
-}
-
-function goalFor(
-  mode: Viewpoint,
-  frame: FrameDocument | null,
-  types: Map<string, string>,
-  key: string,
-  home: CameraGoal | null,
-): CameraGoal | null {
-  if (!frame || mode === "orbit") {
-    return home;
-  }
-  const vehicle = agentPose(frame, types, "vehicle");
-  if (mode === "bird") {
-    return vehicle ? birdGoal(vehicle) : null;
-  }
-  if (mode === "chase") {
-    return vehicle ? chaseGoal(vehicle) : null;
-  }
-  if (mode === "drone") {
-    const drone = agentPose(frame, types, "uav");
-    return drone && vehicle ? droneGoal(drone, vehicle) : null;
-  }
-  const frustum = frustumFor(frame, key);
-  return frustum && isPose(frustum.pose) ? cameraGoal(frustum.pose, frustum.fov_y_rad) : null;
-}
-
 function boxShown(box: FrameDocument["boxes"][number], hidden: Record<string, boolean>, appearance: Appearance) {
   if (!appearance.boxes || hidden[box.agent_id]) {
     return false;
@@ -678,11 +602,11 @@ function boxShown(box: FrameDocument["boxes"][number], hidden: Record<string, bo
   return typeof box.category !== "string" || !appearance.hiddenClasses.includes(box.category);
 }
 
-function boxColor(box: FrameDocument["boxes"][number], types: Map<string, string>, appearance: Appearance) {
+function boxColor(box: FrameDocument["boxes"][number], inks: AgentInks, appearance: Appearance) {
   if (appearance.colorBy === "class" && typeof box.category === "string") {
     return classColor(box.category);
   }
-  return colorFor(types.get(box.agent_id) ?? "");
+  return colorFor(inks, box.agent_id);
 }
 
 /** The key a frame box shares with its `matches.parquet` ground-truth row: track id, else the world centre. */
@@ -705,10 +629,10 @@ function seenWire(stage: Stage, appearance: Appearance, box: FrameBox, frame: Fr
   return seenKind(box, frame.boxes, stage.seenEgo);
 }
 
-function paintColor(stage: Stage, appearance: Appearance, box: FrameBox, types: Map<string, string>, frame: FrameDocument): THREE.Color {
+function paintColor(stage: Stage, appearance: Appearance, box: FrameBox, inks: AgentInks, frame: FrameDocument): THREE.Color {
   const kind = seenWire(stage, appearance, box, frame);
   if (kind) return new THREE.Color(stage.seenColors[kind]);
-  return new THREE.Color(boxColor(box, types, appearance));
+  return new THREE.Color(boxColor(box, inks, appearance));
 }
 
 /** Ground-truth wires and solids. A box in `dimmed` (matched by a shown prediction) goes to the 40% layer.
@@ -716,7 +640,7 @@ function paintColor(stage: Stage, appearance: Appearance, box: FrameBox, types: 
 function drawBoxes(
   stage: Stage,
   frame: FrameDocument,
-  types: Map<string, string>,
+  inks: AgentInks,
   hidden: Record<string, boolean>,
   appearance: Appearance,
   dimmed: Dimmed | null,
@@ -745,7 +669,7 @@ function drawBoxes(
   };
   shown.forEach((box, index) => {
     const bucket = buffers[bucketOf(box, index)];
-    bucket.cursor = fillWire(bucket.positions, bucket.colors, bucket.cursor, box, paintColor(stage, appearance, box, types, frame));
+    bucket.cursor = fillWire(bucket.positions, bucket.colors, bucket.cursor, box, paintColor(stage, appearance, box, inks, frame));
   });
   const commit = (line: THREE.LineSegments, positions: Float32Array, colors: Float32Array) => {
     replaceColored(line.geometry, positions, colors);
@@ -770,7 +694,7 @@ function drawBoxes(
       const mesh = new THREE.Mesh(
         new THREE.BoxGeometry(length, width, height),
         new THREE.MeshBasicMaterial({
-          color: paintColor(stage, appearance, box, types, frame),
+          color: paintColor(stage, appearance, box, inks, frame),
           transparent: true,
           opacity: dims[index] ? 0.28 * 0.4 : 0.28,
           depthWrite: false,
@@ -846,6 +770,7 @@ async function drawFrame(
   stage: Stage,
   frame: FrameDocument,
   types: Map<string, string>,
+  inks: AgentInks,
   hidden: Record<string, boolean>,
   appearance: Appearance,
   token: string,
@@ -880,7 +805,7 @@ async function drawFrame(
     const sensor = activeSensors[i]!;
     const xyz = new Float32Array(buffers[i]!);
     pointCount += xyz.length / 3;
-    sweeps.push({ xyz, color: new THREE.Color(colorFor(types.get(sensor.agent_id) ?? "")) });
+    sweeps.push({ xyz, color: new THREE.Color(colorFor(inks, sensor.agent_id)) });
   }
   if (stale()) {
     (window as unknown as { __LAST_DRAW__?: unknown }).__LAST_DRAW__ = { stale: true, where: "post-sensor" };
@@ -915,7 +840,7 @@ async function drawFrame(
   };
   // Read the dim set now, not at call time: the prediction frame for this sample may have arrived while
   // the point buffers were loading.
-  drawBoxes(stage, frame, types, hidden, appearance, dimmed());
+  drawBoxes(stage, frame, inks, hidden, appearance, dimmed());
 
   clearGroup(stage.frustums);
   const pickable: { key: string; fovY: number; aspect: number; pose: Pose }[] = [];
@@ -923,7 +848,7 @@ async function drawFrame(
     if (!appearance.frustums || hidden[frustum.agent_id] || !isPose(frustum.pose)) {
       continue;
     }
-    const lines = frustumLines(frustum.fov_y_rad, frustum.aspect, colorFor(types.get(frustum.agent_id) ?? ""));
+    const lines = frustumLines(frustum.fov_y_rad, frustum.aspect, colorFor(inks, frustum.agent_id));
     lines.userData.cameraKey = cameraKey(frustum.agent_id, frustum.sensor_id);
     applyPose(lines, frustum.pose);
     stage.frustums.add(lines);
@@ -1033,7 +958,13 @@ function recordShownTimes(times: { points: number | null; boxes: number | null }
   if (list.length > 2000) list.splice(0, list.length - 2000);
 }
 
-function syncMotion(stage: Stage, frame: FrameDocument, types: Map<string, string>, hidden: Record<string, boolean>) {
+function syncMotion(
+  stage: Stage,
+  frame: FrameDocument,
+  types: Map<string, string>,
+  inks: AgentInks,
+  hidden: Record<string, boolean>,
+) {
   const alive = new Set<string>();
   for (const agent of frame.agents) {
     if (!isPose(agent.pose)) {
@@ -1061,7 +992,7 @@ function syncMotion(stage: Stage, frame: FrameDocument, types: Map<string, strin
     if (!line) {
       line = new THREE.Line(
         new THREE.BufferGeometry(),
-        new THREE.LineBasicMaterial({ color: colorFor(types.get(agent.agent_id) ?? "") }),
+        new THREE.LineBasicMaterial({ color: colorFor(inks, agent.agent_id) }),
       );
       line.frustumCulled = false;
       enableBloom(line);
@@ -1072,7 +1003,7 @@ function syncMotion(stage: Stage, frame: FrameDocument, types: Map<string, strin
     line.geometry.computeBoundingSphere();
     const material = line.material;
     if (material instanceof THREE.LineBasicMaterial) {
-      material.color.setHex(colorFor(types.get(agent.agent_id) ?? ""));
+      material.color.setHex(colorFor(inks, agent.agent_id));
     }
     line.visible = !hidden[agent.agent_id] && times.length > 1;
 
@@ -1081,12 +1012,16 @@ function syncMotion(stage: Stage, frame: FrameDocument, types: Map<string, strin
     if (drone && !leader) {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(6), 3));
-      leader = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: COLORS.uav }));
+      leader = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: colorFor(inks, agent.agent_id) }));
       leader.frustumCulled = false;
       stage.leaders.add(leader);
       stage.leaderLines.set(agent.agent_id, leader);
     }
     if (leader) {
+      const leaderMaterial = leader.material;
+      if (leaderMaterial instanceof THREE.LineBasicMaterial) {
+        leaderMaterial.color.setHex(colorFor(inks, agent.agent_id));
+      }
       const attribute = leader.geometry.getAttribute("position");
       if (attribute instanceof THREE.BufferAttribute && attribute.array instanceof Float32Array) {
         const array = attribute.array;
@@ -1111,6 +1046,7 @@ function syncMotion(stage: Stage, frame: FrameDocument, types: Map<string, strin
     }
     if (label) {
       label.position.set(agent.pose.tx, agent.pose.ty, agent.pose.tz);
+      label.element.style.setProperty("--agent", agentInk(inks, agent.agent_id).css);
       label.element.textContent = `${agent.agent_id}  ${agent.pose.tz.toFixed(1)} m`;
       label.visible = drone && !hidden[agent.agent_id];
     }
@@ -1140,6 +1076,8 @@ declare global {
       last_timestamp_us?: number;
       last_timestamp_ns?: number;
       last_viewpoint?: string;
+      default_viewpoint?: string;
+      viewer_point_size?: number;
       theme_override?: string;
       last_theme?: string;
       reopen_last_session?: boolean;
@@ -1259,13 +1197,6 @@ function hashScene(): string {
   }
 }
 
-/** "3:59:10 left" from the scheduler's time left, for the cluster job badge. */
-function jobBadge(job: ViewerJob | null): string | null {
-  if (!job || job.job_id == null) return null;
-  const left = job.time_left && job.time_left !== "UNLIMITED" ? ` · ${job.time_left} left` : "";
-  return `Cluster job ${job.job_id}${left}`;
-}
-
 function clearStage(stage: Stage) {
   stage.points.geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(0), 3));
   stage.points.geometry.setAttribute("color", new THREE.BufferAttribute(new Float32Array(0), 3));
@@ -1337,13 +1268,10 @@ function savedLoopChoice(): boolean | null {
 }
 
 function initialSavedViewpoint(): Viewpoint {
-  if (typeof window !== "undefined" && window.__COPERCEIVE_INITIAL_STATE__?.last_viewpoint) {
-    const vp = window.__COPERCEIVE_INITIAL_STATE__.last_viewpoint as Viewpoint;
-    if (vp === "orbit" || vp === "chase" || vp === "drone" || vp === "bird" || vp === "camera") {
-      return vp;
-    }
-  }
-  return "orbit";
+  // Settings → Viewer → Camera view, else the last used view, else orbit; the
+  // scene's capabilities are applied once its summary arrives (viewpointFor).
+  const init = typeof window !== "undefined" ? window.__COPERCEIVE_INITIAL_STATE__ : undefined;
+  return startViewpoint(init?.default_viewpoint, init?.last_viewpoint);
 }
 
 function initialSavedAppearance(): Appearance {
@@ -1398,12 +1326,15 @@ export default function Viewer({
     }
   }, [token, activeToken]);
   const effectiveToken = activeToken || token;
-  const cacheRef = useRef<FrameCache>(createFrameCache());
+  // Every agent pose loaded or drawn in this scene: chase holds the chased agent's last
+  // one (viewGoals.ts). The frame cache feeds it every frame it fetches, prefetches included.
+  const [poseLog] = useState(() => new PoseLog());
+  const poseLogRef = useRef(poseLog);
+  const cacheRef = useRef<FrameCache>(createFrameCache(undefined, (frame) => poseLog.record(frame)));
   const [scenes, setScenes] = useState<string[]>([]);
   const [datasetSceneStatuses, setDatasetSceneStatuses] = useState<Record<string, string>>({});
   // Every scene of the open cluster dataset (ready or not), in dataset order.
   const [datasetScenes, setDatasetScenes] = useState<string[]>([]);
-  const [viewerJob, setViewerJob] = useState<ViewerJob | null>(null);
   // The cluster dataset's name ("V2XSET train") and server, from the main window.
   const [datasetAbout, setDatasetAbout] = useState<{ label: string; server: string } | null>(null);
   // The agent whose cameras the strip shows and the radar centres on.
@@ -1551,27 +1482,16 @@ export default function Viewer({
         // No controller answer: keep what we have.
       }
     };
-    const pollJob = async () => {
-      try {
-        const job = await getViewerJob();
-        if (!stopped) setViewerJob(job);
-      } catch {
-        // Keep the last answer.
-      }
-    };
     void pollScenes();
-    void pollJob();
     const scenesTimer = window.setInterval(() => void pollScenes(), 5000);
-    const jobTimer = window.setInterval(() => void pollJob(), 60_000);
     return () => {
       stopped = true;
       window.clearInterval(scenesTimer);
-      window.clearInterval(jobTimer);
     };
   }, []);
 
   // The app shows another scene of the same session by changing the hash
-  // (`#/viewer?scene=…`): no new window, no new viewer job.
+  // (`#/viewer?scene=…`): no new window.
   useEffect(() => {
     const onHash = () => {
       const asked = hashScene();
@@ -1671,6 +1591,34 @@ export default function Viewer({
   const userThemeOverrideRef = useRef<boolean>(
     typeof window !== "undefined" && Boolean(window.__COPERCEIVE_INITIAL_STATE__?.theme_override)
   );
+  // Settings → Viewer → Theme as last read or chosen; a scene load applies it
+  // instead of the theme the window was opened with.
+  const themeChoiceRef = useRef<ThemeChoice>(initialThemeChoice());
+  useEffect(
+    () =>
+      subscribeThemeChoice((choice) => {
+        themeChoiceRef.current = choice;
+        userThemeOverrideRef.current = choice !== "system";
+        const next = resolveThemeChoice(choice, systemPrefersDark());
+        setAppearance((curr) => (curr.theme === next ? curr : { ...curr, theme: next }));
+        onTheme?.(next);
+      }),
+    [onTheme],
+  );
+  // Settings → Viewer → Point size and Camera view, kept live.
+  const [viewerDefaults] = useViewerDefaults();
+  const viewerDefaultsRef = useRef(viewerDefaults);
+  useEffect(() => {
+    viewerDefaultsRef.current = viewerDefaults;
+  }, [viewerDefaults]);
+  useEffect(() => {
+    // A view whose point size was not chosen in its toolbar follows Settings.
+    setAppearance((curr) =>
+      curr.pointSizeChosen || curr.pointSize === viewerDefaults.pointSize
+        ? curr
+        : { ...curr, pointSize: viewerDefaults.pointSize },
+    );
+  }, [viewerDefaults.pointSize]);
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
@@ -1741,11 +1689,8 @@ export default function Viewer({
       }
     };
     window.__COPERCEIVE_TOGGLE_THEME__ = () => {
-      setAppearance((curr) => {
-        const next = curr.theme === "dark" ? "light" : "dark";
-        onTheme?.(next);
-        return { ...curr, theme: next };
-      });
+      // The menu's toggle is the toolbar button's: it saves the choice too.
+      saveThemeChoice(appearanceRef.current.theme === "dark" ? "light" : "dark");
     };
     window.__COPERCEIVE_TOGGLE_FULLSCREEN__ = () => {
       setIsFullScreen((prev) => !prev);
@@ -1791,7 +1736,6 @@ export default function Viewer({
       setDatasetScenes([]);
       setDatasetAbout(null);
       setDatasetSceneStatuses({});
-      setViewerJob(null);
       setPlaying(false);
 
       bumpSceneDrawToken();
@@ -1928,11 +1872,10 @@ export default function Viewer({
   );
   // People-facing labels ("Vehicle 1"); the raw agent_id stays the key and the tooltip.
   const agentNames = useMemo(() => agentLabels(summary), [summary]);
-  // The legend names the agent types this scene has (OPV2V: Vehicle; V2XSet: Vehicle, RSU; Griffin: Vehicle, Drone).
-  const legendTypes = useMemo(
-    () => LEGEND_ORDER.filter((kind) => (summary?.agents ?? []).some((agent) => agent.agent_type === kind)),
-    [summary],
-  );
+  // One colour per agent of the scene's agent set (agentPalette.ts), the same in every frame.
+  const agentInks = useMemo(() => agentColors(summary?.agents ?? []), [summary]);
+  // The legend names each agent in palette-slot order; past the eighth they share the fallback grey.
+  const legendAgents = useMemo(() => agentOrder(summary?.agents ?? []), [summary]);
   // Predictions (ADR 0010). Fetched state is keyed by scene and run, so a change of either reads as "not loaded"
   // without a reset; nothing here persists except `appearance.predictionScore`.
   const [runList, setRunList] = useState<{ sceneId: string; runs: RunInfo[]; note: string } | null>(null);
@@ -1976,7 +1919,7 @@ export default function Viewer({
   const scaleBarRef = useRef<HTMLDivElement>(null);
   const extentRef = useRef<HTMLSpanElement>(null);
   const cameraKeyRef = useRef("");
-  const latestRef = useRef<{ frame: FrameDocument; types: Map<string, string> } | null>(null);
+  const latestRef = useRef<{ frame: FrameDocument; types: Map<string, string>; inks: AgentInks } | null>(null);
   // "scene|time" of the sample whose points and boxes are on screen. Playback waits
   // for it before moving on, so the clock never runs ahead of what is drawn.
   const drawnRef = useRef<string | null>(null);
@@ -2637,6 +2580,7 @@ export default function Viewer({
         latest?.types ?? new Map(),
         cameraKeyRef.current,
         orbitHomeRef.current,
+        poseLogRef.current,
       );
       const orbitFree = mode === "orbit" && !settleRef.current;
       let easing = false;
@@ -2782,6 +2726,7 @@ export default function Viewer({
         latest?.types ?? new Map(),
         cameraKeyRef.current,
         orbitHomeRef.current,
+        poseLogRef.current,
       );
       if (goal && mode !== "orbit") {
         applyGoal(camera, controls.target, goal);
@@ -3162,6 +3107,7 @@ export default function Viewer({
     cacheRef.current.clear();
     cacheEpochRef.current += 1;
     predCacheRef.current.clear();
+    poseLogRef.current.clear();
     stageRef.current?.clearMotion();
     const controller = new AbortController();
     void (async () => {
@@ -3183,21 +3129,17 @@ export default function Viewer({
       if (typeof window !== "undefined" && window.__COPERCEIVE_INITIAL_STATE__) {
         const init = window.__COPERCEIVE_INITIAL_STATE__;
         initialFrame = initialSampleIndex(init, body.scene_id, body.times_us);
-        if (init.last_viewpoint) {
-          const vp = init.last_viewpoint as Viewpoint;
-          if (vp === "orbit" || vp === "chase" || vp === "drone" || vp === "bird" || vp === "camera") {
-            modeRef.current = vp;
-            setViewpoint(vp);
-          }
+        // Settings → Viewer → Camera view (read live), else the last used view.
+        const defaultView = viewerDefaultsRef.current.defaultViewpoint;
+        if (isViewpoint(defaultView) || isViewpoint(init.last_viewpoint)) {
+          const vp = startViewpoint(defaultView, init.last_viewpoint);
+          modeRef.current = vp;
+          setViewpoint(vp);
         }
-        if (init.theme_override && (init.theme_override === "dark" || init.theme_override === "light")) {
-          onTheme?.(init.theme_override);
-          setAppearance((curr) => ({ ...curr, theme: init.theme_override as "dark" | "light" }));
-        } else {
-          const sys = systemTheme();
-          onTheme?.(sys);
-          setAppearance((curr) => ({ ...curr, theme: sys }));
-        }
+        // The current Settings theme, not the one the window was opened with.
+        const openTheme = resolveThemeChoice(themeChoiceRef.current, systemPrefersDark());
+        onTheme?.(openTheme);
+        setAppearance((curr) => ({ ...curr, theme: openTheme }));
         if (init.agent_visibility && (!init.last_scene_id || init.last_scene_id === body.scene_id)) {
           initialHidden = init.agent_visibility;
         }
@@ -3354,7 +3296,9 @@ export default function Viewer({
         sample_index: frameIndex,
         timestamp_us: typeof timeUs === "number" ? timeUs : undefined,
         viewpoint,
-        theme_override: userThemeOverrideRef.current ? appearance.theme : null,
+        // No theme_override here: the theme is saved only when it is chosen
+        // (toolbar, menu or Settings), so these frequent saves never undo a
+        // theme chosen in Settings while this viewer is open.
         agent_visibility: hidden,
         layer_toggles: {
           points: appearance.points,
@@ -3428,6 +3372,7 @@ export default function Viewer({
     const stage = stageRef.current;
     const gen = ++drawGen.current;
     const types = new Map(summary.agents.map((agent) => [agent.agent_id, agent.agent_type]));
+    const inks = agentColors(summary.agents);
     const stale = () => drawGen.current !== gen || summary.scene_id !== sceneIdRef.current;
 
     // Update status line immediately on every frame tick during playback. Counts are
@@ -3440,7 +3385,7 @@ export default function Viewer({
       const boxes = latest.frame.boxes.filter((box) => boxShown(box, hidden, appearance)).length;
       const frustums = latest.frame.frustums.filter((frustum) => appearance.frustums && !hidden[frustum.agent_id]).length;
       setStatus(
-        `${summary.scene_id} at ${time} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(modeRef.current, latest.frame, types, cameraKeyRef.current)}`,
+        `${summary.scene_id} at ${time} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(modeRef.current, latest.frame, types, cameraKeyRef.current, poseLogRef.current, agentLabels(summary))}`,
       );
     } else {
       setStatus(`${summary.scene_id} at ${time} µs. ${mapNote}`);
@@ -3458,8 +3403,8 @@ export default function Viewer({
     // Immediately remove hidden agents' objects and trigger immediate redraw only
     // when visibility/appearance changed; skip on plain playback frameIndex ticks.
     if (runSyncRedraw && stage && latestRef.current) {
-      const { frame: curFrame, types: curTypes } = latestRef.current;
-      drawBoxes(stage, curFrame, curTypes, hidden, appearance, dimmedRef.current);
+      const { frame: curFrame, types: curTypes, inks: curInks } = latestRef.current;
+      drawBoxes(stage, curFrame, curInks, hidden, appearance, dimmedRef.current);
 
       clearGroup(stage.frustums);
       const pickable: { key: string; fovY: number; aspect: number; pose: Pose }[] = [];
@@ -3467,7 +3412,7 @@ export default function Viewer({
         if (!appearance.frustums || hidden[frustum.agent_id] || !isPose(frustum.pose)) {
           continue;
         }
-        const lines = frustumLines(frustum.fov_y_rad, frustum.aspect, colorFor(curTypes.get(frustum.agent_id) ?? ""));
+        const lines = frustumLines(frustum.fov_y_rad, frustum.aspect, colorFor(curInks, frustum.agent_id));
         lines.userData.cameraKey = cameraKey(frustum.agent_id, frustum.sensor_id);
         applyPose(lines, frustum.pose);
         stage.frustums.add(lines);
@@ -3498,7 +3443,7 @@ export default function Viewer({
         }
       }
 
-      syncMotion(stage, curFrame, curTypes, hidden);
+      syncMotion(stage, curFrame, curTypes, curInks, hidden);
       syncPicks(stage.picks, curFrame.boxes, (box) => boxShown(box, hidden, appearance));
 
       const anyPointsShown = appearance.points && curFrame.point_sensors.some((sensor) => !hidden[sensor.agent_id] && sensor.count > 0);
@@ -3540,6 +3485,7 @@ export default function Viewer({
           stage,
           body,
           types,
+          inks,
           hidden,
           appearance,
           effectiveToken,
@@ -3550,7 +3496,8 @@ export default function Viewer({
             pointsMs = ms;
           },
           () => {
-            latestRef.current = { frame: body, types };
+            poseLogRef.current.record(body);
+            latestRef.current = { frame: body, types, inks };
           },
         );
         frameDrawn = performance.now();
@@ -3563,7 +3510,7 @@ export default function Viewer({
         // frame whose points have not arrived (over a slow tunnel the boxes ran ahead of
         // frozen points).
         drawnRef.current = `${summary.scene_id}|${time}`;
-        syncMotion(stage, body, types, hidden);
+        syncMotion(stage, body, types, inks, hidden);
         syncPicks(stage.picks, body.boxes, (box) => boxShown(box, hidden, appearance));
         stage.renderNow();
         frameRendered = performance.now();
@@ -3577,14 +3524,15 @@ export default function Viewer({
           home.fov = tokens.fov;
           styleDistance.current = tokens.distanceScale;
           orbitHomeRef.current = home;
-          const snap = goalFor(modeRef.current, body, types, cameraKeyRef.current, home) ?? home;
+          const snap = goalFor(modeRef.current, body, types, cameraKeyRef.current, home, poseLogRef.current) ?? home;
           applyGoal(stage.camera, stage.controls.target, snap);
           stage.controls.enabled = modeRef.current === "orbit";
           settleRef.current = false;
           framedScene.current = summary.scene_id;
         }
       } else {
-        latestRef.current = { frame: body, types };
+        poseLogRef.current.record(body);
+        latestRef.current = { frame: body, types, inks };
         drawnRef.current = `${summary.scene_id}|${time}`;
       }
       const cacheStats = cacheRef.current.stats;
@@ -3609,7 +3557,7 @@ export default function Viewer({
       const frustums = body.frustums.filter((frustum) => appearance.frustums && !hidden[frustum.agent_id]).length;
       setCameraFrame(body);
       setStatus(
-        `${summary.scene_id} at ${time} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(modeRef.current, body, types, cameraKeyRef.current)}`,
+        `${summary.scene_id} at ${time} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(modeRef.current, body, types, cameraKeyRef.current, poseLogRef.current, agentLabels(summary))}`,
       );
       paintWait.current?.(time);
     })().catch((error: unknown) => {
@@ -3641,7 +3589,7 @@ export default function Viewer({
     const boxes = latest.frame.boxes.filter((box) => boxShown(box, hidden, appearance)).length;
     const frustums = latest.frame.frustums.filter((frustum) => appearance.frustums && !hidden[frustum.agent_id]).length;
     setStatus(
-      `${summary.scene_id} at ${latest.frame.time_us} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(viewpoint, latest.frame, latest.types, cameraId)}`,
+      `${summary.scene_id} at ${latest.frame.time_us} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(viewpoint, latest.frame, latest.types, cameraId, poseLogRef.current, agentLabels(summary))}`,
     );
   }, [viewpoint, cameraId, summary, mapNote, hidden, appearance, frameIndex, sceneId]);
 
@@ -4016,7 +3964,7 @@ export default function Viewer({
     }
     const latest = latestRef.current;
     if (latest) {
-      drawBoxes(stage, latest.frame, latest.types, hidden, appearanceRef.current, dimmedRef.current);
+      drawBoxes(stage, latest.frame, latest.inks, hidden, appearanceRef.current, dimmedRef.current);
     }
     stage.requestRender();
     return () => {
@@ -4940,33 +4888,20 @@ export default function Viewer({
     }
   };
 
-  const jobText = jobBadge(viewerJob);
   // Where the scene comes from, as the app knows it: the cluster over SSH, this
   // Mac's folder, or the server this page was loaded from.
   const connectionText = activeDatasetAbout?.server
     ? `Streaming over SSH from ${activeDatasetAbout.server}`
-    : viewerJob && activeDataset.scenes.length > 0
-      ? "Streaming over SSH"
-      : isDesktop
-        ? `Local folder${dataBasename ? ` · ${dataBasename}` : ""}`
-        : `Server · ${typeof window !== "undefined" ? window.location.host : ""}`;
+    : isDesktop
+      ? `Local folder${dataBasename ? ` · ${dataBasename}` : ""}`
+      : `Server · ${typeof window !== "undefined" ? window.location.host : ""}`;
   // In the crumb row, after the scene counter: the one part of the top bar that
   // gives way (ellipsis, full text in the tooltip) before anything overlaps.
   const connectionState = (
-    <>
-      <span className={`conn-state ${tone}`} title={status ? `${connectionText}\n${status}` : connectionText}>
-        <i aria-hidden="true" />
-        <span className="conn-text">{connectionText}</span>
-      </span>
-      {jobText ? (
-        <span
-          className="job-badge"
-          title={`${jobText}. This viewer runs as a small CPU job on the cluster; it is reused while it runs.`}
-        >
-          {jobText}
-        </span>
-      ) : null}
-    </>
+    <span className={`conn-state ${tone}`} title={status ? `${connectionText}\n${status}` : connectionText}>
+      <i aria-hidden="true" />
+      <span className="conn-text">{connectionText}</span>
+    </span>
   );
   const sceneStem = sceneId.includes("-") ? sceneId.slice(0, sceneId.lastIndexOf("-")) : sceneId || "Scene";
   const crumb = (
@@ -5094,10 +5029,9 @@ export default function Viewer({
         onClick={() => {
           userThemeOverrideRef.current = true;
           const next = appearance.theme === "dark" ? "light" : "dark";
-          setThemeOverride(next);
           setAppearance((current) => ({ ...current, theme: next }));
           onTheme?.(next);
-          postControllerState({ theme_override: next });
+          saveThemeChoice(next);
         }}
       >
         {appearance.theme === "dark" ? <IconMoon /> : <IconSun />}
@@ -5307,7 +5241,7 @@ export default function Viewer({
                       on={!hidden[agent.agent_id]}
                       label={agentNames.get(agent.agent_id) ?? agent.agent_id}
                       title={agent.agent_id}
-                      color={AGENT_INK[agent.agent_type] ?? "#b7b1a6"}
+                      color={agentInk(agentInks, agent.agent_id).css}
                       meta={
                         <>
                           <span className="agent-role">{agentRole(agent.agent_type)}</span>
@@ -5364,9 +5298,15 @@ export default function Viewer({
                 max={4}
                 step={1}
                 valueText={`${appearance.pointSize} px`}
-                onChange={(value) => setAppearance((current) => ({ ...current, pointSize: Math.round(value) }))}
+                onChange={(value) =>
+                  setAppearance((current) => ({ ...current, pointSize: Math.round(value), pointSizeChosen: true }))
+                }
               />
-              <button type="button" className="ghost" onClick={() => setAppearance(defaultAppearance())}>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => setAppearance(defaultAppearance(viewerDefaultsRef.current.pointSize))}
+              >
                 Reset view
               </button>
             </div>
@@ -5574,11 +5514,19 @@ export default function Viewer({
                   </span>
                 </>
               ) : (
-                legendTypes.map((kind) => (
-                  <span key={kind}>
-                    <i style={{ background: AGENT_INK[kind] ?? "#b7b1a6" }} /> {LEGEND_LABELS[kind] ?? kind}
-                  </span>
-                ))
+                <>
+                  {legendAgents.slice(0, AGENT_PALETTE.length).map((agent) => (
+                    <span key={agent.agent_id}>
+                      <i style={{ background: agentInk(agentInks, agent.agent_id).css }} />{" "}
+                      {agentNames.get(agent.agent_id) ?? agent.agent_id}
+                    </span>
+                  ))}
+                  {legendAgents.length > AGENT_PALETTE.length ? (
+                    <span>
+                      <i style={{ background: AGENT_FALLBACK }} /> +{legendAgents.length - AGENT_PALETTE.length} more (grey)
+                    </span>
+                  ) : null}
+                </>
               )}
               <span>
                 <i style={{ background: "#c6f3dc" }} /> Lane
@@ -5611,7 +5559,7 @@ export default function Viewer({
                 camera={splitCamera}
                 boxes={cameraFrame.boxes}
                 pointSensors={cameraFrame.point_sensors}
-                types={agentTypes}
+                inks={agentInks}
                 names={agentNames}
                 hidden={hidden}
                 cacheRef={cacheRef}
@@ -5647,7 +5595,7 @@ export default function Viewer({
               timeUs={cameraFrame.time_us}
               nextTimeUs={summary.times_us[frameIndex + 1] ?? null}
               frustums={cameraFrame.frustums}
-              types={agentTypes}
+              inks={agentInks}
               names={agentNames}
               open={appearance.stripOpen}
               playing={playing}
@@ -5793,6 +5741,7 @@ export default function Viewer({
                 frame={cameraFrame}
                 pick={pick}
                 types={agentTypes}
+                inks={agentInks}
                 names={agentNames}
                 focus={focusAgent}
                 open={appearance.radarOpen}
@@ -5819,7 +5768,7 @@ export default function Viewer({
                   cameraFrame?.point_sensors
                     .filter((sensor) => sensor.agent_id === agent.agent_id)
                     .reduce((sum, sensor) => sum + sensor.count, 0) ?? 0;
-                const ink = AGENT_INK[agent.agent_type] ?? "#b7b1a6";
+                const ink = agentInk(agentInks, agent.agent_id).css;
                 return (
                   <article key={agent.agent_id} className="tele">
                     <header>

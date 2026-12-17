@@ -125,6 +125,12 @@ export interface FolderInfo {
   file_count: number;
   /** "OPV2V · train, test", "Griffin", "Checkpoints · 2"; null or absent when unknown. */
   recognised?: string | null;
+  /**
+   * false when a one-level (`--shallow`) listing did not count this child's
+   * subfolders and files: `subfolder_count` and `file_count` are then
+   * placeholders and are not shown. Absent from older builds, which always count.
+   */
+  counted?: boolean;
 }
 
 /** One detected coperceive scene. */
@@ -181,6 +187,86 @@ export interface DetectionReport {
   checks: CheckReport[];
   ssh: SshHostSettings;
   total_ms: number;
+  /** How the cluster's coperceive compares with this app; absent from older app builds. */
+  cluster_version?: ClusterVersionStatus | null;
+}
+
+/** How the cluster's coperceive was installed, as the version probe read it. */
+export type ClusterInstallKind =
+  | "git_checkout"
+  | "editable"
+  | "pip_git"
+  | "wheel"
+  | "bare_command"
+  | "container"
+  | "unknown";
+
+/**
+ * The cluster's coperceive compared with this app (Tauri `cluster_coperceive_status`
+ * and the Test report's `cluster_version`; camelCase, as Rust serialises it).
+ * Older, unversioned and unreadable copies get a warning; nothing is blocked.
+ */
+export interface ClusterVersionStatus {
+  verdict: "same" | "newer" | "older" | "unversioned" | "unreadable";
+  /** The version the cluster reported, or null when none could be read. */
+  found: string | null;
+  appVersion: string;
+  install: {
+    kind: ClusterInstallKind;
+    location: string | null;
+    gitCommit: string | null;
+    gitRef: string | null;
+  };
+  /**
+   * The command that updates the cluster's copy to this app's release, and
+   * nothing else, so it can be pasted into a shell as is. Empty when there is
+   * no command to run (a container image is rebuilt instead).
+   */
+  update: string;
+  /**
+   * Plain words that go with `update` and are not part of the command (where
+   * to run it, or what to do for a container), or null.
+   */
+  updateNote: string | null;
+  /** The full warning sentence, or null when there is nothing to warn about. */
+  message: string | null;
+  /**
+   * The exact paragraph the app's Rust side appends to errors from the
+   * cluster's copy (it starts with "This may come from the cluster's
+   * coperceive"), or null when the verdict does not warn. Absent from app
+   * builds that do not send it; the web then words the hint itself.
+   */
+  hint?: string | null;
+}
+
+/**
+ * The per-server version statuses with one read in the background added,
+ * unless the server already has one: a Test that finished first stored a
+ * fresher status (possibly null), and the earlier, non-refreshing read must
+ * not replace it.
+ */
+export function rememberVersionStatus(
+  current: Record<string, ClusterVersionStatus | null>,
+  profileId: string,
+  status: ClusterVersionStatus | null,
+): Record<string, ClusterVersionStatus | null> {
+  if (Object.prototype.hasOwnProperty.call(current, profileId)) return current;
+  return { ...current, [profileId]: status };
+}
+
+/**
+ * The version status the server card shows: the freshest one stored for the
+ * server (every Test, from the card or the editor, and the background read
+ * write it), else the card's own Test report. A stored null is fresher than
+ * the card report too, so it wins.
+ */
+export function cardVersionStatus(
+  statuses: Record<string, ClusterVersionStatus | null>,
+  profileId: string | null | undefined,
+  cardReport: DetectionReport | null | undefined,
+): ClusterVersionStatus | null {
+  if (profileId && Object.prototype.hasOwnProperty.call(statuses, profileId)) return statuses[profileId] ?? null;
+  return cardReport?.cluster_version ?? null;
 }
 
 export function emptyEnvironment(): EnvironmentSetup {

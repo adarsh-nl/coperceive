@@ -193,3 +193,78 @@ def test_configured_timings_round_trip_and_are_optional() -> None:
     assert decode(encode(Configured(scene_id="coop"))) == Configured(scene_id="coop")
     with pytest.raises(ProtocolError, match="timings"):
         decode(b'{"type":"configured","protocol":1,"scene_id":"c","timings":{"inference_s":-1}}\n')
+
+
+NOISE = {"async": True, "async_mode": "sim", "async_overhead": 100, "xyz_std": 0.2, "seed": 25}
+
+
+def _configured_line(**fields: object) -> bytes:
+    payload = {"type": "configured", "protocol": PROTOCOL, "scene_id": "coop", **fields}
+    return (json.dumps(payload) + "\n").encode("utf-8")
+
+
+def test_configured_noise_round_trips_with_and_without_keys() -> None:
+    """eval_noise and trained_with_noise are optional; an explicit null trained_with_noise
+    is kept apart from an absent one."""
+    noisy = Configured(
+        scene_id="coop",
+        eval_noise="none",
+        trained_with_noise=NOISE,
+        trained_with_noise_reported=True,
+    )
+    line = encode(noisy)
+    payload = json.loads(line)
+    assert payload["eval_noise"] == "none" and payload["trained_with_noise"] == NOISE
+    assert decode(line) == noisy
+
+    null = Configured(scene_id="coop", eval_noise="none", trained_with_noise_reported=True)
+    payload = json.loads(encode(null))
+    assert "trained_with_noise" in payload and payload["trained_with_noise"] is None
+    decoded = decode(encode(null))
+    assert decoded == null
+    assert isinstance(decoded, Configured) and decoded.trained_with_noise_reported
+
+    plain = encode(Configured(scene_id="coop"))
+    assert b"eval_noise" not in plain and b"trained_with_noise" not in plain
+    assert decode(plain) == Configured(scene_id="coop")
+
+
+def test_old_style_configured_decodes_as_absent() -> None:
+    decoded = decode(_configured_line())
+    assert isinstance(decoded, Configured)
+    assert decoded.eval_noise is None
+    assert decoded.trained_with_noise is None and not decoded.trained_with_noise_reported
+
+
+def test_explicit_null_trained_with_noise_is_reported() -> None:
+    decoded = decode(_configured_line(eval_noise="none", trained_with_noise=None))
+    assert isinstance(decoded, Configured)
+    assert decoded.eval_noise == "none"
+    assert decoded.trained_with_noise is None and decoded.trained_with_noise_reported
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"eval_noise": 0},
+        {"eval_noise": True},
+        {"eval_noise": ["none"]},
+        {"trained_with_noise": True},
+        {"trained_with_noise": "async"},
+        {"trained_with_noise": [1, 2]},
+        {"trained_with_noise": {"async": {"nested": True}}},
+        {"trained_with_noise": {"xyz_std": [0.2]}},
+        {"trained_with_noise": {"seed": None}},
+    ],
+)
+def test_bad_noise_types_raise(fields: dict[str, object]) -> None:
+    with pytest.raises(ProtocolError) as info:
+        decode(_configured_line(**fields))
+    assert info.value.code == "bad_message"
+
+
+def test_non_finite_trained_with_noise_value_raises() -> None:
+    line = b'{"type": "configured", "protocol": 1, "scene_id": "coop", '
+    line += b'"trained_with_noise": {"xyz_std": NaN}}\n'
+    with pytest.raises(ProtocolError, match="finite"):
+        decode(line)

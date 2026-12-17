@@ -22,6 +22,13 @@ export type RunMeta = {
   notes?: string;
   provenance?: {
     perturbation?: Record<string, string | number | boolean | null> | null;
+    /** What the evaluation applied: "none" for a plugin that sends every frame noise-free. Absent: not reported. */
+    eval_noise?: string | null;
+    /**
+     * The checkpoint's own `wild_setting` (allow-listed keys only), recorded, never applied.
+     * null: the checkpoint has none. Absent: not reported. Absent keys inside it mean unknown.
+     */
+    trained_with_noise?: Record<string, string | number | boolean> | null;
   };
 };
 

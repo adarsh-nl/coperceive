@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from coperceive.cli import main
 from coperceive.evaluation.predictions import read_run_meta
-from coperceive.models import slurm
+from coperceive.models import commands, slurm
 from coperceive.models.runner import (
     PLUGIN_PYTHON_FLAG,
     plugin_interpreter,
@@ -135,6 +135,8 @@ def test_a_relative_override_is_refused_even_when_it_exists(
         raise AssertionError("submitted")
 
     monkeypatch.setattr(slurm, "submit", no_submit)
+    # commands.py binds `submit` at import; patch the name it calls too.
+    monkeypatch.setattr(commands, "submit", no_submit)
     out = tmp_path / "predictions"
     with pytest.raises(SystemExit) as caught:
         main(_run(scenes, out, "--plugin-python", str(relative), *_slurm(tmp_path), "--submit"))
@@ -193,6 +195,8 @@ def test_a_bad_override_fails_before_anything_runs_or_is_submitted(
         raise AssertionError("submitted")
 
     monkeypatch.setattr(slurm, "submit", no_submit)
+    # commands.py binds `submit` at import; patch the name it calls too.
+    monkeypatch.setattr(commands, "submit", no_submit)
     out = tmp_path / "predictions"
     bad = tmp_path / "envs" / "missing" / "bin" / "python"
     for extra in (["--plugin-python", str(bad)], ["--plugin-python", str(bad), *_slurm(tmp_path)]):

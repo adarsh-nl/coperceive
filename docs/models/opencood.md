@@ -128,13 +128,19 @@ from:
    reproducible; if two runs differ box for box on the cluster, set
    `outputs.deterministic: false` in the manifest (rule 8 then reports `skipped`).
 6. **AP**: to be measured — see [Evaluate](#evaluate).
+7. **The archive's `wild_setting`**: which keys and values the real checkpoint's config
+   carries (and therefore what `trained_with_noise` will report) is unknown here, and so is
+   what upstream OpenCOOD assumes when a key is absent. The plugin records only what is
+   present and never applies it; check it with the grep in
+   [cluster check 3](#what-the-maintainer-must-check-on-the-cluster).
 
 ## Setup on the cluster (login node; compute nodes have no internet)
 
 1. Build the OpenCOOD environment **once on the login node**, because compute nodes have no
    internet. Clone `https://github.com/DerrickXuNu/OpenCOOD` and follow *that checkout's*
    `README.md` installation section — Coperceive does not pin or copy its requirements, and
-   the Python/torch/CUDA versions of the environment are the user's choice. Note the commit
+   the Python/torch/CUDA versions of the environment are the user's choice (the plugin's own
+   code needs Python 3.7 or newer, `requires-python >=3.7`). Note the commit
    (`git -C <checkout> rev-parse --short HEAD`) and the versions
    (`python -c "import opencood, torch; print(torch.__version__)"`); they decide whether this
    plugin's seam runs and belong in the report. With a torch older than **2.6.0** the plugin
@@ -287,11 +293,27 @@ Per frame:
 
 Not stored in schema 1 and therefore fixed — the engine sends the CoBEVT/V2XSet-era
 priors: `ego_speed = 0.0`, `time_delay = 0.0` and an identity
-`spatial_correction_matrix` (schema 1 stores no speeds or asynchronous delays). Configs that
-consume `wild_setting`/spatial correction (V2X-ViT/Where2comm style) are **not supported or
-tested**; CoBEVT does not use them, but a checkpoint whose model does would be run with those
-priors fixed at their defaults. Camera images are not used at all (the first model is
-LiDAR-only).
+`spatial_correction_matrix` (schema 1 stores no speeds or asynchronous delays). Camera
+images are not used at all (the first model is LiDAR-only).
+
+**Evaluation is noise-free.** A checkpoint config's top-level `wild_setting` block (OpenCOOD's
+asynchronous-delay and localisation-noise settings) is read **only to record what the
+checkpoint was trained with**; it is **never applied**. Every frame is sent with
+`time_delay = 0` and the identity `spatial_correction_matrix`, whatever `wild_setting` says,
+so a checkpoint trained with delay or location noise is evaluated on clean, synchronous poses.
+The engine copies the allow-listed keys that are present — `async` (bool), `async_mode` (str),
+`async_overhead` (number), `loc_err` (bool), `xyz_std` and `ryp_std` (float; a whole number
+such as `0` is recorded as `0.0`), `seed` (int) — from the config as loaded, before anything
+else touches it, into
+`trained_with_noise`; numpy scalars become plain numbers and values of any other type are
+dropped. A config without a `wild_setting` mapping gives `null`. **An absent key means
+unknown**, not "off": the plugin does not fill in upstream defaults. The worker reports
+`eval_noise: "none"` and `trained_with_noise` on every `configured` message, and both end up
+in `run.json` `provenance` (see [Evaluate](#evaluate)); the viewer labels a run whose
+checkpoint reports `async: true` and/or `loc_err: true`, for example "noise-free (trained
+with delay + location noise)", and shows no label otherwise. Models that would *need* those
+priors to be non-trivial (V2X-ViT/Where2comm style) are **not tested**: they run with the
+priors fixed as above.
 
 Prediction boxes come back as upstream ego-frame corners. The config's `postprocess.order`
 reorders only the 7-vector form (`hwl` = `[h, w, l]`); the corner form is order-independent
@@ -363,7 +385,10 @@ coperceive eval report opencood-cobevt --root /path/to/staged-scenes \
 
 The run is a normal predictions run: categories/sources/score note are in `run.json`,
 `provenance` records the plugin, model, manifest hash, checkpoint archive digest and hashed
-file record, environment and timings. Predicted category `vehicle` matches the ground-truth
+file record, environment and timings, plus `eval_noise` (`"none"`: every frame was sent
+noise-free) and `trained_with_noise` (the checkpoint's allow-listed `wild_setting` values,
+or `null` when its config has none), as described under
+[How the input is built](#how-the-input-is-built). Predicted category `vehicle` matches the ground-truth
 category the OPV2V/V2XSet adapters write.
 
 **Expected AP: to be measured.** The CoBEVT paper
@@ -445,6 +470,8 @@ checkpoint bytes in the repository).
      | head -80
    unzip -p /data/v2xset-checkpoints/cobevt_lidar.zip '*config*.yaml' \
      | grep -nE 'core_method|voxel_size|cav_lidar_range|root_dir|validate_dir|postprocess|target_args|score_threshold|order|max_cav'
+   unzip -p /data/v2xset-checkpoints/cobevt_lidar.zip '*config*.yaml' \
+     | grep -nE 'wild_setting|async|loc_err|xyz_std|ryp_std|seed'
    ```
 
    Confirm in particular `fusion.core_method`, `preprocess.args.voxel_size`,
@@ -452,7 +479,10 @@ checkpoint bytes in the repository).
    `postprocess.order`, `postprocess.target_args.score_threshold`, `train_params.max_cav`.
    `fusion.core_method` must be `IntermediateFusionDataset` or `EarlyFusionDataset` (the
    plugin refuses late fusion and the V2 classes with a clear error; V2X-ViT/Where2comm-style
-   priors are not supported). If the grep does not match the expected keys, the archive's
+   priors are not supported). The second grep shows the `wild_setting` block, if any: record
+   its keys and values in the PR and check that the run's `provenance.trained_with_noise`
+   reports the same values (keys outside the allow-list are not recorded). They are never
+   applied. If the first grep does not match the expected keys, the archive's
    config is not the one this seam was written for: stop and report rather than editing the
    code around it.
 

@@ -176,16 +176,20 @@ options:
 ## `coperceive serve`
 
 ```text
-usage: coperceive serve [-h] [--host HOST] [--port PORT] --root ROOT [--token TOKEN] [--token-file
-       PATH] [--root-path ROOT_PATH] [--maps MAPS] [--predictions PREDICTIONS] [--static STATIC]
-       [--media-root DIR] [--allow-origin ALLOW_ORIGIN] [--bundle-info PATH] [--remote-stream-argv
-       REMOTE_STREAM_ARGV] [--remote-cache-dir REMOTE_CACHE_DIR] [--remote-cache-bytes
-       REMOTE_CACHE_BYTES] [--heartbeat-file PATH]
+usage: coperceive serve [-h] [--host HOST] [--port PORT] [--port-file PATH] --root ROOT [--token
+       TOKEN] [--token-file PATH] [--root-path ROOT_PATH] [--maps MAPS] [--predictions PREDICTIONS]
+       [--static STATIC] [--media-root DIR] [--allow-origin ALLOW_ORIGIN] [--bundle-info PATH]
+       [--remote-stream-argv REMOTE_STREAM_ARGV] [--remote-cache-dir REMOTE_CACHE_DIR]
+       [--remote-cache-bytes REMOTE_CACHE_BYTES] [--heartbeat-file PATH]
 
 options:
   -h, --help  show this help message and exit
   --host HOST
   --port PORT
+  --port-file PATH  Write the port the server listens on to this file, as the one line
+                        port=<n>, before the first request is answered. With --port 0 the system
+                        picks a free port and this file is how the caller learns it. The directory
+                        must exist.
   --root ROOT  Directory the server is allowed to touch.
   --token TOKEN  Bearer token (deprecated for security; use COPERCEIVE_TOKEN or --token-
                         file).
@@ -890,7 +894,7 @@ options:
 
 ```text
 usage: coperceive remote scan [-h] --root ROOT --path PATH [--depth DEPTH] [--timeout TIMEOUT]
-       [--max-entries MAX_ENTRIES] [--max-total MAX_TOTAL]
+       [--max-entries MAX_ENTRIES] [--max-total MAX_TOTAL] [--shallow] [--progress-json]
 
 options:
   -h, --help  show this help message and exit
@@ -902,6 +906,10 @@ options:
                         Entries read per directory (default 200).
   --max-total MAX_TOTAL
                         Folders described in total (default 2000).
+  --shallow  List one level: --path's entries only, without listing or recognising its
+                        folders (their counts are unknown, 'counted': false). --depth is ignored.
+  --progress-json  Print NDJSON progress lines (coperceive-progress-1) on stdout, the scan
+                        document last in a 'result' line (for the desktop app).
 ```
 
 ## `coperceive repro`
@@ -1371,7 +1379,7 @@ options:
 ```text
 usage: coperceive dataset index [-h] --adapter {griffin,opv2v,v2xset,v2v4real,dair-v2x-c} --raw-root
        RAW_ROOT [--split SPLIT] [--max-scenes MAX_SCENES] [--max-entries MAX_ENTRIES] [--timeout
-       TIMEOUT] [--verbose]
+       TIMEOUT] [--verbose] [--progress-json]
 
 options:
   -h, --help  show this help message and exit
@@ -1382,6 +1390,8 @@ options:
   --max-entries MAX_ENTRIES
   --timeout TIMEOUT
   --verbose  Print the full traceback on failure.
+  --progress-json  Print NDJSON progress lines (coperceive-progress-1) on stdout, the index
+                        document last in a 'result' line (for the desktop app).
 ```
 
 ## `coperceive dataset download`

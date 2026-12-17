@@ -77,7 +77,7 @@ class Case:
 # best. Each such case passes; its source-reading twin carries the difference as a known
 # failure. See docs/geometry/conventions.md for every row named below.
 _V2V4REAL_ADAPTER = {
-    "pose_encoding": "six",
+    "pose_encoding": "list",
     "handedness": "left",
     "euler": "rzryrx",
 }
@@ -107,12 +107,19 @@ CASES: dict[str, Case] = {
     "opv2v": Case(export_opv2v.export, lidar="lidar"),
     "v2xset": Case(export_v2xset.export, lidar="lidar"),
     "v2v4real": Case(export_v2v4real.export, lidar="lidar"),
-    "v2v4real-flat-pose": Case(export_v2v4real.export, {"pose_encoding": "six"}, lidar="lidar"),
     # The adapter names every object "vehicle" (conventions V4R-10, a known failure of
-    # v2v4real-flat-pose), so the classes are mapped here to test the geometry alone.
+    # v2v4real), so the classes are mapped here to test the geometry alone. The pose is
+    # the 4 x 4 matrix (V4R-4) as nested lists here and in numpy YAML tags below; the
+    # flat six-value form is refused (tests/test_adapters_v2v4real.py).
     "v2v4real-adapter-readings": Case(
         export_v2v4real.export,
         _V2V4REAL_ADAPTER,
+        lidar="lidar",
+        categories={"Car": "vehicle", "Truck": "vehicle"},
+    ),
+    "v2v4real-adapter-readings-numpy": Case(
+        export_v2v4real.export,
+        {**_V2V4REAL_ADAPTER, "pose_encoding": "numpy"},
         lidar="lidar",
         categories={"Car": "vehicle", "Truck": "vehicle"},
     ),
@@ -130,13 +137,9 @@ CASES: dict[str, Case] = {
 }
 
 _ROUTED = "Routed to the adapter owner in PR #166."
-_V2V4REAL_POSE = (
-    "lidar_pose written as the 4 x 4 matrix of the one published file excerpt (issue #5, "
-    "partly supported) is refused; the adapter reads a flat [x, y, z, roll, yaw, pitch] "
-    "(conventions V4R-4). "
-)
-_V2V4REAL_FLAT = (
-    "With the flat pose: the adapter mirrors every pose, box and point in y, assuming "
+_V2V4REAL_SOURCE = (
+    "With the 4 x 4 pose read (V4R-4, fixed): the adapter mirrors every pose, box and "
+    "point in y, assuming "
     "CARLA's left-handed frame, where no source gives V2V4Real's handedness (V4R-1, "
     "unverified); it has the roll/pitch sign of "
     "OPV-6 (V4R-6); and it names every object 'vehicle', ignoring obj_type (V4R-10). "
@@ -154,9 +157,8 @@ KNOWN_FAILURES: dict[tuple[str, str], str] = {
         "Same cause as generic-left points: the centroid of an object's returns is "
         "built from unreflected points, so two agents place it metres apart. " + _ROUTED
     ),
-    **{("v2v4real", check): _V2V4REAL_POSE + _ROUTED for check in CHECKS},
     **{
-        ("v2v4real-flat-pose", check): _V2V4REAL_FLAT + _ROUTED
+        ("v2v4real", check): _V2V4REAL_SOURCE + _ROUTED
         for check in ("sensor-pose", "boxes", "points", "registration")
     },
     **{

@@ -164,7 +164,25 @@ def _pcd(points: Sequence[Vec3]) -> str:
     return head + body
 
 
-def write_release(root: Path, split: str, scenes: Sequence[SceneSpec]) -> None:
+def pose_matrix(pose: tuple[Vec3, Vec3]) -> list[list[float]]:
+    """The lidar pose as a nested 4×4 LiDAR-to-world matrix, V2V4Real's form (V4R-4)."""
+    t, (roll, yaw, pitch) = pose
+    r = rotation(roll, yaw, pitch)
+    return [
+        [r[0][0], r[0][1], r[0][2], t[0]],
+        [r[1][0], r[1][1], r[1][2], t[1]],
+        [r[2][0], r[2][1], r[2][2], t[2]],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+
+
+def write_release(
+    root: Path, split: str, scenes: Sequence[SceneSpec], *, pose_form: str = "six"
+) -> None:
+    """``pose_form``: ``six`` writes ``lidar_pose`` as OPV2V's ``[x, y, z, roll, yaw,
+    pitch]``; ``matrix`` as V2V4Real's nested 4×4 (``true_ego_pos`` the same matrix)."""
+    if pose_form not in ("six", "matrix"):
+        raise ValueError(f"pose_form must be six or matrix, got {pose_form!r}")
     for scene in scenes:
         base = root / split / scene.name
         base.mkdir(parents=True, exist_ok=True)
@@ -184,8 +202,12 @@ def write_release(root: Path, split: str, scenes: Sequence[SceneSpec]) -> None:
                     for name in CAMERAS:
                         record[name] = _camera_block(name, pose)
                 record["ego_speed"] = agent.ego_speed
-                record["lidar_pose"] = [t[0], t[1], t[2], roll, yaw, pitch]
-                record["true_ego_pos"] = [t[0], t[1], t[2] - 1.9, roll, yaw, pitch]
+                if pose_form == "matrix":
+                    record["lidar_pose"] = pose_matrix(pose)
+                    record["true_ego_pos"] = pose_matrix(pose)
+                else:
+                    record["lidar_pose"] = [t[0], t[1], t[2], roll, yaw, pitch]
+                    record["true_ego_pos"] = [t[0], t[1], t[2] - 1.9, roll, yaw, pitch]
                 record["vehicles"] = {
                     box.track_id: {
                         "angle": list(box.angle),
