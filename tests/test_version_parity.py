@@ -8,6 +8,7 @@ import re
 import shutil
 import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -50,6 +51,15 @@ def collect_versions(root: Path) -> dict[str, str]:
     versions["site/package-lock.json"] = str(site_lock["version"])
     versions["site/package-lock.json:packages['']"] = str(site_lock["packages"][""]["version"])
 
+    # The desktop web package: not shown to users (the app reports the Tauri bundle
+    # version), but kept at the release version like the others, set by hand.
+    web_pkg = json.loads((root / "web" / "package.json").read_text(encoding="utf-8"))
+    versions["web/package.json"] = str(web_pkg["version"])
+
+    web_lock = json.loads((root / "web" / "package-lock.json").read_text(encoding="utf-8"))
+    versions["web/package-lock.json"] = str(web_lock["version"])
+    versions["web/package-lock.json:packages['']"] = str(web_lock["packages"][""]["version"])
+
     sync_sh = (root / "scripts" / "desktop" / "sync_version.sh").read_text(encoding="utf-8")
     m_echo = re.search(r'\|\|\s*echo\s+"([^"]+)"', sync_sh)
     m_fallback = re.search(r'if \[ -z "\$\{VERSION\}" \].*?\n\s*VERSION="([^"]+)"', sync_sh)
@@ -87,6 +97,8 @@ def test_version_mismatch_is_detected(tmp_path: Path) -> None:
         "src-tauri/tauri.conf.json",
         "site/package.json",
         "site/package-lock.json",
+        "web/package.json",
+        "web/package-lock.json",
         "scripts/desktop/sync_version.sh",
     )
     for rel in files:
@@ -106,3 +118,50 @@ def test_version_mismatch_is_detected(tmp_path: Path) -> None:
                 assert_versions_agree(tmp_path)
         finally:
             (tmp_path / rel).write_text(backup, encoding="utf-8")
+
+
+WEB_VERSION_FIELDS = (
+    ("web/package.json", ("version",)),
+    ("web/package-lock.json", ("version",)),
+    ("web/package-lock.json", ("packages", "", "version")),
+)
+
+
+@pytest.mark.parametrize(("rel", "keys"), WEB_VERSION_FIELDS)
+def test_each_web_version_field_is_checked(tmp_path: Path, rel: str, keys: tuple[str, ...]) -> None:
+    """Each of the three web version fields, changed on its own, is a mismatch."""
+    for name in (
+        "pyproject.toml",
+        "uv.lock",
+        "src-tauri/Cargo.toml",
+        "src-tauri/Cargo.lock",
+        "src-tauri/tauri.conf.json",
+        "site/package.json",
+        "site/package-lock.json",
+        "web/package.json",
+        "web/package-lock.json",
+        "scripts/desktop/sync_version.sh",
+    ):
+        dest = tmp_path / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / name, dest)
+    assert_versions_agree(tmp_path)
+
+    path = tmp_path / rel
+    data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    holder = data
+    for key in keys[:-1]:
+        holder = holder[key]
+    assert holder[keys[-1]] == "0.1.3"
+    holder[keys[-1]] = "0.0.0"
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    with pytest.raises(AssertionError, match="Version sources disagree"):
+        assert_versions_agree(tmp_path)
+
+
+def test_sync_version_script_does_not_write_the_web_package() -> None:
+    """The web version is set by hand: the release workflow's script leaves it alone."""
+    sync_sh = (ROOT / "scripts" / "desktop" / "sync_version.sh").read_text(encoding="utf-8")
+    assert "package.json" not in sync_sh
+    assert "package-lock.json" not in sync_sh
