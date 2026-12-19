@@ -55,7 +55,6 @@ import os
 import re
 import secrets
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -273,10 +272,20 @@ def bundle_dir() -> Path:
     return chosen
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+def _read_port_file(path: Path) -> int | None:
+    """The port in a ``serve --port-file`` report (the one line ``port=<n>``).
+
+    ``None`` while the file is not there yet: the server renames a complete file into
+    place, so a file that exists is whole.
+    """
+    try:
+        text = path.read_text(encoding="ascii", errors="replace")
+    except FileNotFoundError:
+        return None
+    match = re.fullmatch(r"port=([1-9][0-9]{0,4})\n", text)
+    if match is None or int(match.group(1)) > 65535:
+        raise RuntimeError(f"coperceive serve wrote an unreadable port report to {path}")
+    return int(match.group(1))
 
 
 def _get(url: str, token: str, timeout: float = 600.0) -> Any:
@@ -300,31 +309,57 @@ def make_fixture(root: Path, args: argparse.Namespace) -> dict[str, object]:
 
 
 class Server:
-    """``coperceive serve`` on a free loopback port with a fresh bearer token."""
+    """``coperceive serve`` on a loopback port of its own choice, with a fresh bearer token.
 
-    def __init__(self, root: Path, static: Path, log: Path) -> None:
+    The server is started with ``--port 0 --port-file``: it binds a free port, reports it
+    in the file and serves on that same socket, so no other process can take the port in
+    between (ADR 0023). ``wait_s`` covers the port report and the first health answer.
+    """
+
+    def __init__(self, root: Path, static: Path, log: Path, wait_s: float = 60.0) -> None:
         self.token = secrets.token_urlsafe(24)
-        self.port = _free_port()
-        self.base = f"http://127.0.0.1:{self.port}"
+        self.port = 0
+        self.base = ""
         self.log = log
+        # Absolute: the server runs with the repository as its working directory.
+        port_file = log.resolve().with_name(f"{log.name}.port")
+        port_file.unlink(missing_ok=True)
         env = {**os.environ, "COPERCEIVE_TOKEN": self.token}
         argv = [sys.executable, "-m", "coperceive", "serve", "--host", "127.0.0.1"]
-        argv += ["--port", str(self.port), "--root", str(root), "--static", str(static)]
+        argv += ["--port", "0", "--port-file", str(port_file)]
+        argv += ["--root", str(root), "--static", str(static)]
         self._log_handle = log.open("wb")
         self.process = subprocess.Popen(
             argv, env=env, stdout=self._log_handle, stderr=subprocess.STDOUT, cwd=REPO
         )
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 raise RuntimeError(f"coperceive serve exited:\n{self.tail()}")
+            if not self.port:
+                try:
+                    reported = _read_port_file(port_file)
+                except RuntimeError:
+                    self.close()
+                    raise
+                if reported is None:
+                    time.sleep(0.1)
+                    continue
+                self.port = reported
+                self.base = f"http://127.0.0.1:{self.port}"
             try:
                 _get(f"{self.base}/api/health", self.token, timeout=2)
                 return
             except (urllib.error.URLError, ConnectionError, TimeoutError):
                 time.sleep(0.1)
+        tail = self.tail()  # before close(): the log handle must still be open
         self.close()
-        raise RuntimeError(f"coperceive serve did not answer in 60 s:\n{self.tail()}")
+        if not self.port:
+            raise RuntimeError(
+                f"coperceive serve did not report its port in {port_file} "
+                f"within {wait_s:g} s:\n{tail}"
+            )
+        raise RuntimeError(f"coperceive serve did not answer in {wait_s:g} s:\n{tail}")
 
     def memory(self) -> dict[str, int | None]:
         """The server's resident memory: the peak on Linux, the current size elsewhere."""

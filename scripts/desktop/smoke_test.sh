@@ -113,13 +113,37 @@ mkdir -p "${DATA_ROOT}/smoke"
 printf '%s\n' '{"scene_id":"smoke"}' > "${DATA_ROOT}/smoke/manifest.json"
 printf '%s\n' '{}' > "${DATA_ROOT}/smoke/COMPLETE.json"
 
-# Ephemeral port on loopback
-PORT=$("${PYTHON_BIN}" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
-echo "Launching coperceive serve on port ${PORT} with token-file ${TOKEN_FILE}..."
+# The server picks its own loopback port: with --port 0 --port-file it binds a
+# free port, writes the one line "port=<n>" to the file and serves on that same
+# socket, so no other process can take the port in between (ADR 0023).
+PORT_FILE="${TMPDIR}/port.txt"
+PORT=""
+
+# Prints the port from the server's report. Status 1: no report yet. Status 2:
+# a report that is not exactly "port=<1..65535>".
+read_port_report() {
+    local line=""
+    [ -f "$1" ] || return 1
+    IFS= read -r line < "$1" || true
+    case "${line}" in
+        port=[1-9]*) line="${line#port=}" ;;
+        *) return 2 ;;
+    esac
+    case "${line}" in
+        *[!0123456789]*) return 2 ;;
+    esac
+    if [ "${#line}" -gt 5 ] || [ "${line}" -gt 65535 ]; then
+        return 2
+    fi
+    printf '%s\n' "${line}"
+}
+
+echo "Launching coperceive serve on a port of its own choice with token-file ${TOKEN_FILE}..."
 
 "${PYTHON_BIN}" -m coperceive serve \
     --host 127.0.0.1 \
-    --port "${PORT}" \
+    --port 0 \
+    --port-file "${PORT_FILE}" \
     --token-file "${TOKEN_FILE}" \
     --root "${DATA_ROOT}" > "${TMPDIR}/serve.log" 2>&1 &
 SERVE_PID=$!
@@ -168,11 +192,26 @@ cleanup_all() {
 }
 trap cleanup_all EXIT
 
-# Wait for server to start (poll up to 30s)
-echo "Waiting for /api/health readiness..."
+# Wait for the server's port report, then for /api/health: one budget of 30 s
+# (60 checks 0.5 s apart) covers both, as it covered the start before.
+echo "Waiting for the port report and /api/health readiness..."
 HEALTHY=0
 for i in {1..60}; do
-    if curl -s -f -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:${PORT}/api/health" > /dev/null 2>&1; then
+    if [ -z "${PORT}" ]; then
+        REPORT_STATUS=0
+        PORT="$(read_port_report "${PORT_FILE}")" || REPORT_STATUS=$?
+        if [ "${REPORT_STATUS}" -eq 2 ]; then
+            echo "Error: the sidecar wrote an unreadable port report to ${PORT_FILE}. Log output:" >&2
+            cat "${TMPDIR}/serve.log" >&2
+            exit 3
+        fi
+        if [ "${REPORT_STATUS}" -eq 0 ]; then
+            echo "Sidecar reported port ${PORT}"
+        else
+            PORT=""
+        fi
+    fi
+    if [ -n "${PORT}" ] && curl -s -f -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:${PORT}/api/health" > /dev/null 2>&1; then
         HEALTHY=1
         break
     fi
@@ -183,6 +222,12 @@ for i in {1..60}; do
     fi
     sleep 0.5
 done
+
+if [ -z "${PORT}" ]; then
+    echo "Error: the sidecar did not report its port in ${PORT_FILE} within 30 seconds. Log output:" >&2
+    cat "${TMPDIR}/serve.log" >&2
+    exit 3
+fi
 
 if [ "${HEALTHY}" -ne 1 ]; then
     echo "Error: Server failed to become healthy within 30 seconds. Log output:" >&2

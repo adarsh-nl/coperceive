@@ -35,10 +35,31 @@ CHROMIUM_ARGS = [
 ]
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
+def _listen() -> socket.socket:
+    """A listening socket on a loopback port the system picks.
+
+    The server serves on this very socket (as ``coperceive serve --port-file`` does,
+    ADR 0023): the port is never released between choosing it and listening on it, so
+    no other process can take it.
+    """
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
         sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+        sock.listen()
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+def start_server(app: Any) -> tuple[uvicorn.Server, threading.Thread, socket.socket]:
+    """Start the app on a socket bound here; the caller reads the port from the socket."""
+    sock = _listen()
+    port = int(sock.getsockname()[1])
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    return server, thread, sock
 
 
 def _wait(page: Page, ready: Any, what: str, timeout_s: float = 60.0) -> None:
@@ -154,15 +175,14 @@ def main(argv: list[str] | None = None) -> int:
         static=args.static,
         media_roots=tuple(args.media_root),
     )
-    port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
+    server, thread, sock = start_server(app)
+    port = int(sock.getsockname()[1])
     deadline = time.monotonic() + 30
     while not server.started and time.monotonic() < deadline:
         time.sleep(0.05)
     if not server.started:
         print("server did not start", file=sys.stderr)
+        sock.close()
         return 2
     reports: list[dict[str, object]] = []
     with sync_playwright() as playwright:
@@ -176,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         browser.close()
     server.should_exit = True
     thread.join(timeout=10)
+    sock.close()
     summary = {"scenes": reports, "page_errors": errors}
     (out / "report.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     failed = [
