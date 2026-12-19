@@ -77,8 +77,33 @@ if [ -z "${NODE_IP}" ]; then
     NODE_IP="127.0.0.1"
 fi
 
-# Allocate a free loopback/cluster port
-PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("", 0)); print(s.getsockname()[1]); s.close()')
+# The server picks its own port: started with --port 0 --port-file it binds a
+# free port, writes the one line "port=<n>" to this file (a complete file,
+# renamed into place) and serves on that same socket, so no other process can
+# take the port between choosing it and listening on it (ADR 0023). The file
+# sits beside the session file: the folder is this user's (0700) and the
+# session id is a plain file name (checked above).
+PORT_FILE="${SESSIONS_DIR}/${UUID}.port"
+rm -f -- "${PORT_FILE}"
+
+# Prints the port from the server's report. Status 1: no report yet. Status 2:
+# a report that is not exactly "port=<1..65535>".
+read_port_report() {
+    local line=""
+    [ -f "$1" ] || return 1
+    IFS= read -r line < "$1" || true
+    case "${line}" in
+        port=[1-9]*) line="${line#port=}" ;;
+        *) return 2 ;;
+    esac
+    case "${line}" in
+        *[!0123456789]*) return 2 ;;
+    esac
+    if [ "${#line}" -gt 5 ] || [ "${line}" -gt 65535 ]; then
+        return 2
+    fi
+    printf '%s\n' "${line}"
+}
 
 # Resolve Python interpreter: the server profile's chosen interpreter first,
 # then whatever python3 the compute node provides. Never install anything here.
@@ -95,7 +120,7 @@ if [ -n "${COPERCEIVE_REPO_ROOT:-}" ] && [ -d "${COPERCEIVE_REPO_ROOT}/coperceiv
     export PYTHONPATH="${COPERCEIVE_REPO_ROOT}:${PYTHONPATH:-}"
 fi
 
-echo "Starting coperceive remote serve on ${NODE_IP}:${PORT} (job ${SLURM_JOB_ID:-none}, uuid ${UUID})..."
+echo "Starting coperceive remote serve on ${NODE_IP} (job ${SLURM_JOB_ID:-none}, uuid ${UUID})..."
 
 # Heartbeat lease configuration (default: 600s / 10 min, 0 to disable)
 HEARTBEAT_TIMEOUT="${COPERCEIVE_HEARTBEAT_TIMEOUT:-600}"
@@ -134,8 +159,10 @@ cleanup() {
     if [ -f "${HEARTBEAT_FILE}" ]; then
         rm -f "${HEARTBEAT_FILE}"
     fi
+    rm -f -- "${PORT_FILE}"
     echo "Remote session cleaned up."
-    exit 0
+    # 0, except when the server never reported its port (below).
+    exit "${JOB_STATUS:-0}"
 }
 trap cleanup SIGTERM SIGINT EXIT
 
@@ -165,7 +192,8 @@ fi
 # Note: Token is in a 0600 file and NEVER on argv
 "${PYTHON_BIN}" -m coperceive serve \
     --host "${NODE_IP}" \
-    --port "${PORT}" \
+    --port 0 \
+    --port-file "${PORT_FILE}" \
     --token-file "${TOKEN_FILE}" \
     --root "${DATA_ROOT}" \
     ${STATIC_ARGS[@]+"${STATIC_ARGS[@]}"} \
@@ -173,6 +201,37 @@ fi
     ${HEARTBEAT_ARGS[@]+"${HEARTBEAT_ARGS[@]}"} \
     ${COPERCEIVE_EXTRA_ARGS:-} &
 SERVE_PID=$!
+
+# Wait for the server's port report: 300 checks 0.2 s apart, 60 s, the time the
+# desktop app gives its own local server to report and answer (ADR 0023). The
+# session file below is written only once the port is known, so a reader never
+# sees a port the server does not hold.
+PORT=""
+for _ in {1..300}; do
+    REPORT_STATUS=0
+    PORT="$(read_port_report "${PORT_FILE}")" || REPORT_STATUS=$?
+    if [ "${REPORT_STATUS}" -eq 0 ]; then
+        break
+    fi
+    PORT=""
+    if [ "${REPORT_STATUS}" -eq 2 ]; then
+        echo "Error: coperceive serve wrote an unreadable port report to ${PORT_FILE}" >&2
+        JOB_STATUS=1
+        exit 1
+    fi
+    if ! kill -0 "${SERVE_PID}" 2>/dev/null; then
+        echo "Error: coperceive serve exited before it reported its port in ${PORT_FILE}" >&2
+        JOB_STATUS=1
+        exit 1
+    fi
+    sleep 0.2
+done
+if [ -z "${PORT}" ]; then
+    echo "Error: coperceive serve did not report its port in ${PORT_FILE} within 60 seconds" >&2
+    JOB_STATUS=1
+    exit 1
+fi
+echo "coperceive remote serve listens on ${NODE_IP}:${PORT}"
 
 # Write the 0600 session file. The login node sends the session's bearer token
 # to the "ip" and "port" read from it, so no value may be read as syntax: each
