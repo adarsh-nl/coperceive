@@ -526,6 +526,20 @@ fi
 echo "Verified predictions/evaluation view: ${LAST_COMPARE_STATE}"
 capture_screenshot "demo_viewer"
 
+echo "Verifying demo 1x playback advances frames smoothly without 'Buffering'..."
+PLAYBACK_START_RESP=$(curl -s -f -X POST \
+    -H "Authorization: Bearer ${DEMO_CTRL_SECRET}" \
+    -H "Content-Type: application/json" \
+    -d '{"window":"viewer","script":"(() => { const s0 = window.__COPERCEIVE_PLAYBACK_STATE__?.(); if (s0 && !s0.playing) window.__COPERCEIVE_PLAYBACK__?.(\"toggle\"); return window.__COPERCEIVE_PLAYBACK_STATE__?.() ?? null; })()"}' \
+    "http://127.0.0.1:${DEMO_CTRL_PORT}/eval")
+echo "Playback started: ${PLAYBACK_START_RESP}"
+
+python3 "${ROOT_DIR}/scripts/desktop/playback_metrics.py" poll \
+    --port "${DEMO_CTRL_PORT}" \
+    --secret "${DEMO_CTRL_SECRET}" \
+    --polls 25 \
+    --interval 0.2 || exit 26
+
 DEMO_OUTCOME_LINE=$(grep "COPERCEIVE_DEMO_OUTCOME:" "${DEMO_STDOUT}" | tail -n 1 || echo "")
 if [ -z "${DEMO_OUTCOME_LINE}" ]; then
     echo "Error: COPERCEIVE_DEMO_OUTCOME log line not found in app stdout!" >&2
