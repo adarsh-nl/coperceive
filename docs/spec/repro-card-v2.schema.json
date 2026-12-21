@@ -1,0 +1,259 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://coperceive.dev/spec/repro-card-v2.schema.json",
+  "title": "coperceive repro card, version 2 (the capsule)",
+  "description": "A repro card with schema_version 2: every version 1 field with its version 1 meaning, plus experiment (what was asked for), run (what happened), job (the cluster job, with paths as named bindings) and results (pooled scores). Strict: an unknown key is refused. No field needs a URL, a host name, an account name, an absolute path or a '~' path, so a capsule can always be written that passes the leak scan of a reader that only knows version 1. The schema does not prove that for a document: a writer runs the leak scan before it writes one. A fact that is not known is null and listed in unknown. See docs/spec/repro-card.md, section 'Version 2: the capsule'.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "schema_version", "id", "created_utc", "coperceive", "dataset", "split", "pipeline", "checkpoint",
+    "code", "environment", "resources", "paths", "metrics", "predictions_sha256", "pipeline_report",
+    "perturbation", "unknown", "experiment", "run", "job", "results"
+  ],
+  "properties": {
+    "schema": {"const": "coperceive-repro-card"},
+    "schema_version": {"const": 2},
+    "id": {"type": "string", "pattern": "^card-[a-f0-9]{12}$(?!\\n)"},
+    "created_utc": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$(?!\\n)"},
+    "coperceive": {"$ref": "#/$defs/coperceive"}, "dataset": {"$ref": "#/$defs/dataset"}, "split": {"$ref": "#/$defs/split"},
+    "pipeline": {"$ref": "#/$defs/pipeline"}, "checkpoint": {"$ref": "#/$defs/checkpoint"}, "code": {"$ref": "#/$defs/code"},
+    "environment": {"$ref": "#/$defs/environment"}, "resources": {"$ref": "#/$defs/resources"},
+    "paths": {"type": "array", "items": {"$ref": "#/$defs/path"}},
+    "metrics": {"$ref": "#/$defs/metrics"}, "predictions_sha256": {"$ref": "#/$defs/sha256_or_null"},
+    "pipeline_report": {"$ref": "#/$defs/pipeline_report"}, "perturbation": {"type": ["object", "null"]},
+    "unknown": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "experiment": {"$ref": "#/$defs/experiment"}, "run": {"$ref": "#/$defs/run"},
+    "job": {"$ref": "#/$defs/job"}, "results": {"$ref": "#/$defs/results"}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$(?!\\n)"}, "sha256_or_null": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$(?!\\n)"},
+    "commit_or_null": {"type": ["string", "null"], "pattern": "^[a-f0-9]{40}$(?!\\n)"},
+    "utc_or_null": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$(?!\\n)"},
+    "text_or_null": {"type": ["string", "null"]},
+    "count": {"type": "integer", "minimum": 0}, "count_or_null": {"type": ["integer", "null"], "minimum": 0},
+    "seconds_or_null": {"type": ["number", "null"], "minimum": 0},
+    "ratio_or_null": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+    "name": {
+      "description": "One name without a path separator: an id, a file name, a scene, an agent, a class. No space at its start or end.",
+      "type": "string", "minLength": 1, "maxLength": 255, "pattern": "^(?![\\s~])(?!\\.{1,2}$)(?!.*\\s$)[^/\\\\@\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$(?!\\n)"
+    },
+    "name_or_null": {"type": ["string", "null"], "minLength": 1, "maxLength": 255, "pattern": "^(?![\\s~])(?!\\.{1,2}$)(?!.*\\s$)[^/\\\\@\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$(?!\\n)"},
+    "label": {
+      "description": "One line of text that is not a path, an address or a URL: a '/' or a '~' only straight after an ASCII letter or digit (so none at the start, after a space, a quote, '=' or ':'), no backslash, no '@', no numeric address with a port, no control character.",
+      "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^(?!.*(?:^|[^A-Za-z0-9])[/~])(?!.*[0-9]{1,3}(?:\\.[0-9]{1,3}){3}:[0-9])[^@\\\\\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$(?!\\n)"
+    },
+    "label_or_null": {"type": ["string", "null"], "minLength": 1, "maxLength": 2048, "pattern": "^(?!.*(?:^|[^A-Za-z0-9])[/~])(?!.*[0-9]{1,3}(?:\\.[0-9]{1,3}){3}:[0-9])[^@\\\\\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$(?!\\n)"},
+    "key": {"description": "A binding name. Long enough for option-<name> with the longest option name.", "type": "string", "maxLength": 128, "pattern": "^[a-z0-9][a-z0-9_-]*$(?!\\n)"},
+    "value": {
+      "description": "A scalar or a list of values. Never an object: a name chosen by a user or a plugin is always a row, not a JSON key.",
+      "type": ["null", "boolean", "number", "string", "array"], "items": {"$ref": "#/$defs/value"},
+      "maxLength": 2048, "pattern": "^(?!.*(?:^|[^A-Za-z0-9])[/~])(?!.*[0-9]{1,3}(?:\\.[0-9]{1,3}){3}:[0-9])[^@\\\\\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$(?!\\n)"
+    },
+    "row": {"type": "object", "additionalProperties": false, "required": ["name", "value"],
+      "properties": {"name": {"$ref": "#/$defs/name"}, "value": {"$ref": "#/$defs/value"}}},
+    "relative": {
+      "description": "A path below a root: no leading '/', '~' or drive letter, no '..' segment, no backslash, no '@', no space at its start or end, and no '/' or '~' straight after a space, a quote or one of = , : ; | ( [ { <.",
+      "type": "string", "minLength": 1, "maxLength": 2048,
+      "pattern": "^(?!\\s|[A-Za-z]:)(?!.*\\s$)(?!.*(?:^|/)\\s*\\.\\.\\s*(?:/|$))(?!.*(?:^|[\\s\"'=,:;|(\\[{<])[/~])[^@\\\\\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$(?!\\n)"
+    },
+    "coperceive": {"type": "object", "additionalProperties": false, "required": ["version", "git_commit"],
+      "properties": {"version": {"type": "string", "minLength": 1}, "git_commit": {"$ref": "#/$defs/commit_or_null"}}},
+    "dataset": {"type": "object", "additionalProperties": false, "required": ["id", "version", "manifest_sha256"],
+      "properties": {"id": {"$ref": "#/$defs/text_or_null"}, "version": {"$ref": "#/$defs/text_or_null"}, "manifest_sha256": {"$ref": "#/$defs/sha256_or_null"}}},
+    "split": {"type": "object", "additionalProperties": false, "required": ["name", "scene_ids", "split_file_sha256"],
+      "properties": {
+        "name": {"$ref": "#/$defs/text_or_null"}, "split_file_sha256": {"$ref": "#/$defs/sha256_or_null"},
+        "scene_ids": {"type": ["array", "null"], "items": {"type": "string", "minLength": 1}}}},
+    "argument": {"type": "object", "additionalProperties": false, "required": ["name", "role", "value"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1}, "value": {"type": ["null", "string", "number", "boolean"]},
+        "role": {"enum": ["checkpoint", "test_data", "config", "output", "other", null]}}},
+    "pipeline": {"type": "object", "additionalProperties": false, "required": ["name", "registration_sha256", "arguments"],
+      "properties": {
+        "name": {"$ref": "#/$defs/text_or_null"}, "registration_sha256": {"$ref": "#/$defs/sha256_or_null"},
+        "arguments": {"type": "array", "items": {"$ref": "#/$defs/argument"}}}},
+    "checkpoint": {
+      "description": "md5 is new in version 2 and optional: the digest a model plugin records. It is never copied into sha256.",
+      "type": "object", "additionalProperties": false, "required": ["file_name", "sha256", "size_bytes"],
+      "properties": {
+        "file_name": {"$ref": "#/$defs/name_or_null"}, "sha256": {"$ref": "#/$defs/sha256_or_null"},
+        "md5": {"type": ["string", "null"], "pattern": "^[a-f0-9]{32}$(?!\\n)"}, "size_bytes": {"$ref": "#/$defs/count_or_null"}}},
+    "code": {"type": "object", "additionalProperties": false, "required": ["git_commit"],
+      "properties": {"git_commit": {"$ref": "#/$defs/commit_or_null"}}},
+    "environment": {"type": "object", "additionalProperties": false,
+      "required": ["python", "key_packages", "pip_freeze_sha256", "container_image_digest", "modules", "cuda", "driver"],
+      "properties": {
+        "python": {"$ref": "#/$defs/text_or_null"}, "cuda": {"$ref": "#/$defs/text_or_null"}, "driver": {"$ref": "#/$defs/text_or_null"},
+        "key_packages": {"type": "object", "additionalProperties": {"type": "string"}}, "modules": {"type": "array", "items": {"type": "string"}},
+        "pip_freeze_sha256": {"$ref": "#/$defs/sha256_or_null"}, "container_image_digest": {"$ref": "#/$defs/text_or_null"}}},
+    "resources": {"type": "object", "additionalProperties": false, "required": ["gpus", "time", "memory"],
+      "properties": {"gpus": {"$ref": "#/$defs/text_or_null"}, "time": {"$ref": "#/$defs/text_or_null"}, "memory": {"$ref": "#/$defs/text_or_null"}}},
+    "path": {"type": "object", "additionalProperties": false, "required": ["role", "relative"],
+      "properties": {"role": {"enum": ["data_roots", "code_roots", "results_root"]}, "relative": {"$ref": "#/$defs/relative"}}},
+    "metrics": {
+      "description": "by_scene may be left out in version 2 when results.summary is present.",
+      "type": ["object", "null"], "additionalProperties": false, "required": ["source", "authoritative"],
+      "properties": {
+        "source": {"const": "coperceive eval run"}, "authoritative": {"const": true},
+        "by_scene": {"type": "object", "additionalProperties": {"type": "object"}}}},
+    "pipeline_report": {"type": ["object", "null"], "additionalProperties": false, "required": ["authoritative", "label", "content"],
+      "properties": {"authoritative": {"const": false}, "label": {"const": "Pipeline report. Not the coperceive score."}, "content": {"type": "object"}}},
+    "repository": {
+      "description": "A code repository without a URL. forge is a short name such as github, never a host name.",
+      "type": ["object", "null"], "additionalProperties": false, "required": ["forge", "owner", "name", "commit"],
+      "properties": {
+        "forge": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$(?!\\n)"}, "owner": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$(?!\\n)"},
+        "name": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$(?!\\n)"}, "commit": {"type": "string", "pattern": "^[a-f0-9]{40}$(?!\\n)"}}},
+    "experiment": {
+      "description": "What was asked for, before any run. id is exp- plus 12 hex digits of the sha256 of this object without id, so every key is required here, md5 included.",
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "dataset", "split", "model", "checkpoint", "config", "eval", "fault", "seeds"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^exp-[a-f0-9]{12}$(?!\\n)"},
+        "dataset": {"type": "object", "additionalProperties": false, "required": ["id", "version", "manifest_sha256", "adapter"],
+          "properties": {
+            "id": {"$ref": "#/$defs/name_or_null"}, "version": {"$ref": "#/$defs/label_or_null"},
+            "manifest_sha256": {"$ref": "#/$defs/sha256_or_null"}, "adapter": {"$ref": "#/$defs/name_or_null"}}},
+        "split": {"type": "object", "additionalProperties": false,
+          "required": ["name", "scene_count", "scene_ids", "scene_ids_sha256", "listing_sha256"],
+          "properties": {
+            "name": {"$ref": "#/$defs/name_or_null"}, "scene_count": {"$ref": "#/$defs/count_or_null"},
+            "scene_ids": {"type": ["array", "null"], "items": {"$ref": "#/$defs/name"}},
+            "scene_ids_sha256": {"$ref": "#/$defs/sha256_or_null"}, "listing_sha256": {"$ref": "#/$defs/sha256_or_null"}}},
+        "model": {"type": "object", "additionalProperties": false, "required": ["plugin", "plugin_version", "key", "manifest_sha256", "code"],
+          "properties": {
+            "plugin": {"$ref": "#/$defs/name"}, "plugin_version": {"$ref": "#/$defs/label_or_null"}, "key": {"$ref": "#/$defs/name"},
+            "manifest_sha256": {"$ref": "#/$defs/sha256_or_null"}, "code": {"$ref": "#/$defs/repository"}}},
+        "checkpoint": {"type": "object", "additionalProperties": false, "required": ["file_name", "sha256", "md5", "size_bytes"],
+          "properties": {
+            "file_name": {"$ref": "#/$defs/name_or_null"}, "sha256": {"$ref": "#/$defs/sha256_or_null"},
+            "md5": {"type": ["string", "null"], "pattern": "^[a-f0-9]{32}$(?!\\n)"}, "size_bytes": {"$ref": "#/$defs/count_or_null"}}},
+        "config": {
+          "description": "overrides are in the order they are applied. path is the list of keys from the top of the config, never a dotted string.",
+          "type": "object", "additionalProperties": false, "required": ["base_sha256", "overrides"],
+          "properties": {
+            "base_sha256": {"$ref": "#/$defs/sha256_or_null"},
+            "overrides": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["path", "value"],
+              "properties": {"path": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/name"}}, "value": {"$ref": "#/$defs/value"}}}}}},
+        "eval": {"type": "object", "additionalProperties": false, "required": ["preset", "protocol", "config_sha256"],
+          "properties": {
+            "preset": {"type": ["object", "null"], "additionalProperties": false, "required": ["id", "sha256"],
+              "properties": {"id": {"$ref": "#/$defs/name"}, "sha256": {"$ref": "#/$defs/sha256"}}},
+            "protocol": {"enum": ["default", "legacy", null]}, "config_sha256": {"$ref": "#/$defs/sha256_or_null"}}},
+        "fault": {"type": ["object", "null"]},
+        "seeds": {"type": "object", "additionalProperties": false, "required": ["fault", "model"],
+          "properties": {"fault": {"type": ["integer", "null"]}, "model": {"$ref": "#/$defs/label_or_null"}}}
+      }
+    },
+    "run": {
+      "description": "What happened. Built field by field from the run's files; a compute node's name is never copied. timings holds the five timings coperceive names, in seconds; a timing a plugin reports under another name is left out.",
+      "type": "object", "additionalProperties": false,
+      "required": ["run_id", "status", "started_utc", "ended_utc", "scheduler", "hardware", "code", "counts", "timings", "outputs", "eval_noise", "trained_with_noise"],
+      "properties": {
+        "run_id": {"$ref": "#/$defs/name"}, "status": {"enum": ["complete", "partial", "failed"]},
+        "started_utc": {"$ref": "#/$defs/utc_or_null"}, "ended_utc": {"$ref": "#/$defs/utc_or_null"},
+        "scheduler": {"type": "object", "additionalProperties": false, "required": ["kind", "job_id", "array_task_id"],
+          "properties": {
+            "kind": {"enum": ["slurm", "local"]}, "job_id": {"type": ["string", "null"], "pattern": "^[0-9]{1,18}$(?!\\n)"},
+            "array_task_id": {"$ref": "#/$defs/count_or_null"}}},
+        "hardware": {"type": "object", "additionalProperties": false, "required": ["gpu"], "properties": {"gpu": {"$ref": "#/$defs/label_or_null"}}},
+        "code": {"type": "object", "additionalProperties": false, "required": ["coperceive_commit", "plugin_commit"],
+          "properties": {"coperceive_commit": {"$ref": "#/$defs/commit_or_null"}, "plugin_commit": {"$ref": "#/$defs/commit_or_null"}}},
+        "counts": {"type": "object", "additionalProperties": false, "required": ["scenes", "frames_run", "cache_hits", "boxes_written"],
+          "properties": {
+            "scenes": {"$ref": "#/$defs/count_or_null"}, "frames_run": {"$ref": "#/$defs/count_or_null"},
+            "cache_hits": {"$ref": "#/$defs/count_or_null"}, "boxes_written": {"$ref": "#/$defs/count_or_null"}}},
+        "timings": {"type": "object", "additionalProperties": false, "required": ["staging_s", "conversion_s", "inference_s", "per_sample_s", "wall_s"],
+          "properties": {"staging_s": {"$ref": "#/$defs/seconds_or_null"}, "conversion_s": {"$ref": "#/$defs/seconds_or_null"}, "inference_s": {"$ref": "#/$defs/seconds_or_null"}, "per_sample_s": {"$ref": "#/$defs/seconds_or_null"}, "wall_s": {"$ref": "#/$defs/seconds_or_null"}}},
+        "outputs": {
+          "description": "boxes has one entry per scene that has a boxes.parquet. It is null when the files were not hashed.",
+          "type": "object", "additionalProperties": false, "required": ["boxes"],
+          "properties": {"boxes": {"type": ["array", "null"], "items": {"type": "object", "additionalProperties": false, "required": ["scene_id", "sha256", "rows"],
+            "properties": {"scene_id": {"$ref": "#/$defs/name"}, "sha256": {"$ref": "#/$defs/sha256"}, "rows": {"$ref": "#/$defs/count"}}}}}},
+        "eval_noise": {"$ref": "#/$defs/label_or_null"},
+        "trained_with_noise": {"type": ["array", "null"], "items": {"$ref": "#/$defs/row"}}
+      }
+    },
+    "job": {
+      "description": "The cluster job as it was planned: enough to write the same job script again. null when no job was recorded.",
+      "type": ["object", "null"], "additionalProperties": false,
+      "required": ["kind", "renderer", "run_id", "model", "scene_ids", "agents", "source", "options", "flags", "perturbation", "slurm", "bindings", "script_sha256"],
+      "properties": {
+        "kind": {"const": "model-run"},
+        "renderer": {"type": "object", "additionalProperties": false, "required": ["name", "coperceive_commit"],
+          "properties": {"name": {"enum": ["cli", "app"]}, "coperceive_commit": {"$ref": "#/$defs/commit_or_null"}}},
+        "run_id": {"type": "string", "maxLength": 255, "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._-]+$(?!\\n)"},
+        "model": {"$ref": "#/$defs/name_or_null"}, "source": {"$ref": "#/$defs/name_or_null"},
+        "scene_ids": {"type": ["array", "null"], "items": {"$ref": "#/$defs/name"}},
+        "agents": {"type": ["array", "null"], "items": {"$ref": "#/$defs/name"}},
+        "options": {
+          "description": "Model options in the order given. value is the option's text, or {\"binding\": name} when it names a file or a folder.",
+          "type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["name", "value"],
+            "properties": {
+              "name": {"type": "string", "maxLength": 64, "pattern": "^[a-z0-9_-]+$(?!\\n)"},
+              "value": {
+                "type": ["string", "object"], "maxLength": 2048, "pattern": "^(?!.*(?:^|[^A-Za-z0-9])[/~])(?!.*[0-9]{1,3}(?:\\.[0-9]{1,3}){3}:[0-9])[^@\\\\\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$(?!\\n)",
+                "additionalProperties": false, "required": ["binding"], "properties": {"binding": {"$ref": "#/$defs/key"}}}}}},
+        "flags": {"type": "object", "additionalProperties": false,
+          "required": ["evaluate", "eval_protocol", "cache", "hash_inputs", "auto_dependencies", "frame_timeout_s", "run_timeout_s"],
+          "properties": {
+            "evaluate": {"type": "boolean"}, "cache": {"type": "boolean"}, "hash_inputs": {"type": "boolean"},
+            "auto_dependencies": {"type": "boolean"}, "eval_protocol": {"enum": ["default", "legacy", null]},
+            "frame_timeout_s": {"$ref": "#/$defs/seconds_or_null"}, "run_timeout_s": {"$ref": "#/$defs/seconds_or_null"}}},
+        "perturbation": {"$ref": "#/$defs/label_or_null"},
+        "slurm": {
+          "description": "time is pinned: HH:MM:SS or D-HH:MM:SS. scratch_template is the scratch folder as path segments with the leading '/' implied: [\"scratch\", \"$USER\", \"$SLURM_JOB_ID\"] is /scratch/$USER/$SLURM_JOB_ID.",
+          "type": "object", "additionalProperties": false,
+          "required": ["job_name", "partition", "gres", "constraint", "cpus", "mem_gb", "time", "modules", "interpreter_module", "scratch_template"],
+          "properties": {
+            "job_name": {"$ref": "#/$defs/name"}, "partition": {"$ref": "#/$defs/name"},
+            "gres": {"$ref": "#/$defs/label_or_null"}, "constraint": {"$ref": "#/$defs/label_or_null"},
+            "cpus": {"type": "integer", "minimum": 1}, "mem_gb": {"type": "integer", "minimum": 1},
+            "time": {"type": "string", "pattern": "^(?:[0-9]{1,3}-[0-9]{2}|[0-9]{2,4}):[0-5][0-9]:[0-5][0-9]$(?!\\n)"},
+            "modules": {"type": "array", "items": {"$ref": "#/$defs/label"}}, "interpreter_module": {"$ref": "#/$defs/label_or_null"},
+            "scratch_template": {"type": "array", "minItems": 1, "maxItems": 16,
+              "items": {"type": "string", "maxLength": 255, "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9_.${}-]+$(?!\\n)"}}}},
+        "bindings": {"type": "array", "items": {"$ref": "#/$defs/binding"}},
+        "script_sha256": {"$ref": "#/$defs/sha256_or_null"}
+      }
+    },
+    "binding": {
+      "description": "One path the job needs, by name. The path itself is never stored: a root role plus a relative path when it sits under a profile root, a file name and a sha256 otherwise.",
+      "type": "object", "additionalProperties": false, "required": ["name", "kind", "role", "relative", "file_name", "sha256"],
+      "properties": {
+        "name": {"$ref": "#/$defs/key"}, "kind": {"enum": ["file", "dir", "interpreter"]},
+        "role": {"enum": ["data_roots", "code_roots", "results_root", null]},
+        "relative": {"type": ["string", "null"], "minLength": 1, "maxLength": 2048,
+          "pattern": "^(?!\\s|[A-Za-z]:)(?!.*\\s$)(?!.*(?:^|/)\\s*\\.\\.\\s*(?:/|$))(?!.*(?:^|[\\s\"'=,:;|(\\[{<])[/~])[^@\\\\\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$(?!\\n)"},
+        "file_name": {"$ref": "#/$defs/name_or_null"}, "sha256": {"$ref": "#/$defs/sha256_or_null"}}},
+    "results": {"type": "object", "additionalProperties": false, "required": ["summary"],
+      "properties": {"summary": {
+        "description": "The pooled lines of coperceive eval report: one row per output (agent_id, source) and one row with both null for every output pooled.",
+        "type": ["object", "null"], "additionalProperties": false,
+        "required": ["source", "criterion", "ranking_scope", "gt_scope", "run_status", "scenes_evaluated", "rows"],
+        "properties": {
+          "source": {"const": "coperceive eval run"}, "criterion": {"enum": ["iou_bev", "centre"]},
+          "ranking_scope": {"enum": ["per_frame", "pooled"]}, "gt_scope": {"enum": ["connected_union", "ego_only"]},
+          "run_status": {"enum": ["complete", "partial"]}, "scenes_evaluated": {"$ref": "#/$defs/count"},
+          "rows": {"type": "array", "items": {"$ref": "#/$defs/summary_row"}}}}}},
+    "summary_row": {
+      "description": "scores has one entry per threshold of the evaluation config, in its order. The threshold is a number, never a label with '@'.",
+      "type": "object", "additionalProperties": false,
+      "required": ["agent_id", "source", "gt", "predictions", "tp", "fp", "miss", "recovered", "lost_by_fusion", "precision", "recall", "scores"],
+      "properties": {
+        "agent_id": {"$ref": "#/$defs/name_or_null"}, "source": {"$ref": "#/$defs/name_or_null"},
+        "gt": {"$ref": "#/$defs/count"}, "predictions": {"$ref": "#/$defs/count"}, "tp": {"$ref": "#/$defs/count"},
+        "fp": {"$ref": "#/$defs/count"}, "miss": {"$ref": "#/$defs/count"},
+        "recovered": {"$ref": "#/$defs/count"}, "lost_by_fusion": {"$ref": "#/$defs/count"},
+        "precision": {"$ref": "#/$defs/ratio_or_null"}, "recall": {"$ref": "#/$defs/ratio_or_null"},
+        "scores": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false,
+          "required": ["threshold", "map_all", "map_model", "classes"],
+          "properties": {
+            "threshold": {"type": "number", "minimum": 0},
+            "map_all": {"$ref": "#/$defs/ratio_or_null"}, "map_model": {"$ref": "#/$defs/ratio_or_null"},
+            "classes": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["category", "ap"],
+              "properties": {"category": {"$ref": "#/$defs/name"}, "ap": {"$ref": "#/$defs/ratio_or_null"}}}}}}}
+      }
+    }
+  }
+}
