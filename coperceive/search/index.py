@@ -186,9 +186,13 @@ def build_index(
             "folder that holds the scene folders (they may also sit one folder below it)."
         )
     target = default_index_path(root) if index_path is None else index_path
+    listed = {folder.resolve() for _path, folder in folders}
     for parent in target.resolve().parents:
-        # manifest.json alone is not a scene: web projects have a file of that name too.
-        if _has(parent, MANIFEST) and any(_has(parent, name) for name in (COMPLETE, *_TABLES)):
+        # Above the scenes, manifest.json alone is not a scene (web projects have a file of
+        # that name too). A folder this build itself lists as a scene always counts.
+        if parent in listed or (
+            _has(parent, MANIFEST) and any(_has(parent, name) for name in (COMPLETE, *_TABLES))
+        ):
             raise SceneIndexError(
                 f"The index file {target} would be inside the scene folder {parent}. Pass "
                 "the folder that holds your scene folders, or --index with a path outside "
@@ -263,6 +267,7 @@ def index_scene(folder: Path, path: str, digest: str) -> SceneFacts:
         by_time.setdefault(ann.time_us, []).append(ann)
     times = sorted({time_us for table in poses.values() for time_us in table})
     samples: list[SampleFacts] = []
+    all_boxes: list[Annotation] = []
     all_ranges: list[float] = []
     all_gaps: list[float] = []
     observers: dict[str, int] = {}
@@ -282,6 +287,7 @@ def index_scene(folder: Path, path: str, digest: str) -> SceneFacts:
         if seen is not None:
             for track_id, count in seen.items():
                 observers[track_id] = max(observers.get(track_id, 0), count)
+        all_boxes.extend(boxes)
         all_ranges.extend(ranges)
         all_gaps.extend(gaps)
         kinds = [types[agent_id] for agent_id in present]
@@ -293,7 +299,9 @@ def index_scene(folder: Path, path: str, digest: str) -> SceneFacts:
         source_digest=digest,
         scene_id=scene.scene_id,
         duration_s=(times[-1] - times[0]) / 1e6 if times else 0.0,
-        facts=_facts(types.values(), scene.annotations, all_ranges, all_gaps, whole),
+        # Every scene-level fact is over the samples: a box at a time where no agent has a
+        # pose is in no sample, so it is not counted here either.
+        facts=_facts(types.values(), all_boxes, all_ranges, all_gaps, whole),
         samples=tuple(samples),
         dataset=adapter,
         town=None if map_name is None else map_name.rsplit("/", 1)[-1] or None,
@@ -321,7 +329,7 @@ def load_index(path: Path) -> tuple[SceneFacts, ...]:
         raise SceneIndexError(
             f"There is no scene index at {path}. Build it with `coperceive scenes index ROOT`."
         ) from None
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:  # nested too deeply to be an index
         raise SceneIndexError(
             f"The scene index {path} could not be read ({exc}). {_REBUILD}"
         ) from exc

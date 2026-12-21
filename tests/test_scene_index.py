@@ -9,6 +9,7 @@ import shutil
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -338,6 +339,42 @@ def test_a_manifest_json_that_is_no_scene_does_not_block_the_index(tmp_path: Pat
     (project / "COMPLETE.json").write_text("{}\n", encoding="utf-8")  # now it reads as a scene
     with pytest.raises(SceneIndexError, match="would be inside the scene folder .*project"):
         build_index(root, rebuild=True)
+
+
+def test_a_root_that_is_listed_as_a_scene_never_gets_the_index_inside_it(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    write_library(root / "scenes")
+    (root / "manifest.json").write_text('{"name": "a web app"}\n', encoding="utf-8")
+    before = _files(root)
+    with pytest.raises(SceneIndexError, match="would be inside the scene folder"):
+        build_index(root)  # with a manifest.json the root is listed as the one scene "."
+    assert _files(root) == before and not (root / ".coperceive-index").exists()
+
+
+def test_a_box_at_a_time_without_a_pose_is_in_no_sample_and_in_no_scene_count(
+    tmp_path: Path,
+) -> None:
+    scene = town_scene()
+    stray = Annotation("a", 50_000, None, "truck", (1.0, 1.0, 0.0), (8.0, 2.5, 3.0), SE3.identity())
+    annotations = (*scene.annotations, stray)
+    odd = replace(scene, annotations=annotations, objects=shared_objects(annotations))
+    write_fixture_scene(odd, tmp_path / "scenes" / "town", "opv2v")
+    (facts,) = load_index(build_index(tmp_path / "scenes").index_path)
+    assert [sample.time_us for sample in facts.samples] == [0, 100_000]
+    assert facts.facts.boxes == 3 == sum(sample.facts.boxes for sample in facts.samples)
+    assert "truck" not in facts.facts.classes
+
+
+def test_an_index_file_nested_too_deeply_is_reported_and_built_again(tmp_path: Path) -> None:
+    root = write_library(tmp_path / "scenes")
+    index = build_index(root).index_path
+    good = index.read_text(encoding="utf-8")
+    index.write_text("[" * 100_000, encoding="utf-8")
+    with pytest.raises(SceneIndexError, match="could not be read .* --rebuild"):
+        load_index(index)
+    report = build_index(root)
+    assert (report.indexed, report.reused, report.written) == (PATHS, (), True)
+    assert index.read_text(encoding="utf-8") == good
 
 
 def test_the_agents_at_a_sample_are_those_an_exact_time_query_finds(tmp_path: Path) -> None:

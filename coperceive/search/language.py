@@ -216,7 +216,10 @@ def uses_samples(node: Node) -> bool:
 
 
 def _error(code: str, query: str, position: int, **details: str) -> QueryError:
-    return QueryError(code, ERRORS[code].format(**{**_DETAILS, **details}), query, position)
+    # A field is shown as typed, and a key in brackets may hold any character: the whole
+    # message is made printable, so an error never sends a control sequence to a terminal.
+    message = printable(ERRORS[code].format(**{**_DETAILS, **details}))
+    return QueryError(code, message, query, position)
 
 
 def printable(text: str) -> str:

@@ -363,6 +363,19 @@ def test_a_scene_that_cannot_be_indexed_is_counted_as_new_or_unreadable(
     assert document["index_check"] == {"changed": [], "new": ["broken"], "removed": []}
 
 
+def test_a_wrong_query_sends_no_control_characters_to_the_terminal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = write_library(tmp_path / "scenes")
+    build_index(root)
+    with pytest.raises(SystemExit) as stopped:
+        main(["scenes", "search", str(root), 'boxes["\x1b]0;x\x07"] > x'])
+    assert stopped.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "Query error at column" in captured.err
+    assert all(ch.isprintable() or ch == "\n" for ch in captured.err)
+
+
 def test_text_output_sends_no_control_characters_to_the_terminal(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

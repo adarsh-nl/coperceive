@@ -218,6 +218,20 @@ def test_an_error_never_echoes_control_characters() -> None:
     assert error.pointer() == '  agents > " [31m "  \n' + " " * 11 + "^"
 
 
+def test_an_error_about_a_field_never_echoes_control_characters_from_its_key() -> None:
+    # A key in brackets may hold any character, and three messages name the field as typed.
+    queries = (
+        'boxes["\x1b[31m"] > x',
+        'boxes["\x1b]0;x\x07"] > 3m',
+        'boxes["\x1b[2J"] has 3',
+    )
+    for query in queries:
+        with pytest.raises(QueryError) as caught:
+            parse(query)
+        assert "boxes[" in caught.value.message
+        assert caught.value.message.isprintable() and str(caught.value).isprintable()
+
+
 def _value(query: str) -> float | str:
     tree = parse(query)
     assert isinstance(tree, Predicate)

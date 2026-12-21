@@ -15,7 +15,7 @@
     "count": {"type": "integer", "minimum": 1},
     "distance": {"type": "number", "minimum": 0},
     "facts": {
-      "description": "Facts of one sample, or of a whole scene. agents and agent_types count the agents with a pose at the sample (in the scene: all agents). boxes and classes count annotation rows. range_m is the distance from each box to the agent that recorded it. agent_distance_m is the distance between two agents at one sample. seen_by counts tracked objects that one agent, or more than one agent, has in its own list at the same sample; it is present only where the dataset records observers. visibility.min is the smallest visibility value the dataset stores.",
+      "description": "Facts of one sample, or of a whole scene. agents and agent_types count the agents with a pose at the sample (in the scene: all agents). boxes and classes count annotation rows at the sample (in the scene: at every sample, so a row at a time where no agent has a pose is in no sample and is not counted). range_m is the distance from each box to the agent that recorded it. agent_distance_m is the distance between two agents at one sample. seen_by counts tracked objects that one agent, or more than one agent, has in its own list at the same sample; it is present only where the dataset records observers. visibility.min is the smallest visibility value the dataset stores.",
       "type": "object",
       "additionalProperties": false,
       "required": ["agents", "agent_types", "boxes", "classes"],
