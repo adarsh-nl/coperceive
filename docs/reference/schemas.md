@@ -11,6 +11,7 @@ These files are the machine-readable contracts next to the reference pages. They
 | Repro card | [repro-card.schema.json](../spec/repro-card.schema.json) |
 | Result bundle | [result-bundle.schema.json](../spec/result-bundle.schema.json) |
 | Robustness sweep | [robustness-sweep.schema.json](../spec/robustness-sweep.schema.json) |
+| Scene index | [scene-index.schema.json](../spec/scene-index.schema.json) |
 
 ## More detail
 

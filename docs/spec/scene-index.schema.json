@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://coperceive.dev/spec/scene-index.schema.json",
+  "title": "coperceive scene index",
+  "description": "Version 1 index of the prepared scenes under one folder, written by `coperceive scenes index` and read by `coperceive scenes search`. Distances are horizontal metres, rounded to millimetres. An optional key is absent when the scene does not record the fact or there is nothing to measure. It is never null and never guessed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "format_version", "scenes"],
+  "properties": {
+    "format": {"type": "string", "const": "coperceive-scene-index"},
+    "format_version": {"type": "integer", "const": 1},
+    "scenes": {"type": "array", "items": {"$ref": "#/$defs/scene"}}
+  },
+  "$defs": {
+    "count": {"type": "integer", "minimum": 1},
+    "distance": {"type": "number", "minimum": 0},
+    "facts": {
+      "description": "Facts of one sample, or of a whole scene. agents and agent_types count the agents with a pose at the sample (in the scene: all agents). boxes and classes count annotation rows. range_m is the distance from each box to the agent that recorded it. agent_distance_m is the distance between two agents at one sample. seen_by counts tracked objects that one agent, or more than one agent, has in its own list at the same sample; it is present only where the dataset records observers. visibility.min is the smallest visibility value the dataset stores.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agents", "agent_types", "boxes", "classes"],
+      "properties": {
+        "agents": {"type": "integer", "minimum": 0},
+        "agent_types": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"vehicle": {"$ref": "#/$defs/count"}, "uav": {"$ref": "#/$defs/count"}, "infrastructure": {"$ref": "#/$defs/count"}, "other": {"$ref": "#/$defs/count"}}
+        },
+        "boxes": {"type": "integer", "minimum": 0},
+        "classes": {"type": "object", "additionalProperties": {"$ref": "#/$defs/count"}},
+        "range_m": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["min", "median", "max"],
+          "properties": {"min": {"$ref": "#/$defs/distance"}, "median": {"$ref": "#/$defs/distance"}, "max": {"$ref": "#/$defs/distance"}}
+        },
+        "agent_distance_m": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["min", "max"],
+          "properties": {"min": {"$ref": "#/$defs/distance"}, "max": {"$ref": "#/$defs/distance"}}
+        },
+        "seen_by": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["one", "many"],
+          "properties": {"one": {"type": "integer", "minimum": 0}, "many": {"type": "integer", "minimum": 0}}
+        },
+        "visibility": {"type": "object", "additionalProperties": false, "required": ["min"], "properties": {"min": {"type": "number"}}}
+      }
+    },
+    "sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["time_us", "facts"],
+      "properties": {"time_us": {"type": "integer"}, "facts": {"$ref": "#/$defs/facts"}}
+    },
+    "scene": {
+      "description": "One scene. path is relative to the indexed folder, with forward slashes. source_digest is the SHA-256 the entry was built from: the builder revision, the bytes of manifest.json and COMPLETE.json, and the size and modification time of the pose, box and object tables. samples has one row per distinct pose time, in time order. dataset is the adapter recorded in COMPLETE.json; town, weather and time_of_day come from the agents' platform values (map_name, weather, time_of_day) when every agent that states one agrees.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "source_digest", "scene_id", "duration_s", "facts", "samples"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "source_digest": {"type": "string", "minLength": 64},
+        "scene_id": {"type": "string", "minLength": 1},
+        "duration_s": {"type": "number", "minimum": 0},
+        "facts": {"$ref": "#/$defs/facts"},
+        "samples": {"type": "array", "items": {"$ref": "#/$defs/sample"}},
+        "dataset": {"type": "string", "minLength": 1},
+        "town": {"type": "string", "minLength": 1},
+        "weather": {"type": "string", "minLength": 1},
+        "time_of_day": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}
