@@ -136,3 +136,4 @@ nav:
           - App runs follow the CLI job: adr/0021-app-model-runs-follow-the-cli-slurm-job.md
           - Drop macOS Intel: adr/0022-drop-macos-intel.md
           - Local server port: adr/0023-local-server-binds-its-own-port.md
+          - Fault spec version 2 (proposed): adr/0026-fault-spec-v2.md
