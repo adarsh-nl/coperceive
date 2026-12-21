@@ -96,6 +96,119 @@ pub fn quote_remote_argv(argv: &[String]) -> String {
         .join(" ")
 }
 
+/// Single source of truth for the non-login `bash` module-probe snippet.
+/// Exposed as a macro so `concat!` (in [`bash_or_sh_module_probe_script!`]) and
+/// [`MODULE_PROBE_BASH`] share one literal definition with zero duplication.
+macro_rules! module_probe_bash {
+    () => {
+        r#"MOD=""
+case "$(type -t module 2>/dev/null || true)" in
+  function|builtin) MOD=module ;;
+  file)
+    CAND=$(command -v module 2>/dev/null || true)
+    if [ -f "$CAND" ] && [ -x "$CAND" ]; then MOD=$CAND; fi
+    ;;
+esac"#
+    };
+}
+pub(crate) use module_probe_bash;
+
+/// Single source of truth for the POSIX `sh` fallback module-probe snippet.
+/// Exposed as a macro so `concat!` (in [`bash_or_sh_module_probe_script!`]) and
+/// [`MODULE_PROBE_SH`] share one literal definition with zero duplication.
+macro_rules! module_probe_sh {
+    () => {
+        r#"MOD=$(command -v module 2>/dev/null || true)
+case "$MOD" in
+  */*) if [ ! -f "$MOD" ] || [ ! -x "$MOD" ]; then MOD=""; fi ;;
+esac"#
+    };
+}
+pub(crate) use module_probe_sh;
+
+/// Shared non-login `bash` snippet that sets `MOD` to `module` (when defined as a
+/// bash function or builtin, e.g. via `BASH_FUNC_module%%` or `BASH_ENV`) or to its
+/// executable path (when `command -v module` resolves to a regular executable file).
+/// Leaves `MOD` empty when `module` is absent, a directory, or non-executable.
+///
+/// Quoting contract: this snippet contains no single quotes (`'`), so callers may
+/// embed it directly inside a single-quoted `bash -c '...'` body while passing all
+/// dynamic values as [`shell_quote`]d positional parameters (`$1`, `$2`, ...).
+pub const MODULE_PROBE_BASH: &str = module_probe_bash!();
+
+/// Shared POSIX `sh` fallback snippet matching [`MODULE_PROBE_BASH`]. Sets `MOD`
+/// when `module` is found on `PATH` as a regular executable file (or as a shell
+/// function/builtin in the fallback shell). Contains no single quotes (`'`).
+pub const MODULE_PROBE_SH: &str = module_probe_sh!();
+
+/// Builds a `&'static str` remote probe that runs under non-login `bash -c` with
+/// [`MODULE_PROBE_BASH`] and falls back to `sh -c` with [`MODULE_PROBE_SH`] when
+/// `bash` is unavailable.
+///
+/// Running non-login `bash -c` first matches generated Slurm `#!/bin/bash` batch
+/// scripts on clusters where `/bin/sh` is `dash` (which strips exported bash
+/// functions and ignores `BASH_ENV`), without using `bash -lc` (which could accept
+/// login-only functions missing in batch jobs).
+///
+/// Quoting contract: `$tag` and `$body` are static literals containing no single
+/// quotes (`'`), because they are interpolated inside single-quoted `-c '...'`
+/// strings. Pass any dynamic values outside as [`shell_quote`]d positional arguments.
+macro_rules! bash_or_sh_module_probe_script {
+    ($tag:literal, $body:literal) => {
+        concat!(
+            "bash -c '",
+            $tag,
+            "\n",
+            $crate::ssh::module_probe_bash!(),
+            "\n",
+            $body,
+            "' || sh -c '",
+            $tag,
+            "\n",
+            $crate::ssh::module_probe_sh!(),
+            "\n",
+            $body,
+            "'"
+        )
+    };
+}
+pub(crate) use bash_or_sh_module_probe_script;
+
+/// Builds a runtime remote command that runs `body` under non-login `bash -c` with
+/// [`MODULE_PROBE_BASH`] and falls back to `sh -c` with [`MODULE_PROBE_SH`] when
+/// `bash` is absent.
+///
+/// Quoting contract: `tag` and `body` must be static shell text containing no single
+/// quotes (`'`) because they sit inside single-quoted `-c '...'` arguments. Every
+/// dynamic value must be passed in `quoted_args` via [`shell_quote`] so the shell
+/// exposes it only as positional parameters (`$1`, `$2`, ...).
+///
+/// When `select_shell_first` is true, the script checks `command -v bash` before
+/// executing the body in an `if ...; then ...; else ...; fi` branch, so a failing
+/// command in `bash` (including under `SHELLOPTS=errexit` or `set -e` in `BASH_ENV`)
+/// never triggers the `sh` fallback and never executes twice.
+pub(crate) fn bash_or_sh_module_script(
+    tag: &str,
+    body: &str,
+    quoted_args: &str,
+    select_shell_first: bool,
+) -> String {
+    debug_assert!(!tag.contains('\''), "probe tag must not contain single quotes");
+    debug_assert!(!body.contains('\''), "probe body must not contain single quotes");
+    let args_suffix = if quoted_args.is_empty() {
+        String::new()
+    } else {
+        format!(" {quoted_args}")
+    };
+    let bash_cmd = format!("bash -c '{tag}\n{MODULE_PROBE_BASH}\n{body}' bash{args_suffix}");
+    let sh_cmd = format!("sh -c '{tag}\n{MODULE_PROBE_SH}\n{body}' sh{args_suffix}");
+    if select_shell_first {
+        format!("if command -v bash >/dev/null 2>&1; then {bash_cmd}; else {sh_cmd}; fi")
+    } else {
+        format!("{bash_cmd} || {sh_cmd}")
+    }
+}
+
 /// Ensures `~/.coperceive` exists so ssh ControlMaster can create its socket.
 pub(crate) fn ensure_control_dir() {
     if let Some(home) = std::env::var_os("HOME") {
@@ -1078,5 +1191,36 @@ mod tests {
         assert_eq!(seconds_text(Duration::from_millis(300)), "0.3 s");
         assert!(!StreamError::Failed("ssh: not found".to_string()).is_stop());
         assert!(StreamError::Cancelled.is_stop());
+    }
+
+    #[test]
+    fn module_probe_snippets_and_wrappers_obey_quoting_contract() {
+        for snippet in [MODULE_PROBE_BASH, MODULE_PROBE_SH] {
+            assert!(!snippet.contains('\''), "snippet must not contain single quotes: {snippet}");
+            assert!(!snippet.contains("-lc"), "must not use login shell: {snippet}");
+            assert!(!snippet.contains("MODULESHOME"), "must not rely on MODULESHOME: {snippet}");
+        }
+        assert!(MODULE_PROBE_BASH.contains("type -t module"));
+        assert!(MODULE_PROBE_BASH.contains(r#"[ -f "$CAND" ] && [ -x "$CAND" ]"#));
+        assert!(MODULE_PROBE_SH.contains(r#"[ ! -f "$MOD" ] || [ ! -x "$MOD" ]"#));
+
+        const SAMPLE: &str =
+            bash_or_sh_module_probe_script!("# coperceive-check:sample", "printf \"\\nMOD=%s\\n\" \"$MOD\"");
+        assert!(SAMPLE.contains(MODULE_PROBE_BASH));
+        assert!(SAMPLE.contains(MODULE_PROBE_SH));
+        assert!(SAMPLE.starts_with("bash -c '# coperceive-check:sample\n"));
+        assert!(SAMPLE.contains("|| sh -c '# coperceive-check:sample\n"));
+
+        let runtime = bash_or_sh_module_script(
+            "# coperceive-check:rt",
+            "printf \"%s\\n\" \"$1\"",
+            &shell_quote("a'b"),
+            true,
+        );
+        assert!(runtime.starts_with("if command -v bash >/dev/null 2>&1; then bash -c '# coperceive-check:rt\n"));
+        assert!(runtime.contains(MODULE_PROBE_BASH));
+        assert!(runtime.contains(MODULE_PROBE_SH));
+        assert!(runtime.contains("' bash 'a'\\''b'; else sh -c '# coperceive-check:rt\n"));
+        assert!(runtime.ends_with("' sh 'a'\\''b'; fi"));
     }
 }

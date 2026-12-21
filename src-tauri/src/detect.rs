@@ -96,8 +96,14 @@ const SCRATCH_TIMEOUT: Duration = Duration::from_secs(8);
 const SSH_G_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Fixed remote script: prints KEY=VALUE lines for login-node environment facts.
-pub const ENVIRONMENT_SCRIPT: &str = r#"sh -c '# coperceive-check:environment
-printf "MODULE=%s\n" "$(command -v module 2>/dev/null || true)"
+///
+/// Shares [`crate::ssh::bash_or_sh_module_probe_script!`] with the run-plan probes
+/// so Environment Modules bash functions are detected consistently when `/bin/sh`
+/// is `dash`. Emits a leading newline before `MODULE=` so a noisy `BASH_ENV` banner
+/// without a trailing newline cannot merge onto the `MODULE=` line.
+pub const ENVIRONMENT_SCRIPT: &str = crate::ssh::bash_or_sh_module_probe_script!(
+    "# coperceive-check:environment",
+    r#"printf "\nMODULE=%s\n" "$MOD"
 printf "LMOD=%s\n" "${LMOD_CMD:-}"
 printf "CONDA=%s\n" "$(command -v conda 2>/dev/null || true)"
 printf "CONDA_ENV=%s\n" "${CONDA_DEFAULT_ENV:-}"
@@ -109,7 +115,8 @@ printf "COPERCEIVE=%s\n" "$(command -v coperceive 2>/dev/null || true)"
 printf "SCRATCH=%s\n" "${SCRATCH:-}"
 printf "WORK=%s\n" "${WORK:-}"
 printf "TMPDIR=%s\n" "${TMPDIR:-}"
-printf "HOME=%s\n" "${HOME:-}"'"#;
+printf "HOME=%s\n" "${HOME:-}""#
+);
 
 /// Fixed remote script: prints the installed coperceive version, if any.
 ///
@@ -702,6 +709,7 @@ pub fn detect_server_with_versions(
             env_home = result
                 .stdout
                 .lines()
+                .rev()
                 .find_map(|l| l.strip_prefix("HOME="))
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
@@ -1708,5 +1716,140 @@ mod tests {
         for forbidden in ["token", "password", "private_key", "secret"] {
             assert!(!json.contains(forbidden), "report leaked {forbidden}: {json}");
         }
+    }
+
+    #[test]
+    fn environment_script_uses_shared_bash_or_sh_module_probe() {
+        assert!(ENVIRONMENT_SCRIPT.starts_with("bash -c '# coperceive-check:environment\n"));
+        assert!(ENVIRONMENT_SCRIPT.contains("|| sh -c '# coperceive-check:environment\n"));
+        assert!(ENVIRONMENT_SCRIPT.contains(crate::ssh::MODULE_PROBE_BASH));
+        assert!(ENVIRONMENT_SCRIPT.contains(crate::ssh::MODULE_PROBE_SH));
+        assert!(ENVIRONMENT_SCRIPT.contains(r#"printf "\nMODULE=%s\n" "$MOD""#));
+        assert!(!ENVIRONMENT_SCRIPT.contains("-lc"));
+        assert!(!ENVIRONMENT_SCRIPT.contains("MODULESHOME"));
+
+        for (output, expected) in [
+            ("Welcome\nMODULE=module\nLMOD=\n", true),
+            ("MODULE=/usr/bin/module\nLMOD=\n", true),
+            ("MODULE=/fake/module\nMODULE=\nLMOD=\n", false),
+            ("MODULE=\nLMOD=\n", false),
+        ] {
+            let parsed = parse_environment_output(output);
+            assert_eq!(parsed.module_system, expected, "output={output:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn environment_script_detects_module_bash_function_binary_and_sh_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("cp-detect-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let empty_home = root.join("empty_home");
+        std::fs::create_dir_all(&empty_home).unwrap();
+
+        let run_probe = |mut cmd: std::process::Command,
+                         prelude: &str,
+                         path: &str,
+                         extra: &[(&str, &str)]| {
+            let shell = cmd.get_program().to_string_lossy().into_owned();
+            if prelude.is_empty() {
+                cmd.args(["-c", ENVIRONMENT_SCRIPT]);
+            } else {
+                let script = format!("{prelude}; eval \"$1\"");
+                cmd.args(["-c", script.as_str(), shell.as_str(), ENVIRONMENT_SCRIPT]);
+            }
+            cmd.env_clear().env("HOME", &empty_home).env("PATH", path);
+            for (k, v) in extra {
+                cmd.env(k, v);
+            }
+            let out = cmd.output().expect("run ENVIRONMENT_SCRIPT");
+            assert!(
+                out.status.success(),
+                "status={} stderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+
+        // 1. Exported bash function under bash and when /bin/sh invokes ENVIRONMENT_SCRIPT.
+        let out = run_probe(
+            std::process::Command::new("bash"),
+            "module() { :; }; export -f module",
+            "/usr/bin:/bin",
+            &[],
+        );
+        assert!(parse_environment_output(&out).module_system, "{out}");
+
+        // 2. BASH_ENV defines module function (also tested through /bin/sh, dash on Debian/Ubuntu).
+        let bash_env = root.join("modules_env.sh");
+        std::fs::write(&bash_env, "module() { :; }\n").unwrap();
+        let out = run_probe(
+            std::process::Command::new("/bin/sh"),
+            "",
+            "/usr/bin:/bin",
+            &[("BASH_ENV", bash_env.to_str().unwrap())],
+        );
+        assert!(parse_environment_output(&out).module_system, "{out}");
+
+        // 3. Executable module binary on PATH (skipping a preceding mode-0644 file).
+        let bad_dir = root.join("bad_bin");
+        let good_dir = root.join("good_bin");
+        std::fs::create_dir_all(&bad_dir).unwrap();
+        std::fs::create_dir_all(&good_dir).unwrap();
+        let bad_mod = bad_dir.join("module");
+        std::fs::write(&bad_mod, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bad_mod, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let good_mod = good_dir.join("module");
+        std::fs::write(&good_mod, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&good_mod, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mod_path = format!("{}:{}:/usr/bin:/bin", bad_dir.display(), good_dir.display());
+        let out = run_probe(std::process::Command::new("/bin/sh"), "", &mod_path, &[]);
+        assert!(parse_environment_output(&out).module_system, "{out}");
+
+        // 4. sh fallback when bash is absent from PATH (with and without module binary).
+        let no_bash_dir = root.join("no_bash");
+        std::fs::create_dir_all(&no_bash_dir).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", no_bash_dir.join("sh")).unwrap();
+        let out = run_probe(
+            std::process::Command::new("/bin/sh"),
+            "",
+            no_bash_dir.to_str().unwrap(),
+            &[],
+        );
+        assert!(!parse_environment_output(&out).module_system, "{out}");
+
+        let mod_only_dir = root.join("no_bash_with_mod");
+        std::fs::create_dir_all(&mod_only_dir).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", mod_only_dir.join("sh")).unwrap();
+        std::os::unix::fs::symlink(&good_mod, mod_only_dir.join("module")).unwrap();
+        let out = run_probe(
+            std::process::Command::new("/bin/sh"),
+            "",
+            mod_only_dir.to_str().unwrap(),
+            &[],
+        );
+        assert!(parse_environment_output(&out).module_system, "{out}");
+
+        // 5. Noisy BASH_ENV printing fake MODULE=/HOME= without a trailing newline.
+        let noisy_env = root.join("noisy_env.sh");
+        std::fs::write(
+            &noisy_env,
+            "printf 'Welcome!'\necho 'MODULE=/fake/module'\necho 'HOME=/fake/home'\nprintf 'trailing'",
+        )
+        .unwrap();
+        let out = run_probe(
+            std::process::Command::new("/bin/sh"),
+            "",
+            "/usr/bin:/bin",
+            &[("BASH_ENV", noisy_env.to_str().unwrap())],
+        );
+        assert!(!parse_environment_output(&out).module_system, "{out}");
+        let real_home = out.lines().rev().find_map(|l| l.strip_prefix("HOME="));
+        assert_eq!(real_home, Some(empty_home.to_str().unwrap()), "{out}");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
