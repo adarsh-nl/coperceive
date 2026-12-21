@@ -78,8 +78,11 @@ def fault_rng(seed: int, scene_id: str, time_us: int, fault: str, *scope: str) -
     """The generator of one version 2 fault at one scene time for one agent or sensor.
 
     Seeded by the 8-byte BLAKE2s of the compact JSON array
-    ``[seed, scene_id, time_us, fault, *scope]`` (no spaces, strings with JSON escapes,
-    a character outside ASCII as ``\\uXXXX``), read as a big-endian integer. Every fault
+    ``[seed, scene_id, time_us, fault, *scope]``, read as a big-endian integer. The text is
+    what ``json.dumps`` writes with ``ensure_ascii`` and no spaces: a double quote and a
+    backslash get a backslash in front, a control character is a short escape such as
+    ``\\n`` or ``\\u00XX``, and a character outside ASCII is a ``\\uXXXX`` escape with
+    lower-case hexadecimal digits (two of them, a surrogate pair, above U+FFFF). Every fault
     and scope has its own stream, so a draw never depends on which other faults, agents
     or sensors a spec names. The version 1 fields keep sharing ``frame_rng``.
     """
@@ -189,6 +192,8 @@ class AgentDecision:
 
 def check_agents(scene: Scene, spec: PerturbationSpec, ego_agent_id: str) -> None:
     """Refuse a per-agent block this scene cannot honour. The message says what to change."""
+    if not spec.agents:
+        return
     known = [agent.agent_id for agent in scene.agents]
     for agent_id, faults in spec.agents:
         if agent_id == ego_agent_id:
@@ -400,7 +405,8 @@ def transform_sweep(xyz_i_f32: bytes, transform: SE3) -> bytes:
 
     The arithmetic is fixed so that results are reproducible: 64-bit floats,
     ``x' = r00*x + r01*y + r02*z + tx`` summed left to right (the same for y and z), one
-    rounding to float32 at the end. Intensity is copied.
+    rounding to float32 at the end. Intensity is copied. Input and output are
+    little-endian on every host.
     """
     rotation = SE3(transform.qw, transform.qx, transform.qy, transform.qz, 0.0, 0.0, 0.0)
     c0 = rotation.apply((1.0, 0.0, 0.0))
@@ -409,12 +415,16 @@ def transform_sweep(xyz_i_f32: bytes, transform: SE3) -> bytes:
     shift = (transform.tx, transform.ty, transform.tz)
     stored = array.array("f")
     stored.frombytes(xyz_i_f32)
+    # ``array.array`` reads native floats; the sweep is little-endian, so on a big-endian
+    # host the values are swapped to get the true numbers.
     if sys.byteorder == "big":
         stored.byteswap()
     points = np.asarray(stored, dtype=np.float32).reshape(-1, 4)
     x = points[:, 0].astype(np.float64)
     y = points[:, 1].astype(np.float64)
     z = points[:, 2].astype(np.float64)
+    # The copy is little-endian on every host, so ``tobytes()`` is the file format and the
+    # intensity column is bit-identical to the input.
     out = points.astype("<f4")
     for row in range(3):
         out[:, row] = c0[row] * x + c1[row] * y + c2[row] * z + shift[row]

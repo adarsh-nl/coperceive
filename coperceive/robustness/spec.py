@@ -350,8 +350,7 @@ def _no_repeats(pairs: list[tuple[str, object]]) -> dict[str, object]:
     for key, value in pairs:
         if key in out:
             raise PerturbationError(
-                f"perturbation JSON has the key {key!r} twice in one object; write it once "
-                "and merge the two values"
+                f"perturbation JSON has the key {key!r} twice in one object; keep one of them"
             )
         out[key] = value
     return out

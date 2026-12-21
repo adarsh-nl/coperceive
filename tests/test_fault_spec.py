@@ -398,7 +398,7 @@ def test_any_spec_round_trips_through_its_recorded_and_canonical_forms(
         ('{"format_version": "2", "seed": 1}', "format_version must be the integer 2"),
         (
             '{"agents": {"car": {"pose_offset_x": 1}, "car": {"pose_offset_y": 2}}}',
-            "has the key 'car' twice in one object; write it once and merge the two values",
+            "has the key 'car' twice in one object; keep one of them",
         ),
         (
             '{"agents": {"car": {"sensor_dropout": {"lidar": 0.5, "lidar": 1}}}}',
@@ -1137,6 +1137,60 @@ def test_a_model_run_refuses_a_bad_agent_before_any_scene_runs(tmp_path: Path) -
         parent_env=env,
     )
     assert report.status == "complete" and report.completed == ("coop",)
+    # A scene whose boxes exist is not run again without ``force``, so it is not checked
+    # again either; with ``force`` it would run, and is checked before anything is replaced.
+    boxes = (out / "r1" / "coop" / "boxes.parquet").read_bytes()
+    nobody = _spec(AgentFaults(pose_offset_x=0.5), "nobody")
+    run_batch(
+        manifest,
+        scenes,
+        out,
+        "r1",
+        RunOptions(perturbation=nobody, cache=False, scene_ids=("coop",)),
+        created_utc="2026-11-02T00:00:00Z",
+        parent_env=env,
+    )
+    with pytest.raises(PerturbationError, match="names agent 'nobody', but scene 'coop'"):
+        run_batch(
+            manifest,
+            scenes,
+            out,
+            "r1",
+            RunOptions(perturbation=nobody, cache=False, scene_ids=("coop",), force=True),
+            created_utc="2026-11-02T00:00:00Z",
+            parent_env=env,
+        )
+    assert (out / "r1" / "coop" / "boxes.parquet").read_bytes() == boxes
+
+
+def test_a_scene_where_the_model_selects_no_agent_is_still_checked(tmp_path: Path) -> None:
+    """There the run takes the scene's first agent as the ego, and so does the check."""
+    scenes = _two_scenes(tmp_path)
+    manifest = load_manifest(FAKE)
+    model = select_model(manifest, "default")
+    uav_only = replace(model, inputs=replace(model.inputs, agents=("uav",)))
+
+    def plan(spec: PerturbationSpec) -> str:
+        return plan_sbatch(
+            manifest,
+            uav_only,
+            scenes_root=scenes,
+            scenes={"faults": read_scene(scenes / "faults")},  # no agent of type uav
+            run_id="r1",
+            out_root=tmp_path / "out",
+            options=RunOptions(perturbation=spec),
+            python=Path("/opt/venv/bin/python"),
+            logs_dir=tmp_path / "logs",
+            results_dir=tmp_path / "results",
+            partition="cpu",
+            scratch_template="/scratch/$USER/$SLURM_JOB_ID",
+        ).script
+
+    with pytest.raises(PerturbationError, match=NO_UAV):
+        plan(_spec(AgentFaults(pose_offset_x=0.5), "uav", seed=7))
+    with pytest.raises(PerturbationError, match="agent 'ego' is the ego of scene 'faults'"):
+        plan(_spec(AgentFaults(pose_offset_x=0.5), "ego"))
+    assert not (tmp_path / "out").exists()
 
 
 def test_a_job_script_is_refused_for_a_bad_agent(

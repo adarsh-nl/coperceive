@@ -523,12 +523,15 @@ def plan_sbatch(
         member_agents = {
             sid: select_agents(scene, member, requested) for sid, scene in scenes.items()
         }
-        if member is spec and options.perturbation is not None:
+        if member is spec and options.perturbation is not None and options.perturbation.agents:
             # A per-agent fault block that a scene cannot honour (the ego, an agent or a
-            # sensor the scene lacks) is refused here too, not on the compute node.
+            # sensor the scene lacks) is refused here too, not on the compute node. The ego
+            # is the run's own: the first selected agent, else the scene's first agent.
             for sid, scene in scenes.items():
-                if member_agents[sid]:
-                    check_agents(scene, options.perturbation, member_agents[sid][0])
+                chosen = member_agents[sid]
+                if chosen or scene.agents:
+                    ego = chosen[0] if chosen else scene.agents[0].agent_id
+                    check_agents(scene, options.perturbation, ego)
         scene_files_m, raw_m = staged_files(
             scenes_root, scenes, member, raw_root=options.raw_root, agent_ids=member_agents
         )

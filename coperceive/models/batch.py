@@ -332,8 +332,10 @@ def _check_fault_agents(
             continue
         scene = read_scene(directories[scene_id], points=False)
         agent_ids = select_agents(scene, spec, options.agent_ids)
-        if agent_ids:
-            check_agents(scene, perturbation, agent_ids[0])
+        if agent_ids or scene.agents:
+            # The ego rule of the run itself: the first selected agent, else the scene's first.
+            ego = agent_ids[0] if agent_ids else scene.agents[0].agent_id
+            check_agents(scene, perturbation, ego)
 
 
 def select_agents(
