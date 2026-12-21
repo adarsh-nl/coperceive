@@ -46,8 +46,8 @@ export const MEASURE_IDLE: MeasureHandlers = {
   measuring: () => false, onHit: () => undefined, onKey: () => false, onEscape: () => false, onSample: () => undefined,
 };
 
-/** A modal dialog (Export) or an open menu: while one is up, Esc and M belong to it, not to the tool. */
-const BUSY = '[aria-modal="true"], [role="listbox"]';
+/** A dialog (Export, or a popover such as the update notes) or an open menu: while one is up, Esc and M belong to it, not to the tool. */
+const BUSY = '[role="dialog"], [role="alertdialog"], [role="listbox"]';
 
 export type MeasureTool = { state: MeasureState; view: MeasureView; toggle: () => void; clear: () => void };
 
@@ -141,6 +141,9 @@ export function useMeasure({
   const handlers: MeasureHandlers = {
     measuring: () => latest.current.state.active,
     onHit: (hit) => {
+      // Between a new scene's summary and its first drawn sample the stage still shows the
+      // scene before (the viewer's frame is null then): nothing of it is picked.
+      if (!latest.current.frame) return;
       let end: MeasureEnd | null = null;
       if (hit?.kind === "box") {
         end = boxEnd(hit.pick);
@@ -164,6 +167,7 @@ export function useMeasure({
         return true;
       }
       if (!now.state.active || event.target !== canvasRef.current) return false;
+      if (!now.frame) return false; // no sample of this scene drawn yet: nothing to offer or pick
       if (event.key === "Tab") {
         // Null when the cycle is over (no box, or past either end): Tab then moves focus on as usual.
         const next = stepCursor(order(), now.state.cursor, event.shiftKey ? -1 : 1, pickedAt());
