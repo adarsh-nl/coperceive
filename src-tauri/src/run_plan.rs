@@ -1190,42 +1190,19 @@ fn path_check_error(values: &BTreeMap<String, String>) -> Option<String> {
 /// file, exported bash function or `BASH_ENV` function in a non-login bash shell),
 /// `LMOD_CMD`, a container runtime, `python3`, `coperceive` and `HOME` exist.
 ///
-/// Runs under non-login `bash -c` first rather than `sh -c`: when `/bin/sh` is `dash`,
-/// `sh` ignores and strips exported bash functions (`BASH_FUNC_module%%`) and ignores
-/// `BASH_ENV`, missing Environment Modules while matching the non-login `#!/bin/bash`
-/// environment of generated Slurm batch scripts. Does not run `bash -lc`, so login-only
-/// functions unavailable to a non-login batch script are not falsely accepted. Checks
-/// `[ -f "$CAND" ] && [ -x "$CAND" ]` for file matches because `bash`'s `command -v` can
-/// return non-executable files on `PATH`. Emits a leading newline before `MODULE=` so a
-/// `BASH_ENV` banner without a trailing newline cannot merge onto the `MODULE=` line.
-/// Falls back to `sh -c` if `bash` is absent.
-pub const PLAN_ENV_SCRIPT: &str = r#"bash -c '# coperceive-check:plan-env
-MOD=""
-case "$(type -t module 2>/dev/null || true)" in
-  function|builtin) MOD=module ;;
-  file)
-    CAND=$(command -v module 2>/dev/null || true)
-    if [ -f "$CAND" ] && [ -x "$CAND" ]; then MOD=$CAND; fi
-    ;;
-esac
-printf "\nMODULE=%s\n" "$MOD"
+/// Shares [`crate::ssh::bash_or_sh_module_probe_script!`] with `detect::ENVIRONMENT_SCRIPT`
+/// and `python_facts_script`. Emits a leading newline before `MODULE=` so a `BASH_ENV`
+/// banner without a trailing newline cannot merge onto the `MODULE=` line.
+pub const PLAN_ENV_SCRIPT: &str = crate::ssh::bash_or_sh_module_probe_script!(
+    "# coperceive-check:plan-env",
+    r#"printf "\nMODULE=%s\n" "$MOD"
 printf "LMOD=%s\n" "${LMOD_CMD:-}"
 printf "APPTAINER=%s\n" "$(command -v apptainer 2>/dev/null || true)"
 printf "SINGULARITY=%s\n" "$(command -v singularity 2>/dev/null || true)"
 printf "PYTHON3=%s\n" "$(command -v python3 2>/dev/null || true)"
 printf "COPERCEIVE=%s\n" "$(command -v coperceive 2>/dev/null || true)"
-printf "HOME=%s\n" "${HOME:-}"' || sh -c '# coperceive-check:plan-env
-MOD=$(command -v module 2>/dev/null || true)
-case "$MOD" in
-  */*) if [ ! -f "$MOD" ] || [ ! -x "$MOD" ]; then MOD=""; fi ;;
-esac
-printf "\nMODULE=%s\n" "$MOD"
-printf "LMOD=%s\n" "${LMOD_CMD:-}"
-printf "APPTAINER=%s\n" "$(command -v apptainer 2>/dev/null || true)"
-printf "SINGULARITY=%s\n" "$(command -v singularity 2>/dev/null || true)"
-printf "PYTHON3=%s\n" "$(command -v python3 2>/dev/null || true)"
-printf "COPERCEIVE=%s\n" "$(command -v coperceive 2>/dev/null || true)"
-printf "HOME=%s\n" "${HOME:-}"'"#;
+printf "HOME=%s\n" "${HOME:-}""#
+);
 
 /// Whether the environment probe (`PLAN_ENV_SCRIPT`) found a `module` command or Lmod.
 fn module_available(env_values: &BTreeMap<String, String>) -> bool {
@@ -1509,20 +1486,32 @@ from coperceive.viewdata import pose_times, scene_directories
 print("SAMPLES=%d" % sum(len(pose_times(read_scene(d))) for d in scene_directories(Path(sys.argv[1]))))
 "#;
 
-/// `$1` the python, `$2` its module (loaded first when `module` exists, as the job loads
-/// it), `$3` the scenes folder, `$4` the code: every value a positional parameter.
+/// `$1` the python, `$2` its module (loaded first when the shared module probe finds
+/// `module`, as the job loads it), `$3` the scenes folder, `$4` the code: every value a
+/// positional parameter quoted outside the static single-quoted script body via
+/// [`shell_quote`]. Shares [`crate::ssh::bash_or_sh_module_script`] with the other
+/// module probes so non-login `bash` runs before `sh`, selecting the shell via
+/// `command -v bash` before running the body so a failing Python command (including
+/// under `SHELLOPTS=errexit` or `set -e` in `BASH_ENV`) never triggers the `sh`
+/// fallback and never executes twice.
 /// Read-only on the login node: `-B` writes no bytecode next to the cluster's coperceive,
 /// and the code only imports and reads. It runs under `LISTING_TIMEOUT`, the limit of
 /// the other login-node probe that reads the whole scenes tree (the split listing).
 fn python_facts_script(python: &str, module: &str, scenes: &str) -> String {
-    format!(
-        "sh -c '# coperceive-check:plan-python\n\
-         if [ -n \"$2\" ] && command -v module >/dev/null 2>&1; then module load \"$2\" >/dev/null 2>&1 || true; fi\n\
-         \"$1\" -B -c \"$4\" \"$3\"' sh {} {} {} {}",
+    let quoted_args = format!(
+        "{} {} {} {}",
         shell_quote(python),
         shell_quote(module),
         shell_quote(scenes),
         shell_quote(PYTHON_FACTS_CODE)
+    );
+    crate::ssh::bash_or_sh_module_script(
+        "# coperceive-check:plan-python",
+        "if [ -n \"$2\" ] && [ -n \"$MOD\" ]; then \"$MOD\" load \"$2\" >/dev/null 2>&1 || true; fi\n\
+         printf \"\\n\"\n\
+         \"$1\" -B -c \"$4\" \"$3\"",
+        &quoted_args,
+        true,
     )
 }
 
@@ -7189,6 +7178,172 @@ mod tests {
         let values = parse_key_values(&out);
         assert_eq!(values.get("MODULE").map(String::as_str), Some(""), "{out}");
         assert!(!module_available(&values), "{out}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn python_facts_script_uses_shared_probe_and_quotes_dynamic_args() {
+        let script = python_facts_script(
+            "/opt/py bin/python'3",
+            "python/3.13; touch /tmp/x",
+            "/data/scenes val",
+        );
+        assert!(script.starts_with(
+            "if command -v bash >/dev/null 2>&1; then bash -c '# coperceive-check:plan-python\n"
+        ));
+        assert!(script.contains("; else sh -c '# coperceive-check:plan-python\n"));
+        assert!(script.contains(crate::ssh::MODULE_PROBE_BASH));
+        assert!(script.contains(crate::ssh::MODULE_PROBE_SH));
+        assert!(script.contains(r#"printf "\n""#));
+        assert!(script.contains("\"$1\" -B -c \"$4\" \"$3\""));
+        assert!(script.contains("'/opt/py bin/python'\\''3'"));
+        assert!(script.contains("'python/3.13; touch /tmp/x'"));
+        assert!(script.contains("'/data/scenes val'"));
+        assert!(script.ends_with("; fi"));
+        assert!(!script.contains("-lc"));
+        assert!(!script.contains("MODULESHOME"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn python_facts_script_loads_module_across_bash_function_binary_and_sh_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("cp-plan-python-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let empty_home = root.join("empty_home");
+        std::fs::create_dir_all(&empty_home).unwrap();
+
+        let fake_python = root.join("fake-python");
+        std::fs::write(
+            &fake_python,
+            "#!/bin/sh\nprintf 'ROOT=/loaded/%s\\nSAMPLES=42\\n' \"${CP_MOD_LOADED:-none}\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_python, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let run_script = |mut cmd: std::process::Command,
+                          script: &str,
+                          prelude: &str,
+                          path: &str,
+                          extra: &[(&str, &str)]| {
+            let shell = cmd.get_program().to_string_lossy().into_owned();
+            if prelude.is_empty() {
+                cmd.args(["-c", script]);
+            } else {
+                let wrapped = format!("{prelude}; eval \"$1\"");
+                cmd.args(["-c", wrapped.as_str(), shell.as_str(), script]);
+            }
+            cmd.env_clear().env("HOME", &empty_home).env("PATH", path);
+            for (k, v) in extra {
+                cmd.env(k, v);
+            }
+            let out = cmd.output().expect("run python_facts_script");
+            assert!(
+                out.status.success(),
+                "status={} stderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+
+        let script = python_facts_script(fake_python.to_str().unwrap(), "python/3.13", "/scenes");
+
+        // 1. Exported bash function under bash.
+        let out = run_script(
+            std::process::Command::new("bash"),
+            &script,
+            "module() { if [ \"$1\" = load ]; then export CP_MOD_LOADED=\"$2\"; fi; }; export -f module",
+            "/usr/bin:/bin",
+            &[],
+        );
+        let values = parse_key_values(&out);
+        assert_eq!(values.get("ROOT").map(String::as_str), Some("/loaded/python/3.13"), "{out}");
+        assert_eq!(values.get("SAMPLES").map(String::as_str), Some("42"), "{out}");
+
+        // 2. BASH_ENV function with noisy banner without trailing newline (invoked via /bin/sh, dash).
+        let bash_env = root.join("mod_and_noise.sh");
+        std::fs::write(
+            &bash_env,
+            "module() { if [ \"$1\" = load ]; then export CP_MOD_LOADED=\"$2\"; fi; }\nprintf 'BANNER'",
+        )
+        .unwrap();
+        let out = run_script(
+            std::process::Command::new("/bin/sh"),
+            &script,
+            "",
+            "/usr/bin:/bin",
+            &[("BASH_ENV", bash_env.to_str().unwrap())],
+        );
+        let values = parse_key_values(&out);
+        assert_eq!(values.get("ROOT").map(String::as_str), Some("/loaded/python/3.13"), "{out}");
+
+        // 3. Executable module binary on PATH (sh fallback invokes the binary too).
+        let bin_dir = root.join("bin_mod");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let mod_log = root.join("mod-invoked.txt");
+        let mod_exe = bin_dir.join("module");
+        std::fs::write(
+            &mod_exe,
+            format!("#!/bin/sh\necho \"$@\" >> '{}'\n", mod_log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&mod_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mod_path = format!("{}:/usr/bin:/bin", bin_dir.display());
+        let out = run_script(std::process::Command::new("/bin/sh"), &script, "", &mod_path, &[]);
+        assert_eq!(
+            parse_key_values(&out).get("SAMPLES").map(String::as_str),
+            Some("42"),
+            "{out}"
+        );
+        assert_eq!(std::fs::read_to_string(&mod_log).unwrap().trim(), "load python/3.13");
+
+        // 4. sh fallback when bash is absent from PATH (without module).
+        let no_bash = root.join("no_bash");
+        std::fs::create_dir_all(&no_bash).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", no_bash.join("sh")).unwrap();
+        let out = run_script(
+            std::process::Command::new("/bin/sh"),
+            &script,
+            "",
+            no_bash.to_str().unwrap(),
+            &[],
+        );
+        assert_eq!(
+            parse_key_values(&out).get("ROOT").map(String::as_str),
+            Some("/loaded/none"),
+            "{out}"
+        );
+
+        // 5. Failing python under bash (including SHELLOPTS=errexit) must execute once,
+        // preserving exit status and stderr without triggering the `sh` fallback.
+        let count_file = root.join("run-count.txt");
+        let failing_python = root.join("failing-python");
+        std::fs::write(
+            &failing_python,
+            format!("#!/bin/sh\necho x >> '{}'\necho 'boom' >&2\nexit 1\n", count_file.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&failing_python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fail_script =
+            python_facts_script(failing_python.to_str().unwrap(), "python/3.13", "/scenes");
+        for extra in [&[][..], &[("SHELLOPTS", "errexit")][..]] {
+            let _ = std::fs::remove_file(&count_file);
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", &fail_script])
+                .env_clear()
+                .env("HOME", &empty_home)
+                .env("PATH", "/usr/bin:/bin");
+            for (k, v) in extra {
+                cmd.env(k, v);
+            }
+            let out = cmd.output().expect("run failing python_facts_script");
+            assert!(!out.status.success(), "python failure exit status is preserved");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("boom"));
+            assert_eq!(std::fs::read_to_string(&count_file).unwrap().lines().count(), 1);
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

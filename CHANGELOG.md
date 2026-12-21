@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- Run plan: the environment probe now finds `module` on clusters where `/bin/sh` is `dash` and `module` is an Environment Modules bash function.
+- Server detection, run-plan environment probe, and interpreter facts probe now share one non-login `bash` (with `sh` fallback) `module` probe so clusters where `/bin/sh` is `dash` and `module` is an Environment Modules bash function work consistently across all three checks.
 - Run-plan fingerprints no longer traverse a prepared scene's `raw` symlink into the full dataset. Fingerprints cover the prepared cache, not changes in linked raw data or a retargeted raw link. Existing plans whose fingerprints included those raw files need to be rebuilt and saved again.
 
 ## [0.1.3] - 2026-12-15
