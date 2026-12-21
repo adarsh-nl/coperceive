@@ -1,0 +1,69 @@
+/* "Pose over time" (PoseInspector.tsx) and the shared line chart (LineChart.tsx).
+   The plot is drawn from --text, --line and --accent only. The dark-only viewer styles
+   (viewerStyles.css) keep dark panels in the light theme and set those tokens, but not
+   --sunken, --line-elevated or --danger, so a plot built on these would lose its cursor. */
+
+/* The theme's alert colour is too dark for those dark panels in the light theme. */
+.viewer[data-viewer-style="studio"],
+.viewer[data-viewer-style="instrument"],
+.viewer[data-viewer-style="cinema"] { --chart-alert: color-mix(in srgb, var(--danger) 55%, var(--text)); }
+
+.linechart { margin: 8px 0 0; }
+.linechart-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 8px;
+  margin: 0 0 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.linechart-head .num { color: var(--text); text-align: right; }
+.linechart-plot {
+  position: relative;
+  height: 44px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  cursor: ew-resize;
+  touch-action: none;
+}
+.linechart-plot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.linechart-plot svg { display: block; width: 100%; height: 100%; }
+.linechart-plot path { fill: none; vector-effect: non-scaling-stroke; }
+.linechart-line { stroke: var(--accent); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.linechart-zero { stroke: color-mix(in srgb, var(--text) 50%, transparent); stroke-width: 1; stroke-dasharray: 2 3; }
+/* Marked samples: short ticks standing on the axis, so the mark is a shape as well as a colour. */
+.linechart-marks { stroke: var(--chart-alert, var(--danger)); stroke-width: 2; }
+/* No data yet: hatched, never an empty stretch that could pass for a flat line. The stripe
+   is at least 3:1 against the plot in every theme and style (computed from the tokens). */
+.linechart-shade,
+.pose-key-shade {
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--text) 55%, transparent) 0 2px, transparent 2px 6px);
+}
+.linechart-shade { position: absolute; top: 0; bottom: 0; pointer-events: none; }
+.linechart-cursor {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1.5px solid var(--text);
+  pointer-events: none;
+}
+
+.pose-body .menu { margin-bottom: 4px; }
+.pose-body .field-label { text-transform: none; letter-spacing: 0; font-size: 11.5px; font-weight: 400; }
+.pose-legend, .pose-load, .pose-error, .pose-help { font-size: 11.5px; }
+.pose-legend { margin: 8px 0 0; color: var(--muted); }
+.pose-missing { color: var(--text); }
+.pose-key-mark, .pose-key-shade { display: inline-block; vertical-align: -1px; height: 10px; }
+.pose-key-mark { width: 0; border-left: 2px solid var(--chart-alert, var(--danger)); }
+.pose-key-shade { width: 14px; border: 1px solid var(--line); }
+.pose-load { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.pose-load progress { flex: 1 1 100%; height: 6px; accent-color: var(--accent); }
+.pose-load button { margin-left: auto; padding: 3px 8px; font-size: 11.5px; }
+.pose-error { margin: 8px 0 0; color: var(--chart-alert, var(--danger)); }
+.pose-help { margin-top: 8px; color: var(--muted); }
+.pose-help summary { cursor: pointer; }
+.pose-help p { margin: 6px 0; }
+.pose-help ul { margin: 0; padding-left: 16px; }
