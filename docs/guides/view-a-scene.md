@@ -27,6 +27,10 @@ Both changed in v0.1.3.
 
 The details are in [Viewer](../viewer.md).
 
+## Measure a distance
+
+Press `M`, or **Measure** in the top bar, then click two boxes or lidar points. The Measure card in the right panel shows the 3D distance, the ground distance and the height difference, in metres in the scene's world frame. `Esc` clears the measurement. With the keyboard, `Tab` steps through the boxes in view and `Enter` picks one. See [Measure](../viewer.md#measure) for what each number means and what happens when the time changes.
+
 ## More detail
 
 - [Viewer](../viewer.md)
