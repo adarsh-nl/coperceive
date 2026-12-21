@@ -1325,6 +1325,124 @@ def test_export_dialog_native_flow(session: _Session, tmp_path: Path) -> None:
     assert "reveal_in_finder" in cmds
 
 
+def test_export_dialog_colours_agents_as_the_viewer_does_unless_type_is_chosen(
+    session: _Session,
+) -> None:
+    """Colour agents by starts on Agent, the viewer's mode. The figure and paper requests
+    carry the choice, and it can be changed from the keyboard."""
+    page = session.page
+    page.click(".top-actions button:has-text('Export')")
+    page.wait_for_selector("div[role='dialog'] h2:has-text('Export')", timeout=5000)
+
+    def shown(selector: str) -> str:
+        # The text in the document; labels are upper-cased by a style, not in the markup.
+        return (page.locator(selector).text_content() or "").strip()
+
+    assert shown("#plot-colour-by-label") == "Colour agents by"
+    assert shown("#plot-colour-by") == "Agent"
+    # The paper panel offers the choice only with the frames it applies to.
+    assert page.locator("#paper-colour-by").count() == 0
+    assert "Colour agents by applies" not in shown(".paper-export .paper-note")
+    page.check("#paper-qualitative")
+    session.wait_for(lambda: page.locator("#paper-colour-by").count() == 1, "the paper menu")
+    assert shown("#paper-colour-by-label") == "Colour agents by"
+    assert shown("#paper-colour-by") == "Agent"
+    assert "Colour agents by applies to the qualitative frames." in shown(
+        ".paper-export .paper-note"
+    )
+    note = shown("#plot-colour-note")
+    assert "Agent gives each agent the colour it has in this view" in note
+    assert "Type gives each agent the colour of its type" in note
+    assert "Seen by" not in note
+
+    def sent_by(button: str, route: str) -> dict[str, object]:
+        with page.expect_request(
+            lambda request: request.method == "POST" and request.url.endswith(route)
+        ) as sent:
+            page.click(button)
+        response = sent.value.response()
+        assert response is not None and response.ok, route
+        return cast(dict[str, object], sent.value.post_data_json)
+
+    bev = "div[role='dialog'] button:has-text(\"Bird's-eye\")"
+    first = sent_by(bev, "/export/bev")
+    assert (first["agent_colors"], first["color_by"]) == ("agent", "agent")
+    session.wait_for(lambda: page.locator(bev).is_enabled(), "the first figure to finish")
+
+    # Keyboard only: open the menu, move to Type, choose it.
+    page.focus("#plot-colour-by")
+    page.keyboard.press("Enter")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Enter")
+    session.wait_for(lambda: shown("#plot-colour-by") == "Type", "Type to be chosen")
+    second = sent_by(bev, "/export/bev")
+    assert (second["agent_colors"], second["color_by"]) == ("type", "agent")
+    session.wait_for(lambda: page.locator(bev).is_enabled(), "the second figure to finish")
+
+    # The paper panel has its own choice, still on the viewer's mode.
+    paper = sent_by("#export-paper", "/export/paper")
+    assert (paper["agent_colors"], paper["qualitative"]) == ("agent", True)
+
+
+@pytest.fixture
+def seen_by_viewer_url(tmp_path: Path) -> Iterator[str]:
+    """The usual roots, with the full scene marked as ingested by an adapter whose boxes
+    record who observed them, so the viewer offers "Seen by". Its own server, so the
+    module's scenes stay as the other tests expect them."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    scenes, maps, predictions = _write_roots(tmp_path)
+    marker = scenes / SCENE_FULL / "COMPLETE.json"
+    marker.write_text(json.dumps({"adapter": "griffin"}) + "\n", encoding="utf-8")
+    app = create_app(root=scenes, token=None, maps=maps, predictions=predictions, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-seen-by-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def test_export_dialog_draws_a_figure_while_the_viewer_colours_by_seen_by(
+    browser: Browser, seen_by_viewer_url: str
+) -> None:
+    """A figure has no Seen by colours. With that choice on, the dialog says boxes take
+    their agent's colour, and the bird's-eye request is sent that way and answered."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, seen_by_viewer_url)
+    try:
+        session.open()
+        seen = page.locator("[role=group][aria-label='Colour by'] button", has_text="Seen by")
+        session.wait_for(lambda: seen.count() == 1, "the Seen by choice")
+        seen.click()
+        session.wait_for(lambda: seen.get_attribute("aria-pressed") == "true", "Seen by chosen")
+        page.click(".top-actions button:has-text('Export')")
+        page.wait_for_selector("div[role='dialog'] h2:has-text('Export')", timeout=5000)
+        note = (page.locator("#plot-colour-note").text_content() or "").strip()
+        assert "Agent gives each agent the colour it has in this view" in note
+        assert (
+            "Figures cannot show Seen by colours, so their boxes take the agent's colour." in note
+        )
+        with page.expect_request(
+            lambda request: request.method == "POST" and request.url.endswith("/export/bev")
+        ) as sent:
+            page.click("div[role='dialog'] button:has-text(\"Bird's-eye\")")
+        response = sent.value.response()
+        assert response is not None and response.status == 200
+        body = cast(dict[str, object], sent.value.post_data_json)
+        assert (body["color_by"], body["agent_colors"]) == ("agent", "agent")
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
 def test_identifier_inputs_have_autocapitalize_and_autocorrect_disabled(
     session: _Session,
 ) -> None:

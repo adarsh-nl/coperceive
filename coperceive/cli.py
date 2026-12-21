@@ -91,6 +91,36 @@ def _command_of(argv: Sequence[str]) -> str | None:
     return next((arg for arg in argv if not arg.startswith("-")), None)
 
 
+_BOX_COLOR_HELP = (
+    "What a box takes its colour from: the agent it belongs to (agent, the default) or its "
+    "class (class). How the agents themselves are coloured is --colour-by."
+)
+_NOT_COLOR = (
+    "It is not --color, which only chooses whether boxes take their agent's colour or a "
+    "class colour."
+)
+
+
+def _add_colour_by(parser: argparse.ArgumentParser, note: str) -> None:
+    """``--colour-by type|agent`` on one export command; ``--color-by`` is the same flag.
+
+    The choices are ``coperceive.agent_palette.AGENT_COLOR_MODES``, written out here so
+    that building the parser stays free of that import.
+    """
+    text = (
+        "How each agent is coloured: type (the default) gives every agent the colour of "
+        "its type; agent gives each agent its own colour, the same as in the viewer. "
+    )
+    parser.add_argument(
+        "--colour-by",
+        "--color-by",
+        dest="agent_colors",
+        choices=("type", "agent"),
+        default="type",
+        help=text + note,
+    )
+
+
 def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
     import importlib
 
@@ -447,7 +477,12 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
         help="png or svg. Default follows the --out suffix.",
     )
     bev_export.add_argument("--theme", choices=("dark", "light"), default="dark")
-    bev_export.add_argument("--color", choices=("agent", "class"), default="agent")
+    bev_export.add_argument(
+        "--color", choices=("agent", "class"), default="agent", help=_BOX_COLOR_HELP
+    )
+    _add_colour_by(
+        bev_export, f"Points, trails, markers and agent-coloured boxes follow it. {_NOT_COLOR}"
+    )
     bev_export.add_argument(
         "--run", default=None, help="Draw the match rows of this evaluated run at the sample."
     )
@@ -473,7 +508,12 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
         help="png or svg. Default follows the --out suffix.",
     )
     overlay_export.add_argument("--theme", choices=("dark", "light"), default="dark")
-    overlay_export.add_argument("--color", choices=("agent", "class"), default="agent")
+    overlay_export.add_argument(
+        "--color", choices=("agent", "class"), default="agent", help=_BOX_COLOR_HELP
+    )
+    _add_colour_by(
+        overlay_export, f"Projected lidar and agent-coloured boxes follow it. {_NOT_COLOR}"
+    )
     overlay_export.set_defaults(func=_export_overlay)
     paper_export = export_sub.add_parser(
         "paper",
@@ -530,6 +570,7 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
         help="Opt in a dataset for qualitative frames. Fixtures are already allowed. "
         "Griffin and CARLA can be named. OPV2V, V2XSet and V2V4Real are never drawn.",
     )
+    _add_colour_by(paper_export, "Only the qualitative frames follow it.")
     paper_export.set_defaults(func=_export_paper)
 
     dataset = sub.add_parser("dataset", help="Dataset catalog and operations.")
@@ -931,6 +972,7 @@ def _export_bev(args: argparse.Namespace) -> None:
             theme=args.theme,
             color_by=args.color,
             predictions=predictions,
+            agent_colors=args.agent_colors,
         )
     except PlotError as exc:
         print(str(exc), file=sys.stderr)
@@ -961,6 +1003,7 @@ def _export_overlay(args: argparse.Namespace) -> None:
             format=args.format if isinstance(args.format, str) else None,
             theme=args.theme,
             color_by=args.color,
+            agent_colors=args.agent_colors,
         )
     except PlotError as exc:
         print(str(exc), file=sys.stderr)
@@ -993,6 +1036,7 @@ def _export_paper(args: argparse.Namespace) -> None:
             metrics=metrics,
             qualitative=bool(args.qualitative),
             allow_datasets=tuple(args.allow_dataset),
+            agent_colors=args.agent_colors,
         )
         manifest = export_paper(Path(args.out), options, paper_inputs)
     except PaperExportError as exc:

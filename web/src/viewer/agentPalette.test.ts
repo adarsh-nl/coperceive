@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   AGENT_FALLBACK,
   AGENT_PALETTE,
+  AGENT_TYPE_ORDER,
   agentColors,
   agentInk,
   agentOrder,
@@ -262,4 +264,53 @@ test("the first two slots are the best-separated pair, and the first 3 and 4 sta
   assert.ok(three >= 0.2, `first three ${three.toFixed(3)}`);
   assert.ok(four >= 0.15, `first four ${four.toFixed(3)}`);
   assert.ok(four > whole, "the first four are further apart than the whole palette");
+});
+
+// ---- One source, shared with the exports ---------------------------------------------------
+
+type PaletteFile = { type_order: string[]; slots: string[]; fallback: string };
+type VectorCase = {
+  name: string;
+  agents: Agent[];
+  order: string[];
+  slots: Record<string, number | null>;
+};
+
+const PALETTE_FILE = "../../../coperceive/agent_palette.json";
+const VECTORS_FILE = "../../../tests/fixtures/agent_palette/vectors.json";
+
+function readJson<T>(relative: string): T {
+  return JSON.parse(readFileSync(new URL(relative, import.meta.url), "utf8")) as T;
+}
+
+test("the palette is exactly coperceive/agent_palette.json, the file the exports read", () => {
+  const file = readJson<PaletteFile>(PALETTE_FILE);
+  assert.deepEqual(Object.keys(file).sort(), ["fallback", "slots", "type_order"]);
+  assert.deepEqual([...AGENT_PALETTE], file.slots);
+  assert.equal(AGENT_FALLBACK, file.fallback);
+  assert.deepEqual([...AGENT_TYPE_ORDER], file.type_order);
+  assert.equal(AGENT_PALETTE.length, 8);
+  const source = readFileSync(new URL("./agentPalette.ts", import.meta.url), "utf8");
+  assert.equal(/#[0-9A-Fa-f]{6}\b/.test(source), false, "agentPalette.ts must not spell a colour out");
+});
+
+test("shared vectors: every agent gets the slot and colour the exports give it", () => {
+  const file = readJson<PaletteFile>(PALETTE_FILE);
+  const { cases } = readJson<{ cases: VectorCase[] }>(VECTORS_FILE);
+  assert.ok(cases.length >= 10, "the vector file is the one tests/test_agent_palette.py reads");
+  for (const item of cases) {
+    assert.deepEqual(agentOrder(item.agents).map((agent) => agent.agent_id), item.order, item.name);
+    for (const agents of [item.agents, [...item.agents].reverse()]) {
+      const inks = agentColors(agents);
+      assert.deepEqual([...inks.keys()], item.order, item.name);
+      assert.equal(inks.size, Object.keys(item.slots).length, item.name);
+      for (const [agentId, slot] of Object.entries(item.slots)) {
+        const ink = inks.get(agentId);
+        assert.ok(ink, `${item.name}: ${agentId} has no colour`);
+        assert.equal(ink.slot, slot, `${item.name}: slot of ${agentId}`);
+        const expected = slot === null ? file.fallback : file.slots[slot];
+        assert.equal(ink.css, expected, `${item.name}: colour of ${agentId}`);
+      }
+    }
+  }
 });

@@ -413,6 +413,11 @@ export interface components {
              */
             color_by: string;
             /**
+             * Agent Colors
+             * @default type
+             */
+            agent_colors: string;
+            /**
              * Points
              * @default true
              */
@@ -462,6 +467,11 @@ export interface components {
             allow_datasets?: string[];
             /** Frames */
             frames?: components["schemas"]["PaperFrameIn"][];
+            /**
+             * Agent Colors
+             * @default type
+             */
+            agent_colors: string;
         };
         /** PaperFrameIn */
         PaperFrameIn: {
@@ -493,6 +503,11 @@ export interface components {
              * @default agent
              */
             color_by: string;
+            /**
+             * Agent Colors
+             * @default type
+             */
+            agent_colors: string;
             /**
              * Points
              * @default true

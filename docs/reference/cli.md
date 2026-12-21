@@ -1183,7 +1183,8 @@ options:
 
 ```text
 usage: coperceive export bev [-h] --out OUT [--time-us TIME_US] [--maps MAPS] [--format {png,svg}]
-       [--theme {dark,light}] [--color {agent,class}] [--run RUN] [--predictions PREDICTIONS] scene
+       [--theme {dark,light}] [--color {agent,class}] [--colour-by {type,agent}] [--run RUN]
+       [--predictions PREDICTIONS] scene
 
 positional arguments:
   scene                 One schema 1 scene directory.
@@ -1196,6 +1197,15 @@ options:
   --format {png,svg}  png or svg. Default follows the --out suffix.
   --theme {dark,light}
   --color {agent,class}
+                        What a box takes its colour from: the agent it belongs to (agent, the
+                        default) or its class (class). How the agents themselves are coloured is
+                        --colour-by.
+  --colour-by, --color-by {type,agent}
+                        How each agent is coloured: type (the default) gives every agent the
+                        colour of its type; agent gives each agent its own colour, the same as in
+                        the viewer. Points, trails, markers and agent-coloured boxes follow it. It
+                        is not --color, which only chooses whether boxes take their agent's colour
+                        or a class colour.
   --run RUN  Draw the match rows of this evaluated run at the sample.
   --predictions PREDICTIONS
                         Predictions root. Defaults to <scene>/../predictions when it holds a run.
@@ -1205,7 +1215,8 @@ options:
 
 ```text
 usage: coperceive export overlay [-h] --out OUT --agent AGENT --sensor SENSOR [--time-us TIME_US]
-       [--format {png,svg}] [--theme {dark,light}] [--color {agent,class}] scene
+       [--format {png,svg}] [--theme {dark,light}] [--color {agent,class}] [--colour-by
+       {type,agent}] scene
 
 positional arguments:
   scene                 One schema 1 scene directory.
@@ -1219,6 +1230,15 @@ options:
   --format {png,svg}  png or svg. Default follows the --out suffix.
   --theme {dark,light}
   --color {agent,class}
+                        What a box takes its colour from: the agent it belongs to (agent, the
+                        default) or its class (class). How the agents themselves are coloured is
+                        --colour-by.
+  --colour-by, --color-by {type,agent}
+                        How each agent is coloured: type (the default) gives every agent the
+                        colour of its type; agent gives each agent its own colour, the same as in
+                        the viewer. Projected lidar and agent-coloured boxes follow it. It is not
+                        --color, which only chooses whether boxes take their agent's colour or a
+                        class colour.
 ```
 
 ## `coperceive export paper`
@@ -1229,7 +1249,7 @@ usage: coperceive export paper [-h] --out OUT [--run RUN] [--predictions PREDICT
        REPRO_CARD] [--bookmarks BOOKMARKS] [--frames FRAMES] [--decimals DECIMALS] [--bold-best |
        --no-bold-best] [--include-counts | --no-include-counts] [--metric
        {precision,recall,ap,recovered,lost_by_fusion}] [--qualitative] [--allow-dataset
-       ALLOW_DATASET]
+       ALLOW_DATASET] [--colour-by {type,agent}]
 
 options:
   -h, --help  show this help message and exit
@@ -1258,6 +1278,10 @@ options:
                         Opt in a dataset for qualitative frames. Fixtures are already allowed.
                         Griffin and CARLA can be named. OPV2V, V2XSet and V2V4Real are never
                         drawn.
+  --colour-by, --color-by {type,agent}
+                        How each agent is coloured: type (the default) gives every agent the
+                        colour of its type; agent gives each agent its own colour, the same as in
+                        the viewer. Only the qualitative frames follow it.
 ```
 
 ## `coperceive dataset`
