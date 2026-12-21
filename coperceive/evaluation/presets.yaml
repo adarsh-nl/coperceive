@@ -62,10 +62,10 @@ shared:
       source: "docs/release/griffin-eval.yaml; docs/models.md, Expected mAP per evaluation config (operating point score threshold 0.40)."
     ranking_scope:
       source: "Inferred, not stated. docs/models.md, Reference paths, keeps the documented runs under a folder whose name ends in 20261020; if that is their date, they predate 2026-11-16, before which pooled ranking was the only rule (docs/eval-spec.md A.2). The page gives no run or scoring date."
-      unverified: "That this value reproduces the documented table. Scoring the acceptance runs' stored boxes under this preset and comparing with docs/models.md would settle it."
+      unverified: "No repository file states this value. It was checked once outside the repository: on 2026-12-21 the stored boxes of the four documented runs were scored again under the four Griffin presets, and every scene's stored metrics and the documented table were reproduced. The pull request that added the presets records the check."
     gt_scope:
       source: "Inferred, not stated. docs/models.md, Reference paths, keeps the documented runs under a folder whose name ends in 20261020; if that is their date, they predate 2026-11-16, before which each output was scored against its own agent's ground truth (docs/eval-spec.md A.2). The page gives no run or scoring date."
-      unverified: "That this value reproduces the documented table. Scoring the acceptance runs' stored boxes under this preset and comparing with docs/models.md would settle it."
+      unverified: "No repository file states this value. It was checked once outside the repository: on 2026-12-21 the stored boxes of the four documented runs were scored again under the four Griffin presets, and every scene's stored metrics and the documented table were reproduced. The pull request that added the presets records the check."
     comm_range_m: *unused_comm_range_source
   griffin_centre_sources: &griffin_centre_sources
     <<: *griffin_config_sources
@@ -75,7 +75,7 @@ shared:
       source: "docs/models.md, Expected mAP per evaluation config: the column headed 4 / 2 / 1 / 0.5 m."
     display_threshold:
       source: "2 m is the one centre distance nuScenes uses for its true-positive errors (nuScenes paper, arXiv:1903.11027, Sec. 3.1, cited in docs/eval-spec.md B.7). It enters no AP."
-      unverified: "No file in this repository states the display threshold of the documented runs. The config object in the metrics.json files of those runs would settle it."
+      unverified: "No file in this repository states the display threshold of the documented runs. Read outside the repository on 2026-12-21: the config stored with the documented centre runs says 2.0. The pull request that added the presets records it."
   griffin_class_map_source: &griffin_class_map_source
     source: "docs/eval.md, Class vocabulary; docs/adr/0010-eval-predictions.md (gt_class_map). The Griffin toolkit maps the same classes in code."
   griffin_requirement_sources: &griffin_requirement_sources

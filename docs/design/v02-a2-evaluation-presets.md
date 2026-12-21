@@ -89,7 +89,7 @@ Config values. "D" is the default preset, "L" legacy, "G" the four Griffin prese
 | `thresholds` | `[0.5, 0.7]`, `[4.0, 2.0, 1.0, 0.5]` | Gi, Gc | `docs/models.md:262` ("0.5 / 0.7", "4 / 2 / 1 / 0.5 m") |
 | `thresholds` | `[0.3, 0.5, 0.7]` | O | `docs/notes/opencood-ap-behaviour.md:19` |
 | `display_threshold` | `0.5` | D, L, Gi, O | `coperceive/evaluation/config.py:75`. Coperceive's own choice; it enters no AP. For Gi: `docs/release/griffin-eval.yaml:4-5` sets only range and score |
-| `display_threshold` | `2.0` | Gc | **Unverified.** No file in the repository states it. 2 m is the distance nuScenes uses for true-positive errors (`docs/eval-spec.md:462`). The `config` object in the `metrics.json` files of the documented runs would settle it. It enters no AP |
+| `display_threshold` | `2.0` | Gc | **Not in the repository; checked.** No repository file states it. 2 m is the distance nuScenes uses for true-positive errors (`docs/eval-spec.md:462`). The config stored with the documented centre runs says 2.0 (read on 2026-12-21; PR body, "Real verification"). It enters no AP |
 | `class_thresholds` | `{}` | all | `coperceive/evaluation/config.py:76` |
 | `ignore_gt_visibility_below` | `null` | all | `coperceive/evaluation/config.py:77` |
 | `max_range_m` | `null` | D, L, O | `coperceive/evaluation/config.py:78`; `docs/eval-spec.md:526` |
@@ -102,7 +102,7 @@ Config values. "D" is the default preset, "L" legacy, "G" the four Griffin prese
 | `gt_scope` | `connected_union` | D, O | `coperceive/evaluation/config.py:68`; `docs/eval-spec.md:131-132`. **Unverified:** the union reading itself (`docs/eval-spec.md:132`) |
 | `comm_range_m` | `70.0` | all | `coperceive/evaluation/config.py:69`; OPV2V paper, Sec. V-B, and V2X-ViT paper, Sec. 4.2 (`docs/eval-spec.md:132`). No effect under `ego_only` (L, G) |
 | `ranking_scope`, `gt_scope` | `pooled`, `ego_only` | L | `coperceive/evaluation/config.py:33`; `docs/eval.md:60-79` |
-| `ranking_scope`, `gt_scope` | `pooled`, `ego_only` | G | **Inferred, unverified.** No file states them. The documented runs are kept under a folder whose name ends in `20261020` (`docs/models.md:251`); the page gives no run or scoring date. If that is their date, they predate 2026-11-16, before which these were the only rules (`docs/eval-spec.md:73`). "Pooled across the 10 val scenes" at `docs/models.md:260` is about scenes, not this key. Re-scoring the acceptance runs under the presets and comparing with `docs/models.md:264-267` settles it (PR body, "Real verification") |
+| `ranking_scope`, `gt_scope` | `pooled`, `ego_only` | G | **Inferred, then checked.** No file states them. The documented runs are kept under a folder whose name ends in `20261020` (`docs/models.md:251`); the page gives no run or scoring date. If that is their date, they predate 2026-11-16, before which these were the only rules (`docs/eval-spec.md:73`). "Pooled across the 10 val scenes" at `docs/models.md:260` is about scenes, not this key. Re-scoring the acceptance runs under the presets on 2026-12-21 reproduced every scene's stored metrics and `docs/models.md:264-267` (PR body, "Real verification") |
 
 Requirements (all `null` for D and L).
 
