@@ -46,6 +46,7 @@ from coperceive.models.spec import (
     check_slurm_constraint,
 )
 from coperceive.repro.environment import environment_capture_lines
+from coperceive.robustness.apply import check_agents
 from coperceive.viewdata import pose_times
 
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
@@ -522,6 +523,12 @@ def plan_sbatch(
         member_agents = {
             sid: select_agents(scene, member, requested) for sid, scene in scenes.items()
         }
+        if member is spec and options.perturbation is not None:
+            # A per-agent fault block that a scene cannot honour (the ego, an agent or a
+            # sensor the scene lacks) is refused here too, not on the compute node.
+            for sid, scene in scenes.items():
+                if member_agents[sid]:
+                    check_agents(scene, options.perturbation, member_agents[sid][0])
         scene_files_m, raw_m = staged_files(
             scenes_root, scenes, member, raw_root=options.raw_root, agent_ids=member_agents
         )

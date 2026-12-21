@@ -706,7 +706,9 @@ options:
   --hash-inputs
   --work WORK
   --force
-  --perturb PERTURB  Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7.
+  --perturb PERTURB  Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7,
+                        or one JSON object (needed for per-agent faults; see the Perturbations
+                        page of the docs).
   --staging-seconds STAGING_SECONDS
                         The rsync wall time the Slurm job measured; recorded as timings.staging_s.
   --slurm  Emit the sbatch for this run under <out>/.slurm/ and print it; run
@@ -736,7 +738,8 @@ options:
   -h, --help  show this help message and exit
   --scenes SCENES  Directory of schema 1 scenes.
   --scene SCENE  Scene id.
-  --perturb PERTURB  Perturbation spec.
+  --perturb PERTURB  Perturbation spec: key=value pairs, or one JSON object (needed for per-agent
+                     faults; see the Perturbations page of the docs).
   --out OUT  Directory for perturbation.json and frames.json.
   --ego EGO  Ego agent id. Default: the first agent.
 ```

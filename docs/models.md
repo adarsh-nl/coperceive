@@ -300,7 +300,7 @@ coperceive model run opencood \
 
 ## Perturbations
 
-`coperceive model run ... --perturb latency_frames=2,pose_noise_xy=0.2,seed=7` delays, drops, or jitters every agent except the ego before the frame is sent. Ground truth is unchanged. The spec is stored in `provenance.perturbation` and in `perturbation.json`. The definitions and the order are in [Perturbations](spec/perturbations.md). `coperceive model perturb-inputs` writes the same inputs for a script that is not a plugin.
+`coperceive model run ... --perturb latency_frames=2,pose_noise_xy=0.2,seed=7` delays, drops, or jitters every agent except the ego before the frame is sent. Ground truth is unchanged. The spec is stored in `provenance.perturbation` and in `perturbation.json`. The definitions and the order are in [Perturbations](spec/perturbations.md). Faults for one named agent (a fixed pose offset, a time offset, sensor dropout, a LiDAR calibration offset and drift) are written as a JSON object with an `agents` block; that page defines them. `coperceive model perturb-inputs` writes the same inputs for a script that is not a plugin.
 
 ## Live mode (designed, deferred)
 
