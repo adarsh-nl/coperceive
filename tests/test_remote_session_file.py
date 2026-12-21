@@ -38,6 +38,9 @@ SBATCH = REPO / "scripts" / "desktop" / "remote_serve.sbatch"
 NODE_IP = "10.0.0.5"
 JOB_ID = 4242
 NODE = "node7"
+# The port the stand-in server reports through --port-file. The job must use this
+# one: it no longer picks a port itself (ADR 0023).
+FAKE_PORT = 45123
 
 # A folder name that, written into JSON without escaping, adds its own "ip" and
 # "port" keys after the real ones (json.loads keeps the last duplicate).
@@ -50,8 +53,20 @@ needs_bash = pytest.mark.skipif(
 FAKE_SERVE = """\
 import json, os, shutil, stat, sys, time
 capture = os.environ["FAKE_CAPTURE_DIR"]
+argv = sys.argv[1:]
 with open(os.path.join(capture, "serve_argv.json"), "w", encoding="utf-8") as out:
-    json.dump(sys.argv[1:], out)
+    json.dump(argv, out)
+mode = os.environ.get("FAKE_SERVE_MODE", "report")
+if mode == "exit":  # ends without a port report
+    sys.exit(7)
+if mode == "silent":  # runs on, never reports its port
+    time.sleep(120)
+    sys.exit(3)
+# As `coperceive serve --port-file` does: a complete file, renamed into place.
+port_file = argv[argv.index("--port-file") + 1]
+with open(port_file + ".tmp", "w", encoding="ascii", newline="\\n") as out:
+    out.write(os.environ.get("FAKE_PORT_REPORT", "port=45123\\n"))
+os.replace(port_file + ".tmp", port_file)
 session = os.path.join(
     os.environ["HOME"], ".coperceive", "sessions", os.environ["COPERCEIVE_REMOTE_UUID"] + ".json"
 )
@@ -74,13 +89,15 @@ def _write_exe(path: Path, text: str) -> None:
     path.chmod(0o755)
 
 
-def _job_env(tmp_path: Path, data_root: str, session_id: str) -> tuple[dict[str, str], Path]:
+def _job_env(
+    tmp_path: Path, data_root: str, session_id: str, home_name: str = "home"
+) -> tuple[dict[str, str], Path]:
     """Environment for one run of the real sbatch script, with fake cluster tools."""
     fakebin = tmp_path / "fakebin"
     fakebin.mkdir(exist_ok=True)
     capture = tmp_path / "capture"
     capture.mkdir(exist_ok=True)
-    home = tmp_path / "home"
+    home = tmp_path / home_name
     (home / ".coperceive" / "tokens").mkdir(parents=True, exist_ok=True)
     token_file = home / ".coperceive" / "tokens" / "session.token"
     token_file.write_text("0" * 32 + "\n", encoding="utf-8")
@@ -93,7 +110,13 @@ def _job_env(tmp_path: Path, data_root: str, session_id: str) -> tuple[dict[str,
         fakebin / "hostname",
         '#!/bin/sh\nif [ "${1:-}" = "-I" ]; then echo "10.0.0.5 10.0.0.6"; else echo node-x; fi\n',
     )
-    _write_exe(fakebin / "python3", f'#!/bin/sh\nexec "{real_python}" "$@"\n')
+    # Every use of the node's own python3 is recorded: the job used to pick its
+    # port with one (bind port 0, close, pass the number on).
+    _write_exe(
+        fakebin / "python3",
+        f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> "{capture}/python3_calls"\n'
+        f'exec "{real_python}" "$@"\n',
+    )
     interpreter = fakebin / "python-profile"
     _write_exe(
         interpreter,
@@ -119,15 +142,24 @@ def _job_env(tmp_path: Path, data_root: str, session_id: str) -> tuple[dict[str,
     return env, capture
 
 
-def _run_job(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _run_job(env: dict[str, str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", str(SBATCH)],
         env=env,
+        cwd=cwd,
         capture_output=True,
         text=True,
         errors="replace",
         timeout=60,
     )
+
+
+def _instant_sleep(env: dict[str, str], tmp_path: Path) -> None:
+    """Put a `sleep` that returns at once first on PATH: the job's waits pass in no time."""
+    quick = tmp_path / "quickbin"
+    quick.mkdir()
+    _write_exe(quick / "sleep", "#!/bin/sh\nexit 0\n")
+    env["PATH"] = f"{quick}:{env['PATH']}"
 
 
 @needs_bash
@@ -152,7 +184,9 @@ def test_job_writes_the_data_root_into_the_session_file_as_data(tmp_path: Path, 
     raw = (capture / "session.json").read_text(encoding="utf-8")
     data = json.loads(raw)
     serve_argv: list[str] = json.loads((capture / "serve_argv.json").read_text(encoding="utf-8"))
-    port = int(serve_argv[serve_argv.index("--port") + 1])
+    # The job asks for port 0 and records the port the server reported.
+    assert serve_argv[serve_argv.index("--port") + 1] == "0"
+    port = FAKE_PORT
     assert serve_argv[serve_argv.index("--root") + 1] == str(data_root)
     assert (data["ip"], data["port"]) == (NODE_IP, port), "the folder name set ip/port"
     assert set(data) == {
@@ -294,6 +328,165 @@ def test_job_refuses_media_and_page_paths_with_control_characters(
     assert done.returncode != 0, done.stdout
     assert "control character" in done.stderr
     assert not (capture / "serve_started").exists(), "the server must not start"
+
+
+# --- the server picks and reports its port (ADR 0023) ----------------------------
+
+
+@needs_bash
+def test_job_never_picks_a_port_itself(tmp_path: Path) -> None:
+    # Before: the job bound port 0 with python3, closed the socket and passed the
+    # number to the server, so another process could take the port in between.
+    data_root = tmp_path / "scenes"
+    data_root.mkdir()
+    env, capture = _job_env(tmp_path, str(data_root), "55bef61ccf2f60b8")
+
+    done = _run_job(env)
+
+    assert done.returncode == 0, done.stderr
+    calls = capture / "python3_calls"
+    picked = calls.read_text(encoding="utf-8") if calls.exists() else ""
+    assert "socket" not in picked, f"the job opened a socket of its own: {picked}"
+    argv: list[str] = json.loads((capture / "serve_argv.json").read_text(encoding="utf-8"))
+    port_file = Path(env["HOME"]) / ".coperceive" / "sessions" / "55bef61ccf2f60b8.port"
+    assert argv[argv.index("--port") + 1] == "0"
+    assert argv[argv.index("--port-file") + 1] == str(port_file)
+    data = json.loads((capture / "session.json").read_text(encoding="utf-8"))
+    assert data["port"] == FAKE_PORT, "the session file must hold the port the server reported"
+    assert type(data["port"]) is int
+    assert f"listens on {NODE_IP}:{FAKE_PORT}" in done.stdout
+    assert not port_file.exists(), "the port report is removed when the job ends"
+
+
+@needs_bash
+def test_job_fails_when_the_server_exits_without_a_port_report(tmp_path: Path) -> None:
+    data_root = tmp_path / "scenes"
+    data_root.mkdir()
+    env, capture = _job_env(tmp_path, str(data_root), "55bef61ccf2f60b8")
+    env["FAKE_SERVE_MODE"] = "exit"
+
+    done = _run_job(env)
+
+    sessions = Path(env["HOME"]) / ".coperceive" / "sessions"
+    assert done.returncode == 1, done.stdout
+    assert f"exited before it reported its port in {sessions}/55bef61ccf2f60b8.port" in done.stderr
+    assert not (sessions / "55bef61ccf2f60b8.json").exists(), "no session file without a port"
+    assert not (capture / "session.json").exists()
+
+
+@needs_bash
+def test_job_gives_up_after_60_seconds_without_a_port_report(tmp_path: Path) -> None:
+    # The server runs on but never reports. `sleep` is a stand-in that returns at
+    # once, so the job's 300 waits of 0.2 s pass quickly; the message is the real one.
+    data_root = tmp_path / "scenes"
+    data_root.mkdir()
+    env, capture = _job_env(tmp_path, str(data_root), "55bef61ccf2f60b8")
+    env["FAKE_SERVE_MODE"] = "silent"
+    _instant_sleep(env, tmp_path)
+
+    done = _run_job(env)
+
+    sessions = Path(env["HOME"]) / ".coperceive" / "sessions"
+    port_file = sessions / "55bef61ccf2f60b8.port"
+    assert done.returncode == 1, done.stdout
+    assert f"did not report its port in {port_file} within 60 seconds" in done.stderr
+    assert (capture / "serve_started").exists()
+    assert not (sessions / "55bef61ccf2f60b8.json").exists(), "no session file without a port"
+    assert not Path(env["COPERCEIVE_REMOTE_TOKEN_FILE"]).exists(), "cleanup removes the token"
+    assert "Remote session cleaned up." in done.stdout
+
+
+def test_the_port_wait_in_the_job_script_is_60_seconds() -> None:
+    # 300 checks, 0.2 s apart (the stand-in `sleep` above hides the real time).
+    text = SBATCH.read_text(encoding="utf-8")
+    wait = text[text.index('PORT=""\nfor _ in') : text.index("coperceive remote serve listens on")]
+    assert "for _ in {1..300}; do" in wait
+    assert wait.count("sleep ") == 1 and "    sleep 0.2\n" in wait
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "report",
+    [
+        "port=0\n",
+        "port=65536\n",
+        "port=123456\n",
+        "port=12ab\n",
+        "port=\n",
+        "45123\n",
+        "PORT=45123\n",
+        "port=-1\n",
+        "port= 45123\n",
+        "\n",
+    ],
+)
+def test_job_refuses_a_port_report_that_is_not_one_port(tmp_path: Path, report: str) -> None:
+    data_root = tmp_path / "scenes"
+    data_root.mkdir()
+    env, capture = _job_env(tmp_path, str(data_root), "55bef61ccf2f60b8")
+    env["FAKE_PORT_REPORT"] = report
+
+    done = _run_job(env)
+
+    sessions = Path(env["HOME"]) / ".coperceive" / "sessions"
+    assert done.returncode == 1, done.stdout
+    assert "unreadable port report" in done.stderr
+    assert not (sessions / "55bef61ccf2f60b8.json").exists()
+    assert not (capture / "session.json").exists()
+
+
+@needs_bash
+@pytest.mark.parametrize("report", ["port=1\n", "port=65535\n", "port=8731\n"])
+def test_job_accepts_every_valid_port(tmp_path: Path, report: str) -> None:
+    data_root = tmp_path / "scenes"
+    data_root.mkdir()
+    env, capture = _job_env(tmp_path, str(data_root), "55bef61ccf2f60b8")
+    env["FAKE_PORT_REPORT"] = report
+
+    done = _run_job(env)
+
+    assert done.returncode == 0, done.stderr
+    data = json.loads((capture / "session.json").read_text(encoding="utf-8"))
+    assert data["port"] == int(report.strip().removeprefix("port="))
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "home_name",
+    [
+        "ho me",
+        'it\'s "quoted"',
+        "$HOME $(touch INJECTED) ${PATH}",
+        "`touch INJECTED`",
+        "-dash --port 1",
+        "données-ünïcode",
+        "semi;colon&and|pipe",
+    ],
+    ids=["space", "quotes", "dollar", "backtick", "leading-dash", "non-ascii", "operators"],
+)
+@pytest.mark.parametrize("session_id", ["55bef61ccf2f60b8", "-n.v1"], ids=["plain", "dash-id"])
+def test_job_passes_the_port_file_path_as_one_argument(
+    tmp_path: Path, home_name: str, session_id: str
+) -> None:
+    # The port file's path is built from HOME and the session id. Whatever they
+    # contain, the server gets the path as one argument and nothing in it runs.
+    data_root = tmp_path / "scenes"
+    data_root.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    env, capture = _job_env(tmp_path, str(data_root), session_id, home_name=home_name)
+
+    done = _run_job(env, cwd=work)
+
+    assert done.returncode == 0, done.stderr
+    argv: list[str] = json.loads((capture / "serve_argv.json").read_text(encoding="utf-8"))
+    port_file = tmp_path / home_name / ".coperceive" / "sessions" / f"{session_id}.port"
+    assert argv[argv.index("--port-file") + 1] == str(port_file)
+    assert argv.count("--port") == 1 and argv[argv.index("--port") + 1] == "0"
+    data = json.loads((capture / "session.json").read_text(encoding="utf-8"))
+    assert data["port"] == FAKE_PORT
+    assert list(work.iterdir()) == [], "nothing from the path was run"
+    assert not list(tmp_path.rglob("INJECTED"))
 
 
 # --- coperceive remote start (login node) ---------------------------------------

@@ -65,6 +65,7 @@ These steps come from reading the code. They have not been tried on a Windows ma
 
 - `coperceive remote start` viewer jobs hold a lease file (`~/.coperceive/sessions/<uuid>.heartbeat`) watched with `COPERCEIVE_HEARTBEAT_TIMEOUT` (default `600` s; `0` disables the lease).
 - `remote_serve.sbatch` passes `coperceive serve --heartbeat-file <lease>` when the lease is enabled (`#248`). While the served viewer answers authenticated `/api` requests (excluding `/api/health` and unauthenticated `401` or `OPTIONS` requests), it renews the lease file at most once every `10` s and never recreates a removed lease.
+- `remote_serve.sbatch` starts the server with `--port 0 --port-file ~/.coperceive/sessions/<uuid>.port`: the server picks a free port itself, writes it to that file and serves on the same socket ([ADR 0023](../adr/0023-local-server-binds-its-own-port.md)), so no other program on the node can take the port in between. The job waits up to 60 seconds for the file, then writes the session file with that port; without a port report the job ends with an error and writes no session file. The port file is removed when the job ends.
 - An idle viewer job stops renewing and still ends one lease after its last request. `coperceive remote heartbeat` remains available for manual renewal.
 - Desktop **Datasets → Open scene** streams over SSH via `coperceive serve --remote-stream-argv` without a viewer job or lease. See [CLI reference](../reference/cli.md#coperceive-remote).
 

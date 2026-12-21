@@ -39,7 +39,7 @@ python scripts/bench/viewer_bench.py --quick --headed       # on a Mac; check br
 
 The bench runs these steps:
 
-1. It starts `coperceive serve` with a fresh bearer token (`COPERCEIVE_TOKEN`), a free loopback port, `--root` on the fixture and `--static` on the bundle.
+1. It starts `coperceive serve` with a fresh bearer token (`COPERCEIVE_TOKEN`), a loopback port the server picks itself (`--port 0 --port-file`), `--root` on the fixture and `--static` on the bundle.
 2. It opens the viewer in headless Chromium and waits for the first drawn sample.
 3. It presses Play at 1×, plays through the warm-up (`--warmup-s`, default 2 s) and measures a fixed window (`--measure-s`, default 7 s).
 
