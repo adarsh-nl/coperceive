@@ -226,3 +226,49 @@ test("bird's-eye still follows a live vehicle pose", () => {
   const here = frame("s", 0, { "1": pose(1, 2, 3) });
   assertSameGoal(goalFor("bird", here, TYPES, "", HOME, log), birdGoal(pose(1, 2, 3)));
 });
+
+test("the log tells a sample without a pose from a sample that is not loaded", () => {
+  const log = new PoseLog();
+  log.record(frame("s", 0, { "1": pose(0, 0, 0), "9": null }));
+  log.record(frame("s", 100_000, { "1": null, "9": pose(5, 5, 20) }));
+  // Loaded: both sample times, whoever had a pose in them. 200000 µs was never loaded.
+  assert.deepEqual([...log.loadedTimes("s")].sort((a, b) => a - b), [0, 100_000]);
+  assert.equal(log.loadedTimes("s").has(200_000), false);
+  assert.deepEqual([...log.poses("s", "1").keys()], [0], "agent 1 has no pose at 100000 µs");
+  assert.deepEqual([...log.poses("s", "9").keys()], [100_000], "agent 9 has no pose at 0 µs");
+  assert.deepEqual(log.poses("s", "9").get(100_000), pose(5, 5, 20));
+  // An agent the frames never named, and another scene: nothing, not an error.
+  assert.equal(log.poses("s", "nobody").size, 0);
+  assert.equal(log.poses("other", "1").size, 0);
+  assert.equal(log.loadedTimes("other").size, 0);
+  // Chase's lookup is as before.
+  assert.equal(log.lookup("s", "1", 100_000)?.time_us, 0);
+});
+
+test("the log's version and listeners move once per new sample, and when it is emptied", () => {
+  const log = new PoseLog();
+  let calls = 0;
+  const stop = log.subscribe(() => {
+    calls += 1;
+  });
+  const first = frame("s", 0, { "1": pose(0, 0, 0) });
+  log.record(first);
+  assert.deepEqual([log.version, calls], [1, 1]);
+  log.record(first); // the cache and the draw both record a frame: no second change
+  assert.deepEqual([log.version, calls], [1, 1]);
+  log.record(frame("s", 100_000, { "1": null }));
+  assert.deepEqual([log.version, calls], [2, 2], "a sample without a pose is still a new sample");
+  log.clear();
+  assert.deepEqual([log.version, calls], [3, 3]);
+  log.clear(); // already empty
+  assert.deepEqual([log.version, calls], [3, 3]);
+  log.record(first);
+  log.record(frame("t", 0, { "1": pose(1, 1, 1) })); // another scene: emptied, then one sample
+  assert.equal(log.version, 6);
+  assert.deepEqual([...log.loadedTimes("t")], [0]);
+  assert.equal(log.loadedTimes("s").size, 0);
+  stop();
+  log.record(frame("t", 100_000, { "1": null }));
+  assert.equal(calls, 6, "a stopped listener is not called");
+  assert.equal(log.version, 7);
+});
