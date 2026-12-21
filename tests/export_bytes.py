@@ -101,6 +101,16 @@ def _bev(plot: ModuleType, files: Path) -> None:
         box_style="solid",
     )
     plot.render_bev(scene, files / "bev-status.svg", time_us=TIME_US, predictions=_draws(plot))
+    # Filled boxes with the default box colouring on the light theme: the combination the
+    # agent-colour edges were added for, so the type path through it is locked here.
+    plot.render_bev(
+        scene,
+        files / "bev-light-solid-status.svg",
+        time_us=TIME_US,
+        theme="light",
+        box_style="solid",
+        predictions=_draws(plot),
+    )
     plot.render_bev(scene, files / "bev-subset.png", time_us=TIME_US, agents=("uav", "vehicle"))
 
 

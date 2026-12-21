@@ -93,6 +93,7 @@ EXPECTED_FILES = {
         "bev.pdf",
         "bev-light-class-solid.svg",
         "bev-status.svg",
+        "bev-light-solid-status.svg",
         "bev-subset.png",
     },
     "overlay": {"overlay.png", "overlay.svg", "overlay.pdf", "overlay-light-class-solid.svg"},
