@@ -19,6 +19,7 @@ The following accessibility standards and features are implemented and tested in
   - **Search & Filters**: Press `/` to focus search filters instantly.
   - **Playback Controls**: `Space` to play/pause scene playback; `[` and `]` to step playback speed down/up; `P` and `N` to navigate to the previous or next scene.
   - **Camera Viewpoints**: Number keys (`1` through `5`) switch between camera viewpoints (Orbit, Bird's-Eye View, Chase, Drone, and Camera Frustum).
+  - **Measure**: `M` turns the viewer's measure mode on or off. With focus in the 3D view, `Tab` and `Shift+Tab` step through the boxes in view and `Enter` picks one as an end; `Tab` after the last box moves on to the next control. `Esc` clears the measurement, then leaves measure mode.
   - **Application Settings**: `Cmd+,` (macOS) or `Ctrl+,` (Windows/Linux) to access settings.
 - **Focus Rings**: Focusable interactive elements feature high-contrast focus rings when navigated via keyboard.
 
