@@ -568,6 +568,12 @@ test("the Advanced form sends the run's own node features, and an empty field se
   assert.strictEqual(own.cpus_per_task, 8);
   // "No GPU" stays the empty string the server reads as an explicit choice.
   assert.strictEqual(submitOptionsFromForm({ ...form, gres: "" }).gres, "");
+  // A GPU request loses its outer spaces as the node features do (the command line drops
+  // them before it validates too); spaces alone are the same explicit "no GPU".
+  assert.strictEqual(submitOptionsFromForm({ ...form, gres: " gpu:typea:1\t" }).gres, "gpu:typea:1");
+  assert.strictEqual(submitOptionsFromForm({ ...form, gres: "   " }).gres, "");
+  // Inner spaces are not touched here: the server refuses them with its own message.
+  assert.strictEqual(submitOptionsFromForm({ ...form, gres: " gpu: 1 " }).gres, "gpu: 1");
 });
 
 test("the line above the script names the node features only when the job asks for some", () => {

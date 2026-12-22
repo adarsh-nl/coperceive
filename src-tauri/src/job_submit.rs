@@ -49,7 +49,9 @@ pub struct SubmitOptions {
     pub qos: Option<String>,
     /// `None` keeps the plan's GPU default; `Some("")` explicitly requests no
     /// GPU; `Some(gres)` requests that GRES string, which must be `gpu:<count>` or
-    /// `gpu:<type>:<count>` (`crate::hpc::validate_gres_override`).
+    /// `gpu:<type>:<count>` (`crate::hpc::validate_gres_override`). The form drops outer
+    /// whitespace before it sends the value (`submitOptionsFromForm`), as the command line
+    /// does for `--slurm-gres`; a value that still has any is refused here, never trimmed.
     #[serde(default)]
     pub gres: Option<String>,
     /// The run's own node features for `#SBATCH --constraint`: feature names joined by `&`

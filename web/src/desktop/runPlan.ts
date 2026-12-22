@@ -487,8 +487,10 @@ export interface SubmitOptions {
   constraint?: string | null;
 }
 
-/** The Advanced form as the options sent for a preview and for the submission. An empty
- * node-features field is "not set": the model's own constraint, if it has one, stays. */
+/** The Advanced form as the options sent for a preview and for the submission. Outer
+ * whitespace is dropped from every field here, where the text is read, as the command line
+ * does for its flags; the server validates what remains as it is. An empty node-features
+ * field is "not set": the model's own constraint, if it has one, stays. */
 export function submitOptionsFromForm(form: {
   walltime: string;
   cpus: string;
@@ -502,7 +504,7 @@ export function submitOptionsFromForm(form: {
     cpus_per_task: cpus ? Number(cpus) : null,
     account: null,
     qos: null,
-    gres: form.gres,
+    gres: form.gres.trim(),
     constraint: constraint ? constraint : null,
   };
 }

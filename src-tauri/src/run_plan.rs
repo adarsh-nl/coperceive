@@ -7378,8 +7378,6 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn the_module_lines_stop_with_a_message_in_a_shell_without_module() {
-        use std::os::unix::fs::PermissionsExt;
-
         let environment = EnvironmentSetup {
             kind: EnvironmentKind::Modules,
             modules: vec!["tool/1.0".to_string(), "other/2".to_string()],
@@ -7403,8 +7401,13 @@ mod tests {
         std::fs::create_dir_all(&with_module).unwrap();
         let log = root.join("module.log");
         let program = with_module.join("module");
-        std::fs::write(&program, "#!/bin/sh\necho \"$*\" >> \"$MODULE_LOG\"\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written through the shared helper, so no write descriptor of this process is open
+        // on the file when bash executes it (the "Text file busy" case of #261).
+        crate::test_seams::write_executable_atomically(
+            &program,
+            "#!/bin/sh\necho \"$*\" >> \"$MODULE_LOG\"\n",
+        )
+        .expect("fake module program");
         let script = format!("set -euo pipefail\n{}\necho PROLOGUE_DONE\n", lines.join("\n"));
         let run = |path: &std::path::Path| {
             // spawn-guard: allowed (bash runs the job script's first lines in a test, not the bundled interpreter)
