@@ -282,17 +282,35 @@ fn render(cases: &Value, case: &Value, entry: &ServerEntry) -> Result<String, St
     let plan = build_run_plan(&cluster, entry, &request).map_err(|e| format!("build_run_plan: {e}"))?;
     let saved = save_run_plan(&cluster, entry, &plan, &request).map_err(|e| format!("save_run_plan: {e}"))?;
     let loaded = load_saved_plan(&cluster, profile, &saved.id).map_err(|e| format!("load_saved_plan: {e}"))?;
-    // NewEvaluation.tsx's defaults: the plan's time estimate, the plan's GRES.
+    // NewEvaluation.tsx's defaults: the plan's time estimate, the plan's GRES. A case's
+    // `slurm` holds the run's own GPU request and node features (Advanced; the CLI's
+    // --slurm-gres and --slurm-constraint).
+    let own = |key: &str| case["slurm"][key].as_str().map(str::to_string);
     let options = SubmitOptions {
         walltime: loaded.time_estimate.clone().unwrap_or_default(),
         cpus_per_task: None,
         account: None,
         qos: None,
-        gres: Some(loaded.gres.clone().unwrap_or_default()),
+        gres: Some(own("gres").unwrap_or_else(|| loaded.gres.clone().unwrap_or_default())),
+        constraint: own("constraint"),
     };
     let preview = render_run_script(profile, &loaded, &options).map_err(|e| format!("render_run_script: {e}"))?;
     // The plan id is random (run_plan.rs, new_plan_id); the case fixes it.
     Ok(preview.script.replace(&loaded.id, text(cases, "run_id")))
+}
+
+/// Where a render first differs from the committed one, for the failure message.
+fn first_difference(committed: &str, rendered: &str) -> String {
+    let (old, new): (Vec<&str>, Vec<&str>) = (committed.lines().collect(), rendered.lines().collect());
+    match (0..old.len().max(new.len())).find(|&at| old.get(at) != new.get(at)) {
+        Some(at) => format!(
+            "line {}: committed {:?}, rendered {:?}",
+            at + 1,
+            old.get(at).copied().unwrap_or("<no line>"),
+            new.get(at).copied().unwrap_or("<no line>")
+        ),
+        None => "the same lines; only the line endings or the last newline differ".to_string(),
+    }
 }
 
 fn read_cases() -> Value {
@@ -321,8 +339,9 @@ fn the_app_renders_each_griffin_parity_case_as_committed() {
         }
         match fs::read_to_string(&path) {
             Ok(committed) if committed == rendered => {}
-            Ok(_) => failures.push(format!(
-                "{name}: the app's render changed; rerun with COPERCEIVE_UPDATE_PARITY=1 and review the diff"
+            Ok(committed) => failures.push(format!(
+                "{name}: the app's render changed ({}); rerun with COPERCEIVE_UPDATE_PARITY=1 and review the diff",
+                first_difference(&committed, &rendered)
             )),
             Err(_) => failures.push(format!("{name}: no committed render; run with COPERCEIVE_UPDATE_PARITY=1")),
         }

@@ -2742,12 +2742,13 @@ def step_5c_import_cancel_resume_open(ctx: E2EContext) -> None:
     assert lib_state.get("tab") == "Library" and lib_state.get("listsScene") is True, lib_state
     assert lib_state.get("failed") is False, lib_state
 
+    # The hash's route only: after the "?" the viewer keeps its place (scene, time, run).
     viewer_state = _as_dict(
         json.loads(
             _as_str(
                 ctrl.eval_js(
                     """JSON.stringify({
-                hash: window.location.hash,
+                hash: window.location.hash.split('?')[0],
                 connectShell: Boolean(
                     document.querySelector('nav[aria-label="Connect navigation"]')),
                 landing: Boolean(document.querySelector('.hero')),

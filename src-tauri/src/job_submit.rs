@@ -48,9 +48,17 @@ pub struct SubmitOptions {
     #[serde(default)]
     pub qos: Option<String>,
     /// `None` keeps the plan's GPU default; `Some("")` explicitly requests no
-    /// GPU; `Some(gres)` requests that GRES string.
+    /// GPU; `Some(gres)` requests that GRES string, which must be `gpu:<count>` or
+    /// `gpu:<type>:<count>` (`crate::hpc::validate_gres_override`). The form drops outer
+    /// whitespace before it sends the value (`submitOptionsFromForm`), as the command line
+    /// does for `--slurm-gres`; a value that still has any is refused here, never trimmed.
     #[serde(default)]
     pub gres: Option<String>,
+    /// The run's own node features for `#SBATCH --constraint`: feature names joined by `&`
+    /// or by `|` (`crate::hpc::validate_constraint_override`). `None` or blank keeps the
+    /// model manifest's `slurm_constraint` (a custom pipeline has none).
+    #[serde(default)]
+    pub constraint: Option<String>,
 }
 
 impl Default for SubmitOptions {
@@ -61,6 +69,7 @@ impl Default for SubmitOptions {
             account: None,
             qos: None,
             gres: None,
+            constraint: None,
         }
     }
 }
@@ -75,6 +84,10 @@ pub struct SubmissionPreview {
     pub cpus_per_task: Option<u32>,
     /// The GRES line in the preview, or None for a CPU-only job.
     pub gres: Option<String>,
+    /// The node features in the preview's `--constraint` line (the run's own, else the
+    /// model manifest's), or None when the job has no such line.
+    #[serde(default)]
+    pub constraint: Option<String>,
     pub script: String,
     /// Hash of `script`; the confirm call must send it back unchanged.
     pub preview_hash: String,
@@ -254,7 +267,15 @@ pub fn render_run_script(
     defaults.gres = match options.gres.as_deref() {
         None => plan.gres.clone().filter(|value| !value.trim().is_empty()),
         Some(value) if value.trim().is_empty() => None,
-        Some(value) => Some(value.trim().to_string()),
+        Some(value) => Some(crate::hpc::validate_gres_override(value)?.to_string()),
+    };
+    // The run's own node features, held to the same small grammar as the CLI's
+    // --slurm-constraint. Blank means the user set none.
+    let own_constraint = match options.constraint.as_deref() {
+        Some(value) if !value.trim().is_empty() => {
+            Some(crate::hpc::validate_constraint_override(value)?)
+        }
+        _ => None,
     };
     let resources = plan.model_resources.as_ref().filter(|_| builtin);
     if defaults.gres.is_none() && resources.is_some_and(|resources| resources.gpu) {
@@ -318,9 +339,12 @@ pub fn render_run_script(
         format!("# Pipeline: {}.", plan.pipeline.name),
         "# Rendered by Coperceive from the saved plan and the server profile.".to_string(),
         "# The user reviewed this exact script before confirming the submission.".to_string(),
-        format!("#SBATCH --job-name={job_name}"),
-        format!("#SBATCH --partition={partition}"),
     ];
+    if own_constraint.is_some() {
+        lines.push("# --constraint is this run's own request, set under Advanced.".to_string());
+    }
+    lines.push(format!("#SBATCH --job-name={job_name}"));
+    lines.push(format!("#SBATCH --partition={partition}"));
     // The order plan_sbatch writes: GRES, CPUs, memory, time.
     match defaults.gres.as_deref() {
         Some(gres) => lines.push(format!("#SBATCH --gres={gres}")),
@@ -336,10 +360,21 @@ pub fn render_run_script(
         "#SBATCH --time={}",
         defaults.time_limit.clone().unwrap_or_default()
     ));
-    // The manifest's GPU pin, written whatever type discovery found (plan_sbatch).
-    if let Some(constraint) = resources.and_then(|resources| resources.constraint.as_deref()) {
-        let constraint = checked_constraint(constraint)?;
-        check_gres_type(defaults.gres.as_deref(), constraint)?;
+    // The run's own node features first, as plan_sbatch takes --slurm-constraint: that pair
+    // is the user's statement, and the scheduler judges it. Else the manifest's GPU pin,
+    // written whatever type discovery found, with a typed GPU request checked against it.
+    let constraint = match own_constraint {
+        Some(constraint) => Some(constraint),
+        None => match resources.and_then(|resources| resources.constraint.as_deref()) {
+            Some(constraint) => {
+                let constraint = checked_constraint(constraint)?;
+                check_gres_type(defaults.gres.as_deref(), constraint)?;
+                Some(constraint)
+            }
+            None => None,
+        },
+    };
+    if let Some(constraint) = constraint {
         lines.push(format!("#SBATCH --constraint=\"{constraint}\""));
     }
     if let Some(account) = defaults.account.as_deref() {
@@ -500,6 +535,7 @@ pub fn render_run_script(
         walltime: defaults.time_limit.clone().unwrap_or_default(),
         cpus_per_task: defaults.cpus_per_task,
         gres: defaults.gres.clone(),
+        constraint: constraint.map(str::to_string),
         script,
         preview_hash,
     })
@@ -542,7 +578,10 @@ fn run_walltime(plan: &RunPlan, builtin: bool, given: &str, partition: &str) -> 
 
 /// A typed GPU request (`gpu:<type>:<n>`) must be a type the manifest's constraint names:
 /// `gpu:a100:1` beside `--constraint="a40"` fits no node. An untyped `gpu:<n>` leaves the
-/// type to the constraint, as `plan_sbatch` writes it.
+/// type to the constraint, as `plan_sbatch` writes it. Only the manifest's constraint is
+/// checked: when the run sets its own node features the pair is the user's statement (a
+/// site may name GPU types and node features differently), as `check_gres_type` in
+/// coperceive/models/slurm.py.
 fn check_gres_type(gres: Option<&str>, constraint: &str) -> Result<(), String> {
     let Some(gres) = gres else {
         return Ok(());
@@ -563,8 +602,10 @@ fn check_gres_type(gres: Option<&str>, constraint: &str) -> Result<(), String> {
         if !named {
             return Err(format!(
                 "The GPU request {gres} asks for {gpu_type}, but the model's manifest pins the \
-                 GPU with --constraint=\"{constraint}\", so no node would fit. Choose gpu:1 (the \
-                 constraint picks the type) or a type it names. Nothing was submitted."
+                 GPU with --constraint=\"{constraint}\", which does not name it, so no node may \
+                 fit. Choose gpu:1 (the constraint picks the type) or a type it names; if this \
+                 site names GPU types and node features differently, set the node features for \
+                 this run as well (Advanced). Nothing was submitted."
             ));
         }
     }
@@ -2694,5 +2735,164 @@ exit "${FAKE_EXIT:-0}"
         assert!(a.script.contains("--partition=ps"));
         assert!(b.script.contains("--partition=main-gpu"));
         assert_eq!(profile_a.scheduler, SchedulerKind::Slurm);
+    }
+
+    /// The cases tests/test_slurm_resources.py reads too (see hpc.rs for the two grammars).
+    const SLURM_RESOURCE_VECTORS: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/fixtures/slurm_resources/vectors.json"
+    ));
+
+    fn resource_vectors() -> serde_json::Value {
+        serde_json::from_str(SLURM_RESOURCE_VECTORS).expect("vectors.json")
+    }
+
+    fn pinned_plan(profile: &ServerProfile, constraint: &str) -> RunPlan {
+        let mut plan = with_resources(
+            builtin_plan(profile),
+            serde_json::json!({"gpu": true, "cpus": 8, "memory_gb": 64,
+                               "transient_artifacts": [], "constraint": constraint}),
+        );
+        plan.gres = Some("gpu:1".to_string());
+        plan
+    }
+
+    #[test]
+    fn a_typed_gpu_request_is_checked_against_the_manifests_constraint_only() {
+        // `pairs`: beside the manifest's own constraint a typed request must be a type it
+        // names; a run that sets its own node features is not checked (the CLI's rule).
+        let profile = profile("gpu-mixed");
+        let vectors = resource_vectors();
+        let pairs = vectors["pairs"].as_array().expect("pairs");
+        assert!(!pairs.is_empty());
+        for pair in pairs {
+            let gres = pair["gres"].as_str().expect("gres");
+            let constraint = pair["constraint"].as_str().expect("constraint");
+            let from_manifest = pair["constraint_from"] == "manifest";
+            // A run with its own features replaces a manifest that pins something else.
+            let plan = pinned_plan(&profile, if from_manifest { constraint } else { "typea" });
+            let options = SubmitOptions {
+                gres: Some(gres.to_string()),
+                constraint: if from_manifest { None } else { Some(constraint.to_string()) },
+                ..SubmitOptions::default()
+            };
+            let rendered = render_run_script(&profile, &plan, &options);
+            if pair["ok"] == true {
+                let preview = rendered.unwrap_or_else(|error| panic!("{gres} {constraint}: {error}"));
+                assert!(preview.script.contains(&format!("#SBATCH --gres={gres}\n")), "{}", preview.script);
+                assert!(
+                    preview.script.contains(&format!("#SBATCH --constraint=\"{constraint}\"\n")),
+                    "{}",
+                    preview.script
+                );
+                assert_eq!(preview.script.matches("--constraint=").count(), 1, "{}", preview.script);
+            } else {
+                let error = rendered.expect_err("a type the manifest's constraint does not name");
+                assert!(error.contains("does not name it"), "{error}");
+                assert!(error.contains(gres) && error.contains(constraint), "{error}");
+                assert!(error.ends_with("Nothing was submitted."), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_runs_own_node_features_win_over_the_manifests_and_blank_keeps_them() {
+        let profile = profile("gpu-mixed");
+        let plan = pinned_plan(&profile, "typea");
+        let with = |constraint: Option<&str>| SubmitOptions {
+            constraint: constraint.map(str::to_string),
+            ..SubmitOptions::default()
+        };
+        // None and blank: the manifest's pin, as before the option existed.
+        let base = render_run_script(&profile, &plan, &SubmitOptions::default()).expect("render");
+        assert_eq!(base.constraint.as_deref(), Some("typea"));
+        assert!(base.script.contains("#SBATCH --constraint=\"typea\"\n"), "{}", base.script);
+        assert!(!base.script.contains("this run's own request"), "{}", base.script);
+        for blank in ["", "   "] {
+            let preview = render_run_script(&profile, &plan, &with(Some(blank))).expect("render");
+            assert_eq!(preview.script, base.script, "{blank:?}");
+            assert_eq!(preview.preview_hash, base.preview_hash, "{blank:?}");
+        }
+        // The run's own features replace it, in the same header place, and say so.
+        let own = render_run_script(&profile, &plan, &with(Some("feata|featb"))).expect("render");
+        assert_eq!(own.constraint.as_deref(), Some("feata|featb"));
+        let own_lines: Vec<&str> = own.script.lines().collect();
+        let base_lines: Vec<&str> = base.script.lines().collect();
+        let added: Vec<&&str> = own_lines.iter().filter(|line| !base_lines.contains(line)).collect();
+        let dropped: Vec<&&str> = base_lines.iter().filter(|line| !own_lines.contains(line)).collect();
+        assert_eq!(
+            added,
+            [
+                &"# --constraint is this run's own request, set under Advanced.",
+                &"#SBATCH --constraint=\"feata|featb\"",
+            ]
+        );
+        assert_eq!(dropped, [&"#SBATCH --constraint=\"typea\""]);
+        let time = own_lines.iter().position(|line| line.starts_with("#SBATCH --time=")).unwrap();
+        assert_eq!(own_lines[time + 1], "#SBATCH --constraint=\"feata|featb\"", "{}", own.script);
+        // A model without a pin, and a custom pipeline, take the run's own features too.
+        let mut unpinned = with_resources(builtin_plan(&profile), griffin_resources());
+        unpinned.gres = Some("gpu:1".to_string());
+        let none = render_run_script(&profile, &unpinned, &SubmitOptions::default()).expect("render");
+        assert!(none.constraint.is_none() && !none.script.contains("--constraint"), "{}", none.script);
+        let own = render_run_script(&profile, &unpinned, &with(Some("feata&featb"))).expect("render");
+        assert!(own.script.contains("#SBATCH --constraint=\"feata&featb\"\n"), "{}", own.script);
+        let custom = render_run_script(&profile, &plan_for_custom(&profile), &with(Some("feata")))
+            .expect("render");
+        assert!(custom.script.contains("#SBATCH --constraint=\"feata\"\n"), "{}", custom.script);
+    }
+
+    #[test]
+    fn a_request_outside_the_grammar_is_refused_before_any_script_exists() {
+        // Every refused vector through the renderer: spaces, quotes, `$`, backticks, a
+        // leading `-`, newlines and non-ASCII among them. A blank value is "not set" for
+        // the constraint and "no GPU" for the GRES, so it is not a refusal here.
+        let profile = profile("gpu-mixed");
+        let plan = pinned_plan(&profile, "typea");
+        let vectors = resource_vectors();
+        for (key, allowed) in [
+            ("gres", crate::hpc::GRES_ALLOWED),
+            ("constraint", crate::hpc::CONSTRAINT_ALLOWED),
+        ] {
+            let mut refused = 0;
+            for case in vectors[key]["invalid"].as_array().expect("invalid cases") {
+                let value = case["value"].as_str().expect("a string");
+                if value.trim().is_empty() {
+                    continue;
+                }
+                let options = if key == "gres" {
+                    SubmitOptions { gres: Some(value.to_string()), ..SubmitOptions::default() }
+                } else {
+                    SubmitOptions { constraint: Some(value.to_string()), ..SubmitOptions::default() }
+                };
+                let error = match render_run_script(&profile, &plan, &options) {
+                    Ok(preview) => panic!("{key}: {value:?} reached a script:\n{}", preview.script),
+                    Err(error) => error,
+                };
+                assert!(error.contains(allowed), "{key}: {value:?}: {error}");
+                refused += 1;
+            }
+            assert!(refused > 20, "{key}: only {refused} refusals were checked");
+        }
+        // Valid values of both grammars render, each on its own header line.
+        for gres in vectors["gres"]["valid"].as_array().expect("valid cases") {
+            let gres = gres.as_str().expect("a string");
+            let options = SubmitOptions {
+                gres: Some(gres.to_string()),
+                constraint: Some("feata".to_string()),
+                ..SubmitOptions::default()
+            };
+            let script = render_run_script(&profile, &plan, &options).expect(gres).script;
+            assert!(script.contains(&format!("#SBATCH --gres={gres}\n")), "{script}");
+        }
+        for constraint in vectors["constraint"]["valid"].as_array().expect("valid cases") {
+            let constraint = constraint.as_str().expect("a string");
+            let options = SubmitOptions {
+                constraint: Some(constraint.to_string()),
+                ..SubmitOptions::default()
+            };
+            let script = render_run_script(&profile, &plan, &options).expect(constraint).script;
+            assert!(script.contains(&format!("#SBATCH --constraint=\"{constraint}\"\n")), "{script}");
+        }
     }
 }
