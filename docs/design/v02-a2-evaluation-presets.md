@@ -234,7 +234,7 @@ Written on 2026-12-22 on the base that holds A2a. Code is cited by symbol.
 | `robustness sweep --preset` | `coperceive/robustness/sweep.py::preset_eval`, `::_evaluate_cell`, `::_document`, `::requirement_warning`; `coperceive/robustness/commands.py` |
 | The paper-export captions | `coperceive/paper_export.py::_preset_note` |
 | `model run --evaluate --eval-preset` | `coperceive/models/commands.py::_check_evaluate`, `::_evaluate`; `coperceive/models/slurm.py::evaluate_lines` |
-| The app's plan field and renderer | `src-tauri/src/run_plan.rs::requested_eval_preset`, `RunPlanRequest.eval_preset`, `RunPlan.eval_preset`; `src-tauri/src/job_submit.rs::evaluate_lines`; the parity case `evaluate_with_preset` |
+| The app's plan field and renderer | `src-tauri/src/run_plan.rs::requested_eval_preset`, `RunPlanRequest.eval_preset`, `RunPlan.eval_preset`; `src-tauri/src/job_submit.rs::evaluate_lines`; the parity cases `evaluate_with_preset` and `evaluate_with_preset_own_request` (the same scoring step in a job that also sets its own GPU request and node features) |
 
 **Formats.** Every new key is optional, every format stays at version 1, and a file without the keys stays valid (the two closed schemas were extended, not replaced).
 

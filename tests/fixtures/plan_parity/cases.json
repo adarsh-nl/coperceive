@@ -423,6 +423,41 @@
       "eval_preset": "griffin-25m-acceptance-iou-v1"
     },
     {
+      "name": "evaluate_with_preset_own_request",
+      "about": "A run scored under an evaluation preset that also sets its own GPU request and node features: the own_constraint_over_manifest case with a typed GPU request (the CLI's --slurm-gres and --slurm-constraint, the app's Advanced fields) and with `--evaluate --eval-preset griffin-25m-acceptance-iou-v1` (the app plan's `evaluate` and `eval_preset`). The two do not meet: the request and the node features are header lines, the module guard stays right before module purge, and the scoring step after the run ends with `--preset griffin-25m-acceptance-iou-v1` on both sides, as in evaluate_with_preset. The partition, the GPU type and the feature names are placeholders, and the venv's pyvenv.cfg names its Python by the version line only.",
+      "root": "/data/griffin",
+      "model": "vehicle-side",
+      "profile": {
+        "partition": "gpu-typea",
+        "discovered_gpu_types": [
+          "typea"
+        ],
+        "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+        "results_root": "/home/tester/results",
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "coperceive_command": [
+          "/opt/venv/bin/python",
+          "-m",
+          "coperceive"
+        ],
+        "kind": "modules"
+      },
+      "cli_logs": "/home/tester/logs",
+      "python": "/opt/venv/bin/python",
+      "pyvenv_cfg": "home = /opt/python/3.9.18/bin\ninclude-system-site-packages = false\nversion = 3.9.18\n",
+      "coperceive_root": "/opt/coperceive",
+      "samples": 1490,
+      "evaluate": true,
+      "eval_preset": "griffin-25m-acceptance-iou-v1",
+      "slurm": {
+        "gres": "gpu:typea:1",
+        "constraint": "feata&featb"
+      }
+    },
+    {
       "name": "evaluate_after_run",
       "about": "The base case with scoring after the run (New evaluation's \"Score the run after it finishes\"; the CLI's `--evaluate`, docs/guides/evaluate.md): the run line is unchanged, and after it each job runs `eval run` on the run, guarded by its run.json, then sets RC=5 when the model exited 0 and scoring did not. The CLI scores the staged copy and copies the run home again; the app's run is already in place.",
       "root": "/data/griffin",

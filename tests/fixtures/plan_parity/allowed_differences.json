@@ -146,6 +146,7 @@
       "cite": "src-tauri/src/job_submit.rs render_run_script, job_scratch_dir; docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -200,6 +201,7 @@
       "cite": "docs/release/v0.1.1-eval-pipeline-test.md, 'App-plan parity'",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -331,6 +333,7 @@
       "cite": "docs/release/v0.1.1-eval-pipeline-test.md, 'App-plan parity'",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -400,6 +403,7 @@
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -438,6 +442,7 @@
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -476,6 +481,7 @@
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -521,6 +527,7 @@
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -566,6 +573,7 @@
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -611,6 +619,7 @@
       "cite": "coperceive/models/slurm.py work_copy_filter",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -665,6 +674,7 @@
       "cite": "tests/test_plan_parity.py",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -796,6 +806,7 @@
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "evaluate_after_run"
       ]
     },
@@ -808,6 +819,7 @@
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "evaluate_after_run"
       ]
     },
@@ -841,7 +853,8 @@
       "why": "The scoring line of evaluate_after_run with the evaluation preset last on both sides (the CLI's --eval-preset, the app plan's eval_preset): `--preset <id>` is the same two words; the rest of the line differs as in scoring-eval-run-cli and scoring-eval-run-app, because the CLI scores the copy it staged into scratch and the app scores its run in place (test_both_jobs_pass_the_evaluation_preset_to_the_scoring_step_and_change_nothing_else).",
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
       "cases": [
-        "evaluate_with_preset"
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request"
       ]
     },
     {
@@ -852,7 +865,8 @@
       "why": "The scoring line of evaluate_after_run with the evaluation preset last on both sides (the CLI's --eval-preset, the app plan's eval_preset): `--preset <id>` is the same two words; the rest of the line differs as in scoring-eval-run-cli and scoring-eval-run-app, because the CLI scores the copy it staged into scratch and the app scores its run in place (test_both_jobs_pass_the_evaluation_preset_to_the_scoring_step_and_change_nothing_else).",
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
       "cases": [
-        "evaluate_with_preset"
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request"
       ]
     },
     {
@@ -864,6 +878,7 @@
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "evaluate_after_run"
       ]
     },
@@ -876,6 +891,7 @@
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "evaluate_after_run"
       ]
     },
@@ -888,6 +904,7 @@
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "evaluate_after_run"
       ]
     },
@@ -900,6 +917,7 @@
       "cite": "cosmetic",
       "cases": [
         "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "evaluate_after_run"
       ]
     }

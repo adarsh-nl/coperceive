@@ -764,6 +764,44 @@ def test_both_jobs_pass_the_evaluation_preset_to_the_scoring_step_and_change_not
         assert line == f"{scored_line} --preset {preset}", (side, line)
 
 
+def test_a_job_with_a_preset_and_its_own_request_differs_in_the_header_alone(
+    tmp_path: Path,
+) -> None:
+    """``evaluate_with_preset_own_request``: a run scored under an evaluation preset that
+    also sets its own GPU request and node features. On each side the job is the
+    ``evaluate_with_preset`` job from ``set -euo pipefail`` on, line for line: the request,
+    the node features and the comment that says they are the run's own are header lines.
+    The module guard stays right before ``module purge``, the run line comes after it, and
+    the scoring line after that still ends with ``--preset <id>``."""
+    case = _case("evaluate_with_preset_own_request")
+    scored = _case("evaluate_with_preset")
+    own: dict[str, str] = case["slurm"]
+    assert set(own) == {"gres", "constraint"} and "slurm" not in scored
+    assert case["evaluate"] is True and case["eval_preset"] == scored["eval_preset"]
+    sides = {
+        "cli": (_cli_script(case, tmp_path / "own"), _cli_script(scored, tmp_path / "preset")),
+        "app": (_app_script(case["name"]), _app_script(scored["name"])),
+    }
+    guard = list(slurm.MODULE_GUARD)
+    for side, (with_own, without) in sides.items():
+        lines, plain = with_own.splitlines(), without.splitlines()
+        start = lines.index("set -euo pipefail")
+        assert lines[start:] == plain[plain.index("set -euo pipefail") :], side
+        header = lines[:start]
+        assert f"#SBATCH --gres={own['gres']}" in header, (side, header)
+        assert f'#SBATCH --constraint="{own["constraint"]}"' in header, (side, header)
+        first_sbatch = next(i for i, line in enumerate(header) if line.startswith("#SBATCH "))
+        noted = [i for i, line in enumerate(header) if "this run's own request" in line]
+        assert noted and max(noted) < first_sbatch, (side, header)
+        assert "this run's own request" not in without, side
+        purge = lines.index("module purge")
+        assert lines[purge - len(guard) : purge] == guard, side
+        run = lines.index(_run_line(with_own))
+        (score,) = [i for i, line in enumerate(lines) if " -m coperceive eval run " in line]
+        assert start < purge < run < score, (side, start, purge, run, score)
+        assert lines[score].endswith(f" --preset {case['eval_preset']}"), (side, lines[score])
+
+
 def test_both_sides_pass_the_plugin_interpreter_last_and_change_nothing_else(
     tmp_path: Path,
 ) -> None:
