@@ -25,7 +25,9 @@ Intel Macs: v0.1.2 is the last version (see [ADR 0022](../adr/0022-drop-macos-in
 
 1. Download `Coperceive_<version>_aarch64.dmg` from [GitHub Releases](https://github.com/adarsh-nl/coperceive/releases/latest).
 2. Open the `.dmg` and drag `Coperceive.app` into `/Applications` *(interactive Finder drag: unverified; headless `hdiutil attach` + copy + smoke test verified on GitHub Actions `macos-15` runner in `.github/workflows/release.yml`)*.
-3. **First-run warning *(unverified interactively)*:** Because the `.dmg` is not notarised by Apple, macOS Gatekeeper may block a normal double-click with a warning that the developer cannot be verified. Right-click (or Control-click) `Coperceive.app` in `/Applications` and choose **Open**, then confirm **Open** in the dialog (or allow it under **System Settings → Privacy & Security**).
+3. **First-run warning *(unverified interactively)*:** Because the `.dmg` is not notarised by Apple, macOS Gatekeeper may block a normal double-click with a warning that the developer cannot be verified:
+   - **macOS 13–14:** Right-click (or Control-click) `Coperceive.app` in `/Applications`, choose **Open**, and confirm **Open** in the dialog.
+   - **macOS 15 (Sequoia) and later:** Launch `Coperceive.app` once so Gatekeeper records the block, then open **System Settings → Privacy & Security** and choose **Open Anyway**.
 
 ### Windows (x64)
 
@@ -70,7 +72,7 @@ Removing the application leaves your local datasets (`coperceive-data`) and app 
 - **macOS:** Drag `Coperceive.app` from `/Applications` to the Trash *(unverified interactively)*.
 - **Windows:** Uninstall Coperceive from **Settings → Apps → Installed apps** (or run the uninstaller in the install directory under `%LOCALAPPDATA%`) *(silent `/S` uninstall verified on GitHub Actions `windows-latest` runner; interactive Settings UI unverified)*.
 - **Linux AppImage:** Delete the `.AppImage` file.
-- **Linux `.deb`:** Run `sudo apt-get remove coperceive` *(verified on GitHub Actions `ubuntu-22.04` runner)*.
+- **Linux `.deb`:** Run `sudo dpkg -r coperceive` (or `sudo apt-get remove coperceive`) — the `.deb` package name `coperceive` and `sudo dpkg -r coperceive` removal were verified on the GitHub Actions `ubuntu-22.04` runner (job `157597882313`, `.github/workflows/ci.yml:561-562`; `apt-get remove` fallback unverified directly).
 
 ## Where Coperceive keeps its data
 
