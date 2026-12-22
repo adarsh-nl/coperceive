@@ -12,13 +12,13 @@ There is no `coperceive import` command. A raw dataset is read with
 
 ```text
 usage: coperceive [-h] [--version]
-       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,download,convert,validate,export,dataset}
+       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,download,convert,validate,export,dataset}
        ...
 
 Cooperative multi-agent perception data tools.
 
 positional arguments:
-  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,download,convert,validate,export,dataset}
+  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,download,convert,validate,export,dataset}
     schema              Print the on-disk schema version.
     capabilities        Print what this build supports, as JSON (for the desktop app).
     bundle              Export or open a shareable result bundle.
@@ -30,6 +30,7 @@ positional arguments:
     predictions         Import model predictions beside schema 1 scenes (ADR 0010).
     eval                Evaluate and report prediction runs (ADR 0010).
     model               Model plugins: list, inspect, check, run (ADR 0011).
+    patches             Check annotation patches (edits to a scene's boxes).
     remote              Manage remote coperceive serve sessions on Slurm clusters.
     repro               Export or check a reproducibility card for a run.
     robustness          Robustness sweeps of one model over one scene split.
@@ -830,6 +831,38 @@ options:
   --run-id RUN_ID
   --plugin PLUGIN
   --model MODEL
+```
+
+## `coperceive patches`
+
+```text
+usage: coperceive patches [-h] {check} ...
+
+An annotation patch is a JSON file of edits to the boxes of one scene. It is kept beside the
+scenes, in SCENES/annotation-patches/SCENE/. Checking a patch applies it in memory: nothing is
+written, and the scene and the raw dataset are never changed.
+
+positional arguments:
+  {check}
+    check     Check a patch file and, with --scenes, that it applies to its scene.
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `coperceive patches check`
+
+```text
+usage: coperceive patches check [-h] [--scenes SCENES] [--history] patch
+
+positional arguments:
+  patch            Path to a patch file.
+
+options:
+  -h, --help  show this help message and exit
+  --scenes SCENES  Directory of scene directories. The scene is the directory named by its scene
+                   id. The patch is applied in memory and nothing is written.
+  --history  Also print every log entry: each edit as applied or undone, each undo and redo.
 ```
 
 ## `coperceive remote`
