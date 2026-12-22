@@ -4,12 +4,13 @@
 from __future__ import annotations
 
 import os
+import re
 import socket
 import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import pytest
 import uvicorn
@@ -1141,5 +1142,432 @@ def test_new_evaluation_node_features_field_under_advanced(
             " return el !== null && el.value === ''; }",
             timeout=10000,
         )
+    finally:
+        context.close()
+
+
+# Answers every desktop command New evaluation sends on the way to a submission, records the
+# calls, and seeds one server and one pipeline. The script is long, has one very long line and
+# holds markup. Names and paths are placeholders.
+_CONFIRM_BRIDGE = r"""
+() => {
+  const steps = [];
+  for (let i = 0; i < 400; i += 1) steps.push("echo step " + i);
+  const script =
+    "#!/bin/bash\n#SBATCH --job-name=coperceive-run-plan-1\n" +
+    '<img src=x onerror="window.__confirmProbe = 1">\n' +
+    "export LONG=" + "x".repeat(6000) + "\n" + steps.join("\n") + "\n";
+  const none = { path: "", sha256: null, kind: "", real_path: null };
+  const environment = {
+    kind: "none", modules: [], interpreter: null, container_image: null,
+    coperceive_command: ["coperceive"], wheelhouse: null, compute_has_internet: false,
+  };
+  const spec = {
+    name: "contract-check", script: "/data/code/pipelines/contract_pipeline.py",
+    interpreter: ["/usr/bin/python3"], environment, arguments: [],
+    output_contract: "coperceive-pipeline-1", description: "",
+  };
+  const plan = {
+    schema: "coperceive-run-plan-1", id: "plan-1", created_unix: 1, profile_id: "cluster-a",
+    profile_name: "Cluster A",
+    pipeline: { id: "contract-check", name: "contract-check", version: "", source: "custom" },
+    argv: ["/usr/bin/python3", spec.script, "--output-dir", "/data/results/runs/plan-1"],
+    environment, environment_from_override: false,
+    environment_note: "Environment from the server profile.",
+    checkpoint: none, split: none, model: "", raw_root: none, media_root: none, ckpt_root: none,
+    model_options: [], eval_protocol: "default", evaluate: false,
+    work_dir: "/data/results/runs/plan-1/work", staging_seconds: null,
+    output_dir: "/data/results/runs/plan-1", scratch_dir: "/scratch/job", gres: null,
+    time_estimate: "00:20:00", partition_max_time: null,
+    checks: [{ name: "script", label: "Pipeline script", ok: true, detail: "found", hint: null,
+               duration_ms: 1 }],
+    contract_check_script: "#!/bin/bash\n", nothing_submitted: true, saved_path: null,
+  };
+  const answers = {
+    get_plugin_python_setting: () => null,
+    build_run_plan: () => plan,
+    save_run_plan: () => ({ ...plan, saved_path: "/data/results/plans/plan-1.json" }),
+    preview_submission: () => ({
+      plan_id: "plan-1", job_name: "coperceive-run-plan-1", partition: "gpu-a",
+      walltime: "00:20:00", cpus_per_task: 4, gres: "", script, preview_hash: "hash-of-render-1",
+    }),
+    submit_run_plan: () => {
+      if (window.__confirmRefuse) {
+        const line = "sbatch: error: no such thing. ";
+        throw new Error("The scheduler refused the job. " + line.repeat(150));
+      }
+      return { job_id: "4242", state: "pending", queue_reason: "Priority", plan_id: "plan-1" };
+    },
+    job_watch_status: () => ({
+      job_id: "4242", plan_id: "plan-1", job_name: "coperceive-run-plan-1", state: "pending",
+      queue_reason: "Priority", elapsed: null, time_left: null, node: null,
+    }),
+    prediction_stream: () => ({
+      offset: 0, size: 0, boxes: 0, sources: [], progress: null, idle: true, latest: null,
+    }),
+  };
+  window.__confirmScript = script;
+  window.__confirmCalls = [];
+  window.__TAURI_INTERNALS__ = {
+    invoke: async (command, args) => {
+      window.__confirmCalls.push({ command, args });
+      if (!(command in answers)) throw new Error("not available in this test: " + command);
+      return answers[command]();
+    },
+  };
+  const server = {
+    id: "cluster-a", schema_version: 1, discovered: null, ssh: null,
+    profile: {
+      name: "Cluster A", ssh_alias: "cluster-a", host: "login.example.edu", user: "user",
+      data_roots: ["/data/sets"], scratch_template: "/scratch/job", results_root: "/data/results",
+      code_roots: ["/data/code"], scheduler: "slurm", environment, notes: null,
+      defaults: { partition: "gpu-a", account: null, qos: null, gres: null, time_limit: null,
+                  memory: null, cpus_per_task: null },
+    },
+  };
+  const pipeline = {
+    id: "contract-check", name: "contract-check", description: "", source: "custom", spec,
+    registration_path: "/data/code/pipelines/coperceive-pipeline.json", plugin_manifest: null,
+  };
+  window.dispatchEvent(new CustomEvent("coperceive-test-evaluation-seed", {
+    detail: { profiles: [server], pipelines: [pipeline] },
+  }));
+}
+"""
+
+_CONFIRM_ACTIVE = """
+() => {
+  const active = document.activeElement;
+  if (!active) return "";
+  return active.getAttribute("role") === "region" ? "region" : (active.textContent || "").trim();
+}
+"""
+
+_CONFIRM_MEASURE = """
+() => {
+  const box = (element) => {
+    const r = element.getBoundingClientRect();
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+  };
+  const style = (element) => {
+    const s = getComputedStyle(element);
+    return { color: s.color, background: s.backgroundColor, outline: s.outlineStyle,
+             outlineWidth: s.outlineWidth };
+  };
+  const panel = document.querySelector('[role="alertdialog"]');
+  const block = panel.querySelector(".c-confirm-text");
+  const pre = block.querySelector("pre");
+  const buttons = Array.from(panel.querySelectorAll(".c-confirm-actions button"));
+  return {
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+    panel: box(panel), panelStyle: style(panel),
+    where: style(panel.querySelector(".c-confirm-where")),
+    block: box(block), blockStyle: style(block), pre: style(pre),
+    blockScroll: [block.scrollWidth, block.clientWidth, block.scrollHeight, block.clientHeight],
+    cancel: box(buttons[0]), confirm: box(buttons[1]), confirmStyle: style(buttons[1]),
+    active: style(document.activeElement),
+    text: pre.textContent, images: panel.querySelectorAll("img").length,
+  };
+}
+"""
+
+
+# The messages block of the open dialog: where it is, whether it scrolls, whether Tab stops there.
+_CONFIRM_MESSAGES = """
+() => {
+  const panel = document.querySelector('[role="alertdialog"]');
+  const notes = panel.querySelector(".c-confirm-notes");
+  const r = notes.getBoundingClientRect();
+  const p = panel.getBoundingClientRect();
+  return {
+    inside: r.top >= p.top && r.bottom <= p.bottom && r.left >= p.left && r.right <= p.right,
+    height: r.height, scrollHeight: notes.scrollHeight, clientHeight: notes.clientHeight,
+    tabindex: notes.getAttribute("tabindex"),
+    alert: (panel.querySelector('[role="alert"]') || { textContent: "" }).textContent,
+    live: panel.querySelectorAll(".c-confirm-live").length,
+    confirmDisabled: panel.querySelectorAll(".c-confirm-actions button")[1].disabled,
+  };
+}
+"""
+
+# Covers the page with a layer that opens the dialog on its first click, as an opener at that
+# place would, and records every click from then on: its count and what it landed on.
+_CONFIRM_OPEN_ON_NEXT_CLICK = """
+() => {
+  window.__confirmClicks = [];
+  const opener = Array.from(document.querySelectorAll("button")).find(
+    (button) => (button.textContent || "").trim() === "Submit job…"
+  );
+  const cover = document.createElement("div");
+  cover.id = "opener-under-the-pointer";
+  cover.style.cssText = "position: fixed; inset: 0; z-index: 2000;";
+  cover.addEventListener("click", () => opener.click(), { once: true });
+  document.body.appendChild(cover);
+  window.addEventListener("click", (event) => {
+    const target = event.target;
+    window.__confirmClicks.push({
+      count: event.detail, on: target.id || (target.textContent || "").trim().slice(0, 20),
+    });
+  }, true);
+}
+"""
+
+# With a layer as high as the highest other dialog of the app over the whole window, is the
+# middle of the dialog's Cancel button still the dialog's?
+_CONFIRM_ON_TOP = """
+() => {
+  const panel = document.querySelector('[role="alertdialog"]');
+  const r = panel.querySelectorAll(".c-confirm-actions button")[0].getBoundingClientRect();
+  const layer = document.createElement("div");
+  layer.style.cssText = "position: fixed; inset: 0; z-index: 1100;";
+  document.body.appendChild(layer);
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  layer.remove();
+  return panel.contains(hit);
+}
+"""
+
+
+def _contrast(foreground: str, background: str) -> float:
+    """WCAG 2 contrast ratio of two computed `rgb(...)` colours."""
+
+    def luminance(colour: str) -> float:
+        channels = [int(part) / 255 for part in re.findall(r"\d+", colour)[:3]]
+        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    high, low = sorted((luminance(foreground), luminance(background)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def test_new_evaluation_submit_confirmation_dialog(visual_browser: Browser, app_url: str) -> None:
+    """The confirmation before a job is submitted, in a real browser.
+
+    Focus starts on Cancel with a visible ring, Tab stays inside, Enter on Cancel and Esc close
+    it without a submission and give the focus back, a long script with a 6,000-character line
+    stays inside the window at two window sizes, text and buttons meet AA contrast in both
+    themes, and a double click on the confirm button submits one job with the hash that came
+    with the script on screen, after which the focus is back on the opener. A refused
+    submission with a very long reason keeps the dialog open and inside the window with the
+    focus on Cancel, the dialog is drawn over a layer as high as the app's other dialogs and
+    keeps the Settings shortcut out, and the second click of a double click that opened the
+    dialog does not confirm. Every desktop command is answered in the page: nothing leaves it.
+    """
+    context = visual_browser.new_context(viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    try:
+        page.add_init_script(RICH_FIXTURE_INIT_SCRIPT)
+        page.goto(f"{app_url}/#/connect", wait_until="networkidle")
+        page.wait_for_selector(".c-sidebar", timeout=15000)
+        page.locator(".c-sidebar button", has_text="New evaluation").first.click()
+        page.wait_for_timeout(250)
+        page.evaluate(_CONFIRM_BRIDGE)
+        page.locator("button", has_text="Check plan").click()
+        page.locator("button", has_text="Save plan to cluster").click()
+        page.locator("button", has_text="Generate submission script").click()
+        opener = page.locator("button", has_text="Submit job…")
+        dialog = page.locator('[role="alertdialog"]')
+        opener.wait_for(timeout=10000)
+        assert dialog.count() == 0, "rendering the script opens no dialog"
+
+        def submissions() -> list[dict[str, Any]]:
+            return page.evaluate(
+                "() => window.__confirmCalls.filter((call) => call.command === 'submit_run_plan')"
+            )
+
+        def check_layout() -> dict[str, Any]:
+            seen = page.evaluate(_CONFIRM_MEASURE)
+            width, height = seen["viewport"]["width"], seen["viewport"]["height"]
+            for name in ("panel", "block", "cancel", "confirm"):
+                box = seen[name]
+                assert box["left"] >= 0 and box["top"] >= 0, f"{name} starts off screen: {box}"
+                assert box["right"] <= width and box["bottom"] <= height, f"{name} is cut: {box}"
+            scroll_width, client_width, scroll_height, client_height = seen["blockScroll"]
+            assert scroll_width <= client_width, "the long line wraps; nothing scrolls sideways"
+            assert scroll_height > client_height, "the script scrolls inside its block"
+            assert seen["confirm"]["top"] >= seen["block"]["bottom"], "buttons sit under the block"
+            return seen
+
+        # Opened with the keyboard: Cancel has the focus and shows it.
+        opener.focus()
+        page.keyboard.press("Enter")
+        dialog.wait_for(timeout=5000)
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
+        seen = check_layout()
+        assert seen["text"] == page.evaluate("() => window.__confirmScript")
+        assert seen["images"] == 0 and page.evaluate("() => window.__confirmProbe") is None
+        assert (seen["active"]["outline"], seen["active"]["outlineWidth"]) == ("solid", "2px")
+
+        # Tab goes round inside the dialog, in both directions.
+        order: list[str] = []
+        for _ in range(4):
+            page.keyboard.press("Tab")
+            order.append(page.evaluate(_CONFIRM_ACTIVE))
+        assert order == ["Submit job", "Copy", "region", "Cancel"]
+        back: list[str] = []
+        for _ in range(3):
+            page.keyboard.press("Shift+Tab")
+            back.append(page.evaluate(_CONFIRM_ACTIVE))
+        assert back == ["region", "Copy", "Submit job"]
+
+        # Enter on Cancel closes it, submits nothing and gives the focus back.
+        page.keyboard.press("Shift+Tab")
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
+        page.keyboard.press("Enter")
+        dialog.wait_for(state="detached", timeout=5000)
+        assert submissions() == []
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Submit job…"
+
+        # Opened with the mouse, in each theme and at a small window: same focus, ring and fit.
+        axe_path = Path(__file__).resolve().parents[1] / "web" / "node_modules" / "axe-core"
+        for theme, size in (("light", (1280, 800)), ("dark", (1280, 800)), ("dark", (900, 560))):
+            page.set_viewport_size({"width": size[0], "height": size[1]})
+            page.evaluate(f"document.documentElement.dataset.theme = '{theme}';")
+            opener.click()
+            dialog.wait_for(timeout=5000)
+            assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
+            seen = check_layout()
+            assert seen["active"]["outline"] == "solid", "the ring shows after a mouse click too"
+            panel = seen["panelStyle"]
+            for what, foreground, background in (
+                ("title and Cancel", panel["color"], panel["background"]),
+                ("sentence", seen["where"]["color"], panel["background"]),
+                ("script", seen["pre"]["color"], seen["blockStyle"]["background"]),
+                ("confirm", seen["confirmStyle"]["color"], seen["confirmStyle"]["background"]),
+            ):
+                ratio = _contrast(foreground, background)
+                assert ratio >= 4.5, f"{theme}: {what} contrast is {ratio:.2f}:1"
+            if (axe_path / "axe.min.js").is_file() and size == (1280, 800):
+                page.evaluate((axe_path / "axe.min.js").read_text(encoding="utf-8"))
+                results = page.evaluate(
+                    """axe.run('[role="alertdialog"]', {
+                        runOnly: {
+                            type: 'tag',
+                            values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']
+                        }
+                    })"""
+                )
+                serious = [
+                    found
+                    for found in results.get("violations", [])
+                    if found.get("impact") in ("serious", "critical")
+                ]
+                assert serious == [], f"{theme}: axe violations in the dialog: {serious}"
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="detached", timeout=5000)
+            assert page.evaluate(_CONFIRM_ACTIVE) == "Submit job…"
+        assert submissions() == []
+
+        # A double click on the confirm button submits one job, for the script on screen.
+        opener.click()
+        dialog.wait_for(timeout=5000)
+        dialog.locator(".c-confirm-actions button", has_text="Submit job").dblclick()
+        dialog.wait_for(state="detached", timeout=5000)
+        page.wait_for_selector("text=Submitted as job", timeout=5000)
+        sent = submissions()
+        assert len(sent) == 1
+        assert sent[0]["args"]["previewHash"] == "hash-of-render-1"
+        assert sent[0]["args"]["confirmed"] is True
+        # The opener was disabled while the job was on its way; the focus is back on it.
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Submit job…"
+
+        # A refused submission with a very long reason, in the small window: the dialog stays
+        # open and inside the window, the reason scrolls in its own block, which Tab reaches,
+        # and the focus is on Cancel with its ring.
+        page.evaluate("() => { window.__confirmRefuse = true; }")
+        opener.click()
+        dialog.wait_for(timeout=5000)
+        assert page.evaluate(_CONFIRM_MESSAGES)["live"] == 1, "the Copy live region is rendered"
+        dialog.locator(".c-confirm-actions button", has_text="Submit job").click()
+        dialog.locator('[role="alert"]').wait_for(timeout=5000)
+        assert len(submissions()) == 2
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
+        seen = check_layout()
+        assert seen["active"]["outline"] == "solid"
+        messages = page.evaluate(_CONFIRM_MESSAGES)
+        assert messages["alert"].startswith("The scheduler refused the job. sbatch: error:")
+        assert messages["alert"].endswith("Choose Cancel, then try again.")
+        assert len(messages["alert"]) > 4000
+        assert messages["inside"] and messages["height"] <= 97, messages
+        assert messages["scrollHeight"] > messages["clientHeight"], "the long reason scrolls"
+        assert messages["tabindex"] == "0", "a block that scrolls can be reached by keyboard"
+        assert messages["confirmDisabled"] is True
+        order = []
+        for _ in range(4):
+            page.keyboard.press("Shift+Tab")
+            order.append(page.evaluate(_CONFIRM_ACTIVE))
+        assert order[1:] == ["region", "Copy", "Cancel"], order
+        assert order[0].startswith("The scheduler refused the job."), "the messages block"
+        if (axe_path / "axe.min.js").is_file():
+            results = page.evaluate(
+                """axe.run('[role="alertdialog"]', {
+                    runOnly: {
+                        type: 'tag',
+                        values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']
+                    }
+                })"""
+            )
+            serious = [
+                found
+                for found in results.get("violations", [])
+                if found.get("impact") in ("serious", "critical")
+            ]
+            assert serious == [], f"axe violations with a long refusal: {serious}"
+
+        # The dialog is the top layer, and the Settings shortcut does nothing while it is open.
+        assert page.evaluate(_CONFIRM_ON_TOP) is True
+        settings = page.locator('[role="dialog"][aria-label="Settings"]')
+        page.keyboard.press("Control+,")
+        page.wait_for_timeout(200)
+        assert settings.count() == 0
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
+
+        # Enter on Cancel closes it; the reason is on the page and the focus on the opener.
+        page.keyboard.press("Enter")
+        dialog.wait_for(state="detached", timeout=5000)
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Submit job…"
+        assert page.locator("text=The scheduler refused the job.").count() >= 1
+        assert len(submissions()) == 2
+        # The same shortcut with no dialog open does open Settings, and closes it again.
+        page.keyboard.press("Control+,")
+        settings.wait_for(timeout=5000)
+        page.keyboard.press("Control+,")
+        settings.wait_for(state="detached", timeout=5000)
+
+        # A double click whose first click opens the dialog and whose second click lands on
+        # the confirm button: nothing is confirmed. The place of the confirm button is
+        # measured first, with the dialog open, and the dialog closed again.
+        page.evaluate("() => { window.__confirmRefuse = false; }")
+        opener.click()
+        dialog.wait_for(timeout=5000)
+        spot = page.evaluate(_CONFIRM_MEASURE)["confirm"]
+        x, y = (spot["left"] + spot["right"]) / 2, (spot["top"] + spot["bottom"]) / 2
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="detached", timeout=5000)
+        page.evaluate(_CONFIRM_OPEN_ON_NEXT_CLICK)
+        page.mouse.move(x, y)
+        page.mouse.down(click_count=1)
+        page.mouse.up(click_count=1)
+        dialog.wait_for(timeout=5000)
+        page.mouse.down(click_count=2)
+        page.mouse.up(click_count=2)
+        page.wait_for_timeout(300)
+        assert page.evaluate("() => window.__confirmClicks") == [
+            {"count": 1, "on": "opener-under-the-pointer"},
+            {"count": 0, "on": "Submit job…"},
+            {"count": 2, "on": "Submit job"},
+        ]
+        assert dialog.count() == 1, "the dialog is still open"
+        assert len(submissions()) == 2, "the second click of the double click confirmed nothing"
+        confirm = dialog.locator(".c-confirm-actions button", has_text="Submit job")
+        assert confirm.is_enabled()
+        # A click of its own on the same button does confirm.
+        confirm.click()
+        dialog.wait_for(state="detached", timeout=5000)
+        assert len(submissions()) == 3
+        assert page.evaluate("() => window.__confirmClicks.at(-1)") == {
+            "count": 1,
+            "on": "Submit job",
+        }
     finally:
         context.close()

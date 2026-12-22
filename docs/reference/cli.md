@@ -12,13 +12,13 @@ There is no `coperceive import` command. A raw dataset is read with
 
 ```text
 usage: coperceive [-h] [--version]
-       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,download,convert,validate,export,dataset}
+       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,disagreement,download,convert,validate,export,dataset}
        ...
 
 Cooperative multi-agent perception data tools.
 
 positional arguments:
-  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,download,convert,validate,export,dataset}
+  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,disagreement,download,convert,validate,export,dataset}
     schema              Print the on-disk schema version.
     capabilities        Print what this build supports, as JSON (for the desktop app).
     bundle              Export or open a shareable result bundle.
@@ -35,6 +35,7 @@ positional arguments:
     repro               Export or check a reproducibility card for a run.
     robustness          Robustness sweeps of one model over one scene split.
     scenes              Index a folder of prepared scenes and search it with a query.
+    disagreement        Report where the agents' ground truth disagrees, per scene.
     download            Download a dataset.
     convert             Convert a raw dataset.
     validate            Write a JSON report and a Markdown report for schema 1 scenes.
@@ -612,7 +613,8 @@ options:
 
 ```text
 usage: coperceive eval failures [-h] --root ROOT [--predictions PREDICTIONS] [--top TOP] [--json
-       [JSON]] [--weights WEIGHTS] [--latency-run LATENCY_RUN] [--from-scores] run_id
+       [JSON]] [--weights WEIGHTS] [--latency-run LATENCY_RUN] [--from-scores] [--group-by CAUSES]
+       [--list NAME] [--against RUN] run_id
 
 positional arguments:
   run_id
@@ -628,7 +630,21 @@ options:
   --latency-run LATENCY_RUN
                         A run whose perturbation delays other agents, for the latency-sensitive
                         tag.
-  --from-scores  Read outcomes.json or matches only; do not reopen scenes.
+  --from-scores  Read outcomes.json or matches only; do not reopen scenes, except the pose
+                        and box tables for the --group-by causes pose_disagreement and timing_gap.
+  --group-by CAUSES  Count every miss and false positive of the whole run, before the --top
+                        cut, per bucket of these comma-separated causes: distance, occlusion,
+                        agents, class, pose_disagreement, timing_gap. A cause is a rule label, not
+                        a causal claim. pose_disagreement and timing_gap read each evaluated
+                        scene's pose and box tables (never its points), also with --from-scores.
+  --list NAME  List frames by a named rule instead of the plain ranking: tag:<tag>,
+                        bucket:<cause>=<bucket> or fusion-worse. bucket needs its cause in
+                        --group-by. fusion-worse compares the fused and the single output of one
+                        agent on that agent's own ground-truth boxes.
+  --against RUN  List the frames where this run is worse than RUN: this run's badness minus
+                        RUN's for the same scene, time, agent and source. Both runs must have been
+                        evaluated under one protocol. To see what adding an agent changed, pass
+                        the run without it.
 ```
 
 ## `coperceive model`
@@ -764,7 +780,9 @@ options:
   --staging-seconds STAGING_SECONDS
                         The rsync wall time the Slurm job measured; recorded as timings.staging_s.
   --slurm  Emit the sbatch for this run under <out>/.slurm/ and print it; run
-                        nothing.
+                        nothing. A job spec (<run_id>.job.json) is written beside it when every
+                        value of the job fits the capsule format; otherwise one line says which
+                        value does not and what to change.
   --submit  With --slurm: also sbatch it.
   --slurm-python SLURM_PYTHON
                         Interpreter on the node; default this one.
@@ -1133,6 +1151,9 @@ options:
   --max-cells MAX_CELLS
                         Refuse a sweep with more runs than this; default 64.
   --slurm  Emit one sbatch per cell under <out>/.slurm/ and print it; run nothing.
+                        Each cell also gets a job spec (<run_id>.job.json) beside its script when
+                        every value of the job fits the capsule format; otherwise one line for
+                        that cell says which value does not and what to change.
   --slurm-python SLURM_PYTHON
                         Interpreter on the node; default this one.
   --slurm-partition SLURM_PARTITION
@@ -1192,6 +1213,38 @@ options:
                 inside a scene folder.
   --no-check  Do not compare the index with the scene folders before searching.
   --json  Print the result as JSON.
+```
+
+## `coperceive disagreement`
+
+```text
+usage: coperceive disagreement [-h] [--json [PATH]] [--center-m M] [--yaw-deg DEG] [--size-m M]
+       [--timing-ms MS] [--match-center-m M] [--match-size-fraction FRACTION] [--max-records N] root
+
+Compare the per-agent ground truth of prepared scenes in the world frame: objects one agent has
+and another does not, the same object with a pose, size or class difference, and label times that
+do not line up. Point data is not read and the scenes are not changed.
+
+positional arguments:
+  root                  A scene directory, or a directory of scene directories.
+
+options:
+  -h, --help  show this help message and exit
+  --json [PATH]  Write the report (schema docs/spec/disagreement.schema.json) to this path,
+                        or print it when the path is omitted. Without --json a text summary is
+                        printed.
+  --center-m M  Report a pair whose centres are more than M metres apart (3D). Default 1.
+  --yaw-deg DEG  Report a pair whose headings differ by more than DEG degrees. Default 15.
+  --size-m M  Report a pair with a length, width or height difference above M metres.
+                        Default 0.5.
+  --timing-ms MS  Report a label time more than MS ms from the other agent's nearest.
+                        Default 0.
+  --match-center-m M  Pair boxes without a common id within max(M, FRACTION x length). Default
+                        2.
+  --match-size-fraction FRACTION
+                        The FRACTION of the longer box length in that gate. Default 0.5.
+  --max-records N  List at most N records per scene in the report, scored records first; 0
+                        lists all. Counts and scores always cover every record. Default 1000.
 ```
 
 ## `coperceive download`
