@@ -352,6 +352,9 @@ mod process_start_tests {
         let child_pid = child.id();
         let status = child.wait().expect("reap child before probing");
         assert!(status.success(), "child exited cleanly: {status}");
+        // On Windows the process object (and its PID) stays alive until all open
+        // handles to it — including std::process::Child's own handle — are closed.
+        drop(child);
         assert_eq!(process_start(child_pid), ProcessStart::NoSuchProcess);
     }
 
