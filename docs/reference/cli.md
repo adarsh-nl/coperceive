@@ -663,8 +663,9 @@ usage: coperceive model run [-h] [--manifest MANIFEST] --scenes SCENES --out OUT
        [--plugin-python PATH] [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT]
        [--no-cache] [--hash-inputs] [--work WORK] [--force] [--perturb PERTURB] [--staging-seconds
        STAGING_SECONDS] [--slurm] [--submit] [--slurm-python SLURM_PYTHON] [--slurm-partition
-       SLURM_PARTITION] [--slurm-logs SLURM_LOGS] [--slurm-results SLURM_RESULTS]
-       [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] [plugin]
+       SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint SLURM_CONSTRAINT]
+       [--slurm-logs SLURM_LOGS] [--slurm-results SLURM_RESULTS] [--slurm-scratch-template
+       SLURM_SCRATCH_TEMPLATE] [plugin]
 
 positional arguments:
   plugin                Plugin name (entry point).
@@ -716,6 +717,16 @@ options:
                         Interpreter on the node; default this one.
   --slurm-partition SLURM_PARTITION
                         Slurm partition for --slurm; defaults to $COPERCEIVE_SLURM_PARTITION.
+  --slurm-gres SLURM_GRES
+                        GPU request for --slurm, written as #SBATCH --gres: gpu:<count> or
+                        gpu:<type>:<count>, for example gpu:typea:1. Defaults to
+                        $COPERCEIVE_SLURM_GRES, then to gpu:1 when the model's manifest says gpu:
+                        true.
+  --slurm-constraint SLURM_CONSTRAINT
+                        Node features for --slurm, written as #SBATCH --constraint: feature names
+                        joined by '&' (all) or by '|' (any), for example 'feata|featb'. Defaults
+                        to $COPERCEIVE_SLURM_CONSTRAINT, then to the manifest's
+                        resources.slurm_constraint.
   --slurm-logs SLURM_LOGS
                         Slurm log directory; default ~/logs.
   --slurm-results SLURM_RESULTS

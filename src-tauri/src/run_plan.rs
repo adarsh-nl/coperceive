@@ -852,10 +852,32 @@ pub(crate) fn quoted_command_with(argv: &[String], expanded: &[(&str, &str)]) ->
     words.join(" ")
 }
 
+/// The lines a job writes before `module purge`, word for word `MODULE_GUARD` of
+/// coperceive/models/slurm.py (the plan parity test holds the two equal). The batch shell is
+/// a plain, non-login bash: it has the `module` function only when the submitting shell
+/// exported it or a start-up file defines it. Without it the job stops with this message
+/// instead of `module: command not found` (exit 127), as the generic profile job already
+/// does (slurm_adapter.rs). No start-up file is guessed and sourced: the plan's environment
+/// check already tests `module` in the same kind of shell.
+pub(crate) const MODULE_GUARD: [&str; 6] = [
+    "# 'module' is a shell function: a batch shell has it only when the submitting shell",
+    "# exported it or a start-up file defines it. Without it the loads below cannot work.",
+    "if ! command -v module >/dev/null 2>&1; then",
+    "  echo \"coperceive: this script loads environment modules, but its shell has no 'module' \
+     command. Nothing was run. Submit it again from a login shell (bash -l), by hand or by \
+     running coperceive there. If the desktop app submitted it, or the login shell has no \
+     'module' either, ask the cluster's administrators how batch shells get 'module'.\" >&2",
+    "  exit 1",
+    "fi",
+];
+
 /// The environment block of a job script: a modules profile's modules, and for a
 /// built-in model on any other non-container profile the manifest's modules (Griffin's
-/// CUDA), each after `module purge` as `plan_sbatch` writes them; then a conda/venv
-/// profile's interpreter on PATH and a wheelhouse. A container brings its own.
+/// CUDA), each after `module purge` as `plan_sbatch` writes them (behind [`MODULE_GUARD`]);
+/// then a conda/venv profile's interpreter on PATH and a wheelhouse. A container brings
+/// its own. A job that loads no modules gets no module line here, where `plan_sbatch` still
+/// purges when its shell has `module`: a listed row of the plan parity ledger
+/// (tests/fixtures/plan_parity/allowed_differences.json, case `no_modules`).
 pub(crate) fn environment_lines(environment: &EnvironmentSetup, builtin: bool) -> Vec<String> {
     let mut lines = Vec::new();
     let loads_modules = match environment.kind {
@@ -864,6 +886,7 @@ pub(crate) fn environment_lines(environment: &EnvironmentSetup, builtin: bool) -
         EnvironmentKind::Container => false,
     };
     if loads_modules && !environment.modules.is_empty() {
+        lines.extend(MODULE_GUARD.map(str::to_string));
         lines.push("module purge".to_string());
         for module in &environment.modules {
             lines.push(format!("module load {}", shell_quote(module)));
@@ -7345,6 +7368,70 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&count_file).unwrap().lines().count(), 1);
         }
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The module lines of a job under a bash that has no `module` (its PATH holds nothing
+    /// but what the test puts there, so no `module` of this machine is found): the job
+    /// stops with exit 1 and the message, never with `command not found` (127). With a
+    /// `module` program on PATH the same lines purge and load.
+    #[test]
+    #[cfg(unix)]
+    fn the_module_lines_stop_with_a_message_in_a_shell_without_module() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let environment = EnvironmentSetup {
+            kind: EnvironmentKind::Modules,
+            modules: vec!["tool/1.0".to_string(), "other/2".to_string()],
+            ..EnvironmentSetup::default()
+        };
+        let lines = environment_lines(&environment, true);
+        let purge = lines.iter().position(|line| line == "module purge").expect("module purge");
+        assert_eq!(lines[..purge], MODULE_GUARD.map(str::to_string));
+        assert_eq!(lines[purge + 1..], ["module load tool/1.0", "module load other/2"]);
+        // A profile with no modules writes no module line at all, so it needs no guard.
+        assert!(environment_lines(&EnvironmentSetup::default(), true).is_empty());
+
+        let bash = std::env::var_os("PATH")
+            .and_then(|path| std::env::split_paths(&path).map(|dir| dir.join("bash")).find(|file| file.is_file()))
+            .expect("bash on PATH");
+        let root = std::env::temp_dir().join(format!("cp-module-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let empty = root.join("empty");
+        let with_module = root.join("with-module");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::create_dir_all(&with_module).unwrap();
+        let log = root.join("module.log");
+        let program = with_module.join("module");
+        std::fs::write(&program, "#!/bin/sh\necho \"$*\" >> \"$MODULE_LOG\"\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = format!("set -euo pipefail\n{}\necho PROLOGUE_DONE\n", lines.join("\n"));
+        let run = |path: &std::path::Path| {
+            std::process::Command::new(&bash)
+                .args(["--noprofile", "--norc", "-c", script.as_str()])
+                .env_clear()
+                .env("PATH", path)
+                .env("MODULE_LOG", &log)
+                .output()
+                .expect("run bash")
+        };
+
+        let missing = run(&empty);
+        let stderr = String::from_utf8_lossy(&missing.stderr);
+        assert_eq!(missing.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("has no 'module' command"), "{stderr}");
+        assert!(stderr.contains("login shell"), "{stderr}");
+        assert!(!stderr.contains("command not found"), "{stderr}");
+        assert!(!String::from_utf8_lossy(&missing.stdout).contains("PROLOGUE_DONE"));
+        assert!(!log.exists(), "module was called");
+
+        let present = run(&with_module);
+        assert!(present.status.success(), "{}", String::from_utf8_lossy(&present.stderr));
+        assert!(String::from_utf8_lossy(&present.stdout).contains("PROLOGUE_DONE"));
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "purge\nload tool/1.0\nload other/2\n"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }
