@@ -111,7 +111,7 @@ that is off until the last part turns it on.
 - **No run of a registered model is recorded in this repository.** Strict loading of the
   weights is recorded; a forward pass is not, and for the five OPV2V models none has been
   attempted. A first run can fail in its forward pass (a model that reads a field the plugin
-  does not send) or on the number of agents (two configs have no `train_params.max_cav`).
+  does not send) or on the number of agents (two configs reportedly lack `train_params.max_cav`).
   The attentive-fusion entry's config member path is inferred from the weights path.
 - **A run record carries the model key, not the loaded model's name.** A run under the wrong
   key shows only in `plugin.log`. a3d is the place to close this: the plugin reports the
@@ -122,8 +122,8 @@ that is off until the last part turns it on.
   model's. a3d must not turn that into a refusal to rerun: `experiment submit` always starts
   a new run directory, and where it compares a plan with an old run it compares the chosen
   model's resolved entry (after anchors, with the manifest's environment and commands) and
-  reports a file-hash difference as a note. Whether A1's rerun check reads the file hash is
-  **unverified** here.
+  reports a file-hash difference as a note. A1's capsule holds the hash (its experiment's
+  `model.manifest_sha256`); whether A1's rerun, not written yet, refuses on it is **unverified**.
 - **A site's OpenCOOD environment may need a particular GPU generation** (until a3b, passed
   on the `sbatch` command line) **and, on an old torch, the pickle opt-in**; the builder
   must show that option in the confirmation and never set it silently.

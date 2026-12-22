@@ -151,17 +151,18 @@ def trained_with_noise(config: Any) -> dict[str, Any] | None:
 
 # What ``plugin.log`` prints for a config that names no model.
 MODEL_NAME_UNKNOWN = "unknown (no model.core_method)"
-_PLAIN_MODEL_NAME = re.compile(r"[A-Za-z0-9_]+")
+_PLAIN_MODEL_NAME = re.compile(r"[A-Za-z0-9_]{1,80}")
 
 
 def model_name(config: Any) -> str:
     """The model the checkpoint config names (``model.core_method``), for ``plugin.log``.
 
     It is the module ``create_model`` imports, so it says which architecture was loaded
-    whatever model key the run was started under. A name that is not a plain identifier is
-    written as a JSON string of its first 80 characters (quoted, line breaks escaped), so a
-    config cannot add fields or lines to the log; a config without the key gives
-    ``MODEL_NAME_UNKNOWN``. Only recorded: nothing is loaded or refused because of it.
+    whatever model key the run was started under. A name that is not a plain identifier of
+    at most 80 characters is written as a JSON string of its first 80 characters (quoted,
+    line breaks escaped), so a config cannot add fields or lines to the log or make the line
+    long; a config without the key gives ``MODEL_NAME_UNKNOWN``. Only recorded: nothing is
+    loaded or refused because of it.
     """
     if not isinstance(config, collections.abc.Mapping):
         return MODEL_NAME_UNKNOWN

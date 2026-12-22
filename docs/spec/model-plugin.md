@@ -134,10 +134,10 @@ Example (from the OpenCOOD plugin):
 
 ```yaml
 zoo:
-  title: PointPillar early fusion LiDAR (OPV2V)
+  title: F-Cooper LiDAR (OPV2V)
   dataset: opv2v
-  fusion: early
-  method: point_pillar
+  fusion: intermediate
+  method: point_pillar_fcooper
   eval_noise: "none"
   trained_with_noise: null
 ```

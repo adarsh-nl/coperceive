@@ -47,7 +47,10 @@ from tests.opencood_plugin import (
 
 # The registered models, in the ship order of docs/design/opencood-zoo.md, with what that
 # note's strict-load review states for each: train set, fusion kind, OpenCOOD model name,
-# and the training-noise record (both switches off, or no noise block in the config).
+# and the training-noise record (both switches off, or no noise block in the config). The
+# model names of the two PointPillar baselines and "intermediate" for attentive fusion are
+# in that review's per-checkpoint record, not in the note's text: this table holds the
+# manifest to what it states, it does not verify those values.
 SWITCHES_OFF = {"async": False, "loc_err": False}
 REGISTERED: dict[str, tuple[str, str, str, dict[str, bool] | None]] = {
     "cobevt-lidar-v2xset": ("v2xset", "intermediate", "point_pillar_cobevt", SWITCHES_OFF),
@@ -530,6 +533,9 @@ def test_the_log_names_the_model_the_loaded_config_states() -> None:
     assert engine.model_name({"model": {"core_method": "x\n"}}) == '"x\\n"'
     long_name = engine.model_name({"model": {"core_method": "-" * 500}})
     assert long_name == '"' + "-" * 80 + '"'
+    # A plain identifier is printed as written up to 80 characters; a longer one is cut too.
+    assert engine.model_name({"model": {"core_method": "a" * 80}}) == "a" * 80
+    assert engine.model_name({"model": {"core_method": "a" * 500}}) == '"' + "a" * 80 + '"'
 
 
 def test_the_worker_reports_the_eval_noise_every_entry_states(

@@ -156,9 +156,10 @@ models:
   cobevt-lidar-opv2v-compressed:
     description: >-
       CoBEVT LiDAR intermediate fusion (OpenCOOD `point_pillar_cobevt`) trained on OPV2V, the
-      variant whose config sets `model.args.compression` to 64. Its weights loaded strictly
-      in the strict-load review; a forward pass through this plugin and every AP number are
-      unverified.
+      variant with feature compression. Its weights loaded strictly in the strict-load
+      review; a forward pass through this plugin and every AP number are unverified. So is
+      the compression value in that review's record (`model.args.compression` 64), which is
+      not in a file of this repository.
     zoo:
       title: CoBEVT LiDAR with feature compression (OPV2V)
       dataset: opv2v
@@ -179,9 +180,10 @@ models:
   cobevt-lidar-opv2v:
     description: >-
       CoBEVT LiDAR intermediate fusion (OpenCOOD `point_pillar_cobevt`) trained on OPV2V, the
-      variant without feature compression (its config sets `model.args.compression` to 0).
-      Its weights loaded strictly in the strict-load review; a forward pass through this
-      plugin and every AP number are unverified.
+      variant without feature compression. Its weights loaded strictly in the strict-load
+      review; a forward pass through this plugin and every AP number are unverified. So is
+      the compression value in that review's record (`model.args.compression` 0), which is
+      not in a file of this repository.
     zoo:
       title: CoBEVT LiDAR without feature compression (OPV2V)
       dataset: opv2v
@@ -230,7 +232,9 @@ models:
       `checkpoint_weights` default to this model's members: the weights path is the one
       that review read, the config path is inferred from it and unverified until the first
       load through the plugin. Its weights loaded strictly in that review; a forward pass
-      through this plugin and every AP number are unverified.
+      through this plugin and every AP number are unverified. So are the model name and the
+      archive's second model, which are in that review's record and not in a file of this
+      repository.
     zoo:
       title: PointPillar attentive fusion LiDAR (OPV2V)
       dataset: opv2v
@@ -275,7 +279,8 @@ models:
       PointPillar LiDAR with early fusion (OpenCOOD `point_pillar`, the plugin's
       `EarlyFusionDataset` path) trained on OPV2V: the agents' sweeps are merged before the
       detector. Its weights loaded strictly in the strict-load review; a forward pass
-      through this plugin and every AP number are unverified.
+      through this plugin and every AP number are unverified. So is the model name
+      `point_pillar`, which is in that review's record and not in a file of this repository.
     zoo:
       title: PointPillar early fusion LiDAR (OPV2V)
       dataset: opv2v
