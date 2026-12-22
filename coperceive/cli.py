@@ -722,10 +722,36 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
     stats_parser.add_argument(
         "--label",
         default=None,
-        help="The name of these scenes in the document. Default: the adapter name the scenes "
-        "record.",
+        help="The name of these scenes in the document and in reports. Default: the adapter "
+        "name the scenes record.",
     )
     stats_parser.set_defaults(func=_dataset_stats)
+
+    diff_parser = dataset_sub.add_parser(
+        "diff",
+        help="Compare statistics documents: tables and bin-by-bin differences.",
+        description="Compare two or more documents written by `dataset stats`: side-by-side "
+        "tables and bin-by-bin differences as JSON, and one self-contained HTML report (no "
+        "script, nothing loaded from elsewhere). Pass --html, --json or both. It compares "
+        "the scenes the documents were computed from, which may be a small sample of each "
+        "dataset. Every document is checked first; one of another format version, or "
+        "computed with other timing limits than the first, is refused. Reads only the "
+        "documents, never a scene.",
+    )
+    diff_parser.add_argument(
+        "stats",
+        nargs="+",
+        metavar="STATS",
+        help="A statistics file, or a folder of scenes `dataset stats` was run on without "
+        "--out. Give two or more; the first is the reference.",
+    )
+    diff_parser.add_argument(
+        "--html", default=None, metavar="FILE", help="Write the HTML report to FILE."
+    )
+    diff_parser.add_argument(
+        "--json", default=None, metavar="FILE", help="Write the comparison as JSON to FILE."
+    )
+    diff_parser.set_defaults(func=_dataset_diff)
 
     job_parser = dataset_sub.add_parser("download", help="Download and convert dataset preset.")
     job_parser.add_argument("dataset", help="Dataset ID (e.g. griffin).")
@@ -1308,6 +1334,56 @@ def _dataset_stats(args: argparse.Namespace) -> None:
             "prepare those scenes again.",
             file=sys.stderr,
         )
+
+
+def _dataset_diff(args: argparse.Namespace) -> None:
+    from coperceive.dataset_stats.compare import compare_stats, dump_diff, load_stats, stats_file
+    from coperceive.dataset_stats.report import render_html
+    from coperceive.dataset_stats.spec import DatasetStatsError, write_text
+
+    if args.html is None and args.json is None:
+        print(
+            "coperceive dataset diff: nothing to write. Pass --html FILE, --json FILE or both.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    outputs = [Path(path) for path in (args.html, args.json) if path is not None]
+    inputs = [stats_file(Path(path)) for path in args.stats]
+    if any(
+        _same_file(output, other)
+        for index, output in enumerate(outputs)
+        for other in [*inputs, *outputs[index + 1 :]]
+    ):
+        print(
+            "coperceive dataset diff: an output would replace a statistics file being compared "
+            "or the other output. Pass --html and --json files of their own.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    try:
+        diff = compare_stats([load_stats(Path(path)) for path in args.stats])
+        if args.json is not None:
+            write_text(Path(args.json), dump_diff(diff))
+            print(f"wrote {args.json}")
+        if args.html is not None:
+            write_text(Path(args.html), render_html(diff))
+            print(f"wrote {args.html}")
+    except DatasetStatsError as exc:
+        print(f"coperceive dataset diff: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    differing = cast(list[str], diff["differing"])
+    print(f"datasets {len(args.stats)} differing parts {len(differing)}")
+
+
+def _same_file(first: Path, second: Path) -> bool:
+    """One file by its resolved path or, when both exist, by the file system: this also
+    finds a hard link, and a name in other letter case where the file system ignores case."""
+    if first.resolve() == second.resolve():
+        return True
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
 
 
 def _dataset_catalog(_args: argparse.Namespace) -> None:
