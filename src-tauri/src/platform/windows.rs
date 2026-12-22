@@ -157,6 +157,12 @@ pub fn process_start(pid: u32) -> super::ProcessStart {
     if ok == 0 {
         return super::ProcessStart::Unknown;
     }
+    // On Windows, a terminated process's PID remains openable via OpenProcess until every
+    // handle to its kernel process object is closed (e.g. by CSRSS/conhost/Defender).
+    // GetProcessTimes populates lpExitTime once the process has exited (0 while running).
+    if exit.dw_low_date_time != 0 || exit.dw_high_date_time != 0 {
+        return super::ProcessStart::NoSuchProcess;
+    }
     let ticks = ((creation.dw_high_date_time as u64) << 32) | (creation.dw_low_date_time as u64);
     super::ProcessStart::Started(ticks.to_string())
 }
