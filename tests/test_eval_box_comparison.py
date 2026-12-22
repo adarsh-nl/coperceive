@@ -28,6 +28,7 @@ output is scored against boxes that another agent adds.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import shutil
@@ -35,6 +36,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
 from coperceive.app.box_comparison_models import BoxComparison
@@ -303,6 +305,25 @@ def _client(root: Path) -> Any:
     return TestClient(create_app(root=root, token=None), raise_server_exceptions=False)
 
 
+def _served(root: Path, raw_path: str) -> tuple[int, str]:
+    """Status and detail of one GET with ``compare=det-b``, handed to the app as an HTTP
+    server hands it over: the request path unquoted once (the test client does it twice)."""
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    scope: dict[str, Any] = {"type": "http", "http_version": "1.1", "method": "GET", "headers": []}
+    scope |= {"scheme": "http", "root_path": "", "query_string": b"compare=det-b"}
+    scope |= {"path": unquote(raw_path), "raw_path": raw_path.encode("ascii")}
+    app: Any = create_app(root=root, token=None)
+    asyncio.run(app(scope, receive, send))
+    return sent[0]["status"], json.loads(sent[1]["body"])["detail"]
+
+
 # ---- statuses, difference classes and counts ------------------------------------------
 
 
@@ -438,7 +459,8 @@ def test_a_box_one_evaluation_does_not_hold_is_absent_and_excluded(root: Path) -
 
 
 def test_boxes_on_a_bin_edge_the_score_threshold_and_the_range_limit(tmp_path: Path) -> None:
-    """Every number sits exactly on an edge the document inherits, and is binary-exact.
+    """Every number sits exactly on an edge the document inherits: 30, 50, 70, 0.5 and 0.25
+    are exact in binary, and 0.2 and 0.6 are stored as the same doubles as the edges.
 
         row    x    visibility   edge-a        edge-b         class     bins
         0     10    1.0          tp (0.5)      miss (0.25)    only_a    0-30m, clear
@@ -1148,6 +1170,31 @@ def test_the_route_refuses_ids_with_separators_dots_and_percent_encoding(
                 assert reply == (404, "Not Found"), (url, reply)
             else:
                 assert reply[0] == 400 or reply in NAMES_NOTHING, (url, reply)
+
+
+@pytest.mark.parametrize(
+    ("sent", "status", "as_run", "as_scene"),
+    [
+        ("..%2Fx", 404, "Not Found", "Not Found"),
+        ("det-b%2F..%2Fdet-b", 404, "Not Found", "Not Found"),
+        ("..%252Fx", 400, "run_id '..%2Fx' is not a directory name", "bad scene id"),
+        ("a%252Fb", 404, "no run 'a%2Fb' under the predictions root", "scene not found"),
+        ("..", 400, "run_id '..' is not a directory name", "bad scene id"),
+        ("%2e%2e", 400, "run_id '..' is not a directory name", "bad scene id"),
+    ],
+)
+def test_a_server_that_unquotes_the_path_once_gives_one_answer_per_encoded_id(
+    root: Path, sent: str, status: int, as_run: str, as_scene: str
+) -> None:
+    """``%2F`` is a slash once the path is unquoted, so no route has that shape. ``%252F``
+    stays a literal ``%2F`` inside one segment: the id fails the name rule or names nothing.
+    A dot segment, plain or encoded, reaches the handler as the id ``..`` and is refused."""
+    (root / "x").mkdir()
+    (root / "x" / "run.json").write_text("{}", encoding="utf-8")
+    run_url = f"/api/scenes/{SCENE}/predictions/{sent}/box-comparison"
+    scene_url = f"/api/scenes/{sent}/predictions/det-a/box-comparison"
+    assert _served(root, run_url) == (status, as_run)
+    assert _served(root, scene_url) == (status, as_scene)
 
 
 def test_the_route_answers_400_for_nul_and_overlong_ids_and_404_for_what_is_missing(
