@@ -12,3 +12,5 @@ Short task pages. Each one links to the longer note that already lived in the re
 - [Run an experiment on a cluster](experiments.md)
 - [Result bundles](bundles.md)
 - [Search scenes](search-scenes.md)
+- [Annotation patches](annotation-patches.md)
+- [Dataset statistics](compare-datasets.md)

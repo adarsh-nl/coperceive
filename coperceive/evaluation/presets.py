@@ -76,7 +76,7 @@ class EvalPreset:
     summary: str
     approximates: str | None  # the outside protocol it stands in for; None for our own rules
     config: EvalConfig
-    requirements: Mapping[str, object]  # REQUIREMENT_KEYS: declared, not checked
+    requirements: Mapping[str, object]  # REQUIREMENT_KEYS: declared, not enforced
     config_sources: Mapping[str, Source]  # one per CONFIG_KEYS entry
     requirement_sources: Mapping[str, Source]  # one per declared requirement
     deviations: tuple[str, ...]
@@ -183,16 +183,6 @@ def reference_line(reference: Mapping[str, str]) -> str:
     return f"evaluation preset: {reference['id']} (sha256 {reference['sha256']})"
 
 
-def declared_requirements(preset: EvalPreset) -> str | None:
-    """``dataset griffin-25m, split val, ...`` for the requirements a preset declares."""
-    declared = [
-        f"{key.replace('_', ' ')} {_plain(value)}"
-        for key, value in requirements_json(preset.requirements).items()
-        if value is not None
-    ]
-    return ", ".join(declared) if declared else None
-
-
 def render_list(presets: Sequence[EvalPreset]) -> str:
     """The plain-text table of ``eval presets list``."""
     width = max(len(preset.id) for preset in presets)
@@ -229,7 +219,11 @@ def render_show(preset: EvalPreset, *, config_sha256: str) -> str:
     config = config_json(preset.config)
     for key in CONFIG_KEYS:
         lines += _value_lines(key, config[key], preset.config_sources[key])
-    lines += ["", "requirements (declared; `coperceive eval run` does not check them)"]
+    lines += [
+        "",
+        "requirements (declared; `coperceive eval run --preset` reports each as matches, "
+        "contradicts or not reported)",
+    ]
     for key, value in requirements_json(preset.requirements).items():
         lines += _value_lines(key, value, preset.requirement_sources.get(key))
     lines += ["", "deviations"]
@@ -249,12 +243,6 @@ def _value_lines(key: str, value: object, source: Source | None) -> list[str]:
     if source.unverified is not None:
         lines.append(f"      unverified: {source.unverified}")
     return lines
-
-
-def _plain(value: object) -> str:
-    if isinstance(value, list):
-        return "/".join(str(item) for item in cast(list[object], value))
-    return str(value)
 
 
 def _sources_json(sources: Mapping[str, Source]) -> dict[str, object]:
@@ -405,7 +393,6 @@ __all__ = [
     "EvalPreset",
     "PresetError",
     "Source",
-    "declared_requirements",
     "get_preset",
     "load_presets",
     "parse_presets",

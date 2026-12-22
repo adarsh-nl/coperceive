@@ -30,7 +30,8 @@ from pathlib import Path
 from typing import cast
 
 from coperceive.errors import CoperceiveError
-from coperceive.evaluation.scoring import config_sha256, resolve_config
+from coperceive.evaluation.presets import PresetError, get_preset
+from coperceive.evaluation.scoring import config_sha256, resolve_scoring
 from coperceive.hpc.scheduler import JobState, SchedulerError, SlurmAdapter
 from coperceive.models.batch import RunOptions, utc_now
 from coperceive.models.commands import (
@@ -378,6 +379,8 @@ def model_run_argv(
     argv.append("--evaluate")
     if experiment.eval.protocol is not None:
         argv.append(f"--protocol={experiment.eval.protocol}")
+    if experiment.eval.preset is not None:
+        argv.append(f"--eval-preset={experiment.eval.preset.id}")
     if experiment.fault is not None:
         spec = PerturbationSpec.from_json(experiment.fault)
         text = json.dumps(spec.to_json(), sort_keys=True, separators=(",", ":"))
@@ -397,15 +400,25 @@ def model_run_argv(
 
 
 def _check_supported(experiment: Experiment) -> None:
-    """What a ``model run`` job of this version cannot honour is refused, never dropped."""
-    if experiment.eval.preset is not None:
-        preset = experiment.eval.preset.id
-        raise ExperimentError(
-            f"The experiment names the evaluation preset {preset}, but a model run job of "
-            "this coperceive cannot score under a preset, so the job would not honour it. Set "
-            "eval.preset to null and score the fetched run with 'coperceive eval run <run_id> "
-            f"--preset {preset}'."
-        )
+    """What a ``model run`` job cannot honour is refused, never dropped: config overrides, an
+    evaluation preset that this coperceive does not have or whose rules have changed."""
+    preset = experiment.eval.preset
+    if preset is not None:
+        try:
+            built_in = get_preset(preset.id)
+        except PresetError as exc:
+            raise ExperimentError(
+                f"The experiment names the evaluation preset {preset.id}, which this "
+                f"coperceive does not have: {exc}."
+            ) from None
+        if built_in.sha256 != preset.sha256:
+            raise ExperimentError(
+                f"The experiment names evaluation preset {preset.id} with sha256 "
+                f"{preset.sha256}, but this coperceive's {preset.id} has sha256 "
+                f"{built_in.sha256}: its rules are not the ones the experiment was written "
+                "for. Plan it with the coperceive it was written with, or write the "
+                "experiment again with this preset."
+            )
     if experiment.config.overrides:
         raise ExperimentError(
             "The experiment overrides values of the model's config, which a model run job of "
@@ -470,11 +483,18 @@ def check_bound(
     _check_checkpoint(experiment, option, check_options(spec, options.options))
     wanted = experiment.eval.config_sha256
     if wanted is not None:
-        config = resolve_config(options.eval_config, options.eval_protocol)
+        config, _preset = resolve_scoring(
+            options.eval_config,
+            options.eval_protocol,
+            options.eval_preset,
+            preset_flag="--eval-preset",
+            config_flag="--eval-config",
+        )
         if config_sha256(config) != wanted:
             raise ExperimentError(
-                "The evaluation config (the eval_config binding with eval.protocol) is not "
-                "the one eval.config_sha256 names; bind the config file it was written with."
+                "The evaluation config (the eval_config binding, eval.protocol or eval.preset) "
+                "is not the one eval.config_sha256 names; bind the config file it was written "
+                "with."
             )
     if split.listing_sha256 is not None:
         notes.append("split.listing_sha256 is not checked when a job is planned")

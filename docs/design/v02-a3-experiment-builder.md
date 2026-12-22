@@ -108,7 +108,8 @@ that is off until the last part turns it on.
 
 ## a3d in detail
 
-Written on `2a31511`, which contains A1a, A1b, A2a, A3a, A3b, A3c and A6a.
+Written on `2a31511`, which contains A1a, A1b, A2a, A3a, A3b, A3c and A6a, and merged with
+`b492a0c`, which adds A2b (`model run --eval-preset`) among others.
 
 - **One code path.** `coperceive/models/experiment_commands.py` turns the experiment block and
   the `--bind NAME=PATH` values into a `model run` argument list (`model_run_argv`), parses it
@@ -132,11 +133,10 @@ Written on `2a31511`, which contains A1a, A1b, A2a, A3a, A3b, A3c and A6a.
   `checkpoint.sha256`, `config.base_sha256` and `model.code` are notes too (nothing at plan
   time can check them); fetch warns when the plugin reports a code commit that is not `model.code`'s.
   An experiment file the format refuses is refused with every problem, one per line.
-- **What a job of this base cannot honour is refused, not dropped**: an evaluation preset
-  (`model run` has no preset option on `2a31511`; the refusal says how to score the fetched
-  run under the preset) and config overrides (a3f). When the base has `model run
-  --eval-preset`, the preset becomes `--eval-preset=<id>`, refused when its sha256 is not the
-  built-in preset's, and the byte-equality test gains preset cases.
+- **What a job cannot honour is refused, not dropped**: config overrides (a3f). An
+  evaluation preset becomes `--eval-preset=<id>`; a preset whose sha256 is not the built-in
+  preset's is refused naming both hashes, and one that disagrees with `eval.protocol` is
+  refused by `model run`'s own rule.
 - **Submit** writes the same files as plan, then shows `sbatch <absolute script path>` and
   submits after `y` or `yes` on a terminal (default no; the end of input is no) or with
   `--yes` elsewhere. It refuses a run id that was submitted (a submission record exists)

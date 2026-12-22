@@ -71,14 +71,14 @@ Before anything is written, the experiment is held against what you bound, and a
 - the scene count and `scene_ids_sha256`, when given, match the scenes selected (`scene_ids`, or every scene under `scenes` when it is `null`);
 - `dataset.manifest_sha256`, when given, is the sha256 of `<scenes>/dataset.json`;
 - `checkpoint.file_name` and `size_bytes`, when given, match the checkpoint file; a model without a checkpoint option refuses them;
-- `eval.config_sha256`, when given, is the hash of the evaluation config the job would score with;
+- `eval.config_sha256`, when given, is the hash of the evaluation config the job would score with (the preset's, when the experiment names one);
 - `seeds.fault` is the fault spec's seed, or `null` without a fault spec.
 
 A different `model.manifest_sha256` or `plugin_version` is a `note:` line, not a refusal: an edit of any entry of a manifest changes the file's hash. These are not checked when planning: `split.listing_sha256`, the checkpoint's `sha256` and `md5` (hashing a large checkpoint is slow on a login node; `fetch` compares the md5 the run recorded), `config.base_sha256` (the job runs the checkpoint's own config) and `model.code` (`fetch` compares its commit with the one the plugin reports). Each of `listing_sha256`, the checkpoint's `sha256` (a run records only its checkpoint's md5), `base_sha256` and `model.code`, when set, prints a `note:` line, so nothing in the file is dropped without a word.
 
 A file that does not fit the format is refused with every problem it has, one per line, so one run shows all there is to fix.
 
-Two things a job of this version cannot honour are refused rather than dropped: an evaluation preset (set `eval.preset` to `null` and score the fetched run with `coperceive eval run <run_id> --preset <id>`), and config overrides (set `config.overrides` to `[]`).
+An evaluation preset (`eval.preset`) becomes `model run --eval-preset <id>`: the job scores under it and the result records it. A preset this coperceive does not have is refused, and so is one whose `sha256` is not this coperceive's for the same id (its rules changed since the experiment was written): the message names both hashes. `coperceive eval presets list` prints the ids and hashes this coperceive has. A preset and an `eval.protocol` that say different things are refused as `model run` refuses them. Config overrides cannot be honoured by a job of this version and are refused rather than dropped (set `config.overrides` to `[]`).
 
 ## Submit
 

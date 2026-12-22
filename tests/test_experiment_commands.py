@@ -24,6 +24,7 @@ import yaml
 from coperceive.cli import main
 from coperceive.evaluation.config import load_config
 from coperceive.evaluation.predictions import read_run_meta
+from coperceive.evaluation.presets import get_preset
 from coperceive.evaluation.scoring import config_sha256
 from coperceive.hpc.scheduler import JobState, SchedulerError, SlurmAdapter
 from coperceive.models.batch import RunOptions, run_batch
@@ -43,6 +44,8 @@ SCRATCH = "/scratch/$USER/$SLURM_JOB_ID"
 # One value with everything a shell or a command line treats specially.
 AWKWARD = "sp ace 'q' \"d\" $HOME `id` -x é"
 JOB_ID = "4242"
+PRESET = get_preset("coperceive-default-v1")
+PRESET_REF = {"id": PRESET.id, "sha256": PRESET.sha256}
 
 
 @dataclass(frozen=True)
@@ -239,6 +242,16 @@ CASES: dict[str, tuple[dict[str, Any], list[str], list[str], list[str]]] = {
         ["--slurm-gres", "gpu:typea:1", "--slurm-constraint", "feata|featb"],
     ),
     "a_model_option": ({}, ["--option=extra=true"], [], ["--option", "extra=true"]),
+    "evaluation_preset": ({"eval": {"preset": PRESET_REF}}, [], [], ["--eval-preset", PRESET.id]),
+    "evaluation_preset_and_own_gpu_request": (
+        {"eval": {"preset": PRESET_REF}},
+        ["--slurm-gres=gpu:typea:1", "--slurm-constraint=feata|featb"],
+        [],
+        [
+            *("--eval-preset", PRESET.id),
+            *("--slurm-gres", "gpu:typea:1", "--slurm-constraint", "feata|featb"),
+        ],
+    ),
 }
 
 
@@ -442,7 +455,8 @@ def test_every_binding_and_slurm_value_reaches_the_job_as_model_run_writes_it(
 @pytest.mark.parametrize(
     ("blocks", "message"),
     [
-        ({"eval": {"preset": {"id": "bev-default-v1", "sha256": "a" * 64}}}, "--preset"),
+        ({"eval": {"preset": {"id": "no-such-preset-v1", "sha256": "a" * 64}}}, "does not have"),
+        ({"eval": {"preset": {**PRESET_REF, "sha256": "a" * 64}}}, f"has sha256 {PRESET.sha256}"),
         ({"config": {"overrides": [{"path": ["model", "x"], "value": 1}]}}, "overrides"),
         ({"split": {"scene_count": 2}}, "2 scenes"),
         ({"split": {"scene_ids_sha256": "b" * 64}}, "scene_ids_sha256"),
@@ -485,6 +499,18 @@ def test_facts_that_planning_does_not_check_are_noted_not_dropped(
     assert notes[0].startswith("note: checkpoint.sha256 is not checked")
     assert notes[1].startswith("note: config.base_sha256 is not checked when a job is planned")
     assert notes[2].startswith("note: model.code is not checked when a job is planned")
+
+
+def test_a_preset_and_a_protocol_that_disagree_are_refused_as_model_run_refuses_them(
+    site: Site, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _write(site, _experiment(eval={"preset": PRESET_REF, "protocol": "legacy"}))
+    code, error = _outcome(_plan_argv(site, path), capsys)
+    model_argv = _model_run_argv(site, "--protocol", "legacy", "--eval-preset", PRESET.id)
+    typed_code, typed_error = _outcome(model_argv, capsys)
+    assert code == typed_code == 1
+    assert error == typed_error and PRESET.id in error
+    assert not (site.out / ".slurm").exists()
 
 
 def test_a_bound_checkpoint_that_is_not_the_experiments_is_refused(

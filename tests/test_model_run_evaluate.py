@@ -22,6 +22,7 @@ from coperceive.evaluation import scoring
 from coperceive.evaluation.config import DEFAULT_CONFIG, load_config
 from coperceive.evaluation.evaluate import RunReport
 from coperceive.evaluation.predictions import read_run_meta, write_run
+from coperceive.evaluation.presets import get_preset
 from coperceive.evaluation.report import config_protocol_label
 from coperceive.evaluation.scoring import EVALUATION_FILE, config_sha256, read_record
 from coperceive.models import commands, slurm
@@ -188,6 +189,110 @@ def test_a_config_that_disagrees_or_is_bad_fails_before_the_model_runs(
         assert _code(_run(scenes, out, run_id, *extra)) == 1, extra
         assert not (out / run_id).exists(), extra
     assert "--eval-config needs --evaluate" in capsys.readouterr().err
+
+
+# --- an evaluation preset for the scoring step ------------------------------------------------
+
+LEGACY_PRESET = "coperceive-legacy-v1"
+GRIFFIN_PRESET = "griffin-25m-acceptance-iou-v1"
+
+
+def test_evaluate_under_an_evaluation_preset_records_what_eval_run_records(
+    scenes: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "predictions"
+    preset = get_preset(LEGACY_PRESET)
+    assert _code(_run(scenes, out, "one-step", "--evaluate", "--eval-preset", preset.id)) == EXIT_OK
+    printed = capsys.readouterr().out.splitlines()
+    assert f"evaluation preset: {preset.id} (sha256 {preset.sha256})" in printed
+    assert _scored_scopes(out, "one-step") == ("pooled", "ego_only")
+    record = read_record(out, "one-step")
+    assert record is not None and record["command"] == "model run --evaluate"
+    assert record["preset"] == preset.reference and record["preset_requirements"] == []
+    assert record["config_sha256"] == config_sha256(preset.config)
+    # The same files as `eval run --preset` writes for the same boxes.
+    assert _code(_run(scenes, out, "two-steps")) == EXIT_OK
+    flags = ["--root", str(scenes), "--predictions", str(out), "--preset", preset.id]
+    main(["eval", "run", "two-steps", *flags])
+    one, two = _metrics(out, "one-step"), _metrics(out, "two-steps")
+    assert one["preset"] == preset.reference
+    assert _without_time(one) == {**_without_time(two), "run_id": "one-step"}
+    # Saying the same thing twice is fine, as for --protocol and --eval-config.
+    argv = _run(scenes, out, "both", "--protocol", "legacy", "--evaluate", "--eval-preset")
+    assert _code([*argv, preset.id]) == EXIT_OK
+    assert _metrics(out, "both")["preset"] == preset.reference
+
+    # A preset with requirements: each is reported, and a contradiction is a warning that
+    # leaves the exit code alone (this plugin's classes are not the preset's).
+    capsys.readouterr()
+    argv = _run(scenes, out, "griffin", "--evaluate", "--eval-preset", GRIFFIN_PRESET)
+    assert _code(argv) == EXIT_OK
+    printed = capsys.readouterr().out
+    classes = "requirement classes car/bicycle/pedestrian: contradicts (run.json categories:"
+    assert classes in printed
+    assert "requirement dataset griffin-25m: not reported" in printed
+    assert "warning: run 'griffin' contradicts 1 requirement" in printed
+    record = read_record(out, "griffin")
+    assert record is not None and record["status"] == "ok"
+    results = cast(list[dict[str, Any]], record["preset_requirements"])
+    assert [item["result"] for item in results].count("contradicts") == 1
+
+
+def test_an_eval_preset_that_cannot_apply_is_refused_before_the_model_runs(
+    scenes: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "predictions"
+    config = tmp_path / "eval.yaml"
+    config.write_text("score_threshold: 0.4\n", encoding="utf-8")
+    default = "coperceive-default-v1"
+    cases = (
+        (["--eval-preset", default], "--eval-preset needs --evaluate", "Add --evaluate"),
+        (
+            ["--evaluate", "--eval-preset", "nope-v1"],
+            "unknown evaluation preset 'nope-v1'",
+            "eval presets list",
+        ),
+        (
+            ["--evaluate", "--eval-preset", default, "--protocol", "legacy"],
+            f"evaluation preset '{default}' locks",
+            "or drop --eval-preset to score under --protocol legacy",
+        ),
+        (
+            ["--evaluate", "--eval-preset", default, "--eval-config", str(config)],
+            "resolves to score_threshold: 0.4",
+            "Drop --eval-config to score under the preset, or drop --eval-preset",
+        ),
+    )
+    for index, (extra, what, remedy) in enumerate(cases):
+        for slurm_flags in ([], _slurm(tmp_path)):
+            run_id = f"r{index}"
+            capsys.readouterr()
+            assert _code([*_run(scenes, out, run_id, *extra), *slurm_flags]) == 1, extra
+            error = capsys.readouterr().err
+            assert what in error and remedy in error, (extra, error)
+            # Nothing ran and no job was written.
+            assert not (out / run_id).exists() and not (out / ".slurm").exists(), extra
+
+
+def test_the_jobs_scoring_step_names_the_evaluation_preset_and_nothing_else_changes(
+    scenes: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "predictions"
+    argv = _run(scenes, out, "r1", "--protocol", "legacy", "--evaluate")
+    main([*argv, *_slurm(tmp_path)])
+    plain = _job_script(capsys).splitlines()
+    assert not any("--preset" in line for line in plain)
+    main([*argv, "--eval-preset", LEGACY_PRESET, *_slurm(tmp_path)])
+    with_preset = _job_script(capsys).splitlines()
+    # One line differs: the scoring step, by `--preset <id>` at its end.
+    assert len(with_preset) == len(plain)
+    differing = [(a, b) for a, b in zip(plain, with_preset, strict=True) if a != b]
+    ((before, after),) = differing
+    assert " -m coperceive eval run " in before and before.endswith("--protocol legacy")
+    assert after == f"{before} --preset {LEGACY_PRESET}"
+    # The model's own run line never carries it.
+    (model,) = [line for line in with_preset if " -m coperceive model run " in line]
+    assert "preset" not in model
 
 
 # --- exit codes --------------------------------------------------------------------------------

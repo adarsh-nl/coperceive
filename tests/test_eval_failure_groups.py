@@ -748,15 +748,17 @@ def test_cli_delta_warns_when_the_runs_name_different_evaluation_presets(
     captured = capsys.readouterr()
     # The same rules under another name: compared, with a warning and no config note.
     assert json.loads(captured.out)["list"]["total"] == 1
+    # It is the warning of `eval compare`, word for word (one helper writes both).
     assert (
-        "warning: runs 'det-c' and 'det-b' were not evaluated under the same evaluation "
-        f"preset ({preset} sha256 "
+        "warning: runs 'det-c' and 'det-b' do not both record an evaluation preset "
+        f"(det-c: {preset} sha256 "
     ) in captured.err
-    remedy = " vs none), so the list can include the effect of that; run `coperceive eval run`"
+    remedy = "; det-b: no evaluation preset); the differences below include the effect of that."
     assert remedy in captured.err
+    assert "run `coperceive eval run --preset <id>` again on both runs" in captured.err
     assert "note:" not in captured.err
     main(["eval", "failures", "det-b", "--root", str(root), "--against", "det-c"])
-    assert f"preset (none vs {preset} sha256 " in capsys.readouterr().err
+    assert f"(det-b: no evaluation preset; det-c: {preset} sha256 " in capsys.readouterr().err
     # Both runs under the one preset, and neither under any: nothing to warn about.
     main(["eval", "run", "det-b", "--root", str(root), "--preset", preset])
     capsys.readouterr()
