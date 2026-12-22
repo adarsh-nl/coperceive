@@ -7,5 +7,6 @@ Short task pages. Each one links to the longer note that already lived in the re
 - [Evaluate predictions](evaluate.md)
 - [Evaluate a model on the HPC from the app](evaluate-on-hpc.md)
 - [Robustness sweeps](robustness.md)
+- [Agent disagreement](agent-disagreement.md)
 - [Run a model](run-a-model.md)
 - [Result bundles](bundles.md)
