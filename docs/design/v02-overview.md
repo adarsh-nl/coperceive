@@ -66,7 +66,7 @@ is excluded from the MkDocs build, `mkdocs.yml:40`). Each item has its own desig
 | B7 | stored LiDAR sweep sizes (storage size, not wire size) | per-agent payload sizes, accuracy against measured bytes, charts, export | 2 |
 | B8 | time lookups; Library substring filter; raw-tree index | scene index, query language, CLI, Library search, optional local LLM client | 3 |
 | B9 | validate distributions: timing, speed, agreement, coverage | class, range, size and agent-count distributions; dataset compare; HTML report | 2 |
-| B10 | nothing ROS-related | converter, recording to schema 1, live provider and routes, growing timeline | 4 |
+| B10 | nothing ROS-related | converter of recorded bags to schema 1 (poses and point clouds first; images and detections as part b10a2), live provider and routes, growing timeline, docs and verification | 5 |
 | B12 | card validator; static site with a Pages build | capsule checks, grouping by preset hash, static page, seed policy | 2 |
 | F4 | probe, exact update command, banner with Copy, streaming limits, cancel | Update button via A3's dialog, read-only pre-check, CLI command, parity | 2 |
 | F5 | one-scene check from the Library, reduced to a boolean | progress and cancel, stored full report, findings with "Go to", Save report | 2 |
