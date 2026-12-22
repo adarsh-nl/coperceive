@@ -31,7 +31,7 @@ Time is an int64 count of microseconds. It has to fit in `[-9223372036854775808,
 
 `agent_type` is one of `vehicle`, `uav`, `infrastructure`, `other`. A Griffin drone is type `uav`. Its `agent_id` can still be `drone`.
 
-`platform` is a JSON object of string to string. Keys are non-empty. Order is not significant. An empty object is allowed. This is free metadata (a vehicle name, a site id), not a second pose.
+`platform` is a JSON object of string to string. Keys are non-empty. Order is not significant. An empty object is allowed. This is free metadata (a vehicle name, a site id), not a second pose. Three keys are read when a scene has them: `map_name` names the shared map (below), and the [scene index](../guides/search-scenes.md) reads `weather` and `time_of_day`. No built-in adapter writes those two.
 
 `display_name` is an optional non-empty string for people: a manifest without it reads exactly as before, and a reader shows `agent_id` when it is absent. The adapters generate it at ingest as `<Type> <n>` (`Vehicle 1`, `Vehicle 2`, `Drone 1`, `RSU 1` for infrastructure, `Agent 1` for other), numbering the agents of each type in ascending raw-id order, numeric ids numerically first and the rest alphabetically. `agent_id` stays the key for tracks, predictions, evaluation and URLs; nothing joins on `display_name`.
 
