@@ -31,6 +31,27 @@ Each line is one scene: its id, its path under the folder, the time and the numb
 
 Run `coperceive scenes index` again after you add, change or remove scenes. Only new and changed scenes are read. A search tells you when the index is out of date and still answers from the index as it is; `--no-check` skips that comparison. A scene that could not be indexed (the index command names it and why) is counted there as new or unreadable until its folder is repaired or removed.
 
+## In the app
+
+The Library has a **Search scenes** box above its list. It searches the scenes in your library folder with the same query language and the same index as the commands above.
+
+1. Type a query, for example `agents >= 3` or `sample.boxes[pedestrian] >= 2 and sample.range.min < 10m`, and press Enter or choose **Search**.
+2. The first time, the app says that the scene index has not been built yet. Choose **Build index**. The app reads the scenes in steps of about 10 seconds and shows how many it has read; point clouds and images are not read. When it has finished it runs your search again.
+3. Each result is one scene: its name, its folder, how many samples match (or "Whole scene" for a query without a `sample.` test), and the sample and time of the first match. Choose a result to open that scene in the viewer [at that time](../viewer.md#link-to-a-place). Tab moves through the box, the buttons and the results; Enter or Space opens the result that has the focus.
+
+What else the box can say:
+
+- **The scene index is out of date**, with the number of changed, new or unreadable, and removed scenes. Results still come from the index as it is, as with the command. Choose **Update index**; only new and changed scenes are read. The app never builds or updates the index by itself, and a search never does.
+- **A scene could not be indexed.** The scene is named with the reason and cannot be found by a search until its folder is repaired or removed.
+- **A query error**, with the column, what is allowed there, and the query with a `^` under the problem, exactly as the command prints it.
+- **`no value` and `unknown class` lines**, as the command prints them ([Not recorded is not "no"](#not-recorded-is-not-no)).
+- **No scene matches this query**, with the number of scenes searched.
+- **This scene is not in the Library's list, so it cannot be opened from here**, on a result that has no row in the list below. If the scene was removed after the index was built, update the index and it goes. A folder directly in the library folder that has `manifest.json` but no `COMPLETE.json` (for example an import that did not finish) is searched all the same, because the index reads every such folder, while the Library lists only folders that have both files; updating the index does not change that. Import that scene again, or remove the folder.
+
+The index is the file the command writes, `.coperceive-index/scenes.json` in the library folder, so a search in the app and `coperceive scenes search` on that folder give the same scenes. When you change the library's location the box starts empty again; the index moves with the folder. The built-in demo scene is kept outside the library folder and is not searched. Search runs on this computer only: the app starts the `coperceive` command that is bundled with it, and nothing is sent anywhere.
+
+The same box appears in the Library of a page served by `coperceive serve --root FOLDER`, where it asks that server. That page lists, and so opens, only the scenes directly in the served folder: a scene one folder below it (`<dataset>/<scene>`) is found by a search but shown as not in the list; serve the dataset folder itself to open it. A folder that is itself one scene has no index, because the index is never written inside a scene folder; the box says so. A cluster dataset viewed over SSH and an opened result bundle are not searched.
+
 ## Writing a query
 
 A query is one or more tests joined with `and`, `or` and `not`. `and` binds tighter than `or`; use parentheses to group.
@@ -124,6 +145,18 @@ word    = ( letter | "_" ) { letter | digit | "_" | "-" } ;
 The index is one JSON file, format `coperceive-scene-index` version 1; its schema is [scene-index.schema.json](../spec/scene-index.schema.json). It holds, per scene and per sample, the facts in the table above and nothing else: no points, no images, no absolute paths. A fact the scene does not record is absent from the file. Each scene entry carries a digest of the scene's `manifest.json`, `COMPLETE.json` and the size and modification time of its pose, box and object tables; that is how a later run knows which scenes to read again. Distances are rounded to a millimetre.
 
 `coperceive scenes search --json` prints `query`, `scenes_searched`, `hits` (each with `scene_id`, `path`, `time_us`, `sample_index`, `samples_matched` and `times_us`; the last two are `null` when the query has no per-sample test), `no_value` (field to number of scenes), `unknown_classes` and `index_check` (the changed, new and removed scene paths, or `null` with `--no-check`; a scene that could not be indexed is listed under `new`).
+
+### What the app asks
+
+The app's search box gets one JSON answer per request, from one place in the code whichever way it asks:
+
+| Request | Desktop app | Served page (`coperceive serve`) |
+| --- | --- | --- |
+| The state of the index. Changes nothing. | `coperceive scenes app ROOT state` | `GET /api/scene-search/index` |
+| One step of building or updating the index: about 10 seconds of reading, then the file is written. | `coperceive scenes app ROOT build` | `POST /api/scene-search/index` |
+| A search, from the index as it is. | `coperceive scenes app ROOT search --query=QUERY` | `POST /api/scene-search` with `{"query": "QUERY"}` |
+
+Every answer has `index`: its `state` (`missing`, `current`, `out_of_date`, `unreadable`, `unavailable`, or `building` while a build step runs on that server), the counts `scenes_found`, `scenes_indexed`, `changed`, `new` and `removed`, and for `unavailable` a `detail` sentence that says why and what to do. A build answer adds `build`: `indexed`, `reused`, `removed`, `failed` (path and reason) and `more`, which is `true` while scenes are still to be read; ask again until it is `false`. The 10 seconds limit the reading of scenes and count from the start of that reading, but a step always indexes at least one scene before it stops, so every step makes progress; listing the folder comes on top in every step, and a scene that cannot be read is tried again in every step. A search answer adds `result`, the document `coperceive scenes search --json` prints, and `notes`, the `no value` and `unknown class` lines; or, for a wrong query, `error` with `code`, `message`, `position` (counted from 0) and `pointer`. The server's OpenAPI document (`web/openapi.json`) has the schema of all of it. The routes need the server's token like every other `/api` route, and the two `POST` routes the `X-Coperceive-Request: 1` header.
 
 ## More detail
 

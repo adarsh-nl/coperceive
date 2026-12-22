@@ -1923,6 +1923,81 @@ form.stack, .stack { display: flex; flex-direction: column; gap: 8px; }
 .c-search:focus {
   border-color: var(--primary);
 }
+/* Library: search scenes with a query (SceneSearch.tsx). Colours are tokens, so both themes. */
+.c-scene-search {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.c-scene-search p { margin: 0; }
+.c-scene-search-label { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 500; color: var(--text); }
+.c-scene-search-row, .c-scene-search-notice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.c-scene-search-input {
+  flex: 1 1 320px;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line-elevated);
+  background: var(--sunken);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.c-scene-search-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* A wrong query is marked by the border's shape as well as by the message under the box. */
+.c-scene-search-input[aria-invalid="true"] { border-style: dashed; border-width: 2px; }
+.c-scene-search .c-scene-search-help { margin-top: 6px; font-size: 12px; }
+.c-scene-search-help a { color: var(--text); text-decoration: underline; }
+.c-scene-search-problem {
+  padding: 8px 10px;
+  border: 1px solid var(--line-elevated);
+  border-left: 3px solid var(--danger);
+  border-radius: 6px;
+  color: var(--text);
+}
+.c-scene-search-problem ul, .c-scene-search-notes { margin: 4px 0 0; padding-left: 18px; }
+.c-scene-search-pointer {
+  margin: 6px 0 0;
+  overflow-x: auto;
+  font-family: "Geist Mono Variable", ui-monospace, monospace;
+  font-size: 12px;
+  white-space: pre;
+}
+.c-scene-search-notice p { flex: 1 1 320px; }
+.c-scene-search-summary { color: var(--text); }
+.c-scene-hits {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.c-scene-hits li + li { border-top: 1px solid var(--line); }
+.c-scene-hit {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  text-align: left;
+}
+button.c-scene-hit { cursor: pointer; }
+button.c-scene-hit:hover { background: var(--line-subtle); }
+button.c-scene-hit:focus-visible { outline-offset: -2px; }
+.c-scene-hit-name { color: var(--text); }
+.c-scene-hit-path { color: var(--text-subtle); }
+.c-scene-hit-open { margin-left: auto; color: var(--text); text-decoration: underline; }
 .c-agent-row {
   display: flex;
   align-items: baseline;

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { LibrarySceneInfo, StorageStats } from "./types";
 import type { ViewLocation } from "../viewer/viewLocation";
 import PanelState from "./PanelState";
+import SceneSearch from "./SceneSearch";
 import { PANEL_DEFINITIONS } from "./panelStates";
 import {
   cancelDemoScene,
@@ -905,6 +906,15 @@ export default function LibraryScreen({
                 : `${filteredScenes.length} of ${scenes.length} scenes`}
             </span>
           </PageToolbar>
+        ) : null}
+
+        {scenes.length > 0 && storage ? (
+          <SceneSearch
+            key={storage.library_root}
+            libraryRoot={storage.library_root}
+            scenes={scenes}
+            onOpenScene={onOpenScene}
+          />
         ) : null}
 
         {loading && (

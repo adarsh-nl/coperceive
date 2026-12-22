@@ -2281,6 +2281,42 @@ async fn list_carla_maps(app: tauri::AppHandle) -> Result<serde_json::Value, Str
     .map_err(|error| format!("CARLA map list failed: {error}"))?
 }
 
+/// One answer for the Library's search box: the state of the scene index of the library
+/// folder, one step of building it, or a search. It is what `coperceive scenes app` prints,
+/// the same document the local server's scene-search routes return.
+#[tauri::command]
+async fn library_scene_search(
+    app: tauri::AppHandle,
+    request: String,
+    query: Option<String>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let persistent = state::load_state();
+        let library_root = persistent
+            .library_root
+            .unwrap_or_else(|| state::default_library_root().to_string_lossy().into_owned());
+        let args = coperceive_desktop::library::scene_search_args(
+            &library_root,
+            &request,
+            query.as_deref(),
+        )?;
+        let python = resolve_python_binary(&app);
+        let output = platform::python_command(&python)
+            .args(&args)
+            .output()
+            .map_err(|error| {
+                format!("Scene search could not start ({error}). Restart the app and try again.")
+            })?;
+        coperceive_desktop::library::scene_search_answer(
+            output.status.success(),
+            &output.stdout,
+            &output.stderr,
+        )
+    })
+    .await
+    .map_err(|error| format!("Scene search failed: {error}"))?
+}
+
 /// Install one town whose SHA-256 is pinned in ADR 0008.
 #[tauri::command]
 async fn install_carla_map(
@@ -4833,6 +4869,7 @@ fn main() {
             dismiss_welcome_card,
             download_town_map,
             list_carla_maps,
+            library_scene_search,
             install_carla_map,
             remove_carla_map,
             library_thumbnail,

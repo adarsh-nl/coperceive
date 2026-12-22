@@ -17,7 +17,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -68,6 +68,7 @@ from coperceive.remote_view.client import StreamRefused, StreamUnavailable
 from coperceive.remote_view.scenes import RemoteScenes
 from coperceive.remote_view.stats import DEFAULT_CAPACITY, SampleStats
 from coperceive.rerun_export import RerunUnavailable, export_rerun
+from coperceive.search.service import answer as scene_search_answer
 from coperceive.seen_by import adapter_name, seen_by_for_scene
 from coperceive.sequence_export import (
     FORMATS,
@@ -454,6 +455,91 @@ class ViewSequenceRequest(BaseModel):
     frames_b64: list[str] = Field(default_factory=list)
 
 
+class SceneSearchRequest(BaseModel):
+    """A query in the scene query language (docs/guides/search-scenes.md). The parser
+    enforces its limits: 2,000 characters and 24 nested levels."""
+
+    query: str
+
+
+class SceneIndexState(BaseModel):
+    """The scene index of the served folder. ``new`` counts the scenes that are not in the
+    index (new, or not readable); ``detail`` says why an ``unavailable`` index cannot be
+    used and what to do."""
+
+    state: Literal["missing", "current", "out_of_date", "unreadable", "unavailable", "building"]
+    scenes_found: int
+    scenes_indexed: int
+    changed: int
+    new: int
+    removed: int
+    detail: str | None
+
+
+class SceneIndexFailure(BaseModel):
+    path: str
+    reason: str
+
+
+class SceneIndexBuild(BaseModel):
+    """One step of a build. ``more`` is true while scenes are still to be read: ask again."""
+
+    indexed: int
+    reused: int
+    removed: int
+    failed: list[SceneIndexFailure]
+    more: bool
+
+
+class SceneSearchHit(BaseModel):
+    scene_id: str
+    path: str
+    time_us: int | None
+    sample_index: int | None
+    samples_matched: int | None
+    times_us: list[int] | None
+
+
+class SceneIndexCheck(BaseModel):
+    changed: list[str]
+    new: list[str]
+    removed: list[str]
+
+
+class SceneSearchResult(BaseModel):
+    """The document that ``coperceive scenes search --json`` prints."""
+
+    format: str
+    format_version: int
+    query: str
+    scenes_searched: int
+    hits: list[SceneSearchHit]
+    no_value: dict[str, int]
+    unknown_classes: list[str]
+    index_check: SceneIndexCheck | None
+
+
+class SceneQueryError(BaseModel):
+    """A mistake in the query. ``position`` is the 0-based offset of the problem and
+    ``pointer`` the query with a caret under it, as the command prints it."""
+
+    code: str
+    message: str
+    position: int
+    pointer: str
+
+
+class SceneSearchAnswer(BaseModel):
+    """``index`` always; ``build`` after a build step; ``result`` and ``notes`` after a
+    search, or ``error`` when the query is wrong."""
+
+    index: SceneIndexState
+    build: SceneIndexBuild | None
+    result: SceneSearchResult | None
+    notes: list[str]
+    error: SceneQueryError | None
+
+
 _EXPORT_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -541,6 +627,8 @@ def create_app(
     # Bounded per-request timings for the viewer (GET /api/stream-stats); the
     # data plane is the sidecar -> StreamClient -> streamer, not Rust.
     app.state.stream_stats = _StreamHttpStats()
+    # Held while a build step of the scene index runs: one step at a time.
+    app.state.scene_index_lock = threading.Lock()
     static_dir = _STATIC if static is None else Path(static).resolve()
 
     # A pure ASGI guard, not BaseHTTPMiddleware: that wrapper hides the receive
@@ -989,6 +1077,24 @@ def create_app(
             "repro_card_ids": card_ids if isinstance(card_ids, list) else [],
         }
 
+    @app.get("/api/scene-search/index", response_model=SceneSearchAnswer)
+    def scene_search_index() -> dict[str, object]:
+        """The state of the scene index of the served folder. Changes nothing."""
+        return _scene_search(app, "state")
+
+    @app.post("/api/scene-search/index", response_model=SceneSearchAnswer)
+    def scene_search_build() -> dict[str, object]:
+        """One time-limited step of building or updating the scene index. Ask again while
+        ``build.more`` is true. While a step runs, another request is answered ``building``."""
+        return _scene_search(app, "build")
+
+    @app.post("/api/scene-search", response_model=SceneSearchAnswer)
+    def scene_search(body: SceneSearchRequest) -> dict[str, object]:
+        """The scenes and samples that match a query, from the index as it is: the document
+        ``coperceive scenes search --json`` prints, or the mistake in the query. A search
+        never builds or updates the index."""
+        return _scene_search(app, "search", body.query)
+
     @app.get("/api/files")
     def files(path: str) -> FileResponse:
         try:
@@ -1341,6 +1447,32 @@ def _view_scene(app: FastAPI, scene_id: str) -> tuple[Scene, Path | None]:
         images=tuple(image for image in sensors.images if image.time_us in times),
     )
     return merged, local
+
+
+def _scene_search(app: FastAPI, request: str, query: str = "") -> dict[str, object]:
+    """One answer of ``coperceive.search.service`` about the served folder."""
+    if app.state.remote is not None or app.state.bundle_info is not None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Scene search reads a folder of prepared scenes on this computer. A cluster "
+                "dataset viewed over SSH and an opened result bundle have no scene index; "
+                "open a local folder of scenes to search it."
+            ),
+        )
+    lock: threading.Lock = app.state.scene_index_lock
+    if request == "build":
+        if lock.acquire(blocking=False):
+            try:
+                return scene_search_answer(app.state.root, "build")
+            finally:
+                lock.release()
+        request = "state"  # a step is running: say so, and build nothing
+    body = scene_search_answer(app.state.root, request, query)
+    index = body["index"]
+    if lock.locked() and isinstance(index, dict):
+        body["index"] = {**index, "state": "building"}
+    return body
 
 
 def _predictions_root(app: FastAPI) -> Path:

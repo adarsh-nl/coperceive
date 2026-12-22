@@ -641,9 +641,180 @@ pub fn delete_scene_to_trash(scene_dir: &Path) -> Result<(), String> {
     fs::remove_dir_all(scene_dir).map_err(|e| format!("Failed to remove scene directory: {e}"))
 }
 
+/// The arguments, after the interpreter, that answer one request of the Library's search box:
+/// `coperceive scenes app LIBRARY_ROOT REQUEST [--query=QUERY]` (docs/guides/search-scenes.md).
+///
+/// `request` is `state`, `build` or `search`. The query travels as one argument joined to its
+/// option with `=`, so a query that starts with `-` is still the option's value, and no shell
+/// reads it. The library folder must be an absolute path, which cannot start with `-` either.
+pub fn scene_search_args(
+    library_root: &str,
+    request: &str,
+    query: Option<&str>,
+) -> Result<Vec<String>, String> {
+    if !matches!(request, "state" | "build" | "search") {
+        return Err(format!(
+            "Scene search has no request named {request:?}. Update the app and try again."
+        ));
+    }
+    if !Path::new(library_root).is_absolute() {
+        return Err(
+            "The library folder is not a full path, so it cannot be searched. Choose the folder \
+             again with Change location in the Library."
+                .to_string(),
+        );
+    }
+    let query = query.unwrap_or("");
+    if query.contains('\0') {
+        return Err(
+            "The query holds a character that cannot be sent (a NUL). Remove it and search again."
+                .to_string(),
+        );
+    }
+    let mut args: Vec<String> = [
+        "-m",
+        "coperceive.cli",
+        "scenes",
+        "app",
+        library_root,
+        request,
+    ]
+    .iter()
+    .map(|part| part.to_string())
+    .collect();
+    if request == "search" {
+        args.push(format!("--query={query}"));
+    }
+    Ok(args)
+}
+
+/// The answer the command printed, as JSON. A command that failed, or printed something
+/// else, is an error that says what to do; the last line of its error output is kept.
+pub fn scene_search_answer(
+    succeeded: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<serde_json::Value, String> {
+    let advice = "Try again. If it keeps happening, run `coperceive scenes search` on the \
+                  library folder in a terminal to see the full message.";
+    if !succeeded {
+        let text = String::from_utf8_lossy(stderr);
+        let last: String = text
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("no message")
+            .trim()
+            .chars()
+            .take(300)
+            .collect();
+        return Err(format!("Scene search stopped: {last}. {advice}"));
+    }
+    serde_json::from_slice(stdout)
+        .map_err(|error| format!("Scene search printed no readable answer ({error}). {advice}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_search_args_keep_any_query_as_one_argument() {
+        let root = if cfg!(windows) {
+            r"C:\Users\a user\scenes $HOME"
+        } else {
+            "/data/a user/scenes $HOME"
+        };
+        let expected = |request: &str| -> Vec<String> {
+            ["-m", "coperceive.cli", "scenes", "app", root, request]
+                .iter()
+                .map(|part| part.to_string())
+                .collect()
+        };
+        assert_eq!(
+            scene_search_args(root, "state", None).unwrap(),
+            expected("state")
+        );
+        // A query is not part of a state or build request, even when one is passed.
+        assert_eq!(
+            scene_search_args(root, "build", Some("agents >= 3")).unwrap(),
+            expected("build")
+        );
+        for query in [
+            "agents >= 3 and sample.boxes[pedestrian] >= 2",
+            "-agents >= 3",
+            "--index /somewhere/else",
+            r#"id contains "a b" and town != "Town 03""#,
+            "id = $HOME or id = `id` or id = $(id); rm -rf x",
+            "town = \"Stra\u{df}e \u{65e5}\u{672c}\"",
+            "",
+        ] {
+            let args = scene_search_args(root, "search", Some(query)).unwrap();
+            assert_eq!(args.len(), 7, "{query}");
+            assert_eq!(args[..6], expected("search")[..], "{query}");
+            assert_eq!(args[6], format!("--query={query}"));
+        }
+        assert_eq!(
+            scene_search_args(root, "search", None).unwrap()[6],
+            "--query="
+        );
+    }
+
+    #[test]
+    fn scene_search_args_refuse_what_the_command_could_misread() {
+        let root = if cfg!(windows) {
+            r"C:\scenes"
+        } else {
+            "/scenes"
+        };
+        for request in ["", "index", "search --rebuild", "-h", "State"] {
+            let error = scene_search_args(root, request, None).unwrap_err();
+            assert!(error.contains("has no request named"), "{error}");
+        }
+        for relative in ["", "scenes", "--index", "-x/scenes", "./scenes"] {
+            let error = scene_search_args(relative, "state", None).unwrap_err();
+            assert!(
+                error.starts_with("The library folder is not a full path"),
+                "{error}"
+            );
+        }
+        let error = scene_search_args(root, "search", Some("agents >= 3\0")).unwrap_err();
+        assert!(error.contains("cannot be sent"), "{error}");
+    }
+
+    #[test]
+    fn scene_search_answer_is_the_printed_json_or_an_error_with_advice() {
+        let printed: &[u8] =
+            br#"{"index": {"state": "missing"}, "build": null, "result": null, "notes": []}"#;
+        let answer = scene_search_answer(true, printed, b"").unwrap();
+        assert_eq!(answer["index"]["state"], "missing");
+        assert!(answer["result"].is_null());
+
+        let error = scene_search_answer(true, b"not json", b"").unwrap_err();
+        assert!(
+            error.starts_with("Scene search printed no readable answer ("),
+            "{error}"
+        );
+        assert!(
+            error.ends_with("in a terminal to see the full message."),
+            "{error}"
+        );
+
+        let trace = b"Traceback (most recent call last):\n  File \"x\"\nValueError: broken\n\n";
+        let error = scene_search_answer(false, printed, trace).unwrap_err();
+        assert!(
+            error.starts_with("Scene search stopped: ValueError: broken. Try again."),
+            "{error}"
+        );
+        let silent = scene_search_answer(false, b"", b"").unwrap_err();
+        assert!(
+            silent.starts_with("Scene search stopped: no message. "),
+            "{silent}"
+        );
+        let long = "x".repeat(5000);
+        let capped = scene_search_answer(false, b"", long.as_bytes()).unwrap_err();
+        assert!(capped.len() < 600, "{}", capped.len());
+    }
 
     #[test]
     fn test_library_thumbnail_scan_and_bounded_read() {

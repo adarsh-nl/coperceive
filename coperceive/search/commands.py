@@ -9,15 +9,16 @@ import sys
 from pathlib import Path
 from typing import NoReturn, Protocol
 
-from coperceive.search.evaluate import search
-from coperceive.search.index import (
-    SceneIndexError,
-    build_index,
-    check_index,
-    default_index_path,
-    load_index,
+from coperceive.search.index import SceneIndexError, build_index
+from coperceive.search.language import QueryError, printable
+from coperceive.search.service import (
+    BUILD_SECONDS,
+    REQUESTS,
+    answer,
+    note_lines,
+    run_search,
+    search_document,
 )
-from coperceive.search.language import QueryError, parse, printable
 
 _ROOT_HELP = "Folder that holds the scene folders, directly or one folder below."
 _INDEX_HELP = (
@@ -72,6 +73,28 @@ def add_parser(sub: _Commands) -> None:
     find.add_argument("--json", action="store_true", help="Print the result as JSON.")
     find.set_defaults(func=_search)
 
+    app = commands.add_parser(
+        "app",
+        help=(
+            "Print one answer for the search box of the app's Library as JSON (for the "
+            "desktop app). To search yourself, use `scenes index` and `scenes search`."
+        ),
+    )
+    app.add_argument("root", help=_ROOT_HELP)
+    app.add_argument(
+        "request",
+        choices=REQUESTS,
+        metavar="REQUEST",
+        help=(
+            "state: say whether the index is missing or out of date, and change nothing. "
+            f"build: index new and changed scenes for about {BUILD_SECONDS:g} seconds, write "
+            "the index and say whether there is more to do. search: answer --query from "
+            "the index as it is; a search never builds the index."
+        ),
+    )
+    app.add_argument("--query", default="", metavar="QUERY", help="The query of a search request.")
+    app.set_defaults(func=_app)
+
 
 def _stop(exc: Exception) -> NoReturn:
     """Exit 2 with the error on stderr. Names from disk are data: printed, never obeyed."""
@@ -105,13 +128,11 @@ def _index(args: argparse.Namespace) -> None:
 
 
 def _search(args: argparse.Namespace) -> None:
-    root = Path(str(args.root))
-    index_path = default_index_path(root) if args.index is None else Path(str(args.index))
+    index_path = None if args.index is None else Path(str(args.index))
     try:
-        parse(str(args.query))  # a mistake in the query is reported before any index problem
-        scenes = load_index(index_path)
-        result = search(scenes, str(args.query))
-        stale = None if args.no_check else check_index(root, scenes)
+        result, stale = run_search(
+            Path(str(args.root)), str(args.query), index_path, check=not args.no_check
+        )
     except QueryError as exc:
         print(f"{exc}\n{exc.pointer()}", file=sys.stderr)
         raise SystemExit(2) from None
@@ -127,8 +148,7 @@ def _search(args: argparse.Namespace) -> None:
             file=sys.stderr,
         )
     if args.json:
-        # index_check is null when the index was not compared with the folders (--no-check).
-        print(json.dumps({**result.to_json(), "index_check": stale}, indent=2))
+        print(json.dumps(search_document(result, stale), indent=2))
         return
     # Text for a terminal: the query, ids, paths and class names are printed as printable
     # text only, so none of them can send a control sequence. --json escapes them itself.
@@ -141,8 +161,10 @@ def _search(args: argparse.Namespace) -> None:
         matched = "scene" if hit.samples_matched is None else str(hit.samples_matched)
         where = f"time_us={time_us}\tsample={sample}\tmatched={matched}"
         print(f"{printable(hit.scene_id)}\t{printable(hit.path)}\t{where}")
-    note = "(not recorded, or nothing to measure)"
-    for name, count in result.no_value.items():
-        print(f"no value: {printable(name)} in {count} of {total} scenes {note}")
-    for name in result.unknown_classes:
-        print(f'unknown class: "{printable(name)}" is in no indexed scene')
+    for line in note_lines(result):
+        print(line)
+
+
+def _app(args: argparse.Namespace) -> None:
+    # ASCII only, so the answer reads the same whatever encoding the app's pipe has.
+    print(json.dumps(answer(Path(str(args.root)), str(args.request), str(args.query))))
