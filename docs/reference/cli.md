@@ -12,13 +12,13 @@ There is no `coperceive import` command. A raw dataset is read with
 
 ```text
 usage: coperceive [-h] [--version]
-       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,download,convert,validate,export,dataset}
+       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,disagreement,download,convert,validate,export,dataset}
        ...
 
 Cooperative multi-agent perception data tools.
 
 positional arguments:
-  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,download,convert,validate,export,dataset}
+  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,disagreement,download,convert,validate,export,dataset}
     schema              Print the on-disk schema version.
     capabilities        Print what this build supports, as JSON (for the desktop app).
     bundle              Export or open a shareable result bundle.
@@ -34,6 +34,7 @@ positional arguments:
     repro               Export or check a reproducibility card for a run.
     robustness          Robustness sweeps of one model over one scene split.
     scenes              Index a folder of prepared scenes and search it with a query.
+    disagreement        Report where the agents' ground truth disagrees, per scene.
     download            Download a dataset.
     convert             Convert a raw dataset.
     validate            Write a JSON report and a Markdown report for schema 1 scenes.
@@ -1179,6 +1180,38 @@ options:
                 inside a scene folder.
   --no-check  Do not compare the index with the scene folders before searching.
   --json  Print the result as JSON.
+```
+
+## `coperceive disagreement`
+
+```text
+usage: coperceive disagreement [-h] [--json [PATH]] [--center-m M] [--yaw-deg DEG] [--size-m M]
+       [--timing-ms MS] [--match-center-m M] [--match-size-fraction FRACTION] [--max-records N] root
+
+Compare the per-agent ground truth of prepared scenes in the world frame: objects one agent has
+and another does not, the same object with a pose, size or class difference, and label times that
+do not line up. Point data is not read and the scenes are not changed.
+
+positional arguments:
+  root                  A scene directory, or a directory of scene directories.
+
+options:
+  -h, --help  show this help message and exit
+  --json [PATH]  Write the report (schema docs/spec/disagreement.schema.json) to this path,
+                        or print it when the path is omitted. Without --json a text summary is
+                        printed.
+  --center-m M  Report a pair whose centres are more than M metres apart (3D). Default 1.
+  --yaw-deg DEG  Report a pair whose headings differ by more than DEG degrees. Default 15.
+  --size-m M  Report a pair with a length, width or height difference above M metres.
+                        Default 0.5.
+  --timing-ms MS  Report a label time more than MS ms from the other agent's nearest.
+                        Default 0.
+  --match-center-m M  Pair boxes without a common id within max(M, FRACTION x length). Default
+                        2.
+  --match-size-fraction FRACTION
+                        The FRACTION of the longer box length in that gate. Default 0.5.
+  --max-records N  List at most N records per scene in the report, scored records first; 0
+                        lists all. Counts and scores always cover every record. Default 1000.
 ```
 
 ## `coperceive download`

@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://coperceive.dev/spec/disagreement.schema.json",
+  "title": "coperceive disagreement",
+  "description": "Version 1 report of where the agents' ground truth disagrees, written by `coperceive disagreement ROOT --json PATH`. Boxes are compared in the scene world frame at equal annotation times. Lengths are metres, angles degrees in [0, 180], time_us integer microseconds, gap_ms milliseconds. score is in records: one per geometry and class record, per timing record whose agent_b_has_pose is false and per presence record whose listed_adjacent is both. listed_adjacent says what agent_b's own list holds at its label times just before and just after (adjacent_time_us); it is not a statement about what agent_b could see. Counts, pairs and samples cover every record; records lists at most max_records per scene (0 lists all). The definitions are in docs/guides/agent-disagreement.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "format_version", "thresholds", "score", "max_records", "summary", "scenes", "unreadable"],
+  "properties": {
+    "format": {"const": "coperceive-disagreement"},
+    "format_version": {"const": 1},
+    "thresholds": {
+      "type": "object",
+      "required": ["center_m", "yaw_deg", "size_m", "timing_ms", "match_center_m", "match_size_fraction"],
+      "maxProperties": 6,
+      "additionalProperties": {"$ref": "#/$defs/amount"}
+    },
+    "score": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["formula", "unit", "weights"],
+      "properties": {
+        "formula": {"$ref": "#/$defs/text"},
+        "unit": {"const": "records"},
+        "weights": {
+          "type": "object",
+          "required": ["presence_both", "presence_before", "presence_after", "presence_neither", "presence_unknown", "geometry", "class", "timing", "timing_with_pose"],
+          "maxProperties": 9,
+          "additionalProperties": {"$ref": "#/$defs/amount"}
+        }
+      }
+    },
+    "max_records": {"$ref": "#/$defs/count"},
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scenes", "unreadable", "score", "counts"],
+      "properties": {
+        "scenes": {"$ref": "#/$defs/count"},
+        "unreadable": {"$ref": "#/$defs/count"},
+        "score": {"$ref": "#/$defs/amount"},
+        "counts": {"$ref": "#/$defs/counts"}
+      }
+    },
+    "scenes": {"type": "array", "items": {"$ref": "#/$defs/scene"}},
+    "unreadable": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["directory", "error"],
+        "properties": {"directory": {"$ref": "#/$defs/text"}, "error": {"$ref": "#/$defs/text"}}
+      }
+    }
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1},
+    "text_or_null": {"type": ["string", "null"], "minLength": 1},
+    "count": {"type": "integer", "minimum": 0},
+    "amount": {"type": "number", "minimum": 0},
+    "point": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "counts": {
+      "type": "object",
+      "required": ["presence_both", "presence_before", "presence_after", "presence_neither", "presence_unknown", "geometry", "class", "timing", "timing_with_pose"],
+      "maxProperties": 9,
+      "additionalProperties": {"$ref": "#/$defs/count"}
+    },
+    "distribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count", "min", "p05", "median", "p95", "max"],
+      "properties": {
+        "count": {"$ref": "#/$defs/count"},
+        "min": {"type": ["number", "null"]},
+        "p05": {"type": ["number", "null"]},
+        "median": {"type": ["number", "null"]},
+        "p95": {"type": ["number", "null"]},
+        "max": {"type": ["number", "null"]}
+      }
+    },
+    "pair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent_a", "agent_b", "samples_compared", "samples_skipped", "samples_offset", "samples_offset_with_pose", "matched", "counts"],
+      "properties": {
+        "agent_a": {"$ref": "#/$defs/text"},
+        "agent_b": {"$ref": "#/$defs/text"},
+        "samples_compared": {"$ref": "#/$defs/count"},
+        "samples_skipped": {"$ref": "#/$defs/count"},
+        "samples_offset": {"$ref": "#/$defs/count"},
+        "samples_offset_with_pose": {"$ref": "#/$defs/count"},
+        "matched": {
+          "type": "object",
+          "required": ["shared_track", "same_id", "computed"],
+          "maxProperties": 3,
+          "additionalProperties": {"$ref": "#/$defs/count"}
+        },
+        "counts": {"$ref": "#/$defs/counts"}
+      }
+    },
+    "sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["time_us", "score", "counts"],
+      "properties": {
+        "time_us": {"type": "integer"},
+        "score": {"$ref": "#/$defs/amount"},
+        "counts": {"$ref": "#/$defs/counts"}
+      }
+    },
+    "presence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "time_us", "agent_a", "agent_b", "score", "row_a", "track_id_a", "category_a", "center_a", "listed_adjacent", "adjacent_time_us", "visibility_a"],
+      "properties": {
+        "kind": {"const": "presence"},
+        "time_us": {"type": "integer"},
+        "agent_a": {"$ref": "#/$defs/text"},
+        "agent_b": {"$ref": "#/$defs/text"},
+        "score": {"$ref": "#/$defs/amount"},
+        "row_a": {"$ref": "#/$defs/count"},
+        "track_id_a": {"$ref": "#/$defs/text_or_null"},
+        "category_a": {"$ref": "#/$defs/text"},
+        "center_a": {"$ref": "#/$defs/point"},
+        "listed_adjacent": {"enum": ["both", "before", "after", "neither", "unknown"]},
+        "adjacent_time_us": {"type": "array", "items": {"type": ["integer", "null"]}, "minItems": 2, "maxItems": 2},
+        "visibility_a": {"type": ["number", "null"]}
+      }
+    },
+    "geometry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "time_us", "agent_a", "agent_b", "score", "row_a", "track_id_a", "category_a", "center_a", "match", "row_b", "track_id_b", "category_b", "center_m", "yaw_deg", "size_m", "exceeded"],
+      "properties": {
+        "kind": {"const": "geometry"},
+        "time_us": {"type": "integer"},
+        "agent_a": {"$ref": "#/$defs/text"},
+        "agent_b": {"$ref": "#/$defs/text"},
+        "score": {"$ref": "#/$defs/amount"},
+        "row_a": {"$ref": "#/$defs/count"},
+        "track_id_a": {"$ref": "#/$defs/text_or_null"},
+        "category_a": {"$ref": "#/$defs/text"},
+        "center_a": {"$ref": "#/$defs/point"},
+        "match": {"enum": ["shared_track", "same_id", "computed"]},
+        "row_b": {"$ref": "#/$defs/count"},
+        "track_id_b": {"$ref": "#/$defs/text_or_null"},
+        "category_b": {"$ref": "#/$defs/text"},
+        "center_m": {"$ref": "#/$defs/amount"},
+        "yaw_deg": {"type": "number", "minimum": 0, "maximum": 180},
+        "size_m": {"type": "array", "items": {"$ref": "#/$defs/amount"}, "minItems": 3, "maxItems": 3},
+        "exceeded": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"enum": ["center", "yaw", "length", "width", "height"]}
+        }
+      }
+    },
+    "class": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "time_us", "agent_a", "agent_b", "score", "row_a", "track_id_a", "category_a", "center_a", "match", "row_b", "track_id_b", "category_b"],
+      "properties": {
+        "kind": {"const": "class"},
+        "time_us": {"type": "integer"},
+        "agent_a": {"$ref": "#/$defs/text"},
+        "agent_b": {"$ref": "#/$defs/text"},
+        "score": {"$ref": "#/$defs/amount"},
+        "row_a": {"$ref": "#/$defs/count"},
+        "track_id_a": {"$ref": "#/$defs/text_or_null"},
+        "category_a": {"$ref": "#/$defs/text"},
+        "center_a": {"$ref": "#/$defs/point"},
+        "match": {"enum": ["shared_track", "same_id", "computed"]},
+        "row_b": {"$ref": "#/$defs/count"},
+        "track_id_b": {"$ref": "#/$defs/text_or_null"},
+        "category_b": {"$ref": "#/$defs/text"}
+      }
+    },
+    "timing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "time_us", "agent_a", "agent_b", "score", "other_time_us", "gap_ms", "agent_b_has_pose"],
+      "properties": {
+        "kind": {"const": "timing"},
+        "time_us": {"type": "integer"},
+        "agent_a": {"$ref": "#/$defs/text"},
+        "agent_b": {"$ref": "#/$defs/text"},
+        "score": {"$ref": "#/$defs/amount"},
+        "other_time_us": {"type": "integer"},
+        "gap_ms": {"$ref": "#/$defs/amount"},
+        "agent_b_has_pose": {"type": "boolean"}
+      }
+    },
+    "scene": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scene_id", "directory", "seen_by", "agents", "unlabelled_agents", "boxes_unplaced", "score", "counts", "pairs", "shared_track", "samples", "records", "records_total", "records_omitted"],
+      "properties": {
+        "scene_id": {"$ref": "#/$defs/text"},
+        "directory": {"$ref": "#/$defs/text"},
+        "seen_by": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["available", "dataset", "field"],
+          "properties": {
+            "available": {"type": "boolean"},
+            "dataset": {"$ref": "#/$defs/text"},
+            "field": {"$ref": "#/$defs/text"}
+          }
+        },
+        "agents": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "unlabelled_agents": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "boxes_unplaced": {"$ref": "#/$defs/count"},
+        "score": {"$ref": "#/$defs/amount"},
+        "counts": {"$ref": "#/$defs/counts"},
+        "pairs": {"type": "array", "items": {"$ref": "#/$defs/pair"}},
+        "shared_track": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["center_m", "yaw_deg"],
+          "properties": {
+            "center_m": {"$ref": "#/$defs/distribution"},
+            "yaw_deg": {"$ref": "#/$defs/distribution"}
+          }
+        },
+        "samples": {"type": "array", "items": {"$ref": "#/$defs/sample"}},
+        "records": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {"$ref": "#/$defs/presence"},
+              {"$ref": "#/$defs/geometry"},
+              {"$ref": "#/$defs/class"},
+              {"$ref": "#/$defs/timing"}
+            ]
+          }
+        },
+        "records_total": {"$ref": "#/$defs/count"},
+        "records_omitted": {"$ref": "#/$defs/count"}
+      }
+    }
+  }
+}
