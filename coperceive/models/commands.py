@@ -50,7 +50,7 @@ from coperceive.models.slurm import (
     validate_constraint,
     validate_gres,
     validate_partition,
-    write_plan,
+    write_plan_files,
 )
 from coperceive.models.spec import (
     Manifest,
@@ -202,7 +202,12 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     run.add_argument(
         "--slurm",
         action="store_true",
-        help="Emit the sbatch for this run under <out>/.slurm/ and print it; run nothing.",
+        help=(
+            "Emit the sbatch for this run under <out>/.slurm/ and print it; run nothing. A "
+            "job spec (<run_id>.job.json) is written beside it when every value of the job "
+            "fits the capsule format; otherwise one line says which value does not and what "
+            "to change."
+        ),
     )
     run.add_argument("--submit", action="store_true", help="With --slurm: also sbatch it.")
     run.add_argument(
@@ -683,8 +688,13 @@ def _emit_slurm(
         gres=gres,
         constraint=constraint,
     )
-    path = write_plan(plan, out, str(args.run_id))
+    files = write_plan_files(plan, out, str(args.run_id))
+    path = files.script
     print(f"wrote {path}")
+    if files.job_spec is not None:
+        print(f"wrote {files.job_spec}")
+    elif files.job_spec_note:
+        print(files.job_spec_note)
     print(f"--time from {plan.estimate_source}")
     # Said only for a value this run set itself; the manifest's values need no note.
     if gres is not None:

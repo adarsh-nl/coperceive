@@ -94,7 +94,14 @@ Once the plan is saved, the **Submit this run** card appears below the plan revi
    - Use it together with a typed **GPU** choice when your environment needs one class of GPU. A GPU type you choose beside the model's own constraint must be a type that constraint names; a pair you set yourself is not checked, the scheduler judges it.
    - The same two values exist on the command line as `--slurm-gres` and `--slurm-constraint` ([Slurm mode](../models.md#slurm-mode-and-provenance-timings)), with the same rule for what may be written.
 3. Click **Generate submission script** to render and verify the full Slurm batch script against the saved plan and fingerprints on the cluster.
-4. Read the script, check **"I have read the full job script above and confirm this submission."**, and click **Submit job**.
+4. Read the script, then click **Submit job…**. Nothing is sent yet: a confirmation dialog opens.
+5. In the dialog, check what will run and where:
+    - One sentence names the server and says the script will be sent to the scheduler as one batch job, with the job's name.
+    - Below it is the line that stands above the script on the page (the partition, the walltime, the GPU request, the node features when the job asks for some, and the job's name), and the same script as on the page, as plain text. **Copy** puts that exact text on the clipboard.
+    - The focus starts on **Cancel**, so `Enter` or `Esc` closes the dialog and submits nothing. `Tab` moves between **Copy**, the script, **Cancel** and **Submit job** and stays inside the dialog. Key presses do not reach the page behind the dialog, so the page's own shortcuts (for example the one for Settings) do nothing while it is open; shortcuts of the menu bar, such as Quit, still work.
+6. Click **Submit job** in the dialog to submit. The dialog stays open, with both buttons disabled, until the scheduler has answered; one dialog submits at most one job, however often the button is clicked. When the job is accepted the dialog closes and **Job watch** opens on the page. When it is refused the dialog stays open, shows the reason and moves the focus to **Cancel**; choose **Cancel** to go back to the page, where the reason stays under **Generate submission script**. For `"The rendered script changed since you reviewed it. Preview it again before submitting. Nothing was submitted."`, generate the script again and read it before you submit.
+
+The app sends a submission only with this confirmation and with the fingerprint of the script that was shown. Before it calls `sbatch` it reads the saved plan again, renders the script again and refuses when the fingerprint differs.
 
 ### What the job runs
 
@@ -113,7 +120,7 @@ A job that loads environment modules first checks that its shell has the `module
 
 ## 5. Job watch
 
-After **Submit job**, **Job watch** (`JobWatch.tsx`) opens inline and polls `squeue`/`sacct` every 10 s while `pending` or `running`:
+After you confirm **Submit job** in the dialog, **Job watch** (`JobWatch.tsx`) opens inline and polls `squeue`/`sacct` every 10 s while `pending` or `running`:
 
 - Shows `Job <job_id>`, state (`PENDING — waiting in the queue...`, `RUNNING · <elapsed> · <left>`), `on <node>`, and `AP protocol: <label>`.
 - Controls: **Refresh now**, **Tail stdout (50 lines)**, **Tail stderr (50 lines)**, and **Cancel job** (requires checking **I want to cancel this job**).

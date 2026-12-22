@@ -10,12 +10,19 @@ The checker understands the slice of JSON Schema these files use: the keywords
 in ``SCHEMA_KEYWORDS``, with ``$ref`` to a place in the same file only. It
 skips any other keyword, so a schema must not use one; a test walks the
 version 2 file to make sure.
+
+A version 2 document, and each of its blocks checked alone, must also be JSON all
+the way down: a number that is not finite, a key that is not a string or a Python
+object of another kind is a problem, because its ids are computed from JSON text.
+Version 1 is checked as it always was.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
+from functools import cache
 from importlib.resources import files
 from pathlib import Path
 
@@ -81,6 +88,14 @@ def load_schema(version: int = SCHEMA_VERSION) -> dict[str, object]:
     return {str(key): value for key, value in loaded.items()}
 
 
+@cache
+def _schema(version: int) -> dict[str, object]:
+    """The parsed schema of ``version``, read once for the process. A planner asks it several
+    times for one job spec and a sweep plans once per cell. It is never handed out:
+    ``load_schema`` gives every caller a copy of its own."""
+    return load_schema(version)
+
+
 def repo_schema_path(version: int = SCHEMA_VERSION) -> Path:
     return Path(__file__).resolve().parents[2] / "docs" / "spec" / _schema_file(version)
 
@@ -103,8 +118,11 @@ def validate_card(instance: object, schema: dict[str, object] | None = None) -> 
         return problems
     if version < SCHEMA_VERSION:
         return [f"schema_version {version} is older than {SCHEMA_VERSION}"]
-    root = load_schema(version) if schema is None else schema
-    return _check(instance, root, root, "$")
+    root = _schema(version) if schema is None else schema
+    problems = _check(instance, root, root, "$")
+    if version == CAPSULE_VERSION:
+        return _with_json_problems(instance, problems)
+    return problems
 
 
 def validate_experiment(instance: object) -> list[str]:
@@ -136,9 +154,63 @@ def validate_results(instance: object) -> list[str]:
     return _check_block(instance, "results")
 
 
+def fits(instance: object, definition: str) -> bool:
+    """Whether ``instance`` fits one named definition of the version 2 schema, for example
+    ``name`` (a file name) or ``label`` (free text). A writer asks this instead of keeping
+    a second copy of a string rule."""
+    return not _check_block(instance, definition)
+
+
+def rule_text(pattern: str) -> str | None:
+    """The description of the named string rule of the version 2 schema that has ``pattern``,
+    for example the rule for free text. ``None`` for a pattern no named rule describes. A
+    writer uses it to say why a value was refused, in the schema's own words."""
+    definitions = _schema(CAPSULE_VERSION).get("$defs")
+    for definition in definitions.values() if isinstance(definitions, dict) else ():
+        if isinstance(definition, dict) and definition.get("pattern") == pattern:
+            description = definition.get("description")
+            if isinstance(description, str):
+                return description
+    return None
+
+
 def _check_block(instance: object, name: str) -> list[str]:
-    root = load_schema(CAPSULE_VERSION)
-    return _check(instance, {"$ref": f"#/$defs/{name}"}, root, "$")
+    root = _schema(CAPSULE_VERSION)
+    problems = _check(instance, {"$ref": f"#/$defs/{name}"}, root, "$")
+    return _with_json_problems(instance, problems)
+
+
+def _with_json_problems(instance: object, problems: list[str]) -> list[str]:
+    """``problems`` after the values of ``instance`` that are not JSON at all, each once."""
+    return list(dict.fromkeys([*_json_problems(instance, "$"), *problems]))
+
+
+def _json_problems(instance: object, path: str) -> list[str]:
+    """Values a version 2 document cannot hold because JSON cannot: a number that is not
+    finite (Python would write ``NaN`` or ``Infinity``, which no other reader accepts), a
+    key that is not a string, or an object of another kind. The ids are computed from JSON
+    text, so such a value has no id. The schema keywords cannot say this."""
+    if instance is None or isinstance(instance, (str, bool, int)):
+        return []
+    if isinstance(instance, float):
+        if math.isfinite(instance):
+            return []
+        return [f"{path}: is {instance!r}, which is not a finite number and so not JSON"]
+    if isinstance(instance, list):
+        return [
+            problem
+            for index, item in enumerate(instance)
+            for problem in _json_problems(item, f"{path}[{index}]")
+        ]
+    if isinstance(instance, dict):
+        problems: list[str] = []
+        for key, value in instance.items():
+            if isinstance(key, str):
+                problems.extend(_json_problems(value, f"{path}.{key}"))
+            else:
+                problems.append(f"{path}: key is not a string")
+        return problems
+    return [f"{path}: is not a JSON value ({type(instance).__name__})"]
 
 
 def _schema_version(instance: object) -> int | None:

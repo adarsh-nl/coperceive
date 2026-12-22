@@ -3,9 +3,9 @@
 
 It covers the subset those documents use (type, enum, const, required,
 dependentRequired, properties, additionalProperties, minProperties, items,
-minimum, maximum, minItems) so a test can validate a document against the
-file on disk without a new dependency. It is not a general JSON Schema
-implementation.
+minimum, maximum, minItems, if/then/else, and ``false`` as a property's
+schema) so a test can validate a document against the file on disk without a
+new dependency. It is not a general JSON Schema implementation.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ def validate_schema(
             raise SchemaError(f"{path}: $ref is not a string")
         validate_schema(document, _resolve(base, ref), path=path, root=base)
         return
+    _check_condition(document, schema, path, base)
     type_name = schema.get("type")
     if type_name is not None:
         _check_type(document, type_name, path)
@@ -72,6 +73,22 @@ def validate_schema(
         _check_object(cast(Mapping[object, object], document), schema, path, base)
     if isinstance(document, Sequence) and not isinstance(document, (str, bytes)):
         _check_array(cast(Sequence[object], document), schema, path, base)
+
+
+def _check_condition(
+    document: object, schema: Mapping[str, object], path: str, root: Mapping[str, object]
+) -> None:
+    """``if``/``then``/``else``: the branch that applies must hold as well."""
+    condition = schema.get("if")
+    if not isinstance(condition, Mapping):
+        return
+    try:
+        validate_schema(document, cast(Mapping[str, object], condition), path=path, root=root)
+        branch = schema.get("then")
+    except SchemaError:
+        branch = schema.get("else")
+    if isinstance(branch, Mapping):
+        validate_schema(document, cast(Mapping[str, object], branch), path=path, root=root)
 
 
 def _check_type(document: object, type_name: object, path: str) -> None:
@@ -156,6 +173,8 @@ def _check_object(
         if not isinstance(key, str):
             raise SchemaError(f"{path}: non-string key")
         child: object | None = defined.get(key)
+        if child is False:
+            raise SchemaError(f"{path}: {key} is not allowed here")
         if child is None:
             if additional is False:
                 raise SchemaError(f"{path}: unexpected {key}")
