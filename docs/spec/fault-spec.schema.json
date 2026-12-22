@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://coperceive.dev/spec/fault-spec.schema.json",
+  "title": "coperceive fault spec",
+  "description": "The perturbation (fault) spec as coperceive records it in `perturbation.json`, in `run.json` `provenance.perturbation` and in `perturbed/<scene>/frames.json`. A version 1 object is the flat object of the eight fields below, with `null` for a field that is off, and carries no `format` or `format_version`. A version 2 object is the same eight fields plus `format`, `format_version` 2 and `agents`: faults for named agents. The three version 2 keys appear together or not at all, and coperceive writes them only when the spec has at least one per-agent fault, so a spec without one is always a version 1 object. `agents` is keyed by agent id and each sensor mapping by sensor id. Lengths are metres, angles degrees, times milliseconds, probabilities fractions in [0, 1]. Coperceive leaves out a per-agent value of zero, because zero is the same as not setting it. The definitions (frames, rotation order, signs, random streams) are in `docs/spec/perturbations.md`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "seed",
+    "latency_frames",
+    "latency_ms",
+    "packet_loss",
+    "pose_noise_xy",
+    "pose_noise_yaw",
+    "max_agents",
+    "agent_dropout"
+  ],
+  "dependentRequired": {
+    "format": ["format_version", "agents"],
+    "format_version": ["format", "agents"],
+    "agents": ["format", "format_version"]
+  },
+  "properties": {
+    "format": {"const": "coperceive-fault-spec"},
+    "format_version": {"const": 2},
+    "seed": {"type": "integer", "minimum": 0},
+    "latency_frames": {"type": ["integer", "null"], "minimum": 0},
+    "latency_ms": {"type": ["number", "null"], "minimum": 0},
+    "packet_loss": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+    "pose_noise_xy": {"type": ["number", "null"], "minimum": 0},
+    "pose_noise_yaw": {"type": ["number", "null"], "minimum": 0},
+    "max_agents": {"type": ["integer", "null"], "minimum": 1},
+    "agent_dropout": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+    "agents": {
+      "description": "Keyed by agent id. An id is a non-empty string; coperceive refuses an empty one when it reads a spec.",
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {"$ref": "#/$defs/agent"}
+    }
+  },
+  "$defs": {
+    "agent": {
+      "description": "Faults of one agent that is not the ego. At least one key.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "pose_offset_x": {"type": "number"},
+        "pose_offset_y": {"type": "number"},
+        "pose_offset_z": {"type": "number"},
+        "pose_offset_yaw": {"type": "number"},
+        "time_offset_ms": {"type": "number", "minimum": 0},
+        "sensor_dropout": {
+          "description": "Keyed by sensor id, a non-empty string. The value is the probability that the sensor's data is left out of a frame.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}
+        },
+        "lidar_calibration": {
+          "description": "Keyed by the id of a LiDAR sensor, a non-empty string.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {"$ref": "#/$defs/calibration"}
+        }
+      }
+    },
+    "calibration": {
+      "description": "A rigid LiDAR calibration error: `offset` plus `drift_per_s` times the seconds since the agent's first pose in the scene.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "offset": {"$ref": "#/$defs/six"},
+        "drift_per_s": {"$ref": "#/$defs/six"}
+      }
+    },
+    "six": {
+      "description": "x, y, z in metres (per second for a drift) and roll, pitch, yaw in degrees (per second for a drift). A key left out is zero.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "x": {"type": "number"},
+        "y": {"type": "number"},
+        "z": {"type": "number"},
+        "roll": {"type": "number"},
+        "pitch": {"type": "number"},
+        "yaw": {"type": "number"}
+      }
+    }
+  }
+}

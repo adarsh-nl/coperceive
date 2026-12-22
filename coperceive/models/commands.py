@@ -169,7 +169,10 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     run.add_argument(
         "--perturb",
         default=None,
-        help="Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7.",
+        help=(
+            "Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7, or one "
+            "JSON object (needed for per-agent faults; see the Perturbations page of the docs)."
+        ),
     )
     run.add_argument(
         "--staging-seconds",
@@ -212,7 +215,14 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     )
     perturb.add_argument("--scenes", required=True, help="Directory of schema 1 scenes.")
     perturb.add_argument("--scene", required=True, help="Scene id.")
-    perturb.add_argument("--perturb", required=True, help="Perturbation spec.")
+    perturb.add_argument(
+        "--perturb",
+        required=True,
+        help=(
+            "Perturbation spec: key=value pairs, or one JSON object (needed for per-agent "
+            "faults; see the Perturbations page of the docs)."
+        ),
+    )
     perturb.add_argument(
         "--out", required=True, help="Directory for perturbation.json and frames.json."
     )
