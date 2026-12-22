@@ -129,6 +129,33 @@ After **Submit job**, **Job watch** (`JobWatch.tsx`) opens inline and polls `squ
   - Copies only `run.json` and per-scene `boxes.parquet`, `metrics.json`, and `matches.parquet` over SSH (capped at `512 MiB`).
   - For a custom pipeline (`predictions.jsonl`), the plan does not record which dataset it ran on: open that dataset in **Datasets** first so **Open predictions** can import `predictions.jsonl` into `<output_dir>/viewer-predictions` on the cluster before streaming. On success, shows `"Opened the viewer on run <run_id>."`
 
+### Notifications when a job ends
+
+From v0.2, **Settings → General → Notify me when a cluster job finishes** (off by default) shows a system notification when a cluster job that the app is watching finishes, fails or is cancelled.
+
+**It only works while Coperceive is open, and only for a job whose view you opened in this session and left open:**
+
+- a run, from **Submit job** until you build another plan in **New evaluation** or submit the same plan again (its **Job watch** panel is what watches it, and it watches one job at a time);
+- a prepare job, while the dataset you submitted it from stays open in **Datasets**.
+
+A job from an earlier session, or one you only see in **Run history**, is not announced. A job can also end unannounced when the scheduler could not report its state: a run whose state was unknown right after the submit and that had ended by the next read, or a prepare job whose state reads as unknown (the dataset view then says it ended `unknown` and stops reading it). The app adds no checks on the cluster for this: it uses the state those two views read anyway (every 10 s and every 5 s). Nothing runs when the app is closed.
+
+What you get:
+
+- One notification per job, titled `Coperceive`: `Job <job_id>: finished`, `Job <job_id>: cancelled`, or `Job <job_id>: failed. Open the job in Coperceive to see its error output.` A prepare job is named `Preparation of <DATASET · split> (job <job_id>)`, and its failure reads `… failed. Check the job log on the cluster, then prepare again.`
+- Nothing for a job that had already ended when the app first saw it, and nothing twice: not when two views show the same job, and not after a restart.
+- The text holds the job's name and its state only. It is put together from the job number, the dataset's adapter name, the split folder's name and fixed sentences, so it holds no folder, server name or user name. The notification is handed to your own system; nothing is sent over the network.
+- The messages inside the app (the job panel's state, `"<DATASET · split>: preparation finished, <N> scenes ready."`) appear as before.
+- **Clicking the notification** brings Coperceive forward at that job: the **Evaluation** tab with the job's panel, or the dataset. This depends on your system telling the app about the click. Windows does so only while the notification is still on screen, not from the notification list; where the system says nothing, you get the system's own behaviour and can open the job from the HPC workspace.
+
+**Allowing notifications.** Coperceive does not show a permission dialog of its own on macOS, Windows or Linux; whether a notification appears is decided by the system's settings:
+
+- **macOS:** System Settings → Notifications → Coperceive. The system may ask you the first time a notification arrives.
+- **Windows:** Settings → System → Notifications, and Coperceive in the list of apps.
+- **Linux:** your desktop's notification settings. A notification service must be running, as it is on the common desktops; without one nothing is shown and the app carries on.
+
+A focus or do-not-disturb mode hides notifications on every system. If the setting is on and nothing appears, check these first; the job's own view in the app always shows how it ended.
+
 ---
 
 ## 6. Run history

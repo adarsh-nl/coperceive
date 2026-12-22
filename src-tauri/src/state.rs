@@ -440,6 +440,11 @@ pub struct AppPersistentState {
     #[serde(default = "default_true")]
     pub open_first_ready_scene: bool,
 
+    /// Settings → General → "Notify me when a cluster job finishes": a native
+    /// notification when a job the app is watching ends. Off by default.
+    #[serde(default)]
+    pub notify_job_finished: bool,
+
     /// Cap of the local cache of sweeps and images read over SSH (Settings →
     /// "Viewing cache"). 2 GB by default.
     #[serde(default = "default_remote_view_cache_bytes")]
@@ -772,6 +777,9 @@ pub fn apply_state_patch(
         if let Some(open_first) = val.get("open_first_ready_scene").and_then(|v| v.as_bool()) {
             persistent.open_first_ready_scene = open_first;
         }
+        if let Some(notify) = val.get("notify_job_finished").and_then(|v| v.as_bool()) {
+            persistent.notify_job_finished = notify;
+        }
         if let Some(win) = val.get("window_state") {
             if let Ok(ws) = serde_json::from_value::<WindowState>(win.clone()) {
                 persistent.window_state = Some(ws);
@@ -918,6 +926,7 @@ impl Default for AppPersistentState {
             last_cluster_datasets: HashMap::new(),
             last_cluster_profile: None,
             open_first_ready_scene: true,
+            notify_job_finished: false,
             remote_view_cache_bytes: DEFAULT_REMOTE_VIEW_CACHE_BYTES,
             dataset_grouping: default_dataset_grouping(),
             camera_strip: default_camera_strip(),
@@ -1333,6 +1342,7 @@ pub mod tests {
             last_cluster_datasets: HashMap::from([("p".into(), serde_json::json!({"path": "/d/opv2v/test"}))]),
             last_cluster_profile: Some("p".into()),
             open_first_ready_scene: false,
+            notify_job_finished: true,
             remote_view_cache_bytes: 512 * 1024 * 1024,
             dataset_grouping: "day".into(),
             camera_strip: "agent".into(),
@@ -1881,6 +1891,7 @@ pub mod tests {
             serde_json::json!({ "last_data_root": "/tmp/evil" }),
             serde_json::json!({ "auto_next_scene": true }),
             serde_json::json!({ "open_first_ready_scene": false }),
+            serde_json::json!({ "notify_job_finished": true }),
         ] {
             assert!(
                 apply_state_patch(&mut s, &forbidden, StatePatchScope::ViewerOnly).is_err(),
@@ -1897,6 +1908,42 @@ pub mod tests {
         .expect("full scope should apply");
         assert!(!s.reopen_last_session);
         assert!(s.auto_next_scene);
+    }
+
+    /// The job notification setting is opt-in: off in `Default`, off for a state file
+    /// written before the setting existed, and changed only by a boolean from the main
+    /// window.
+    #[test]
+    fn job_notifications_are_off_until_the_main_window_turns_them_on() {
+        let mut s = AppPersistentState::default();
+        assert!(!s.notify_job_finished, "opt-in: off by default");
+
+        let mut json = serde_json::to_value(&s).expect("serialize");
+        assert_eq!(json["notify_job_finished"], false);
+        json.as_object_mut()
+            .expect("the state is a JSON object")
+            .remove("notify_job_finished");
+        let older: AppPersistentState = serde_json::from_value(json).expect("deserialize");
+        assert!(
+            !older.notify_job_finished,
+            "a file without the key loads with it off"
+        );
+
+        let on = serde_json::json!({ "notify_job_finished": true });
+        assert!(apply_state_patch(&mut s, &on, StatePatchScope::ViewerOnly).is_err());
+        assert!(
+            !s.notify_job_finished,
+            "the viewer window cannot turn it on"
+        );
+        apply_state_patch(
+            &mut s,
+            &serde_json::json!({ "notify_job_finished": "yes" }),
+            StatePatchScope::Full,
+        )
+        .expect("a value of the wrong type is ignored");
+        assert!(!s.notify_job_finished);
+        apply_state_patch(&mut s, &on, StatePatchScope::Full).expect("full scope applies");
+        assert!(s.notify_job_finished);
     }
 
     /// Release-sync guard: the v0.1.2 streaming settings are written from the main

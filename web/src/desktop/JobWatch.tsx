@@ -32,6 +32,7 @@ import {
   type PredictionSourceCount,
 } from "./runPlan";
 import { errorText } from "./errors";
+import { observeJob } from "./jobNotifications";
 
 const panel = {
   marginTop: "0.75rem",
@@ -104,6 +105,7 @@ export default function JobWatch({
   const [opening, setOpening] = useState(false);
   const [opened, setOpened] = useState("");
   const offsetRef = useRef(0);
+  const panelRef = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
   const shouldPollRef = useRef(true);
 
@@ -136,6 +138,31 @@ export default function JobWatch({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profileId, planId, initialOutcome.job_id]);
   shouldPollRef.current = status === null ? true : isJobActive(status.state);
+
+  // Settings → "Notify me when a cluster job finishes": every state this watch
+  // holds goes to the notifier, which announces the job's end once. The state
+  // at submit comes first, so a job is never announced on its first sight. A
+  // polled state counts only for the job it was read for: after a second
+  // submit of the same plan, `status` still holds the earlier job's last state
+  // until the first read of the new one.
+  const watchedState =
+    status && status.job_id === initialOutcome.job_id ? status.state : initialOutcome.state;
+  useEffect(() => {
+    observeJob(
+      {
+        profileId,
+        jobId: initialOutcome.job_id,
+        name: `Job ${initialOutcome.job_id}`,
+        failureSummary: "Open the job in Coperceive to see its error output.",
+        open: () => {
+          window.dispatchEvent(new CustomEvent("coperceive-open-evaluation"));
+          // Once the Evaluation tab is shown again; a hidden panel cannot be scrolled to.
+          window.requestAnimationFrame(() => panelRef.current?.scrollIntoView({ block: "nearest" }));
+        },
+      },
+      watchedState,
+    );
+  }, [profileId, initialOutcome.job_id, watchedState]);
 
   // Live predictions: one bounded read every 10 s while the job can still write.
   // metrics.json is written once at the end by contract, so only progress and
@@ -283,7 +310,7 @@ export default function JobWatch({
   const scoring = scoringSummary({ evaluate, state, exitCode: status?.exit_code, record: evaluation });
 
   return (
-    <div style={panel} aria-label="Job watch">
+    <div ref={panelRef} style={panel} aria-label="Job watch">
       <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
         <strong>Job {initialOutcome.job_id}</strong>
         <span>{label}</span>

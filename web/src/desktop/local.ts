@@ -68,6 +68,8 @@ export interface AppPersistentState {
   auto_next_scene?: boolean;
   /** Reopen last session on launch. */
   reopen_last_session?: boolean;
+  /** A native notification when a watched cluster job ends (default off). */
+  notify_job_finished?: boolean;
   /** User's loop toggle choice. */
   last_loop?: boolean;
   /** Dataset view "Group scenes": "none" (default), "state" or "day". */

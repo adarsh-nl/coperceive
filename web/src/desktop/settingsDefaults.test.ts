@@ -4,7 +4,7 @@ import test from "node:test";
 import { defaultNote, onOff, SETTINGS_DEFAULTS } from "./settingsDefaults.ts";
 
 test("each global section resets to the Rust state defaults (impl Default for AppPersistentState)", () => {
-  assert.deepEqual(SETTINGS_DEFAULTS.general, { reopen_last_session: true });
+  assert.deepEqual(SETTINGS_DEFAULTS.general, { reopen_last_session: true, notify_job_finished: false });
   assert.deepEqual(SETTINGS_DEFAULTS.viewer, {
     open_first_ready_scene: true,
     auto_next_scene: false,

@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from "react";
 import { CarlaMapsSettings } from "./CarlaMapsSettings";
 import { ClusterDatasetSettings } from "./ClusterDatasetSettings";
+import { JobNotificationSetting } from "./JobNotificationSetting";
 import { ModelRunSettings } from "./ModelRunSettings";
 import {
   getPersistentState,
@@ -145,6 +146,7 @@ export function DesktopPreferences() {
   const [autoUpdate, setAutoUpdate] = useState<boolean>(D.updates.auto_download_updates);
   const [autoNextScene, setAutoNextScene] = useState<boolean>(D.viewer.auto_next_scene);
   const [openFirstReady, setOpenFirstReady] = useState<boolean>(D.viewer.open_first_ready_scene);
+  const [generalResets, setGeneralResets] = useState(0);
   const [storageRoot, setStorageRoot] = useState<string>("");
   const [appVersion, setAppVersion] = useState<string | null>(null);
 
@@ -217,6 +219,7 @@ export function DesktopPreferences() {
   // write is refused on its own instead of failing the whole reset.
   const resetGeneral = () => {
     handleToggle(D.general.reopen_last_session);
+    setGeneralResets((count) => count + 1);
   };
 
   const resetViewer = () => {
@@ -250,6 +253,8 @@ export function DesktopPreferences() {
           description={`When unchecked, Coperceive starts at the Connect screen. ${defaultNote(onOff(D.general.reopen_last_session))}`}
           onChange={handleToggle}
         />
+        {/* Notifications are sent from the main window; the viewer window may not. */}
+        {isViewerWindow() ? null : <JobNotificationSetting resetCount={generalResets} />}
         {storageRoot && (
           <div
             style={{
