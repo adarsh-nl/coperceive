@@ -143,9 +143,12 @@ let submitAnswer: () => Promise<JobSubmitOutcome> = async () => {
         return checkedPlan;
       case "save_run_plan":
         return { ...checkedPlan, saved_path: "/data/results/plans/plan-1.json" };
-      case "preview_submission":
+      case "preview_submission": {
         renders += 1;
-        return previewNumber(renders);
+        // As the backend does, the preview names the node features the form asked for.
+        const options = args.options as { constraint?: string | null } | undefined;
+        return { ...previewNumber(renders), constraint: options?.constraint ?? null };
+      }
       case "submit_run_plan":
         return await submitAnswer();
       case "job_watch_status":
@@ -307,6 +310,49 @@ test("the job is submitted only from the dialog, with the hash of the script the
       "submitted with the options the script on screen was rendered with",
     );
     assert.match(document.body.textContent ?? "", /Submitted as job 4242/);
+  } finally {
+    await unmount();
+  }
+});
+
+test("the run's own node features are on the dialog's line and in the confirmed submission", async () => {
+  submitAnswer = async () => ({ job_id: "4242", state: "pending", queue_reason: "Priority", plan_id: "plan-1" });
+  const unmount = await panelWithJobScript();
+  try {
+    await click(button("Advanced"));
+    const field = document.querySelector<HTMLInputElement>("#submit-constraint");
+    assert.ok(field, "the Node features field is under Advanced");
+    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set;
+    assert.ok(setter);
+    await act(async () => {
+      setter.call(field, "feata|featb");
+      field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    assert.equal(buttons("Submit job…").length, 0, "the script rendered without the value is withdrawn");
+    await click(button("Generate submission script"));
+    await until("the job script for the new value", () => buttons("Submit job…").length === 1);
+    await click(button("Submit job…"));
+    const shown = dialog();
+    assert.ok(shown, "Submit job… opens the confirmation dialog");
+    assert.match(
+      shown.textContent ?? "",
+      /GPU: no GPU requested · node features: feata\|featb · coperceive-run-plan-1/,
+    );
+    assert.equal(document.activeElement?.textContent, "Cancel");
+    const confirm = Array.from(shown.querySelectorAll("button")).find((item) => item.textContent === "Submit job");
+    assert.ok(confirm, "the confirm button names the action");
+    await click(confirm);
+    await until("the dialog to close", () => dialog() === null);
+
+    assert.equal(submits().length, 1);
+    const rendered = calls.filter((call) => call.command === "preview_submission").at(-1);
+    assert.deepEqual(
+      submits()[0].args.options,
+      { walltime: "00:20:00", cpus_per_task: null, account: null, qos: null, gres: "", constraint: "feata|featb" },
+      "the node features go with the confirmed submission",
+    );
+    assert.deepEqual(submits()[0].args.options, rendered?.args.options, "as the script on screen was rendered");
+    assert.equal(submits()[0].args.previewHash, previewNumber(2).preview_hash);
   } finally {
     await unmount();
   }
