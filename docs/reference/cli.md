@@ -510,7 +510,7 @@ options:
 
 ```text
 usage: coperceive eval run [-h] --root ROOT [--predictions PREDICTIONS] [--config CONFIG]
-       [--protocol {default,legacy}] [--preset ID] [--scenes SCENES] run_id
+       [--protocol {default,legacy}] [--preset ID] [--strict-requirements] [--scenes SCENES] run_id
 
 positional arguments:
   run_id
@@ -528,7 +528,13 @@ options:
   --preset ID  Score under a built-in evaluation preset: a named, locked rule set that
                         fixes every config key and is recorded with the result. `coperceive eval
                         presets list` prints the ids. A --config or --protocol that says something
-                        else is refused.
+                        else is refused. Each requirement the preset declares (dataset, split,
+                        classes, noise, lowest prediction score) is compared with what run.json
+                        records and reported as matches, contradicts or not reported.
+  --strict-requirements
+                        With --preset: stop before scoring, exit 1, when run.json contradicts a
+                        requirement the preset declares. Without it a contradiction is a warning.
+                        A requirement the run does not report is never an error.
   --scenes SCENES  Comma-separated scene ids. Default: all.
 ```
 
@@ -726,8 +732,8 @@ options:
 usage: coperceive model run [-h] [--manifest MANIFEST] --scenes SCENES --out OUT --run-id RUN_ID
        [--model MODEL] [--agents AGENTS] [--source SOURCE] [--scene-ids SCENE_IDS] [--raw-root
        RAW_ROOT] [--media-root MEDIA_ROOT] [--artifacts ARTIFACTS] [--no-auto-dependencies]
-       [--option K=V] [--protocol {default,legacy}] [--evaluate] [--eval-config PATH]
-       [--plugin-python PATH] [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT]
+       [--option K=V] [--protocol {default,legacy}] [--evaluate] [--eval-config PATH] [--eval-preset
+       ID] [--plugin-python PATH] [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT]
        [--no-cache] [--hash-inputs] [--work WORK] [--force] [--perturb PERTURB] [--staging-seconds
        STAGING_SECONDS] [--slurm] [--submit] [--slurm-python SLURM_PYTHON] [--slurm-partition
        SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint SLURM_CONSTRAINT]
@@ -765,6 +771,11 @@ options:
                         its code.
   --eval-config PATH  Evaluation config YAML for --evaluate (as eval run --config). Default: the
                         spec.
+  --eval-preset ID  Built-in evaluation preset for --evaluate (as eval run --preset): a named,
+                        locked rule set recorded with the result. `coperceive eval presets list`
+                        prints the ids. Refused without --evaluate, and with a --protocol or
+                        --eval-config that says something else. With --slurm the job's scoring
+                        step gets --preset ID.
   --plugin-python PATH  The plugin's interpreter (full path to its python) instead of the
                         manifest's environment; checked before anything runs, passed to a Slurm
                         job as given.
@@ -1116,9 +1127,10 @@ usage: coperceive robustness sweep [-h] [--manifest MANIFEST] [--model MODEL] --
        [--scene-ids SCENE_IDS] --out OUT [--run-id RUN_ID] [--agents AGENTS] [--source SOURCE]
        [--raw-root RAW_ROOT] [--media-root MEDIA_ROOT] [--option K=V] [--frame-timeout
        FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT] [--no-cache] [--hash-inputs] [--work WORK]
-       [--force] [--config [NAME=]FILE] [--max-cells MAX_CELLS] [--slurm] [--slurm-python
-       SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-logs SLURM_LOGS] [--slurm-results
-       SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition [plugin]
+       [--force] [--config [NAME=]FILE] [--preset ID] [--max-cells MAX_CELLS] [--slurm]
+       [--slurm-python SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-logs SLURM_LOGS]
+       [--slurm-results SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition
+       [plugin]
 
 positional arguments:
   definition            Sweep definition: a YAML or JSON file path, or the YAML itself when it is
@@ -1148,6 +1160,10 @@ options:
   --force  Re-emit every cell even when its run exists, reusing the per-scene cache.
   --config [NAME=]FILE  Evaluation config YAML; repeatable. Without a name the file stem is used;
                         default: the eval spec's default config, recorded as 'default'.
+  --preset ID  Score every cell under a built-in evaluation preset (as eval run --preset)
+                        and record its id and hash in sweep.json. `coperceive eval presets list`
+                        prints the ids. Not together with --config: a preset locks every key of
+                        the config.
   --max-cells MAX_CELLS
                         Refuse a sweep with more runs than this; default 64.
   --slurm  Emit one sbatch per cell under <out>/.slurm/ and print it; run nothing.
