@@ -50,6 +50,8 @@ import {
   pluginPythonProblem,
   planSummary,
   jobStateLabel,
+  submissionSummary,
+  submitOptionsFromForm,
   validateArgumentForm,
   type ArgumentForm,
   type JobSubmitOutcome,
@@ -198,6 +200,7 @@ export default function NewEvaluation() {
   const [submitWalltime, setSubmitWalltime] = useState("");
   const [submitCpus, setSubmitCpus] = useState("");
   const [submitGres, setSubmitGres] = useState("");
+  const [submitConstraint, setSubmitConstraint] = useState("");
   const [submitPreview, setSubmitPreview] = useState<SubmissionPreview | null>(null);
   const [submitConfirmed, setSubmitConfirmed] = useState(false);
   const [submitBusy, setSubmitBusy] = useState<"preview" | "submit" | null>(null);
@@ -241,10 +244,19 @@ export default function NewEvaluation() {
     })();
   }, []);
 
-  // Test-only: seeded servers and pipelines, as the screenshot tests have no cluster.
+  // Test-only: seeded servers and pipelines, as the screenshot tests have no cluster. A seed
+  // may also carry a saved plan and a generated script, which only a cluster gives, so that
+  // the browser tests reach the Submit this run card.
   useEffect(() => {
     const handleSeed = (event: Event) => {
-      const detail = (event as CustomEvent<{ profiles?: ServerEntry[]; pipelines?: PipelineEntry[] }>).detail;
+      const detail = (
+        event as CustomEvent<{
+          profiles?: ServerEntry[];
+          pipelines?: PipelineEntry[];
+          plan?: RunPlan;
+          preview?: SubmissionPreview;
+        }>
+      ).detail;
       if (!detail?.profiles) return;
       seeded.current = true;
       setProfiles(detail.profiles);
@@ -252,6 +264,8 @@ export default function NewEvaluation() {
       setPipelines(detail.pipelines ?? []);
       setError("");
       if (detail.pipelines?.[0]) selectPipeline(detail.pipelines[0]);
+      if (detail.plan) setPlan(detail.plan);
+      if (detail.preview) setSubmitPreview(detail.preview);
     };
     window.addEventListener("coperceive-test-evaluation-seed", handleSeed);
     return () => window.removeEventListener("coperceive-test-evaluation-seed", handleSeed);
@@ -340,16 +354,17 @@ export default function NewEvaluation() {
     setEnvironment((current) => ({ ...current, ...patch }));
   };
 
-  const submitOptions = (): SubmitOptions => ({
-    walltime: submitWalltime.trim(),
-    cpus_per_task: submitCpus.trim() ? Number(submitCpus.trim()) : null,
-    account: null,
-    qos: null,
-    gres: submitGres,
-  });
+  const submitOptions = (): SubmitOptions =>
+    submitOptionsFromForm({
+      walltime: submitWalltime,
+      cpus: submitCpus,
+      gres: submitGres,
+      constraint: submitConstraint,
+    });
 
   useEffect(() => {
     setSubmitGres(plan?.gres ?? "");
+    setSubmitConstraint("");
     setSubmitWalltime(defaultWalltime(plan));
   }, [plan]);
 
@@ -1108,7 +1123,7 @@ export default function NewEvaluation() {
                 {showSubmitAdvanced ? "Hide advanced" : "Advanced"}
               </button>
               {showSubmitAdvanced ? (
-                <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.5rem" }}>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "0.5rem" }}>
                   <div style={{ flex: 1 }}>
                     <label style={labelStyle} htmlFor="submit-walltime">
                       Walltime
@@ -1170,6 +1185,30 @@ export default function NewEvaluation() {
                       </p>
                     ) : null}
                   </div>
+                  <div style={{ flex: "1 1 100%" }}>
+                    <label style={labelStyle} htmlFor="submit-constraint">
+                      Node features
+                    </label>
+                    <IdentifierInput
+                      id="submit-constraint"
+                      style={input}
+                      value={submitConstraint}
+                      placeholder="the model's own setting"
+                      aria-describedby="submit-constraint-help"
+                      onChange={(event) => {
+                        setSubmitConstraint(event.target.value);
+                        invalidateSubmitPreview();
+                      }}
+                    />
+                    <p
+                      id="submit-constraint-help"
+                      style={{ margin: "0.25rem 0 0", color: "var(--text-subtle)", fontSize: "0.72rem" }}
+                    >
+                      Optional. Feature names of the nodes this run may use, joined by &amp; (all
+                      of them) or | (any of them), for example feata|featb. Leave it empty to keep
+                      the model&apos;s own setting.
+                    </p>
+                  </div>
                 </div>
               ) : null}
               <div style={{ marginTop: "0.6rem" }}>
@@ -1190,9 +1229,7 @@ export default function NewEvaluation() {
               {submitPreview ? (
                 <div style={{ marginTop: "0.6rem" }}>
                   <div style={{ fontSize: "0.78rem", color: "var(--text)" }}>
-                    Partition {submitPreview.partition} · walltime {submitPreview.walltime} · GPU:{" "}
-                    {submitPreview.gres && submitPreview.gres.trim() ? submitPreview.gres : "no GPU requested"}{" "}
-                    · {submitPreview.job_name}
+                    {submissionSummary(submitPreview)}
                   </div>
                   <pre
                     aria-label="Submission job script"

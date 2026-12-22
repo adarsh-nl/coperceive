@@ -77,25 +77,33 @@ export function initialSampleIndex(
     targetTs = Math.round(init.last_timestamp_ns / 1000);
   }
   if (typeof targetTs === "number") {
-    const exact = timesUs.indexOf(targetTs);
-    if (exact >= 0) {
-      return exact;
-    }
-    let bestIdx = 0;
-    let bestDiff = Math.abs(timesUs[0] - targetTs);
-    for (let i = 1; i < timesUs.length; i += 1) {
-      const diff = Math.abs(timesUs[i] - targetTs);
-      if (diff < bestDiff) {
-        bestDiff = diff;
-        bestIdx = i;
-      }
-    }
-    return bestIdx;
+    return nearestSampleIndex(timesUs, targetTs);
   }
   if (typeof init.last_sample_index === "number") {
     return Math.max(0, Math.min(init.last_sample_index, timesUs.length - 1));
   }
   return 0;
+}
+
+/**
+ * The index of the sample at `targetUs`, else of the nearest sample; of two equally near
+ * samples, the one listed first. 0 for a scene without samples.
+ */
+export function nearestSampleIndex(timesUs: readonly number[], targetUs: number): number {
+  const exact = timesUs.indexOf(targetUs);
+  if (exact >= 0) {
+    return exact;
+  }
+  let bestIdx = 0;
+  let bestDiff = Math.abs(timesUs[0] - targetUs);
+  for (let i = 1; i < timesUs.length; i += 1) {
+    const diff = Math.abs(timesUs[i] - targetUs);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
 }
 
 /**
