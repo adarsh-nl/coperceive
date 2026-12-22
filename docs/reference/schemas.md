@@ -7,6 +7,7 @@ These files are the machine-readable contracts next to the reference pages. They
 | Agent disagreement | [disagreement.schema.json](../spec/disagreement.schema.json) |
 | Annotation patch | [annotation-patch.schema.json](../spec/annotation-patch.schema.json) |
 | Cluster profile | [cluster-profile.schema.json](../spec/cluster-profile.schema.json) |
+| Dataset statistics | [dataset-stats.schema.json](../spec/dataset-stats.schema.json) |
 | Run comparison | [compare.schema.json](../spec/compare.schema.json) |
 | Failure ranking (version 1) with groups and named lists (version 2) | [failures.schema.json](../spec/failures.schema.json) |
 | Fault spec (perturbations) | [fault-spec.schema.json](../spec/fault-spec.schema.json) |
@@ -21,6 +22,7 @@ These files are the machine-readable contracts next to the reference pages. They
 
 - [Agent disagreement](../guides/agent-disagreement.md)
 - [Annotation patches](../guides/annotation-patches.md)
+- [Dataset statistics](../guides/compare-datasets.md)
 - [Pipeline output](../spec/pipeline-output.md)
 - [Repro card](../spec/repro-card.md)
 - [Perturbations](../spec/perturbations.md)
