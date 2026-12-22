@@ -363,7 +363,9 @@ def test_the_budget_stops_capture_at_a_frame_boundary_and_the_run_goes_on(
     assert (entry["status"], entry["reason"], entry["frames"]) == ("partial", block["reason"], 2)
     assert report.features is not None
     assert report.features.startswith("feature capture partial: 2 frames, ")
-    assert report.features.endswith("Raise --capture-max-bytes to keep more.")
+    # What the user can do: a larger budget alone would skip the scene, which is complete now.
+    advice = " To keep more, raise --capture-max-bytes and run the scenes again with --force."
+    assert report.features.endswith(advice)
     assert not (out / ".work" / "r1" / "artifacts").exists()
 
 

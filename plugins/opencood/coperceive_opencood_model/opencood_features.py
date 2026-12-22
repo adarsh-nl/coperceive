@@ -120,7 +120,7 @@ def grid_from_config(config: Any) -> dict[str, list[float]]:
         raise CaptureUnavailable("the engine keeps no checkpoint config to read the grid from")
     config = _mapping(config)
     args = _mapping(_mapping(config.get("fusion")).get("args"))
-    if "proj_first" in args and not args["proj_first"]:
+    if not args.get("proj_first", True):  # an absent key means true
         raise CaptureUnavailable(
             "the checkpoint config sets fusion.args.proj_first to false, so each agent's "
             "features are in its own frame, which this version does not place"
@@ -385,7 +385,7 @@ class CaptureSession:
             )
         except ValueError as exc:
             self._end("failed", str(exc))
-        except (TypeError, KeyError) as exc:
+        except Exception as exc:  # noqa: BLE001 - capture ends; the frame's boxes still go out
             self._end("failed", f"the frame's pose or planes are not usable ({exc})")
         else:
             needed = len(index) + len(planes)

@@ -398,6 +398,29 @@ def test_a_frame_whose_rows_cannot_be_matched_to_agents_ends_capture(tmp_path: P
     assert _hook_counts(model)["fusion_net"] == 0
 
 
+class _BrokenPose(dict[str, float]):
+    """A pose whose lookup fails in a way the capture code has no name for."""
+
+    def __getitem__(self, key: str) -> float:
+        raise RuntimeError(f"no {key} here")
+
+
+def test_an_error_nobody_planned_for_ends_capture_and_never_the_frame(tmp_path: Path) -> None:
+    model = fakes.PointPillarCoBEVT()
+    session = features.CaptureSession(_quiet)
+    session.configure(_configure(tmp_path, 100_000), fakes.FakeEngine(model), "m")
+    session.begin()
+    model(fakes.features_for(2, 0))
+    session.finish_frame(0, ["a", "b"], "a", _BrokenPose())  # returns: the boxes still go out
+    state = session.result_fields()["capture"]["features"]
+    assert state == {
+        "state": "failed",
+        "reason": "the frame's pose or planes are not usable (no qw here)",
+    }
+    assert list((tmp_path / "artifacts" / "m" / "features" / "coop").iterdir()) == []
+    assert _hook_counts(model)["fusion_net"] == 0
+
+
 # -- the worker's messages -------------------------------------------------------------------
 
 MODEL = "cobevt-lidar-v2xset"

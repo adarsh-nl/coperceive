@@ -562,5 +562,7 @@ def describe(block: Mapping[str, object], *, budget_reached: bool = False) -> st
     kept = f"{block.get('frames')} frames, {block.get('bytes')} bytes"
     if status == "complete":
         return f"feature capture complete: {kept}"
-    advice = " Raise --capture-max-bytes to keep more." if budget_reached else ""
+    advice = ""
+    if budget_reached:  # the scenes that ran are complete now: only --force runs them again
+        advice = " To keep more, raise --capture-max-bytes and run the scenes again with --force."
     return f"feature capture partial: {kept} kept; {reason}.{advice}"
