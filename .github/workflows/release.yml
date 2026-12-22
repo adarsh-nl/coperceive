@@ -505,6 +505,11 @@ jobs:
           if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
             TAG_NAME="v$(python3 -c "import tomllib; f = open('pyproject.toml', 'rb'); print(tomllib.load(f)['project']['version'])")"
           fi
+          echo "Extracting release notes from CHANGELOG.md for ${TAG_NAME}..."
+          RELEASE_NOTES="$(python3 scripts/desktop/extract_release_notes.py \
+            --changelog CHANGELOG.md \
+            --tag "${TAG_NAME}" \
+            --repo "${GITHUB_REPOSITORY}")"
           echo "Writing latest.json for release tag ${TAG_NAME}..."
           python3 scripts/desktop/write_latest_json.py \
             --conf src-tauri/tauri.conf.json \
@@ -512,6 +517,7 @@ jobs:
             --assets release-assets \
             --repo "${GITHUB_REPOSITORY}" \
             --out release-assets/latest.json \
+            --notes "${RELEASE_NOTES}" \
             --require-all
           cat release-assets/latest.json
       - name: Install minisign and verify updater signatures

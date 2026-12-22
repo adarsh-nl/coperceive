@@ -11,7 +11,7 @@ import {
   showLibrary,
   type DesktopUpdateCheckResult,
 } from "./local";
-import { parseUpdateManifest } from "./updateManifest";
+import { parseSafeNoteSegments, parseUpdateManifest } from "./updateManifest";
 import { errorText } from "./errors";
 
 const DEFAULT_ENDPOINT =
@@ -471,7 +471,19 @@ export function UpdateCard({ updater: u }: { updater: Updater }) {
         {u.showNotes ? (
           <div className="update-notes" id="update-notes" role="dialog" aria-label="What's new" ref={notesRef}>
             <strong>coperceive {u.update.version}</strong>
-            <p>{u.update.notes || "No release notes were published with this update."}</p>
+            <p style={{ whiteSpace: "pre-wrap" }}>
+              {u.update.notes
+                ? parseSafeNoteSegments(u.update.notes).map((seg, idx) =>
+                    seg.kind === "link" ? (
+                      <a key={idx} href={seg.href} target="_blank" rel="noopener noreferrer">
+                        {seg.label}
+                      </a>
+                    ) : (
+                      <span key={idx}>{seg.text}</span>
+                    ),
+                  )
+                : "No release notes were published with this update."}
+            </p>
           </div>
         ) : null}
       </section>
