@@ -8,5 +8,6 @@ Short task pages. Each one links to the longer note that already lived in the re
 - [Evaluate a model on the HPC from the app](evaluate-on-hpc.md)
 - [Robustness sweeps](robustness.md)
 - [Run a model](run-a-model.md)
+- [Train a model](train-a-model.md)
 - [Result bundles](bundles.md)
 - [Search scenes](search-scenes.md)

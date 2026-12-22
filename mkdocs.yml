@@ -76,6 +76,7 @@ nav:
       - Evaluate a model on the HPC from the app: guides/evaluate-on-hpc.md
       - Robustness sweeps: guides/robustness.md
       - Run a model: guides/run-a-model.md
+      - Train a model: guides/train-a-model.md
       - Result bundles: guides/bundles.md
       - Search scenes: guides/search-scenes.md
       - Longer notes:

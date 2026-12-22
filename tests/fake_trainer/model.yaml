@@ -1,0 +1,38 @@
+# The fake training plugin of the tests (tests/test_model_train*.py). Invented for them: it
+# imitates no real project. Its entry, trainer.py, writes the log lines and checkpoint files
+# the `train` block below describes and trains nothing.
+spec_version: 1
+name: faketrain
+version: "0.0.1"
+licence:
+  notice: "fixture, no licence"
+environment:
+  current: true
+models:
+  default:
+    description: a counter that pretends to be trained
+    inputs:
+      modalities: [lidar]
+      frames: single
+    outputs:
+      categories: [car]
+      score_note: none
+      sources:
+        single: fake
+    resources:
+      gpu: false
+      seconds_per_sample: 0.01
+    options:
+      mode: {type: str, default: "", description: a fault to inject (tests only)}
+commands:
+  batch: ["{python}", "{plugin_dir}/trainer.py", "--no-batch-mode"]
+train:
+  command: ["{python}", "{plugin_dir}/trainer.py", "--model", "{model}", "--mode", "{option:mode}"]
+  needs: [config, train_root, validate_root]
+  overrides: [schedule]
+  resources:
+    gpu: true
+    cpus: 2
+    memory_gb: 3
+  writes:
+    checkpoints: "ckpt-{epoch}.bin"
