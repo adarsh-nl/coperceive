@@ -43,6 +43,7 @@ pub(crate) fn write_executable_atomically(
         .and_then(|value| value.to_str())
         .unwrap_or("script");
     let staging = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    // spawn-guard: allowed (test-only unix helper writing executable scripts atomically)
     let mut writer = Command::new("/bin/sh")
         .args(["-c", "/bin/cat > \"$1\" && /bin/chmod 755 \"$1\"", "sh"])
         .arg(&staging)

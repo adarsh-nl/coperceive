@@ -13,11 +13,11 @@ pub fn apply_viewer_window_chrome<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
 pub fn create_command(bin: &str) -> std::process::Command {
     if bin.ends_with(".sh") {
         let sh_bin = find_sh();
-        let mut cmd = std::process::Command::new(sh_bin);
+        let mut cmd = super::console_command(sh_bin);
         cmd.arg(bin);
         return cmd;
     }
-    std::process::Command::new(bin)
+    super::console_command(bin)
 }
 
 fn find_sh() -> String {
@@ -28,7 +28,7 @@ fn find_sh() -> String {
         r"C:\Program Files\Git\usr\bin\sh.exe",
         r"C:\Program Files (x86)\Git\bin\sh.exe",
     ] {
-        if let Ok(status) = std::process::Command::new(candidate).arg("-c").arg("exit 0").status() {
+        if let Ok(status) = super::console_command(candidate).arg("-c").arg("exit 0").status() {
             if status.success() {
                 return candidate.to_string();
             }
@@ -38,7 +38,7 @@ fn find_sh() -> String {
 }
 
 pub fn reveal_path(path: &Path) -> Result<(), String> {
-    std::process::Command::new("explorer")
+    super::console_command("explorer")
         .arg(format!("/select,{}", path.display()))
         .spawn()
         .map_err(|e| format!("Failed to reveal in Explorer: {e}"))?;
@@ -61,7 +61,7 @@ pub fn handle_fatal_error(err_msg: &str) {
 }
 
 pub fn copy_to_clipboard(text: &str) -> bool {
-    if let Ok(mut child) = std::process::Command::new("clip")
+    if let Ok(mut child) = super::console_command("clip")
         .stdin(std::process::Stdio::piped())
         .spawn()
     {
@@ -78,7 +78,7 @@ pub fn copy_to_clipboard(text: &str) -> bool {
 }
 
 pub fn terminate_process(pid: u32) -> Result<(), String> {
-    let _ = std::process::Command::new("taskkill")
+    let _ = super::console_command("taskkill")
         .args(["/PID", &pid.to_string(), "/F"])
         .status();
     Ok(())
@@ -152,9 +152,7 @@ pub fn resume_process(pid: u32) -> Result<(), String> {
 /// waits for it, often on the event-loop thread, and a console window for it must never
 /// have to be activated while the app's own window holds the foreground.
 fn icacls_command() -> std::process::Command {
-    let mut cmd = std::process::Command::new("icacls");
-    super::hide_console_window(&mut cmd);
-    cmd
+    super::console_command("icacls")
 }
 
 /// Restricts file ACLs to the current user only using `icacls`.
