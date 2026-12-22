@@ -153,6 +153,66 @@ def test_breakdown_tables_name_the_threshold_and_the_protocol() -> None:
     assert "protocol not recorded.}" in comparison_tex(_compare_document(None), _OPTIONS)
 
 
+_PRESET_A = {"id": "coperceive-default-v1", "sha256": "a" * 64}
+_PRESET_B = {"id": "opencood-style-v1", "sha256": "b" * 64}
+
+
+def _caption(text: str) -> str:
+    (line,) = [line for line in text.splitlines() if line.startswith("\\caption{")]
+    return line
+
+
+def test_metrics_caption_names_the_evaluation_preset_or_says_mixed() -> None:
+    """One preset over every scene is named; scenes that disagree, or name one only in part,
+    are "mixed presets" with the ids; results without a preset read as before."""
+    current = _with_config(criterion="iou_bev", ranking_scope="per_frame", gt_scope="ego_only")
+    second = {**current, "scene_id": "synth_002"}
+    plain = metrics_tex([current, second], _OPTIONS)
+    assert "preset" not in plain
+    # An explicit null (scored without --preset) is the same as no key at all.
+    assert metrics_tex([{**current, "preset": None}, second], _OPTIONS) == plain
+
+    def table(first: object, other: object) -> str:
+        documents = [{**current, "preset": first}, {**second, "preset": other}]
+        return metrics_tex(documents, _OPTIONS)
+
+    same = table(_PRESET_A, _PRESET_A)
+    assert _caption(same).endswith("; evaluation preset: coperceive-default-v1.}")
+    assert same.replace("; evaluation preset: coperceive-default-v1", "") == plain
+
+    mixed = table(_PRESET_A, _PRESET_B)
+    assert _caption(mixed).endswith("; mixed presets: coperceive-default-v1, opencood-style-v1.}")
+    partly = metrics_tex([{**current, "preset": _PRESET_A}, second], _OPTIONS)
+    assert _caption(partly).endswith("; mixed presets: coperceive-default-v1, none.}")
+    # One id under two hashes is not one preset: the start of each hash tells them apart.
+    hashes = _caption(table(_PRESET_A, {**_PRESET_A, "sha256": "c" * 64}))
+    assert "mixed presets: coperceive-default-v1 (sha256 aaaaaaaaaaaa), " in hashes
+    assert hashes.endswith("coperceive-default-v1 (sha256 cccccccccccc).}")
+
+
+def test_breakdown_tables_name_the_evaluation_preset_of_the_compared_runs() -> None:
+    protocol: dict[str, object] = {"label": "legacy (pooled, ego-only)", "criterion": "iou_bev"}
+    plain = comparison_tex(_compare_document(protocol), _OPTIONS)
+    assert "preset" not in plain
+
+    def with_presets(a: object, b: object) -> str:
+        document = _compare_document(protocol)
+        document["run_presets"] = [{"run": "a", "presets": [a]}, {"run": "b", "presets": [b]}]
+        return comparison_tex(document, _OPTIONS)
+
+    same = with_presets(_PRESET_A, _PRESET_A)
+    assert "protocol: legacy (pooled, ego-only); evaluation preset: coperceive-default-v1.}" in same
+    assert same.replace("; evaluation preset: coperceive-default-v1", "") == plain
+    mixed = with_presets(_PRESET_A, _PRESET_B)
+    assert "; mixed presets: coperceive-default-v1, opencood-style-v1.}" in mixed
+    assert "; mixed presets: coperceive-default-v1, none.}" in with_presets(_PRESET_A, None)
+    # A compare.json without the protocol object still names the presets it records.
+    document = _compare_document(None)
+    document["run_presets"] = [{"run": "a", "presets": [_PRESET_A]}]
+    unrecorded = comparison_tex(document, _OPTIONS)
+    assert "protocol not recorded; evaluation preset: coperceive-default-v1.}" in unrecorded
+
+
 def test_missing_inputs_are_plain_notes(tmp_path: Path) -> None:
     dest = tmp_path / "paper.zip"
     manifest = export_paper(

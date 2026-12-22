@@ -31,7 +31,7 @@ from coperceive.agent_palette import AGENT_COLOR_MODES, UNKNOWN_AGENT_COLOR_MODE
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.evaluate import read_metrics
 from coperceive.evaluation.predictions import PredictionError, check_run_id, check_scene_id
-from coperceive.evaluation.report import config_protocol_label, overlap_tag
+from coperceive.evaluation.report import config_protocol_label, overlap_tag, preset_reference
 from coperceive.plot import PredictionDraw
 
 FORMAT = "coperceive-paper-export"
@@ -359,7 +359,8 @@ def _metrics_protocol(documents: Sequence[Mapping[str, object]]) -> tuple[str, s
     """The AP label tag and the table caption for ``documents`` (eval-spec A.12).
 
     Every AP of the ``iou_bev`` criterion is a bird's-eye-view AP; the caption names
-    the protocol each scene was scored under, or every protocol when they differ.
+    the protocol each scene was scored under, or every protocol when they differ, and
+    then the evaluation preset the scenes record (:func:`_preset_note`).
     """
     criteria: list[object] = []
     labels: list[str] = []
@@ -383,7 +384,49 @@ def _metrics_protocol(documents: Sequence[Mapping[str, object]]) -> tuple[str, s
         protocol = f"protocol: {labels[0]}"
     else:
         protocol = "protocols differ between scenes: " + "; ".join(labels)
-    return tag, f"Metrics. {overlap}; {protocol}."
+    presets = _preset_note([document.get("preset") for document in documents])
+    return tag, f"Metrics. {overlap}; {protocol}{presets}."
+
+
+def _preset_note(recorded: Sequence[object]) -> str:
+    """What a caption says about the evaluation presets behind a table's numbers.
+
+    ``recorded`` holds one ``preset`` object (or null) per scene or run of the table.
+    Nothing when none names a preset, so a table of results scored without one reads as
+    before; ``; evaluation preset: <id>`` when all name the same one; otherwise
+    ``; mixed presets: <id>, <id>, none``, with the start of the hash beside an id that
+    appears under two hashes.
+    """
+    found: list[tuple[str, str] | None] = []
+    for item in recorded:
+        reference = preset_reference(item)
+        if reference not in found:
+            found.append(reference)
+    named = [item for item in found if item is not None]
+    if not named:
+        return ""
+    if len(found) == 1:
+        return f"; evaluation preset: {named[0][0]}"
+    ids = [item[0] for item in named]
+
+    def name(item: tuple[str, str] | None) -> str:
+        if item is None:
+            return "none"
+        if ids.count(item[0]) == 1:
+            return item[0]
+        return f"{item[0]} (sha256 {item[1][:12]})"
+
+    return "; mixed presets: " + ", ".join(name(item) for item in found)
+
+
+def _run_presets(document: Mapping[str, object]) -> list[object]:
+    """Every ``preset`` object (or null) the runs of a ``compare.json`` record."""
+    found: list[object] = []
+    for entry in _dicts(document.get("run_presets")):
+        presets = entry.get("presets")
+        if isinstance(presets, list):
+            found.extend(cast(list[object], presets))
+    return found
 
 
 def comparison_tex(document: Mapping[str, object], options: PaperOptions) -> str:
@@ -397,6 +440,8 @@ def comparison_tex(document: Mapping[str, object], options: PaperOptions) -> str
     label = recorded.get("label")
     criterion = recorded.get("criterion", "iou_bev")
     note = f"protocol: {label}" if isinstance(label, str) else "protocol not recorded"
+    # The evaluation presets of the compared runs, when compare.json records any.
+    note += _preset_note(_run_presets(document))
     for block in blocks:
         parts.append(_breakdown_table(block, options, overlap_tag(criterion), note))
         parts.append("")

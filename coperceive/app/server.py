@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import Headers
 
 from coperceive.app import bundle_jobs
+from coperceive.app.box_comparison_models import BoxComparison
 from coperceive.app.jobs import (
     CSRF_HEADER,
     JobsDatabaseError,
@@ -43,7 +44,13 @@ from coperceive.camera_images import served_candidates
 from coperceive.disagreement import DisagreementError, DisagreementThresholds, SceneView
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.predictions import predictions_root
-from coperceive.evalview import EvalViewError, frame_rows, runs_for_scene, series
+from coperceive.evalview import (
+    EvalViewError,
+    box_comparison,
+    frame_rows,
+    runs_for_scene,
+    series,
+)
 from coperceive.hdmap.store import HdMap, find_map, load_map, scene_map_name
 from coperceive.images import open_image
 from coperceive.model import PointCloud, Scene
@@ -835,6 +842,16 @@ def create_app(
         else:
             directory = _bundle_local_scene(app, scene_id) or _scene_dir(app.state.root, scene_id)
         return _disagreement_view(app, scene, adapter_name(directory), limits).at(query.time_us)
+
+    @app.get(
+        "/api/scenes/{scene_id}/predictions/{run_id}/box-comparison",
+        response_model=BoxComparison,
+    )
+    def scene_box_comparison(scene_id: str, run_id: str, compare: str) -> dict[str, object]:
+        """Two evaluated runs on one scene, box by box: run_id is side a, compare is side b."""
+        _scene_dir(app.state.root, scene_id)
+        root = _predictions_root(app)
+        return _eval_view(lambda: box_comparison(root, scene_id, run_id, compare))
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon() -> FileResponse:

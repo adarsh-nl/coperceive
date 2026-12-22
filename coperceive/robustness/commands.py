@@ -12,6 +12,7 @@ from typing import cast
 
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.config import ConfigError, load_config
+from coperceive.evaluation.presets import reference_line
 from coperceive.models.batch import BatchError
 from coperceive.models.cache import CacheError
 from coperceive.models.registry import RegistryError, resolve_manifest
@@ -30,7 +31,10 @@ from coperceive.robustness.sweep import (
     default_eval,
     emit_slurm_files,
     load_grid,
+    preset_eval,
+    requirement_warning,
     run_sweep,
+    sweep_preset,
 )
 
 _USER_ERRORS = (
@@ -99,6 +103,16 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         ),
     )
     sweep.add_argument(
+        "--preset",
+        default=None,
+        metavar="ID",
+        help=(
+            "Score every cell under a built-in evaluation preset (as eval run --preset) and "
+            "record its id and hash in sweep.json. `coperceive eval presets list` prints the "
+            "ids. Not together with --config: a preset locks every key of the config."
+        ),
+    )
+    sweep.add_argument(
         "--max-cells",
         type=int,
         default=DEFAULT_MAX_CELLS,
@@ -153,7 +167,8 @@ def _sweep(args: argparse.Namespace) -> None:
         Path(args.manifest).expanduser().resolve() if isinstance(args.manifest, str) else None
     )
     manifest = resolve_manifest(args.plugin, manifest=manifest_path)
-    choices = _eval_choices(cast(list[object], args.config))
+    preset_id = args.preset if isinstance(args.preset, str) else None
+    choices = _eval_choices(cast(list[object], args.config), preset_id)
     options = SweepOptions(
         manifest=manifest,
         scenes=Path(args.scenes),
@@ -196,6 +211,12 @@ def _sweep(args: argparse.Namespace) -> None:
         f"cells {grid.cell_count} ({grid.combination_count} perturbation combinations "
         f"x {seeds}), eval {len(choices)}"
     )
+    preset = sweep_preset(choices)
+    if preset is not None:
+        print(reference_line(preset.reference))
+        warning = requirement_warning(preset.id, result.cells)
+        if warning is not None:
+            print(warning)
 
 
 def _with_slurm(options: SweepOptions, args: argparse.Namespace) -> SweepOptions:
@@ -257,7 +278,15 @@ def _definition_text(args: argparse.Namespace) -> str:
     return raw
 
 
-def _eval_choices(values: list[object]) -> tuple[EvalChoice, ...]:
+def _eval_choices(values: list[object], preset_id: str | None = None) -> tuple[EvalChoice, ...]:
+    if preset_id is not None:
+        if values:
+            raise SweepError(
+                "--preset and --config cannot be used together: an evaluation preset locks "
+                "every key of the evaluation config. Drop --config to score every cell under "
+                "the preset, or drop --preset to score under your own config files."
+            )
+        return (preset_eval(preset_id),)
     if not values:
         return (default_eval(),)
     choices: list[EvalChoice] = []

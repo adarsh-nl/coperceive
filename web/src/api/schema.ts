@@ -239,6 +239,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/scenes/{scene_id}/predictions/{run_id}/box-comparison": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Box Comparison
+         * @description Two evaluated runs on one scene, box by box: run_id is side a, compare is side b.
+         */
+        get: operations["scene_box_comparison_api_scenes__scene_id__predictions__run_id__box_comparison_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scenes/{scene_id}/image": {
         parameters: {
             query?: never;
@@ -396,6 +416,271 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** BoxComparison */
+        BoxComparison: {
+            /**
+             * Format
+             * @constant
+             */
+            format: "coperceive-box-comparison";
+            /**
+             * Format Version
+             * @constant
+             */
+            format_version: 1;
+            /** Scene Id */
+            scene_id: string;
+            runs: components["schemas"]["BoxComparisonRuns"];
+            /** Thresholds */
+            thresholds: number[];
+            protocol: components["schemas"]["BoxComparisonProtocol"];
+            /** Notes */
+            notes: string[];
+            /**
+             * Distance Source
+             * @enum {string}
+             */
+            distance_source: "outcomes" | "unavailable";
+            /** Distance Edges M */
+            distance_edges_m: number[];
+            /** Visibility Edges */
+            visibility_edges: number[];
+            /** Outputs */
+            outputs: components["schemas"]["BoxComparisonOutput"][];
+            outputs_only_in: components["schemas"]["BoxComparisonOnlyIn"];
+        };
+        /** BoxComparisonAp */
+        BoxComparisonAp: {
+            /** Mean */
+            mean: number | null;
+            /** N Objects */
+            n_objects: number;
+            /** Note */
+            note: string | null;
+            /** By Class */
+            by_class: {
+                [key: string]: components["schemas"]["BoxComparisonClassAp"];
+            };
+        };
+        /** BoxComparisonBin */
+        BoxComparisonBin: {
+            /** Bin */
+            bin: string;
+            runs: components["schemas"]["BoxComparisonBinRuns"];
+            /** Delta B Minus A */
+            delta_b_minus_a: {
+                [key: string]: components["schemas"]["BoxComparisonDelta"];
+            };
+            differences: components["schemas"]["BoxComparisonDifferences"];
+        };
+        /** BoxComparisonBinRun */
+        BoxComparisonBinRun: {
+            /** N Objects */
+            n_objects: number;
+            /** Ap */
+            ap: {
+                [key: string]: components["schemas"]["BoxComparisonAp"];
+            };
+        };
+        /** BoxComparisonBinRuns */
+        BoxComparisonBinRuns: {
+            a: components["schemas"]["BoxComparisonBinRun"];
+            b: components["schemas"]["BoxComparisonBinRun"];
+        };
+        /** BoxComparisonBreakdowns */
+        BoxComparisonBreakdowns: {
+            /** Distance */
+            distance: components["schemas"]["BoxComparisonBin"][];
+            /** Occlusion */
+            occlusion: components["schemas"]["BoxComparisonBin"][];
+        };
+        /** BoxComparisonClassAp */
+        BoxComparisonClassAp: {
+            /** Ap */
+            ap: number | null;
+            /** N Objects */
+            n_objects: number;
+            /** Note */
+            note: string | null;
+        };
+        /** BoxComparisonCounts */
+        BoxComparisonCounts: {
+            differences: components["schemas"]["BoxComparisonDifferences"];
+            a: components["schemas"]["BoxComparisonRunCounts"];
+            b: components["schemas"]["BoxComparisonRunCounts"];
+        };
+        /** BoxComparisonDelta */
+        BoxComparisonDelta: {
+            /** Mean */
+            mean: number | null;
+            /** By Class */
+            by_class: {
+                [key: string]: number | null;
+            };
+        };
+        /** BoxComparisonDifferences */
+        BoxComparisonDifferences: {
+            /** Both */
+            both: number;
+            /** Only A */
+            only_a: number;
+            /** Only B */
+            only_b: number;
+            /** Neither */
+            neither: number;
+            /** Excluded */
+            excluded: number;
+        };
+        /** BoxComparisonFrame */
+        BoxComparisonFrame: {
+            /** Time Us */
+            time_us: number;
+            /** Ground Truth */
+            ground_truth: components["schemas"]["BoxComparisonGroundTruth"][];
+            predictions: components["schemas"]["BoxComparisonPredictions"];
+            counts: components["schemas"]["BoxComparisonCounts"];
+        };
+        /** BoxComparisonGroundTruth */
+        BoxComparisonGroundTruth: {
+            /** Key */
+            key: string;
+            /** Row */
+            row: number;
+            /** Track Id */
+            track_id: string | null;
+            /** Category */
+            category: string;
+            /** Distance M */
+            distance_m: number | null;
+            /** Distance Bin */
+            distance_bin: string;
+            /** Visibility */
+            visibility: number | null;
+            /** Occlusion */
+            occlusion: string;
+            /**
+             * A
+             * @enum {string}
+             */
+            a: "tp" | "miss" | "ignored" | "absent";
+            /**
+             * B
+             * @enum {string}
+             */
+            b: "tp" | "miss" | "ignored" | "absent";
+            /**
+             * Difference
+             * @enum {string}
+             */
+            difference: "both" | "only_a" | "only_b" | "neither" | "excluded";
+        };
+        /** BoxComparisonOnlyIn */
+        BoxComparisonOnlyIn: {
+            /** A */
+            a: components["schemas"]["BoxComparisonOutputRef"][];
+            /** B */
+            b: components["schemas"]["BoxComparisonOutputRef"][];
+        };
+        /** BoxComparisonOutput */
+        BoxComparisonOutput: {
+            /** Agent Id */
+            agent_id: string;
+            /** Source */
+            source: string;
+            /** Frames */
+            frames: components["schemas"]["BoxComparisonFrame"][];
+            totals: components["schemas"]["BoxComparisonCounts"];
+            breakdowns: components["schemas"]["BoxComparisonBreakdowns"];
+        };
+        /** BoxComparisonOutputRef */
+        BoxComparisonOutputRef: {
+            /** Agent Id */
+            agent_id: string;
+            /** Source */
+            source: string;
+        };
+        /** BoxComparisonPrediction */
+        BoxComparisonPrediction: {
+            /** Row */
+            row: number;
+            /** Category */
+            category: string;
+            /** Score */
+            score: number | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "tp" | "fp";
+            /** Gt Row */
+            gt_row: number | null;
+        };
+        /** BoxComparisonPredictions */
+        BoxComparisonPredictions: {
+            /** A */
+            a: components["schemas"]["BoxComparisonPrediction"][];
+            /** B */
+            b: components["schemas"]["BoxComparisonPrediction"][];
+        };
+        /** BoxComparisonPreset */
+        BoxComparisonPreset: {
+            /** Id */
+            id: string;
+            /** Sha256 */
+            sha256: string;
+        };
+        /** BoxComparisonProtocol */
+        BoxComparisonProtocol: {
+            /** Label */
+            label: string;
+            /** Legacy */
+            legacy: boolean;
+            /** Criterion */
+            criterion: string;
+            /** Iou */
+            iou: string | null;
+            /** Ranking Scope */
+            ranking_scope: string;
+            /** Gt Scope */
+            gt_scope: string;
+            /** Comm Range M */
+            comm_range_m: number | null;
+        };
+        /** BoxComparisonRun */
+        BoxComparisonRun: {
+            /** Run Id */
+            run_id: string;
+            preset: components["schemas"]["BoxComparisonPreset"] | null;
+            /** Display Threshold */
+            display_threshold: number | null;
+            /** Score Threshold */
+            score_threshold: number | null;
+            /**
+             * Records
+             * @enum {string}
+             */
+            records: "outcomes" | "matches";
+        };
+        /** BoxComparisonRunCounts */
+        BoxComparisonRunCounts: {
+            /** Tp */
+            tp: number;
+            /** Fp */
+            fp: number;
+            /** Miss */
+            miss: number;
+            /** Ignored Gt */
+            ignored_gt: number;
+            /** Ignored Predictions */
+            ignored_predictions: number;
+            /** Below Threshold */
+            below_threshold: number;
+        };
+        /** BoxComparisonRuns */
+        BoxComparisonRuns: {
+            a: components["schemas"]["BoxComparisonRun"];
+            b: components["schemas"]["BoxComparisonRun"];
+        };
         /** ClassRecord */
         ClassRecord: {
             /** Time Us */
@@ -1304,6 +1589,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DisagreementView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_box_comparison_api_scenes__scene_id__predictions__run_id__box_comparison_get: {
+        parameters: {
+            query: {
+                compare: string;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoxComparison"];
                 };
             };
             /** @description Validation Error */
