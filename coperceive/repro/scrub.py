@@ -46,7 +46,8 @@ _EMBEDDED_PATH = re.compile(
 )
 # A URL with a scheme other than `file` names no file on this machine: its host is redacted
 # as before, and the rest of it is not read as a filesystem path. It ends at white space, a
-# quote or a comma, so a path after one of those in the same value is still found.
+# quote or a comma, so a path after one of those in the same value is still found. A path
+# inside the URL, in its parameters or query (`;root=/x`, `?root=/x`, `&root=/x`), is not.
 _URL = re.compile(r"(?i)(?<![a-z0-9+.-])(?!file:)[a-z][a-z0-9+.-]+://[^\s\"',]*")
 
 

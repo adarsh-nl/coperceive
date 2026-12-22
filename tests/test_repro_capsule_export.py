@@ -13,6 +13,7 @@ from __future__ import annotations
 import getpass
 import hashlib
 import json
+import re
 import shutil
 import socket
 import zipfile
@@ -37,7 +38,7 @@ from coperceive.repro.capsule_export import (
 )
 from coperceive.repro.export import check_card
 from coperceive.repro.schema import ReproError, validate_card
-from coperceive.repro.scrub import leaks, scrub_card
+from coperceive.repro.scrub import leaks, scrub_card, scrub_text
 from coperceive.repro.summary import AP_TOLERANCE, build_summary
 from coperceive.store import write_scene
 
@@ -153,9 +154,33 @@ def test_a_redacted_host_before_a_path_is_kept_and_passes_the_scan(value: str, k
     assert leaks(cleaned) == []
 
 
+# The documented limit of the rule: a URL other than `file://` runs to white space, a quote or
+# a comma, and no path is looked for inside it, in its parameters or its query.
+PATHS_INSIDE_A_URL = [
+    "url=https://localhost/x;root=/data/lab",
+    "url=https://localhost/x?root=/data/lab",
+    "url=https://localhost/x?a=1&root=/data/lab",
+]
+
+
+@pytest.mark.parametrize("value", PATHS_INSIDE_A_URL)
+def test_a_path_inside_a_url_is_kept_by_the_card_rule_and_rewritten_in_a_bundle(
+    value: str,
+) -> None:
+    assert leaks({"note": value}) == []
+    assert scrub_card({"note": value, "unknown": []}) == {"note": value, "unknown": []}
+    # The bundle exporter's text rules do find it, so a bundle never carries it.
+    assert scrub_text(value) == value.replace("/data/lab", "<path>")
+
+
 @pytest.mark.parametrize(
     "value",
-    [*PATHS_INSIDE, *ONLY_LOOKS_LIKE_A_PATH, *(value for value, _ in HOST_BEFORE_A_PATH)],
+    [
+        *PATHS_INSIDE,
+        *ONLY_LOOKS_LIKE_A_PATH,
+        *(value for value, _ in HOST_BEFORE_A_PATH),
+        *PATHS_INSIDE_A_URL,
+    ],
 )
 def test_what_the_card_scrubber_writes_always_passes_the_leak_scan(value: str) -> None:
     more = ["run on node042.cluster.example", "zz9999@login.example.edu", "/home/zz9999/x"]
@@ -628,6 +653,8 @@ def test_a_version_1_export_now_drops_a_path_inside_a_value(run_copy: Path, tmp_
 # -- every free-text field of run.json and dataset.json: left out, or refused by name -------------
 
 LEAKY_VALUES = ["/home/otheruser/x", "gpu01.lab.example.edu", "zz0000@login.example.edu"]
+HOST = LEAKY_VALUES[1]
+NOT_WRITTEN = "The capsule was not written: "
 
 
 def _provenance_field(key: str, value: object) -> Any:
@@ -648,68 +675,97 @@ def _dataset_field(key: str, value: str) -> Any:
     return change
 
 
+def _label_refusal(json_path: str, value: str) -> str | None:
+    """A host name fits a label, so the leak scan refuses the capsule and names the field by
+    its JSON path. A path or an account name does not fit a label: it is left out."""
+    if value != HOST:
+        return None
+    return f"{NOT_WRITTEN}{json_path} contains a hostname or an account name"
+
+
+def _plugin_refusal(value: str) -> str:
+    """The plugin name is copied as recorded. A host name fits a name, so the leak scan refuses
+    it; a path or an account name does not fit a name, so the schema refuses it. Both name
+    the field by its JSON path."""
+    if value == HOST:
+        return f"{NOT_WRITTEN}$.experiment.model.plugin contains a hostname or an account name"
+    return f"{NOT_WRITTEN}$.experiment.model.plugin: does not match "
+
+
+def _model_refusal(value: str) -> str:
+    """The model the run records must be the one its job spec plans; the check that ties the
+    two together refuses any other value and names both."""
+    return (
+        f"plans model default, but run {RUN} ran {value}: it belongs to another plan. Pass "
+        "--job-spec with the job spec of this run."
+    )
+
+
 def _free_text_cases() -> list[Any]:
     cases: list[Any] = []
-    for value in LEAKY_VALUES:
-        fields: list[tuple[str, Any, tuple[str, ...] | None, str]] = [
-            # (field named by a refusal, change, where the capsule leaves it out, unknown entry)
+    for index, value in enumerate(LEAKY_VALUES):
+        fields: list[tuple[str, Any, tuple[str, ...] | None, str, str | None]] = [
+            # (case, change, where the capsule leaves it out, its unknown entry, the text the
+            # refusal holds; None: the capsule is written without the value)
             (
                 "plugin_version",
                 _provenance_field("plugin_version", value),
                 ("experiment", "model", "plugin_version"),
                 "experiment.model.plugin_version",
+                _label_refusal("$.experiment.model.plugin_version", value),
             ),
             (
                 "eval_noise",
                 _provenance_field("eval_noise", value),
                 ("run", "eval_noise"),
                 "run.eval_noise",
+                _label_refusal("$.run.eval_noise", value),
             ),
             (
                 "trained_with_noise",
                 _provenance_field("trained_with_noise", {"xyz_std": value}),
                 ("run", "trained_with_noise"),
                 "run.trained_with_noise",
+                _label_refusal("$.run.trained_with_noise[0].value", value),
             ),
-            ("model", _provenance_field("model", value), ("experiment", "model", "key"), "-"),
-            ("plugin", _provenance_field("plugin", value), ("experiment", "model", "plugin"), "-"),
+            ("model", _provenance_field("model", value), None, "-", _model_refusal(value)),
+            ("plugin", _provenance_field("plugin", value), None, "-", _plugin_refusal(value)),
             # The run's option values are never copied: the job spec's options are the record.
-            ("options", _provenance_field("options", {"extra_root": value}), None, "-"),
+            ("options", _provenance_field("options", {"extra_root": value}), None, "-", None),
             (
                 "dataset.id",
                 _dataset_field("id", value),
                 ("experiment", "dataset", "id"),
                 "dataset.id",
+                None,
             ),
             (
                 "dataset.version",
                 _dataset_field("version", value),
                 ("experiment", "dataset", "version"),
                 "dataset.version",
+                None,
             ),
         ]
-        cases.extend(
-            pytest.param(value, *field, id=f"{field[0]}-{LEAKY_VALUES.index(value)}")
-            for field in fields
-        )
+        cases.extend(pytest.param(value, *field[1:], id=f"{field[0]}-{index}") for field in fields)
     return cases
 
 
-@pytest.mark.parametrize(("value", "field", "change", "where", "unknown"), _free_text_cases())
+@pytest.mark.parametrize(("value", "change", "where", "unknown", "refused"), _free_text_cases())
 def test_a_path_host_or_account_in_a_free_text_field_never_reaches_the_capsule(
     run_copy: Path,
     value: str,
-    field: str,
     change: Any,
     where: tuple[str, ...] | None,
     unknown: str,
+    refused: str | None,
 ) -> None:
     change(run_copy)
-    try:
-        capsule = _export(run_copy)
-    except ReproError as error:
-        assert field in str(error)  # refused, and the message names the field
+    if refused is not None:
+        with pytest.raises(ReproError, match=re.escape(refused)):
+            _export(run_copy)
         return
+    capsule = _export(run_copy)
     assert value not in json.dumps(capsule)
     assert leaks(capsule) == []
     if where is not None:
