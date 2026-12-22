@@ -1,6 +1,7 @@
 # The fake training plugin of the tests (tests/test_model_train*.py). Invented for them: it
-# imitates no real project. Its entry, trainer.py, writes the log lines and checkpoint files
-# the `train` block below describes and trains nothing.
+# imitates no real project. Its entry, trainer.py, prints step and validation lines of an
+# invented form, writes one checkpoint file per epoch named as `writes.checkpoints` below
+# says, and trains nothing.
 spec_version: 1
 name: faketrain
 version: "0.0.1"

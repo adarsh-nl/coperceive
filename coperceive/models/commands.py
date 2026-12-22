@@ -20,10 +20,10 @@ from typing import cast
 import yaml
 
 from coperceive.adapters.paths import PathError, Template
-from coperceive.evaluation.commands import EVAL_USER_ERRORS, print_scoring
+from coperceive.evaluation.commands import EVAL_USER_ERRORS, print_preset, print_scoring
 from coperceive.evaluation.config import ConfigError
 from coperceive.evaluation.predictions import PredictionError
-from coperceive.evaluation.scoring import resolve_config, score_run
+from coperceive.evaluation.scoring import resolve_scoring, score_run
 from coperceive.model import Scene
 from coperceive.models.batch import (
     EXIT_EVAL,
@@ -52,7 +52,7 @@ from coperceive.models.slurm import (
     validate_constraint,
     validate_gres,
     validate_partition,
-    write_plan,
+    write_plan_files,
 )
 from coperceive.models.spec import (
     Manifest,
@@ -193,6 +193,17 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         metavar="PATH",
         help="Evaluation config YAML for --evaluate (as eval run --config). Default: the spec.",
     )
+    run.add_argument(
+        "--eval-preset",
+        default=None,
+        metavar="ID",
+        help=(
+            "Built-in evaluation preset for --evaluate (as eval run --preset): a named, "
+            "locked rule set recorded with the result. `coperceive eval presets list` prints "
+            "the ids. Refused without --evaluate, and with a --protocol or --eval-config "
+            "that says something else. With --slurm the job's scoring step gets --preset ID."
+        ),
+    )
     _add_plugin_python(run)
     run.add_argument("--frame-timeout", type=float, default=None)
     run.add_argument("--run-timeout", type=float, default=None)
@@ -217,7 +228,12 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     run.add_argument(
         "--slurm",
         action="store_true",
-        help="Emit the sbatch for this run under <out>/.slurm/ and print it; run nothing.",
+        help=(
+            "Emit the sbatch for this run under <out>/.slurm/ and print it; run nothing. A "
+            "job spec (<run_id>.job.json) is written beside it when every value of the job "
+            "fits the capsule format; otherwise one line says which value does not and what "
+            "to change."
+        ),
     )
     run.add_argument("--submit", action="store_true", help="With --slurm: also sbatch it.")
     run.add_argument(
@@ -668,15 +684,27 @@ def _run(args: argparse.Namespace) -> None:
 
 
 def _check_evaluate(options: RunOptions) -> None:
-    """``--eval-config`` needs ``--evaluate``; the config (and its agreement with
-    ``--protocol``) is checked now, so a bad one fails before the model runs or a job is
-    written. The run's recorded protocol is ``--protocol`` itself, so nothing is missing."""
+    """``--eval-config`` and ``--eval-preset`` need ``--evaluate``; the config, the preset
+    id and their agreement with ``--protocol`` and with each other are checked now, so a bad
+    one fails before the model runs or a job is written. The run's recorded protocol is
+    ``--protocol`` itself, so nothing is missing."""
     if options.eval_config is not None and not options.evaluate:
         raise BatchError("--eval-config needs --evaluate")
+    if options.eval_preset is not None and not options.evaluate:
+        raise BatchError(
+            "--eval-preset needs --evaluate: an evaluation preset applies only when the run "
+            "is scored. Add --evaluate, or drop --eval-preset."
+        )
     if not options.evaluate:
         return
     try:
-        resolve_config(options.eval_config, options.eval_protocol)
+        resolve_scoring(
+            options.eval_config,
+            options.eval_protocol,
+            options.eval_preset,
+            preset_flag="--eval-preset",
+            config_flag="--eval-config",
+        )
     except (ConfigError, OSError) as exc:
         raise BatchError(f"--evaluate: {exc}") from None
 
@@ -696,6 +724,7 @@ def _evaluate(scenes: Path, out: Path, run_id: str, options: RunOptions) -> bool
             scene_ids=options.scene_ids,
             created_utc=utc_now(),
             command="model run --evaluate",
+            preset=options.eval_preset,
         )
     except EVAL_USER_ERRORS as exc:
         print(f"evaluate failed: {exc}", file=sys.stderr)
@@ -706,6 +735,7 @@ def _evaluate(scenes: Path, out: Path, run_id: str, options: RunOptions) -> bool
         traceback.print_exc()
         return False
     print_scoring(scoring.report)
+    print_preset(scoring, run_id)
     return scoring.ok
 
 
@@ -749,8 +779,13 @@ def _emit_slurm(
         gres=gres,
         constraint=constraint,
     )
-    path = write_plan(plan, out, str(args.run_id))
+    files = write_plan_files(plan, out, str(args.run_id))
+    path = files.script
     print(f"wrote {path}")
+    if files.job_spec is not None:
+        print(f"wrote {files.job_spec}")
+    elif files.job_spec_note:
+        print(files.job_spec_note)
     print(f"--time from {plan.estimate_source}")
     # Said only for a value this run set itself; the manifest's values need no note.
     if gres is not None:
@@ -927,6 +962,7 @@ def _run_options(args: argparse.Namespace) -> RunOptions:
         eval_protocol=args.protocol if isinstance(args.protocol, str) else None,
         evaluate=bool(args.evaluate),
         eval_config=Path(args.eval_config) if args.eval_config else None,
+        eval_preset=args.eval_preset if isinstance(args.eval_preset, str) else None,
         plugin_python=Path(args.plugin_python) if args.plugin_python else None,
     )
 

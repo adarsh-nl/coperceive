@@ -121,6 +121,38 @@ A cell's `eval` object then has one entry per config name, each with `criterion`
 `metrics.json` is one file per scene, the **last** config's evaluation is the one left on
 disk in the run directory — `sweep.json` keeps every config's numbers.
 
+### Evaluation preset
+
+`--preset ID` scores every cell under a built-in
+[evaluation preset](eval.md#evaluation-presets), as `coperceive eval run --preset ID`
+scores one run:
+
+```bash
+coperceive robustness sweep sweep.yaml --manifest det.yaml --scenes /data/scenes \
+  --out /data/sweeps --run-id locked --preset coperceive-default-v1
+```
+
+- `sweep.json` records the preset once, as `"preset": {"id": ..., "sha256": ...}` after
+  `eval`. The one `eval` entry carries the preset's id as its name and the preset's config.
+- Each cell's run directory records it as `eval run --preset` does: `preset` in every
+  `metrics.json`, and an `evaluation.json` with the preset and one result per requirement
+  the preset declares (`matches`, `contradicts` or `not reported`).
+- The command prints `evaluation preset: <id> (sha256 <hash>)` at the end. When cells
+  contradict what the preset declares it also prints one `warning:` line with their number
+  and the requirements. A perturbed cell contradicts a preset that declares `noise: none`
+  by design: quote such a cell as a robustness result, not under the preset's name.
+- `--preset` and `--config` cannot be used together, because a preset locks every key of
+  the config; an unknown id is refused before any cell runs. Both messages say what to do.
+- With `--slurm` the id is checked and the emitted jobs are unchanged: scoring happens when
+  the same command, `--preset` included, is run again without `--slurm`.
+
+Without `--preset`, `sweep.json` and the cells' files are what they were before the flag
+existed. Such a sweep writes no `evaluation.json`. Cell run ids do not depend on how the
+cells are scored, so a sweep run again in the same `--out` scores the same run directories
+again: without `--preset` it removes an `evaluation.json` that an earlier scoring left in
+a cell (a sweep with `--preset`, or `coperceive eval run` on the cell), because that record
+would name a preset and a config the new `metrics.json` files were not scored under.
+
 ## `sweep.json`
 
 The file is written to `<out>/sweep.json` and its contract is
@@ -196,7 +228,13 @@ them) into the cluster profile's scratch template, runs the same `coperceive mod
 results never live in the scratch. The site values are the same as `model run --slurm`:
 `--slurm-python`, `--slurm-partition` (or `COPERCEIVE_SLURM_PARTITION`),
 `--slurm-scratch-template` (or `COPERCEIVE_SLURM_SCRATCH_TEMPLATE`, normally
-`/scratch/$USER/$SLURM_JOB_ID`), `--slurm-logs` and `--slurm-results`.
+`/scratch/$USER/$SLURM_JOB_ID`), `--slurm-logs` and `--slurm-results`. As for any
+`model run --slurm` plan, each cell also gets a job spec (`<run_id>.job.json`) beside its
+script when its values fit the [capsule format](spec/repro-card.md#the-job-spec-file). The
+command prints one `wrote` line for each script, as before, and then one line that counts
+the job specs (`job specs beside the scripts: 4 of 4`). A cell without one gets a line
+straight after its `wrote` line that starts with `no <run_id>.job.json written:` and says
+which value does not fit and what to change; its script is written all the same.
 
 After the jobs copy their runs home, run the same command **without** `--slurm`: every cell
 is already complete, so the sweep only evaluates and writes `sweep.json`.

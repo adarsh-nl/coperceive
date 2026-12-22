@@ -442,6 +442,8 @@ def plan_train_sbatch(
         command=tuple(command),
         script="\n".join(lines),
         estimate_source=TIME_SOURCE,
+        own_gres=gres is not None,
+        own_constraint=constraint is not None,
     )
 
 

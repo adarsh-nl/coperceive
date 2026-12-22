@@ -152,18 +152,24 @@ def test_resume_changes_only_the_resume_pair_of_the_script(tmp_path: Path) -> No
 
 def test_the_runs_own_gpu_request_and_node_features_go_into_the_header(tmp_path: Path) -> None:
     request = _request(_inputs(tmp_path))
-    lines = _plan(tmp_path, request, gres="gpu:typea:1", constraint="feata|featb").script.split(
-        "\n"
-    )
+    own = _plan(tmp_path, request, gres="gpu:typea:1", constraint="feata|featb")
+    lines = own.script.split("\n")
     assert "#SBATCH --gres=gpu:typea:1" in lines
     assert '#SBATCH --constraint="feata|featb"' in lines
     assert lines.index(OWN_GRES_NOTE[0]) < lines.index("#SBATCH --job-name=train-faketrain-t1")
     assert OWN_CONSTRAINT_NOTE[0] in lines
+    # The plan says what its header says, as a model run's plan does.
+    assert (own.own_gres, own.own_constraint) == (True, True)
     # Without them: the train block's gpu flag asks for one GPU, and no constraint line.
-    default = _plan(tmp_path, request).script.split("\n")
+    plain = _plan(tmp_path, request)
+    default = plain.script.split("\n")
     assert "#SBATCH --gres=gpu:1" in default
     assert not any(line.startswith("#SBATCH --constraint") for line in default)
     assert OWN_GRES_NOTE[0] not in default and OWN_CONSTRAINT_NOTE[0] not in default
+    assert (plain.own_gres, plain.own_constraint) == (False, False)
+    # A training job writes no job spec: that format describes model run jobs only.
+    assert (own.job_spec, own.job_spec_note) == (None, "")
+    assert (plain.job_spec, plain.job_spec_note) == (None, "")
 
 
 @pytest.mark.parametrize(

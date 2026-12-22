@@ -342,6 +342,12 @@ The protocol of A.2 goes with every number:
 - The paper export names it in the caption of every metrics and breakdown table.
 - The repro card holds each scene's `metrics.json` unchanged, config included.
 
+An evaluation preset ([Evaluate, Evaluation presets](eval.md#evaluation-presets)) is recorded beside the config and goes with the numbers in the same places:
+
+- `eval report` prints it under the protocol line. `eval compare` prints a line starting `warning:` when two runs differ in preset id or hash, or only one of them records a preset, beside the refusals above and the `note:` for other config keys.
+- `compare.json` records the presets of the compared runs as `run_presets` (also when every run records the same one, since the paper export reads them from this file alone) and each such warning under `warnings`; both keys are absent when no run records a preset.
+- The paper export adds `evaluation preset: <id>` to those captions when every scene or run of the table records the same preset, and `mixed presets: <id>, <id>` (with `none` for results without one) when they differ. Without presets the captions are unchanged.
+
 The app's scores view (`web/src/viewer/SidePanel.tsx`) still shows `mAP@<t>` with no label and no protocol. That file belongs to the viewer and the change is routed (PR #165).
 
 ---

@@ -12,6 +12,7 @@ from typing import cast
 
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.config import ConfigError, load_config
+from coperceive.evaluation.presets import reference_line
 from coperceive.models.batch import BatchError
 from coperceive.models.cache import CacheError
 from coperceive.models.registry import RegistryError, resolve_manifest
@@ -28,9 +29,12 @@ from coperceive.robustness.sweep import (
     SweepError,
     SweepOptions,
     default_eval,
-    emit_slurm,
+    emit_slurm_files,
     load_grid,
+    preset_eval,
+    requirement_warning,
     run_sweep,
+    sweep_preset,
 )
 
 _USER_ERRORS = (
@@ -99,6 +103,16 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         ),
     )
     sweep.add_argument(
+        "--preset",
+        default=None,
+        metavar="ID",
+        help=(
+            "Score every cell under a built-in evaluation preset (as eval run --preset) and "
+            "record its id and hash in sweep.json. `coperceive eval presets list` prints the "
+            "ids. Not together with --config: a preset locks every key of the config."
+        ),
+    )
+    sweep.add_argument(
         "--max-cells",
         type=int,
         default=DEFAULT_MAX_CELLS,
@@ -107,7 +121,12 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     sweep.add_argument(
         "--slurm",
         action="store_true",
-        help="Emit one sbatch per cell under <out>/.slurm/ and print it; run nothing.",
+        help=(
+            "Emit one sbatch per cell under <out>/.slurm/ and print it; run nothing. Each "
+            "cell also gets a job spec (<run_id>.job.json) beside its script when every "
+            "value of the job fits the capsule format; otherwise one line for that cell "
+            "says which value does not and what to change."
+        ),
     )
     sweep.add_argument(
         "--slurm-python", default=None, help="Interpreter on the node; default this one."
@@ -148,7 +167,8 @@ def _sweep(args: argparse.Namespace) -> None:
         Path(args.manifest).expanduser().resolve() if isinstance(args.manifest, str) else None
     )
     manifest = resolve_manifest(args.plugin, manifest=manifest_path)
-    choices = _eval_choices(cast(list[object], args.config))
+    preset_id = args.preset if isinstance(args.preset, str) else None
+    choices = _eval_choices(cast(list[object], args.config), preset_id)
     options = SweepOptions(
         manifest=manifest,
         scenes=Path(args.scenes),
@@ -174,10 +194,14 @@ def _sweep(args: argparse.Namespace) -> None:
     )
     if args.slurm:
         options = _with_slurm(options, args)
-        paths = emit_slurm(options)
-        for path in paths:
-            print(f"wrote {path}")
-        print(f"emitted {len(paths)} sbatch files for {grid.cell_count} cells; no job submitted")
+        written = emit_slurm_files(options)
+        for files in written:
+            print(f"wrote {files.script}")
+            if files.job_spec is None and files.job_spec_note:
+                print(files.job_spec_note)
+        specs = sum(files.job_spec is not None for files in written)
+        print(f"emitted {len(written)} sbatch files for {grid.cell_count} cells; no job submitted")
+        print(f"job specs beside the scripts: {specs} of {len(written)}")
         print("after the jobs copy their runs home, run the same command without --slurm")
         return
     result = run_sweep(options, progress=print)
@@ -187,6 +211,12 @@ def _sweep(args: argparse.Namespace) -> None:
         f"cells {grid.cell_count} ({grid.combination_count} perturbation combinations "
         f"x {seeds}), eval {len(choices)}"
     )
+    preset = sweep_preset(choices)
+    if preset is not None:
+        print(reference_line(preset.reference))
+        warning = requirement_warning(preset.id, result.cells)
+        if warning is not None:
+            print(warning)
 
 
 def _with_slurm(options: SweepOptions, args: argparse.Namespace) -> SweepOptions:
@@ -248,7 +278,15 @@ def _definition_text(args: argparse.Namespace) -> str:
     return raw
 
 
-def _eval_choices(values: list[object]) -> tuple[EvalChoice, ...]:
+def _eval_choices(values: list[object], preset_id: str | None = None) -> tuple[EvalChoice, ...]:
+    if preset_id is not None:
+        if values:
+            raise SweepError(
+                "--preset and --config cannot be used together: an evaluation preset locks "
+                "every key of the evaluation config. Drop --config to score every cell under "
+                "the preset, or drop --preset to score under your own config files."
+            )
+        return (preset_eval(preset_id),)
     if not values:
         return (default_eval(),)
     choices: list[EvalChoice] = []

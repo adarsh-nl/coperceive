@@ -29,10 +29,12 @@ _COMMAND_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("coperceive.adapters.commands", ("adapters",)),
     ("coperceive.evaluation.commands", ("predictions", "eval")),
     ("coperceive.models.commands", ("model",)),
+    ("coperceive.patches.commands", ("patches",)),
     ("coperceive.remote.commands", ("remote",)),
     ("coperceive.repro.commands", ("repro",)),
     ("coperceive.robustness.commands", ("robustness",)),
     ("coperceive.search.commands", ("scenes",)),
+    ("coperceive.disagreement", ("disagreement",)),
 )
 _ALL_MODULES = tuple(module for module, _names in _COMMAND_MODULES)
 

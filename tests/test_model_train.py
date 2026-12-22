@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """``coperceive model train`` run locally against the fake trainer: the manifest's train
 block, the refusals, the child's argv, the log, the checkpoints and a resume. Nothing here
-trains a model or calls a scheduler; ``tests/fake_trainer`` writes log lines and files as
-its manifest says."""
+trains a model or calls a scheduler; ``tests/fake_trainer`` prints log lines of an invented
+form and writes checkpoint files named as its manifest says."""
 
 from __future__ import annotations
 

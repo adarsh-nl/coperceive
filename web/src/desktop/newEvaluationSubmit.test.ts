@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * New evaluation: a model-run job is submitted only from the confirmation
+ * dialog, and for the script that dialog showed.
+ *
+ * The panel is rendered in jsdom and every desktop command is answered here,
+ * so each call and its arguments are on record. The backend refuses a
+ * submission whose `confirmed` flag is false or whose preview hash is not the
+ * hash of the script it renders again; these tests hold the page to sending
+ * `confirmed: true` only on the dialog's confirm, with the hash that came with
+ * the text on screen. Names, paths and script text are made up.
+ */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { JSDOM } from "jsdom";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "http://127.0.0.1/",
+  pretendToBeVisual: true,
+});
+const globals = globalThis as unknown as Record<string, unknown>;
+globals.window = dom.window;
+globals.document = dom.window.document;
+globals.localStorage = dom.window.localStorage;
+Object.defineProperty(globals, "navigator", { value: dom.window.navigator, configurable: true });
+globals.HTMLElement = dom.window.HTMLElement;
+globals.Node = dom.window.Node;
+globals.Event = dom.window.Event;
+globals.CustomEvent = dom.window.CustomEvent;
+globals.MouseEvent = dom.window.MouseEvent;
+globals.KeyboardEvent = dom.window.KeyboardEvent;
+globals.getComputedStyle = dom.window.getComputedStyle;
+globals.requestAnimationFrame = (callback: FrameRequestCallback) => dom.window.setTimeout(() => callback(0), 0);
+globals.cancelAnimationFrame = (handle: number) => dom.window.clearTimeout(handle);
+globals.IS_REACT_ACT_ENVIRONMENT = true;
+
+const React = await import("react");
+const { act } = React;
+const { createRoot } = await import("react-dom/client");
+const { default: NewEvaluation } = await import("./NewEvaluation.tsx");
+const { emptyProfile } = await import("./hpc.ts");
+const { emptyEnvironmentOverride, submissionSummary } = await import("./runPlan.ts");
+import type { ServerEntry } from "./hpc.ts";
+import type { JobSubmitOutcome, PipelineEntry, RunPlan, SubmissionPreview } from "./runPlan.ts";
+
+const server: ServerEntry = {
+  id: "server-1",
+  schema_version: 1,
+  profile: { ...emptyProfile("Cluster A"), results_root: "/data/results", scheduler: "slurm" },
+  discovered: null,
+  ssh: null,
+} as ServerEntry;
+
+const pipeline: PipelineEntry = {
+  id: "contract-check",
+  name: "contract-check",
+  description: "A script with a typed argument schema.",
+  source: "custom",
+  spec: {
+    name: "contract-check",
+    script: "/data/code/pipelines/contract_pipeline.py",
+    interpreter: ["/usr/bin/python3"],
+    environment: emptyEnvironmentOverride(),
+    arguments: [],
+    output_contract: "coperceive-pipeline-1",
+    description: "",
+  },
+  registration_path: "/data/code/pipelines/coperceive-pipeline.json",
+  plugin_manifest: null,
+};
+
+const NO_ARTIFACT = { path: "", sha256: null, kind: "", real_path: null };
+
+const checkedPlan: RunPlan = {
+  schema: "coperceive-run-plan-1",
+  id: "plan-1",
+  created_unix: 1,
+  profile_id: "server-1",
+  profile_name: "Cluster A",
+  pipeline: { id: "contract-check", name: "contract-check", version: "", source: "custom" },
+  argv: ["/usr/bin/python3", "/data/code/pipelines/contract_pipeline.py", "--output-dir", "/data/results/runs/plan-1"],
+  environment: emptyEnvironmentOverride(),
+  environment_from_override: false,
+  environment_note: "Environment from the server profile.",
+  checkpoint: NO_ARTIFACT,
+  split: NO_ARTIFACT,
+  model: "",
+  raw_root: NO_ARTIFACT,
+  media_root: NO_ARTIFACT,
+  ckpt_root: NO_ARTIFACT,
+  model_options: [],
+  eval_protocol: "default",
+  evaluate: false,
+  work_dir: "/data/results/runs/plan-1/work",
+  staging_seconds: null,
+  output_dir: "/data/results/runs/plan-1",
+  scratch_dir: "/scratch/job",
+  gres: null,
+  time_estimate: "00:20:00",
+  partition_max_time: null,
+  checks: [{ name: "script", label: "Pipeline script", ok: true, detail: "found", hint: null, duration_ms: 1 }],
+  contract_check_script: "#!/bin/bash\n",
+  nothing_submitted: true,
+  saved_path: null,
+};
+
+/** A different script and hash for every render, as a changed plan or option would give. */
+function previewNumber(n: number): SubmissionPreview {
+  return {
+    plan_id: "plan-1",
+    job_name: "coperceive-run-plan-1",
+    partition: "gpu-a",
+    walltime: "00:20:00",
+    cpus_per_task: 4,
+    gres: "",
+    script: `#!/bin/bash\n#SBATCH --job-name=coperceive-run-plan-1\n# render ${n}\necho '<b>render ${n}</b>'\n`,
+    preview_hash: `hash-of-render-${n}`,
+  };
+}
+
+interface Call {
+  command: string;
+  args: Record<string, unknown>;
+}
+const calls: Call[] = [];
+let renders = 0;
+let submitAnswer: () => Promise<JobSubmitOutcome> = async () => {
+  throw new Error("no submit answer set");
+};
+
+(dom.window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+  invoke: async (command: string, args: Record<string, unknown> = {}) => {
+    calls.push({ command, args });
+    switch (command) {
+      case "list_server_profiles":
+        return [server];
+      case "get_plugin_python_setting":
+        return null;
+      case "list_pipeline_options":
+        return [pipeline];
+      case "build_run_plan":
+        return checkedPlan;
+      case "save_run_plan":
+        return { ...checkedPlan, saved_path: "/data/results/plans/plan-1.json" };
+      case "preview_submission": {
+        renders += 1;
+        // As the backend does, the preview names the node features the form asked for.
+        const options = args.options as { constraint?: string | null } | undefined;
+        return { ...previewNumber(renders), constraint: options?.constraint ?? null };
+      }
+      case "submit_run_plan":
+        return await submitAnswer();
+      case "job_watch_status":
+        return {
+          job_id: "4242",
+          plan_id: "plan-1",
+          job_name: "coperceive-run-plan-1",
+          state: "pending",
+          queue_reason: "Priority",
+          elapsed: null,
+          time_left: null,
+          node: null,
+        };
+      case "prediction_stream":
+        return { offset: 0, size: 0, boxes: 0, sources: [], progress: null, idle: true, latest: null };
+      default:
+        throw new Error(`unexpected command ${command}`);
+    }
+  },
+};
+
+function submits(): Call[] {
+  return calls.filter((call) => call.command === "submit_run_plan");
+}
+
+function buttons(label: string): HTMLButtonElement[] {
+  return Array.from(document.querySelectorAll("button")).filter((button) => button.textContent === label);
+}
+
+function button(label: string): HTMLButtonElement {
+  const found = buttons(label);
+  assert.equal(found.length, 1, `one button labelled ${label}`);
+  return found[0];
+}
+
+function dialog(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[role="alertdialog"]');
+}
+
+async function until(what: string, ready: () => boolean): Promise<void> {
+  for (let waited = 0; waited < 3000; waited += 10) {
+    if (ready()) return;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
+async function click(target: HTMLButtonElement, times = 1): Promise<void> {
+  await act(async () => {
+    for (let index = 0; index < times; index += 1) target.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+/** Mounts the panel and walks it to a rendered job script: check, save, generate. */
+async function panelWithJobScript(): Promise<() => Promise<void>> {
+  calls.length = 0;
+  renders = 0;
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewEvaluation));
+  });
+  await until("the Check plan button", () => buttons("Check plan").length === 1);
+  await click(button("Check plan"));
+  await until("the checked plan", () => !button("Save plan to cluster").disabled);
+  await click(button("Save plan to cluster"));
+  await until("the submit card", () => buttons("Generate submission script").length === 1);
+  await click(button("Generate submission script"));
+  await until("the job script", () => buttons("Submit job…").length === 1);
+  return async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  };
+}
+
+test.after(() => {
+  dom.window.close();
+});
+
+test("the job is submitted only from the dialog, with the hash of the script the dialog showed", async () => {
+  submitAnswer = async () => ({ job_id: "4242", state: "pending", queue_reason: "Priority", plan_id: "plan-1" });
+  const unmount = await panelWithJobScript();
+  try {
+    const first = previewNumber(1);
+    assert.equal(document.querySelector('pre[aria-label="Submission job script"]')?.textContent, first.script);
+    assert.equal(dialog(), null, "rendering the script opens no dialog");
+    assert.deepEqual(submits(), [], "and submits nothing");
+    assert.equal(
+      Array.from(document.querySelectorAll('input[type="checkbox"]')).some((box) =>
+        /confirm this submission/.test(box.parentElement?.textContent ?? ""),
+      ),
+      false,
+      "the dialog is the confirmation; there is no second one in the page",
+    );
+
+    // Open the dialog: it shows that script, on that server, with the focus on Cancel.
+    const opener = button("Submit job…");
+    opener.focus();
+    await click(opener);
+    let shown = dialog();
+    assert.ok(shown, "Submit job… opens the confirmation dialog");
+    assert.equal(shown.querySelector("pre")?.textContent, first.script);
+    assert.equal(shown.querySelector("b"), null, "markup in the script is text");
+    assert.equal(
+      document.getElementById(shown.getAttribute("aria-describedby") ?? "")?.textContent,
+      "On Cluster A, this sends the script below to the scheduler as one batch job named coperceive-run-plan-1.",
+    );
+    assert.match(shown.textContent ?? "", /Partition gpu-a · walltime 00:20:00 · GPU: no GPU requested/);
+    // The dialog shows the same line as the preview above the script: one helper writes both.
+    assert.ok((shown.textContent ?? "").includes(submissionSummary(first)), "the dialog's line is the preview's summary line");
+    assert.equal(document.activeElement?.textContent, "Cancel");
+    assert.deepEqual(submits(), [], "opening the dialog submits nothing");
+
+    // Esc: nothing is submitted and the focus is back on the button that opened it.
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    assert.equal(dialog(), null);
+    assert.deepEqual(submits(), []);
+    assert.equal(document.activeElement, opener);
+
+    // A new render gives a new script and a new hash; the dialog and the submission follow it.
+    await click(button("Generate submission script"));
+    const second = previewNumber(2);
+    await until("the second render", () =>
+      document.querySelector('pre[aria-label="Submission job script"]')?.textContent === second.script,
+    );
+    await click(button("Submit job…"));
+    shown = dialog();
+    assert.ok(shown);
+    assert.equal(shown.querySelector("pre")?.textContent, second.script, "the dialog shows the current render");
+    const confirm = Array.from(shown.querySelectorAll("button")).find((item) => item.textContent === "Submit job");
+    assert.ok(confirm, "the confirm button names the action");
+    await click(confirm, 2);
+    await until("the dialog to close", () => dialog() === null);
+    // The opener was disabled while the job was on its way; the focus still goes back to it.
+    assert.equal(document.activeElement, button("Submit job…"), "the focus is back on the opener, not lost");
+
+    assert.equal(submits().length, 1, "a double click submits one job");
+    assert.deepEqual(submits()[0].args, {
+      profileId: "server-1",
+      planId: "plan-1",
+      options: { walltime: "00:20:00", cpus_per_task: null, account: null, qos: null, gres: "", constraint: null },
+      previewHash: second.preview_hash,
+      confirmed: true,
+    });
+    const rendered = calls.filter((call) => call.command === "preview_submission").at(-1);
+    assert.deepEqual(
+      submits()[0].args.options,
+      rendered?.args.options,
+      "submitted with the options the script on screen was rendered with",
+    );
+    assert.match(document.body.textContent ?? "", /Submitted as job 4242/);
+  } finally {
+    await unmount();
+  }
+});
+
+test("the run's own node features are on the dialog's line and in the confirmed submission", async () => {
+  submitAnswer = async () => ({ job_id: "4242", state: "pending", queue_reason: "Priority", plan_id: "plan-1" });
+  const unmount = await panelWithJobScript();
+  try {
+    await click(button("Advanced"));
+    const field = document.querySelector<HTMLInputElement>("#submit-constraint");
+    assert.ok(field, "the Node features field is under Advanced");
+    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set;
+    assert.ok(setter);
+    await act(async () => {
+      setter.call(field, "feata|featb");
+      field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    assert.equal(buttons("Submit job…").length, 0, "the script rendered without the value is withdrawn");
+    await click(button("Generate submission script"));
+    await until("the job script for the new value", () => buttons("Submit job…").length === 1);
+    await click(button("Submit job…"));
+    const shown = dialog();
+    assert.ok(shown, "Submit job… opens the confirmation dialog");
+    assert.match(
+      shown.textContent ?? "",
+      /GPU: no GPU requested · node features: feata\|featb · coperceive-run-plan-1/,
+    );
+    assert.equal(document.activeElement?.textContent, "Cancel");
+    const confirm = Array.from(shown.querySelectorAll("button")).find((item) => item.textContent === "Submit job");
+    assert.ok(confirm, "the confirm button names the action");
+    await click(confirm);
+    await until("the dialog to close", () => dialog() === null);
+
+    assert.equal(submits().length, 1);
+    const rendered = calls.filter((call) => call.command === "preview_submission").at(-1);
+    assert.deepEqual(
+      submits()[0].args.options,
+      { walltime: "00:20:00", cpus_per_task: null, account: null, qos: null, gres: "", constraint: "feata|featb" },
+      "the node features go with the confirmed submission",
+    );
+    assert.deepEqual(submits()[0].args.options, rendered?.args.options, "as the script on screen was rendered");
+    assert.equal(submits()[0].args.previewHash, previewNumber(2).preview_hash);
+  } finally {
+    await unmount();
+  }
+});
+
+test("while the submission is on its way the dialog stays open and cannot submit again", async () => {
+  let answer: (outcome: JobSubmitOutcome) => void = () => undefined;
+  submitAnswer = () =>
+    new Promise<JobSubmitOutcome>((resolve) => {
+      answer = resolve;
+    });
+  const unmount = await panelWithJobScript();
+  try {
+    await click(button("Submit job…"));
+    const shown = dialog();
+    assert.ok(shown);
+    const confirm = Array.from(shown.querySelectorAll("button")).find((item) => item.textContent === "Submit job");
+    assert.ok(confirm);
+    await click(confirm);
+    await until("the submit call", () => submits().length === 1);
+    assert.ok(dialog(), "the dialog waits for the scheduler's answer");
+    const opener = buttons("Submitting…").filter((item) => !shown.contains(item));
+    assert.equal(opener.length, 1, "the page's button shows that a submission is on its way");
+    assert.equal(opener[0].disabled, true, "and cannot be used meanwhile");
+    const busy = Array.from(shown.querySelectorAll("button")).filter((item) => item.textContent === "Submitting…");
+    assert.equal(busy.length, 1);
+    assert.equal(busy[0].disabled, true);
+    await click(busy[0]);
+    assert.equal(submits().length, 1);
+    await act(async () => {
+      answer({ job_id: "4243", state: "pending", queue_reason: null, plan_id: "plan-1" });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await until("the dialog to close", () => dialog() === null);
+    assert.match(document.body.textContent ?? "", /Submitted as job 4243/);
+    assert.equal(document.activeElement, button("Submit job…"), "the focus is back on the opener");
+  } finally {
+    await unmount();
+  }
+});
+
+test("a refused submission keeps the dialog open with the reason, and Cancel leaves it in the page", async () => {
+  const reason =
+    "The rendered script changed since you reviewed it. Preview it again before submitting. Nothing was submitted.";
+  submitAnswer = async () => {
+    throw new Error(reason);
+  };
+  const unmount = await panelWithJobScript();
+  try {
+    await click(button("Submit job…"));
+    const shown = dialog();
+    assert.ok(shown);
+    const confirm = Array.from(shown.querySelectorAll("button")).find((item) => item.textContent === "Submit job");
+    assert.ok(confirm);
+    await click(confirm);
+    await until("the refusal", () => shown.querySelector('[role="alert"]') !== null);
+    assert.equal(dialog(), shown, "the dialog stays open: the refusal is not missed behind it");
+    assert.equal(
+      shown.querySelector('[role="alert"]')?.textContent,
+      `${reason} Nothing more runs from this dialog. Choose Cancel, then try again.`,
+    );
+    assert.equal(submits().length, 1);
+    assert.equal(submits()[0].args.previewHash, previewNumber(1).preview_hash);
+    assert.equal(confirm.disabled, true, "this dialog cannot submit again");
+    await click(confirm);
+    assert.equal(submits().length, 1);
+    assert.equal(document.activeElement?.textContent, "Cancel", "the focus is on Cancel");
+    assert.equal((document.activeElement as HTMLButtonElement).disabled, false);
+
+    // Enter on Cancel closes the dialog; the reason stays in the page and the focus is on the opener.
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    assert.equal(dialog(), null);
+    assert.equal(document.activeElement, button("Submit job…"));
+    assert.match(document.body.textContent ?? "", /The rendered script changed since you reviewed it\. Preview it again/);
+    assert.doesNotMatch(document.body.textContent ?? "", /Submitted as job/);
+    assert.equal(submits().length, 1, "closing the dialog submits nothing");
+
+    // Trying again is a new dialog and a new confirmation.
+    submitAnswer = async () => ({ job_id: "4244", state: "pending", queue_reason: null, plan_id: "plan-1" });
+    await click(button("Submit job…"));
+    const again = dialog();
+    assert.ok(again && again !== shown);
+    assert.equal(again.querySelector('[role="alert"]'), null, "the earlier refusal is not carried over");
+    const confirmAgain = Array.from(again.querySelectorAll("button")).find((item) => item.textContent === "Submit job");
+    assert.ok(confirmAgain);
+    await click(confirmAgain);
+    await until("the dialog to close", () => dialog() === null);
+    assert.equal(submits().length, 2);
+    assert.match(document.body.textContent ?? "", /Submitted as job 4244/);
+    assert.doesNotMatch(document.body.textContent ?? "", /The rendered script changed/, "the old reason is cleared");
+  } finally {
+    await unmount();
+  }
+});
+
+test("a dialog whose page has lost its server submits nothing and says what to do", async () => {
+  submitAnswer = async () => ({ job_id: "4245", state: "pending", queue_reason: null, plan_id: "plan-1" });
+  const unmount = await panelWithJobScript();
+  try {
+    await click(button("Submit job…"));
+    const shown = dialog();
+    assert.ok(shown);
+    // The page's server list is replaced by an empty one while the dialog is open (the
+    // page's test-only seed event): the plan and the dialog stay, the server is gone.
+    await act(async () => {
+      dom.window.dispatchEvent(
+        new dom.window.CustomEvent("coperceive-test-evaluation-seed", { detail: { profiles: [] } }),
+      );
+    });
+    assert.equal(dialog(), shown, "the dialog is still open");
+    const confirm = Array.from(shown.querySelectorAll("button")).find((item) => item.textContent === "Submit job");
+    assert.ok(confirm);
+    await click(confirm);
+    await until("the message", () => shown.querySelector('[role="alert"]') !== null);
+    const said =
+      "Nothing was submitted: this page no longer holds the server or the saved plan this script was made for. " +
+      "Check and save the plan again, then generate the script again.";
+    assert.equal(
+      shown.querySelector('[role="alert"]')?.textContent,
+      `${said} Nothing more runs from this dialog. Choose Cancel, then try again.`,
+    );
+    assert.deepEqual(submits(), [], "no submit command was sent");
+    assert.equal(document.activeElement?.textContent, "Cancel", "the focus is on Cancel");
+    assert.equal(confirm.disabled, true);
+    await click(document.activeElement as HTMLButtonElement);
+    assert.equal(dialog(), null);
+    assert.ok((document.body.textContent ?? "").includes(said), "the page keeps the message");
+    assert.deepEqual(submits(), []);
+  } finally {
+    await unmount();
+  }
+});
+
+test("the page's only submit call sits behind the dialog's confirm button", () => {
+  const source = readFileSync(new URL("./NewEvaluation.tsx", import.meta.url), "utf8");
+  assert.equal(source.match(/\bsubmitRunPlan\(/g)?.length, 1, "one call to the submit command");
+  assert.deepEqual(
+    source.match(/.*\bsubmitConfirmedPlan\(.*/g)?.map((line) => line.trim()),
+    ["onConfirm={() => submitConfirmedPlan(confirming)}"],
+    "reached only from the dialog's confirm",
+  );
+  // Layout of the source may change; what is held is which values meet.
+  assert.match(
+    source,
+    /\bsubmitRunPlan\([^;]*?,\s*preview\.preview_hash,\s*true,?\s*\);/,
+    "the hash sent belongs to the confirmed preview, with the confirmed flag",
+  );
+  assert.match(
+    source,
+    /command=\{\{\s*state:\s*"ready",\s*text:\s*confirming\.script,?\s*\}\}/,
+    "the dialog shows that preview",
+  );
+  assert.ok(!source.includes("confirm this submission"), "the inline checkbox is gone");
+});

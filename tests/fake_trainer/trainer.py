@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The fake training entry of the tests: it writes log lines and checkpoint files exactly
-as ``tests/fake_trainer/model.yaml``'s ``train`` block says, and trains nothing.
+"""The fake training entry of the tests: it prints step and validation lines of an invented
+form, writes one checkpoint file per epoch named as ``train.writes.checkpoints`` of
+``tests/fake_trainer/model.yaml`` says (``ckpt-<epoch>.bin``), and trains nothing.
 
 Invented for these tests; it imitates no real project. Standard library only. The config
 file is ``key=value`` lines: ``iterations`` per epoch, and ``scores``, one validation score
