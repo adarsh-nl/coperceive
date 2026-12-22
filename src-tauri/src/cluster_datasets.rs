@@ -15,7 +15,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -483,15 +483,36 @@ pub fn probe_cluster(runner: &dyn RemoteRunner, profile: &ServerProfile, app_ver
     probe
 }
 
-/// One probe running through [`VersionCache::probe`]; callers for the same
-/// profile that arrive meanwhile wait for its answer.
-#[derive(Debug, Default)]
+/// One probe running through [`VersionCache::probe`] or
+/// [`VersionCache::probe_since`]; callers for the same profile that arrive
+/// meanwhile wait for its answer ([`VersionCache::probe_since`] callers only
+/// when it began late enough).
+#[derive(Debug)]
 struct Flight {
+    /// When the flight began, just before its probe started.
+    opened: Instant,
     answer: Mutex<Option<ClusterProbe>>,
     finished: Condvar,
 }
 
 impl Flight {
+    fn new() -> Self {
+        Self {
+            opened: Instant::now(),
+            answer: Mutex::new(None),
+            finished: Condvar::new(),
+        }
+    }
+
+    /// Whether a caller may wait for this flight's answer: any caller when
+    /// `since` is None, else only when the flight began after `since`.
+    fn answers_since(&self, since: Option<Instant>) -> bool {
+        match since {
+            Some(since) => self.opened > since,
+            None => true,
+        }
+    }
+
     fn wait(&self) -> ClusterProbe {
         let mut answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
@@ -543,13 +564,15 @@ impl Drop for FlightGuard<'_> {
 /// to [`PROBE_LIMITS`]' 90 s). Test connection and `cluster_coperceive_status`
 /// with `refresh` replace the entry.
 ///
-/// Probing is single-flight per profile ([`VersionCache::probe`]), and the
-/// entry is always the answer of the probe that started last
+/// Probing is single-flight per profile ([`VersionCache::probe`]; only
+/// [`VersionCache::probe_since`] starts its own probe beside one that began
+/// too early), and the entry is always the answer of the probe that started last
 /// ([`VersionCache::remember`]), whichever finishes first.
 #[derive(Debug, Default)]
 pub struct VersionCache {
     probes: Mutex<HashMap<String, ClusterProbe>>,
-    /// The profiles with a probe running through [`VersionCache::probe`].
+    /// The profiles with a probe running through [`VersionCache::probe`] or
+    /// [`VersionCache::probe_since`] (the one that started last).
     probing: Mutex<HashMap<String, Arc<Flight>>>,
 }
 
@@ -640,6 +663,35 @@ impl VersionCache {
         app_version: &str,
         refresh: bool,
     ) -> ClusterProbe {
+        self.probe_joining(runner, profile, profile_id, app_version, refresh, None)
+    }
+
+    /// A new probe, as [`VersionCache::probe`] with `refresh`, whose answer
+    /// comes from a probe that began after `since`: the copy changed at
+    /// `since` (an update ended), so an answer from before is stale. A probe
+    /// already running for the profile is joined only when it began after
+    /// `since`. An older one is left to answer its own callers, and this one
+    /// takes its place for the callers that arrive from now on.
+    pub fn probe_since(
+        &self,
+        runner: &dyn RemoteRunner,
+        profile: &ServerProfile,
+        profile_id: &str,
+        app_version: &str,
+        since: Instant,
+    ) -> ClusterProbe {
+        self.probe_joining(runner, profile, profile_id, app_version, true, Some(since))
+    }
+
+    fn probe_joining(
+        &self,
+        runner: &dyn RemoteRunner,
+        profile: &ServerProfile,
+        profile_id: &str,
+        app_version: &str,
+        refresh: bool,
+        since: Option<Instant>,
+    ) -> ClusterProbe {
         if !refresh {
             if let Some(probe) = self.cached(profile_id) {
                 return probe;
@@ -650,8 +702,12 @@ impl VersionCache {
         }
         let flight = {
             let mut probing = self.probing.lock().unwrap_or_else(PoisonError::into_inner);
-            match probing.get(profile_id) {
-                Some(running) => Err(Arc::clone(running)),
+            let joinable = probing
+                .get(profile_id)
+                .filter(|running| running.answers_since(since))
+                .cloned();
+            match joinable {
+                Some(running) => Err(running),
                 None => {
                     // A probe that ended since the check above has been kept by now.
                     if !refresh {
@@ -659,7 +715,9 @@ impl VersionCache {
                             return probe;
                         }
                     }
-                    let flight = Arc::new(Flight::default());
+                    // Replaces an older flight: that one's guard frees the
+                    // profile only while the entry is still its own.
+                    let flight = Arc::new(Flight::new());
                     probing.insert(profile_id.to_string(), Arc::clone(&flight));
                     Ok(flight)
                 }
@@ -2016,6 +2074,61 @@ mod tests {
         assert_eq!(runner.calls(), 2);
         cache.probe(&runner, &profile(), "fixture-cluster-a", APP, false);
         assert_eq!(runner.calls(), 3);
+    }
+
+    #[test]
+    fn a_probe_since_a_change_never_joins_one_that_began_before_it() {
+        // A card's probe began before the copy was updated and still sees the old one.
+        let (runner, entered, release) = GateRunner::new(V011_CHECKOUT, &capabilities_of(APP));
+        let cache = VersionCache::default();
+        let id = "fixture-cluster-b";
+        std::thread::scope(|scope| {
+            let card = scope.spawn(|| cache.probe(&runner, &profile(), id, APP, false));
+            entered
+                .recv_timeout(WAIT)
+                .expect("the card's probe started");
+            let updated = Instant::now();
+            let fresh = cache.probe_since(&runner, &profile(), id, APP, updated);
+            assert_eq!(fresh.status.verdict, VersionVerdict::Same, "its own probe");
+            assert_eq!(runner.calls(), 2);
+            assert_eq!(cache.cached(id).as_ref(), Some(&fresh));
+            release.send(()).expect("release");
+            // The card's older answer neither replaces the newer one nor is returned.
+            let card = card.join().expect("card thread");
+            assert_eq!(card, fresh);
+            assert_eq!(cache.cached(id).as_ref(), Some(&fresh));
+        });
+        assert_eq!(cache.waiting(id), 0);
+    }
+
+    #[test]
+    fn a_probe_since_a_change_joins_one_that_began_after_it() {
+        let (runner, entered, release) = GateRunner::new(&capabilities_of(APP), V011_CHECKOUT);
+        let cache = VersionCache::default();
+        let id = "fixture-cluster-b";
+        let updated = Instant::now();
+        std::thread::scope(|scope| {
+            let card = scope.spawn(|| cache.probe(&runner, &profile(), id, APP, true));
+            entered
+                .recv_timeout(WAIT)
+                .expect("the card's probe started");
+            let after = scope.spawn(|| cache.probe_since(&runner, &profile(), id, APP, updated));
+            let deadline = Instant::now() + WAIT;
+            while cache.waiting(id) < 1 {
+                assert!(Instant::now() < deadline, "the later caller never joined");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            release.send(()).expect("release");
+            let card = card.join().expect("card thread");
+            assert_eq!(after.join().expect("after thread"), card);
+            assert_eq!(card.status.verdict, VersionVerdict::Same);
+        });
+        assert_eq!(
+            runner.calls(),
+            1,
+            "one coperceive start-up for both callers"
+        );
+        assert_eq!(cache.waiting(id), 0);
     }
 
     #[test]

@@ -3350,7 +3350,12 @@ async fn cluster_update_check(
             .cluster_versions
             .probe(&runner, &entry.profile, &profile_id, &app_version, false)
             .known_status()?;
-        coperceive_desktop::cluster_update::check_update(&runner, &entry.profile, &status, &command.cancel)
+        coperceive_desktop::cluster_update::check_update(
+            &runner,
+            &entry.profile,
+            &status,
+            &command.cancel,
+        )
     })
     .await
     .map_err(|error| format!("The update check could not finish: {error}"))?

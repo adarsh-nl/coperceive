@@ -1129,12 +1129,20 @@ mod tests {
     #[cfg(unix)]
     fn streaming_pipes_stderr_lines_keep_a_command_alive_past_idle() {
         // Eight stderr lines 0.25 s apart and no stdout: 2 s in all, twice the idle limit.
-        let limits = StreamLimits::new(Duration::from_secs(10), Duration::from_secs(1), Duration::from_secs(20));
+        let limits = StreamLimits::new(
+            Duration::from_secs(10),
+            Duration::from_secs(1),
+            Duration::from_secs(20),
+        );
         let (result, out, err) = stream_sh_pipes(
             "i=0; while [ $i -lt 8 ]; do i=$((i + 1)); echo line$i >&2; sleep 0.25; done",
             limits,
         );
-        assert!(result.expect("a command that only writes to stderr finishes").success);
+        assert!(
+            result
+                .expect("a command that only writes to stderr finishes")
+                .success
+        );
         assert!(out.is_empty());
         assert_eq!(err.len(), 8, "{err:?}");
     }

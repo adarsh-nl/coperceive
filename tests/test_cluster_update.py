@@ -345,6 +345,27 @@ def test_the_cli_refuses_a_bare_command_profile_before_running_anything(
     assert "not known which Python to install into" in captured.err
 
 
+@pytest.mark.parametrize(("given", "without"), [("v9.9.9", "9.9.9"), (" V0.2.0rc1", "0.2.0rc1")])
+def test_the_cli_refuses_a_version_with_a_leading_v_before_checking_anything(
+    given: str, without: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def no_command(*args: object, **kwargs: object) -> object:
+        raise AssertionError(f"nothing may run: {args}")
+
+    monkeypatch.setattr(cluster_update.subprocess, "run", no_command)
+    monkeypatch.setattr(cluster_update.subprocess, "Popen", no_command)
+    with pytest.raises(SystemExit) as stopped:
+        main(["cluster", "update", "--to", given, "--checkout", "/x", "--run"])
+    assert stopped.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    letter = given.strip()[0]
+    assert captured.err.strip() == (
+        f"--to {given.strip()} starts with {letter}, but the release tag adds the v itself, so "
+        f"nothing was checked or run. Give the version without it: --to {without}"
+    )
+
+
 @pytest.mark.parametrize(
     ("found", "wanted", "same"),
     [

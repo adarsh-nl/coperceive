@@ -18,7 +18,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -417,7 +417,9 @@ fn already_running(profile: &ServerProfile) -> String {
 /// byte for byte `shown`, nothing runs. The check runs again first (the
 /// checkout may have changed since the dialog opened), then the command, with
 /// each output line handed to `on_line`, under [`UPDATE_LIMITS`] and `cancel`.
-/// Afterwards the version is probed again (refreshing the session's entry).
+/// Afterwards the version is probed again (refreshing the session's entry),
+/// by a probe that begins after the update ended
+/// ([`VersionCache::probe_since`]).
 #[allow(clippy::too_many_arguments)]
 pub fn run_update(
     runner: &dyn RemoteRunner,
@@ -490,7 +492,11 @@ fn run_update_with(
         Err(StreamError::Cancelled) => return Err(half("Stopped.".to_string())),
         Err(error) => return Err(half(error.to_string())),
     }
-    let probe = cache.probe(runner, profile, profile_id, app_version, true);
+    // Not an answer from a probe that began before the update ended (a
+    // card's or dataset view's status read while it ran): that one may still
+    // see the old copy.
+    let ended = Instant::now();
+    let probe = cache.probe_since(runner, profile, profile_id, app_version, ended);
     Ok(finished(&probe, &check))
 }
 
@@ -863,6 +869,120 @@ mod tests {
     }
 
     #[test]
+    fn the_probe_after_the_update_never_takes_an_answer_begun_during_it() {
+        use std::sync::mpsc::{channel, Receiver, Sender};
+        const WAIT: Duration = Duration::from_secs(10);
+
+        /// The fake cluster with a card's status probe that
+        /// begins while the update runs and, having seen the old copy,
+        /// answers 0.1.0 only once released.
+        struct CardDuringUpdate {
+            cluster: FakeCluster,
+            updating: AtomicBool,
+            update_started: Mutex<Sender<()>>,
+            card_entered: Mutex<Sender<()>>,
+            card_in: Mutex<Receiver<()>>,
+            release: Mutex<Receiver<()>>,
+        }
+        impl RemoteRunner for CardDuringUpdate {
+            fn run(
+                &self,
+                remote_cmd: &str,
+                timeout: Duration,
+                stdin: Option<&str>,
+            ) -> Result<CommandResult, String> {
+                if self.updating.load(Ordering::SeqCst)
+                    && remote_cmd.contains("coperceive-check:capabilities")
+                {
+                    self.card_entered
+                        .lock()
+                        .unwrap()
+                        .send(())
+                        .expect("the update waits");
+                    // Still held here only when the update's probe joined this one.
+                    let _ = self.release.lock().unwrap().recv_timeout(WAIT);
+                    return Ok(CommandResult {
+                        success: true,
+                        stdout: probe_answer("0.1.0"),
+                        stderr: String::new(),
+                    });
+                }
+                self.cluster.run(remote_cmd, timeout, stdin)
+            }
+            fn run_streaming_pipes(
+                &self,
+                remote_cmd: &str,
+                limits: StreamLimits,
+                cancel: &AtomicBool,
+                on_line: &mut dyn FnMut(Pipe, &str) -> bool,
+            ) -> Result<CommandResult, StreamError> {
+                self.updating.store(true, Ordering::SeqCst);
+                self.update_started
+                    .lock()
+                    .unwrap()
+                    .send(())
+                    .expect("the card waits");
+                self.card_in
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(WAIT)
+                    .expect("the card's probe began during the update");
+                self.updating.store(false, Ordering::SeqCst);
+                self.cluster
+                    .run_streaming_pipes(remote_cmd, limits, cancel, on_line)
+            }
+        }
+
+        let (update_started, on_update_started) = channel();
+        let (card_entered, card_in) = channel();
+        let (release, on_release) = channel();
+        let runner = CardDuringUpdate {
+            cluster: FakeCluster::new(READY, APP),
+            updating: AtomicBool::new(false),
+            update_started: Mutex::new(update_started),
+            card_entered: Mutex::new(card_entered),
+            card_in: Mutex::new(card_in),
+            release: Mutex::new(on_release),
+        };
+        let cache = VersionCache::default();
+        let never = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let (runner, cache) = (&runner, &cache);
+            let card = scope.spawn(move || {
+                on_update_started
+                    .recv_timeout(WAIT)
+                    .expect("the update started");
+                cache.probe(runner, &profile(), "p1", APP, true)
+            });
+            let mut lines = Vec::new();
+            let done = run_update(
+                runner,
+                &profile(),
+                "p1",
+                APP,
+                cache,
+                &RunningUpdates::default(),
+                UPDATE,
+                &never,
+                &mut |line| lines.push(line.to_string()),
+            )
+            .expect("updated");
+            release.send(()).expect("release the card");
+            assert_eq!(
+                done.message,
+                "coperceive on the cluster is now 0.2.0, the same as this app."
+            );
+            assert_eq!(done.status.expect("status").verdict, VersionVerdict::Same);
+            // The card's older answer neither replaces the newer one nor is returned.
+            let card = card.join().expect("card thread");
+            assert_eq!(card.status.verdict, VersionVerdict::Same);
+        });
+        let kept = cache.cached("p1").expect("kept");
+        assert_eq!(kept.status.verdict, VersionVerdict::Same);
+        assert_eq!(runner.cluster.updates(), 1);
+    }
+
+    #[test]
     fn a_dirty_checkout_or_a_missing_tag_is_refused_and_nothing_runs() {
         for (stdout, start) in [
             (
@@ -959,7 +1079,8 @@ mod tests {
         while cluster.updates() == 0 {
             std::thread::sleep(Duration::from_millis(5));
         }
-        let refusal = "An update of coperceive on Cluster B (through a jump host) is already running \
+        let refusal =
+            "An update of coperceive on Cluster B (through a jump host) is already running \
                        from this app, so nothing more was run. Wait for it to end (up to 10 \
                        minutes), then open the dialog again.";
         let sent = cluster.calls().len();

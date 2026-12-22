@@ -91,6 +91,20 @@ def target_ref(version: str) -> str:
     return f"v{version.strip()}"
 
 
+def release_version(text: str) -> str:
+    """The ``--to`` value as the version to move to. Refused when it starts with ``v``:
+    the release tag adds the ``v`` itself, so ``--to v0.2.0`` would look for ``vv0.2.0``
+    and report it as not published. The app passes its own version, which never has one.
+    """
+    version = text.strip()
+    if version[:1] in ("v", "V"):
+        raise UpdateRefused(
+            f"--to {version} starts with {version[0]}, but the release tag adds the v itself, "
+            f"so nothing was checked or run. Give the version without it: --to {version[1:]}"
+        )
+    return version
+
+
 def _version_key(text: str) -> tuple[object, ...] | None:
     match = _VERSION.fullmatch(text.strip().lower())
     if match is None:
@@ -357,10 +371,11 @@ def _coperceive_command(profile_path: str | None) -> tuple[str, ...]:
 
 def _update(args: argparse.Namespace) -> None:
     try:
+        version = release_version(args.to)
         command = _coperceive_command(args.profile)
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         location = os.path.abspath(args.checkout) if args.checkout else here
-        target = update_target(command, location, args.to)
+        target = update_target(command, location, version)
     except UpdateRefused as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(1) from None
