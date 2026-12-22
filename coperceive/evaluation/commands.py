@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import cast
 
 from coperceive.errors import CoperceiveError
+from coperceive.evaluation.box_comparison import build_box_comparison, write_box_comparison
 from coperceive.evaluation.breakdown import (
     BREAKDOWNS,
     build_compare,
@@ -67,7 +68,7 @@ from coperceive.evaluation.predictions import (
 from coperceive.evaluation.presets import (
     LIST_FORMAT,
     LIST_VERSION,
-    declared_requirements,
+    EvalPreset,
     get_preset,
     load_presets,
     preset_document,
@@ -81,13 +82,22 @@ from coperceive.evaluation.report import (
     config_note,
     criterion_of,
     partial_note,
+    preset_warning,
     protocol_block,
     protocol_label,
     protocol_of,
     render_compare,
     render_report,
+    run_presets_json,
 )
-from coperceive.evaluation.scoring import config_sha256, score_run
+from coperceive.evaluation.requirements import (
+    STRICT_FLAG,
+    RequirementError,
+    RequirementResult,
+    contradiction_warning,
+    requirement_lines,
+)
+from coperceive.evaluation.scoring import Scoring, config_sha256, score_run
 from coperceive.model import Scene
 from coperceive.store import read_scene
 
@@ -158,7 +168,19 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help=(
             "Score under a built-in evaluation preset: a named, locked rule set that fixes "
             "every config key and is recorded with the result. `coperceive eval presets list` "
-            "prints the ids. A --config or --protocol that says something else is refused."
+            "prints the ids. A --config or --protocol that says something else is refused. "
+            "Each requirement the preset declares (dataset, split, classes, noise, lowest "
+            "prediction score) is compared with what run.json records and reported as "
+            "matches, contradicts or not reported."
+        ),
+    )
+    run.add_argument(
+        STRICT_FLAG,
+        action="store_true",
+        help=(
+            "With --preset: stop before scoring, exit 1, when run.json contradicts a "
+            "requirement the preset declares. Without it a contradiction is a warning. A "
+            "requirement the run does not report is never an error."
         ),
     )
     run.add_argument("--scenes", default=None, help="Comma-separated scene ids. Default: all.")
@@ -220,6 +242,18 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         "--visibility-bins",
         default=None,
         help="Ascending visibility-fraction edges inside (0, 1). Default: 0.2,0.6.",
+    )
+    compare.add_argument(
+        "--box-comparison",
+        nargs=2,
+        default=None,
+        metavar=("SCENE", "PATH"),
+        help=(
+            "With exactly two runs: also write the box-by-box comparison of one scene "
+            "(schema docs/spec/box-comparison.schema.json) to PATH. It reads the stored "
+            "outcomes and never opens the scene; the bins are --distance-bins and "
+            "--visibility-bins."
+        ),
     )
     compare.set_defaults(func=compare_command)
 
@@ -438,29 +472,37 @@ def _run(args: argparse.Namespace) -> None:
     predictions = _existing_predictions_root(args)
     config_path = args.config
     protocol = args.protocol if isinstance(args.protocol, str) else None
+    preset = args.preset if isinstance(args.preset, str) else None
+    strict = bool(args.strict_requirements)
+    if strict and preset is None:
+        raise PredictionError(
+            f"{STRICT_FLAG} needs --preset: it makes a contradicted requirement of an "
+            "evaluation preset an error, and no preset was named. Add --preset <id> "
+            f"(`coperceive eval presets list` prints the ids) or drop {STRICT_FLAG}."
+        )
     # A model run can record the evaluation protocol it was made for: score_run uses it
     # only when neither --protocol, the config file nor --preset chose one (an explicit
     # choice wins).
-    scoring = score_run(
-        root,
-        predictions,
-        args.run_id,
-        config_path=Path(config_path) if isinstance(config_path, str) else None,
-        protocol=protocol,
-        scene_ids=_split(args.scenes),
-        created_utc=_now_utc(),
-        command="eval run",
-        preset=args.preset if isinstance(args.preset, str) else None,
-    )
+    try:
+        scoring = score_run(
+            root,
+            predictions,
+            args.run_id,
+            config_path=Path(config_path) if isinstance(config_path, str) else None,
+            protocol=protocol,
+            scene_ids=_split(args.scenes),
+            created_utc=_now_utc(),
+            command="eval run",
+            preset=preset,
+            strict_requirements=strict,
+        )
+    except RequirementError as refused:
+        # Strict mode stops the scoring, not the report: every result is printed (the
+        # matching and the unreported ones too), then the error says nothing was scored.
+        _print_requirements(refused.preset, refused.results)
+        raise
     print_scoring(scoring.report)
-    if scoring.preset is not None:
-        print(reference_line(scoring.preset.reference))
-        declared = declared_requirements(scoring.preset)
-        if declared:
-            print(
-                f"note: evaluation preset {scoring.preset.id!r} declares {declared}; "
-                "eval run does not check the run against them"
-            )
+    print_preset(scoring, str(args.run_id))
     if scoring.report.errors:
         raise SystemExit(1)
 
@@ -509,6 +551,24 @@ def print_scoring(report: RunReport) -> None:
     print("".join(f"warning\t{warning}\n" for warning in report.warnings), end="")
 
 
+def print_preset(scoring: Scoring, run_id: str) -> None:
+    """The lines about the evaluation preset a run was scored under: its id and hash, one
+    line per requirement it declares with the result of comparing it with ``run.json``, and
+    a ``warning:`` when the run contradicts one. Nothing without a preset."""
+    if scoring.preset is None:
+        return
+    _print_requirements(scoring.preset, scoring.requirements)
+    warning = contradiction_warning(scoring.preset.id, run_id, scoring.requirements)
+    if warning is not None:
+        print(warning)
+
+
+def _print_requirements(preset: EvalPreset, results: Sequence[RequirementResult]) -> None:
+    print(reference_line(preset.reference))
+    for line in requirement_lines(results):
+        print(line)
+
+
 def report_command(args: argparse.Namespace) -> None:
     _guarded(_report, args)
 
@@ -531,6 +591,20 @@ def _compare(args: argparse.Namespace) -> None:
     run_ids = [str(run_id) for run_id in cast(list[object], args.runs)]
     if len(run_ids) < 2 or len(run_ids) > 4:
         raise PredictionError("eval compare takes 2, 3 or 4 runs")
+    boxes = cast(list[str], args.box_comparison) if args.box_comparison else None
+    if boxes is not None and len(run_ids) != 2:
+        raise PredictionError(
+            "--box-comparison compares exactly two runs; name two runs or drop the flag"
+        )
+    if (
+        boxes is not None
+        and isinstance(args.json, str)
+        and Path(boxes[1]).resolve() == Path(args.json).resolve()
+    ):
+        raise PredictionError(
+            "--box-comparison PATH and --json name the same file, so one document would "
+            "replace the other; give two different paths"
+        )
     root = _scenes_root(args)
     predictions = _existing_predictions_root(args)
     loaded = [(run_id, _evaluated_rows(root, predictions, run_id)) for run_id in run_ids]
@@ -556,10 +630,31 @@ def _compare(args: argparse.Namespace) -> None:
                 f"({protocol_label(first_rows)} vs {protocol_label(rows)}), so their numbers "
                 "cannot be compared; run `coperceive eval run` again with one config"
             )
+    # Built before anything is printed, so a scene it cannot compare stops the command
+    # here; written last, so stdout and compare.json are the same with and without it.
+    box_document = (
+        build_box_comparison(
+            predictions,
+            boxes[0],
+            run_ids[0],
+            run_ids[1],
+            distance_edges=_distance_edges(args),
+            visibility_edges=_visibility_edges(args),
+        )
+        if boxes is not None
+        else None
+    )
+    warnings: list[dict[str, object]] = []
     for run_id, rows in loaded[1:]:
         difference = config_note(loaded[0][0], loaded[0][1], run_id, rows)
         if difference:
             print(difference)
+        # Beside the refusals above and the note, never instead of them: two runs scored
+        # under another evaluation preset (id or hash), or only one of them under a preset.
+        warning = preset_warning(loaded[0][0], loaded[0][1], run_id, rows)
+        if warning is not None:
+            warnings.append(warning)
+            print(warning["message"])
     if len(loaded) == 2:
         print(render_compare(loaded[0][1], loaded[1][1], thresholds), end="")
     else:
@@ -567,7 +662,7 @@ def _compare(args: argparse.Namespace) -> None:
     by = _breakdown_names(args.by)
     if args.json or args.by:
         names = by if args.by else BREAKDOWNS
-        document = _compare_document(args, root, predictions, loaded, thresholds, names)
+        document = _compare_document(args, root, predictions, loaded, thresholds, names, warnings)
         if args.by:
             print()
             print(render_breakdowns(document, criterion_of(loaded[0][1])), end="")
@@ -575,6 +670,10 @@ def _compare(args: argparse.Namespace) -> None:
             destination = Path(args.json)
             write_compare(destination, document)
             print(f"wrote {destination}", file=sys.stderr)
+    if boxes is not None and box_document is not None:
+        box_destination = Path(boxes[1])
+        write_box_comparison(box_destination, box_document)
+        print(f"wrote {box_destination}", file=sys.stderr)
 
 
 def failures_command(args: argparse.Namespace) -> None:
@@ -644,8 +743,9 @@ def _check_comparable(
 ) -> None:
     """The refusals of `eval compare`: badness under other rules is another quantity.
 
-    Runs it does not refuse get a note for another config and a warning for another
-    evaluation preset (id or hash; scored without a preset counts as another one).
+    Runs it does not refuse get a note for another config and the preset warning of
+    `eval compare` (another id or hash, a preset on one run only, or a run whose scenes do
+    not all record the same one).
     """
     other = _evaluated_rows(root, predictions, reference)
     if _thresholds(other) != _thresholds(rows):
@@ -663,21 +763,10 @@ def _check_comparable(
     difference = config_note(run_id, rows, reference, other)
     if difference:
         print(difference, file=sys.stderr)
-    presets, other_presets = {row.preset for row in rows}, {row.preset for row in other}
-    if presets != other_presets:
-        print(
-            f"warning: runs {run_id!r} and {reference!r} were not evaluated under the same "
-            f"evaluation preset ({_preset_names(presets)} vs {_preset_names(other_presets)}), "
-            "so the list can include the effect of that; run `coperceive eval run` again "
-            "with one --preset to compare them under one locked rule set",
-            file=sys.stderr,
-        )
-
-
-def _preset_names(found: set[tuple[str, str] | None]) -> str:
-    """Preset references for a message: ``<id> sha256 <12 hex digits>``, ``none`` without one."""
-    named = sorted(f"{item[0]} sha256 {item[1][:12]}" for item in found if item is not None)
-    return ", ".join([*named, "none"] if None in found else named)
+    # The warning of `eval compare`, from the same function: one rule and one wording.
+    warning = preset_warning(run_id, rows, reference, other)
+    if warning is not None:
+        print(warning["message"], file=sys.stderr)
 
 
 def _failure_groups(
@@ -816,6 +905,14 @@ def _edges(
     return edges
 
 
+def _distance_edges(args: argparse.Namespace) -> tuple[float, ...]:
+    return _edges(args.distance_bins, DEFAULT_DISTANCE_EDGES, "distance-bins", upper=None)
+
+
+def _visibility_edges(args: argparse.Namespace) -> tuple[float, ...]:
+    return _edges(args.visibility_bins, DEFAULT_VISIBILITY_EDGES, "visibility-bins", upper=1.0)
+
+
 def _compare_document(
     args: argparse.Namespace,
     root: Path,
@@ -823,11 +920,10 @@ def _compare_document(
     loaded: Sequence[tuple[str, tuple[Row, ...]]],
     thresholds: Sequence[float],
     breakdowns: Sequence[str],
+    warnings: Sequence[dict[str, object]],
 ) -> dict[str, object]:
-    distance_edges = _edges(args.distance_bins, DEFAULT_DISTANCE_EDGES, "distance-bins", upper=None)
-    visibility_edges = _edges(
-        args.visibility_bins, DEFAULT_VISIBILITY_EDGES, "visibility-bins", upper=1.0
-    )
+    distance_edges = _distance_edges(args)
+    visibility_edges = _visibility_edges(args)
     runs: list[tuple[str, tuple[OutcomeRecord, ...]]] = []
     origins: list[str] = []
     for run_id, _rows in loaded:
@@ -851,6 +947,8 @@ def _compare_document(
         distance_source=distance_source,
         ranking_scope=protocol_of(loaded[0][1])[0],
         protocol=protocol_block(loaded[0][1]),
+        run_presets=run_presets_json(loaded),
+        warnings=warnings,
     )
 
 

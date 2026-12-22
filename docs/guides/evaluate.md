@@ -31,6 +31,7 @@ coperceive eval report my-run --root /path/to/scenes --predictions /path/to/pred
 ```
 
 - `--eval-config PATH` passes an evaluation config (as `eval run --config`). Its `protocol` must agree with `--protocol`; a disagreement or a config that does not load is an error before the model runs.
+- `--eval-preset ID` scores under a built-in [evaluation preset](#evaluation-presets) (as `eval run --preset`). It needs `--evaluate`. An unknown id, or a `--protocol` or `--eval-config` that says something else than the preset locks, is an error before the model runs; the message names both values and says which flag to drop.
 - With `--slurm`, scoring is a step of the same job, after the run has been copied home, on the scenes the job staged; `metrics.json` comes home with the predictions.
 - The run directory gains `evaluation.json`: that scoring ran, the protocol, and the SHA-256 of the config it used ([Predictions, `evaluation.json`](../spec/predictions.md#evaluationjson)). `eval run` writes the same file.
 - Exit codes: the model's own (`0`, `1`, `3`, `4`) always wins; `5` means the run completed and scoring failed ([model-plugin spec §Exit codes](../spec/model-plugin.md#exit-codes)). A partial run is still scored on its finished scenes.
@@ -66,7 +67,8 @@ coperceive eval run det-v1 --root /data/demo/scenes --preset coperceive-default-
 
 - `list` prints the built-in evaluation presets. `show` prints one: every value with its source, the dataset, split, classes and noise setting it assumes, and where it deviates from the protocol it approximates.
 - The result records the preset's id and hash beside its config, in `evaluation.json` and in each scene's `metrics.json`, and `eval report` prints them under the protocol line.
-- `eval run` does not check the run against what the preset assumes. When a preset assumes anything, it prints a note that lists it and says so. `coperceive-default-v1` assumes nothing, so it suits any run; `opencood-style-v1` assumes a test split, the class `vehicle` and no noise, so name it only for a run that meets them.
+- `eval run` compares what the preset assumes with what `run.json` records and prints one line per assumption: `matches`, `contradicts`, or `not reported` when the run records nothing to compare with (today only the classes and the noise setting can be compared). A contradiction is a `warning:` and the run is still scored; add `--strict-requirements` to stop before scoring instead. `coperceive-default-v1` assumes nothing, so it suits any run; `opencood-style-v1` assumes a test split, the class `vehicle` and no noise, so name it only for a run that meets them.
+- `eval compare` prints a `warning:` when two runs were scored under different evaluation presets, or only one of them under a preset, and says to score both under one. Runs under different protocols or threshold lists are still refused.
 - `--preset` together with a `--config` or `--protocol` that says something else is an error. The message names both values and says which flag to drop. A config file counts as a whole: a key it does not state takes its default, so a file that repeats only some of a preset's values is refused when the defaults of the others differ from the preset.
 - For rules of your own, keep using `--config`. The result then records no evaluation preset.
 

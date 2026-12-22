@@ -79,6 +79,8 @@ nav:
       - Run a model: guides/run-a-model.md
       - Result bundles: guides/bundles.md
       - Search scenes: guides/search-scenes.md
+      - Annotation patches: guides/annotation-patches.md
+      - Dataset statistics: guides/compare-datasets.md
       - Longer notes:
           - Viewer: viewer.md
           - Validate: validate.md
