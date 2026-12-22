@@ -12,12 +12,19 @@ axes in the canonical perturbation order, the values ascending, the seeds
 ascending. The run id of a cell is deterministic from the manifest digest, the
 model, the full spec and every option that changes the predictions, so re-running
 the same sweep reuses the same run directories: the scenes are skipped, and with
-``--force`` they are re-emitted from the per-scene cache with no child work.
+``--force`` they are re-emitted from the per-scene cache with no child work. The
+run id does not depend on the eval configs, so the same cells are scored again
+when only those change; a cell scored without ``--preset`` keeps no
+``evaluation.json`` from an earlier scoring, since that record would describe
+metrics it did not write.
 
 ``sweep.json`` (format ``coperceive-robustness-sweep`` version 1, schema
 ``docs/spec/robustness-sweep.schema.json``) holds, with no wall-clock timestamp so
 the same command writes the same bytes:
 
+* ``preset`` -- only for ``--preset``: the id and hash of the evaluation preset every
+  cell was scored under (each cell's own ``metrics.json`` and ``evaluation.json`` record
+  it as ``coperceive eval run --preset`` does);
 * ``cells`` -- one per (perturbation combination, seed) with the full spec, its
   canonical text, the run id and the mAP of every eval config;
 * ``aggregates`` -- one per perturbation combination, mean, sample standard
@@ -45,7 +52,10 @@ from coperceive.errors import CoperceiveError
 from coperceive.evaluation.config import DEFAULT_CONFIG, EvalConfig, config_json
 from coperceive.evaluation.evaluate import evaluate_run
 from coperceive.evaluation.predictions import PredictionError, check_run_id
+from coperceive.evaluation.presets import EvalPreset, get_preset
 from coperceive.evaluation.report import aggregate, ap_column, collect
+from coperceive.evaluation.requirements import RequirementResult, contradicted
+from coperceive.evaluation.scoring import discard_record, score_run
 from coperceive.models.batch import BatchReport, RunOptions, run_batch, utc_now
 from coperceive.models.slurm import SlurmError, plan_sbatch, validate_run_id, write_plan
 from coperceive.models.spec import Manifest, ModelSpec, manifest_sha256, select_model
@@ -256,11 +266,15 @@ def _spec_for(values: Mapping[str, AxisValue], seed: int) -> PerturbationSpec:
 
 @dataclass(frozen=True)
 class EvalChoice:
-    """One eval config of the sweep: the name it is recorded under and the config."""
+    """One eval config of the sweep: the name it is recorded under and the config.
+
+    ``preset`` is set for ``--preset``: the config is then the evaluation preset's, and
+    every cell records the preset as ``eval run --preset`` does."""
 
     name: str
     config: EvalConfig
     path: str | None = None
+    preset: EvalPreset | None = None
 
 
 @dataclass(frozen=True)
@@ -321,12 +335,14 @@ class EvalResult:
 
 @dataclass(frozen=True)
 class SweepCellResult:
-    """One cell: its run id, the batch report and the mAP per eval config."""
+    """One cell: its run id, the batch report and the mAP per eval config, and under an
+    evaluation preset one result per requirement the preset declares."""
 
     cell: SweepCell
     run_id: str
     report: BatchReport
     evaluations: Mapping[str, EvalResult]
+    requirements: tuple[RequirementResult, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -385,7 +401,8 @@ def run_sweep(
                 f"cell {cell.index} ({cell.spec.canonical()}) run {run_id} failed: "
                 f"{report.status}: {report.reason}"
             )
-        result = SweepCellResult(cell, run_id, report, _evaluate_cell(options, run_id))
+        evaluations, requirements = _evaluate_cell(options, run_id)
+        result = SweepCellResult(cell, run_id, report, evaluations, requirements)
         results.append(result)
         if progress is not None:
             progress(_progress_line(result, len(cells), options.evals))
@@ -468,6 +485,37 @@ def default_eval() -> EvalChoice:
     return EvalChoice("default", DEFAULT_CONFIG, None)
 
 
+def preset_eval(preset_id: str) -> EvalChoice:
+    """The eval config of ``--preset``: the built-in evaluation preset, under its id.
+
+    An unknown id is an error that lists the built-in ids."""
+    preset = get_preset(preset_id)
+    return EvalChoice(preset.id, preset.config, None, preset)
+
+
+def sweep_preset(evals: Sequence[EvalChoice]) -> EvalPreset | None:
+    """The evaluation preset the sweep's cells are scored under, or ``None``."""
+    return next((choice.preset for choice in evals if choice.preset is not None), None)
+
+
+def requirement_warning(preset_id: str, cells: Sequence[SweepCellResult]) -> str | None:
+    """One ``warning:`` line when cells contradict what the sweep's preset declares.
+
+    A perturbed cell contradicts a preset that declares ``noise: none`` by design: the
+    line says how many cells that is, so nobody quotes them under the preset's name."""
+    names = sorted({item.requirement for cell in cells for item in contradicted(cell.requirements)})
+    if not names:
+        return None
+    count = sum(1 for cell in cells if contradicted(cell.requirements))
+    return (
+        f"warning: {count} of {len(cells)} cells contradict what evaluation preset "
+        f"{preset_id!r} declares ({', '.join(name.replace('_', ' ') for name in names)}): "
+        "their mAP was scored under the preset's rules, but not under what it assumes. Each "
+        "cell's evaluation.json lists the result per requirement; quote a cell under the "
+        "preset's name only when it contradicts none."
+    )
+
+
 def _prepare(options: SweepOptions) -> ModelSpec:
     """Validate everything that can be refused before a run: the limit, ids and scenes."""
     model = select_model(options.manifest, options.model)
@@ -523,17 +571,40 @@ def _run_options(
     )
 
 
-def _evaluate_cell(options: SweepOptions, run_id: str) -> Mapping[str, EvalResult]:
+def _evaluate_cell(
+    options: SweepOptions, run_id: str
+) -> tuple[Mapping[str, EvalResult], tuple[RequirementResult, ...]]:
     out: dict[str, EvalResult] = {}
+    requirements: tuple[RequirementResult, ...] = ()
     for choice in options.evals:
-        report = evaluate_run(
-            options.scenes,
-            options.out,
-            run_id,
-            choice.config,
-            scene_ids=options.scene_ids,
-            created_utc=utc_now(),
-        )
+        if choice.preset is None:
+            # No record is written on this path. One left by an earlier scoring of the
+            # same cell (a sweep with --preset in this folder, or `eval run`) would name a
+            # preset and a config the metrics below were not scored under: remove it.
+            discard_record(options.out, run_id)
+            report = evaluate_run(
+                options.scenes,
+                options.out,
+                run_id,
+                choice.config,
+                scene_ids=options.scene_ids,
+                created_utc=utc_now(),
+            )
+        else:
+            # As `eval run --preset`: the preset beside the config in every metrics.json,
+            # and an evaluation.json that holds it with the requirement results.
+            scoring = score_run(
+                options.scenes,
+                options.out,
+                run_id,
+                config_path=None,
+                protocol=None,
+                scene_ids=options.scene_ids,
+                created_utc=utc_now(),
+                command="robustness sweep",
+                preset=choice.preset.id,
+            )
+            report, requirements = scoring.report, scoring.requirements
         if report.errors:
             raise SweepError(f"eval {choice.name!r} of run {run_id}: " + "; ".join(report.errors))
         rows = collect(options.scenes, options.out, run_id)
@@ -550,7 +621,7 @@ def _evaluate_cell(options: SweepOptions, run_id: str) -> Mapping[str, EvalResul
             display_threshold=choice.config.display_threshold,
             maps=maps,
         )
-    return out
+    return out, requirements
 
 
 def _progress_line(result: SweepCellResult, total: int, evals: Sequence[EvalChoice]) -> str:
@@ -582,7 +653,7 @@ def _document(
     aggregates: Sequence[SweepAggregate],
 ) -> dict[str, object]:
     assert options.manifest.source is not None
-    return {
+    document: dict[str, object] = {
         "format": SWEEP_FORMAT,
         "format_version": SWEEP_VERSION,
         "model": {
@@ -599,19 +670,24 @@ def _document(
             {"name": choice.name, "path": choice.path, "config": config_json(choice.config)}
             for choice in options.evals
         ],
-        "grid": {
-            "axes": [
-                {"name": axis.name, "unit": UNITS[axis.name], "values": list(axis.values)}
-                for axis in options.grid.axes
-            ],
-            "seeds": list(options.grid.seeds),
-            "combinations": options.grid.combination_count,
-            "cells": options.grid.cell_count,
-        },
-        "cells": [_cell_json(result) for result in cells],
-        "aggregates": [_aggregate_json(result, options.evals) for result in aggregates],
-        "charts": _charts(options, aggregates),
     }
+    preset = sweep_preset(options.evals)
+    if preset is not None:
+        # Once for the sweep, and only for --preset: without it the document is unchanged.
+        document["preset"] = preset.reference
+    document["grid"] = {
+        "axes": [
+            {"name": axis.name, "unit": UNITS[axis.name], "values": list(axis.values)}
+            for axis in options.grid.axes
+        ],
+        "seeds": list(options.grid.seeds),
+        "combinations": options.grid.combination_count,
+        "cells": options.grid.cell_count,
+    }
+    document["cells"] = [_cell_json(result) for result in cells]
+    document["aggregates"] = [_aggregate_json(result, options.evals) for result in aggregates]
+    document["charts"] = _charts(options, aggregates)
+    return document
 
 
 def _cell_json(result: SweepCellResult) -> dict[str, object]:
@@ -800,6 +876,9 @@ __all__ = [
     "emit_slurm",
     "load_grid",
     "parse_grid",
+    "preset_eval",
+    "requirement_warning",
     "run_id_for",
     "run_sweep",
+    "sweep_preset",
 ]

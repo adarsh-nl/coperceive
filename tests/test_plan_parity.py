@@ -183,6 +183,7 @@ def _cli_script(case: dict[str, Any], tmp_path: Path, *, with_ckpt_root: bool = 
         *checkpoint_args,
         *options,
         *(["--evaluate"] if case.get("evaluate") else []),
+        *(["--eval-preset", case["eval_preset"]] if "eval_preset" in case else []),
         *override,
         "--out",
         str(out),
@@ -684,6 +685,35 @@ def test_both_jobs_score_after_the_run_and_change_nothing_else(tmp_path: Path) -
         '"$OUT_DIR"',
     ], app_score
     assert cli_score.split()[0] == app_score.split()[0] == case["python"]
+
+
+def test_both_jobs_pass_the_evaluation_preset_to_the_scoring_step_and_change_nothing_else(
+    tmp_path: Path,
+) -> None:
+    """``evaluate_with_preset``: the CLI's and the app's scripts each differ from their
+    ``evaluate_after_run`` script by one line, the scoring step, which ends with ``--preset
+    <id>`` on both sides. The run line is the same line, and a job without a preset is the
+    job it was (the other cases' committed renders are unchanged)."""
+    case = _case("evaluate_with_preset")
+    preset = case["eval_preset"]
+    assert case["evaluate"] is True and preset
+    assert "evaluate_with_preset" not in [e["case"] for e in LEDGER["pending_app_cases"]]
+    scored = _case("evaluate_after_run")
+    expected = {**scored, "name": case["name"], "about": case["about"], "eval_preset": preset}
+    assert case == expected
+    sides = {
+        "cli": (_cli_script(case, tmp_path / "preset"), _cli_script(scored, tmp_path / "scored")),
+        "app": (_app_script("evaluate_with_preset"), _app_script("evaluate_after_run")),
+    }
+    for side, (with_preset, without) in sides.items():
+        assert _run_line(with_preset) == _run_line(without), side
+        assert "preset" not in without, side
+        pairs = zip(with_preset.splitlines(), without.splitlines(), strict=True)
+        differing = [(a, b) for a, b in pairs if a != b]
+        assert len(differing) == 1, (side, differing)
+        ((line, scored_line),) = differing
+        assert " -m coperceive eval run " in scored_line, (side, scored_line)
+        assert line == f"{scored_line} --preset {preset}", (side, line)
 
 
 def test_both_sides_pass_the_plugin_interpreter_last_and_change_nothing_else(

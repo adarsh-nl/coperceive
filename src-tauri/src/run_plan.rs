@@ -206,6 +206,11 @@ pub struct RunPlanRequest {
     /// The AP protocol the run is made for: `default` or `legacy`.
     #[serde(default = "default_eval_protocol")]
     pub eval_protocol: String,
+    /// The built-in evaluation preset the scoring step names (`eval run --preset <id>`), as
+    /// the CLI's `model run --evaluate --eval-preset <id>` job does. Empty, or absent from
+    /// an older client: the run is scored under the AP protocol alone.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub eval_preset: String,
     /// The plugin's interpreter for a built-in model (`--plugin-python`): a full path on
     /// the cluster, or empty for the manifest's `environment`. New evaluation fills it
     /// from the server's default (Settings → Model runs) and the user may change it.
@@ -318,6 +323,11 @@ pub struct RunPlan {
     /// `coperceive eval run` uses it. A plan saved before this field is `default`.
     #[serde(default = "default_eval_protocol")]
     pub eval_protocol: String,
+    /// The evaluation preset the job's scoring step passes as `--preset`. Empty when the
+    /// run is scored without one, and on plans saved before this field existed; an empty
+    /// one is not written, so such a plan is saved as before.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub eval_preset: String,
     /// Score the run in the same job after the model (`eval run`, exit 5 when the model
     /// completed but scoring failed). Built-in models only; false on older plans.
     #[serde(default)]
@@ -722,6 +732,46 @@ fn requested_plugin_python(value: &str) -> Result<String, String> {
     }
     validate_plugin_python(value)?;
     Ok(value.to_string())
+}
+
+/// The evaluation preset a request or a saved plan names, checked. Empty (or only spaces)
+/// is none. Anything else must have the shape of a preset id
+/// (`coperceive/evaluation/presets.py`: lowercase letters, digits and `-`, ending in a
+/// version such as `-v1`), so nothing else can reach the job script, and must belong to a
+/// run that is scored (`scored`), as `coperceive model run` refuses `--eval-preset` without
+/// `--evaluate`. The app holds no copy of the preset registry: whether the id is a built-in
+/// preset, and whether it agrees with the AP protocol, is decided by `coperceive eval run
+/// --preset` in the job, with the CLI's own message.
+pub fn requested_eval_preset(value: &str, scored: bool) -> Result<String, String> {
+    let id = value.trim();
+    if id.is_empty() {
+        return Ok(String::new());
+    }
+    let words: Vec<&str> = id.split('-').collect();
+    let plain = |word: &str| -> bool {
+        !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    };
+    let version = words.last().and_then(|word| word.strip_prefix('v')).unwrap_or("");
+    let is_id = words.len() >= 2
+        && words[..words.len() - 1].iter().all(|word| plain(*word))
+        && !version.is_empty()
+        && !version.starts_with('0')
+        && version.bytes().all(|b| b.is_ascii_digit());
+    if !is_id {
+        return Err(format!(
+            "The evaluation preset {id:?} is not a preset id. An id is lowercase letters, digits \
+             and '-', and ends in a version such as -v1 (for example coperceive-default-v1). Run \
+             coperceive eval presets list on the cluster to see the ids, or clear the preset."
+        ));
+    }
+    if !scored {
+        return Err(
+            "An evaluation preset applies only when the run is scored. Turn on \"Score the run \
+             after it finishes\", or clear the evaluation preset."
+                .to_string(),
+        );
+    }
+    Ok(id.to_string())
 }
 
 /// Appends `--plugin-python <path>` last, as the CLI's job line ends with it
@@ -2322,6 +2372,7 @@ pub fn build_run_plan(
         None => default_eval_gres(entry),
     };
     let plugin_python = if builtin { requested_plugin_python(&request.plugin_python)? } else { String::new() };
+    let eval_preset = requested_eval_preset(&request.eval_preset, builtin && request.evaluate)?;
     if builtin {
         let eval_protocol = request.eval_protocol.trim();
         if !EVAL_PROTOCOLS.contains(&eval_protocol) {
@@ -2912,6 +2963,7 @@ pub fn build_run_plan(
         ckpt_root: if builtin { artifact_from_check_for_input(&request.ckpt_root, "folder") } else { PlanArtifact::default() },
         model_options: builtin_choice.as_ref().map(|choice| choice.model.options.clone()).unwrap_or_default(),
         eval_protocol: if builtin { request.eval_protocol.trim().to_string() } else { DEFAULT_EVAL_PROTOCOL.to_string() },
+        eval_preset,
         plugin_python,
         work_dir: if builtin { WORK_IN_SCRATCH.to_string() } else { String::new() },
         evaluate: builtin && request.evaluate,
@@ -3875,6 +3927,9 @@ pub fn save_run_plan(
             EVAL_PROTOCOLS.join(", ")
         ));
     }
+    // From the request, never from the client's plan, and checked again before saving.
+    let eval_preset =
+        requested_eval_preset(&request.eval_preset, save_pipeline.builtin.is_some() && request.evaluate)?;
     let argv: Vec<String> = if let Some(choice) = &save_pipeline.builtin {
         let model = request.model.trim();
         let raw = request.raw_root.trim();
@@ -4025,6 +4080,7 @@ pub fn save_run_plan(
         DEFAULT_EVAL_PROTOCOL.to_string()
     };
     validated.evaluate = save_pipeline.source == "builtin" && request.evaluate;
+    validated.eval_preset = eval_preset;
     validated.plugin_python = plugin_python;
     validated.work_dir = if save_pipeline.source == "builtin" {
         WORK_IN_SCRATCH.to_string()
@@ -4331,6 +4387,7 @@ mod tests {
             media_root: String::new(),
             ckpt_root: String::new(),
             eval_protocol: "default".to_string(),
+            eval_preset: String::new(),
             plugin_python: String::new(),
             environment_override: None,
             evaluate: false,
@@ -6831,6 +6888,99 @@ mod tests {
         req.eval_protocol = "v0.1.1".to_string();
         let error = build_run_plan(&checked_runner(), &entry(), &req).expect_err("bad protocol");
         assert!(error.contains("AP protocol"), "{error}");
+    }
+
+    /// The Griffin request of the protocol test above: paths the fake cluster answers for.
+    fn preset_request() -> RunPlanRequest {
+        let mut req = griffin_request();
+        req.split = "/data/code/splits/test.txt".to_string();
+        req.raw_root = "/data/code/raw".to_string();
+        req.media_root = "/data/code/raw".to_string();
+        req.ckpt_root = "/data/code/ckpts".to_string();
+        req
+    }
+
+    #[test]
+    fn a_scored_plan_carries_its_evaluation_preset_and_a_plan_without_one_is_saved_as_before() {
+        // The preset is for the scoring step only: the plan records it, the run line
+        // (model run) does not change, and a plan without one has no such key at all.
+        let mut req = preset_request();
+        let plain = build_run_plan(&checked_runner(), &entry(), &req).expect("build");
+        assert_eq!(plain.eval_preset, "");
+        let plain_json = serde_json::to_value(&plain).unwrap();
+        assert!(plain_json.get("eval_preset").is_none(), "{plain_json}");
+        assert!(serde_json::to_value(&req).unwrap().get("eval_preset").is_none());
+
+        req.evaluate = true;
+        req.eval_preset = " griffin-25m-acceptance-iou-v1 ".to_string();
+        let plan = build_run_plan(&checked_runner(), &entry(), &req).expect("build");
+        assert_eq!(plan.eval_preset, "griffin-25m-acceptance-iou-v1");
+        assert!(plan.evaluate);
+        assert!(!plan.argv.iter().any(|word| word.contains("preset")), "{:?}", plan.argv);
+        let mut echo = EchoRunner::new();
+        echo.model_list = Some(MODEL_LIST_JSON.to_string());
+        let saved = save_run_plan(&echo, &entry(), &plan, &req).expect("save");
+        assert_eq!(saved.eval_preset, "griffin-25m-acceptance-iou-v1");
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["eval_preset"], "griffin-25m-acceptance-iou-v1");
+        // The saved value is the request's, never the client's plan's: a plan that names
+        // another preset, or text that is no id at all, is saved with the request's.
+        for claimed in ["coperceive-default-v1", "x; touch /tmp/y", ""] {
+            let mut client_plan = plan.clone();
+            client_plan.eval_preset = claimed.to_string();
+            let saved = save_run_plan(&echo, &entry(), &client_plan, &req).expect("save");
+            assert_eq!(saved.eval_preset, "griffin-25m-acceptance-iou-v1", "{claimed}");
+        }
+        // And a request without one saves none, whatever the client's plan says.
+        let mut without = req.clone();
+        without.eval_preset = String::new();
+        let saved = save_run_plan(&echo, &entry(), &plan, &without).expect("save");
+        assert_eq!(saved.eval_preset, "");
+        assert!(serde_json::to_value(&saved).unwrap().get("eval_preset").is_none());
+        // A plan saved before the field existed reads as "no preset".
+        let old: RunPlan = serde_json::from_value(plain_json).unwrap();
+        assert_eq!(old.eval_preset, "");
+    }
+
+    #[test]
+    fn an_evaluation_preset_needs_scoring_and_the_shape_of_a_preset_id() {
+        let mut req = preset_request();
+        req.eval_preset = "coperceive-default-v1".to_string();
+        let error = build_run_plan(&checked_runner(), &entry(), &req).expect_err("not scored");
+        assert!(error.contains("only when the run is scored"), "{error}");
+        assert!(error.contains("Score the run after it finishes"), "{error}");
+        req.evaluate = true;
+        build_run_plan(&checked_runner(), &entry(), &req).expect("scored");
+        // Spaces, quotes, $, backticks, a leading -, non-ASCII, a missing or zero version:
+        // none of them is a preset id, so none reaches a plan or a job script.
+        for bad in [
+            "coperceive default-v1",
+            "it's-v1",
+            "\"q\"-v1",
+            "$HOME-v1",
+            "`id`-v1",
+            "-v1",
+            "--help",
+            "caf\u{e9}-v1",
+            "Coperceive-Default-v1",
+            "coperceive-default",
+            "coperceive-default-v0",
+            "coperceive-default-v01",
+            "coperceive--default-v1",
+            "v1",
+            "a-v1;b",
+            "a-v1\nb-v1",
+        ] {
+            req.eval_preset = bad.to_string();
+            let error = build_run_plan(&checked_runner(), &entry(), &req).expect_err(bad);
+            assert!(error.contains("is not a preset id"), "{bad}: {error}");
+            assert!(error.contains("eval presets list"), "{bad}: {error}");
+            assert!(requested_eval_preset(bad, true).is_err(), "{bad}");
+        }
+        for good in ["coperceive-default-v1", "griffin-25m-acceptance-centre-mapped-v1", "a-v12", "x-v1-v2"] {
+            assert_eq!(requested_eval_preset(good, true), Ok(good.to_string()), "{good}");
+        }
+        assert_eq!(requested_eval_preset("  ", false), Ok(String::new()));
     }
 
     #[test]

@@ -16,6 +16,7 @@ import pytest
 from coperceive.cli import main
 from coperceive.diagnostics import shared_objects
 from coperceive.evaluation.predictions import PredictionBox, RunMeta, write_run
+from coperceive.evaluation.presets import get_preset
 from coperceive.evaluation.report import collect, render_compare
 from coperceive.evaluation.schemautil import SchemaError, validate_schema
 from coperceive.model import (
@@ -422,6 +423,214 @@ def test_two_run_markdown_on_the_cooperative_fixture_is_unchanged(
 def test_schema_rejects_a_document_without_the_format() -> None:
     with pytest.raises(SchemaError):
         validate_schema({"format_version": 1}, SCHEMA)
+
+
+# --- evaluation presets in a comparison (docs/eval.md, Evaluation presets) --------------------
+
+IOU = "griffin-25m-acceptance-iou-v1"
+IOU_MAPPED = "griffin-25m-acceptance-iou-mapped-v1"
+# The top-level keys of compare.json before `run_presets` and `warnings` existed, in order.
+KEYS_WITHOUT_PRESETS = [
+    "format",
+    "format_version",
+    "runs",
+    "thresholds",
+    "distance_edges_m",
+    "visibility_edges",
+    "breakdowns",
+    "distance_source",
+    "definitions",
+    "protocol",
+    "outputs",
+    "objects",
+]
+
+
+def _score(root: Path, run_id: str, *flags: str) -> None:
+    main(["eval", "run", run_id, "--root", str(root), *flags])
+
+
+def _compared(
+    root: Path, capsys: pytest.CaptureFixture[str], *runs: str
+) -> tuple[str, dict[str, object], bytes]:
+    """stdout of ``eval compare``, and compare.json decoded and as written."""
+    capsys.readouterr()
+    path = root.parent / "compare.json"
+    main(["eval", "compare", *runs, "--root", str(root), "--json", str(path)])
+    data = path.read_bytes()
+    return capsys.readouterr().out, _as_dict(json.loads(data)), data
+
+
+def _reference(preset_id: str) -> dict[str, str]:
+    return {"id": preset_id, "sha256": get_preset(preset_id).sha256}
+
+
+def _warning_lines(out: str) -> list[str]:
+    return [line for line in out.splitlines() if line.startswith("warning:")]
+
+
+def test_runs_scored_under_different_evaluation_presets_compare_with_a_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Two Griffin acceptance presets share thresholds and protocol, so they are compared:
+    the existing note names the config key that differs, and a warning names the presets."""
+    root = _prepare(tmp_path)
+    _score(root, "det-a", "--preset", IOU)
+    _score(root, "det-b", "--preset", IOU_MAPPED)
+    out, document, _data = _compared(root, capsys, "det-a", "det-b")
+    (note,) = [line for line in out.splitlines() if line.startswith("note:")]
+    assert "different configs" in note and "gt_class_map" in note
+    (warning,) = _warning_lines(out)
+    assert "runs 'det-a' and 'det-b' were scored under different evaluation presets" in warning
+    assert f"det-a: {IOU} sha256 {get_preset(IOU).sha256[:12]}" in warning
+    assert f"det-b: {IOU_MAPPED} sha256 {get_preset(IOU_MAPPED).sha256[:12]}" in warning
+    # What it means, and what to do about it.
+    assert "the differences below include the effect of that" in warning
+    assert "`coperceive eval run --preset <id>` again on both runs with one" in warning
+    assert out.index(note) < out.index(warning) < out.index("| scene |")
+    entry = {
+        "kind": "evaluation_preset_differs",
+        "runs": ["det-a", "det-b"],
+        "difference": "id",
+        "message": warning,
+    }
+    assert document["warnings"] == [entry]
+    assert document["run_presets"] == [
+        {"run": "det-a", "presets": [_reference(IOU)]},
+        {"run": "det-b", "presets": [_reference(IOU_MAPPED)]},
+    ]
+    validate_schema(document, SCHEMA)
+    # The new keys sit after `protocol`; every other key is where it was.
+    without = [key for key in document if key not in ("run_presets", "warnings")]
+    assert without == KEYS_WITHOUT_PRESETS
+    assert list(document)[10:12] == ["run_presets", "warnings"]
+
+
+def test_a_preset_beside_no_preset_and_two_hashes_of_one_id_are_warned_about(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _prepare(tmp_path)
+    _score(root, "det-a", "--preset", IOU)
+    # The same rules from a config file: equal configs, so no note, and no preset recorded.
+    config = tmp_path / "eval.yaml"
+    config.write_text("protocol: legacy\nmax_range_m: 50\nscore_threshold: 0.4\n", encoding="utf-8")
+    _score(root, "det-b", "--config", str(config))
+    out, document, _data = _compared(root, capsys, "det-a", "det-b")
+    assert "note:" not in out
+    (warning,) = _warning_lines(out)
+    assert "runs 'det-a' and 'det-b' do not both record an evaluation preset" in warning
+    assert f"det-a: {IOU} sha256 " in warning and "det-b: no evaluation preset" in warning
+    (entry,) = _as_list(document["warnings"])
+    assert _as_dict(entry)["difference"] == "missing"
+    assert document["run_presets"] == [
+        {"run": "det-a", "presets": [_reference(IOU)]},
+        {"run": "det-b", "presets": [None]},
+    ]
+    validate_schema(document, SCHEMA)
+
+    # One id under two hashes: a result scored by a build whose preset had other content.
+    _score(root, "det-b", "--preset", IOU)
+    other = "0" * 64
+    for path in (root / "predictions" / "det-b").glob("*/metrics.json"):
+        metrics = json.loads(path.read_text(encoding="utf-8"))
+        metrics["preset"]["sha256"] = other
+        path.write_text(json.dumps(metrics), encoding="utf-8")
+    out, document, _data = _compared(root, capsys, "det-a", "det-b")
+    (warning,) = _warning_lines(out)
+    assert "record the same evaluation preset id with different hashes" in warning
+    assert f"det-b: {IOU} sha256 000000000000" in warning
+    assert _as_dict(_as_list(document["warnings"])[0])["difference"] == "sha256"
+    validate_schema(document, SCHEMA)
+
+    # Three runs: each later run is set against the first, as the note is.
+    _score(root, "det-c", "--preset", IOU)
+    out, document, _data = _compared(root, capsys, "det-a", "det-b", "det-c")
+    assert len(_warning_lines(out)) == 1 and "'det-a' and 'det-b'" in _warning_lines(out)[0]
+    assert len(_as_list(document["run_presets"])) == 3
+    validate_schema(document, SCHEMA)
+
+    # A preset under another protocol is still refused: the warning replaces no refusal.
+    _score(root, "det-b", "--preset", "coperceive-default-v1")
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as caught:
+        main(["eval", "compare", "det-a", "det-b", "--root", str(root)])
+    assert caught.value.code == 1
+    captured = capsys.readouterr()
+    assert "different protocols" in captured.err and "warning:" not in captured.out
+
+    # So is a preset with another threshold list (centre distances beside BEV IoU): the
+    # other refusal, again with no warning in its place.
+    _score(root, "det-b", "--preset", "griffin-25m-acceptance-centre-v1")
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as caught:
+        main(["eval", "compare", "det-a", "det-b", "--root", str(root)])
+    assert caught.value.code == 1
+    captured = capsys.readouterr()
+    assert "run 'det-b' thresholds " in captured.err and " differ from 'det-a' " in captured.err
+    assert "different protocols" not in captured.err and "warning:" not in captured.out
+
+
+def test_equal_or_no_evaluation_presets_compare_without_a_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without presets compare.json and the Markdown are what they were. With one preset
+    on both runs the Markdown is the same text, and compare.json only gains `run_presets`."""
+    root = _prepare(tmp_path)
+    _score(root, "det-a")
+    _score(root, "det-b")
+    plain_out, plain, plain_bytes = _compared(root, capsys, "det-a", "det-b")
+    assert "warning:" not in plain_out and "evaluation preset" not in plain_out
+    assert list(plain) == KEYS_WITHOUT_PRESETS
+    validate_schema(plain, SCHEMA)
+
+    # coperceive-default-v1 locks exactly the default config: the numbers do not move.
+    default = "coperceive-default-v1"
+    _score(root, "det-a", "--preset", default)
+    _score(root, "det-b", "--preset", default)
+    out, document, _data = _compared(root, capsys, "det-a", "det-b")
+    assert out == plain_out
+    assert "warnings" not in document
+    assert document.pop("run_presets") == [
+        {"run": "det-a", "presets": [_reference(default)]},
+        {"run": "det-b", "presets": [_reference(default)]},
+    ]
+    assert (json.dumps(document, indent=2) + "\n").encode("utf-8") == plain_bytes
+
+
+def test_the_compare_schema_keeps_old_documents_valid_and_closes_the_new_objects() -> None:
+    document: dict[str, object] = {
+        "format": "coperceive-compare",
+        "format_version": 1,
+        "runs": ["a", "b"],
+        "thresholds": [0.5],
+        "distance_edges_m": [0.0, 30.0],
+        "visibility_edges": [0.2],
+        "breakdowns": [],
+        "distance_source": "scene",
+        "definitions": {"distance": "", "occlusion": "", "agents": "", "reference_agent": ""},
+        "outputs": [],
+        "objects": [],
+    }
+    validate_schema(document, SCHEMA)  # written before `protocol`, `run_presets`, `warnings`
+    reference = {"id": "coperceive-default-v1", "sha256": "ab" * 32}
+    warning = {"kind": "evaluation_preset_differs", "runs": ["a", "b"], "difference": "missing"}
+    document["run_presets"] = [
+        {"run": "a", "presets": [reference]},
+        {"run": "b", "presets": [None, reference]},
+    ]
+    document["warnings"] = [{**warning, "message": "warning: ..."}]
+    validate_schema(document, SCHEMA)
+    refused: tuple[dict[str, object], ...] = (
+        {"run_presets": [{"run": "a"}]},
+        {"run_presets": [{"run": "a", "presets": [{"id": "x-v1"}]}]},
+        {"run_presets": [{"run": "a", "presets": [None], "note": "x"}]},
+        {"warnings": [warning]},
+        {"warnings": [{**warning, "message": "m", "difference": "other"}]},
+        {"warnings": [{**warning, "message": "m", "kind": "other"}]},
+    )
+    for broken in refused:
+        with pytest.raises(SchemaError):
+            validate_schema({**document, **broken}, SCHEMA)
 
 
 def test_object_keys_do_not_depend_on_the_run(tmp_path: Path) -> None:

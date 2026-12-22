@@ -105,10 +105,11 @@ class RunOptions:
     # by default (docs/guides/evaluate.md). None means "do not record one".
     eval_protocol: str | None = None
     # ``--evaluate``: score the run after it (``eval run``'s scoring), and the
-    # ``--eval-config`` file for it. run_batch ignores both; the command and the Slurm
-    # job act on them.
+    # ``--eval-config`` file or the ``--eval-preset`` id for it. run_batch ignores all
+    # three; the command and the Slurm job act on them.
     evaluate: bool = False
     eval_config: Path | None = None
+    eval_preset: str | None = None
     # ``--plugin-python``: the plugin's interpreter, replacing the manifest's environment.
     plugin_python: Path | None = None
 

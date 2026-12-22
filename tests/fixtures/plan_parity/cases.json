@@ -392,6 +392,37 @@
       "plugin_python": "/opt/envs/opencood-official/bin/python"
     },
     {
+      "name": "evaluate_with_preset",
+      "about": "The evaluate_after_run case scored under an evaluation preset (the CLI's `--evaluate --eval-preset griffin-25m-acceptance-iou-v1`, the app plan's `eval_preset`; docs/models.md, Scoring in the job): the run line is unchanged, and each job's `eval run` line ends with `--preset griffin-25m-acceptance-iou-v1`. Nothing else differs from evaluate_after_run on either side.",
+      "root": "/data/griffin",
+      "model": "vehicle-side",
+      "profile": {
+        "partition": "gpu-a40",
+        "discovered_gpu_types": [
+          "a40"
+        ],
+        "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+        "results_root": "/home/tester/results",
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "coperceive_command": [
+          "/opt/venv/bin/python",
+          "-m",
+          "coperceive"
+        ],
+        "kind": "modules"
+      },
+      "cli_logs": "/home/tester/logs",
+      "python": "/opt/venv/bin/python",
+      "pyvenv_cfg": "home = /software/python/3.9.18/bin\ninclude-system-site-packages = false\nversion = 3.9.18\n",
+      "coperceive_root": "/opt/coperceive",
+      "samples": 1490,
+      "evaluate": true,
+      "eval_preset": "griffin-25m-acceptance-iou-v1"
+    },
+    {
       "name": "evaluate_after_run",
       "about": "The base case with scoring after the run (New evaluation's \"Score the run after it finishes\"; the CLI's `--evaluate`, docs/guides/evaluate.md): the run line is unchanged, and after it each job runs `eval run` on the run, guarded by its run.json, then sets RC=5 when the model exited 0 and scoring did not. The CLI scores the staged copy and copies the run home again; the app's run is already in place.",
       "root": "/data/griffin",

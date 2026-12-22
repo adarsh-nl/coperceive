@@ -67,10 +67,64 @@
         "comm_range_m": {"type": ["number", "null"]}
       }
     },
+    "run_presets": {
+      "description": "The evaluation presets the compared runs record (docs/eval.md, Evaluation presets), one entry per run in the order of `runs`. Optional: written only when at least one run records a preset, so a comparison of runs scored without one, and every file written before the key existed, has none.",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 4,
+      "items": {"$ref": "#/$defs/runPreset"}
+    },
+    "warnings": {
+      "description": "What a reader should know before reading a difference between two runs as a model difference. Optional: written only when there is a warning. Each `message` is the `warning:` line `eval compare` printed.",
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/warning"}
+    },
     "outputs": {"type": "array", "items": {"$ref": "#/$defs/output"}},
     "objects": {"type": "array", "items": {"$ref": "#/$defs/object"}}
   },
   "$defs": {
+    "presetReference": {
+      "description": "An evaluation preset as a result records it, or null for a result that records none.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["id", "sha256"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "minLength": 64}
+      }
+    },
+    "runPreset": {
+      "description": "The distinct presets the scored scenes of one run record, in scene order: one entry for a run scored in one go, more after some scenes were scored again under another preset.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run", "presets"],
+      "properties": {
+        "run": {"type": "string", "minLength": 1},
+        "presets": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/presetReference"}
+        }
+      }
+    },
+    "warning": {
+      "description": "Two runs that differ in evaluation preset. difference: id (two presets), sha256 (one id under two hashes), missing (only one run records a preset), mixed (a run whose scenes record different presets).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "runs", "difference", "message"],
+      "properties": {
+        "kind": {"type": "string", "const": "evaluation_preset_differs"},
+        "runs": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {"type": "string", "minLength": 1}
+        },
+        "difference": {"type": "string", "enum": ["id", "sha256", "missing", "mixed"]},
+        "message": {"type": "string", "minLength": 1}
+      }
+    },
     "apClass": {
       "type": "object",
       "additionalProperties": false,
