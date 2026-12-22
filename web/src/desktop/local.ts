@@ -29,6 +29,7 @@ import type {
   SubmitOptions,
 } from "./runPlan";
 import { apiBase } from "../api/client";
+import { formatViewLocation } from "../viewer/viewLocation";
 import { cancelClusterCommand, invokeTauri, listenTauri, newRequestId } from "./clusterDatasets";
 
 interface SessionPayload {
@@ -434,6 +435,8 @@ export class LocalExecutionTarget implements ExecutionTarget {
         dataRoot: options.dataRoot,
         pythonBinary: options.pythonBinary,
         startFresh: options.startFresh ?? false,
+        // The new viewer window opens at this place: the shell appends it to the window's hash.
+        viewQuery: options.viewLocation ? formatViewLocation(options.viewLocation) : null,
       });
       session = {
         origin: payload.origin,

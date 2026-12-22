@@ -12,13 +12,13 @@ There is no `coperceive import` command. A raw dataset is read with
 
 ```text
 usage: coperceive [-h] [--version]
-       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,download,convert,validate,export,dataset}
+       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,download,convert,validate,export,dataset}
        ...
 
 Cooperative multi-agent perception data tools.
 
 positional arguments:
-  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,download,convert,validate,export,dataset}
+  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,download,convert,validate,export,dataset}
     schema              Print the on-disk schema version.
     capabilities        Print what this build supports, as JSON (for the desktop app).
     bundle              Export or open a shareable result bundle.
@@ -33,6 +33,7 @@ positional arguments:
     remote              Manage remote coperceive serve sessions on Slurm clusters.
     repro               Export or check a reproducibility card for a run.
     robustness          Robustness sweeps of one model over one scene split.
+    scenes              Index a folder of prepared scenes and search it with a query.
     download            Download a dataset.
     convert             Convert a raw dataset.
     validate            Write a JSON report and a Markdown report for schema 1 scenes.
@@ -712,8 +713,9 @@ usage: coperceive model run [-h] [--manifest MANIFEST] --scenes SCENES --out OUT
        [--plugin-python PATH] [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT]
        [--no-cache] [--hash-inputs] [--work WORK] [--force] [--perturb PERTURB] [--staging-seconds
        STAGING_SECONDS] [--slurm] [--submit] [--slurm-python SLURM_PYTHON] [--slurm-partition
-       SLURM_PARTITION] [--slurm-logs SLURM_LOGS] [--slurm-results SLURM_RESULTS]
-       [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] [plugin]
+       SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint SLURM_CONSTRAINT]
+       [--slurm-logs SLURM_LOGS] [--slurm-results SLURM_RESULTS] [--slurm-scratch-template
+       SLURM_SCRATCH_TEMPLATE] [plugin]
 
 positional arguments:
   plugin                Plugin name (entry point).
@@ -767,6 +769,16 @@ options:
                         Interpreter on the node; default this one.
   --slurm-partition SLURM_PARTITION
                         Slurm partition for --slurm; defaults to $COPERCEIVE_SLURM_PARTITION.
+  --slurm-gres SLURM_GRES
+                        GPU request for --slurm, written as #SBATCH --gres: gpu:<count> or
+                        gpu:<type>:<count>, for example gpu:typea:1. Defaults to
+                        $COPERCEIVE_SLURM_GRES, then to gpu:1 when the model's manifest says gpu:
+                        true.
+  --slurm-constraint SLURM_CONSTRAINT
+                        Node features for --slurm, written as #SBATCH --constraint: feature names
+                        joined by '&' (all) or by '|' (any), for example 'feata|featb'. Defaults
+                        to $COPERCEIVE_SLURM_CONSTRAINT, then to the manifest's
+                        resources.slurm_constraint.
   --slurm-logs SLURM_LOGS
                         Slurm log directory; default ~/logs.
   --slurm-results SLURM_RESULTS
@@ -1099,6 +1111,54 @@ options:
   --slurm-scratch-template SLURM_SCRATCH_TEMPLATE
                         Scratch template for the job (default:
                         $COPERCEIVE_SLURM_SCRATCH_TEMPLATE).
+```
+
+## `coperceive scenes`
+
+```text
+usage: coperceive scenes [-h] {index,search} ...
+
+positional arguments:
+  {index,search}
+    index         Build or update the scene index that a search reads. Point data is not read.
+    search        List the scenes, and the samples in them, that match a query.
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `coperceive scenes index`
+
+```text
+usage: coperceive scenes index [-h] [--index PATH] [--rebuild] [--json] root
+
+positional arguments:
+  root          Folder that holds the scene folders, directly or one folder below.
+
+options:
+  -h, --help  show this help message and exit
+  --index PATH  The index file. Default: ROOT/.coperceive-index/scenes.json. It is never written
+                inside a scene folder.
+  --rebuild  Index every scene again, including the unchanged ones.
+  --json  Print the report as JSON.
+```
+
+## `coperceive scenes search`
+
+```text
+usage: coperceive scenes search [-h] [--index PATH] [--no-check] [--json] root query
+
+positional arguments:
+  root          Folder that holds the scene folders, directly or one folder below.
+  query         The query, in quotes, for example: 'agents >= 3 and sample.boxes[pedestrian] >=
+                2'. The guide docs/guides/search-scenes.md has the full grammar.
+
+options:
+  -h, --help  show this help message and exit
+  --index PATH  The index file. Default: ROOT/.coperceive-index/scenes.json. It is never written
+                inside a scene folder.
+  --no-check  Do not compare the index with the scene folders before searching.
+  --json  Print the result as JSON.
 ```
 
 ## `coperceive download`

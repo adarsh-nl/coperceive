@@ -1,0 +1,27 @@
+{
+  "note": "Scene and run ids as the viewer's place parser (web/src/viewer/viewLocation.ts) and the server judge them. server_scene: the scene routes do not answer 400 'bad scene id' (null: not held, the answer depends on the file system). server_run: check_run_id accepts. link_scene, link_run: isSceneId, isRunId accept. The link rule is never looser than the server.",
+  "rows": [
+    {"value": "Town03-000", "server_scene": true, "server_run": true, "link_scene": true, "link_run": true},
+    {"value": "2021_08_18_19_48_05", "server_scene": true, "server_run": true, "link_scene": true, "link_run": true},
+    {"value": "run 1 (final)", "server_scene": true, "server_run": true, "link_scene": true, "link_run": true},
+    {"value": "a|b&c=d#e?f%20", "server_scene": null, "server_run": true, "link_scene": true, "link_run": true},
+    {"value": "-leading-dash", "server_scene": true, "server_run": true, "link_scene": true, "link_run": true},
+    {"value": "cache", "server_scene": true, "server_run": true, "link_scene": true, "link_run": true},
+    {"value": "sc\u00e8ne-\u00e9t\u00e9", "server_scene": null, "server_run": true, "link_scene": true, "link_run": true},
+    {"value": "\u573a\u666f\u4e00", "server_scene": null, "server_run": true, "link_scene": true, "link_run": true},
+    {"value": "", "server_scene": false, "server_run": false, "link_scene": false, "link_run": false},
+    {"value": ".", "server_scene": true, "server_run": false, "link_scene": false, "link_run": false},
+    {"value": "..", "server_scene": false, "server_run": false, "link_scene": false, "link_run": false},
+    {"value": ".hidden", "server_scene": true, "server_run": false, "link_scene": false, "link_run": false},
+    {"value": "a/b", "server_scene": false, "server_run": false, "link_scene": false, "link_run": false},
+    {"value": "../x", "server_scene": false, "server_run": false, "link_scene": false, "link_run": false},
+    {"value": "a\\b", "server_scene": false, "server_run": false, "link_scene": false, "link_run": false},
+    {"value": "a..b", "server_scene": false, "server_run": true, "link_scene": false, "link_run": true},
+    {"value": "scene.partial", "server_scene": false, "server_run": true, "link_scene": false, "link_run": true},
+    {"value": "nul\u0000byte", "server_scene": false, "server_run": false, "link_scene": false, "link_run": false},
+    {"value": "line\nbreak", "server_scene": null, "server_run": false, "link_scene": false, "link_run": false},
+    {"value": "tab\there", "server_scene": null, "server_run": false, "link_scene": false, "link_run": false},
+    {"value": "delete\u007f", "server_scene": null, "server_run": false, "link_scene": false, "link_run": false},
+    {"value": "next\u0085line", "server_scene": null, "server_run": false, "link_scene": false, "link_run": false}
+  ]
+}

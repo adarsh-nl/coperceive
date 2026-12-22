@@ -1,5 +1,5 @@
 {
-  "about": "Lines that legitimately differ between the app's Griffin job (tests/fixtures/plan_parity/app/<case>.sbatch) and `coperceive model run --slurm` for the same inputs. tests/test_plan_parity.py fails on a one-sided line no entry matches. side: cli, app or both; match: a full-line regex for ONE line (a trailing '  # comment' is dropped first); cases: the cases the entry applies to (default: all). Every app-side and both-side entry must match a one-sided line in EVERY case it applies to, so the app cannot drop the line; a cli-side entry must still match somewhere. kind: intended, the only kind (docs/adr/0021-app-model-runs-follow-the-cli-slurm-job.md decides it). Not listed, so they must be identical: the module lines (python/<v> from the venv's pyvenv.cfg, then the manifest's), --gres=gpu:1, --constraint, --time (the CLI's estimate), --mail-type, --output/--error (~/logs/%x-%j), PYTHONPATH, --cpus-per-task, --mem, set -euo pipefail, module purge, the partition, and the run block (`set +e`, model run, `RC=$?`, `set -e`, `echo \"model run exit $RC\"`), which the test also checks in place on both sides with the work copy and the exit after it. The scratch setup is also compared step by step on both sides (tests/test_plan_parity.py _scratch_setup: set -euo pipefail first, the scratch folder on the profile's template, its mkdir, the EXIT trap, TMPDIR and the work folder, in that order, before module purge), so the one-sided scratch lines here excuse only the variable's name (SCRATCH, SCRATCH_DIR), the app's mode 0700 and each side's own folders. An entry that names a case's paths lists its cases; spaces_and_quotes and proxy_jump_modules have their own rows for those lines, with the same reasons.",
+  "about": "Lines that legitimately differ between the app's Griffin job (tests/fixtures/plan_parity/app/<case>.sbatch) and `coperceive model run --slurm` for the same inputs. tests/test_plan_parity.py fails on a one-sided line no entry matches. side: cli, app or both; match: a full-line regex for ONE line (a trailing '  # comment' is dropped first); cases: the cases the entry applies to (default: all). Every app-side and both-side entry must match a one-sided line in EVERY case it applies to, so the app cannot drop the line; a cli-side entry must still match somewhere. kind: intended, the only kind (docs/adr/0021-app-model-runs-follow-the-cli-slurm-job.md decides it). Not listed, so they must be identical: the module lines (python/<v> from the venv's pyvenv.cfg, then the manifest's), --gres (gpu:1, or the run's own request), --constraint (the manifest's, or the run's own node features), --time (the CLI's estimate), --mail-type, --output/--error (~/logs/%x-%j), PYTHONPATH, --cpus-per-task, --mem, set -euo pipefail, the module guard (the lines that stop the job with a message when its shell has no `module`) and module purge in a job that loads modules, the partition, and the run block (`set +e`, model run, `RC=$?`, `set -e`, `echo \"model run exit $RC\"`), which the test also checks in place on both sides with the work copy and the exit after it. The scratch setup is also compared step by step on both sides (tests/test_plan_parity.py _scratch_setup: set -euo pipefail first, the scratch folder on the profile's template, its mkdir, the EXIT trap, TMPDIR and the work folder, in that order, before module purge, or before the PYTHONPATH export in a job that loads no modules), so the one-sided scratch lines here excuse only the variable's name (SCRATCH, SCRATCH_DIR), the app's mode 0700 and each side's own folders. A job that loads no modules is the one place where the module lines differ: the CLI writes a purge behind a test for `module`, the app writes no module line (row module_purge, case no_modules). An entry that names a case's paths lists its cases; spaces_and_quotes and proxy_jump_modules have their own rows for those lines, with the same reasons.",
   "lines": [
     {
       "id": "comments",
@@ -157,7 +157,10 @@
         "spaces_and_quotes",
         "no_raw_root",
         "plugin_python_override",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "own_gres_and_constraint",
+        "own_constraint_over_manifest",
+        "no_modules"
       ]
     },
     {
@@ -205,7 +208,8 @@
         "venv_profile",
         "venv_script_command",
         "plugin_python_override",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "own_constraint_over_manifest"
       ]
     },
     {
@@ -238,7 +242,9 @@
       "why": "Stages the prepared scenes. The app runs against data already on the cluster and stages nothing. This case has no raw files: CoBEVT declares no inputs.raw, so there is no raw rsync.",
       "cite": "docs/release/v0.1.1-eval-pipeline-test.md, 'App-plan parity'",
       "cases": [
-        "no_raw_root"
+        "no_raw_root",
+        "own_gres_and_constraint",
+        "no_modules"
       ]
     },
     {
@@ -249,7 +255,9 @@
       "why": "The CLI stages the checkpoint archive into scratch. The app passes the same archive by its cluster path; the comparison maps the staged path back to it.",
       "cite": "coperceive/models/slurm.py checkpoint_files",
       "cases": [
-        "no_raw_root"
+        "no_raw_root",
+        "own_gres_and_constraint",
+        "no_modules"
       ]
     },
     {
@@ -260,7 +268,9 @@
       "why": "The CLI copies the checkpoint archive into scratch and the inner model run reads that copy. The app's --option names the same archive on the cluster.",
       "cite": "coperceive/models/slurm.py checkpoint_files",
       "cases": [
-        "no_raw_root"
+        "no_raw_root",
+        "own_gres_and_constraint",
+        "no_modules"
       ]
     },
     {
@@ -271,7 +281,9 @@
       "why": "Makes the run's folder under --out. The CLI runs --out in scratch and copies the run home; the app's --out is already its run directory on results_root, so only the work directory's logs and artefacts are copied (work_copy).",
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
-        "no_raw_root"
+        "no_raw_root",
+        "own_gres_and_constraint",
+        "no_modules"
       ]
     },
     {
@@ -282,7 +294,9 @@
       "why": "Copies the staged run home. The CLI runs --out in scratch and copies the run home; the app's --out is already its run directory on results_root, so only the work directory's logs and artefacts are copied (work_copy).",
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
-        "no_raw_root"
+        "no_raw_root",
+        "own_gres_and_constraint",
+        "no_modules"
       ]
     },
     {
@@ -293,7 +307,9 @@
       "why": "The CLI prints where it copied the run. The app's --out is already that directory.",
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
-        "no_raw_root"
+        "no_raw_root",
+        "own_gres_and_constraint",
+        "no_modules"
       ]
     },
     {
@@ -322,7 +338,8 @@
         "venv_profile",
         "venv_script_command",
         "plugin_python_override",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "own_constraint_over_manifest"
       ]
     },
     {
@@ -391,7 +408,10 @@
         "spaces_and_quotes",
         "no_raw_root",
         "plugin_python_override",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "own_gres_and_constraint",
+        "own_constraint_over_manifest",
+        "no_modules"
       ]
     },
     {
@@ -425,7 +445,10 @@
         "spaces_and_quotes",
         "no_raw_root",
         "plugin_python_override",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "own_gres_and_constraint",
+        "own_constraint_over_manifest",
+        "no_modules"
       ]
     },
     {
@@ -457,7 +480,8 @@
         "venv_profile",
         "venv_script_command",
         "plugin_python_override",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "own_constraint_over_manifest"
       ]
     },
     {
@@ -500,7 +524,8 @@
         "venv_profile",
         "venv_script_command",
         "plugin_python_override",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "own_constraint_over_manifest"
       ]
     },
     {
@@ -543,7 +568,8 @@
         "venv_profile",
         "venv_script_command",
         "plugin_python_override",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "own_constraint_over_manifest"
       ]
     },
     {
@@ -588,7 +614,10 @@
         "spaces_and_quotes",
         "no_raw_root",
         "plugin_python_override",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "own_gres_and_constraint",
+        "own_constraint_over_manifest",
+        "no_modules"
       ]
     },
     {
@@ -638,7 +667,10 @@
         "spaces_and_quotes",
         "no_raw_root",
         "plugin_python_override",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "own_gres_and_constraint",
+        "own_constraint_over_manifest",
+        "no_modules"
       ]
     },
     {
@@ -677,6 +709,17 @@
       "cite": "src-tauri/src/job_submit.rs render_run_script"
     },
     {
+      "id": "module_purge",
+      "side": "cli",
+      "match": "if command -v module >/dev/null 2>&1; then module purge; fi",
+      "kind": "intended",
+      "why": "A job that loads no modules on either side. The CLI has always cleared the modules its submitting shell had loaded (a bare `module purge` at this place); it now does so only when the batch shell has `module`, so such a job runs on without it. The app writes no module line for a job that loads none. The two comment lines above the CLI's line fall under the comments row.",
+      "cite": "docs/adr/0027-plan-parity-own-resources-and-module-lines.md; coperceive/models/slurm.py MODULE_PURGE_IF_PRESENT; src-tauri/src/run_plan.rs environment_lines",
+      "cases": [
+        "no_modules"
+      ]
+    },
+    {
       "id": "venv_path",
       "side": "app",
       "match": "export COPERCEIVE_PYTHON=/opt/venv/bin/python",
@@ -685,7 +728,8 @@
       "cite": "src-tauri/src/run_plan.rs environment_lines",
       "cases": [
         "venv_profile",
-        "venv_script_command"
+        "venv_script_command",
+        "no_modules"
       ]
     },
     {
@@ -697,7 +741,8 @@
       "cite": "src-tauri/src/run_plan.rs environment_lines",
       "cases": [
         "venv_profile",
-        "venv_script_command"
+        "venv_script_command",
+        "no_modules"
       ]
     },
     {
