@@ -76,6 +76,7 @@ nav:
       - Evaluate a model on the HPC from the app: guides/evaluate-on-hpc.md
       - Robustness sweeps: guides/robustness.md
       - Agent disagreement: guides/agent-disagreement.md
+      - Agent contribution: guides/agent-contribution.md
       - Run a model: guides/run-a-model.md
       - Result bundles: guides/bundles.md
       - Search scenes: guides/search-scenes.md

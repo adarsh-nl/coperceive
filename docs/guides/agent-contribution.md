@@ -1,0 +1,106 @@
+# Agent contribution
+
+What does each cooperating agent add to the ego's result? Coperceive answers it by leaving one agent out at a time: the same model runs again on the same scenes with that agent removed from its frames, and the two evaluated runs are compared box by box. The ego is never left out.
+
+Two commands do it. Neither runs a model:
+
+- `coperceive eval contribution plan` prints the runs to make, with the exact `model run` commands.
+- `coperceive eval contribution report` compares the clean run with those runs and writes a JSON document and a CSV table.
+
+Both read the model's manifest to know which agents the model takes: the installed plugin the clean run names, or the file given with `--manifest PATH`. Its digest must be the one the clean run recorded.
+
+## 1. Make and evaluate the clean run
+
+Run the model without `--perturb` and evaluate it, for example with `coperceive model run <plugin> ... --run-id clean --evaluate`. Leave out `--agents`: the plan assumes the model's own choice of agents.
+
+## 2. Print the plan
+
+```bash
+coperceive eval contribution plan clean --root SCENES --predictions PREDICTIONS
+```
+
+For each evaluated scene the plan names the ego, which is kept, and the agents that are left out in turn. The ego is the first agent the run includes, the rule `model run` uses for a fault spec. A scene whose fused boxes belong to another agent than that ego (the model chose an ego of its own) is not planned, and the plan says so.
+
+Then it prints one `coperceive model run` command per agent id, quoted for a POSIX shell and with every value written as `--flag=value` (so an id or a path that starts with `-` stays a value), with:
+
+- the clean run's plugin, model and options (the options whose value is not the manifest's default), its plugin interpreter if it had one, and `--source` when the clean run's outputs show a source other than the model's first;
+- `--run-id=clean-without-<agent>` (an agent id with a character a run id cannot hold becomes `agent-` and 12 hex digits of its SHA-256);
+- `--scene-ids=` the scenes in which that agent cooperates (a scene id with a comma cannot be passed, and the plan refuses it);
+- `--perturb='{"agents":{"<agent>":{"drop":true}},"format":"coperceive-fault-spec","format_version":2,"seed":0}'`, the fault spec that leaves the agent out (see [Perturbations](../spec/perturbations.md));
+- `--evaluate` with the clean run's evaluation preset, or the protocol that gives the clean run's config.
+
+For a model that declares its checkpoint option (every OpenCOOD zoo entry does), the commands pass the checkpoint path the clean run recorded while that path is a file with the recorded MD5. A clean run made with `--slurm` recorded the path of the copy staged into its job's scratch, not the file it was given: the plan then leaves that option out of the commands and prints a note, as it does when the file at the recorded path has changed. Give the checkpoint file with `--checkpoint PATH`; its MD5 must be the one `run.json` records, and the plan refuses another file.
+
+If the clean run was scored with a config file, pass the same file with `--eval-config PATH`: the plan refuses scoring that would differ from the clean run's. The plan also refuses a clean run made with a fault spec, a run without model provenance, and a manifest that is not the one the run used.
+
+`run.json` does not record `--media-root` and `--raw-root`. For a model that reads camera images or raw files the plan prints a note: add the options the clean run had to every command. An image that cannot be found is left out of the frame, so a run without the clean run's media roots would see other inputs.
+
+The output can be saved as a shell script: every line that is not a command starts with `#`, and the ids in those lines are quoted. Run the printed commands as they are, or add the `--slurm` options of [Run a model](run-a-model.md) to make each one a cluster job. The last line of the plan is the `report` command; it lists the run ids after `--`.
+
+## 3. Compare
+
+```bash
+coperceive eval contribution report clean clean-without-car-2 clean-without-rsu-1 \
+  --root SCENES --predictions PREDICTIONS --json contribution.json --csv contribution.csv
+```
+
+It prints one line per agent, over the ego's result: frames with the agent left out, kept, moved, lost and gained boxes, the measure, and the mean AP with the agent, without it and the difference, per threshold. `--json` without a path prints the document instead. `--moved-m M` sets the distance above which a paired box counts as moved (default 0.5 m).
+
+The report refuses runs that do not belong together, and says which value differs and what to do: a run that does more than drop one agent, two runs that drop the same agent, another plugin, plugin version, manifest, model, checkpoint (by digest), options or interpreter (the checkpoint option itself is not compared when both runs recorded the checkpoint's digest: a Slurm job records the path of its own scratch copy), another evaluation config or preset, a run that did not complete or has a scene that is not evaluated, a scene the clean run did not evaluate, a run that lacks a scene the plan gives its agent or has one the plan does not, and a run that kept another ego than the plan.
+
+## What the numbers mean
+
+**Left out.** A run leaves the agent out of a frame when the agent has a pose at exactly that time and the run's ego has one too; `model run` applies a fault spec only at the ego's pose times and sends other frames unchanged. The run records these frames in `perturbed/<scene>/frames.json`. In every other frame the two runs got the same input.
+
+**The ego's result.** In each scene: the ego's fused output, or every output of the ego when it has no fused one. The agent's totals and the measure cover the ego's result only. The other scored outputs (every output of the clean run except the left-out agent's own) are in the document and the table too, with `ego_result` false.
+
+**Box by box.** In each scene, scored output, frame and class, the boxes the evaluation counts (true and false positives at its display threshold) are paired between the two runs: nearest world centres first, at most `max(2 m, half the longer box length)` apart.
+
+| Change | Meaning |
+| --- | --- |
+| kept | paired, centres at most `--moved-m` apart; listed when its status changed |
+| moved | paired, centres further apart |
+| lost | in the run with every agent, without a partner: found only with the agent |
+| gained | in the run without the agent, without a partner: found only without it |
+
+**Metrics.** For each scene and scored output, and for the agent over the ego's result (pooled as the `all` row of `eval report` pools): true positives, false positives and misses at the display threshold, precision, recall and the mean AP per threshold, with every agent (`all`), without the agent (`without`), and `difference = all − without`. The per-output values are those of each run's `metrics.json`.
+
+**The measure: net detections added.** For agent `k`, over the frames `F` (scene, output of the ego's result, frame time) at which its run left `k` out:
+
+`V_k = ((TP_all − TP_without) − (FP_all − FP_without)) / |F|`
+
+where `TP` and `FP` count the predictions with status `tp` and `fp` at the display threshold, in the run with every agent (`all`) and in the run without `k` (`without`). The unit is detections per frame. A positive value means that with `k` the ego's result has more true positives net of false positives; zero means no net change; a negative value means `k` makes it worse. It is null when `k` is never left out.
+
+It is a new measure, defined by Coperceive. It is not Shannon information, not the AP difference, not a Shapley value, and not the value over the ego alone when a scene has two or more other agents (the others stay in both runs). A true positive and a false positive weigh the same. It describes these runs, this checkpoint and these scenes.
+
+**Changes where the agent was not left out.** `changed_without_agent` counts listed changes in frames where the agent was not left out, where both runs got the same input. They come from inference that does not repeat, or from a model that carries state between frames; the report prints a note then.
+
+## The table export
+
+`--csv PATH` writes one row per agent, scene and scored output, then one row per agent with `scene_id` `all` (the agent's totals over the ego's result). Columns, in order:
+
+| Column | Meaning |
+| --- | --- |
+| `agent_id`, `run` | the left-out agent and the run without it |
+| `scene_id`, `output_agent_id`, `source` | the scene and the scored output (`all`, empty, empty on the agent's row) |
+| `ego_result` | `true` when the output is part of the ego's result (empty on the agent's row) |
+| `frames` | sample times of the output (on the `all` row, summed over the ego's result) |
+| `frames_with_agent` | of those, the ones at which the run left the agent out |
+| `net_detections`, `measure` | `N_k` and `V_k` of the formula above |
+| `kept`, `moved`, `lost`, `gained`, `changed_without_agent` | box counts |
+| `tp_all`, `tp_without`, `tp_difference`, then the same for `fp`, `miss`, `precision`, `recall` | metrics |
+| `ap_<t>_all`, `ap_<t>_without`, `ap_<t>_difference` | mean AP at each threshold `t` of the evaluation, in order |
+
+An empty cell is a value that is not defined, such as AP without ground truth. Numbers are written in full precision.
+
+## The JSON document
+
+Format `coperceive-contribution`, version 1; schema [contribution.schema.json](../spec/contribution.schema.json). It holds the evaluation (protocol, preset, thresholds), `moved_m`, the measure's name, unit and formula, and per agent: its run, totals, pooled metrics, `scenes_not_run` (scenes of the clean run that have the agent but that its run does not run, each with the reason: `ego`, `agent type` when the model does not take the agent's type, or `model ego` for a scene that is not planned), and per scene the planned ego and per scored output `ego_result`, the metrics, counts and every listed box change with both runs' `boxes.parquet` row, score and status. It holds ids only, no paths or times, so the same runs always give the same bytes.
+
+## Limits
+
+- The ego the plan keeps is the run's ego for a fault spec: the first agent the run includes. A model with an ego rule of its own (the OpenCOOD models use the first vehicle) can disagree on a scene whose first agent is a roadside unit; the plan then leaves that scene out.
+- One model run per agent id. Each reads only the scenes of that agent.
+- A clean run made with `--agents` is not supported and not detected: the list is not recorded, so the plan would leave out agents the clean run never had, and the result would be meaningless.
+- A leave-one-out run made with other `--media-root` or `--raw-root` options than the clean run is not detected either (they are not recorded).
+- The viewer does not show these results yet.

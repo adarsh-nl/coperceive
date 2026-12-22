@@ -491,16 +491,17 @@ options:
 ## `coperceive eval`
 
 ```text
-usage: coperceive eval [-h] {run,presets,report,compare,failures} ...
+usage: coperceive eval [-h] {run,presets,report,compare,failures,contribution} ...
 
 positional arguments:
-  {run,presets,report,compare,failures}
+  {run,presets,report,compare,failures,contribution}
     run                 Match a run to ground truth; write matches.parquet and metrics.json.
     presets             List and show the built-in evaluation presets (locked rule sets for eval
                         run).
     report              Print the Markdown table of one run.
     compare             Compare 2 to 4 runs. Two runs keep the b - a table; --by adds breakdowns.
     failures            Rank the worst frames of a run and tag why each failed.
+    contribution        What each agent adds to the ego's result: leave one agent out.
 
 options:
   -h, --help  show this help message and exit
@@ -651,6 +652,70 @@ options:
                         RUN's for the same scene, time, agent and source. Both runs must have been
                         evaluated under one protocol. To see what adding an agent changed, pass
                         the run without it.
+```
+
+## `coperceive eval contribution`
+
+```text
+usage: coperceive eval contribution [-h] {plan,report} ...
+
+positional arguments:
+  {plan,report}
+    plan         Print the leave-one-out runs of an evaluated clean run: per agent, the scenes in
+                 which it cooperates, its fault spec and the exact model run command. Runs
+                 nothing.
+    report       Compare a clean run with its leave-one-out runs: box-by-box changes, metrics with
+                 and without each agent, and the net detections each agent adds per frame.
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `coperceive eval contribution plan`
+
+```text
+usage: coperceive eval contribution plan [-h] --root ROOT [--predictions PREDICTIONS] [--manifest
+       PATH] [--eval-config PATH] [--checkpoint PATH] RUN
+
+positional arguments:
+  RUN                   The clean run: made by model run, no faults.
+
+options:
+  -h, --help  show this help message and exit
+  --root ROOT  Directory of scene directories.
+  --predictions PREDICTIONS
+                        Predictions root. Default: ROOT/predictions.
+  --manifest PATH  The manifest file of the clean run's plugin. Default: the installed
+                        plugin.
+  --eval-config PATH  The evaluation config file the clean run was scored with, if it was scored
+                        with one.
+  --checkpoint PATH  The checkpoint file the clean run was given, for a model that declares
+                        one; its MD5 must be the one run.json records. Needed when the clean run
+                        was a Slurm job: run.json then records the copy in the job's scratch.
+```
+
+## `coperceive eval contribution report`
+
+```text
+usage: coperceive eval contribution report [-h] --root ROOT [--predictions PREDICTIONS] [--manifest
+       PATH] [--moved-m M] [--json [PATH]] [--csv PATH] CLEAN RUN [RUN ...]
+
+positional arguments:
+  CLEAN                 The clean run.
+  RUN                   Leave-one-out runs, one per agent.
+
+options:
+  -h, --help  show this help message and exit
+  --root ROOT  Directory of scene directories.
+  --predictions PREDICTIONS
+                        Predictions root. Default: ROOT/predictions.
+  --manifest PATH  The manifest file of the clean run's plugin. Default: the installed
+                        plugin.
+  --moved-m M  A box of the clean run paired with a box of the run without the agent is
+                        moved when their centres are more than M metres apart. Default 0.5.
+  --json [PATH]  Write the document (docs/spec/contribution.schema.json) to PATH; no PATH
+                        prints it.
+  --csv PATH  Write the table as CSV.
 ```
 
 ## `coperceive model`

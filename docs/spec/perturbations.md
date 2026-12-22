@@ -2,7 +2,7 @@
 
 A run can delay, drop, or jitter the messages of every agent except the ego, and it can keep only the first N agents. The ego is the first agent in scene order among the agents the run includes. When no list is passed, that is the first agent in the scene, the same reference agent the dataset index uses. Ground truth is not modified. Scoring stays coperceive's own match against the scene annotations.
 
-Version 2 of the spec adds faults for named agents: a fixed pose offset, a time offset, sensor dropout, and a LiDAR calibration offset and drift. They are described under [Per-agent faults](#per-agent-faults-version-2). A spec that does not use them is a version 1 spec and is read, written and hashed exactly as before.
+Version 2 of the spec adds faults for named agents: a fixed pose offset, a time offset, sensor dropout, a LiDAR calibration offset and drift, and leaving the agent out (`drop`). They are described under [Per-agent faults](#per-agent-faults-version-2). A spec that does not use them is a version 1 spec and is read, written and hashed exactly as before.
 
 ## Spec
 
@@ -60,6 +60,7 @@ Frames follow the scene format and [ADR 0012](../adr/0012-left-handed-sources.md
 | `time_offset_ms` | ms | `>= 0` | The agent's pose and sensor data are taken together from its latest recorded sample at or before `query - time_offset_ms`. Nothing is interpolated. No such sample removes the agent from that frame. |
 | `sensor_dropout` | fraction, per sensor id | `[0, 1]` | For each frame and each named sensor, one uniform draw `u` in `[0, 1)`. The sensor's image or sweep, and any raw file the model lists for that sensor, is left out of the frame when `u` is below the value. The agent's pose and its other sensors are still sent. |
 | `lidar_calibration` | per LiDAR sensor id: `offset` and `drift_per_s`, each with `x`, `y`, `z` (m) and `roll`, `pitch`, `yaw` (deg) | any finite numbers | The sweep is displaced rigidly in the agent's body frame, as if the LiDAR were mounted differently from its recorded extrinsic. See below. |
+| `drop` | none | `true` or `false` | `true` leaves the agent out of every frame the spec is applied to (the frames at the ego's pose times; `model run` sends a frame at which the ego has no pose unchanged): no pose and no sensor data, as when agent dropout removes it. It stands alone in its block, because no other fault would have an effect. Agent contribution runs use it ([Agent contribution](../guides/agent-contribution.md)). |
 
 Rules:
 
@@ -67,7 +68,8 @@ Rules:
 - **Ids must exist.** An agent id that is not in a scene of the run, a sensor id that the agent does not have, and a `lidar_calibration` entry for a sensor that is not a LiDAR are errors. The message names the id and lists the ones the scene has. The whole run is checked before it starts: `coperceive model run` reads every scene it is about to run and refuses the spec before a model starts or anything is written, and with `--slurm` before a job script is written. Agent ids differ between scenes in some datasets, so a spec with an `agents` block is for the scenes that contain those agents; select them with `--scene-ids`.
 - **Zero is off.** A value of zero is the same as leaving the field out, and it is recorded that way. A block with nothing left is dropped, and a spec with no block left is a version 1 spec.
 - **Steps 1 to 5 run first, exactly as they would without the block.** Adding a per-agent fault never changes which agents drop out, which messages are lost, or what noise is drawn.
-- **Then, for an agent with a block:** the time offset picks the sample; the noise of step 5 and then the fixed offsets are applied to that sample's pose; sensor dropout and the LiDAR calibration are applied to that sample's sensor data.
+- **`drop` is decided after steps 1 to 5.** The dropped agent still makes its step 5 draws, so leaving it out never changes another agent's draws; then it is absent from the frame.
+- **Then, for any other agent with a block:** the time offset picks the sample; the noise of step 5 and then the fixed offsets are applied to that sample's pose; sensor dropout and the LiDAR calibration are applied to that sample's sensor data.
 
 ### Pose offset: worked example
 

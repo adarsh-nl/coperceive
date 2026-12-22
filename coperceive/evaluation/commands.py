@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """CLI actions for ``coperceive predictions import`` and ``coperceive eval run|report|compare``,
-and ``coperceive eval presets list|show`` for the built-in evaluation presets.
+``coperceive eval presets list|show`` for the built-in evaluation presets, and
+``coperceive eval contribution plan|report`` (``coperceive/evaluation/contribution.py``).
 
 The contract is ``docs/spec/predictions.md`` §Import and §``metrics.json``. Every
 user-facing failure prints one line to stderr and exits 1; argparse keeps its
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import cast
 
 from coperceive.errors import CoperceiveError
+from coperceive.evaluation import contribution as agent_contribution
 from coperceive.evaluation.breakdown import (
     BREAKDOWNS,
     build_compare,
@@ -305,6 +307,77 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         ),
     )
     failures.set_defaults(func=failures_command)
+    contribution = eval_commands.add_parser(
+        "contribution", help="What each agent adds to the ego's result: leave one agent out."
+    )
+    _contribution_parsers(contribution)
+
+
+def _contribution_parsers(parser: argparse.ArgumentParser) -> None:
+    commands = parser.add_subparsers(dest="contribution_command", required=True)
+    plan = commands.add_parser(
+        "plan",
+        help=(
+            "Print the leave-one-out runs of an evaluated clean run: per agent, the scenes in "
+            "which it cooperates, its fault spec and the exact model run command. Runs nothing."
+        ),
+    )
+    plan.add_argument("run_id", metavar="RUN", help="The clean run: made by model run, no faults.")
+    report = commands.add_parser(
+        "report",
+        help=(
+            "Compare a clean run with its leave-one-out runs: box-by-box changes, metrics with "
+            "and without each agent, and the net detections each agent adds per frame."
+        ),
+    )
+    report.add_argument("run_id", metavar="CLEAN", help="The clean run.")
+    report.add_argument("runs", nargs="+", metavar="RUN", help="Leave-one-out runs, one per agent.")
+    for command in (plan, report):
+        _root_arguments(command)
+        command.add_argument(
+            "--manifest",
+            default=None,
+            metavar="PATH",
+            help="The manifest file of the clean run's plugin. Default: the installed plugin.",
+        )
+    plan.add_argument(
+        "--eval-config",
+        default=None,
+        metavar="PATH",
+        help="The evaluation config file the clean run was scored with, if it was scored with one.",
+    )
+    plan.add_argument(
+        "--checkpoint",
+        default=None,
+        metavar="PATH",
+        help=(
+            "The checkpoint file the clean run was given, for a model that declares one; its "
+            "MD5 must be the one run.json records. Needed when the clean run was a Slurm job: "
+            "run.json then records the copy in the job's scratch."
+        ),
+    )
+    plan.set_defaults(func=contribution_plan_command)
+    report.add_argument(
+        "--moved-m",
+        type=float,
+        default=agent_contribution.DEFAULT_MOVED_M,
+        metavar="M",
+        help=(
+            "A box of the clean run paired with a box of the run without the agent is moved "
+            f"when their centres are more than M metres apart. Default "
+            f"{agent_contribution.DEFAULT_MOVED_M}."
+        ),
+    )
+    report.add_argument(
+        "--json",
+        nargs="?",
+        const="-",
+        default=None,
+        metavar="PATH",
+        help="Write the document (docs/spec/contribution.schema.json) to PATH; no PATH prints it.",
+    )
+    report.add_argument("--csv", default=None, metavar="PATH", help="Write the table as CSV.")
+    report.set_defaults(func=contribution_report_command)
 
 
 def _root_arguments(parser: argparse.ArgumentParser) -> None:
@@ -554,6 +627,48 @@ def _print_requirements(preset: EvalPreset, results: Sequence[RequirementResult]
     print(reference_line(preset.reference))
     for line in requirement_lines(results):
         print(line)
+
+
+def contribution_plan_command(args: argparse.Namespace) -> None:
+    _guarded(_contribution_plan, args)
+
+
+def _contribution_plan(args: argparse.Namespace) -> None:
+    plan = agent_contribution.plan_runs(
+        _scenes_root(args),
+        _existing_predictions_root(args),
+        str(args.run_id),
+        manifest_file=Path(args.manifest) if args.manifest else None,
+        eval_config=Path(args.eval_config) if args.eval_config else None,
+        checkpoint=Path(args.checkpoint) if args.checkpoint else None,
+    )
+    print(agent_contribution.render_plan(plan), end="")
+
+
+def contribution_report_command(args: argparse.Namespace) -> None:
+    _guarded(_contribution_report, args)
+
+
+def _contribution_report(args: argparse.Namespace) -> None:
+    document = agent_contribution.contribution_report(
+        _scenes_root(args),
+        _existing_predictions_root(args),
+        str(args.run_id),
+        [str(run) for run in cast(list[object], args.runs)],
+        manifest_file=Path(args.manifest) if args.manifest else None,
+        moved_m=float(args.moved_m),
+    )
+    if args.csv:
+        Path(args.csv).write_text(agent_contribution.csv_text(document), encoding="utf-8")
+        print(f"wrote {args.csv}", file=sys.stderr)
+    text = agent_contribution.document_text(document)
+    if args.json == "-":
+        print(text, end="")
+        return
+    if args.json:
+        Path(args.json).write_text(text, encoding="utf-8")
+        print(f"wrote {args.json}", file=sys.stderr)
+    print(agent_contribution.render_summary(document), end="")
 
 
 def report_command(args: argparse.Namespace) -> None:
