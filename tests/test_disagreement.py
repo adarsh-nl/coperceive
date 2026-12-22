@@ -159,6 +159,23 @@ def test_a_known_offset_in_a_rotated_agent_frame() -> None:
         assert _kinds(scene_disagreement(scene, thresholds=DisagreementThresholds(2.0))) == []
 
 
+def test_a_body_box_of_a_rolled_agent_is_placed_with_the_pose_rotation_first() -> None:
+    # Agent b sits at (10, 0, 0) rolled by half a turn. Its body point (5, 2, 1) is the world
+    # point (10 + 5, -2, -1), and a body yaw of +30 degrees is a world yaw of -30 degrees:
+    # the world rotation is R_pose @ R_box. The other order would give +30 degrees.
+    rolled = SE3.from_rpy_deg(180.0, 0.0, 0.0).translation(10.0, 0.0, 0.0)
+    agents = (_agent("a", (0,)), Agent("b", AgentType.VEHICLE, (StampedPose(0, rolled),)))
+    turned = SE3.from_rpy_deg(0.0, 0.0, 30.0)
+    theirs = _box("b", 0, "7", (5.0, 2.0, 1.0), rotation=turned, frame=BoxFrame.BODY)
+    for world_yaw, difference in ((-30.0, 0.0), (30.0, 60.0)):
+        rotation = SE3.from_rpy_deg(0.0, 0.0, world_yaw)
+        ours = _box("a", 0, "7", (15.0, -2.0, -1.0), rotation=rotation)
+        result = scene_disagreement(_scene(agents, (ours, theirs)))
+        assert result.shared_center_m == pytest.approx((0.0,), abs=1e-9)
+        assert result.shared_yaw_deg == pytest.approx((difference,), abs=1e-9)
+        assert _kinds(result) == (["geometry"] if difference > 0.0 else [])
+
+
 def test_a_yaw_difference_across_the_wrap_is_small_and_a_half_turn_is_not_folded() -> None:
     def pair(yaw_a: SE3, yaw_b: SE3) -> Scene:
         at = (10.0, 0.0, 0.0)
@@ -750,6 +767,18 @@ def test_an_unreadable_scene_keeps_its_error_text_and_loses_the_path(
     assert "poses.parquet" in rows[1]["error"]
     for text in (rows[1]["error"], json.dumps(reports[0]), render_summary(reports[0])):
         assert str(tmp_path) not in text and str(tmp_path.resolve()) not in text
+
+
+def test_a_manifest_without_a_schema_version_is_an_unreadable_scene(tmp_path: Path) -> None:
+    root = tmp_path / "scenes"
+    write_scene(cooperative_scene(), root / "coop")
+    (root / "empty").mkdir()
+    (root / "empty" / "manifest.json").write_text("{}", encoding="utf-8")
+    report = disagreement_report(root)  # the reader's KeyError does not stop the run
+    assert check_report(report) == [] and _schema_accepts(report)
+    row = {"directory": "empty", "error": "KeyError: 'schema_version'"}
+    assert report["unreadable"] == [row]
+    assert cast(dict[str, object], report["summary"])["scenes"] == 1
 
 
 def _records(document: dict[str, Any], kind: str) -> dict[str, Any]:

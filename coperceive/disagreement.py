@@ -610,9 +610,10 @@ def disagreement_report(
 ) -> dict[str, object]:
     """Read every scene directory under ``root`` (or ``root`` itself) without its
     points and return the JSON-ready report. A scene that cannot be read is a row
-    of ``unreadable`` and does not stop the run. No path of this machine is written:
+    of ``unreadable`` and does not stop the run. The path of ``root`` is not written:
     a scene is named by its folder name under ``root`` (the name of ``root`` when it
-    is the scene), and absolute paths are taken out of error texts."""
+    is the scene), and the absolute paths of the scene and of ``root`` are taken out
+    of error texts."""
     limits = DisagreementThresholds() if thresholds is None else thresholds
     if max_records < 0:
         raise DisagreementError(
@@ -641,7 +642,8 @@ def disagreement_report(
     for path in paths:
         try:
             scene = read_scene(path, points=False)
-        except (OSError, ValueError, CoperceiveError) as exc:
+        except (OSError, ValueError, KeyError, CoperceiveError) as exc:
+            # KeyError: the reader's own error for a manifest without schema_version.
             text = _without_paths(f"{type(exc).__name__}: {exc}", path, folder, root)
             unreadable.append({"directory": path.name, "error": text})
             continue

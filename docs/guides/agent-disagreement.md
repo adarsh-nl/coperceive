@@ -24,7 +24,7 @@ It reads prepared scenes only (the tables, never the point data), compares boxes
 
 3. Change a threshold when the default does not suit your data, for example `--center-m 0.5 --timing-ms 20`. The report states the thresholds it used.
 
-A root that is not a folder, cannot be listed or holds no scene exits 2 with a message. A scene that cannot be read is listed under `unreadable` and the others are still compared. The report names a scene by its folder name and holds no path of your machine.
+A root that is not a folder, cannot be listed or holds no scene exits 2 with a message. A scene that cannot be read is listed under `unreadable` and the others are still compared. The report names a scene by its folder name. The path of the root is not written, and it is taken out of the error text of an unreadable scene.
 
 ## What is compared
 
@@ -55,6 +55,7 @@ Details that matter when you read the numbers:
 - The centre distance is in 3D. The yaw difference is the smaller angle between the two headings: 179° against −179° is 2°. A box turned by half a turn counts as 180°, as in the evaluator.
 - Boxes of different times are never compared with each other. If agent B labels 10 ms after agent A, you get a `timing` record of 10 ms (or none, with `--timing-ms 10`), and no geometry for that time.
 - The scene format has no row for "this agent labelled nothing at this time". Such a time looks like a missing label time and gives a `timing` record. `agent_b_has_pose` true tells you the agent was recorded at that instant, so its list may simply be empty; these records are counted as `timing_with_pose` and do not add to the score. The other agent's boxes at that time are not compared, so they give no `presence` records.
+- When a label time of one agent and a label time of the other are each other's nearest, the two give one `timing` record, at the earlier time. Its `agent_b_has_pose`, and so whether it adds to the score, describes that earlier time only. `samples_offset_with_pose` in the pair summary counts both times.
 
 ### What the other agent's list holds
 
@@ -82,7 +83,7 @@ The lookup is made only where each list is known to be that agent's own observat
 | Your own data, the demo | not recorded | not recorded |
 | Any other adapter (for example V2X-Real) | not recorded; the dataset is reported as `unknown` | not recorded |
 
-So on V2XSet, V2V4Real, DAIR-V2X-C and your own data every `presence` record is `unknown`. On OPV2V an agent's own vehicle is in the other agents' lists and never in its own (see the [OpenCOOD dataset page](../datasets/opencood.md)), so expect a `presence` record for it at every time two agents both label, with `neither` (or `unknown` in a scene with a single label time). How the kinds are distributed on real scenes has not been measured.
+So on V2XSet, V2V4Real, DAIR-V2X-C and your own data every `presence` record is `unknown`. On OPV2V an agent's own vehicle is in the other agents' lists and never in its own (see the [OpenCOOD dataset page](../datasets/opencood.md)), so expect a `presence` record for it at each time both agents label and the other agent lists it, with `neither` (or `unknown` in a scene with a single label time). How the kinds are distributed on real scenes has not been measured.
 
 On V2V4Real the track id is each file's own key. Equal keys in the two vehicles' files are paired as `shared_track` with no distance condition, and whether equal keys can name different objects there is not verified, so read large `shared_track` geometry records on that dataset with care.
 
