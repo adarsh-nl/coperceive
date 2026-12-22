@@ -19,6 +19,7 @@ import base64
 import json
 import os
 import socket
+import struct
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -42,9 +43,11 @@ from coperceive.model import (
     Agent,
     AgentType,
     Annotation,
+    BoxFrame,
     Clock,
     ImageRef,
     Modality,
+    PointCloud,
     Scene,
     Sensor,
     StampedPose,
@@ -2398,3 +2401,668 @@ def test_pose_over_time_seeks_counts_missing_poses_and_updates_ten_times_a_secon
     elapsed_ms = second[1] - first[1]
     assert updates >= 3, (updates, elapsed_ms)  # it does follow playback
     assert updates <= elapsed_ms / 100 + 1, (updates, elapsed_ms)
+
+
+# Measure tool. Its own scene and server: two tracked boxes that move, a box without a
+# track id and two lidar points, at world positions whose distances are exact to two
+# decimals. Every number below is made up for the fixture.
+SCENE_MEASURE = "Measure-000"
+BOX_A = (6.0, -1.8, 0.75)  # track 7 at 0 µs
+BOX_B = (10.8, 1.8, 3.25)  # track 8 at 0 µs: 4.8 m, 3.6 m and 2.5 m from A along x, y and z
+CONE = (8.0, -7.0, 0.5)  # no track id
+LIDAR_POINT = (4.0, 5.0, 0.25)
+NO_NUMBERS = ["—", "—", "—"]
+
+
+def _measure_scene() -> Scene:
+    """A parked vehicle with a lidar and a camera. Tracks 7 and 8 are 6.00 m apart on the
+    ground and 6.50 m in 3D at 0 µs, 12.00 m and 13.00 m at 100 000 µs; track 8 has no box
+    at 200 000 µs. The cone never has a track id. Boxes are given in the world frame."""
+    times = (0, 100_000, 200_000)
+
+    def box(
+        time_us: int, track: str | None, category: str, center: tuple[float, float, float]
+    ) -> Annotation:
+        side = 1.0 if category == "cone" else 1.5
+        return Annotation(
+            "vehicle",
+            time_us,
+            track,
+            category,
+            center,
+            (side, side, side),
+            SE3.identity(),
+            None,
+            BoxFrame.WORLD,
+        )
+
+    vehicle = Agent(
+        "vehicle", AgentType.VEHICLE, tuple(StampedPose(t, SE3.identity()) for t in times)
+    )
+    camera = Sensor(
+        "front",
+        "vehicle",
+        Modality.CAMERA,
+        SE3.identity(),
+        1920,
+        1080,
+        1000.0,
+        1000.0,
+        960.0,
+        540.0,
+    )
+    return Scene(
+        schema_version=SCHEMA_VERSION,
+        scene_id=SCENE_MEASURE,
+        world_frame="ENU",
+        clock=Clock("us", "measure fixture, 10 Hz"),
+        agents=display_names((vehicle,)),
+        sensors=(Sensor("lidar_top", "vehicle", Modality.LIDAR, SE3.identity()), camera),
+        annotations=(
+            box(0, "7", "car", BOX_A),
+            box(0, "8", "car", BOX_B),
+            box(0, None, "cone", CONE),
+            box(100_000, "7", "car", (7.0, -1.8, 0.75)),
+            box(100_000, "8", "car", (16.6, 5.4, 5.75)),
+            box(100_000, None, "cone", CONE),
+            box(200_000, "7", "car", (7.0, -1.8, 0.75)),
+        ),
+        objects=(),
+        point_clouds=(
+            PointCloud(
+                "vehicle",
+                "lidar_top",
+                0,
+                2,
+                struct.pack("<8f", *LIDAR_POINT, 1.0, 12.0, -6.0, 0.5, 1.0),
+            ),
+        ),
+        images=tuple(ImageRef("vehicle", "front", t, f"vehicle/front/{t:07d}.png") for t in times),
+    )
+
+
+@pytest.fixture(scope="module")
+def measure_viewer_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    scenes = tmp_path_factory.mktemp("measure") / "scenes"
+    scene = _measure_scene()
+    write_scene(scene, scenes / SCENE_MEASURE)
+    for image in scene.images:
+        target = scenes / SCENE_MEASURE / image.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(_PNG)
+    (scenes / SCENE_MEASURE / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
+    app = create_app(root=scenes, token=None, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-measure-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+@pytest.fixture
+def measuring(browser: Browser, measure_viewer_url: str) -> Iterator[_Session]:
+    """A page on the measure scene at its first sample. Reduced motion, so a viewpoint
+    change snaps instead of easing and the camera is still when a test clicks."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900}, reduced_motion="reduce")
+    try:
+        session = _Session(page, measure_viewer_url)
+        page.goto(f"{session.base}/#/viewer", wait_until="networkidle")
+        session.wait_status(f"{SCENE_MEASURE} at 0 µs")
+        yield session
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def _on_screen(session: _Session, world: tuple[float, float, float]) -> tuple[float, float]:
+    """Page coordinates of a world point, read once the camera has stopped moving."""
+    page = session.page
+    last: list[float] | None = None
+    for _ in range(80):
+        now = cast(
+            list[float] | None,
+            page.evaluate(
+                "(p) => window.__COPERCEIVE_MEASURE__.project(p[0], p[1], p[2])", list(world)
+            ),
+        )
+        if now is not None and last is not None:
+            if abs(now[0] - last[0]) < 0.25 and abs(now[1] - last[1]) < 0.25:
+                return now[0], now[1]
+        last = now
+        page.wait_for_timeout(120)
+    raise AssertionError(f"{world} never came to rest on screen (last: {last})")
+
+
+def _click_world(session: _Session, world: tuple[float, float, float], dx: float = 0.0) -> None:
+    """A real mouse click where the world point is drawn, `dx` pixels to its right."""
+    x, y = _on_screen(session, world)
+    under = session.page.evaluate(
+        "([x, y]) => document.elementFromPoint(x, y)?.className ?? ''", [x + dx, y]
+    )
+    assert "viewer-canvas" in str(under), f"{world} is under {under!r}, not the 3D view"
+    session.page.mouse.click(x + dx, y)
+
+
+def _measure_card(session: _Session) -> str:
+    card = session.page.locator("section[aria-label='Measure']")
+    return (card.text_content() or "") if card.count() == 1 else ""
+
+
+def _measure_numbers(session: _Session) -> list[str]:
+    """3D distance, ground distance, height difference, as the card prints them."""
+    values = session.page.locator("section[aria-label='Measure'] .stat-grid dd")
+    return [(values.nth(i).text_content() or "").strip() for i in range(values.count())]
+
+
+def _measure_ends(session: _Session) -> list[str]:
+    rows = session.page.locator("section[aria-label='Measure'] .measure-end")
+    return [(rows.nth(i).text_content() or "").strip() for i in range(rows.count())]
+
+
+def _scene_labels(session: _Session) -> list[str]:
+    """The measure tool's labels that are visible in the 3D view: end letters first."""
+    found = session.page.locator(".label-layer .measure-mark, .label-layer .measure-tag")
+    texts = [found.nth(i).inner_text() for i in range(found.count()) if found.nth(i).is_visible()]
+    return sorted(texts, key=lambda text: (len(text) > 1, text))
+
+
+def _wait_numbers(session: _Session, wanted: list[str]) -> None:
+    session.wait_for(
+        lambda: _measure_numbers(session) == wanted,
+        f"the Measure card to read {wanted} (it reads {_measure_numbers(session)})",
+    )
+
+
+def _measure_pressed(session: _Session) -> str | None:
+    button = session.page.get_by_role("button", name="Measure", exact=True)
+    return button.get_attribute("aria-pressed")
+
+
+def _step(session: _Session, key: str, time_us: int) -> None:
+    """One sample forward or back with the arrow keys, and wait until it is drawn."""
+    session.page.keyboard.press(key)
+    session.wait_status(f"{SCENE_MEASURE} at {time_us} µs")
+
+
+def test_measuring_two_boxes_reads_the_exact_distance_in_every_viewpoint(
+    measuring: _Session,
+) -> None:
+    """T2 and R1: clicking two fixture boxes gives 6.50 m in 3D, 6.00 m on the ground and
+    +2.50 m of height, the same in orbit, bird's-eye and chase, because the numbers come
+    from world positions. The card states the unit and frame (R4) and names each end's agent."""
+    page = measuring.page
+    assert _measure_pressed(measuring) == "false"
+    assert _measure_card(measuring) == ""
+    for key, label in (("1", "Orbit"), ("2", "Bird's-eye"), ("3", "Chase")):
+        page.keyboard.press(key)
+        view = page.locator(f'button[aria-label="{label} viewpoint ({key})"]')
+        measuring.wait_for(lambda v=view: v.get_attribute("aria-pressed") == "true", label)
+        page.get_by_role("button", name="Measure", exact=True).click()
+        assert _measure_pressed(measuring) == "true", label
+        card = _measure_card(measuring)
+        assert "Distances are in metres, world frame (ENU)." in card, card
+        assert _measure_numbers(measuring) == NO_NUMBERS, label
+        _click_world(measuring, BOX_A)
+        measuring.wait_for(lambda: "car 7" in _measure_card(measuring), f"end A in {label}")
+        assert _measure_numbers(measuring) == NO_NUMBERS, label  # one end is not a distance
+        _click_world(measuring, BOX_B)
+        _wait_numbers(measuring, ["6.50 m", "6.00 m", "+2.50 m"])
+        assert _measure_ends(measuring) == [
+            "End A: car 7 · Annotated by Vehicle 1",
+            "End B: car 8 · Annotated by Vehicle 1",
+        ], label
+        # The scene shows a lettered marker per end and the 3D distance on the line.
+        measuring.wait_for(
+            lambda: _scene_labels(measuring) == ["A", "B", "6.50 m"], f"the line in {label}"
+        )
+        # A second press of the button clears the measurement and leaves measure mode.
+        page.get_by_role("button", name="Measure", exact=True).click()
+        assert _measure_pressed(measuring) == "false", label
+        assert _measure_card(measuring) == "", label
+        measuring.wait_for(lambda: _scene_labels(measuring) == [], f"the line to go in {label}")
+    # Reversing the ends reverses the sign of the height difference only.
+    page.keyboard.press("1")
+    page.keyboard.press("m")
+    _click_world(measuring, BOX_B)
+    measuring.wait_for(lambda: "car 8" in _measure_card(measuring), "end A reversed")
+    _click_world(measuring, BOX_A)
+    _wait_numbers(measuring, ["6.50 m", "6.00 m", "−2.50 m"])
+
+
+def test_a_click_selects_as_before_and_measure_mode_leaves_the_selection_alone(
+    measuring: _Session,
+) -> None:
+    """Selecting and measuring share one pick. Outside measure mode a click on a box selects
+    it as it always did; in measure mode the same click picks an end and the Selected card
+    keeps what it showed."""
+    page = measuring.page
+    title = page.locator("section[aria-label='Selected object'] .sel-title")
+    assert title.count() == 0
+    _click_world(measuring, BOX_A)
+    measuring.wait_for(lambda: title.count() == 1 and title.text_content() == "Car7", "car 7")
+    page.keyboard.press("m")
+    _click_world(measuring, BOX_B)
+    measuring.wait_for(lambda: "car 8" in _measure_card(measuring), "end A is car 8")
+    assert title.text_content() == "Car7"  # measuring did not move the selection
+    page.keyboard.press("m")
+    assert _measure_card(measuring) == ""
+    _click_world(measuring, BOX_B)
+    measuring.wait_for(lambda: title.text_content() == "Car8", "car 8 selected")
+
+
+def test_a_measurement_follows_two_tracks_and_clears_without_one(measuring: _Session) -> None:
+    """T3: two tracked boxes are followed across a time change (new numbers at the next
+    sample, a gap where a track has no box, back again); a measurement with an end that has
+    no track (a box without a track id, or a lidar point) is cleared when the time changes,
+    and the card says which end and why, before and after."""
+    page = measuring.page
+    page.keyboard.press("m")
+    _click_world(measuring, BOX_A)
+    measuring.wait_for(lambda: "car 7" in _measure_card(measuring), "end A")
+    _click_world(measuring, BOX_B)
+    _wait_numbers(measuring, ["6.50 m", "6.00 m", "+2.50 m"])
+    follows = "Both ends are tracked boxes, so the measurement follows them as the time changes."
+    assert follows in _measure_card(measuring)
+    _step(measuring, "ArrowRight", 100_000)
+    _wait_numbers(measuring, ["13.00 m", "12.00 m", "+5.00 m"])
+    assert follows in _measure_card(measuring)
+    _step(measuring, "ArrowRight", 200_000)  # track 8 has no box here
+    _wait_numbers(measuring, NO_NUMBERS)
+    gap = "End B (car 8) has no box at this sample. The numbers return when it does."
+    assert gap in _measure_card(measuring)
+    _step(measuring, "ArrowLeft", 100_000)
+    _wait_numbers(measuring, ["13.00 m", "12.00 m", "+5.00 m"])
+    _step(measuring, "ArrowLeft", 0)
+    _wait_numbers(measuring, ["6.50 m", "6.00 m", "+2.50 m"])
+
+    # A box without a track id as end B: fixed to this sample, and the card says so.
+    _click_world(measuring, BOX_A)  # a third pick starts a new measurement
+    _wait_numbers(measuring, NO_NUMBERS)
+    _click_world(measuring, CONE)
+    _wait_numbers(measuring, ["5.58 m", "5.57 m", "−0.25 m"])
+    card = _measure_card(measuring)
+    assert (
+        "Fixed to this sample: it is cleared when the time changes, "
+        "because end B (cone) has no track." in card
+    ), card
+    _step(measuring, "ArrowRight", 100_000)
+    cleared = "Measurement cleared because the time changed: end B (cone) has no track to follow."
+    measuring.wait_for(lambda: cleared in _measure_card(measuring), "the cleared note")
+    assert _measure_numbers(measuring) == NO_NUMBERS
+    assert _measure_ends(measuring) == ["End A: not picked yet", "End B: not picked yet"]
+    assert _measure_pressed(measuring) == "true"  # still measuring: the next click is end A
+    measuring.wait_for(lambda: _scene_labels(measuring) == [], "the markers to leave the scene")
+
+    # A lidar point (picked 6 px beside where it is drawn) is an end without a track too.
+    _step(measuring, "ArrowLeft", 0)
+    _click_world(measuring, LIDAR_POINT, dx=6.0)
+    measuring.wait_for(lambda: "lidar point" in _measure_card(measuring), "the point end")
+    assert cleared not in _measure_card(measuring)  # a new pick removes the note
+    _click_world(measuring, BOX_A)
+    _wait_numbers(measuring, ["7.11 m", "7.09 m", "+0.50 m"])
+    assert _measure_ends(measuring) == [
+        "End A: lidar point · Lidar of Vehicle 1",
+        "End B: car 7 · Annotated by Vehicle 1",
+    ]
+    _step(measuring, "ArrowRight", 100_000)
+    note = "Measurement cleared because the time changed: end A (lidar point) has no track"
+    measuring.wait_for(lambda: note in _measure_card(measuring), "the point's cleared note")
+    assert _measure_numbers(measuring) == NO_NUMBERS
+
+
+def test_escape_clears_the_measurement_before_anything_else_but_full_screen(
+    measuring: _Session,
+) -> None:
+    """T4 and the Esc order: full screen keeps the first Esc; the next clears the
+    measurement; the next leaves measure mode; only then does Esc close the split camera."""
+    page = measuring.page
+    page.locator(".cam-thumb[data-camera='vehicle/front']").click()
+    measuring.wait_for(lambda: page.locator(".camera-split").count() == 1, "the split view")
+    page.keyboard.press("m")
+    _click_world(measuring, BOX_A)
+    measuring.wait_for(lambda: "car 7" in _measure_card(measuring), "end A")
+    _click_world(measuring, BOX_B)
+    _wait_numbers(measuring, ["6.50 m", "6.00 m", "+2.50 m"])
+
+    page.keyboard.press("f")
+    assert _is_fullscreen(page)
+    page.keyboard.press("Escape")  # 1: full screen only
+    assert not _is_fullscreen(page)
+    _wait_numbers(measuring, ["6.50 m", "6.00 m", "+2.50 m"])
+    assert page.locator(".camera-split").count() == 1
+
+    page.keyboard.press("Escape")  # 2: the measurement
+    _wait_numbers(measuring, NO_NUMBERS)
+    assert _measure_ends(measuring) == ["End A: not picked yet", "End B: not picked yet"]
+    assert _measure_pressed(measuring) == "true"
+    assert page.locator(".camera-split").count() == 1
+
+    page.keyboard.press("Escape")  # 3: measure mode
+    measuring.wait_for(lambda: _measure_pressed(measuring) == "false", "measure mode to end")
+    assert _measure_card(measuring) == ""
+    assert page.locator(".camera-split").count() == 1
+
+    page.keyboard.press("Escape")  # 4: the split camera, as before
+    measuring.wait_for(lambda: page.locator(".camera-split").count() == 0, "the split to close")
+
+    # With one end only, Esc clears it as well.
+    page.keyboard.press("m")
+    _click_world(measuring, BOX_A)
+    measuring.wait_for(lambda: "car 7" in _measure_card(measuring), "end A again")
+    page.keyboard.press("Escape")
+    measuring.wait_for(lambda: "car 7" not in _measure_card(measuring), "end A to clear")
+    assert _measure_pressed(measuring) == "true"
+
+
+def test_measuring_with_the_keyboard_only(measuring: _Session) -> None:
+    """R3: M turns measure mode on and puts focus in the 3D view; Tab steps through the
+    boxes in view in a fixed order (by agent, tracked boxes by track id, then the rest) and
+    Enter picks. The cycle has two ends: Shift+Tab with nothing offered and Tab after the
+    last box move focus on as they do anywhere else, with the measurement kept, so Clear on
+    the card is reached and pressed with the keyboard. No pointer is used."""
+    page = measuring.page
+    focused = "() => document.activeElement?.classList.contains('viewer-canvas') ?? false"
+    assert not page.evaluate(focused)
+    page.keyboard.press("m")
+    measuring.wait_for(lambda: _measure_pressed(measuring) == "true", "measure mode")
+    assert page.evaluate(focused)
+    hint = page.locator(".viewer-canvas").get_attribute("aria-describedby")
+    assert hint == "measure-hint" and page.locator(f"#{hint}").count() == 1
+    page.keyboard.press("Shift+Tab")  # nothing is offered: not the tool's, focus moves back
+    assert not page.evaluate(focused)
+    page.keyboard.press("Tab")  # and forward again, into the 3D view
+    assert page.evaluate(focused)
+
+    def offered(text: str) -> None:
+        measuring.wait_for(lambda: text in _measure_card(measuring), text)
+        assert page.evaluate(focused), "Tab must not move focus while it steps through boxes"
+
+    def no_offer(why: str) -> None:
+        measuring.wait_for(lambda: "in view:" not in _measure_card(measuring), why)
+
+    page.keyboard.press("Tab")
+    offered("Box 1 of 3 in view: car 7, Vehicle 1. Press Enter to pick it.")
+    measuring.wait_for(
+        lambda: _scene_labels(measuring) == ["Enter picks this box"], "the Tab outline's label"
+    )
+    # Enter only picks while the 3D view has focus, so the offer goes when focus does.
+    page.locator("#scene-id").focus()
+    no_offer("the offer to go when focus leaves the 3D view")
+    measuring.wait_for(lambda: _scene_labels(measuring) == [], "the outline's label to go")
+    page.locator(".viewer-canvas").focus()
+    page.keyboard.press("Tab")
+    offered("Box 1 of 3 in view: car 7, Vehicle 1. Press Enter to pick it.")
+    page.keyboard.press("Enter")
+    measuring.wait_for(lambda: _measure_ends(measuring)[0].startswith("End A: car 7"), "end A")
+    page.keyboard.press("Tab")
+    offered("Box 2 of 3 in view: car 8, Vehicle 1.")
+    page.keyboard.press("Tab")
+    offered("Box 3 of 3 in view: cone, Vehicle 1.")
+    page.keyboard.press("Shift+Tab")  # and back
+    offered("Box 2 of 3 in view: car 8, Vehicle 1.")
+    page.keyboard.press("Enter")
+    wanted = ["6.50 m", "6.00 m", "+2.50 m"]
+    _wait_numbers(measuring, wanted)
+    assert _measure_ends(measuring) == [
+        "End A: car 7 · Annotated by Vehicle 1",
+        "End B: car 8 · Annotated by Vehicle 1",
+    ]
+    # The arrow keys still step through time, and the tracked measurement follows. The box on
+    # offer belonged to the sample before, so it is no longer on offer.
+    _step(measuring, "ArrowRight", 100_000)
+    _wait_numbers(measuring, ["13.00 m", "12.00 m", "+5.00 m"])
+    no_offer("the offer to go with its sample")
+    _step(measuring, "ArrowLeft", 0)
+    _wait_numbers(measuring, wanted)
+
+    # Tab walks through the boxes once and then on: focus leaves the 3D view, the offer goes
+    # and the measurement stays.
+    for box in (1, 2, 3):
+        page.keyboard.press("Tab")
+        offered(f"Box {box} of 3 in view:")
+    page.keyboard.press("Tab")
+    measuring.wait_for(lambda: not page.evaluate(focused), "focus to leave the 3D view")
+    no_offer("the offer to go at the end of the cycle")
+    assert _measure_numbers(measuring) == wanted
+    assert _measure_pressed(measuring) == "true"
+
+    # So Clear is reached with Tab alone. Enter presses it; focus returns to the 3D view
+    # (the button leaves with the measurement) and measure mode stays on.
+    on_clear = (
+        "() => document.activeElement?.textContent === 'Clear'"
+        " && document.activeElement.closest(\"section[aria-label='Measure']\") !== null"
+    )
+    presses = 0
+    while not page.evaluate(on_clear) and presses < 400:
+        page.keyboard.press("Tab")
+        presses += 1
+    assert page.evaluate(on_clear), f"{presses} presses of Tab never reached Clear on the card"
+    assert _measure_numbers(measuring) == wanted  # walking the controls changed nothing
+    page.keyboard.press("Enter")
+    _wait_numbers(measuring, NO_NUMBERS)
+    assert _measure_ends(measuring) == ["End A: not picked yet", "End B: not picked yet"]
+    assert _measure_pressed(measuring) == "true"
+    measuring.wait_for(lambda: bool(page.evaluate(focused)), "focus to return to the 3D view")
+
+    page.keyboard.press("Escape")  # nothing to clear: leaves measure mode
+    measuring.wait_for(lambda: _measure_pressed(measuring) == "false", "measure mode to end")
+    assert page.locator(".viewer-canvas").get_attribute("aria-describedby") is None
+    assert page.evaluate(focused)
+    page.keyboard.press("Tab")  # no longer ours: focus moves on
+    assert not page.evaluate(focused)
+
+
+def test_escape_and_m_belong_to_an_open_dialog_or_menu(measuring: _Session) -> None:
+    """While the Export dialog or a menu is open, Esc closes that and the measurement stays,
+    and M does not toggle measure mode behind it or take focus out of the dialog. Once
+    nothing else is open, Esc is the tool's again."""
+    page = measuring.page
+    page.keyboard.press("m")
+    _click_world(measuring, BOX_A)
+    measuring.wait_for(lambda: "car 7" in _measure_card(measuring), "end A")
+    _click_world(measuring, BOX_B)
+    wanted = ["6.50 m", "6.00 m", "+2.50 m"]
+    _wait_numbers(measuring, wanted)
+
+    page.click(".top-actions button:has-text('Export')")
+    dialog = page.locator("div[role='dialog'][aria-modal='true']")
+    measuring.wait_for(lambda: dialog.count() == 1, "the Export dialog")
+    dialog.get_by_role("button", name="Close", exact=True).focus()
+    on_close = "() => document.activeElement?.textContent === 'Close'"
+    assert page.evaluate(on_close)
+    page.keyboard.press("m")  # behind a modal dialog: not the tool's
+    assert _measure_pressed(measuring) == "true"
+    assert _measure_numbers(measuring) == wanted
+    assert page.evaluate(on_close), "M must not take focus out of the dialog"
+    page.keyboard.press("Escape")  # closes the dialog, and only the dialog
+    measuring.wait_for(lambda: dialog.count() == 0, "the Export dialog to close")
+    assert _measure_numbers(measuring) == wanted
+    assert _measure_pressed(measuring) == "true"
+
+    page.locator("#scene-id").click()
+    menu = page.locator("[role=listbox]")
+    measuring.wait_for(lambda: menu.count() == 1, "the scene menu")
+    page.keyboard.press("m")
+    assert menu.count() == 1
+    assert _measure_pressed(measuring) == "true"
+    page.keyboard.press("Escape")  # closes the menu, and only the menu
+    measuring.wait_for(lambda: menu.count() == 0, "the scene menu to close")
+    assert _measure_numbers(measuring) == wanted
+    assert _measure_pressed(measuring) == "true"
+
+    page.keyboard.press("Escape")  # nothing else is open: this one clears the measurement
+    _wait_numbers(measuring, NO_NUMBERS)
+    assert _measure_pressed(measuring) == "true"
+
+
+def test_m_is_ignored_while_typing_and_with_a_modifier_key(measuring: _Session) -> None:
+    """M is a plain-key shortcut like the viewer's others: typing an m into a text field
+    types it, and Ctrl+M, Alt+M and Meta+M are left to the browser and the system."""
+    page = measuring.page
+    page.evaluate("""() => {
+        const input = document.createElement('input');
+        input.id = 'measure-typing-input';
+        document.body.appendChild(input);
+        input.focus();
+    }""")
+    page.keyboard.type("mM")
+    typed = page.evaluate("() => document.getElementById('measure-typing-input').value")
+    assert typed == "mM"
+    assert _measure_pressed(measuring) == "false"
+    assert _measure_card(measuring) == ""
+    page.evaluate("() => document.getElementById('measure-typing-input').remove()")
+    page.locator(".viewer-canvas").focus()
+    for chord in ("Control+m", "Alt+m", "Meta+m"):
+        page.keyboard.press(chord)
+        assert _measure_pressed(measuring) == "false", chord
+    page.keyboard.press("m")  # the plain key, from the same place, turns it on
+    measuring.wait_for(lambda: _measure_pressed(measuring) == "true", "measure mode")
+
+
+def test_in_full_screen_the_stage_says_what_the_hidden_card_would(measuring: _Session) -> None:
+    """Full screen hides the right panel and the Measure card with it. A line under the
+    stage chips then carries the three numbers with their unit and frame and what a time
+    change does, and when a measurement with an end that has no track is cleared by a time
+    change, it says why. It overlaps none of the other chips."""
+    page = measuring.page
+    note = page.locator(".stage-chips .measure-stage-note")
+    page.keyboard.press("m")
+    _click_world(measuring, BOX_A)
+    measuring.wait_for(lambda: "car 7" in _measure_card(measuring), "end A")
+    _click_world(measuring, CONE)
+    _wait_numbers(measuring, ["5.58 m", "5.57 m", "−0.25 m"])
+    assert note.count() == 0  # the card is on screen: the stage does not repeat it
+
+    page.keyboard.press("f")
+    assert _is_fullscreen(page)
+    assert not page.locator("section[aria-label='Measure']").is_visible()
+    measuring.wait_for(lambda: note.count() == 1 and note.is_visible(), "the line on the stage")
+    assert note.text_content() == (
+        "3D distance 5.58 m, ground distance 5.57 m, height difference −0.25 m. "
+        "Metres, world frame. "
+        "Fixed to this sample: it is cleared when the time changes, "
+        "because end B (cone) has no track."
+    )
+    _step(measuring, "ArrowRight", 100_000)
+    cleared = "Measurement cleared because the time changed: end B (cone) has no track to follow."
+    measuring.wait_for(lambda: note.text_content() == cleared, "the stage to say why it went")
+    mine = note.bounding_box()
+    assert mine is not None
+    for chip in ("status-pill", "view-pill", "exit-pill", "frame-pill", "empty-pill"):
+        found = page.locator(f".stage-chips .{chip}")
+        other = found.bounding_box() if found.count() == 1 else None
+        if other is None:
+            continue  # this scene does not show that chip
+        apart = (
+            mine["x"] + mine["width"] <= other["x"]
+            or other["x"] + other["width"] <= mine["x"]
+            or mine["y"] + mine["height"] <= other["y"]
+            or other["y"] + other["height"] <= mine["y"]
+        )
+        assert apart, f"the measure line {mine} overlaps .{chip} {other}"
+
+    page.keyboard.press("Escape")  # full screen first; the line on the stage leaves with it
+    assert not _is_fullscreen(page)
+    measuring.wait_for(lambda: note.count() == 0, "the line on the stage to go")
+    assert cleared in _measure_card(measuring)
+    assert _measure_pressed(measuring) == "true"
+
+
+def test_m_does_nothing_in_the_poster_viewer_of_the_landing_page(
+    browser: Browser, measure_viewer_url: str
+) -> None:
+    """The landing page shows a viewer with no top bar and no panels. There is no Measure
+    button and no card there, so the tool is off: M changes nothing and moves no focus."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900}, reduced_motion="reduce")
+    try:
+        page.add_init_script("window.__COPERCEIVE_TEST_ENV__ = true;")
+        page.goto(f"{measure_viewer_url}/", wait_until="networkidle")
+        canvas = page.locator(".viewer-poster .viewer-canvas")
+        canvas.wait_for(state="attached", timeout=10_000)
+        assert page.get_by_role("button", name="Measure", exact=True).count() == 0
+        on_canvas = "() => document.activeElement?.classList.contains('viewer-canvas') ?? false"
+        for key in ("m", "M"):
+            page.keyboard.press(key)
+            page.evaluate("() => new Promise((done) => requestAnimationFrame(() => done(null)))")
+            assert canvas.get_attribute("class") == "viewer-canvas", key
+            assert canvas.get_attribute("aria-describedby") is None, key
+            assert not page.evaluate(on_canvas), key
+        assert page.locator("section[aria-label='Measure']").count() == 0
+    finally:
+        page.close()
+
+
+def test_a_pose_chart_changes_the_time_while_measuring_and_is_never_a_pick(
+    measuring: _Session,
+) -> None:
+    """The measure tool together with "Pose over time". A click on a chart goes to that
+    sample and is not taken as an end; a measurement between two tracked boxes follows that
+    time change exactly as it follows the timeline; with a chart focused an arrow key is a
+    time change too, Esc clears the measurement and leaves the focus on the chart, and M
+    belongs to the section's Agent menu while that is open."""
+    page = measuring.page
+    card = page.locator(".pose-card")
+    card.scroll_into_view_if_needed()
+    card.get_by_role("button", name="Show").click()
+    body = card.locator(".pose-body")
+    measuring.wait_for(lambda: body.get_attribute("data-loaded") == "3", "every sample loaded")
+
+    page.keyboard.press("m")
+    _click_world(measuring, BOX_A)
+    measuring.wait_for(lambda: "car 7" in _measure_card(measuring), "end A")
+    _click_world(measuring, BOX_B)
+    _wait_numbers(measuring, ["6.50 m", "6.00 m", "+2.50 m"])
+    ends = _measure_ends(measuring)
+
+    # A click on a chart at the second of the three samples: a time change, not a pick.
+    page.mouse.click(*_pose_chart_x(measuring, "Speed over time", 1, 3))
+    measuring.wait_status(f"{SCENE_MEASURE} at 100000 µs")
+    _wait_numbers(measuring, ["13.00 m", "12.00 m", "+5.00 m"])
+    assert _measure_ends(measuring) == ends
+    assert _measure_pressed(measuring) == "true"
+
+    # With a chart focused, an arrow key steps the time and the measurement follows.
+    pitch = card.locator('[role=slider][aria-label="Pitch over time"]')
+    pitch.focus()
+    page.keyboard.press("ArrowLeft")
+    measuring.wait_status(f"{SCENE_MEASURE} at 0 µs")
+    _wait_numbers(measuring, ["6.50 m", "6.00 m", "+2.50 m"])
+    on_chart = "() => document.activeElement?.getAttribute('aria-label') ?? ''"
+    assert page.evaluate(on_chart) == "Pitch over time"
+
+    # Esc clears the measurement, stays in measure mode and leaves the focus where it was.
+    page.keyboard.press("Escape")
+    _wait_numbers(measuring, NO_NUMBERS)
+    assert _measure_ends(measuring) == ["End A: not picked yet", "End B: not picked yet"]
+    assert _measure_pressed(measuring) == "true"
+    assert page.evaluate(on_chart) == "Pitch over time"
+
+    # An end without a track: End on a chart is a time change, so the measurement is cleared.
+    _click_world(measuring, BOX_A)
+    measuring.wait_for(lambda: "car 7" in _measure_card(measuring), "end A again")
+    _click_world(measuring, CONE)
+    _wait_numbers(measuring, ["5.58 m", "5.57 m", "−0.25 m"])
+    pitch.focus()
+    page.keyboard.press("End")
+    measuring.wait_status(f"{SCENE_MEASURE} at 200000 µs")
+    cleared = "Measurement cleared because the time changed: end B (cone) has no track to follow."
+    measuring.wait_for(lambda: cleared in _measure_card(measuring), "the cleared note")
+    assert _measure_numbers(measuring) == NO_NUMBERS
+
+    # While the Agent menu is open, M and Esc belong to it.
+    page.locator("#pose-agent").click()
+    measuring.wait_for(lambda: page.locator("[role=listbox]").count() == 1, "the Agent menu")
+    page.keyboard.press("m")
+    assert _measure_pressed(measuring) == "true"
+    page.keyboard.press("Escape")
+    measuring.wait_for(lambda: page.locator("[role=listbox]").count() == 0, "the menu to close")
+    assert _measure_pressed(measuring) == "true"

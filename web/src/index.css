@@ -3076,6 +3076,35 @@ main > .tab-panel:not([hidden]) {
   pointer-events: none;
 }
 
+/* Measure tool. The end markers sit on the always-dark 3D view and in the card, so they
+   carry their own ink (light disc, dark letter and ring) in every theme and viewer style;
+   the letter, not a colour, tells end A from end B. */
+.top-actions .measure-toggle[aria-pressed="true"] { background: var(--sunken); border-color: var(--text); box-shadow: inset 0 -2px 0 var(--text); }
+.viewer-canvas.measuring { cursor: crosshair; }
+.measure-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid #141414;
+  border-radius: 999px;
+  background: #f4f4ed;
+  color: #141414;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+.measure-tag { border: 1px solid rgba(244, 244, 237, 0.5); }
+.measure-ends { display: grid; gap: 6px; margin: 0 0 12px; padding: 0; list-style: none; font-size: 12.5px; }
+.measure-ends li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.measure-ends .measure-mark { flex: none; }
+.measure-end { min-width: 0; overflow-wrap: anywhere; }
+.viewer .side-card .measure-follow, .viewer .side-card .measure-note, .viewer .side-card .measure-offer { margin: 8px 0 0; font-size: 12px; }
+.measure-note { padding-left: 8px; border-left: 2px solid var(--text); }
+/* Full screen hides the card; this line under the stage chips says what the card would. Its own grid row, below the missing-data pill. */
+.viewer .stage-chips .measure-stage-note { grid-column: 1 / -1; grid-row: 4; justify-self: start; max-width: min(100%, 70ch); margin: 0; padding: 6px 12px; border-radius: 7px; font-size: 0.74rem; line-height: 1.4; }
+
 /* Camera strip: one agent's cameras, a label column on the left. */
 .viewer .cam-strip { border-radius: 0; border: 0; border-top: 1px solid var(--line); background: var(--panel); box-shadow: none; }
 .viewer .cam-group { border-left: 0; padding-left: 0; }
