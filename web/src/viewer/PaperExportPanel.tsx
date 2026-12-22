@@ -1,3 +1,5 @@
+import { Menu } from "./controls";
+import { AGENT_COLOUR_OPTIONS, isAgentColourMode } from "./exportColours";
 import { PAPER_METRICS, type PaperOptions, toggleMetric, type PaperMetricId } from "./paperExport";
 
 type PaperExportPanelProps = {
@@ -71,6 +73,19 @@ export default function PaperExportPanel({
           />
           Qualitative frames
         </label>
+        {options.qualitative ? (
+          <Menu
+            id="paper-colour-by"
+            label="Colour agents by"
+            value={options.agentColours}
+            options={AGENT_COLOUR_OPTIONS}
+            onChange={(value) => {
+              if (isAgentColourMode(value)) {
+                onChange({ ...options, agentColours: value });
+              }
+            }}
+          />
+        ) : null}
         <label htmlFor="paper-griffin">
           <input
             id="paper-griffin"
@@ -93,6 +108,7 @@ export default function PaperExportPanel({
       <p className="paper-note">
         Fixtures are included. Griffin and CARLA stay off until you allow them. The dataset
         licence decision is still open.
+        {options.qualitative ? " Colour agents by applies to the qualitative frames." : ""}
       </p>
       <button id="export-paper" type="button" className="ghost" onClick={onExport} disabled={disabled}>
         Export for paper

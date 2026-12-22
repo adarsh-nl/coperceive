@@ -258,7 +258,10 @@ export default function Timeline({
               <kbd>C</kbd> camera strip
             </p>
             <p>
-              <kbd>Esc</kbd> closes the split camera
+              <kbd>M</kbd> measure; then <kbd>Tab</kbd> and <kbd>Enter</kbd> pick boxes
+            </p>
+            <p>
+              <kbd>Esc</kbd> clears a measurement, then closes the split camera
             </p>
           </div>
         </details>

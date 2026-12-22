@@ -113,6 +113,20 @@ def test_evaluate_writes_the_metrics_eval_run_writes(scenes: Path, tmp_path: Pat
     assert two_record["config_sha256"] == record["config_sha256"]
 
 
+def test_evaluate_records_that_no_evaluation_preset_was_used(scenes: Path, tmp_path: Path) -> None:
+    """`model run --evaluate` and `eval run` write the same optional key: `preset` is null
+    for a run scored without an evaluation preset, in evaluation.json and in metrics.json,
+    and the config hash is still the hash of the config alone."""
+    out = tmp_path / "predictions"
+    assert _code(_run(scenes, out, "r1", "--evaluate")) == EXIT_OK
+    record = read_record(out, "r1")
+    assert record is not None and "preset" in record and record["preset"] is None
+    metrics = _metrics(out, "r1")
+    assert "preset" in metrics and metrics["preset"] is None
+    assert "preset" not in metrics["config"]
+    assert record["config_sha256"] == config_sha256(DEFAULT_CONFIG)
+
+
 def test_without_evaluate_nothing_is_scored(scenes: Path, tmp_path: Path) -> None:
     out = tmp_path / "predictions"
     assert _code(_run(scenes, out, "r1")) == EXIT_OK

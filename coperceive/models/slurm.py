@@ -46,6 +46,7 @@ from coperceive.models.spec import (
     check_slurm_constraint,
 )
 from coperceive.repro.environment import environment_capture_lines
+from coperceive.robustness.apply import check_agents
 from coperceive.viewdata import pose_times
 
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
@@ -408,7 +409,10 @@ def checkpoint_files(
     checkpoint = spec.checkpoint
     if checkpoint is None:
         return ()
-    for member in manifest.models.values():
+    # Only the models this job would start: the requested one and its dependencies. Another
+    # model of the manifest that is not run here may declare a checkpoint of its own (the
+    # OpenCOOD plugin registers one model per checkpoint family).
+    for member in model_closure(manifest, spec, options):
         if member is not spec and member.checkpoint is not None:
             raise SlurmError(
                 f"model {member.key} declares a checkpoint option, but only the requested "
@@ -522,6 +526,15 @@ def plan_sbatch(
         member_agents = {
             sid: select_agents(scene, member, requested) for sid, scene in scenes.items()
         }
+        if member is spec and options.perturbation is not None and options.perturbation.agents:
+            # A per-agent fault block that a scene cannot honour (the ego, an agent or a
+            # sensor the scene lacks) is refused here too, not on the compute node. The ego
+            # is the run's own: the first selected agent, else the scene's first agent.
+            for sid, scene in scenes.items():
+                chosen = member_agents[sid]
+                if chosen or scene.agents:
+                    ego = chosen[0] if chosen else scene.agents[0].agent_id
+                    check_agents(scene, options.perturbation, ego)
         scene_files_m, raw_m = staged_files(
             scenes_root, scenes, member, raw_root=options.raw_root, agent_ids=member_agents
         )
