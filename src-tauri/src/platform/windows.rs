@@ -126,7 +126,8 @@ impl Drop for OwnedHandle {
 /// Returns the Windows `FILETIME` creation timestamp of `pid` as a decimal u64 string.
 ///
 /// Error mapping:
-/// - Only `OpenProcess` failing with `ERROR_INVALID_PARAMETER` (87) maps to `NoSuchProcess`.
+/// - `OpenProcess` failing with `ERROR_INVALID_PARAMETER` (87) or `GetProcessTimes`
+///   reporting a non-zero `lpExitTime` maps to `NoSuchProcess`.
 /// - `ERROR_ACCESS_DENIED` (5) and every other error map to `Unknown`.
 pub fn process_start(pid: u32) -> super::ProcessStart {
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;

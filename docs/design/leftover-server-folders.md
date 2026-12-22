@@ -13,7 +13,7 @@ On every app start, a background thread (`sidecar-cleanup`, spawned in `src-taur
 - `create_private_dir` writes `owner-<id>.txt` (`0600` on Unix; folder ACL on Windows) using `platform::process_start(std::process::id())`:
   - **Linux (`platform/linux.rs`):** `<boot_id>:<starttime_ticks>` from `/proc/sys/kernel/random/boot_id` and field 22 of `/proc/<pid>/stat` (parsed after the last `')'`). Only `ErrorKind::NotFound` maps to `NoSuchProcess`.
   - **macOS (`platform/macos.rs`):** `<sec>.<usec>` from `libc::proc_pidinfo(PROC_PIDTBSDINFO)`. Only `ESRCH` maps to `NoSuchProcess`.
-  - **Windows (`platform/windows.rs`):** `FILETIME` decimal u64 from `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `GetProcessTimes`, with an RAII `OwnedHandle` closing the handle on every path. Only `ERROR_INVALID_PARAMETER` maps to `NoSuchProcess`.
+  - **Windows (`platform/windows.rs`):** `FILETIME` decimal u64 from `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `GetProcessTimes`, with an RAII `OwnedHandle` closing the handle on every path. `ERROR_INVALID_PARAMETER` and a non-zero `lpExitTime` map to `NoSuchProcess`.
 - If `process_start` returns `Unknown` at creation time, `started=unknown` is written; cleanup treats `started=unknown` as an unreadable owner record and keeps the folder.
 
 ## Decision rules
