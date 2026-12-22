@@ -83,9 +83,9 @@ The lookup is made only where each list is known to be that agent's own observat
 | Your own data, the demo | not recorded | not recorded |
 | Any other adapter (for example V2X-Real) | not recorded; the dataset is reported as `unknown` | not recorded |
 
-So on V2XSet, V2V4Real, DAIR-V2X-C and your own data every `presence` record is `unknown`. On OPV2V an agent's own vehicle is in the other agents' lists and never in its own (see the [OpenCOOD dataset page](../datasets/opencood.md)), so expect a `presence` record for it at each time both agents label and the other agent lists it, with `neither` (or `unknown` in a scene with a single label time). How the kinds are distributed on real scenes has not been measured.
+So on V2XSet, V2V4Real, DAIR-V2X-C and your own data every `presence` record is `unknown`. On OPV2V an agent's own vehicle is in the other agents' lists and never in its own (see the [OpenCOOD dataset page](../datasets/opencood.md)), so expect a `presence` record for it at each time both agents label and the other agent lists it, with `neither` (or `unknown` in a scene with a single label time). On two real Griffin scenes, where the observer is recorded, all four known kinds occurred and `neither` was by far the most frequent.
 
-On V2V4Real the track id is each file's own key. Equal keys in the two vehicles' files are paired as `shared_track` with no distance condition, and whether equal keys can name different objects there is not verified, so read large `shared_track` geometry records on that dataset with care.
+On V2V4Real the track id is each file's own key. Equal keys in the two vehicles' files are paired as `shared_track` with no distance condition, as everywhere else in Coperceive. A run on one real V2V4Real scene showed that equal keys there do name different objects: every equal-key pair was further apart than the centre threshold. So on V2V4Real read a `geometry` record whose `match` is `shared_track` as two objects that share a key, not as one object labelled twice, and use the `computed` records, which are paired by position. The same run gave no such pairs on scenes with scene-wide ids (Griffin, V2XSet).
 
 ## Thresholds
 
