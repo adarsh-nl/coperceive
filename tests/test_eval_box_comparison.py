@@ -46,7 +46,6 @@ from coperceive.evaluation.box_comparison import (
     DIFFERENCES,
     build_box_comparison,
     difference,
-    preset_note,
     render_box_comparison,
 )
 from coperceive.evaluation.evaluate import EvaluationError
@@ -823,35 +822,23 @@ def test_different_evaluation_presets_are_a_warning_in_the_document(
     preset = document["runs"]["a"]["preset"]
     assert preset["id"] == "coperceive-default-v1"
     assert document["runs"]["b"]["preset"] is None
-    # The configs are equal (the preset is the defaults), so the warning stands alone.
+    # The configs are equal (the preset is the defaults), so the warning stands alone, and
+    # it is the line `eval compare` prints for the same two runs, word for word.
     warning = (
-        "warning: runs 'det-a' and 'det-b' record different evaluation presets "
-        f"(coperceive-default-v1 sha256 {preset['sha256'][:12]} vs none); to compare like "
-        "with like, score both with `coperceive eval run --preset <id>` under one "
+        "warning: runs 'det-a' and 'det-b' do not both record an evaluation preset "
+        f"(det-a: coperceive-default-v1 sha256 {preset['sha256'][:12]}; det-b: no evaluation "
+        "preset); the differences below include the effect of that. To compare like with "
+        "like, run `coperceive eval run --preset <id>` again on both runs with one "
         "evaluation preset"
     )
     assert document["notes"] == [warning]
+    main(["eval", "compare", "det-a", "det-b", "--root", str(prepared)])
+    assert warning in capsys.readouterr().out
     validate_schema(document, SCHEMA)
 
     main(["eval", "run", "det-b", "--root", str(prepared), "--preset", "coperceive-default-v1"])
     capsys.readouterr()
     assert _build(prepared)["notes"] == []
-
-
-def test_the_preset_check_compares_id_and_hash() -> None:
-    def rows(preset: tuple[str, str] | None) -> list[Row]:
-        return [Row("s", "", "", {}, "r", preset=preset)]
-
-    same = ("one-v1", "a" * 64)
-    assert preset_note("x", rows(same), "y", rows(same)) is None
-    assert preset_note("x", rows(None), "y", rows(None)) is None
-    changed = preset_note("x", rows(same), "y", rows(("one-v1", "b" * 64)))
-    assert changed is not None
-    assert "(one-v1 sha256 aaaaaaaaaaaa vs one-v1 sha256 bbbbbbbbbbbb)" in changed
-    renamed = preset_note("x", rows(None), "y", rows(("two-v1", "a" * 64)))
-    assert renamed is not None
-    assert renamed.startswith("warning: runs 'x' and 'y' record different evaluation presets")
-    assert "(none vs two-v1 sha256 aaaaaaaaaaaa)" in renamed
 
 
 # ---- where the statuses are read -------------------------------------------------------

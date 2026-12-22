@@ -42,7 +42,13 @@ from coperceive.evaluation.predictions import (
     check_scene_id,
     read_run_meta,
 )
-from coperceive.evaluation.report import Row, config_note, protocol_block, protocol_label
+from coperceive.evaluation.report import (
+    Row,
+    config_note,
+    preset_warning,
+    protocol_block,
+    protocol_label,
+)
 
 BOX_COMPARISON_FORMAT = "coperceive-box-comparison"
 BOX_COMPARISON_VERSION = 1
@@ -71,27 +77,11 @@ def difference(status_a: str, status_b: str) -> str:
     return "only_b" if found[status_b] else "neither"
 
 
-def preset_note(a_id: str, a: Sequence[Row], b_id: str, b: Sequence[Row]) -> str | None:
-    """One line when the two evaluations record different evaluation presets, else ``None``.
-
-    One small function with the arguments of
-    :func:`coperceive.evaluation.report.config_note`. The caller uses only the returned
-    line, so a shared helper for the preset warning of ``eval compare`` can take this
-    function's place with one changed line there: if that helper returns more than a
-    line, the caller takes its message text.
-    """
-    left = a[0].preset if a else None
-    right = b[0].preset if b else None
-    if left == right:
-        return None
-    names = " vs ".join(
-        "none" if item is None else f"{item[0]} sha256 {item[1][:12]}" for item in (left, right)
-    )
-    return (
-        f"warning: runs {a_id!r} and {b_id!r} record different evaluation presets ({names}); "
-        "to compare like with like, score both with `coperceive eval run --preset <id>` "
-        "under one evaluation preset"
-    )
+def _preset_line(a_id: str, a: Sequence[Row], b_id: str, b: Sequence[Row]) -> str | None:
+    """The ``warning:`` line ``eval compare`` prints for two runs that differ in evaluation
+    preset (another id or hash, or a preset on one side only), or ``None``."""
+    warning = preset_warning(a_id, a, b_id, b)
+    return None if warning is None else str(warning["message"])
 
 
 def build_box_comparison(
@@ -143,7 +133,7 @@ def build_box_comparison(
     notes = (
         *(stopped[side] for side in SIDES),
         config_note(run_a, first, run_b, second),
-        preset_note(run_a, first, run_b, second),
+        _preset_line(run_a, first, run_b, second),
         _distance_note(scene_id, run_ids, origins),
     )
     protocol = protocol_block(first)
