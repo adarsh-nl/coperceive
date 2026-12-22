@@ -84,13 +84,88 @@ pub fn terminate_process(pid: u32) -> Result<(), String> {
     Ok(())
 }
 
-// Windows native process suspend/resume via NtSuspendProcess and NtResumeProcess in ntdll.dll
+#[repr(C)]
+struct FileTime {
+    dw_low_date_time: u32,
+    dw_high_date_time: u32,
+}
+
+// Windows native process suspend/resume and creation-time query via kernel32.dll
 #[link(name = "kernel32")]
 extern "system" {
     fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> *mut std::ffi::c_void;
     fn CloseHandle(hObject: *mut std::ffi::c_void) -> i32;
     fn GetProcAddress(hModule: *mut std::ffi::c_void, lpProcName: *const u8) -> *const std::ffi::c_void;
     fn GetModuleHandleA(lpModuleName: *const u8) -> *mut std::ffi::c_void;
+    fn GetProcessTimes(
+        hProcess: *mut std::ffi::c_void,
+        lpCreationTime: *mut FileTime,
+        lpExitTime: *mut FileTime,
+        lpKernelTime: *mut FileTime,
+        lpUserTime: *mut FileTime,
+    ) -> i32;
+    fn GetLastError() -> u32;
+    #[cfg(test)]
+    fn GetCurrentProcess() -> *mut std::ffi::c_void;
+    #[cfg(test)]
+    fn GetProcessHandleCount(hProcess: *mut std::ffi::c_void, pdwHandleCount: *mut u32) -> i32;
+}
+
+struct OwnedHandle(*mut std::ffi::c_void);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// Returns the Windows `FILETIME` creation timestamp of `pid` as a decimal u64 string.
+///
+/// Error mapping:
+/// - `OpenProcess` failing with `ERROR_INVALID_PARAMETER` (87) or `GetProcessTimes`
+///   reporting a non-zero `lpExitTime` maps to `NoSuchProcess`.
+/// - `ERROR_ACCESS_DENIED` (5) and every other error map to `Unknown`.
+pub fn process_start(pid: u32) -> super::ProcessStart {
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const ERROR_INVALID_PARAMETER: u32 = 87;
+
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        let err = unsafe { GetLastError() };
+        if err == ERROR_INVALID_PARAMETER {
+            return super::ProcessStart::NoSuchProcess;
+        }
+        return super::ProcessStart::Unknown;
+    }
+    let handle = OwnedHandle(raw);
+    let mut creation = FileTime { dw_low_date_time: 0, dw_high_date_time: 0 };
+    let mut exit = FileTime { dw_low_date_time: 0, dw_high_date_time: 0 };
+    let mut kernel = FileTime { dw_low_date_time: 0, dw_high_date_time: 0 };
+    let mut user = FileTime { dw_low_date_time: 0, dw_high_date_time: 0 };
+    let ok = unsafe {
+        GetProcessTimes(
+            handle.0,
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    if ok == 0 {
+        return super::ProcessStart::Unknown;
+    }
+    // On Windows, a terminated process's PID remains openable via OpenProcess until every
+    // handle to its kernel process object is closed (e.g. by CSRSS/conhost/Defender).
+    // GetProcessTimes populates lpExitTime once the process has exited (0 while running).
+    if exit.dw_low_date_time != 0 || exit.dw_high_date_time != 0 {
+        return super::ProcessStart::NoSuchProcess;
+    }
+    let ticks = ((creation.dw_high_date_time as u64) << 32) | (creation.dw_low_date_time as u64);
+    super::ProcessStart::Started(ticks.to_string())
 }
 
 type NtSuspendProcessFn = unsafe extern "system" fn(*mut std::ffi::c_void) -> i32;
@@ -257,4 +332,65 @@ pub fn get_servers_file_path() -> PathBuf {
 
 pub fn resolve_python_candidates(res_dir: &Path) -> Vec<PathBuf> {
     super::resolve_python_candidates_for_layout(res_dir, crate::remote_static::OsLayout::Windows)
+}
+
+#[cfg(test)]
+mod process_start_tests {
+    use super::*;
+    use crate::platform::ProcessStart;
+
+    #[test]
+    fn process_start_of_this_process_is_stable() {
+        let pid = std::process::id();
+        let a = process_start(pid);
+        let b = process_start(pid);
+        assert_eq!(a, b);
+        assert!(matches!(a, ProcessStart::Started(ref s) if s.parse::<u64>().is_ok()));
+    }
+
+    #[test]
+    fn process_start_of_an_exited_child_is_no_such_process() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .spawn()
+            .expect("spawn cmd");
+        let child_pid = child.id();
+        let status = child.wait().expect("reap child before probing");
+        assert!(status.success(), "child exited cleanly: {status}");
+        // On Windows the process object (and its PID) stays alive until all open
+        // handles to it — including std::process::Child's own handle — are closed.
+        drop(child);
+        assert_eq!(process_start(child_pid), ProcessStart::NoSuchProcess);
+    }
+
+    #[test]
+    fn process_start_differs_between_two_processes() {
+        let self_start = process_start(std::process::id());
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "ping", "-n", "6", "127.0.0.1", ">nul"])
+            .spawn()
+            .expect("spawn child");
+        let child_start = process_start(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(matches!(self_start, ProcessStart::Started(_)));
+        assert!(matches!(child_start, ProcessStart::Started(_)));
+        assert_ne!(self_start, child_start);
+    }
+
+    #[test]
+    fn process_start_does_not_leak_handles_over_1000_calls() {
+        let pid = std::process::id();
+        let mut before: u32 = 0;
+        let mut after: u32 = 0;
+        assert_ne!(unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut before) }, 0);
+        for _ in 0..1000 {
+            let _ = process_start(pid);
+        }
+        assert_ne!(unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut after) }, 0);
+        assert!(
+            after <= before + 16,
+            "handle count grew unexpectedly over 1000 calls: before={before}, after={after}"
+        );
+    }
 }

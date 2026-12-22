@@ -143,3 +143,76 @@ pub fn get_servers_file_path() -> PathBuf {
 pub fn resolve_python_candidates(res_dir: &Path) -> Vec<PathBuf> {
     super::resolve_python_candidates_for_layout(res_dir, crate::remote_static::OsLayout::MacOS)
 }
+
+/// Returns `<sec>.<usec>` for `pid` via `proc_pidinfo(PROC_PIDTBSDINFO)`.
+///
+/// Error mapping:
+/// - Only `ESRCH` maps to `NoSuchProcess`.
+/// - `EPERM` and every other error map to `Unknown`.
+pub fn process_start(pid: u32) -> super::ProcessStart {
+    let Ok(c_pid) = libc::c_int::try_from(pid) else {
+        return super::ProcessStart::Unknown;
+    };
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let ret = unsafe {
+        libc::proc_pidinfo(
+            c_pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast::<libc::c_void>(),
+            size,
+        )
+    };
+    if ret == size {
+        return super::ProcessStart::Started(format!(
+            "{}.{}",
+            info.pbi_start_tvsec, info.pbi_start_tvusec
+        ));
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        Some(libc::ESRCH) => super::ProcessStart::NoSuchProcess,
+        _ => super::ProcessStart::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod process_start_tests {
+    use super::*;
+    use crate::platform::ProcessStart;
+
+    #[test]
+    fn process_start_of_this_process_is_stable() {
+        let pid = std::process::id();
+        let a = process_start(pid);
+        let b = process_start(pid);
+        assert_eq!(a, b);
+        assert!(matches!(a, ProcessStart::Started(ref s) if s.contains('.')));
+    }
+
+    #[test]
+    fn process_start_of_an_exited_child_is_no_such_process() {
+        let mut child = std::process::Command::new("/usr/bin/true")
+            .spawn()
+            .expect("spawn /usr/bin/true");
+        let child_pid = child.id();
+        let status = child.wait().expect("reap child before probing");
+        assert!(status.success(), "child exited cleanly: {status}");
+        assert_eq!(process_start(child_pid), ProcessStart::NoSuchProcess);
+    }
+
+    #[test]
+    fn process_start_differs_between_two_processes() {
+        let self_start = process_start(std::process::id());
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .expect("spawn sleep");
+        let child_start = process_start(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(matches!(self_start, ProcessStart::Started(_)));
+        assert!(matches!(child_start, ProcessStart::Started(_)));
+        assert_ne!(self_start, child_start);
+    }
+}
