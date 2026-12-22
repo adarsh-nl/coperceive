@@ -2,19 +2,29 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://coperceive.dev/spec/failures.schema.json",
   "title": "coperceive eval failures",
-  "description": "Version 1 ranking of the worst frames of one run. badness sums class and distance weights of operating-point false negatives and false positives. Tags are rule names. latency_sensitive is absent unless latency_compared is true.",
+  "description": "Ranking of the worst frames of one run. badness sums class and distance weights of operating-point false negatives and false positives. Tags are rule names. latency_sensitive is absent unless latency_compared is true. Version 1 is the plain ranking. Version 2 is written when groups or a named list are asked for: the same keys and the same frames, plus totals over the whole run before the cut, groups (every miss and false positive counted once per cause; a cause is a rule label, not a causal claim) and list.",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "format_version", "run_id", "formula", "weights", "latency_compared", "frames"],
   "properties": {
     "format": {"type": "string", "const": "coperceive-failures"},
-    "format_version": {"type": "integer", "const": 1},
+    "format_version": {"type": "integer", "enum": [1, 2]},
     "run_id": {"type": "string", "minLength": 1},
     "formula": {"type": "string", "minLength": 1},
     "weights": {"type": "object"},
     "latency_compared": {"type": "boolean"},
-    "frames": {"type": "array", "items": {"$ref": "#/$defs/frame"}}
+    "frames": {"type": "array", "items": {"$ref": "#/$defs/frame"}},
+    "distance_source": {
+      "description": "Where the distances behind every badness in the document came from: scene (the scene tables were read), outcomes (every scene's stored outcomes.json), unavailable (at least one scene had only its match table, so its distances are unknown and its failures use the unknown-distance weight). Null when the caller did not say.",
+      "enum": ["scene", "outcomes", "unavailable", null]
+    },
+    "totals": {"$ref": "#/$defs/totals"},
+    "groups": {"$ref": "#/$defs/groups"},
+    "list": {"$ref": "#/$defs/list"}
   },
+  "if": {"properties": {"format_version": {"const": 1}}},
+  "then": {"properties": {"distance_source": false, "totals": false, "groups": false, "list": false}},
+  "else": {"required": ["distance_source", "totals"]},
   "$defs": {
     "evidence": {
       "type": "object",
@@ -70,6 +80,128 @@
           "type": "object",
           "additionalProperties": {"$ref": "#/$defs/evidence"}
         }
+      }
+    },
+    "totals": {
+      "description": "The whole run. frames: frames with badness or a tag (what the ranking is cut from). failing_frames: frames with at least one miss or false positive. The buckets of every cause add up to misses, false_positives and badness.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["frames", "failing_frames", "misses", "false_positives", "badness"],
+      "properties": {
+        "frames": {"type": "integer", "minimum": 0},
+        "failing_frames": {"type": "integer", "minimum": 0},
+        "misses": {"type": "integer", "minimum": 0},
+        "false_positives": {"type": "integer", "minimum": 0},
+        "badness": {"type": "number", "minimum": 0}
+      }
+    },
+    "groups": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unit", "by", "run_perturbation", "causes", "failing_frames"],
+      "properties": {
+        "unit": {"type": "string"},
+        "by": {"type": "array", "items": {"$ref": "#/$defs/cause_name"}},
+        "run_perturbation": {
+          "description": "The perturbation the run recorded, shown beside the measured pose_disagreement and timing_gap, which describe the dataset and not the injected fault. Null when none was recorded or neither cause was asked for.",
+          "type": ["object", "null"]
+        },
+        "causes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "distance": {"$ref": "#/$defs/cause"},
+            "occlusion": {"$ref": "#/$defs/cause"},
+            "agents": {"$ref": "#/$defs/cause"},
+            "class": {"$ref": "#/$defs/cause"},
+            "pose_disagreement": {"$ref": "#/$defs/cause"},
+            "timing_gap": {"$ref": "#/$defs/cause"}
+          }
+        },
+        "failing_frames": {"type": "array", "items": {"$ref": "#/$defs/failing_frame"}}
+      }
+    },
+    "cause_name": {
+      "type": "string",
+      "enum": ["distance", "occlusion", "agents", "class", "pose_disagreement", "timing_gap"]
+    },
+    "cause": {
+      "description": "needs says what the cause reads. edges are the bin edges in unit, null for a cause without bins. Buckets are listed worst first and only when they hold a failure.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["needs", "unit", "edges", "buckets"],
+      "properties": {
+        "needs": {"type": "string", "enum": ["stored scores", "scene tables"]},
+        "unit": {"type": ["string", "null"]},
+        "edges": {"type": ["array", "null"], "items": {"type": "number"}},
+        "buckets": {"type": "array", "items": {"$ref": "#/$defs/bucket"}}
+      }
+    },
+    "bucket": {
+      "description": "frame_ids are ids of groups.failing_frames, the frame with the most badness inside the bucket first.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bucket", "misses", "false_positives", "badness", "frames", "frame_ids"],
+      "properties": {
+        "bucket": {"type": "string", "minLength": 1},
+        "misses": {"type": "integer", "minimum": 0},
+        "false_positives": {"type": "integer", "minimum": 0},
+        "badness": {"type": "number", "minimum": 0},
+        "frames": {"type": "integer", "minimum": 1},
+        "frame_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+      }
+    },
+    "failing_frame": {
+      "description": "One frame with a miss or false positive, anywhere in the run. frame_id is frame:<scene_id>:<agent_id>:<source>:<time_us> and does not include the run. rank is its place in the whole ranking, null when zero weights leave it out.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["frame_id", "rank", "scene_id", "time_us", "agent_id", "source", "badness", "misses", "false_positives", "pose_disagreement_m", "timing_gap_ms"],
+      "properties": {
+        "frame_id": {"type": "string"},
+        "rank": {"type": ["integer", "null"], "minimum": 1},
+        "scene_id": {"type": "string"},
+        "time_us": {"type": "integer"},
+        "agent_id": {"type": "string"},
+        "source": {"type": "string"},
+        "badness": {"type": "number", "minimum": 0},
+        "misses": {"type": "integer", "minimum": 0},
+        "false_positives": {"type": "integer", "minimum": 0},
+        "pose_disagreement_m": {"type": ["number", "null"], "minimum": 0},
+        "timing_gap_ms": {"type": ["number", "null"], "minimum": 0}
+      }
+    },
+    "list": {
+      "description": "A named list: tag, bucket, fusion-worse or run-delta. description says what value ranks by. total counts the rows before the cut to the requested number. against is the reference run of run-delta and summary its counts; both are null otherwise.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "selector", "description", "against", "total", "summary", "rows"],
+      "properties": {
+        "name": {"type": "string", "enum": ["tag", "bucket", "fusion-worse", "run-delta"]},
+        "selector": {"type": ["string", "null"]},
+        "description": {"type": "string", "minLength": 1},
+        "against": {"type": ["string", "null"]},
+        "total": {"type": "integer", "minimum": 0},
+        "summary": {"type": ["object", "null"], "additionalProperties": {"type": "integer", "minimum": 0}},
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/row"}}
+      }
+    },
+    "row": {
+      "description": "value is what the list ranks by. Where reference is a number, value is badness minus reference: the single output's badness for fusion-worse, the reference run's for run-delta.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rank", "frame_id", "scene_id", "time_us", "agent_id", "source", "value", "badness", "reference", "tags", "object_ids"],
+      "properties": {
+        "rank": {"type": "integer", "minimum": 1},
+        "frame_id": {"type": "string"},
+        "scene_id": {"type": "string"},
+        "time_us": {"type": "integer"},
+        "agent_id": {"type": "string"},
+        "source": {"type": "string"},
+        "value": {"type": "number"},
+        "badness": {"type": "number", "minimum": 0},
+        "reference": {"type": ["number", "null"], "minimum": 0},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "object_ids": {"type": "array", "items": {"type": "string"}}
       }
     }
   }

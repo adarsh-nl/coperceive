@@ -54,6 +54,28 @@ On the command line, `coperceive eval run <run> --root <scenes> --protocol legac
 
 `eval report` prints the protocol above its table. `eval compare` refuses runs evaluated under different protocols: AP under another protocol is another quantity. The app's viewer shows the same protocol line and offers only runs with the same protocol in its Compare menu.
 
+## Find where a run fails
+
+After `eval run`, three commands answer "which frames, and where":
+
+```bash
+# The worst frames, and every miss and false positive of the run counted per cause
+coperceive eval failures det-v1 --root /data/demo/scenes --group-by distance,class,agents
+# The 20 worst frames for one bucket
+coperceive eval failures det-v1 --root /data/demo/scenes --group-by class \
+  --list bucket:class=pedestrian --top 20
+# The frames where det-v2 is worse than det-v1
+coperceive eval failures det-v2 --root /data/demo/scenes --against det-v1
+```
+
+- The buckets of a cause add up to the run's misses and false positives. A cause is a label for where failures were counted, not a claim about why the model failed.
+- `occlusion` is `unknown` on a dataset that records no visibility. `pose_disagreement` and `timing_gap` are measured on the scene's own poses and labels; they read the scene tables, never the points.
+- `--list fusion-worse` lists the frames where the fused output did worse than the same agent alone, compared on that agent's own boxes.
+- "Did adding an agent make it worse?" needs two runs, one with the agent and one without. Pass the run without it to `--against`.
+- `--json PATH` writes the document; put it in the run folder as `failures.json` and the paper export and a bundle's `worst:N` use its ranking.
+
+Definitions, units and bin edges: [Evaluate, "Failure groups and lists"](../eval.md#failure-groups-and-lists).
+
 The demo's own run id is `demo` after `coperceive demo create`. That run is labelled as a simulated detector in the generator, not as a trained model.
 
 ## More detail
