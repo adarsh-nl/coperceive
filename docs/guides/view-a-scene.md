@@ -27,6 +27,10 @@ Both changed in v0.1.3.
 
 The details are in [Viewer](../viewer.md).
 
+## Pose over time
+
+In the right panel, choose **Show** beside **Pose over time** to chart one agent's roll, pitch, yaw and speed over the whole scene. Click or drag on a chart to go to that time. Ticks on a chart's axis mark samples where the agent has no pose, and hatched parts are not loaded yet. Units, axes and signs are in [Viewer: Pose over time](../viewer.md#pose-over-time).
+
 ## More detail
 
 - [Viewer](../viewer.md)

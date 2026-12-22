@@ -37,6 +37,7 @@ import {
 import { createImagePlane, disposeImageTextures, FRUSTUM_DEPTH, FRUSTUM_TEXTURE, textureForBitmap } from "./frustumImages";
 import { boxCenter, followPick, type PickRecord } from "./inspect";
 import { pickFromObject, syncFrustumPicks, syncPicks } from "./picks";
+import PoseInspector from "./PoseInspector";
 import { Inspector, Radar, SceneCard } from "./SidePanel";
 import {
   AGENT_COLOUR_NOTE,
@@ -5757,6 +5758,18 @@ export default function Viewer({
                 focus={focusAgent}
                 open={appearance.radarOpen}
                 onToggle={() => setAppearance((current) => ({ ...current, radarOpen: !current.radarOpen }))}
+              />
+              <PoseInspector
+                summary={summary && summary.scene_id === sceneId ? summary : null}
+                index={Math.min(frameIndex, last)}
+                log={poseLog}
+                cache={cacheRef}
+                token={effectiveToken}
+                onIndex={(index) => {
+                  releaseStall();
+                  setPlaying(false);
+                  setFrameIndex(index);
+                }}
               />
               <details className="side-fold">
                 <summary>Telemetry</summary>
