@@ -60,6 +60,7 @@ import {
   type SubmitOptions,
 } from "./runPlan";
 import { errorText } from "./errors";
+import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { InspectorSection, MiniBar, PageLayout, usePageHeader } from "./components/Page";
 
 /**
@@ -199,7 +200,9 @@ export default function NewEvaluation() {
   const [submitCpus, setSubmitCpus] = useState("");
   const [submitGres, setSubmitGres] = useState("");
   const [submitPreview, setSubmitPreview] = useState<SubmissionPreview | null>(null);
-  const [submitConfirmed, setSubmitConfirmed] = useState(false);
+  // The preview the confirmation dialog is showing. Its script is the text on screen and
+  // its hash is the one sent, so the two cannot come from different renders.
+  const [confirming, setConfirming] = useState<SubmissionPreview | null>(null);
   const [submitBusy, setSubmitBusy] = useState<"preview" | "submit" | null>(null);
   const [submitOutcome, setSubmitOutcome] = useState<JobSubmitOutcome | null>(null);
   const [submitError, setSubmitError] = useState("");
@@ -355,7 +358,7 @@ export default function NewEvaluation() {
 
   const invalidateSubmitPreview = () => {
     setSubmitPreview(null);
-    setSubmitConfirmed(false);
+    setConfirming(null);
     setSubmitOutcome(null);
     setSubmitError("");
   };
@@ -381,7 +384,6 @@ export default function NewEvaluation() {
         submitOptions(),
       );
       setSubmitPreview(preview);
-      setSubmitConfirmed(false);
     } catch (e) {
       setSubmitError(errorText(e));
     } finally {
@@ -389,21 +391,31 @@ export default function NewEvaluation() {
     }
   };
 
-  const submitConfirmedPlan = async () => {
-    if (!selectedProfile || !plan || !submitPreview || !submitConfirmed) return;
-    setSubmitBusy("submit");
+  // Runs only from the confirmation dialog's confirm button, for the preview it showed.
+  // The dialog closes when the scheduler has taken the job. A refusal is thrown on to the
+  // dialog, which stays open and shows the reason; the page keeps the reason as well.
+  const submitConfirmedPlan = async (preview: SubmissionPreview) => {
     setSubmitError("");
     try {
+      if (!selectedProfile || !plan) {
+        throw new Error(
+          "Nothing was submitted: this page no longer holds the server or the saved plan this script was made for. Check and save the plan again, then generate the script again.",
+        );
+      }
+      setSubmitBusy("submit");
       const outcome = await submitRunPlan(
         selectedProfile.id,
         plan.id,
         submitOptions(),
-        submitPreview.preview_hash,
+        preview.preview_hash,
         true,
       );
       setSubmitOutcome(outcome);
+      setConfirming(null);
     } catch (e) {
-      setSubmitError(errorText(e));
+      const reason = errorText(e);
+      setSubmitError(reason);
+      throw new Error(reason, { cause: e });
     } finally {
       setSubmitBusy(null);
     }
@@ -1091,7 +1103,8 @@ export default function NewEvaluation() {
               </h4>
               <p style={{ margin: "0 0 0.5rem", fontSize: "0.8rem", color: "var(--text-subtle)" }}>
                 Generate the full job script and read it before submitting. Nothing is submitted
-                automatically; the Submit button is enabled only after you confirm the script you see.
+                automatically: Submit job opens a confirmation that shows the same script, and the
+                job is sent only when you confirm there.
               </p>
               <p style={{ margin: "0 0 0.5rem", fontSize: "0.8rem", color: "var(--text-subtle)" }}>
                 Walltime {submitWalltime.trim() || "not set"}
@@ -1200,24 +1213,37 @@ export default function NewEvaluation() {
                   >
                     {submitPreview.script}
                   </pre>
-                  <label style={{ display: "flex", gap: "0.5rem", alignItems: "center", fontSize: "0.82rem", color: "var(--text)" }}>
-                    <input
-                      type="checkbox"
-                      checked={submitConfirmed}
-                      onChange={(event) => setSubmitConfirmed(event.target.checked)}
-                    />
-                    I have read the full job script above and confirm this submission.
-                  </label>
                   <div style={{ marginTop: "0.5rem" }}>
                     <button
                       type="button"
                       style={primaryButton}
-                      onClick={submitConfirmedPlan}
-                      disabled={!submitConfirmed || submitBusy !== null}
+                      onClick={(event) => {
+                        // Some webviews do not focus a button on a mouse click; the dialog
+                        // gives the focus back to whatever holds it when it opens.
+                        event.currentTarget.focus();
+                        setConfirming(submitPreview);
+                      }}
+                      disabled={submitBusy !== null}
                     >
-                      {submitBusy === "submit" ? "Submitting…" : "Submit job"}
+                      {submitBusy === "submit" ? "Submitting…" : "Submit job…"}
                     </button>
                   </div>
+                  {confirming ? (
+                    <ConfirmCommandDialog
+                      title="Submit this job?"
+                      serverName={profileName}
+                      effect={`this sends the script below to the scheduler as one batch job named ${confirming.job_name}`}
+                      details={`Partition ${confirming.partition} · walltime ${confirming.walltime} · GPU: ${
+                        confirming.gres && confirming.gres.trim() ? confirming.gres : "no GPU requested"
+                      }`}
+                      command={{ state: "ready", text: confirming.script }}
+                      commandLabel="Job script"
+                      confirmLabel="Submit job"
+                      busyLabel="Submitting…"
+                      onConfirm={() => submitConfirmedPlan(confirming)}
+                      onCancel={() => setConfirming(null)}
+                    />
+                  ) : null}
                   {submitOutcome && plan ? (
                     <div style={{ marginTop: "0.5rem", padding: "0.5rem 0.75rem", borderRadius: "8px", backgroundColor: "rgba(63, 185, 80, 0.12)", border: "1px solid rgba(63, 185, 80, 0.35)", color: "var(--text)", fontSize: "0.82rem" }}>
                       Submitted as job <strong>{submitOutcome.job_id}</strong> —{" "}
