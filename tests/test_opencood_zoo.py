@@ -49,8 +49,8 @@ from tests.opencood_plugin import (
 # note's strict-load review states for each: train set, fusion kind, OpenCOOD model name,
 # and the training-noise record (both switches off, or no noise block in the config). The
 # model names of the two PointPillar baselines and "intermediate" for attentive fusion are
-# in that review's per-checkpoint record, not in the note's text: this table holds the
-# manifest to what it states, it does not verify those values.
+# not in the note's text; they were read from the archives when each entry was loaded
+# through the plugin (docs/models/opencood.md). This table holds the manifest to them.
 SWITCHES_OFF = {"async": False, "loc_err": False}
 REGISTERED: dict[str, tuple[str, str, str, dict[str, bool] | None]] = {
     "cobevt-lidar-v2xset": ("v2xset", "intermediate", "point_pillar_cobevt", SWITCHES_OFF),
@@ -153,10 +153,12 @@ def test_only_the_two_model_archive_entry_has_member_hints() -> None:
         for member in (config, weights):
             assert not member.startswith("/") and ".." not in member.split("/")
             assert "\\" not in member
-        # The config path is inferred, not read. `model inspect` prints descriptions and
-        # drops YAML comments, so the option's own description has to say it.
+        # `model inspect` prints descriptions and drops YAML comments, so the option's own
+        # description has to say where the default comes from and what to do for an archive
+        # that is laid out differently.
         described = spec.options["checkpoint_config"].description or ""
-        assert "inferred" in described and "unverified" in described
+        assert "the config.yaml beside its weights" in described
+        assert "the worker's error names the path it missed" in described
 
 
 def test_the_manifest_sha_is_of_the_file_as_written() -> None:

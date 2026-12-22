@@ -30,14 +30,14 @@ archive suits every entry (a single-model archive does not hold the default memb
 `pointpillar-attentive-lidar-opv2v`, and that entry's two-model archive is ambiguous for
 the other five).
 
-| Key (`--model`) | Model | Trained on | Fusion | OpenCOOD model | Training noise in the config | Weights load strictly | End-to-end run recorded here |
+| Key (`--model`) | Model | Trained on | Fusion | OpenCOOD model | Training noise in the config | Weights load strictly | Ran end to end through this plugin |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `cobevt-lidar-v2xset` | CoBEVT LiDAR | V2XSet | intermediate | `point_pillar_cobevt` | block present, both switches off | yes | no |
-| `cobevt-lidar-opv2v-compressed` | CoBEVT LiDAR with feature compression | OPV2V | intermediate | `point_pillar_cobevt` | block present, both switches off | yes | no |
-| `cobevt-lidar-opv2v` | CoBEVT LiDAR without feature compression | OPV2V | intermediate | `point_pillar_cobevt` | block present, both switches off | yes | no |
-| `fcooper-lidar-opv2v` | F-Cooper on PointPillar | OPV2V | intermediate | `point_pillar_fcooper` | no block | yes | no |
-| `pointpillar-attentive-lidar-opv2v` | PointPillar with attentive fusion | OPV2V | intermediate | `point_pillar_intermediate` | no block | yes | no |
-| `pointpillar-early-lidar-opv2v` | PointPillar with early fusion | OPV2V | early | `point_pillar` | no block | yes | no |
+| `cobevt-lidar-v2xset` | CoBEVT LiDAR | V2XSet | intermediate | `point_pillar_cobevt` | block present, both switches off | yes | yes |
+| `cobevt-lidar-opv2v-compressed` | CoBEVT LiDAR with feature compression | OPV2V | intermediate | `point_pillar_cobevt` | block present, both switches off | yes | yes, on V2XSet scenes |
+| `cobevt-lidar-opv2v` | CoBEVT LiDAR without feature compression | OPV2V | intermediate | `point_pillar_cobevt` | block present, both switches off | yes | yes, on V2XSet scenes |
+| `fcooper-lidar-opv2v` | F-Cooper on PointPillar | OPV2V | intermediate | `point_pillar_fcooper` | no block | yes | yes, on V2XSet scenes |
+| `pointpillar-attentive-lidar-opv2v` | PointPillar with attentive fusion | OPV2V | intermediate | `point_pillar_intermediate` | no block | yes | yes, on V2XSet scenes |
+| `pointpillar-early-lidar-opv2v` | PointPillar with early fusion | OPV2V | early | `point_pillar` | no block | yes | yes, on V2XSet scenes |
 
 - **Where the table comes from.** The zoo design note (`docs/design/opencood-zoo.md` in the
   repository) gives the order, the train set, the strict-load result and the training-noise
@@ -48,25 +48,32 @@ the other five).
   OpenCOOD at commit `31ba160`, torch 1.12.1+cu113 and spconv-cu113 2.3.6. "Weights load
   strictly" means `load_state_dict(strict=True)` succeeded there. It does not mean the
   model ran.
-- **What is not in the note's text.** These come from that review's per-checkpoint record
-  and from reads of the checkpoint configs, neither of which is a file of this repository,
-  so a reader cannot check them here and they stay **unverified** until a run through the
-  plugin is recorded: the "OpenCOOD model" names of the two PointPillar baselines
-  (`point_pillar_intermediate`, `point_pillar`); that attentive fusion is an intermediate
-  fusion (the note says "attentive fusion"; the kind follows from the model class); the
-  compression values of the two OPV2V CoBEVT entries (`model.args.compression` 64 and 0);
-  that the attentive-fusion archive also holds a compressed variant, and its weights member
-  path; and the `max_cav` facts under "Number of agents" below.
+- **What is not in the note's text.** These were read from the archives themselves on
+  2026-12-22, when each of the five OPV2V entries was loaded strictly through this plugin
+  (OpenCOOD at the commit above) and its archive listed: the "OpenCOOD model" names of the
+  two PointPillar baselines (`point_pillar_intermediate`, `point_pillar`), which are also
+  what each run's `loaded:` line printed; that attentive fusion is an intermediate fusion
+  (its config uses `IntermediateFusionDataset`); the compression values of the two OPV2V
+  CoBEVT entries (`model.args.compression` 64 and 0); that the attentive-fusion archive
+  also holds a compressed variant (`compression` 2), and both models' member paths; and the
+  `max_cav` facts under "Number of agents" below. The archives are not files of this
+  repository, so a reader cannot check these here.
 - **Compression.** "With" and "without feature compression" only tell the two OPV2V CoBEVT
   archives apart. They say nothing about the V2XSet model: its title names no compression
-  setting because the design note records none. A read of that checkpoint's config outside
-  this repository found `model.args.compression: 32`, so it is a compressed model too; that
-  value is **unverified** here as well.
-- **Unverified for every row:** a forward pass through this plugin, the boxes it gives, and
-  any AP. The plugin sends every frame with `time_delay` 0 and an identity correction;
-  whether each model's forward pass reads only what the plugin sends is checked by its first
-  run on a cluster. No row has an end-to-end run recorded in this repository yet; until one
-  is, treat that model's boxes and AP as unverified.
+  setting because the design note records none. Its config has `model.args.compression: 32`
+  (read from the archive in the same check), so it is a compressed model too.
+- **What was run.** On 2026-12-22 each of the five OPV2V entries ran end to end through
+  this plugin (`model run`, then `eval run`) on two prepared V2XSet test scenes, 144
+  samples, on one NVIDIA A40: every run completed, wrote boxes for every sample and was
+  scored. The first entry ran the same two scenes on 2026-12-21. V2XSet scenes are not the
+  OPV2V models' test split, so those five runs show that the pieces work together (member
+  choice, strict load, a forward pass on real sweeps, box conversion, scoring) and give no
+  benchmark number: **AP on OPV2V is unverified for every OPV2V row.** The plugin sends
+  every frame with `time_delay` 0 and an identity correction; a run that completes does not
+  show that a model's output is independent of fields the plugin does not send.
+- **`model check` and these models.** The conformance check sends a small synthetic scene.
+  Its points give an empty voxel set, and the forward pass of each of the six entries then
+  fails (rule 3), while the other rules pass. Use a real scene to see a forward pass.
 - **A key is a label.** The architecture, fusion class, voxel sizes and thresholds always
   come from the checkpoint's own `config.yaml`. The plugin does not check that the archive
   you pass is the one the key describes, so pass the matching archive. To see what a run
@@ -85,8 +92,8 @@ the other five).
   also holds a compressed variant, so the worker could not tell which config and weights to
   use. That entry therefore sets default values for `checkpoint_config` and
   `checkpoint_weights` ([The checkpoint](#the-checkpoint)). The weights path is the member
-  the review read; the config path is taken to be the `config.yaml` beside it and is
-  **unverified** until the first load through the plugin.
+  the review read and the config path is the `config.yaml` beside it. Both members exist in
+  the archive as written, and the entry loaded strictly and ran with them (2026-12-22).
 - **Number of agents.** The configs reviewed for `fcooper-lidar-opv2v` and
   `pointpillar-attentive-lidar-opv2v` have no `train_params.max_cav`, so the plugin sends up
   to its default of 7 agents; the F-Cooper config builds its model with
@@ -203,6 +210,12 @@ from:
   <https://github.com/DerrickXuNu/OpenCOOD/blob/main/opencood/hypes_yaml/point_pillar_cobevt.yaml>
 
 ## What is unverified until the cluster run
+
+This list was written before any cluster run of the plugin. Since then the entries have been
+loaded and run as [Registered models](#registered-models) says; for the archives used there, items 1 and 3
+below are answered by those runs (the archives were listed, and the runs completed and were
+scored), and item 5 by two runs of the first entry on the same GPU model that wrote the
+same boxes. The list is kept for a checkpoint of your own.
 
 1. **The archive's contents**: directory layout, config file name, weights file name/epoch, and
    therefore whether that config really is a CoBEVT/point-pillar config for V2XSet.

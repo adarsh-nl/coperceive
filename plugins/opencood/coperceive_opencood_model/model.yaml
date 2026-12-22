@@ -36,14 +36,14 @@ environment:
 # no code change. The entries share the input, output, resource and option blocks of the
 # first one through YAML anchors; what differs is the description, the `zoo` block, the
 # fused source's text and, where one archive holds two models, the default member
-# hints. `zoo` holds statements from that design note's strict-load review, not measurements
-# made from this repository: a forward pass through the plugin and every AP number stay
-# unverified until a model's first cluster run (docs/models/opencood.md lists them). What
-# the note's text does not state (the compression values, the OpenCOOD model names of the
-# two PointPillar baselines, that the attentive-fusion archive holds two models and its
-# weights member path) is from that review's per-checkpoint record and from reads of the
-# checkpoint configs; neither is a file of this repository. A run's plugin.log names the
-# model and fusion class of the config it loaded (`loaded: model=..., fusion=...`).
+# hints. `zoo` holds statements from that design note's strict-load review. On 2026-12-22
+# every entry was also loaded strictly through this plugin and the five OPV2V entries ran
+# end to end on two V2XSet scenes (docs/models/opencood.md says what was run); AP on OPV2V
+# is unverified. What the note's text does not state (the compression values, the OpenCOOD
+# model names of the two PointPillar baselines, that the attentive-fusion archive holds two
+# models and their member paths) was read from the archives in that check; the archives
+# are not files of this repository. A run's plugin.log names the model and fusion class of
+# the config it loaded (`loaded: model=..., fusion=...`).
 models:
   cobevt-lidar-v2xset:
     description: >-
@@ -51,9 +51,9 @@ models:
       lidar sweep, for V2XSet (and the same OpenCOOD layout from OPV2V); fusion method,
       voxel sizes, anchor ranges, box order and score threshold come from the checkpoint's
       own config.yaml, never from this manifest. The title names no compression setting;
-      the titles of the two OPV2V CoBEVT entries only tell those two archives apart. A read
-      of this checkpoint's config outside this repository found `model.args.compression` set
-      to 32, so this model compresses its features too; that value is unverified here.
+      the titles of the two OPV2V CoBEVT entries only tell those two archives apart. This
+      checkpoint's own config sets `model.args.compression` to 32 (read from the archive on
+      2026-12-22), so this model compresses its features too.
     zoo:
       title: CoBEVT LiDAR (V2XSet)
       dataset: v2xset
@@ -157,9 +157,9 @@ models:
     description: >-
       CoBEVT LiDAR intermediate fusion (OpenCOOD `point_pillar_cobevt`) trained on OPV2V, the
       variant with feature compression. Its weights loaded strictly in the strict-load
-      review; a forward pass through this plugin and every AP number are unverified. So is
-      the compression value in that review's record (`model.args.compression` 64), which is
-      not in a file of this repository.
+      review and again through this plugin on 2026-12-22, when it also ran end to end on two
+      V2XSet scenes; its AP on OPV2V is unverified. Its config sets `model.args.compression`
+      to 64 (read from the archive in that check).
     zoo:
       title: CoBEVT LiDAR with feature compression (OPV2V)
       dataset: opv2v
@@ -181,9 +181,9 @@ models:
     description: >-
       CoBEVT LiDAR intermediate fusion (OpenCOOD `point_pillar_cobevt`) trained on OPV2V, the
       variant without feature compression. Its weights loaded strictly in the strict-load
-      review; a forward pass through this plugin and every AP number are unverified. So is
-      the compression value in that review's record (`model.args.compression` 0), which is
-      not in a file of this repository.
+      review and again through this plugin on 2026-12-22, when it also ran end to end on two
+      V2XSet scenes; its AP on OPV2V is unverified. Its config sets `model.args.compression`
+      to 0 (read from the archive in that check).
     zoo:
       title: CoBEVT LiDAR without feature compression (OPV2V)
       dataset: opv2v
@@ -204,8 +204,9 @@ models:
   fcooper-lidar-opv2v:
     description: >-
       F-Cooper LiDAR intermediate fusion on PointPillar (OpenCOOD `point_pillar_fcooper`)
-      trained on OPV2V. Its weights loaded strictly in the strict-load review; a forward pass
-      through this plugin and every AP number are unverified.
+      trained on OPV2V. Its weights loaded strictly in the strict-load review and again
+      through this plugin on 2026-12-22, when it also ran end to end on two V2XSet scenes;
+      its AP on OPV2V is unverified.
     zoo:
       title: F-Cooper LiDAR (OPV2V)
       dataset: opv2v
@@ -230,11 +231,12 @@ models:
       `point_pillar_intermediate`) trained on OPV2V. The archive the strict-load review read
       also holds a compressed variant, so this entry's `checkpoint_config` and
       `checkpoint_weights` default to this model's members: the weights path is the one
-      that review read, the config path is inferred from it and unverified until the first
-      load through the plugin. Its weights loaded strictly in that review; a forward pass
-      through this plugin and every AP number are unverified. So are the model name and the
-      archive's second model, which are in that review's record and not in a file of this
-      repository.
+      that review read and the config path is the config.yaml beside it; both members exist
+      in the archive as written (read on 2026-12-22). Its weights loaded strictly in that
+      review and again through this plugin on 2026-12-22 with those members, when it also
+      ran end to end on two V2XSet scenes; its AP on OPV2V is unverified. The model name and
+      the archive's second model (the compressed variant, `compression` 2) were read from
+      the archive in that check.
     zoo:
       title: PointPillar attentive fusion LiDAR (OPV2V)
       dataset: opv2v
@@ -253,17 +255,17 @@ models:
     options:
       <<: *options
       # The weights member is the one the strict-load review read. The config member is
-      # taken to be the config.yaml beside it (the review found every weights file beside
-      # its own config.yaml); that path is unverified until the first load through the
-      # plugin, and the option's description says so because `model inspect` drops comments.
+      # the config.yaml beside it; both exist in the archive as written and the entry loaded
+      # strictly with them on 2026-12-22. The option's description says where the default
+      # comes from because `model inspect` drops comments.
       checkpoint_config:
         type: str
         default: pointpillar_attentive_fusion/pointpillar_attentive_fusion/config.yaml
         description: >-
-          path of this model's config YAML inside the archive; the default is meant to name
-          this model's member of the two-model archive (config path inferred from the
-          weights path, unverified until the first load through the plugin; if it is wrong
-          the worker's error names it and you pass the right path here). Pass an empty value
+          path of this model's config YAML inside the archive; the default names this
+          model's member of the two-model archive (the config.yaml beside its weights, read
+          from the archive on 2026-12-22; for an archive laid out differently the worker's
+          error names the path it missed and you pass the right one here). Pass an empty value
           (--option checkpoint_config=) for a single-model archive, which the worker
           searches itself
       checkpoint_weights:
@@ -278,9 +280,10 @@ models:
     description: >-
       PointPillar LiDAR with early fusion (OpenCOOD `point_pillar`, the plugin's
       `EarlyFusionDataset` path) trained on OPV2V: the agents' sweeps are merged before the
-      detector. Its weights loaded strictly in the strict-load review; a forward pass
-      through this plugin and every AP number are unverified. So is the model name
-      `point_pillar`, which is in that review's record and not in a file of this repository.
+      detector. Its weights loaded strictly in the strict-load review and again through
+      this plugin on 2026-12-22, when it also ran end to end on two V2XSet scenes; its AP on
+      OPV2V is unverified. Its config names the model `point_pillar` (read from the archive
+      in that check).
     zoo:
       title: PointPillar early fusion LiDAR (OPV2V)
       dataset: opv2v

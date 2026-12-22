@@ -108,11 +108,11 @@ that is off until the last part turns it on.
 
 ## Risks
 
-- **No run of a registered model is recorded in this repository.** Strict loading of the
-  weights is recorded; a forward pass is not, and for the five OPV2V models none has been
-  attempted. A first run can fail in its forward pass (a model that reads a field the plugin
-  does not send) or on the number of agents (two configs reportedly lack `train_params.max_cav`).
-  The attentive-fusion entry's config member path is inferred from the weights path.
+- **No in-domain run of the OPV2V models.** Each of the five loaded strictly through the
+  plugin and ran end to end on two V2XSet scenes (a3a's check); AP on OPV2V test scenes is
+  unverified. A run can still fail on the number of agents (two configs have no
+  `train_params.max_cav`). The attentive-fusion entry's member paths were read from the
+  archive. `model check`'s synthetic scene gives every entry an empty voxel set (rule 3 fails).
 - **A run record carries the model key, not the loaded model's name.** A run under the wrong
   key shows only in `plugin.log`. a3d is the place to close this: the plugin reports the
   name beside its noise record and fetch writes it into the run record.
