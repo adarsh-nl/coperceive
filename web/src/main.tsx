@@ -3,7 +3,10 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App.tsx";
 import { ErrorBoundary } from "./desktop/ErrorBoundary";
+import { installCspViolationRecorder } from "./desktop/globalErrors";
 import "./index.css";
+
+installCspViolationRecorder();
 import "./viewer/viewerStyles.css";
 import "./fonts.css";
 import "@fontsource-variable/geist";

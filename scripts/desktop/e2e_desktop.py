@@ -4,6 +4,12 @@
 
 Drives the built desktop app (macOS .app or Linux binary) via the loopback
 controller (/eval, /state, /close-window, /quit) and runtime-gated test seams.
+
+Note on /eval: because the desktop CSP omits 'unsafe-eval', the controller's
+build_eval_wrapper interpolates scripts as a single JavaScript expression
+inside `await (<script>)`. Every script passed to `/eval` (via `eval_js` or
+`eval_retry`) must be a single JavaScript expression — wrap multi-statement
+scripts in an IIFE such as `(() => { ... })()`.
 """
 
 from __future__ import annotations
@@ -1298,9 +1304,9 @@ def run_playback_requirement_c(ctrl: ControllerClient) -> None:
         print(f"E2E_NOTE step=2-stop-playback {type(exc).__name__}: {exc}", flush=True)
     try:
         ctrl.eval_js(
-            "if (window.__RECORD_INTERVAL__) { "
+            "(() => { if (window.__RECORD_INTERVAL__) { "
             "clearInterval(window.__RECORD_INTERVAL__); "
-            "window.__RECORD_INTERVAL__ = null; }",
+            "window.__RECORD_INTERVAL__ = null; } })()",
             timeout=15,
         )
     except Exception as exc:
@@ -2925,6 +2931,23 @@ def step_5d_update_banner(ctx: E2EContext) -> None:
     if ctx.proc.poll() is not None:
         print("Error: Install quit the app", file=sys.stderr)
         raise SystemExit(17)
+
+    csp_violations = ctrl.eval_js(
+        "Array.isArray(window.__COPERCEIVE_CSP_VIOLATIONS__) "
+        "? window.__COPERCEIVE_CSP_VIOLATIONS__ : null",
+        timeout=15,
+        window="main",
+    )
+    assert isinstance(csp_violations, list), (
+        "Expected CSP violation recorder array on main window after step 5d, "
+        f"got {csp_violations!r}"
+    )
+    csp_list = cast(list[object], csp_violations)
+    assert len(csp_list) == 0, (
+        f"Expected 0 CSP violations on main window after update-banner/What's-new step, "
+        f"got {len(csp_list)}: {csp_list!r}"
+    )
+    print(f"CSP_CHECK: os={ctx.adapter.os_name} window=main after=step_5d violations=0", flush=True)
 
 
 def step_5e_download_pause_resume_cancel(ctx: E2EContext) -> None:

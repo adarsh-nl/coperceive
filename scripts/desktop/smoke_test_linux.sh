@@ -315,7 +315,7 @@ capture_screenshot "viewer"
 
 echo "Navigating to Dataset View and capturing screenshot..."
 curl -s -f -X POST -H "Authorization: Bearer ${CTRL_SECRET}" -H "Content-Type: application/json" -d "{}" "http://127.0.0.1:${CTRL_PORT}/show-library" >/dev/null
-curl -s -f -X POST -H "Authorization: Bearer ${CTRL_SECRET}" -H "Content-Type: application/json" -d "{\"window\":\"main\",\"script\":\"window.location.hash='#/connect?tab=hpc'; true;\"}" "http://127.0.0.1:${CTRL_PORT}/eval" >/dev/null
+curl -s -f -X POST -H "Authorization: Bearer ${CTRL_SECRET}" -H "Content-Type: application/json" -d "{\"window\":\"main\",\"script\":\"(() => { window.location.hash='#/connect?tab=hpc'; return true; })()\"}" "http://127.0.0.1:${CTRL_PORT}/eval" >/dev/null
 HPC_READY=0
 for i in {1..30}; do
     RESP=$(curl -s -X POST -H "Authorization: Bearer ${CTRL_SECRET}" -H "Content-Type: application/json" -d '{"window":"main","script":"Boolean(window.location.hash.includes(\"hpc\"))"}' "http://127.0.0.1:${CTRL_PORT}/eval" || true)
@@ -539,6 +539,19 @@ python3 "${ROOT_DIR}/scripts/desktop/playback_metrics.py" poll \
     --secret "${DEMO_CTRL_SECRET}" \
     --polls 25 \
     --interval 0.2 || exit 26
+
+echo "Checking CSP violations on main window..."
+CSP_RESP=$(curl -s -f -X POST \
+    -H "Authorization: Bearer ${DEMO_CTRL_SECRET}" \
+    -H "Content-Type: application/json" \
+    -d '{"window":"main","script":"Array.isArray(window.__COPERCEIVE_CSP_VIOLATIONS__) ? window.__COPERCEIVE_CSP_VIOLATIONS__ : null"}' \
+    "http://127.0.0.1:${DEMO_CTRL_PORT}/eval")
+CSP_COUNT=$(python3 -c 'import json, sys; d = json.loads(sys.argv[1]); v = d.get("result"); assert isinstance(v, list), f"missing recorder: {d}"; print(len(v))' "${CSP_RESP}")
+if [ "${CSP_COUNT}" -ne 0 ]; then
+    echo "Error: Expected 0 CSP violations on main window, got ${CSP_COUNT}: ${CSP_RESP}" >&2
+    exit 27
+fi
+echo "CSP_CHECK: os=linux window=main violations=0"
 
 DEMO_OUTCOME_LINE=$(grep "COPERCEIVE_DEMO_OUTCOME:" "${DEMO_STDOUT}" | tail -n 1 || echo "")
 if [ -z "${DEMO_OUTCOME_LINE}" ]; then
