@@ -1,0 +1,164 @@
+{
+  "about": "One set of cases for updating a git checkout of coperceive to a release, read by both test suites: tests/test_cluster_update.py (coperceive/cluster_update.py, the CLI's `cluster update`) and the unit tests of src-tauri/src/cluster_update.rs (the desktop app's \"Update on the cluster\"). Both sides must build exactly `update` and exactly `precheck_script` + \" sh \" + `precheck_args` for each case, refuse each refusal with exactly its message, and read each pre-check output to exactly its outcome, message and current state. `precheck_script` is the read-only check both sides run before the update. Every path, name and commit is made up.",
+  "precheck_script": "sh -c '# coperceive-check:update\ndir=$1\ntag=$2\nexport GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0\nif [ -e \"$dir/.git\" ] && [ \"$(git -C \"$dir\" rev-parse --is-inside-work-tree 2>/dev/null)\" = true ]; then echo REPO=1; else echo REPO=0; exit 0; fi\nprintf \"HEAD=%s\\n\" \"$(git -C \"$dir\" rev-parse --verify -q HEAD 2>/dev/null)\"\nprintf \"BRANCH=%s\\n\" \"$(git -C \"$dir\" symbolic-ref -q --short HEAD 2>/dev/null)\"\nprintf \"AT_TAG=%s\\n\" \"$(git -C \"$dir\" describe --exact-match --tags HEAD 2>/dev/null)\"\nif changes=$(git -C \"$dir\" status --porcelain 2>/dev/null); then printf \"CHANGED=%s\\n\" \"$(printf \"%s\" \"$changes\" | grep -c .)\"; else echo CHANGED=unknown; fi\nif git -C \"$dir\" config --get remote.origin.url >/dev/null 2>&1; then echo ORIGIN=1; git -C \"$dir\" ls-remote --exit-code --tags origin \"refs/tags/$tag\" >/dev/null 2>&1; printf \"REMOTE_TAG=%s\\n\" \"$?\"; else echo ORIGIN=0; fi\nexit 0'",
+  "commands": [
+    {
+      "name": "plain",
+      "coperceive_command": ["/home/u/venv/bin/python", "-m", "coperceive"],
+      "location": "/home/u/coperceive-app",
+      "version": "0.2.0",
+      "tag": "v0.2.0",
+      "update": "git -C /home/u/coperceive-app fetch --tags origin && git -C /home/u/coperceive-app checkout v0.2.0 && /home/u/venv/bin/python -m pip install -e /home/u/coperceive-app",
+      "precheck_args": "/home/u/coperceive-app v0.2.0"
+    },
+    {
+      "name": "space_quotes_dollar_backticks_and_non_ascii_interpreter",
+      "coperceive_command": ["/home/u/env ü/bin/python", "-m", "coperceive"],
+      "location": "/home/u/my copy/it's \"q\" $HOME `id`",
+      "version": "0.2.0",
+      "tag": "v0.2.0",
+      "update": "git -C '/home/u/my copy/it'\\''s \"q\" $HOME `id`' fetch --tags origin && git -C '/home/u/my copy/it'\\''s \"q\" $HOME `id`' checkout v0.2.0 && '/home/u/env ü/bin/python' -m pip install -e '/home/u/my copy/it'\\''s \"q\" $HOME `id`'",
+      "precheck_args": "'/home/u/my copy/it'\\''s \"q\" $HOME `id`' v0.2.0"
+    },
+    {
+      "name": "quotes_dollar_and_backticks_in_the_interpreter",
+      "coperceive_command": ["/home/u/it's \"py\" $X `id`/bin/python", "-m", "coperceive"],
+      "location": "/home/u/coperceive-app",
+      "version": "0.2.0",
+      "tag": "v0.2.0",
+      "update": "git -C /home/u/coperceive-app fetch --tags origin && git -C /home/u/coperceive-app checkout v0.2.0 && '/home/u/it'\\''s \"py\" $X `id`/bin/python' -m pip install -e /home/u/coperceive-app",
+      "precheck_args": "/home/u/coperceive-app v0.2.0"
+    },
+    {
+      "name": "leading_dash_in_a_folder_name_and_a_padded_pre_release",
+      "coperceive_command": ["/home/u/venv/bin/python", "-m", "coperceive"],
+      "location": "/home/u/-x",
+      "version": " 0.2.0-rc.1 ",
+      "tag": "v0.2.0-rc.1",
+      "update": "git -C /home/u/-x fetch --tags origin && git -C /home/u/-x checkout v0.2.0-rc.1 && /home/u/venv/bin/python -m pip install -e /home/u/-x",
+      "precheck_args": "/home/u/-x v0.2.0-rc.1"
+    },
+    {
+      "name": "non_ascii_folder_and_an_interpreter_found_on_path",
+      "coperceive_command": ["python3", "-m", "coperceive"],
+      "location": "/home/u/données/coperceive",
+      "version": "0.2.0",
+      "tag": "v0.2.0",
+      "update": "git -C '/home/u/données/coperceive' fetch --tags origin && git -C '/home/u/données/coperceive' checkout v0.2.0 && python3 -m pip install -e '/home/u/données/coperceive'",
+      "precheck_args": "'/home/u/données/coperceive' v0.2.0"
+    }
+  ],
+  "refusals": [
+    {
+      "name": "bare_command",
+      "coperceive_command": ["/home/u/bin/coperceive"],
+      "location": "/home/u/coperceive-app",
+      "version": "0.2.0",
+      "message": "The profile starts coperceive with /home/u/bin/coperceive, not with <python> -m coperceive, so it is not known which Python to install into. Run the update by hand in the environment that provides /home/u/bin/coperceive."
+    },
+    {
+      "name": "folder_with_a_leading_dash",
+      "coperceive_command": ["/home/u/venv/bin/python", "-m", "coperceive"],
+      "location": "-checkout",
+      "version": "0.2.0",
+      "message": "The checkout folder -checkout is not a full path, so it is not updated from here. Update that copy by hand."
+    },
+    {
+      "name": "interpreter_with_a_leading_dash",
+      "coperceive_command": ["-python", "-m", "coperceive"],
+      "location": "/home/u/coperceive-app",
+      "version": "0.2.0",
+      "message": "The Python -python starts with '-', so it is not run from here. Put the Python's full path first in the profile's coperceive command."
+    }
+  ],
+  "prechecks": {
+    "location": "/home/u/my copy",
+    "tag": "v0.2.0",
+    "cases": [
+      {
+        "name": "ready_on_a_branch",
+        "stdout": "REPO=1\nHEAD=0123456789abcdef0123456789abcdef01234567\nBRANCH=main\nAT_TAG=\nCHANGED=0\nORIGIN=1\nREMOTE_TAG=0\n",
+        "outcome": "ready",
+        "current": "on branch main at 0123456",
+        "message": ""
+      },
+      {
+        "name": "ready_at_a_tag_after_a_login_banner",
+        "stdout": "Welcome to the login node\r\nREPO=1\nHEAD=89abcdef89abcdef89abcdef89abcdef89abcdef\nBRANCH=\nAT_TAG=v0.1.3\nCHANGED=0\nORIGIN=1\nREMOTE_TAG=0\n",
+        "outcome": "ready",
+        "current": "at tag v0.1.3 (89abcde)",
+        "message": ""
+      },
+      {
+        "name": "not_a_checkout",
+        "stdout": "REPO=0\n",
+        "outcome": "not_a_checkout",
+        "current": "",
+        "message": "The folder /home/u/my copy is not a git checkout, so it cannot be updated from here. Update that copy by hand."
+      },
+      {
+        "name": "three_changes",
+        "stdout": "REPO=1\nHEAD=0123456789abcdef0123456789abcdef01234567\nBRANCH=main\nAT_TAG=\nCHANGED=3\nORIGIN=1\nREMOTE_TAG=0\n",
+        "outcome": "changes",
+        "current": "on branch main at 0123456",
+        "message": "The checkout /home/u/my copy has 3 changed or untracked files, so nothing was run. The update never stashes, resets or removes anything: commit, move or remove the changes yourself (git -C '/home/u/my copy' status lists them), then try again."
+      },
+      {
+        "name": "one_change",
+        "stdout": "REPO=1\nHEAD=0123456789abcdef0123456789abcdef01234567\nBRANCH=main\nAT_TAG=\nCHANGED=1\nORIGIN=1\nREMOTE_TAG=0\n",
+        "outcome": "changes",
+        "current": "on branch main at 0123456",
+        "message": "The checkout /home/u/my copy has 1 changed or untracked file, so nothing was run. The update never stashes, resets or removes anything: commit, move or remove the changes yourself (git -C '/home/u/my copy' status lists them), then try again."
+      },
+      {
+        "name": "status_unreadable",
+        "stdout": "REPO=1\nHEAD=0123456789abcdef0123456789abcdef01234567\nBRANCH=main\nAT_TAG=\nCHANGED=unknown\nORIGIN=1\nREMOTE_TAG=0\n",
+        "outcome": "status_unreadable",
+        "current": "on branch main at 0123456",
+        "message": "Git could not read the state of /home/u/my copy, so nothing was run. Run git -C '/home/u/my copy' status on the cluster to see why, then try again."
+      },
+      {
+        "name": "detached_at_no_tag",
+        "stdout": "REPO=1\nHEAD=0123456789abcdef0123456789abcdef01234567\nBRANCH=\nAT_TAG=\nCHANGED=0\nORIGIN=1\nREMOTE_TAG=0\n",
+        "outcome": "unknown_commit",
+        "current": "at commit 0123456",
+        "message": "The checkout /home/u/my copy is at a commit with no branch or tag, so the update would leave that commit behind. Check out a branch or a release tag there, then try again."
+      },
+      {
+        "name": "no_origin",
+        "stdout": "REPO=1\nHEAD=0123456789abcdef0123456789abcdef01234567\nBRANCH=main\nAT_TAG=\nCHANGED=0\nORIGIN=0\n",
+        "outcome": "no_origin",
+        "current": "on branch main at 0123456",
+        "message": "The checkout /home/u/my copy has no remote called origin, so the release cannot be fetched. Add the project's repository as origin there, then try again."
+      },
+      {
+        "name": "tag_missing",
+        "stdout": "REPO=1\nHEAD=0123456789abcdef0123456789abcdef01234567\nBRANCH=main\nAT_TAG=\nCHANGED=0\nORIGIN=1\nREMOTE_TAG=2\n",
+        "outcome": "tag_missing",
+        "current": "on branch main at 0123456",
+        "message": "Release v0.2.0 is not published in the origin repository of /home/u/my copy yet, so there is nothing to update to. Try again once it is published."
+      },
+      {
+        "name": "remote_unreachable",
+        "stdout": "REPO=1\nHEAD=0123456789abcdef0123456789abcdef01234567\nBRANCH=main\nAT_TAG=\nCHANGED=0\nORIGIN=1\nREMOTE_TAG=128\n",
+        "outcome": "remote_unreachable",
+        "current": "on branch main at 0123456",
+        "message": "The cluster could not reach the origin repository of /home/u/my copy to look for v0.2.0, so nothing was run. Check that git -C '/home/u/my copy' ls-remote origin works on the cluster, then try again."
+      },
+      {
+        "name": "no_answer",
+        "stdout": "Welcome to the login node\n",
+        "outcome": "no_answer",
+        "current": "",
+        "message": "The update check printed nothing Coperceive can read, so nothing was run. Check that sh and git run in a shell on the cluster, then try again."
+      },
+      {
+        "name": "stopped_before_the_remote_was_asked",
+        "stdout": "REPO=1\nHEAD=0123456789abcdef0123456789abcdef01234567\nBRANCH=main\nAT_TAG=\nCHANGED=0\nORIGIN=1\n",
+        "outcome": "no_answer",
+        "current": "on branch main at 0123456",
+        "message": "The update check printed nothing Coperceive can read, so nothing was run. Check that sh and git run in a shell on the cluster, then try again."
+      }
+    ]
+  }
+}

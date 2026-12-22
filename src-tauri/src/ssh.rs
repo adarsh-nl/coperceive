@@ -559,9 +559,21 @@ impl std::fmt::Display for StreamError {
 
 impl std::error::Error for StreamError {}
 
+/// Which pipe of a streamed command a line came from ([`run_local_streaming_pipes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pipe {
+    Stdout,
+    Stderr,
+}
+
+/// The most of one stderr line [`run_local_streaming_pipes`] hands over; the rest
+/// of a longer line is dropped there (the kept stderr is not affected).
+const STREAM_STDERR_LINE: usize = 8 * 1024;
+
 /// What a streamed command's reader threads hand to the thread that owns it.
 enum Piece {
     Line(Vec<u8>),
+    ErrLine(Vec<u8>),
     StdoutEnd,
     TooLarge,
     StderrEnd(String),
@@ -591,6 +603,34 @@ pub fn run_local_streaming(
     limits: StreamLimits,
     cancel: &AtomicBool,
     on_line: &mut dyn FnMut(&str) -> bool,
+) -> Result<CommandResult, StreamError> {
+    stream_local(bin, args, limits, cancel, false, &mut |pipe, line| {
+        pipe == Pipe::Stdout && on_line(line)
+    })
+}
+
+/// [`run_local_streaming`] that also hands each stderr line to `on_line` as it
+/// arrives, with the pipe it came from: `git` and `pip` write much of what they
+/// say to stderr. `on_line` answers whether the line counts for the limits, for
+/// both pipes alike. The result is the same as [`run_local_streaming`]'s (stdout
+/// whole, the first 64 KiB of stderr).
+pub fn run_local_streaming_pipes(
+    bin: &str,
+    args: &[String],
+    limits: StreamLimits,
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(Pipe, &str) -> bool,
+) -> Result<CommandResult, StreamError> {
+    stream_local(bin, args, limits, cancel, true, on_line)
+}
+
+fn stream_local(
+    bin: &str,
+    args: &[String],
+    limits: StreamLimits,
+    cancel: &AtomicBool,
+    stderr_lines: bool,
+    on_line: &mut dyn FnMut(Pipe, &str) -> bool,
 ) -> Result<CommandResult, StreamError> {
     if cancel.load(Ordering::SeqCst) {
         return Err(StreamError::Cancelled);
@@ -642,6 +682,7 @@ pub fn run_local_streaming(
     });
     std::thread::spawn(move || {
         let mut kept = Vec::new();
+        let mut line = Vec::new();
         if let Some(mut pipe) = stderr {
             let mut chunk = [0u8; 8 * 1024];
             loop {
@@ -650,9 +691,22 @@ pub fn run_local_streaming(
                     Ok(read) => {
                         let room = STREAM_STDERR_KEEP.saturating_sub(kept.len());
                         kept.extend_from_slice(&chunk[..read.min(room)]);
+                        if !stderr_lines {
+                            continue;
+                        }
+                        for &byte in &chunk[..read] {
+                            if byte == b'\n' {
+                                let _ = sender.send(Piece::ErrLine(std::mem::take(&mut line)));
+                            } else if line.len() < STREAM_STDERR_LINE {
+                                line.push(byte);
+                            }
+                        }
                     }
                 }
             }
+        }
+        if !line.is_empty() {
+            let _ = sender.send(Piece::ErrLine(line));
         }
         let _ = sender.send(Piece::StderrEnd(String::from_utf8_lossy(&kept).to_string()));
     });
@@ -679,10 +733,16 @@ pub fn run_local_streaming(
             match piece {
                 Piece::Line(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
-                    if on_line(text.trim_end_matches(['\n', '\r'])) {
+                    if on_line(Pipe::Stdout, text.trim_end_matches(['\n', '\r'])) {
                         last_line = Some(Instant::now());
                     }
                     stdout_text.push_str(&text);
+                }
+                Piece::ErrLine(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes);
+                    if on_line(Pipe::Stderr, text.trim_end_matches('\r')) {
+                        last_line = Some(Instant::now());
+                    }
                 }
                 Piece::StdoutEnd => stdout_open = false,
                 Piece::TooLarge => {
@@ -1023,6 +1083,60 @@ mod tests {
         assert_eq!(lines, ["one", "three"]);
         assert_eq!(result.stdout, "one\nthree");
         assert_eq!(result.stderr.trim(), "two");
+    }
+
+    /// [`run_local_streaming_pipes`] on `script` under `/bin/sh`: the lines of
+    /// each pipe, in the order they came.
+    #[cfg(unix)]
+    fn stream_sh_pipes(
+        script: &str,
+        limits: StreamLimits,
+    ) -> (Result<CommandResult, StreamError>, Vec<String>, Vec<String>) {
+        let cancel = AtomicBool::new(false);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let result = run_local_streaming_pipes(
+            "/bin/sh",
+            &["-c".to_string(), script.to_string()],
+            limits,
+            &cancel,
+            &mut |pipe, line| {
+                match pipe {
+                    Pipe::Stdout => out.push(line.to_string()),
+                    Pipe::Stderr => err.push(line.to_string()),
+                }
+                true
+            },
+        );
+        (result, out, err)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn streaming_pipes_hands_over_stderr_lines_and_keeps_the_same_result() {
+        let (result, out, err) = stream_sh_pipes(
+            "echo one; echo two >&2; printf 'three\\r\\nfour' >&2; exit 3",
+            StreamLimits::wall(Duration::from_secs(10)),
+        );
+        let result = result.expect("ran");
+        assert!(!result.success);
+        assert_eq!(out, ["one"]);
+        assert_eq!(err, ["two", "three", "four"]);
+        assert_eq!(result.stdout, "one\n");
+        assert_eq!(result.stderr, "two\nthree\r\nfour");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn streaming_pipes_stderr_lines_keep_a_command_alive_past_idle() {
+        // Eight stderr lines 0.25 s apart and no stdout: 2 s in all, twice the idle limit.
+        let limits = StreamLimits::new(Duration::from_secs(10), Duration::from_secs(1), Duration::from_secs(20));
+        let (result, out, err) = stream_sh_pipes(
+            "i=0; while [ $i -lt 8 ]; do i=$((i + 1)); echo line$i >&2; sleep 0.25; done",
+            limits,
+        );
+        assert!(result.expect("a command that only writes to stderr finishes").success);
+        assert!(out.is_empty());
+        assert_eq!(err.len(), 8, "{err:?}");
     }
 
     #[test]
