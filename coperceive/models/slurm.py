@@ -89,6 +89,109 @@ def validate_partition(partition: str) -> str:
     return partition
 
 
+# A run's own GPU request and node features (--slurm-gres, --slurm-constraint). Both are
+# written into `#SBATCH` lines, which honour no quoting, so anything outside this small
+# grammar is refused, never quoted. The desktop app applies the same rule
+# (src-tauri/src/hpc.rs validate_gres_override, validate_constraint_override); both test
+# suites read tests/fixtures/slurm_resources/vectors.json, which also holds these two texts.
+GRES_ALLOWED = (
+    "Use gpu:<count> or gpu:<type>:<count>, for example gpu:1 or gpu:typea:1. A type is up "
+    "to 64 letters, digits, '_', '.' or '-', starting with a letter or digit; a count is 1 "
+    "to 999."
+)
+CONSTRAINT_ALLOWED = (
+    "Use node feature names joined by '&' (all of them) or by '|' (any of them), not both, "
+    "for example feata|featb. A name is up to 64 letters, digits, '_', '.' or '-', starting "
+    "with a letter or digit; at most 16 names."
+)
+# A GPU type and a node feature name share one form and one length.
+_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
+_GRES_OVERRIDE = re.compile(rf"gpu(?::{_NAME})?:[1-9][0-9]{{0,2}}")
+_CONSTRAINT_OVERRIDE = re.compile(rf"{_NAME}(?:&{_NAME}){{0,15}}|{_NAME}(?:\|{_NAME}){{0,15}}")
+_FEATURE_SEPARATORS = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+def validate_gres(value: str, label: str = "--slurm-gres") -> str:
+    """``value`` when it is a GPU request this module writes as ``#SBATCH --gres=``; a
+    SlurmError naming ``label`` (the flag or variable it came from) and the forms allowed."""
+    if _GRES_OVERRIDE.fullmatch(value) is None:
+        raise SlurmError(
+            f"{label}: {value!r} is not a GPU request coperceive writes into a job script. "
+            f"{GRES_ALLOWED}"
+        )
+    return value
+
+
+def validate_constraint(value: str, label: str = "--slurm-constraint") -> str:
+    """``value`` when it is a node feature expression this module writes as ``#SBATCH
+    --constraint="..."``; a SlurmError naming ``label`` and the forms allowed."""
+    if _CONSTRAINT_OVERRIDE.fullmatch(value) is None:
+        raise SlurmError(
+            f"{label}: {value!r} is not a node feature constraint coperceive writes into a "
+            f"job script. {CONSTRAINT_ALLOWED}"
+        )
+    return value
+
+
+def check_gres_type(gres: str, manifest_constraint: str) -> None:
+    """A typed GPU request (``gpu:<type>:<count>``) beside the manifest's own constraint must
+    be a type that constraint names, as the desktop app requires (job_submit.rs
+    check_gres_type). A run that also sets its own constraint is not checked: that pair is
+    the user's statement, and the scheduler judges it."""
+    parts = gres.split(":")
+    if len(parts) != 3:
+        return
+    gpu_type = parts[1]
+    named = {feature.lower() for feature in _FEATURE_SEPARATORS.split(manifest_constraint)}
+    if gpu_type.lower() not in named:
+        raise SlurmError(
+            f"The GPU request {gres} asks for {gpu_type}, but the model's manifest pins the "
+            f'GPU with --constraint="{manifest_constraint}", which does not name it, so no '
+            "node may fit. Choose gpu:1 (the constraint picks the type) or a type it names; "
+            "if this site names GPU types and node features differently, pass "
+            "--slurm-constraint as well. No job script was written."
+        )
+
+
+# The header comment for a value the run set itself. No flag name here: the script never
+# contains the text "--slurm" (the inner command must not), and the CLI prints the source.
+OWN_GRES_NOTE = ("# --gres is this run's own request, not the manifest's default.",)
+OWN_CONSTRAINT_NOTE = (
+    "# --constraint is this run's own request, not the manifest's slurm_constraint.",
+)
+
+# The batch shell runs the script as a plain, non-login bash: it has the `module` function
+# only when the submitting shell exported it or a start-up file defines it. A job that loads
+# modules stops with a message instead of `module: command not found` (exit 127); a job that
+# loads none skips the purge. No start-up file is guessed and sourced: their paths differ per
+# site, and the app's plan check already tests `module` in the same kind of shell. The app's
+# job writes MODULE_GUARD word for word (src-tauri/src/run_plan.rs), held by plan parity; its
+# generic profile job has guarded its module lines the same way (src-tauri/src/slurm_adapter.rs).
+# The message serves a script submitted by hand, by this command and by the app alike.
+_MODULE_MISSING = (
+    "coperceive: this script loads environment modules, but its shell has no 'module' command. "
+    "Nothing was run. Submit it again from a login shell (bash -l), by hand or by running "
+    "coperceive there. If the desktop app submitted it, or the login shell has no 'module' "
+    "either, ask the cluster's administrators how batch shells get 'module'."
+)
+MODULE_GUARD = (
+    "# 'module' is a shell function: a batch shell has it only when the submitting shell",
+    "# exported it or a start-up file defines it. Without it the loads below cannot work.",
+    "if ! command -v module >/dev/null 2>&1; then",
+    f'  echo "{_MODULE_MISSING}" >&2',
+    "  exit 1",
+    "fi",
+)
+# Only this command writes these lines: the app's job that loads no modules has no module
+# line at all. That one-sided line is a row of the plan parity ledger
+# (tests/fixtures/plan_parity/allowed_differences.json, case `no_modules`).
+MODULE_PURGE_IF_PRESENT = (
+    "# No modules to load: 'module purge' only clears what the submitting shell had loaded,",
+    "# so a batch shell without the 'module' function skips it.",
+    "if command -v module >/dev/null 2>&1; then module purge; fi",
+)
+
+
 _SCRATCH_PLAIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-")
 # The variables a scratch template may name, as $NAME or ${NAME}: the same two the desktop
 # app's validator (src-tauri/src/hpc.rs) and scripts/griffin/stage_viewer.py expand.
@@ -501,10 +604,22 @@ def plan_sbatch(
     partition: str,
     scratch_template: str,
     repo_root: Path | None = None,
+    gres: str | None = None,
+    constraint: str | None = None,
 ) -> SlurmPlan:
-    """The sbatch of ADR 0011 decision 5 for ``coperceive model run`` over ``scenes``."""
+    """The sbatch of ADR 0011 decision 5 for ``coperceive model run`` over ``scenes``.
+
+    ``gres`` and ``constraint`` are the run's own GPU request and node features. Each wins
+    over the manifest: without ``gres`` a model with ``gpu: true`` asks for ``gpu:1`` and
+    any other model for none; without ``constraint`` the manifest's ``slurm_constraint``
+    is written, if it has one.
+    """
     run_id = validate_run_id(run_id)
     scratch_template = validate_scratch_template(scratch_template)
+    if gres is not None:
+        gres = validate_gres(gres)
+    if constraint is not None:
+        constraint = validate_constraint(constraint)
     if options.eval_protocol not in (None, "default", "legacy"):
         raise SlurmError(
             f"model run --protocol must be default or legacy, got {options.eval_protocol!r}"
@@ -580,7 +695,12 @@ def plan_sbatch(
         (member.key, name) for member in closure for name in member.outputs.transient_artifacts
     ]
     limit = time_limit(per_sample, staging, samples, conversion)
-    gpu = spec.resources.gpu
+    # The run's own request first, then the manifest, then the default.
+    manifest_constraint = spec.resources.slurm_constraint or None
+    if gres is not None and constraint is None and manifest_constraint is not None:
+        check_gres_type(gres, manifest_constraint)
+    request = gres if gres is not None else ("gpu:1" if spec.resources.gpu else None)
+    features = constraint if constraint is not None else manifest_constraint
     partition = validate_partition(partition)
     job_name = f"model-{manifest.name}-{run_id}"
     slurm_dir = out_root.resolve() / SLURM_DIR
@@ -606,16 +726,18 @@ def plan_sbatch(
             else []
         ),
         "# Compute nodes install nothing and reach no index; the plugin is already in the .venv.",
+        *(OWN_GRES_NOTE if gres is not None else ()),
+        *(OWN_CONSTRAINT_NOTE if constraint is not None else ()),
         f"#SBATCH --job-name={job_name}",
         f"#SBATCH --partition={partition}",
     ]
-    if gpu:
-        lines.append("#SBATCH --gres=gpu:1")
+    if request is not None:
+        lines.append(f"#SBATCH --gres={request}")
     lines.append(f"#SBATCH --cpus-per-task={spec.resources.cpus}")
     lines.append(f"#SBATCH --mem={spec.resources.memory_gb}G")
     lines.append(f"#SBATCH --time={limit}")
-    if spec.resources.slurm_constraint:
-        lines.append(f'#SBATCH --constraint="{spec.resources.slurm_constraint}"')
+    if features is not None:
+        lines.append(f'#SBATCH --constraint="{features}"')
     lines.append(f"#SBATCH --output={logs_dir.resolve()}/%x-%j.out")
     lines.append(f"#SBATCH --error={logs_dir.resolve()}/%x-%j.err")
     lines.append("#SBATCH --mail-type=END,FAIL")
@@ -634,10 +756,14 @@ def plan_sbatch(
             'export TMPDIR="$SCRATCH/tmp"',
             'mkdir -p "$TMPDIR" "$SCRATCH/scenes" "$SCRATCH/out" "$SCRATCH/work"',
             "",
-            "module purge",
         ]
     )
     interpreter = interpreter_module(python)
+    if interpreter is not None or manifest.environment.modules:
+        lines.extend(MODULE_GUARD)
+        lines.append("module purge")
+    else:
+        lines.extend(MODULE_PURGE_IF_PRESENT)
     if interpreter is not None:
         lines.append(f"module load {shlex.quote(interpreter)}  # the interpreter of {python}")
     for name in manifest.environment.modules:
@@ -717,12 +843,12 @@ def plan_sbatch(
         job_name=job_name,
         scratch_template=scratch_template,
         partition=partition,
-        gres="gpu:1" if gpu else None,
+        gres=request,
         cpus=spec.resources.cpus,
         mem_gb=spec.resources.memory_gb,
         interpreter_module=interpreter,
         time=limit,
-        constraint=spec.resources.slurm_constraint,
+        constraint=features,
         modules=manifest.environment.modules,
         scene_files=tuple(scene_files),
         raw_files=tuple(raw),
@@ -892,12 +1018,17 @@ def submit(path: Path) -> str:
 
 
 __all__ = [
+    "CONSTRAINT_ALLOWED",
+    "GRES_ALLOWED",
+    "MODULE_GUARD",
+    "MODULE_PURGE_IF_PRESENT",
     "SLURM_DIR",
     "WORK_COPY_FILTER",
     "model_closure",
     "work_copy_filter",
     "SlurmError",
     "SlurmPlan",
+    "check_gres_type",
     "checkpoint_files",
     "coperceive_root",
     "estimate_from_runs",
@@ -906,6 +1037,8 @@ __all__ = [
     "staged_files",
     "submit",
     "time_limit",
+    "validate_constraint",
+    "validate_gres",
     "validate_logs_dir",
     "validate_run_id",
     "write_plan",

@@ -544,6 +544,27 @@ coperceive model run opencood \
   --slurm --submit
 ```
 
+If that environment runs only on one class of GPU (an older torch build has no kernels for
+newer cards), ask for it for this run with `--slurm-gres` and `--slurm-constraint`. The
+manifest pins no GPU class, because that depends on your environment and your cluster, not
+on the model:
+
+```bash
+coperceive model run opencood \
+  --scenes /path/to/staged-scenes \
+  --out /path/to/predictions \
+  --run-id opencood-cobevt \
+  --option checkpoint=/path/to/cobevt_lidar.zip \
+  --plugin-python /path/to/envs/opencood-official/bin/python \
+  --slurm-gres gpu:typea:1 \
+  --slurm-constraint 'feata|featb' \
+  --slurm --submit
+```
+
+`typea`, `feata` and `featb` are placeholders for the GPU type and node feature names your
+cluster lists; [Slurm mode](../models.md#slurm-mode-and-provenance-timings) gives the allowed
+forms and the order in which the flag, the environment variable and the manifest apply.
+
 `--slurm` without `--submit` prints the sbatch and writes it under `<out>/.slurm/`, along
 with the `.scenes.txt` files-from list; the checkpoint is staged into scratch before the run
 and never copied home as a result. `resources.seconds_per_sample`, `staging_seconds` and
