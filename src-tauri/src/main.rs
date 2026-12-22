@@ -896,7 +896,7 @@ pub async fn trigger_open_dataset_dialog(app: &tauri::AppHandle, state: &AppStat
 fn copy_diagnostics_to_clipboard(app: &tauri::AppHandle, state: &AppState) {
     let version = coperceive_desktop::updater::app_version(&app.package_info().version);
     let commit = option_env!("GIT_COMMIT").unwrap_or("580691a");
-    let macos_ver = std::process::Command::new("sw_vers")
+    let macos_ver = coperceive_desktop::platform::console_command("sw_vers")
         .arg("-productVersion")
         .output()
         .ok()
@@ -2672,7 +2672,7 @@ fn start_dataset_job(
         // Test-only: the e2e pauses, resumes and cancels a real child process,
         // but that child emits NDJSON locally instead of downloading Griffin.
         // Inert unless COPERCEIVE_TEST_FAKE_DATASET_JOB is set in test mode.
-        let mut command = Command::new("/bin/sh");
+        let mut command = coperceive_desktop::platform::console_command("/bin/sh");
         command
             .arg("-c")
             .arg(coperceive_desktop::test_seams::FAKE_DATASET_JOB_SCRIPT);
@@ -4767,6 +4767,18 @@ fn main() {
     let startup_crash = coperceive_desktop::diagnostics::start_run().map(|record| {
         serde_json::to_value(record).unwrap_or_default()
     });
+    // L2: clean up leftover per-sidecar folders from killed app instances on a
+    // background thread so startup latency is unaffected and I/O errors never panic.
+    let _ = std::thread::Builder::new()
+        .name("sidecar-cleanup".to_string())
+        .spawn(|| {
+            for outcome in coperceive_desktop::sidecar::remove_leftover_dirs(
+                &std::env::temp_dir(),
+                &coperceive_desktop::platform::process_start,
+            ) {
+                eprintln!("{}", outcome.line);
+            }
+        });
     // Test-only forced crash: the real hook writes the real crash file, and the
     // running marker is left behind so the next launch shows the notice.
     if coperceive_desktop::test_seams::test_env_active()
@@ -5759,7 +5771,7 @@ fn main() {
                     if let Some(home) = std::env::var_os("HOME") {
                         let log_dir = PathBuf::from(home).join("Library").join("Logs").join("Coperceive");
                         let _ = std::fs::create_dir_all(&log_dir);
-                        let _ = std::process::Command::new("open").arg(&log_dir).spawn();
+                        let _ = coperceive_desktop::platform::console_command("open").arg(&log_dir).spawn();
                     }
                 }
                 "help_share_diagnostics" => {
@@ -5780,17 +5792,17 @@ fn main() {
                     copy_diagnostics_to_clipboard(app, &state_for_menu);
                 }
                 "help_docs" => {
-                    let _ = std::process::Command::new("open")
+                    let _ = coperceive_desktop::platform::console_command("open")
                         .arg("https://github.com/adarsh-nl/coperceive#readme")
                         .spawn();
                 }
                 "help_repo" => {
-                    let _ = std::process::Command::new("open")
+                    let _ = coperceive_desktop::platform::console_command("open")
                         .arg("https://github.com/adarsh-nl/coperceive")
                         .spawn();
                 }
                 "help_issue" => {
-                    let _ = std::process::Command::new("open")
+                    let _ = coperceive_desktop::platform::console_command("open")
                         .arg("https://github.com/adarsh-nl/coperceive/issues")
                         .spawn();
                 }

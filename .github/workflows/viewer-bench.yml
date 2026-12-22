@@ -79,12 +79,19 @@ jobs:
             cat "$RUNNER_TEMP/viewer-bench.table"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - name: Stage and scan viewer bench evidence
+        id: scan_viewer_bench
         if: always()
+        run: |
+          python scripts/ci/stage_evidence.py \
+            --src "${{ runner.temp }}/viewer-bench.json" \
+            --src "${{ runner.temp }}/viewer-bench.table" \
+            --src "${{ runner.temp }}/viewer-bench.stdout" \
+            --out "${{ runner.temp }}/evidence/viewer-bench"
+          python scripts/ci/scan_evidence.py "${{ runner.temp }}/evidence/viewer-bench"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.scan_viewer_bench.outcome == 'success'
         with:
           name: viewer-bench-${{ runner.os }}
-          path: |
-            ${{ runner.temp }}/viewer-bench.json
-            ${{ runner.temp }}/viewer-bench.table
-            ${{ runner.temp }}/viewer-bench.stdout
+          path: ${{ runner.temp }}/evidence/viewer-bench
           if-no-files-found: warn

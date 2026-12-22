@@ -273,19 +273,31 @@ jobs:
           COPERCEIVE_WEB_DIST: /tmp/web-dist
           COPERCEIVE_E2E_SHOTS: /tmp/e2e-shots
           COPERCEIVE_E2E_REQUIRED: "1"  # a browser or bundle problem fails here, it does not skip
-      - uses: actions/upload-artifact@v4
+      - name: Stage and scan viewer screenshots
+        id: scan_viewer_screenshots
         if: always()
+        run: |
+          python3 scripts/ci/stage_evidence.py --src /tmp/e2e-shots --out /tmp/evidence/viewer-screenshots
+          python3 scripts/ci/scan_evidence.py /tmp/evidence/viewer-screenshots
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.scan_viewer_screenshots.outcome == 'success'
         with:
           name: viewer-screenshots
-          path: /tmp/e2e-shots
+          path: /tmp/evidence/viewer-screenshots
           if-no-files-found: ignore
+      - name: Stage and scan viewer media
+        id: scan_viewer_media
+        run: |
+          python3 scripts/ci/stage_evidence.py \
+            --src docs/media/Town03-000.png \
+            --src docs/media/Town03-000-split.png \
+            --src docs/media/hero_recording.mp4 \
+            --out /tmp/evidence/viewer-media
+          python3 scripts/ci/scan_evidence.py /tmp/evidence/viewer-media
       - uses: actions/upload-artifact@v4
         with:
           name: viewer-media
-          path: |
-            docs/media/Town03-000.png
-            docs/media/Town03-000-split.png
-            docs/media/hero_recording.mp4
+          path: /tmp/evidence/viewer-media
           if-no-files-found: error
 
   landing:
@@ -326,13 +338,17 @@ jobs:
           python scripts/site/measure_and_record.py
         env:
           COPERCEIVE_ARTIFACT_DIR: /tmp/landing-artifacts
-      - uses: actions/upload-artifact@v7
+      - name: Stage and scan landing page media
+        id: scan_landing_media
         if: always()
+        run: |
+          python3 scripts/ci/stage_evidence.py --src /tmp/landing-artifacts --out /tmp/evidence/landing-page-media
+          python3 scripts/ci/scan_evidence.py /tmp/evidence/landing-page-media
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.scan_landing_media.outcome == 'success'
         with:
           name: landing-page-media
-          path: |
-            /tmp/landing-artifacts/*.png
-            /tmp/landing-artifacts/hero_recording.webm
+          path: /tmp/evidence/landing-page-media
           if-no-files-found: error
 
   docs:
@@ -588,12 +604,19 @@ jobs:
           name: coperceive-desktop-linux-appimage
           path: ${{ env.APPIMAGE_FILE }}
           if-no-files-found: error
-      - name: Upload Linux screenshots
+      - name: Stage and scan Linux screenshots
+        id: scan_linux_screenshots
         if: always()
+        run: |
+          python3 scripts/ci/stage_evidence.py --src /tmp/e2e-shots --out /tmp/evidence/desktop-linux-screenshots
+          python3 scripts/ci/scan_evidence.py /tmp/evidence/desktop-linux-screenshots
+      - name: Upload Linux screenshots
+        if: always() && steps.scan_linux_screenshots.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: desktop-linux-screenshots
-          path: /tmp/e2e-shots/*.png
+          path: /tmp/evidence/desktop-linux-screenshots
+          if-no-files-found: ignore
 
   desktop-windows:
     runs-on: windows-latest
@@ -767,12 +790,21 @@ jobs:
           # A run whose backstop fired, or that lost its backstop, is not a pass.
           if ($watchdogProblem) { throw $watchdogProblem }
 
-      - name: Upload Windows smoke evidence
+      - name: Stage and scan Windows smoke evidence
+        id: scan_windows_smoke_evidence
         if: always()
+        shell: pwsh
+        run: |
+          python scripts/ci/stage_evidence.py --src "${{ runner.temp }}/windows-smoke-evidence" --out "${{ runner.temp }}/evidence/desktop-windows-smoke-evidence"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/ci/scan_evidence.py "${{ runner.temp }}/evidence/desktop-windows-smoke-evidence"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Windows smoke evidence
+        if: always() && steps.scan_windows_smoke_evidence.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: desktop-windows-smoke-evidence
-          path: ${{ runner.temp }}/windows-smoke-evidence
+          path: ${{ runner.temp }}/evidence/desktop-windows-smoke-evidence
           if-no-files-found: warn
           retention-days: 7
       - name: Locate Built Windows Installer
@@ -790,12 +822,22 @@ jobs:
           name: coperceive-desktop-windows-x86_64
           path: ${{ env.INSTALLER_PATH }}
           if-no-files-found: error
-      - name: Upload Windows screenshots
+      - name: Stage and scan Windows screenshots
+        id: scan_windows_screenshots
         if: always()
+        shell: pwsh
+        run: |
+          python scripts/ci/stage_evidence.py --src "${{ runner.temp }}/e2e-shots" --out "${{ runner.temp }}/evidence/desktop-windows-screenshots"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/ci/scan_evidence.py "${{ runner.temp }}/evidence/desktop-windows-screenshots"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Windows screenshots
+        if: always() && steps.scan_windows_screenshots.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: desktop-windows-screenshots
-          path: ${{ runner.temp }}/e2e-shots/*.png
+          path: ${{ runner.temp }}/evidence/desktop-windows-screenshots
+          if-no-files-found: ignore
 
   desktop-macos:
     runs-on: macos-15
@@ -994,11 +1036,17 @@ jobs:
           name: coperceive-desktop-macos-arm64
           path: ${{ env.DMG_PATH }}
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - name: Stage and scan macOS screenshots
+        id: scan_macos_screenshots
         if: always()
+        run: |
+          python3 scripts/ci/stage_evidence.py --src /tmp/e2e-shots --out /tmp/evidence/desktop-e2e-screenshots
+          python3 scripts/ci/scan_evidence.py /tmp/evidence/desktop-e2e-screenshots
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.scan_macos_screenshots.outcome == 'success'
         with:
           name: desktop-e2e-screenshots
-          path: /tmp/e2e-shots/*.png
+          path: /tmp/evidence/desktop-e2e-screenshots
           if-no-files-found: ignore
 
   # The OpenCOOD plugin's worker runs in the user's own OpenCOOD environment, and the
