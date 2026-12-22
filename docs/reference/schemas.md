@@ -5,6 +5,7 @@ These files are the machine-readable contracts next to the reference pages. They
 | Schema | File |
 | --- | --- |
 | Cluster profile | [cluster-profile.schema.json](../spec/cluster-profile.schema.json) |
+| Dataset statistics | [dataset-stats.schema.json](../spec/dataset-stats.schema.json) |
 | Run comparison | [compare.schema.json](../spec/compare.schema.json) |
 | Failure ranking | [failures.schema.json](../spec/failures.schema.json) |
 | Pipeline | [pipeline.schema.json](../spec/pipeline.schema.json) |
@@ -15,6 +16,7 @@ These files are the machine-readable contracts next to the reference pages. They
 
 ## More detail
 
+- [Dataset statistics](../guides/compare-datasets.md)
 - [Pipeline output](../spec/pipeline-output.md)
 - [Repro card](../spec/repro-card.md)
 - [Perturbations](../spec/perturbations.md)
