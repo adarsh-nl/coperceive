@@ -97,8 +97,11 @@ def _select(page: Page, scene_id: str) -> None:
     scene in name order, which need not be the first scene asked for."""
     if scene_id in _status(page):
         return
-    page.locator("#scene-id").click()
-    page.locator("[role=option]", has_text=scene_id).click()
+    picker = page.get_by_role("button", name="Scene", exact=True)
+    picker.click()
+    listbox = page.locator('ul[role="listbox"][aria-labelledby="scene-id"]')
+    option = listbox.get_by_role("option", name=scene_id, exact=True)
+    option.click()
 
 
 def check_scene(
