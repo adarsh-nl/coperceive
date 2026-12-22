@@ -17,7 +17,13 @@ from coperceive.cli import main
 from coperceive.diagnostics import shared_objects
 from coperceive.evaluation.predictions import PredictionBox, RunMeta, write_run
 from coperceive.evaluation.presets import get_preset
-from coperceive.evaluation.report import collect, render_compare
+from coperceive.evaluation.report import (
+    Row,
+    collect,
+    preset_warning,
+    render_compare,
+    run_presets_json,
+)
 from coperceive.evaluation.schemautil import SchemaError, validate_schema
 from coperceive.model import (
     SCHEMA_VERSION,
@@ -595,6 +601,36 @@ def test_equal_or_no_evaluation_presets_compare_without_a_warning(
         {"run": "det-b", "presets": [_reference(default)]},
     ]
     assert (json.dumps(document, indent=2) + "\n").encode("utf-8") == plain_bytes
+
+
+def test_a_run_whose_scenes_record_different_presets_is_a_mixed_difference() -> None:
+    """Scoring some scenes again with ``--scenes`` under another preset leaves a run that was
+    not scored under one rule set. It agrees with no run, not even with an equal one."""
+    iou, mapped = get_preset(IOU), get_preset(IOU_MAPPED)
+
+    def rows(*presets: tuple[str, str] | None) -> list[Row]:
+        return [
+            Row(f"scene-{index}", "ego", "fused", {}, preset=preset)
+            for index, preset in enumerate(presets)
+        ]
+
+    one = rows((iou.id, iou.sha256), (iou.id, iou.sha256))
+    partly = rows((iou.id, iou.sha256), (mapped.id, mapped.sha256), None)
+    assert preset_warning("det-a", one, "det-b", one) is None
+    assert preset_warning("det-a", rows(None), "det-b", rows(None, None)) is None
+    for left, right in ((one, partly), (partly, one), (partly, partly)):
+        warning = preset_warning("det-a", left, "det-b", right)
+        assert warning is not None and warning["difference"] == "mixed"
+        assert warning["kind"] == "evaluation_preset_differs"
+        message = str(warning["message"])
+        assert message.startswith("warning: runs 'det-a' and 'det-b' were not each scored ")
+        assert "under one evaluation preset (det-a: " in message
+        assert f"{mapped.id} sha256 {mapped.sha256[:12]}, no evaluation preset" in message
+    assert run_presets_json([("det-a", one), ("det-b", partly)]) == [
+        {"run": "det-a", "presets": [_reference(IOU)]},
+        {"run": "det-b", "presets": [_reference(IOU), _reference(IOU_MAPPED), None]},
+    ]
+    assert run_presets_json([("det-a", rows(None)), ("det-b", rows(None))]) is None
 
 
 def test_the_compare_schema_keeps_old_documents_valid_and_closes_the_new_objects() -> None:

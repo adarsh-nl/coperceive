@@ -68,7 +68,7 @@
       }
     },
     "run_presets": {
-      "description": "The evaluation presets the compared runs record (docs/eval.md, Evaluation presets), one entry per run in the order of `runs`. Optional: written only when at least one run records a preset, so a comparison of runs scored without one, and every file written before the key existed, has none.",
+      "description": "The evaluation presets the compared runs record (docs/eval.md, Evaluation presets), one entry per run in the order of `runs`. Optional: written when at least one run records a preset, also when every run records the same one (the paper export reads its breakdown captions' preset from this key). A comparison of runs scored without one, and every file written before the key existed, has none.",
       "type": "array",
       "minItems": 2,
       "maxItems": 4,

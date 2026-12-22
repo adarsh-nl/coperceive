@@ -19,7 +19,7 @@ from coperceive.cli import main
 from coperceive.demo import DemoScene, create
 from coperceive.evaluation.presets import get_preset
 from coperceive.evaluation.schemautil import SchemaError, validate_schema
-from coperceive.evaluation.scoring import read_record
+from coperceive.evaluation.scoring import config_sha256, read_record
 from coperceive.models.spec import Manifest, load_manifest, select_model
 from coperceive.robustness.sweep import (
     DEFAULT_MAX_CELLS,
@@ -582,6 +582,35 @@ def test_a_sweep_without_a_preset_leaves_no_record_of_an_earlier_preset_sweep(
     assert read_record(out, run_id) is not None
     run_sweep(_options(coop, out, PRESET_GRID))
     assert read_record(out, run_id) is None
+
+
+def test_a_sweep_run_again_under_another_preset_names_only_the_new_one(
+    coop: Path, tmp_path: Path
+) -> None:
+    """The other two reruns in one folder. Under another preset the same run directories
+    are scored again, and their files and sweep.json name the new preset alone; under the
+    same preset once more nothing moves. Both leave what a sweep in a new folder writes."""
+    out, fresh = tmp_path / "out", tmp_path / "fresh"
+    first, second = get_preset("opencood-style-v1"), get_preset("coperceive-default-v1")
+    run_sweep(_options(coop, out, PRESET_GRID, evals=(preset_eval(first.id),)))
+    run_ids = [_obj(cell)["run_id"] for cell in _arr(_document(out)["cells"])]
+    assert len(run_ids) == 2
+    run_sweep(_options(coop, fresh, PRESET_GRID, evals=(preset_eval(second.id),)))
+    for _rerun in ("another preset", "the same preset"):
+        run_sweep(_options(coop, out, PRESET_GRID, evals=(preset_eval(second.id),)))
+        assert (out / "sweep.json").read_bytes() == (fresh / "sweep.json").read_bytes()
+        document = _document(out)
+        assert document["preset"] == second.reference
+        assert first.id not in (out / "sweep.json").read_text(encoding="utf-8")
+        assert [_obj(cell)["run_id"] for cell in _arr(document["cells"])] == run_ids
+        for cell in _arr(document["cells"]):
+            metrics, record = _cell_files(out, cell)
+            assert metrics["preset"] == second.reference
+            assert _obj(metrics["config"])["thresholds"] == list(second.config.thresholds)
+            assert record is not None and record["preset"] == second.reference
+            assert record["config_sha256"] == config_sha256(second.config)
+            # opencood-style-v1 declares requirements; coperceive-default-v1 declares none.
+            assert record["preset_requirements"] == []
 
 
 def test_cli_sweep_preset_is_checked_before_any_run_and_reports_contradictions(

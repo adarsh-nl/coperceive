@@ -30,6 +30,7 @@ from coperceive.evaluation.requirements import (
     refuse_contradictions,
     requirement_lines,
 )
+from coperceive.robustness import AgentFaults, PerturbationSpec
 
 GRIFFIN = "griffin-25m-acceptance-iou-v1"
 OPENCOOD = "opencood-style-v1"
@@ -159,6 +160,28 @@ def test_an_off_perturbation_does_not_hide_the_plugins_noise_report() -> None:
     assert _by_name(GRIFFIN, _meta(provenance=off))["noise"].result == MATCHES
     nested_off = {"eval_noise": "none", "perturbation": {"agents": {"a": {"x": 0.0}}}}
     assert _by_name(GRIFFIN, _meta(provenance=nested_off))["noise"].result == MATCHES
+
+
+def test_a_recorded_per_agent_fault_spec_contradicts_noise_none() -> None:
+    """The per-agent fault spec as ``run.json`` records it (``PerturbationSpec.to_json``,
+    docs/spec/perturbations.md): a fault of one named agent under ``agents`` is a
+    perturbation, and the spec's own ``format`` and ``format_version`` keys are not."""
+    faults = AgentFaults(pose_offset_x=-0.5, sensor_dropout=(("lidar", 0.25),))
+    recorded = PerturbationSpec(seed=3, agents=(("agent-b", faults),)).to_json()
+    assert recorded["format_version"] == 2 and recorded["pose_noise_xy"] is None
+    with_faults = {"eval_noise": "none", "perturbation": recorded}
+    noise = _by_name(GRIFFIN, _meta(provenance=with_faults))["noise"]
+    assert noise.result == CONTRADICTS
+    assert noise.detail == "run.json provenance.perturbation sets agents"
+    assert noise.recorded == {"perturbation": {"agents": recorded["agents"]}}
+    # A block without any fault is dropped when the spec is built, so what is recorded is
+    # the flat object of a run that changed nothing: the plugin's own report is compared.
+    empty = PerturbationSpec(seed=3, agents=(("agent-b", AgentFaults(pose_offset_x=0.0)),))
+    assert "agents" not in empty.to_json() and "format" not in empty.to_json()
+    without_faults = {"eval_noise": "none", "perturbation": empty.to_json()}
+    assert _by_name(GRIFFIN, _meta(provenance=without_faults))["noise"].result == MATCHES
+    silent = _by_name(GRIFFIN, _meta(provenance={"perturbation": empty.to_json()}))
+    assert silent["noise"].result == NOT_REPORTED
 
 
 @pytest.mark.parametrize("preset_id", [GRIFFIN, OPENCOOD])
