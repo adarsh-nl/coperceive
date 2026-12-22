@@ -11,4 +11,5 @@ Short task pages. Each one links to the longer note that already lived in the re
 - [Run a model](run-a-model.md)
 - [Result bundles](bundles.md)
 - [Search scenes](search-scenes.md)
+- [Annotation patches](annotation-patches.md)
 - [Dataset statistics](compare-datasets.md)

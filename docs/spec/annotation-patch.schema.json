@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://coperceive.dev/spec/annotation-patch.schema.json",
+  "title": "coperceive annotation patch",
+  "description": "Version 1 of an annotation patch: edits to the boxes of one prepared scene, kept beside the scenes. The log is append-only; an entry is one edit, an undo or a redo. Lengths are metres, times are integer microseconds, a rotation is a unit quaternion [qw, qx, qy, qz]. The reader also refuses what this schema cannot say: a whole number written with a fraction or an exponent, a number that is not finite, a quaternion whose norm is more than 1e-6 from 1, a scene id that is not one folder name, any string that holds an absolute path, a URL, an account, a host name or a numeric network address, an id used twice in the log, and an undo or a redo with nothing to act on. When a patch is applied, its scene fingerprint must match (scene.annotations_sha256: the sha256 of the scene's row digests, sorted and joined by a newline) and every box key must name exactly one box.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "format_version", "patch_id", "scene", "log"],
+  "properties": {
+    "format": {"const": "coperceive-annotation-patch"},
+    "format_version": {"const": 1},
+    "patch_id": {"$ref": "#/$defs/name"},
+    "scene": {
+      "type": "object", "additionalProperties": false,
+      "required": ["scene_id", "annotation_count", "annotations_sha256"],
+      "properties": {
+        "scene_id": {"$ref": "#/$defs/text"},
+        "annotation_count": {"type": "integer", "minimum": 0},
+        "annotations_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "log": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {"$ref": "#/$defs/set_center"}, {"$ref": "#/$defs/set_rotation"}, {"$ref": "#/$defs/set_size"},
+          {"$ref": "#/$defs/set_class"}, {"$ref": "#/$defs/add"}, {"$ref": "#/$defs/delete_or_keyframe"},
+          {"$ref": "#/$defs/undo_or_redo"}
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},
+    "text": {"type": "string", "minLength": 1, "maxLength": 200},
+    "note": {"type": "string", "minLength": 1, "maxLength": 500},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "time_us": {"type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+    "frame": {"enum": ["body", "world"]},
+    "center": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
+    "size_lwh": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "exclusiveMinimum": 0}},
+    "rotation": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number", "minimum": -1.000001, "maximum": 1.000001}},
+    "box": {
+      "description": "Exactly one key. track_id: the box of this agent and time with that track id. row: the row digest of the box, the sha256 of its row in the scene's annotation table written as compact JSON with each float as its C99 hexadecimal string (the guide page gives the exact text and a worked row). added_by: the id of the add entry that created the box.",
+      "type": "object", "additionalProperties": false, "minProperties": 1, "maxProperties": 1,
+      "properties": {
+        "track_id": {"$ref": "#/$defs/text"},
+        "row": {"$ref": "#/$defs/sha256"},
+        "added_by": {"$ref": "#/$defs/name"}
+      }
+    },
+    "set_center": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "entry", "op", "agent_id", "time_us", "box", "frame", "center"],
+      "properties": {
+        "id": {"$ref": "#/$defs/name"}, "entry": {"const": "edit"}, "op": {"const": "set_center"},
+        "agent_id": {"$ref": "#/$defs/text"}, "time_us": {"$ref": "#/$defs/time_us"}, "box": {"$ref": "#/$defs/box"},
+        "frame": {"$ref": "#/$defs/frame"}, "center": {"$ref": "#/$defs/center"}, "note": {"$ref": "#/$defs/note"}
+      }
+    },
+    "set_rotation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "entry", "op", "agent_id", "time_us", "box", "frame", "rotation"],
+      "properties": {
+        "id": {"$ref": "#/$defs/name"}, "entry": {"const": "edit"}, "op": {"const": "set_rotation"},
+        "agent_id": {"$ref": "#/$defs/text"}, "time_us": {"$ref": "#/$defs/time_us"}, "box": {"$ref": "#/$defs/box"},
+        "frame": {"$ref": "#/$defs/frame"}, "rotation": {"$ref": "#/$defs/rotation"}, "note": {"$ref": "#/$defs/note"}
+      }
+    },
+    "set_size": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "entry", "op", "agent_id", "time_us", "box", "size_lwh"],
+      "properties": {
+        "id": {"$ref": "#/$defs/name"}, "entry": {"const": "edit"}, "op": {"const": "set_size"},
+        "agent_id": {"$ref": "#/$defs/text"}, "time_us": {"$ref": "#/$defs/time_us"}, "box": {"$ref": "#/$defs/box"},
+        "size_lwh": {"$ref": "#/$defs/size_lwh"}, "note": {"$ref": "#/$defs/note"}
+      }
+    },
+    "set_class": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "entry", "op", "agent_id", "time_us", "box", "category"],
+      "properties": {
+        "id": {"$ref": "#/$defs/name"}, "entry": {"const": "edit"}, "op": {"const": "set_class"},
+        "agent_id": {"$ref": "#/$defs/text"}, "time_us": {"$ref": "#/$defs/time_us"}, "box": {"$ref": "#/$defs/box"},
+        "category": {"$ref": "#/$defs/text"}, "note": {"$ref": "#/$defs/note"}
+      }
+    },
+    "add": {
+      "description": "A new box of agent_id at time_us, stored in the frame given. track_id may be null. In the body frame the agent needs a pose sample at exactly time_us; this is checked when the patch is applied.",
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "entry", "op", "agent_id", "time_us", "frame", "track_id", "category", "center", "rotation", "size_lwh"],
+      "properties": {
+        "id": {"$ref": "#/$defs/name"}, "entry": {"const": "edit"}, "op": {"const": "add"},
+        "agent_id": {"$ref": "#/$defs/text"}, "time_us": {"$ref": "#/$defs/time_us"}, "frame": {"$ref": "#/$defs/frame"},
+        "track_id": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]}, "category": {"$ref": "#/$defs/text"},
+        "center": {"$ref": "#/$defs/center"}, "rotation": {"$ref": "#/$defs/rotation"},
+        "size_lwh": {"$ref": "#/$defs/size_lwh"}, "note": {"$ref": "#/$defs/note"}
+      }
+    },
+    "delete_or_keyframe": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "entry", "op", "agent_id", "time_us", "box"],
+      "properties": {
+        "id": {"$ref": "#/$defs/name"}, "entry": {"const": "edit"}, "op": {"enum": ["delete", "keyframe"]},
+        "agent_id": {"$ref": "#/$defs/text"}, "time_us": {"$ref": "#/$defs/time_us"}, "box": {"$ref": "#/$defs/box"},
+        "note": {"$ref": "#/$defs/note"}
+      }
+    },
+    "undo_or_redo": {
+      "description": "undo takes the most recent edit in effect out of effect; redo puts the most recently undone edit back. A new edit ends the chance to redo.",
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "entry"],
+      "properties": {
+        "id": {"$ref": "#/$defs/name"}, "entry": {"enum": ["undo", "redo"]}, "note": {"$ref": "#/$defs/note"}
+      }
+    }
+  }
+}
