@@ -184,7 +184,7 @@ def validate_root(
     total = len(paths)
     notify({"event": "scenes", "total": total})
     scenes: list[dict[str, object]] = []
-    pooled = _Pools()
+    pooled = Pools()
     centreline_pool = _CentrelinePool()
     map_cache: dict[str, object] = {}
     for done, path in enumerate(paths, start=1):
@@ -441,7 +441,13 @@ def _sequence(value: object) -> list[object]:
     return list(cast(list[object], value)) if isinstance(value, list) else []
 
 
-class _Pools:
+class Pools:
+    """Every value pooled over the scenes one run has read, before any summary.
+
+    ``validate_root`` summarises them into its aggregate; the dataset statistics
+    (``coperceive/dataset_stats``) bin the same values.
+    """
+
     def __init__(self) -> None:
         self.dz: list[float] = []
         self.cruise_dz: list[float] = []
@@ -630,7 +636,7 @@ def _scene_report(
     scene: Scene,
     path: Path,
     limits: Thresholds,
-    pooled: _Pools,
+    pooled: Pools,
     progress: Progress | None = None,
 ) -> dict[str, object]:
     notify = progress or _no_progress
@@ -641,16 +647,16 @@ def _scene_report(
 
     subset = _subset(scene)
     starting(1)
-    sync_rows, missing = _time_sync(scene, limits)
+    sync_rows, missing = time_sync(scene, limits)
     pooled.missing_frames += missing
     starting(2)
-    cross_rows = _cross_sync(scene, limits, pooled)
+    cross_rows = cross_sync(scene, limits, pooled)
     starting(3)
-    pose = _poses(scene, limits, pooled)
+    pose = pose_steps(scene, limits, pooled)
     starting(4)
     altitude = _altitude(scene, subset, limits, pooled)
     starting(5)
-    agreement = _agreement(scene, limits, pooled)
+    agreement_row = agreement(scene, limits, pooled)
     starting(6)
     coverage = _coverage(scene, pooled)
     frames = {agent.agent_id: len(agent.poses) for agent in scene.agents}
@@ -667,7 +673,7 @@ def _scene_report(
         "cross_sync": cross_rows,
         "pose": pose,
         "altitude": altitude,
-        "agreement": agreement,
+        "agreement": agreement_row,
         "coverage": coverage,
     }
 
@@ -683,7 +689,9 @@ def _subset(scene: Scene) -> str | None:
     return None
 
 
-def _time_sync(scene: Scene, limits: Thresholds) -> tuple[list[dict[str, object]], int]:
+def time_sync(scene: Scene, limits: Thresholds) -> tuple[list[dict[str, object]], int]:
+    """One row per agent (modal pose interval, rate, wide gaps, missing frames) and the
+    scene's missing-frame total."""
     rows: list[dict[str, object]] = []
     missing_total = 0
     for agent in scene.agents:
@@ -715,7 +723,9 @@ def _time_sync(scene: Scene, limits: Thresholds) -> tuple[list[dict[str, object]
     return rows, missing_total
 
 
-def _cross_sync(scene: Scene, limits: Thresholds, pooled: _Pools) -> list[dict[str, object]]:
+def cross_sync(scene: Scene, limits: Thresholds, pooled: Pools) -> list[dict[str, object]]:
+    """For every pose of the reference agent (the first vehicle with poses, else the first
+    agent with poses), the nearest pose of each other agent. Adds to ``pooled``."""
     reference = _reference_agent(scene)
     rows: list[dict[str, object]] = []
     if reference is None:
@@ -762,7 +772,8 @@ def _cross_sync(scene: Scene, limits: Thresholds, pooled: _Pools) -> list[dict[s
     return rows
 
 
-def _poses(scene: Scene, limits: Thresholds, pooled: _Pools) -> dict[str, object]:
+def pose_steps(scene: Scene, limits: Thresholds, pooled: Pools) -> dict[str, object]:
+    """Speed and acceleration between consecutive poses of each agent. Adds to ``pooled``."""
     warnings: list[dict[str, object]] = []
     max_speed: float | None = None
     max_accel: float | None = None
@@ -853,7 +864,7 @@ def _altitude(
     scene: Scene,
     subset: str | None,
     limits: Thresholds,
-    pooled: _Pools,
+    pooled: Pools,
 ) -> dict[str, object] | None:
     vehicle = _first_of_type(scene, AgentType.VEHICLE)
     uav = _first_of_type(scene, AgentType.UAV)
@@ -908,7 +919,9 @@ def _altitude(
     }
 
 
-def _agreement(scene: Scene, limits: Thresholds, pooled: _Pools) -> dict[str, object]:
+def agreement(scene: Scene, limits: Thresholds, pooled: Pools) -> dict[str, object]:
+    """How two agents' boxes of the same object differ, at every annotation time and for
+    every pair of agents. Adds to ``pooled``."""
     shared_center: list[float] = []
     shared_yaw: list[float] = []
     shared_length: list[float] = []
@@ -979,7 +992,7 @@ def _agreement(scene: Scene, limits: Thresholds, pooled: _Pools) -> dict[str, ob
     }
 
 
-def _coverage(scene: Scene, pooled: _Pools) -> dict[str, object]:
+def _coverage(scene: Scene, pooled: Pools) -> dict[str, object]:
     vehicle_ids = {
         agent.agent_id for agent in scene.agents if agent.agent_type is AgentType.VEHICLE
     }

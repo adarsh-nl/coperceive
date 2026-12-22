@@ -595,8 +595,8 @@ options:
 
 ```text
 usage: coperceive eval compare [-h] --root ROOT [--predictions PREDICTIONS] [--by BY] [--json JSON]
-       [--from-scores] [--distance-bins DISTANCE_BINS] [--visibility-bins VISIBILITY_BINS] RUN [RUN
-       ...]
+       [--from-scores] [--distance-bins DISTANCE_BINS] [--visibility-bins VISIBILITY_BINS]
+       [--box-comparison SCENE PATH] RUN [RUN ...]
 
 positional arguments:
   RUN                   Two, three or four run ids.
@@ -613,6 +613,11 @@ options:
                         Ascending distance edges in metres. Default: 0,30,50.
   --visibility-bins VISIBILITY_BINS
                         Ascending visibility-fraction edges inside (0, 1). Default: 0.2,0.6.
+  --box-comparison SCENE PATH
+                        With exactly two runs: also write the box-by-box comparison of one scene
+                        (schema docs/spec/box-comparison.schema.json) to PATH. It reads the stored
+                        outcomes and never opens the scene; the bins are --distance-bins and
+                        --visibility-bins.
 ```
 
 ## `coperceive eval failures`
@@ -1509,10 +1514,10 @@ options:
 
 ```text
 usage: coperceive dataset [-h]
-       {catalog,dry-run,prepare,status,previews,stream,detect,index,download} ...
+       {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,download} ...
 
 positional arguments:
-  {catalog,dry-run,prepare,status,previews,stream,detect,index,download}
+  {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,download}
     catalog             Print dataset catalog as JSON.
     dry-run             Dry run dataset preset download.
     prepare             Prepare selected scenes into the cluster cache (CPU-only).
@@ -1522,6 +1527,7 @@ positional arguments:
                         (stdin/stdout).
     detect              Identify a raw cluster dataset's built-in adapter and split.
     index               List every scene of a raw cluster dataset (metadata only).
+    stats               Write the statistics of a folder of prepared scenes as JSON.
     download            Download and convert dataset preset.
 
 options:
@@ -1637,6 +1643,29 @@ options:
   --verbose  Print the full traceback on failure.
   --progress-json  Print NDJSON progress lines (coperceive-progress-1) on stdout, the index
                         document last in a 'result' line (for the desktop app).
+```
+
+## `coperceive dataset stats`
+
+```text
+usage: coperceive dataset stats [-h] [--out OUT] [--label LABEL] ROOT
+
+Counts and distributions of the prepared scenes under ROOT: scenes, samples, agents, classes, box
+sizes, object range, timing, pose steps and how well agents agree on shared tracks. Reads the
+scene tables only, never point data. Time grows with the number of boxes and, in each scene, with
+the square of the poses per agent times the square of the number of agents; memory grows with the
+number of boxes and poses. The document describes the scenes it read, which may be a small sample
+of a dataset, and holds no path, user or host name.
+
+positional arguments:
+  ROOT           A folder of scene folders, or one scene folder.
+
+options:
+  -h, --help  show this help message and exit
+  --out OUT  Where to write the document. Default: ROOT/.coperceive-index/dataset-stats.json.
+                 Needed when ROOT is one scene folder or cannot be written to.
+  --label LABEL  The name of these scenes in the document. Default: the adapter name the scenes
+                 record.
 ```
 
 ## `coperceive dataset download`
