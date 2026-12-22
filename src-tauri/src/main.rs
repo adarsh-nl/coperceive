@@ -896,7 +896,7 @@ pub async fn trigger_open_dataset_dialog(app: &tauri::AppHandle, state: &AppStat
 fn copy_diagnostics_to_clipboard(app: &tauri::AppHandle, state: &AppState) {
     let version = coperceive_desktop::updater::app_version(&app.package_info().version);
     let commit = option_env!("GIT_COMMIT").unwrap_or("580691a");
-    let macos_ver = std::process::Command::new("sw_vers")
+    let macos_ver = coperceive_desktop::platform::console_command("sw_vers")
         .arg("-productVersion")
         .output()
         .ok()
@@ -2672,7 +2672,7 @@ fn start_dataset_job(
         // Test-only: the e2e pauses, resumes and cancels a real child process,
         // but that child emits NDJSON locally instead of downloading Griffin.
         // Inert unless COPERCEIVE_TEST_FAKE_DATASET_JOB is set in test mode.
-        let mut command = Command::new("/bin/sh");
+        let mut command = coperceive_desktop::platform::console_command("/bin/sh");
         command
             .arg("-c")
             .arg(coperceive_desktop::test_seams::FAKE_DATASET_JOB_SCRIPT);
@@ -5759,7 +5759,7 @@ fn main() {
                     if let Some(home) = std::env::var_os("HOME") {
                         let log_dir = PathBuf::from(home).join("Library").join("Logs").join("Coperceive");
                         let _ = std::fs::create_dir_all(&log_dir);
-                        let _ = std::process::Command::new("open").arg(&log_dir).spawn();
+                        let _ = coperceive_desktop::platform::console_command("open").arg(&log_dir).spawn();
                     }
                 }
                 "help_share_diagnostics" => {
@@ -5780,17 +5780,17 @@ fn main() {
                     copy_diagnostics_to_clipboard(app, &state_for_menu);
                 }
                 "help_docs" => {
-                    let _ = std::process::Command::new("open")
+                    let _ = coperceive_desktop::platform::console_command("open")
                         .arg("https://github.com/adarsh-nl/coperceive#readme")
                         .spawn();
                 }
                 "help_repo" => {
-                    let _ = std::process::Command::new("open")
+                    let _ = coperceive_desktop::platform::console_command("open")
                         .arg("https://github.com/adarsh-nl/coperceive")
                         .spawn();
                 }
                 "help_issue" => {
-                    let _ = std::process::Command::new("open")
+                    let _ = coperceive_desktop::platform::console_command("open")
                         .arg("https://github.com/adarsh-nl/coperceive/issues")
                         .spawn();
                 }
