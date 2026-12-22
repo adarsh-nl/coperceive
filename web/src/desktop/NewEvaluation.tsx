@@ -1270,9 +1270,7 @@ export default function NewEvaluation() {
                       title="Submit this job?"
                       serverName={profileName}
                       effect={`this sends the script below to the scheduler as one batch job named ${confirming.job_name}`}
-                      details={`Partition ${confirming.partition} · walltime ${confirming.walltime} · GPU: ${
-                        confirming.gres && confirming.gres.trim() ? confirming.gres : "no GPU requested"
-                      }`}
+                      details={submissionSummary(confirming)}
                       command={{ state: "ready", text: confirming.script }}
                       commandLabel="Job script"
                       confirmLabel="Submit job"

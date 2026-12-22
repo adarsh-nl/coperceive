@@ -40,7 +40,7 @@ const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { default: NewEvaluation } = await import("./NewEvaluation.tsx");
 const { emptyProfile } = await import("./hpc.ts");
-const { emptyEnvironmentOverride } = await import("./runPlan.ts");
+const { emptyEnvironmentOverride, submissionSummary } = await import("./runPlan.ts");
 import type { ServerEntry } from "./hpc.ts";
 import type { JobSubmitOutcome, PipelineEntry, RunPlan, SubmissionPreview } from "./runPlan.ts";
 
@@ -260,6 +260,8 @@ test("the job is submitted only from the dialog, with the hash of the script the
       "On Cluster A, this sends the script below to the scheduler as one batch job named coperceive-run-plan-1.",
     );
     assert.match(shown.textContent ?? "", /Partition gpu-a · walltime 00:20:00 · GPU: no GPU requested/);
+    // The dialog shows the same line as the preview above the script: one helper writes both.
+    assert.ok((shown.textContent ?? "").includes(submissionSummary(first)), "the dialog's line is the preview's summary line");
     assert.equal(document.activeElement?.textContent, "Cancel");
     assert.deepEqual(submits(), [], "opening the dialog submits nothing");
 
@@ -294,7 +296,7 @@ test("the job is submitted only from the dialog, with the hash of the script the
     assert.deepEqual(submits()[0].args, {
       profileId: "server-1",
       planId: "plan-1",
-      options: { walltime: "00:20:00", cpus_per_task: null, account: null, qos: null, gres: "" },
+      options: { walltime: "00:20:00", cpus_per_task: null, account: null, qos: null, gres: "", constraint: null },
       previewHash: second.preview_hash,
       confirmed: true,
     });
