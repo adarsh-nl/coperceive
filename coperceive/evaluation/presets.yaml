@@ -7,10 +7,11 @@
 # `title`, `summary`, `sources` and `deviations` are not hashed and may be corrected.
 #
 # `config` states every key of the evaluation config (docs/spec/predictions.md, Evaluation
-# config). `requirements` are declared, not checked by the evaluator; null means "not declared".
-# Their values are labels, hashed and so locked: a later check maps a run's metadata onto them
-# and never renames them. What happens to the hashes when the evaluation config gains a key is
-# a rule of docs/adr/0025-evaluation-presets.md (Consequences).
+# config). `requirements` are declared, not enforced by the evaluator; null means "not declared".
+# Their values are labels, hashed and so locked: `eval run --preset` maps a run's metadata onto
+# them (coperceive/evaluation/requirements.py), reports each as matches, contradicts or not
+# reported, and never renames them. What happens to the hashes when the evaluation config gains
+# a key is a rule of docs/adr/0025-evaluation-presets.md (Consequences).
 # `sources` gives, for every config key and every declared requirement, a `source` (a file of
 # this repository with a section or symbol, or a paper section the docs already cite), an
 # `unverified` note that says what would settle the value, or both.

@@ -11,7 +11,10 @@ The record is written on failure as well, so an older record never outlives a re
 With an evaluation preset (``--preset``) the config is the preset's, whatever ``run.json``
 recorded, and the preset's id and hash are written beside the config, never inside it: as
 ``preset`` in ``evaluation.json`` and in every ``metrics.json``. Without one, ``preset`` is
-``null``; a config that happens to equal a preset's is not attributed to it.
+``null``; a config that happens to equal a preset's is not attributed to it. The preset's
+declared requirements are set against what ``run.json`` records, and the results are written
+beside ``preset`` as ``preset_requirements`` (:mod:`coperceive.evaluation.requirements`),
+also in the ``failed`` record of a run that strict mode refused for contradicting one.
 """
 
 from __future__ import annotations
@@ -38,6 +41,13 @@ from coperceive.evaluation.predictions import (
 )
 from coperceive.evaluation.presets import EvalPreset, get_preset
 from coperceive.evaluation.report import config_protocol_label
+from coperceive.evaluation.requirements import (
+    REQUIREMENTS_KEY,
+    RequirementError,
+    RequirementResult,
+    check_requirements,
+    refuse_contradictions,
+)
 
 EVALUATION_FILE = "evaluation.json"
 RECORD_FORMAT = "coperceive-evaluation"
@@ -46,12 +56,14 @@ RECORD_FORMAT_VERSION = 1
 
 @dataclass(frozen=True)
 class Scoring:
-    """What :func:`score_run` did: the report, the config it scored under, and the
-    evaluation preset that config came from (``None`` for a config that is not a preset's)."""
+    """What :func:`score_run` did: the report, the config it scored under, the evaluation
+    preset that config came from (``None`` for a config that is not a preset's), and one
+    result per requirement that preset declares."""
 
     report: RunReport
     config: EvalConfig
     preset: EvalPreset | None = None
+    requirements: tuple[RequirementResult, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -91,6 +103,8 @@ def resolve_scoring(
     *,
     predictions_root: Path | None = None,
     run_id: str | None = None,
+    preset_flag: str = "--preset",
+    config_flag: str = "--config",
 ) -> tuple[EvalConfig, EvalPreset | None]:
     """The config ``eval run`` would use, and the evaluation preset it came from, if any.
 
@@ -99,7 +113,9 @@ def resolve_scoring(
     preset is an explicit choice. ``--protocol`` and ``--config`` may repeat what the preset
     locks; one that says something else is refused, with what to do about it. A config file
     is compared as resolved, on every key: a key it does not state takes its default, so a
-    partial file agrees with a preset only where the defaults agree too.
+    partial file agrees with a preset only where the defaults agree too. ``preset_flag`` and
+    ``config_flag`` are the names the caller's command gives the two options (``model run``
+    says ``--eval-preset`` and ``--eval-config``), so a refusal names flags the user typed.
     """
     if preset_id is None:
         config = resolve_config(
@@ -118,7 +134,7 @@ def resolve_scoring(
             raise ConfigError(
                 f"--protocol {protocol} means {_pairs(scopes)}, but evaluation preset "
                 f"{preset.id!r} locks {_pairs({key: locked[key] for key in scopes})}. Drop "
-                "--protocol to score under the preset, or drop --preset to score under "
+                f"--protocol to score under the preset, or drop {preset_flag} to score under "
                 f"--protocol {protocol}."
             )
     if config_path is not None:
@@ -128,9 +144,9 @@ def resolve_scoring(
             raise ConfigError(
                 f"{config_path} resolves to {_pairs(differing)} (a key the file does not state "
                 f"takes its default), but evaluation preset {preset.id!r} locks "
-                f"{_pairs({key: locked[key] for key in differing})}. Drop --config to score "
-                "under the preset, or drop --preset to score under your own config (the result "
-                "is then recorded without an evaluation preset)."
+                f"{_pairs({key: locked[key] for key in differing})}. Drop {config_flag} to "
+                f"score under the preset, or drop {preset_flag} to score under your own config "
+                "(the result is then recorded without an evaluation preset)."
             )
     return preset.config, preset
 
@@ -157,19 +173,29 @@ def score_run(
     created_utc: str,
     command: str,
     preset: str | None = None,
+    strict_requirements: bool = False,
 ) -> Scoring:
     """Evaluate ``run_id`` and write its ``evaluation.json``.
 
     ``preset`` is the id of a built-in evaluation preset (``eval run --preset``); see
-    :func:`resolve_scoring`. A user error (bad config, unknown preset, no ``run.json``, ...)
-    is written into the record as ``status: failed`` when the run directory exists, then
-    raised unchanged.
+    :func:`resolve_scoring`. Its declared requirements are set against ``run.json`` before
+    anything is scored; with ``strict_requirements`` a contradicted one stops the scoring.
+    A user error (bad config, unknown preset, a contradiction in strict mode, no
+    ``run.json``, ...) is written into the record as ``status: failed`` when the run
+    directory exists, then raised unchanged. The record of a strict refusal keeps the
+    requirement results, so the report the user asked strictness for is not lost; its
+    ``preset`` stays ``null`` like every failed record's, since nothing was scored under it.
     """
     check_run_id(run_id)
+    requirements: tuple[RequirementResult, ...] = ()
     try:
         config, chosen = resolve_scoring(
             config_path, protocol, preset, predictions_root=predictions_root, run_id=run_id
         )
+        if chosen is not None:
+            requirements = check_requirements(chosen, read_run_meta(predictions_root, run_id))
+            if strict_requirements:
+                refuse_contradictions(chosen, run_id, requirements)
         report = evaluate_run(
             scenes_root,
             predictions_root,
@@ -190,6 +216,7 @@ def score_run(
                 created_utc=created_utc,
                 config=None,
                 preset=None,
+                requirements=exc.results if isinstance(exc, RequirementError) else None,
                 config_path=config_path,
                 report=None,
                 error=str(exc),
@@ -205,12 +232,23 @@ def score_run(
             created_utc=created_utc,
             config=config,
             preset=chosen,
+            requirements=None if chosen is None else requirements,
             config_path=config_path,
             report=report,
             error=None,
         ),
     )
-    return Scoring(report=report, config=config, preset=chosen)
+    return Scoring(report=report, config=config, preset=chosen, requirements=requirements)
+
+
+def discard_record(predictions_root: Path, run_id: str) -> None:
+    """Remove the run's ``evaluation.json``, if it has one.
+
+    For a caller that scores the run again through ``evaluate_run`` and writes no record of
+    its own (the robustness sweep without ``--preset``): the record of an earlier scoring
+    would otherwise describe ``metrics.json`` files it did not write.
+    """
+    (predictions_root / check_run_id(run_id) / EVALUATION_FILE).unlink(missing_ok=True)
 
 
 def read_record(predictions_root: Path, run_id: str) -> dict[str, object] | None:
@@ -229,6 +267,7 @@ def _record(
     created_utc: str,
     config: EvalConfig | None,
     preset: EvalPreset | None,
+    requirements: Sequence[RequirementResult] | None,
     config_path: Path | None,
     report: RunReport | None,
     error: str | None,
@@ -242,7 +281,7 @@ def _record(
     file_digest = None
     if config_path is not None and config_path.is_file():
         file_digest = hashlib.sha256(config_path.read_bytes()).hexdigest()
-    return {
+    record: dict[str, object] = {
         "format": RECORD_FORMAT,
         "format_version": RECORD_FORMAT_VERSION,
         "run_id": run_id,
@@ -262,6 +301,11 @@ def _record(
         "skipped": [] if report is None else list(report.skipped),
         "errors": [] if report is None else list(report.errors),
     }
+    if requirements is not None:
+        # Only for a run set against a preset (scored under it, or refused by strict mode):
+        # a record of a run scored without one is written as before.
+        record[REQUIREMENTS_KEY] = [item.to_json() for item in requirements]
+    return record
 
 
 def _write_record(predictions_root: Path, run_id: str, record: dict[str, object]) -> None:
@@ -279,6 +323,7 @@ __all__ = [
     "RECORD_FORMAT_VERSION",
     "Scoring",
     "config_sha256",
+    "discard_record",
     "read_record",
     "recorded_protocol",
     "resolve_config",

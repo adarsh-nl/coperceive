@@ -15,9 +15,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::hpc::{EnvironmentKind, JobState, ServerProfile};
 use crate::run_plan::{
-    environment_lines, model_run_output_checks, quoted_command_with, strip_output_dir,
-    validate_plan_id, validate_plugin_python, verify_plan_inputs, RunPlan, EVAL_PROTOCOLS,
-    PLUGIN_PYTHON_FLAG, WORK_IN_SCRATCH,
+    environment_lines, model_run_output_checks, quoted_command_with, requested_eval_preset,
+    strip_output_dir, validate_plan_id, validate_plugin_python, verify_plan_inputs, RunPlan,
+    EVAL_PROTOCOLS, PLUGIN_PYTHON_FLAG, WORK_IN_SCRATCH,
 };
 use crate::slurm_adapter::{RemoteRunner, map_slurm_state};
 use crate::ssh::shell_quote;
@@ -209,6 +209,15 @@ pub fn render_run_script(
     {
         return Err(
             "This saved plan records an unknown AP protocol. Rebuild this plan before submitting."
+                .to_string(),
+        );
+    }
+    // A saved plan's evaluation preset is checked again: the shape of a preset id, on a
+    // plan that scores its run. A plan edited by hand cannot put another word in the job.
+    if requested_eval_preset(&plan.eval_preset, plan.pipeline.source == "builtin" && plan.evaluate).is_err() {
+        return Err(
+            "This saved plan records an evaluation preset that is not a preset id, or records \
+             one for a run that is not scored. Rebuild this plan before submitting."
                 .to_string(),
         );
     }
@@ -819,6 +828,11 @@ fn evaluate_lines(plan: &RunPlan, wrap: &dyn Fn(String) -> String) -> Result<Vec
     if plan.eval_protocol.trim() == "legacy" {
         words.extend(["--protocol".to_string(), "legacy".to_string()]);
     }
+    // The evaluation preset, last, as the CLI's scoring line ends with `--preset <id>`
+    // (`coperceive/models/slurm.py` `evaluate_lines`). render_run_script checked the id.
+    if !plan.eval_preset.trim().is_empty() {
+        words.extend(["--preset".to_string(), plan.eval_preset.trim().to_string()]);
+    }
     let score = wrap(quoted_command_with(&words, &[("--predictions", "\"$OUT_DIR\"")]));
     let run_json = format!("\"$OUT_DIR/{}/run.json\"", plan.id);
     Ok(vec![
@@ -1176,6 +1190,7 @@ mod tests {
             ckpt_root: crate::run_plan::PlanArtifact::default(),
             model_options: Vec::new(),
             eval_protocol: "default".to_string(),
+            eval_preset: String::new(),
             plugin_python: String::new(),
             work_dir: String::new(),
             evaluate: false,
@@ -1516,6 +1531,48 @@ mod tests {
         let legacy = render_run_script(&profile, &plan, &SubmitOptions::default()).expect("legacy");
         let score = legacy.script.lines().find(|line| line.contains(" eval run ")).unwrap();
         assert!(score.ends_with("--predictions \"$OUT_DIR\" --protocol legacy"), "{score}");
+    }
+
+    #[test]
+    fn a_plan_with_an_evaluation_preset_scores_under_it_and_changes_nothing_else() {
+        let profile = profile("ps");
+        let mut plan = builtin_plan(&profile);
+        plan.evaluate = true;
+        let scored = render_run_script(&profile, &plan, &SubmitOptions::default()).expect("scored").script;
+        plan.eval_preset = "griffin-25m-acceptance-iou-v1".to_string();
+        let preset = render_run_script(&profile, &plan, &SubmitOptions::default()).expect("preset").script;
+        // One line differs, by exactly ` --preset <id>` at its end.
+        let differing: Vec<(&str, &str)> =
+            scored.lines().zip(preset.lines()).filter(|(before, after)| before != after).collect();
+        assert_eq!(scored.lines().count(), preset.lines().count());
+        assert_eq!(differing.len(), 1, "{differing:?}");
+        let (before, after) = differing[0];
+        assert!(before.contains(" eval run "), "{before}");
+        assert_eq!(after, format!("{before} --preset griffin-25m-acceptance-iou-v1"));
+        // With a legacy protocol the preset comes after it, as on the CLI's line.
+        plan.eval_protocol = "legacy".to_string();
+        plan.argv.extend(["--protocol".to_string(), "legacy".to_string()]);
+        plan.eval_preset = "coperceive-legacy-v1".to_string();
+        let legacy = render_run_script(&profile, &plan, &SubmitOptions::default()).expect("legacy").script;
+        let score = legacy.lines().find(|line| line.contains(" eval run ")).unwrap();
+        assert!(
+            score.ends_with("--predictions \"$OUT_DIR\" --protocol legacy --preset coperceive-legacy-v1"),
+            "{score}"
+        );
+    }
+
+    #[test]
+    fn a_saved_plan_with_a_bad_evaluation_preset_is_refused_before_the_preview() {
+        let profile = profile("ps");
+        // Not the shape of an id (a hand-edited plan), and an id on a plan that is not scored.
+        for (preset, evaluate) in [("x; touch /tmp/y", true), ("$(id)-v1", true), ("coperceive-default-v1", false)] {
+            let mut plan = builtin_plan(&profile);
+            plan.evaluate = evaluate;
+            plan.eval_preset = preset.to_string();
+            let error = render_run_script(&profile, &plan, &SubmitOptions::default()).expect_err(preset);
+            assert!(error.contains("evaluation preset"), "{preset}: {error}");
+            assert!(error.contains("Rebuild this plan"), "{preset}: {error}");
+        }
     }
 
     #[test]
