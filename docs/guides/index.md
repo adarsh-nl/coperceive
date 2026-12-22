@@ -10,3 +10,4 @@ Short task pages. Each one links to the longer note that already lived in the re
 - [Agent disagreement](agent-disagreement.md)
 - [Run a model](run-a-model.md)
 - [Result bundles](bundles.md)
+- [Search scenes](search-scenes.md)

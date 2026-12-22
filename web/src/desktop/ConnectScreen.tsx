@@ -20,6 +20,7 @@ import {
   type ImportImages,
 } from "./local";
 import type { ConnectionSession } from "./types";
+import { goToViewLocation, type ViewLocation } from "../viewer/viewLocation";
 import { BrandWordmark } from "./Brand";
 import IdentifierInput from "./IdentifierInput";
 import HpcWorkspace, { type ActiveDatasetPayload, type WorkspaceTab } from "./HpcWorkspace";
@@ -447,7 +448,7 @@ export default function ConnectScreen({ onConnected }: ConnectScreenProps) {
     }
   };
 
-  const handleConnectLocal = async (targetRoot?: string, startFresh = false) => {
+  const handleConnectLocal = async (targetRoot?: string, startFresh = false, viewLocation?: ViewLocation) => {
     const rootToUse = targetRoot || dataRoot;
     if (!rootToUse) {
       setError("Please select a dataset folder first.");
@@ -469,11 +470,15 @@ export default function ConnectScreen({ onConnected }: ConnectScreenProps) {
         type: "local",
         dataRoot: rootToUse,
         startFresh,
+        viewLocation,
       });
       clearInterval(timer);
       setBusy(false);
       setStatus("");
       onConnected(session);
+      // The desktop shell opened the viewer window at the place; this window's own viewer
+      // (the only one in a browser) follows it through the hash.
+      if (viewLocation) goToViewLocation(viewLocation);
     } catch (err: unknown) {
       clearInterval(timer);
       setBusy(false);
@@ -898,7 +903,7 @@ export default function ConnectScreen({ onConnected }: ConnectScreenProps) {
           <div className="tab-panel" hidden={activeTab !== "library"}>
             <LibraryScreen
               key={libraryKey}
-              onOpenScene={(scenePath) => void handleConnectLocal(scenePath)}
+              onOpenScene={(scenePath, viewLocation) => void handleConnectLocal(scenePath, false, viewLocation)}
               onNavigateGetData={(datasetId, presetId) => {
                 setGetDataTarget(datasetId ? { datasetId, presetId } : null);
                 setActiveTab("get_data");

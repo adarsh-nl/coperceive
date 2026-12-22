@@ -78,6 +78,7 @@ nav:
       - Agent disagreement: guides/agent-disagreement.md
       - Run a model: guides/run-a-model.md
       - Result bundles: guides/bundles.md
+      - Search scenes: guides/search-scenes.md
       - Longer notes:
           - Viewer: viewer.md
           - Validate: validate.md
@@ -140,3 +141,4 @@ nav:
           - Reproducibility capsule (proposed): adr/0024-reproducibility-capsule.md
           - Evaluation presets (proposed): adr/0025-evaluation-presets.md
           - Fault spec version 2 (proposed): adr/0026-fault-spec-v2.md
+          - Plan parity, own resources and module lines (proposed): adr/0027-plan-parity-own-resources-and-module-lines.md

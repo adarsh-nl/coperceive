@@ -499,6 +499,75 @@ const SLURM_ACCOUNT_CHARS: &str =
 const SLURM_GRES_CHARS: &str =
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:.,-";
 
+/// The forms a run's own GPU request may take. The same sentence as `GRES_ALLOWED` in
+/// coperceive/models/slurm.py; tests/fixtures/slurm_resources/vectors.json holds both
+/// sentences and the cases both test suites read.
+pub const GRES_ALLOWED: &str = "Use gpu:<count> or gpu:<type>:<count>, for example gpu:1 or \
+    gpu:typea:1. A type is up to 64 letters, digits, '_', '.' or '-', starting with a letter or \
+    digit; a count is 1 to 999.";
+/// The forms a run's own node feature constraint may take (`CONSTRAINT_ALLOWED` in
+/// coperceive/models/slurm.py).
+pub const CONSTRAINT_ALLOWED: &str = "Use node feature names joined by '&' (all of them) or by \
+    '|' (any of them), not both, for example feata|featb. A name is up to 64 letters, digits, \
+    '_', '.' or '-', starting with a letter or digit; at most 16 names.";
+
+/// A GPU type or node feature name: 1 to 64 ASCII letters, digits, `_`, `.` or `-`,
+/// starting with a letter or digit. One length for both kinds of name.
+fn is_resource_name(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|&byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+}
+
+/// A GPU count: 1 to 999, written without a leading zero.
+fn is_gres_count(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    (1..=3).contains(&bytes.len()) && bytes[0] != b'0' && bytes.iter().all(u8::is_ascii_digit)
+}
+
+/// A run's own GPU request, before it is written as `#SBATCH --gres=<value>`: `gpu:<count>`
+/// or `gpu:<type>:<count>` and nothing else. An `#SBATCH` line honours no quoting, so any
+/// other text is refused, never quoted. The rule of `validate_gres` in
+/// coperceive/models/slurm.py.
+pub fn validate_gres_override(value: &str) -> Result<&str, String> {
+    let parts: Vec<&str> = value.split(':').collect();
+    let ok = match parts.as_slice() {
+        ["gpu", count] => is_gres_count(count),
+        ["gpu", kind, count] => is_resource_name(kind) && is_gres_count(count),
+        _ => false,
+    };
+    if ok {
+        Ok(value)
+    } else {
+        Err(format!(
+            "The GPU request {value:?} is not one coperceive writes into a job script. \
+             {GRES_ALLOWED} Nothing was submitted."
+        ))
+    }
+}
+
+/// A run's own node features, before they are written as `#SBATCH --constraint="<value>"`:
+/// feature names joined by `&` or by `|`, never both. The rule of `validate_constraint` in
+/// coperceive/models/slurm.py.
+pub fn validate_constraint_override(value: &str) -> Result<&str, String> {
+    let joined_by = |separator: char| {
+        let names: Vec<&str> = value.split(separator).collect();
+        names.len() <= 16 && names.iter().all(|name| is_resource_name(name))
+    };
+    if joined_by('&') || joined_by('|') {
+        Ok(value)
+    } else {
+        Err(format!(
+            "The node feature constraint {value:?} is not one coperceive writes into a job \
+             script. {CONSTRAINT_ALLOWED} Nothing was submitted."
+        ))
+    }
+}
+
 fn validate_token(field: &str, text: &str, allowed: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err(format!("defaults.{field} must not be empty."));
@@ -1381,5 +1450,63 @@ mod tests {
             typed.ssh_target().expect("target"),
             "first-last@login-01.cluster-a.example.org"
         );
+    }
+
+    /// The cases tests/test_slurm_resources.py reads too: both sides accept and refuse
+    /// the same values.
+    const SLURM_RESOURCE_VECTORS: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/fixtures/slurm_resources/vectors.json"
+    ));
+
+    #[test]
+    fn a_runs_own_gpu_request_and_constraint_follow_the_shared_vectors() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(SLURM_RESOURCE_VECTORS).expect("vectors.json");
+        assert_eq!(vectors["allowed"]["gres"], GRES_ALLOWED);
+        assert_eq!(vectors["allowed"]["constraint"], CONSTRAINT_ALLOWED);
+        type Check = fn(&str) -> Result<&str, String>;
+        for (key, check, allowed) in [
+            ("gres", validate_gres_override as Check, GRES_ALLOWED),
+            ("constraint", validate_constraint_override as Check, CONSTRAINT_ALLOWED),
+        ] {
+            let valid = vectors[key]["valid"].as_array().expect("valid cases");
+            let invalid = vectors[key]["invalid"].as_array().expect("invalid cases");
+            assert!(!valid.is_empty() && !invalid.is_empty(), "{key}");
+            for value in valid {
+                let value = value.as_str().expect("a string");
+                assert_eq!(check(value), Ok(value), "{key}: {value:?}");
+            }
+            for case in invalid {
+                let value = case["value"].as_str().expect("a string");
+                let error = match check(value) {
+                    Ok(taken) => panic!("{key}: {taken:?} was accepted ({})", case["why"]),
+                    Err(error) => error,
+                };
+                // What is allowed, and that nothing reached the scheduler.
+                assert!(error.contains(allowed), "{key}: {value:?}: {error}");
+                assert!(error.ends_with("Nothing was submitted."), "{key}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_shared_vectors_cover_the_shell_matrix() {
+        // Spaces, both quote kinds, `$`, backticks, a leading `-`, newlines and non-ASCII.
+        let vectors: serde_json::Value =
+            serde_json::from_str(SLURM_RESOURCE_VECTORS).expect("vectors.json");
+        for key in ["gres", "constraint"] {
+            let values: Vec<&str> = vectors[key]["invalid"]
+                .as_array()
+                .expect("invalid cases")
+                .iter()
+                .map(|case| case["value"].as_str().expect("a string"))
+                .collect();
+            for needle in [" ", "'", "\"", "$", "`", "\n"] {
+                assert!(values.iter().any(|value| value.contains(needle)), "{key}: {needle:?}");
+            }
+            assert!(values.iter().any(|value| value.starts_with('-')), "{key}: leading -");
+            assert!(values.iter().any(|value| !value.is_ascii()), "{key}: non-ASCII");
+        }
     }
 }
