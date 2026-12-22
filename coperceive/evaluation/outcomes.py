@@ -456,7 +456,8 @@ def load_run_records(
             records.extend(records_from_rows(None, rows, run_id=run_id, scene_id=scene_dir.name))
             origins.append("unavailable")
             continue
-        scene = read_scene(scene_dir)
+        # Poses and boxes are all a record needs: the point sweeps stay on disk.
+        scene = read_scene(scene_dir, points=False)
         records.extend(records_from_rows(scene, rows, run_id=run_id, scene_id=scene.scene_id))
         origins.append("scene")
     if not from_scores:
