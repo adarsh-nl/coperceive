@@ -47,6 +47,8 @@ from coperceive.models.slurm import (
     SlurmError,
     plan_sbatch,
     submit,
+    validate_constraint,
+    validate_gres,
     validate_partition,
     write_plan_files,
 )
@@ -215,6 +217,24 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         "--slurm-partition",
         default=None,
         help="Slurm partition for --slurm; defaults to $COPERCEIVE_SLURM_PARTITION.",
+    )
+    run.add_argument(
+        "--slurm-gres",
+        default=None,
+        help=(
+            "GPU request for --slurm, written as #SBATCH --gres: gpu:<count> or "
+            "gpu:<type>:<count>, for example gpu:typea:1. Defaults to $COPERCEIVE_SLURM_GRES, "
+            "then to gpu:1 when the model's manifest says gpu: true."
+        ),
+    )
+    run.add_argument(
+        "--slurm-constraint",
+        default=None,
+        help=(
+            "Node features for --slurm, written as #SBATCH --constraint: feature names joined "
+            "by '&' (all) or by '|' (any), for example 'feata|featb'. Defaults to "
+            "$COPERCEIVE_SLURM_CONSTRAINT, then to the manifest's resources.slurm_constraint."
+        ),
     )
     run.add_argument("--slurm-logs", default=None, help="Slurm log directory; default ~/logs.")
     run.add_argument(
@@ -640,8 +660,16 @@ def _emit_slurm(
             "Choose a Slurm partition with --slurm-partition (or set "
             "COPERCEIVE_SLURM_PARTITION). Coperceive never guesses a site partition."
         )
+    gres, gres_source = _slurm_override(args.slurm_gres, "--slurm-gres", "COPERCEIVE_SLURM_GRES")
+    constraint, constraint_source = _slurm_override(
+        args.slurm_constraint, "--slurm-constraint", "COPERCEIVE_SLURM_CONSTRAINT"
+    )
     try:
         partition = validate_partition(partition)
+        if gres is not None:
+            gres = validate_gres(gres, gres_source)
+        if constraint is not None:
+            constraint = validate_constraint(constraint, constraint_source)
     except SlurmError as error:
         raise BatchError(str(error)) from error
     plan = plan_sbatch(
@@ -657,6 +685,8 @@ def _emit_slurm(
         results_dir=Path(args.slurm_results) if args.slurm_results else home / "results",
         partition=partition,
         scratch_template=scratch_template,
+        gres=gres,
+        constraint=constraint,
     )
     files = write_plan_files(plan, out, str(args.run_id))
     path = files.script
@@ -666,9 +696,27 @@ def _emit_slurm(
     elif files.job_spec_note:
         print(files.job_spec_note)
     print(f"--time from {plan.estimate_source}")
+    # Said only for a value this run set itself; the manifest's values need no note.
+    if gres is not None:
+        print(f"--gres from {gres_source}")
+    if constraint is not None:
+        print(f"--constraint from {constraint_source}")
     print(plan.script, end="")
     if args.submit:
         print(f"job {submit(path)}")
+
+
+def _slurm_override(flag_value: str | None, flag: str, variable: str) -> tuple[str | None, str]:
+    """A run's own Slurm value and where it came from: the flag, else the environment
+    variable (as ``--slurm-partition`` and ``COPERCEIVE_SLURM_PARTITION``), else none. Outer
+    whitespace is dropped, as for the partition, and a flag or variable that is then empty
+    counts as not given, so the manifest's value stays (a blank Node features field in the
+    desktop app means the same). The value that remains is validated as it is."""
+    for given, source in ((flag_value, flag), (os.environ.get(variable), variable)):
+        value = (given or "").strip()
+        if value:
+            return value, source
+    return None, flag
 
 
 def _run_options(args: argparse.Namespace) -> RunOptions:

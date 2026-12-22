@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import struct
 
+import pytest
 from coperceive.diagnostics import shared_objects
 from coperceive.model import (
     SCHEMA_VERSION,
@@ -18,6 +19,14 @@ from coperceive.model import (
     StampedPose,
 )
 from coperceive.se3 import SE3
+
+
+@pytest.fixture(autouse=True)
+def no_slurm_resource_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``model run --slurm`` reads these two variables. A value in the shell that runs the
+    tests must not change the job scripts the tests compare."""
+    monkeypatch.delenv("COPERCEIVE_SLURM_GRES", raising=False)
+    monkeypatch.delenv("COPERCEIVE_SLURM_CONSTRAINT", raising=False)
 
 
 def sample_scene() -> Scene:

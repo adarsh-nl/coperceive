@@ -24,6 +24,12 @@ mkdir -p -m 0700 -- "$SCRATCH_DIR/work"
 OUT_DIR="/home/tester/results/runs/plan-1790000000-aabbccddeeff"
 mkdir -p -m 0700 -- "$OUT_DIR"
 
+# 'module' is a shell function: a batch shell has it only when the submitting shell
+# exported it or a start-up file defines it. Without it the loads below cannot work.
+if ! command -v module >/dev/null 2>&1; then
+  echo "coperceive: this script loads environment modules, but its shell has no 'module' command. Nothing was run. Submit it again from a login shell (bash -l), by hand or by running coperceive there. If the desktop app submitted it, or the login shell has no 'module' either, ask the cluster's administrators how batch shells get 'module'." >&2
+  exit 1
+fi
 module purge
 module load python/3.9.18
 module load nvidia/cuda-11.8

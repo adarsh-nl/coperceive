@@ -4,6 +4,8 @@
  * Process, SSH, and Slurm logic live in Rust; TypeScript holds thin bindings.
  */
 
+import type { ViewLocation } from "../viewer/viewLocation";
+
 export type TargetType = "local" | "ssh";
 
 export type TargetState =
@@ -50,6 +52,8 @@ export interface LocalConnectOptions {
   readonly dataRoot: string;
   readonly pythonBinary?: string;
   readonly startFresh?: boolean;
+  /** Where the viewer opens: a sample time, a prediction run, its output (viewer/viewLocation.ts). */
+  readonly viewLocation?: ViewLocation;
 }
 
 export interface SshConnectOptions {
