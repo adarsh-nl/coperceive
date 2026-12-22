@@ -6,7 +6,10 @@ Proposed on 2026-12-22 for v0.1.4 (F3). Audited on `release/v0.1.4` at `fb530b88
 
 A failing Windows smoke run's evidence artifact previously included the local server's token file (2026-12-05). Workflow artifacts on a public repository are downloadable, so every evidence upload must be constrained by an explicit allow-list and scanned before upload so no secret, key, token, or oversized file can ever be uploaded.
 
-## Audit of every `actions/upload-artifact` in `.github/workflows/ci.yml`
+## Audit of every `actions/upload-artifact` in `.github/workflows/ci.yml`, `viewer-bench.yml`, and `release.yml`
+
+- **`.github/workflows/viewer-bench.yml:82`** (`bench`, `if: always()`, `viewer-bench-${{ runner.os }}`): uploads `viewer-bench.json`, `viewer-bench.table`, `viewer-bench.stdout`. Covered by F3 staging + scanner.
+- **`.github/workflows/release.yml:178, 329, 468, 561`**: build-asset uploads (installers, updater tarballs, and legitimate `.sig` signature files). Intentionally left untouched by the evidence scanner because `.sig` is in the evidence deny-list.
 
 | # | `ci.yml` line | Job | Artifact name | Current `path:` | `if:` | Can include secrets? |
 |---|---|---|---|---|---|---|
@@ -41,7 +44,7 @@ A failing Windows smoke run's evidence artifact previously included the local se
    - Runs as its own step with `if: always()` immediately before every evidence `actions/upload-artifact` step.
    - Fails non-zero if the folder contains:
      - any forbidden filename (`token-*.txt`, `token.txt`, `*.key`, `*.pem`, `id_rsa*`, `id_ed25519*`, `servers.json`, `state.json`, `*marker*.txt`, `ctrl_info.txt`);
-     - any file matching secret content patterns (app 32/64-hex token patterns, `-----BEGIN `, GitHub token prefixes `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`, `Authorization: Bearer <non-redacted>`);
+     - any file matching context-aware secret content patterns (`-----BEGIN ... PRIVATE KEY-----`, GitHub token prefixes `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`, `Authorization: Bearer <non-redacted>`, and context-matched `token`/`ctrl_secret`/`auth_secret` hex values — avoiding false positives on ordinary SHA-256 digests);
      - any file larger than 50 MB (52,428,800 bytes);
      - any symlink or file outside the `evidence/` root.
    - Prints ONLY the offending path and rule name — **never the matched secret value**.
