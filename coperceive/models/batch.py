@@ -62,7 +62,7 @@ from coperceive.models.spec import (
     manifest_sha256,
     select_model,
 )
-from coperceive.robustness.apply import export_perturbed_inputs
+from coperceive.robustness.apply import check_agents, export_perturbed_inputs
 from coperceive.robustness.spec import PerturbationSpec
 from coperceive.store import read_scene
 from coperceive.viewdata import pose_times, scene_directories
@@ -311,6 +311,33 @@ def _write_perturbation(directory: Path, spec: PerturbationSpec) -> None:
     )
 
 
+def _check_fault_agents(
+    directories: Mapping[str, Path],
+    selected: Sequence[str],
+    spec: ModelSpec,
+    options: RunOptions,
+    run_dir: Path,
+) -> None:
+    """Refuse a per-agent fault block that a scene of this run cannot honour.
+
+    Called before anything is written or started, for every selected scene that will run,
+    so a wrong agent or sensor id never leaves a run with some scenes done. The scenes are
+    read without their sweeps.
+    """
+    perturbation = options.perturbation
+    if perturbation is None or not perturbation.agents:
+        return
+    for scene_id in selected:
+        if (run_dir / scene_id / BOXES_FILE).is_file() and not options.force:
+            continue
+        scene = read_scene(directories[scene_id], points=False)
+        agent_ids = select_agents(scene, spec, options.agent_ids)
+        if agent_ids or scene.agents:
+            # The ego rule of the run itself: the first selected agent, else the scene's first.
+            ego = agent_ids[0] if agent_ids else scene.agents[0].agent_id
+            check_agents(scene, perturbation, ego)
+
+
 def select_agents(
     scene: Scene, spec: ModelSpec, requested: Sequence[str] | None
 ) -> tuple[str, ...]:
@@ -456,6 +483,7 @@ def run_batch(
         if scene_id not in directories:
             raise BatchError(f"no scene directory {scene_id!r} under {scenes_root}")
 
+    _check_fault_agents(directories, selected, spec, options, out_root / run_id)
     if options.perturbation is not None:
         _write_perturbation(out_root / run_id, options.perturbation)
         _write_perturbation(work_dir / "inputs", options.perturbation)

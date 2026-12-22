@@ -54,6 +54,7 @@ One UTF-8 JSON object in the run directory, written each time the run is scored 
 | `protocol` | string or null | The protocol line `eval report` prints (`docs/eval-spec.md` A.12). |
 | `ranking_scope`, `gt_scope` | string or null | The resolved config's values. |
 | `config_sha256` | string or null | SHA-256 of the resolved config as `metrics.json` writes it under `config`, serialised as JSON with sorted keys and no spaces. |
+| `preset` | object or null, optional | The evaluation preset the config came from: `{"id": "<preset id>", "sha256": "<preset hash>"}`, or null when the run was scored without `--preset` (also when scoring failed). The hash is the SHA-256 of `{"id", "config", "requirements"}` of the preset as JSON with sorted keys and no spaces ([ADR 0025](../adr/0025-evaluation-presets.md)). Absent in a record written before v0.2; a reader treats absent and null alike. Never part of `config` or `config_sha256`. |
 | `config_file`, `config_file_sha256` | string or null | The config file given (`--config`, `--eval-config`) and the SHA-256 of its bytes; null without one. |
 | `evaluated`, `skipped`, `errors` | list of string | As `eval run` prints them: scene ids, and `"<scene_id>: <message>"` lines. |
 
@@ -269,6 +270,8 @@ The spec columns above `status_at_<i>` come first and are the same for every con
 ```
 
 Threshold keys are the shortest `repr` of the float (`"0.5"`, `"2.0"`). Numbers are plain JSON numbers; absent values are `null`, never `NaN`.
+
+`coperceive eval run` and `coperceive model run --evaluate` also write an optional top-level `preset` beside `config`: the same `{"id", "sha256"}` object as in `evaluation.json`, or `null` when no evaluation preset was named. It is never inside `config`, so two scenes with equal configs still pool and a stored config still decides the protocol label. A file without the key (written before v0.2, or by a library call to `evaluate_run` that did not ask for it) records no evaluation preset. `eval report` prints `evaluation preset: <id> (sha256 <hash>)` after the `protocol:` line when every evaluated scene records the same preset, and `evaluation preset: mixed (...)` when they differ.
 
 `coperceive eval report <run_id>` prints, for a scenes root, a `protocol:` line (`docs/eval-spec.md` A.12), then a main table with one row per scene and output (`scene`, `agent`, `source`, `gt`, `predictions`, `tp`, `fp`, `miss`, `precision`, `recall`, then per threshold `mAP@<t> (BEV) all` — the pooled mean over every class with ground truth — and `mAP@<t> (BEV) model` — the pooled mean over `run.json` `categories` — then `recovered`, `lost_by_fusion`), one `all` row per output pooling its scenes, and an `all` row over everything; then, after a blank line, a per-class table (`agent`, `source`, `class`, `AP@<t> (BEV)` per threshold) with the pooled AP per class per output and for `all`. The pooled values are §Metrics "Pooled AP". `coperceive eval compare <a> <b>` prints the same tables with `b − a` deltas over the rows both runs share, `n/a` where a row is missing on one side, and a footer `rows: N shared, N only in <a>, N only in <b>`.
 
