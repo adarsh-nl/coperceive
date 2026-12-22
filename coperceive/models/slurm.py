@@ -409,7 +409,10 @@ def checkpoint_files(
     checkpoint = spec.checkpoint
     if checkpoint is None:
         return ()
-    for member in manifest.models.values():
+    # Only the models this job would start: the requested one and its dependencies. Another
+    # model of the manifest that is not run here may declare a checkpoint of its own (the
+    # OpenCOOD plugin registers one model per checkpoint family).
+    for member in model_closure(manifest, spec, options):
         if member is not spec and member.checkpoint is not None:
             raise SlurmError(
                 f"model {member.key} declares a checkpoint option, but only the requested "

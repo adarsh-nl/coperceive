@@ -13,7 +13,7 @@ coperceive model cache prune --out /path/predictions --plugin fake
 
 ## Commands
 
-- `coperceive model list` enumerates installed plugins registered under the `coperceive.models` entry-point group (`name  source  location`).
+- `coperceive model list` enumerates installed plugins registered under the `coperceive.models` entry-point group (`name  source  location`) and, indented under each, its models: the key to pass as `--model` and, where the plugin's manifest states them, the dataset the model was trained on, its fusion kind, method, modalities and title. `--json` gives the same to programs ([spec](spec/model-plugin.md#cli)).
 - `coperceive model inspect <plugin> [--manifest FILE] [--plugin-python PATH]` validates the manifest, prints it as canonical YAML, and reports the resolved interpreter path (or why it cannot be resolved) with where it came from: `interpreter_source: manifest environment.<kind>` or `interpreter_source: --plugin-python`.
 - `coperceive model check <plugin> [--manifest FILE] [--model NAME] [--keep] [--work DIR] [--raw-root DIR] [--option k=v ...]` builds a synthetic cooperative scene (vehicle and UAV, four pose times, camera PNGs and lidar sweeps as requested by the model's modalities) and verifies the ten conformance rules of [the spec](spec/model-plugin.md#conformance-coperceive-model-check):
   1. `hello` arrives first with `protocol: 1`, matching plugin name and version, every manifest model, and a 32-hex `environment.checkpoint_md5`.
@@ -274,9 +274,16 @@ over schema-1 scenes. Unlike Griffin, the checkpoint is **not pinned in the mani
 it at run time and the worker reads the checkpoint's own `config.yaml` for the architecture,
 fusion method, voxel size, anchor range, box order and score threshold.
 
+The plugin registers six LiDAR models (one trained on V2XSet, five on OPV2V; intermediate
+and early fusion). `coperceive model list` prints them with their dataset and fusion, the
+[OpenCOOD model page](models/opencood.md#registered-models) says what is and is not verified
+for each, and `--model <key>` chooses one (it is required, because there are several):
+
 ```bash
+coperceive model list
 coperceive model run opencood \
   --scenes /path/to/staged-scenes --out /path/to/predictions --run-id opencood-cobevt \
+  --model cobevt-lidar-v2xset \
   --option checkpoint=/path/to/cobevt_lidar.zip
 ```
 
@@ -289,7 +296,8 @@ coperceive model run opencood \
 - Fused rows are attributed to the first vehicle in the scene's agent order (`outputs.agent:
   vehicle`), `source: fused`, category `vehicle`; a frame whose ego has no lidar gives no
   boxes. Options: `checkpoint` (required), `checkpoint_config`/`checkpoint_weights` (when the
-  archive is ambiguous), `score_threshold`, `device`.
+  archive is ambiguous; a registered model whose archive holds two models sets them by
+  default), `score_threshold`, `device`.
 - Fusion is limited to the checkpoint environment's `COM_RANGE` and the checkpoint config's
   `max_cav`; the mapping from schema 1 (inverse ADR 0012 reflection, OpenCOOD `x_to_world`)
   is unit-tested and marked for a cluster check.
