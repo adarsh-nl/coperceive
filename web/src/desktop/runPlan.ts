@@ -483,6 +483,30 @@ export interface SubmitOptions {
   qos: string | null;
   /** "" explicitly requests no GPU; a value requests that GRES; null keeps the plan default. */
   gres?: string | null;
+  /** The run's own node features (names joined by & or |); null keeps the model's own. */
+  constraint?: string | null;
+}
+
+/** The Advanced form as the options sent for a preview and for the submission. Outer
+ * whitespace is dropped from every field here, where the text is read, as the command line
+ * does for its flags; the server validates what remains as it is. An empty node-features
+ * field is "not set": the model's own constraint, if it has one, stays. */
+export function submitOptionsFromForm(form: {
+  walltime: string;
+  cpus: string;
+  gres: string;
+  constraint: string;
+}): SubmitOptions {
+  const cpus = form.cpus.trim();
+  const constraint = form.constraint.trim();
+  return {
+    walltime: form.walltime.trim(),
+    cpus_per_task: cpus ? Number(cpus) : null,
+    account: null,
+    qos: null,
+    gres: form.gres.trim(),
+    constraint: constraint ? constraint : null,
+  };
 }
 
 /** The complete job script the user reviews before an explicit confirm. */
@@ -493,8 +517,20 @@ export interface SubmissionPreview {
   walltime: string;
   cpus_per_task: number | null;
   gres?: string | null;
+  /** The node features the script asks for (the run's own, else the model's), if any. */
+  constraint?: string | null;
   script: string;
   preview_hash: string;
+}
+
+/** The line above a generated script: what the job asks the scheduler for. */
+export function submissionSummary(
+  preview: Pick<SubmissionPreview, "partition" | "walltime" | "gres" | "constraint" | "job_name">,
+): string {
+  const gpu = preview.gres && preview.gres.trim() ? preview.gres : "no GPU requested";
+  const features =
+    preview.constraint && preview.constraint.trim() ? ` · node features: ${preview.constraint}` : "";
+  return `Partition ${preview.partition} · walltime ${preview.walltime} · GPU: ${gpu}${features} · ${preview.job_name}`;
 }
 
 /** What the scheduler answered when the user confirmed the submission. */
