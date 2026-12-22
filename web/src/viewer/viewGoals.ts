@@ -5,6 +5,9 @@ import { birdGoal, cameraGoal, chaseGoal, droneGoal, type CameraGoal, type Viewp
 /** A pose of one agent the viewer has seen, and the sample time it belongs to. */
 export type KnownPose = { pose: Pose; time_us: number };
 
+const NO_POSES: ReadonlyMap<number, Pose> = new Map();
+const NO_TIMES: ReadonlySet<number> = new Set();
+
 /**
  * Every agent pose of one scene that the viewer has loaded or drawn, by sample time.
  *
@@ -16,11 +19,31 @@ export type KnownPose = { pose: Pose; time_us: number };
 export class PoseLog {
   private sceneId = "";
   private readonly byAgent = new Map<string, Map<number, Pose>>();
+  /** The sample time of every frame recorded, whether or not an agent had a pose in it. */
+  private readonly loaded = new Set<number>();
+  private readonly listeners = new Set<() => void>();
+  private changes = 0;
+
+  /** Grows each time a new sample is recorded or the log is emptied. */
+  get version(): number {
+    return this.changes;
+  }
+
+  /** Call `listener` after each such change; the returned function stops it. */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
 
   /** Forget every pose (a new scene is loading). */
   clear(): void {
+    const hadData = this.loaded.size > 0;
     this.sceneId = "";
     this.byAgent.clear();
+    this.loaded.clear();
+    if (hadData) this.changed();
   }
 
   /** Keep each agent pose of a loaded or drawn frame. */
@@ -38,6 +61,29 @@ export class PoseLog {
       }
       poses.set(frame.time_us, agent.pose);
     }
+    if (!this.loaded.has(frame.time_us)) {
+      this.loaded.add(frame.time_us);
+      this.changed();
+    }
+  }
+
+  /**
+   * The sample times recorded for this scene. A time in this set without a pose
+   * in {@link poses} means "no pose at that sample"; a time outside it means
+   * "not loaded yet".
+   */
+  loadedTimes(sceneId: string): ReadonlySet<number> {
+    return sceneId === this.sceneId ? this.loaded : NO_TIMES;
+  }
+
+  /** Every pose recorded for one agent of this scene, by sample time. */
+  poses(sceneId: string, agentId: string): ReadonlyMap<number, Pose> {
+    return (sceneId === this.sceneId ? this.byAgent.get(agentId) : undefined) ?? NO_POSES;
+  }
+
+  private changed(): void {
+    this.changes += 1;
+    for (const listener of [...this.listeners]) listener();
   }
 
   /**
