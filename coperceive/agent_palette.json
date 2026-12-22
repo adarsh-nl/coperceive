@@ -1,0 +1,14 @@
+{
+  "type_order": ["vehicle", "uav", "infrastructure", "other"],
+  "slots": [
+    "#F0E442",
+    "#0072B2",
+    "#D55E00",
+    "#56B4E9",
+    "#E69F00",
+    "#009E73",
+    "#CC79A7",
+    "#C4C4C4"
+  ],
+  "fallback": "#6E6E6E"
+}

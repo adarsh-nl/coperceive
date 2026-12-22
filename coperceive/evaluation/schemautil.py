@@ -2,9 +2,10 @@
 """A small checker for the JSON Schemas this package commits.
 
 It covers the subset those documents use (type, enum, const, required,
-properties, additionalProperties, items, minimum, maximum, minItems) so a
-test can validate a document against the file on disk without a new
-dependency. It is not a general JSON Schema implementation.
+dependentRequired, properties, additionalProperties, minProperties, items,
+minimum, maximum, minItems) so a test can validate a document against the
+file on disk without a new dependency. It is not a general JSON Schema
+implementation.
 """
 
 from __future__ import annotations
@@ -134,6 +135,17 @@ def _check_object(
         for key in cast(list[object], required):
             if isinstance(key, str) and key not in document:
                 raise SchemaError(f"{path}: missing {key}")
+    dependent = schema.get("dependentRequired")
+    if isinstance(dependent, Mapping):
+        for present, needed in cast(Mapping[object, object], dependent).items():
+            if present not in document or not isinstance(needed, list):
+                continue
+            for key in cast(list[object], needed):
+                if isinstance(key, str) and key not in document:
+                    raise SchemaError(f"{path}: {present} needs {key}")
+    fewest = schema.get("minProperties")
+    if isinstance(fewest, int) and not isinstance(fewest, bool) and len(document) < fewest:
+        raise SchemaError(f"{path}: fewer than {fewest} properties")
     properties = schema.get("properties")
     defined: dict[str, object] = {}
     if isinstance(properties, Mapping):

@@ -401,6 +401,8 @@ class PlotRequest(BaseModel):
     format: str = "png"
     theme: str = "dark"
     color_by: str = "agent"
+    # "type" (one colour per agent type) or "agent" (one colour per agent, as in the viewer).
+    agent_colors: str = "type"
     points: bool = True
     boxes: bool = True
     map: bool = True
@@ -417,6 +419,7 @@ class OverlayRequest(BaseModel):
     format: str = "png"
     theme: str = "dark"
     color_by: str = "agent"
+    agent_colors: str = "type"
     points: bool = True
     boxes: bool = True
     box_style: str = "wire"
@@ -440,6 +443,7 @@ class PaperExportRequest(BaseModel):
     qualitative: bool = False
     allow_datasets: list[str] = Field(default_factory=list)
     frames: list[PaperFrameIn] = Field(default_factory=list)
+    agent_colors: str = "type"
 
 
 class ViewSequenceRequest(BaseModel):
@@ -883,6 +887,7 @@ def create_app(
                 hidden_classes=tuple(body.hidden_classes),
                 agents=None if body.agents is None else tuple(body.agents),
                 predictions=predictions,
+                agent_colors=body.agent_colors,
             )
         except PlotNotFound as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -914,6 +919,7 @@ def create_app(
                 box_style=body.box_style,
                 hidden_classes=tuple(body.hidden_classes),
                 agents=None if body.agents is None else tuple(body.agents),
+                agent_colors=body.agent_colors,
             )
         except PlotNotFound as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -932,6 +938,7 @@ def create_app(
                 metrics=tuple(body.metrics),
                 qualitative=body.qualitative,
                 allow_datasets=tuple(body.allow_datasets),
+                agent_colors=body.agent_colors,
             )
             frames = tuple(_paper_frame(app.state.root, item) for item in body.frames)
             predictions = app.state.predictions if isinstance(app.state.predictions, Path) else None
