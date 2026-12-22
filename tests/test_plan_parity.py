@@ -11,9 +11,11 @@ CLI-side entry must still match somewhere. The run block (``set +e``, ``model ru
 ``RC=$?``, ``set -e``, the exit echo), environment.json, the work copy and the exit with
 the run's status are checked in place on both sides, and so is the scratch setup before
 it (``set -euo pipefail``, the scratch directory, its ``mkdir``, the EXIT ``trap``, ``TMPDIR``
-and the work directory). The one line that differs by design
-in both, ``model run``, is then parsed by the real ``build_parser()`` on both sides and
-compared field by field, and the app's options go through the manifest's
+and the work directory). A job that loads no modules on either side (the case
+``no_modules``) is the one place where the module lines differ: the CLI writes its purge
+behind a test for ``module``, a ledger row, and the app writes no module line. The one line
+that differs by design in both, ``model run``, is then parsed by the real ``build_parser()``
+on both sides and compared field by field, and the app's options go through the manifest's
 ``check_options``.
 
 The ``refusals`` of cases.json are inputs the app refuses: plan_parity.rs holds the
@@ -167,6 +169,14 @@ def _cli_script(case: dict[str, Any], tmp_path: Path, *, with_ckpt_root: bool = 
         interpreter.write_text("", encoding="utf-8")
         interpreter.chmod(0o755)
         override = ["--plugin-python", str(interpreter)]
+    # The run's own GPU request and node features (the app's Advanced fields).
+    own: dict[str, str] = case.get("slurm", {})
+    resources = [
+        word
+        for flag, key in (("--slurm-gres", "gres"), ("--slurm-constraint", "constraint"))
+        if key in own
+        for word in (flag, own[key])
+    ]
     args = [
         "model",
         "run",
@@ -199,6 +209,7 @@ def _cli_script(case: dict[str, Any], tmp_path: Path, *, with_ckpt_root: bool = 
         str(_under(tmp_path, case["cli_logs"])),
         "--slurm-scratch-template",
         profile["scratch_template"],
+        *resources,
     ]
     captured = io.StringIO()
     with contextlib.redirect_stdout(captured), patched:
@@ -262,6 +273,12 @@ def _run_block(text: str, side: str) -> None:
 # The scratch steps both sides take before ``module purge``, in this order. Each side's
 # other lines there (the CLI's RUN_ID and staging folders, the app's OUT_DIR) are one-sided
 # lines of allowed_differences.json.
+#
+# A job that loads no modules has no ``module purge`` line: the CLI then writes the purge
+# behind a test for ``module`` (PURGE_IF_PRESENT, the cli-side ledger row module_purge) and
+# the app writes no module line at all. Its scratch setup ends at the PYTHONPATH export both
+# sides write next.
+PURGE_IF_PRESENT = slurm.MODULE_PURGE_IF_PRESENT[-1]
 SCRATCH_STEPS = (
     ("strict", "set -euo pipefail"),
     ("scratch", None),
@@ -274,7 +291,8 @@ SCRATCH_STEPS = (
 
 
 def _scratch_setup(text: str, side: str) -> list[tuple[str, ...]]:
-    """The scratch steps of ``text`` from ``set -euo pipefail`` to ``module purge``, with
+    """The scratch steps of ``text`` from ``set -euo pipefail`` to ``module purge`` (in a
+    job that loads no modules: to the PYTHONPATH export, see ``_setup_end``), with
     the side's scratch variable written ``<SCRATCH>``. ``set -euo pipefail`` must be the
     first command after the ``#SBATCH`` header. Up to the EXIT trap only the scratch
     assignment, its ``mkdir`` and a plain assignment of a literal word (the CLI's
@@ -284,7 +302,7 @@ def _scratch_setup(text: str, side: str) -> list[tuple[str, ...]]:
     lines there are one-sided ledger rows. A job without strict mode first runs on past a
     failed step."""
     lines = text.splitlines()
-    end = lines.index("module purge")
+    end = _setup_end(lines, side)
     commands = [line for line in lines[:end] if line.strip() and not line.startswith("#")]
     assert commands and commands[0] == "set -euo pipefail", (side, "first command", commands[:1])
     variable = ""
@@ -322,6 +340,20 @@ def _scratch_setup(text: str, side: str) -> list[tuple[str, ...]]:
 
 
 _SHARED_MKDIRS = ("<SCRATCH>", "$TMPDIR", "<SCRATCH>/work")
+
+
+def _setup_end(lines: list[str], side: str) -> int:
+    """Where the scratch setup of a script ends: its ``module purge`` line. A job that
+    loads no modules has none, and then no ``module load`` either: its setup ends at the
+    PYTHONPATH export, and the only module line before that is the CLI's guarded purge
+    (once, on the CLI's side only)."""
+    if "module purge" in lines:
+        return lines.index("module purge")
+    (end,) = [i for i, line in enumerate(lines) if line.startswith("export PYTHONPATH=")]
+    module_lines = [line for line in lines[:end] if "module" in line and not line.startswith("#")]
+    assert module_lines == ([PURGE_IF_PRESENT] if side == "cli" else []), (side, module_lines)
+    assert not any(line.startswith("module ") for line in lines), (side, "a module line")
+    return end
 
 
 def _work_copy_line(text: str) -> str:
@@ -398,17 +430,33 @@ def test_the_app_and_the_cli_write_the_same_griffin_job(name: str, tmp_path: Pat
     )
 
     # The model needs a GPU (gpu: true): both sides request exactly gpu:1 and leave the
-    # type to the manifest's --constraint, and both record environment.json with the
-    # interpreter that runs the model, after the run, in the block checked in place.
+    # type to the manifest's --constraint, unless the case sets the run's own request
+    # (`slurm`): then both write exactly that request and those node features. Both record
+    # environment.json with the interpreter that runs the model, after the run, in the
+    # block checked in place.
     python = case["python"]
+    own: dict[str, str] = case.get("slurm", {})
+    gres = [f"#SBATCH --gres={own.get('gres', 'gpu:1')}"]
+    constraints = {
+        side: re.findall(r"^#SBATCH --constraint=.*$", text, re.MULTILINE)
+        for side, text in (("cli", cli), ("app", app))
+    }
+    assert constraints["cli"] == constraints["app"], (name, constraints)
+    if "constraint" in own:
+        assert constraints["cli"] == [f'#SBATCH --constraint="{own["constraint"]}"'], name
     for side, text in (("cli", cli), ("app", app)):
-        assert re.findall(r"^#SBATCH --gres=.*$", text, re.MULTILINE) == ["#SBATCH --gres=gpu:1"], (
-            name,
-            side,
-        )
+        assert re.findall(r"^#SBATCH --gres=.*$", text, re.MULTILINE) == gres, (name, side)
         (capture,) = [line for line in text.splitlines() if line.endswith("<<'PY' || true")]
         assert capture.split()[0] == python, (name, side, capture)
         _run_block(text, side)
+    # Both sides load modules or neither does (the module lines themselves are no ledger
+    # rows, so the line comparison above holds them equal). When neither does, the CLI's
+    # guarded purge is its one listed line and the app has none (_setup_end checks that).
+    loads = {
+        side: "module purge" in text.splitlines() for side, text in (("cli", cli), ("app", app))
+    }
+    assert loads["cli"] == loads["app"], (name, loads)
+    assert loads["cli"] == (name != "no_modules"), (name, loads)
     # The scratch setup before anything runs: the same steps, in the same order, on the
     # profile's scratch template (the ledger excuses only the variable's name and the
     # app's 0700 mode; ADR 0021, "Scratch setup").
