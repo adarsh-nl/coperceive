@@ -763,7 +763,9 @@ options:
   --staging-seconds STAGING_SECONDS
                         The rsync wall time the Slurm job measured; recorded as timings.staging_s.
   --slurm  Emit the sbatch for this run under <out>/.slurm/ and print it; run
-                        nothing.
+                        nothing. A job spec (<run_id>.job.json) is written beside it when every
+                        value of the job fits the capsule format; otherwise one line says which
+                        value does not and what to change.
   --submit  With --slurm: also sbatch it.
   --slurm-python SLURM_PYTHON
                         Interpreter on the node; default this one.
@@ -1100,6 +1102,9 @@ options:
   --max-cells MAX_CELLS
                         Refuse a sweep with more runs than this; default 64.
   --slurm  Emit one sbatch per cell under <out>/.slurm/ and print it; run nothing.
+                        Each cell also gets a job spec (<run_id>.job.json) beside its script when
+                        every value of the job fits the capsule format; otherwise one line for
+                        that cell says which value does not and what to change.
   --slurm-python SLURM_PYTHON
                         Interpreter on the node; default this one.
   --slurm-partition SLURM_PARTITION

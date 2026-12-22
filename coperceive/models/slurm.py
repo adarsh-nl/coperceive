@@ -25,7 +25,7 @@ import shlex
 import subprocess
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
@@ -34,6 +34,7 @@ from coperceive.evaluation.predictions import list_runs, read_run_meta
 from coperceive.model import Scene
 from coperceive.models.batch import EXIT_EVAL, RunOptions, select_agents
 from coperceive.models.inputs import raw_files, selected_sensors
+from coperceive.models.jobspec import JOB_SPEC_SUFFIX, plan_job_spec, write_job_spec
 from coperceive.models.spec import (
     Manifest,
     ModelSpec,
@@ -479,6 +480,19 @@ def staged_files(
 
 
 @dataclass(frozen=True)
+class EstimatePart:
+    """What one model of the job adds to the ``--time`` estimate, as the script's opening
+    comment states it. ``source`` is ``earlier-run`` when the seconds are the timings of the
+    newest earlier run under ``--out``, and ``manifest`` when they are the plugin's own."""
+
+    model: str
+    source: str
+    staging_s: float
+    conversion_s: float
+    per_sample_s: float
+
+
+@dataclass(frozen=True)
 class SlurmPlan:
     job_name: str
     scratch_template: str
@@ -498,6 +512,21 @@ class SlurmPlan:
     # (option name, absolute source path, staged shell path) for a model whose checkpoint is
     # a file named by an option. `checkpoint: {option: NAME}` in the manifest.
     checkpoints: tuple[tuple[str, str, str], ...] = ()
+    # The text of `<run_id>.job.json`, the job spec `write_plan` puts beside the script
+    # (docs/spec/repro-card.md, `job`). None when a value of the job does not fit that
+    # format; `job_spec_note` is then the one line that says which. The script is the same.
+    job_spec: str | None = None
+    job_spec_note: str = ""
+    # What the opening comment of the script was written from: the sample count and one
+    # part for each model of the closure, in order. The job spec records them, because the
+    # earlier runs they may come from are not the same on another day.
+    estimate_samples: int = 0
+    estimate_parts: tuple[EstimatePart, ...] = ()
+    # Whether the run passed its own GPU request and its own node features. Each writes one
+    # comment line into the header, also when the value equals the manifest's, so `gres`
+    # and `constraint` alone cannot say whether that line is there. The job spec records both.
+    own_gres: bool = False
+    own_constraint: bool = False
 
 
 def checkpoint_files(
@@ -636,6 +665,7 @@ def plan_sbatch(
     per_sample = staging = conversion = 0.0
     parts: list[str] = []
     sources: list[str] = []
+    estimate: list[EstimatePart] = []
     for member in closure:
         requested = options.agent_ids if member is spec else None
         member_agents = {
@@ -673,6 +703,8 @@ def plan_sbatch(
         parts.append(
             f"{member.key} {m_stage:g} s staging + {m_conv:g} s conversion + {m_per:g} s/sample"
         )
+        origin = "manifest" if measured is None else "earlier-run"
+        estimate.append(EstimatePart(member.key, origin, m_stage, m_conv, m_per))
     scene_files = sorted(scene_set)
     raw = sorted(raw_set)
     source = (
@@ -830,7 +862,7 @@ def plan_sbatch(
             "",
         ]
     )
-    return SlurmPlan(
+    plan = SlurmPlan(
         job_name=job_name,
         scratch_template=scratch_template,
         partition=partition,
@@ -847,7 +879,27 @@ def plan_sbatch(
         script="\n".join(lines),
         estimate_source=source,
         checkpoints=checkpoints,
+        estimate_samples=samples,
+        estimate_parts=tuple(estimate),
+        own_gres=gres is not None,
+        own_constraint=constraint is not None,
     )
+    # The job spec is made from the finished plan and never changes it: a job whose values
+    # do not fit the format keeps its script and gets a note in place of the spec.
+    job_spec, note = plan_job_spec(
+        plan,
+        manifest=manifest,
+        model=spec.key,
+        run_id=run_id,
+        scenes_root=scenes_root,
+        out_root=out_root,
+        options=options,
+        python=python,
+        logs_dir=logs_dir,
+        results_dir=results_dir,
+        repo_root=root,
+    )
+    return replace(plan, job_spec=job_spec, job_spec_note=note)
 
 
 def evaluate_lines(python: Path, options: RunOptions, *, results: Path, target: Path) -> list[str]:
@@ -975,8 +1027,33 @@ def _run_command(
     return argv
 
 
+def job_spec_path(out_root: Path, run_id: str) -> Path:
+    """Where ``write_plan`` puts the job spec of ``run_id``: beside its job script."""
+    return out_root / SLURM_DIR / f"{validate_run_id(run_id)}{JOB_SPEC_SUFFIX}"
+
+
+@dataclass(frozen=True)
+class PlanFiles:
+    """What ``write_plan_files`` wrote: the job script, and the job spec beside it. Without
+    a job spec, ``job_spec`` is ``None`` and ``job_spec_note`` is the one line that says why."""
+
+    script: Path
+    job_spec: Path | None
+    job_spec_note: str
+
+
 def write_plan(plan: SlurmPlan, out_root: Path, run_id: str) -> Path:
-    """``<out_root>/.slurm/<run_id>.sbatch`` plus the two ``--files-from`` lists."""
+    """``<out_root>/.slurm/<run_id>.sbatch`` plus the two ``--files-from`` lists, and the
+    job spec ``<run_id>.job.json`` when the plan has one. Returns the script's path;
+    ``write_plan_files`` also says what became of the job spec."""
+    return write_plan_files(plan, out_root, run_id).script
+
+
+def write_plan_files(plan: SlurmPlan, out_root: Path, run_id: str) -> PlanFiles:
+    """Write the files of ``plan`` and say which. The job script and its lists come first,
+    as they always did. The job spec is written last and can never stop a plan: when the
+    plan has none, or the file cannot be written, the script stays as written and the
+    result carries one line to show."""
     run_id = validate_run_id(run_id)
     directory = out_root / SLURM_DIR
     directory.mkdir(parents=True, exist_ok=True)
@@ -989,7 +1066,10 @@ def write_plan(plan: SlurmPlan, out_root: Path, run_id: str) -> Path:
         )
     path = directory / f"{run_id}.sbatch"
     path.write_text(plan.script, encoding="utf-8")
-    return path
+    written, note = write_job_spec(
+        job_spec_path(out_root, run_id), run_id, plan.job_spec, plan.job_spec_note
+    )
+    return PlanFiles(script=path, job_spec=written, job_spec_note=note)
 
 
 def submit(path: Path) -> str:
@@ -1017,6 +1097,8 @@ __all__ = [
     "WORK_COPY_FILTER",
     "model_closure",
     "work_copy_filter",
+    "EstimatePart",
+    "PlanFiles",
     "SlurmError",
     "SlurmPlan",
     "check_gres_type",
@@ -1024,6 +1106,7 @@ __all__ = [
     "coperceive_root",
     "estimate_from_runs",
     "interpreter_module",
+    "job_spec_path",
     "plan_sbatch",
     "staged_files",
     "submit",
@@ -1033,4 +1116,5 @@ __all__ = [
     "validate_logs_dir",
     "validate_run_id",
     "write_plan",
+    "write_plan_files",
 ]
