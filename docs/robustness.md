@@ -211,5 +211,7 @@ is already complete, so the sweep only evaluates and writes `sweep.json`.
   own scheduler policy, and coperceive does not track those jobs.
 - A chart slice needs the neutral value 0 in every other swept axis; the full grid is always
   available in `aggregates`.
+- A sweep varies the seven axes above. The per-agent faults of version 2 of the
+  [perturbation spec](spec/perturbations.md#per-agent-faults-version-2) are not sweep axes.
 - The per-cell run id is stable but opaque; the mapping from a cell to its run is in
   `sweep.json` (`cells[].run_id`), not the other way round.

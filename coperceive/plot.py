@@ -14,6 +14,12 @@ boxes: ``tp`` solid teal, ``fp`` dashed amber, ``miss`` dotted violet and
 thicker, ``ignored`` and ``below_threshold`` thin grey at half opacity. A
 ground-truth box that was matched (a ``gt`` row with status ``tp``) is not drawn
 again; its ground-truth wire is dimmed to 40 % so the ``tp`` wire reads on top.
+
+Agents are coloured by type unless a caller asks for ``agent_colors="agent"``. Then
+each agent takes its colour from :mod:`coperceive.agent_palette`, the table the viewer
+reads, and the bird's-eye legend names the shown agents instead of listing raw ids.
+With ``agent_colors="type"`` (the default) a figure is the same bytes as before that
+option existed; ``tests/test_plot_agent_colours.py`` holds it to a frozen copy.
 """
 
 from __future__ import annotations
@@ -28,10 +34,12 @@ from typing import TYPE_CHECKING, cast
 import numpy as np
 
 if TYPE_CHECKING:
+    from matplotlib.artist import Artist
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
     from matplotlib.typing import LineStyleType
 
+from coperceive import agent_palette
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.geometry import WorldBox, footprint
 from coperceive.hdmap.opendrive import LAYER_LANE_CENTRE, LAYER_ROAD_EDGE, MapPolyline
@@ -72,6 +80,10 @@ _CLASS_COLORS = {
 }
 _FALLBACK = ("#b06a9a", "#5aa0c4", "#c4a15a", "#7dcea0")
 _MATCHED_GT_ALPHA = 0.4
+# Extra width, in points, of the dark edge under an agent-coloured line on the light theme.
+_CASING_PT = 1.2
+# Width, in points, of the dark edge around an agent-coloured lidar point on the light theme.
+_POINT_EDGE_PT = 0.3
 _SAME_BOX_M = 0.01
 # Bottom face, wound so the polygon does not cross. Indices into the eight
 # corners that follow the centre in box_world_points.
@@ -223,17 +235,28 @@ def render_bev(
     hidden_classes: tuple[str, ...] = (),
     agents: tuple[str, ...] | None = None,
     predictions: Sequence[PredictionDraw] = (),
+    agent_colors: str = "type",
 ) -> PlotResult:
     """Write a bird's-eye PNG or SVG for one recorded sample.
 
     ``predictions`` are the match rows of one run at that sample; they are drawn
     after the ground-truth boxes in the status styles and counted in
     ``PlotResult.predictions`` (matched ``gt`` rows only dim and are not counted).
+
+    ``agent_colors`` is ``type`` (each agent in the colour of its type) or ``agent``
+    (one colour per agent, as in the viewer). In ``agent`` mode the legend names the
+    shown agents in palette-slot order, agents after the eighth share one grey entry,
+    and on the light theme agent-coloured lines, filled boxes and lidar points get a
+    dark edge, because several palette colours are too light to read on a near-white
+    background.
     """
     fmt = _file_format(dest, format)
     colors = _theme(theme)
     style = _box_style(box_style)
     mode = _color_mode(color_by)
+    inks = _agent_inks(scene, agent_colors)
+    casing = colors.text if inks is not None and theme == "light" else None
+    box_casing = casing if mode == "agent" else None
     hidden = _class_filter(hidden_classes)
     chosen = _chosen_agents(scene, agents)
     when = _sample_time(scene, time_us)
@@ -267,8 +290,10 @@ def render_bev(
             xs,
             ys,
             s=6,
-            c=_agent_color(agent),
-            linewidths=0,
+            c=_agent_color(agent, inks),
+            # No edge without a casing: ``None`` is the value matplotlib assumes anyway.
+            edgecolors=casing,
+            linewidths=0 if casing is None else _POINT_EDGE_PT,
             alpha=0.9,
             rasterized=True,
             zorder=2,
@@ -277,20 +302,35 @@ def render_bev(
     for agent, trail in trails.items():
         if len(trail) < 1:
             continue
-        axes.plot(
+        drawn_trail = axes.plot(
             [point[0] for point in trail],
             [point[1] for point in trail],
-            color=_agent_color(agent),
+            color=_agent_color(agent, inks),
             linewidth=1.4,
             solid_capstyle="round",
             label=agent.agent_id,
             zorder=3,
         )
+        _case(drawn_trail, casing, 1.4)
     for item in drawn_boxes:
-        color = _box_color(item.agent, item.annotation, mode)
+        color = _box_color(item.agent, item.annotation, mode, inks)
         face = color if style == "solid" else "none"
         alpha = _MATCHED_GT_ALPHA if _is_matched(item.center, matched) else 0.95
-        axes.add_patch(
+        if box_casing is not None and style == "solid":
+            # The edge of a filled box is its own outline, drawn first. A stroke effect on
+            # the filled patch would paint the face a second time and undo the dimming.
+            axes.add_patch(
+                _polygon_cls()(
+                    item.ring,
+                    closed=True,
+                    fill=False,
+                    edgecolor=box_casing,
+                    linewidth=1.1 + _CASING_PT,
+                    alpha=alpha,
+                    zorder=3.9,
+                )
+            )
+        wire = axes.add_patch(
             _polygon_cls()(
                 item.ring,
                 closed=True,
@@ -306,7 +346,7 @@ def render_bev(
             (item.ring[1][0] + item.ring[2][0]) / 2.0,
             (item.ring[1][1] + item.ring[2][1]) / 2.0,
         )
-        axes.plot(
+        heading = axes.plot(
             [item.center[0], front[0]],
             [item.center[1], front[1]],
             color=color,
@@ -315,6 +355,7 @@ def render_bev(
             solid_capstyle="butt",
             zorder=4,
         )
+        _case(heading if style == "solid" else [wire, *heading], box_casing, 1.1)
     statuses_drawn: list[str] = []
     for item, ring in wires:
         status_style = _STATUS_STYLES[item.status]
@@ -339,7 +380,7 @@ def render_bev(
             [xy[0]],
             [xy[1]],
             s=28,
-            c=_agent_color(agent),
+            c=_agent_color(agent, inks),
             edgecolors=colors.text,
             linewidths=0.6,
             zorder=5,
@@ -351,6 +392,8 @@ def render_bev(
     axes.set_ylabel("north (m)")
     axes.set_title(f"{scene.scene_id} at {when} µs")
     handles, labels = axes.get_legend_handles_labels()
+    if inks is not None:
+        handles, labels = _agent_legend(chosen, inks, casing)
     for status in statuses_drawn:
         status_style = _STATUS_STYLES[status]
         handles.append(
@@ -392,12 +435,18 @@ def render_overlay(
     box_style: str = "wire",
     hidden_classes: tuple[str, ...] = (),
     agents: tuple[str, ...] | None = None,
+    agent_colors: str = "type",
 ) -> PlotResult:
-    """Write the camera image with projected boxes and lidar."""
+    """Write the camera image with projected boxes and lidar.
+
+    ``agent_colors`` is ``type`` or ``agent``, as in :func:`render_bev`. The camera
+    figure has no legend in either mode.
+    """
     fmt = _file_format(dest, format)
     colors = _theme(theme)
     style = _box_style(box_style)
     mode = _color_mode(color_by)
+    inks = _agent_inks(scene, agent_colors)
     hidden = _class_filter(hidden_classes)
     chosen = _chosen_agents(scene, agents)
     when = _sample_time(scene, time_us)
@@ -428,11 +477,13 @@ def render_overlay(
     box_count = 0
     if boxes:
         box_count = _draw_overlay_boxes(
-            axes, scene, when, chosen, hidden, sensor, mode, style, scale_u, scale_v
+            axes, scene, when, chosen, hidden, sensor, mode, style, scale_u, scale_v, inks
         )
     point_count = 0
     if points:
-        point_count = _draw_overlay_points(axes, scene, when, chosen, sensor, scale_u, scale_v)
+        point_count = _draw_overlay_points(
+            axes, scene, when, chosen, sensor, scale_u, scale_v, inks
+        )
     # imshow places each pixel centre on an integer. Limits of (0, width)
     # leave half a pixel of the figure colour on the far edge, and
     # matplotlib 3.10 rounds that into a full empty row.
@@ -553,6 +604,21 @@ def _color_mode(name: str) -> str:
     if name not in _COLOR_BY:
         raise PlotError("color must be agent or class")
     return name
+
+
+def _agent_inks(scene: Scene, name: str) -> dict[str, str] | None:
+    """The scene's ``agent_id -> colour`` table, or ``None`` when agents take their type colour.
+
+    The table covers the scene's whole agent set, so hiding an agent never moves another
+    agent to a different colour.
+    """
+    if name not in agent_palette.AGENT_COLOR_MODES:
+        raise PlotError(agent_palette.UNKNOWN_AGENT_COLOR_MODE)
+    if name == "type":
+        return None
+    return agent_palette.agent_colors(
+        (agent.agent_id, agent.agent_type.value) for agent in scene.agents
+    )
 
 
 def _class_filter(names: tuple[str, ...]) -> frozenset[str]:
@@ -762,7 +828,9 @@ def _style_axes(axes: Axes, colors: _Theme) -> None:
         spine.set_color(colors.spine)
 
 
-def _agent_color(agent: Agent) -> str:
+def _agent_color(agent: Agent, inks: Mapping[str, str] | None) -> str:
+    if inks is not None:
+        return inks.get(agent.agent_id, agent_palette.AGENT_FALLBACK)
     return _AGENT_COLORS.get(agent.agent_type.value, _AGENT_COLORS["other"])
 
 
@@ -774,10 +842,61 @@ def _class_color(category: str) -> str:
     return _FALLBACK[total]
 
 
-def _box_color(agent: Agent, annotation: Annotation, mode: str) -> str:
+def _box_color(
+    agent: Agent, annotation: Annotation, mode: str, inks: Mapping[str, str] | None
+) -> str:
     if mode == "class":
         return _class_color(annotation.category)
-    return _agent_color(agent)
+    return _agent_color(agent, inks)
+
+
+def _case(artists: Iterable[Artist], casing: str | None, linewidth: float) -> None:
+    """Put an edge in the ``casing`` colour under each line; ``None`` leaves them as drawn.
+
+    Only for artists without a face: the effect redraws the whole artist, face included.
+    """
+    if casing is None:
+        return
+    from matplotlib import patheffects
+
+    width = linewidth + _CASING_PT
+    for artist in artists:
+        alpha = artist.get_alpha()
+        if alpha is None:
+            edge = patheffects.Stroke(linewidth=width, foreground=casing)
+        else:
+            # A line carries its opacity in its own colour, which the edge replaces, so a
+            # dimmed line would otherwise get an edge at full strength.
+            edge = patheffects.Stroke(linewidth=width, foreground=casing, alpha=alpha)
+        artist.set_path_effects([edge, patheffects.Normal()])
+
+
+def _agent_legend(
+    agents: tuple[Agent, ...], inks: Mapping[str, str], casing: str | None
+) -> tuple[list[Artist], list[str]]:
+    """One entry per shown agent in palette-slot order; the grey agents share the last one."""
+    shown = {agent.agent_id: agent for agent in agents}
+    colours: list[str] = []
+    labels: list[str] = []
+    grey = 0
+    for slot, agent_id in enumerate(inks):
+        agent = shown.get(agent_id)
+        if agent is None:
+            continue
+        if slot >= len(agent_palette.AGENT_PALETTE):
+            grey += 1
+            continue
+        colours.append(inks[agent_id])
+        labels.append(agent.display_name or agent.agent_id)
+    if grey:
+        colours.append(agent_palette.AGENT_FALLBACK)
+        labels.append(f"+{grey} more (grey)")
+    handles: list[Artist] = [
+        _line2d_cls()([0.0, 1.0], [0.0, 0.0], color=colour, linewidth=1.4, solid_capstyle="round")
+        for colour in colours
+    ]
+    _case(handles, casing, 1.4)
+    return handles, labels
 
 
 def _draw_overlay_boxes(
@@ -791,6 +910,7 @@ def _draw_overlay_boxes(
     style: str,
     scale_u: float,
     scale_v: float,
+    inks: Mapping[str, str] | None,
 ) -> int:
     shown = {agent.agent_id: agent for agent in agents}
     count = 0
@@ -809,7 +929,7 @@ def _draw_overlay_boxes(
             )
         except CoperceiveError:
             continue
-        color = _box_color(agent, annotation, mode)
+        color = _box_color(agent, annotation, mode, inks)
         if style == "solid":
             face = [
                 (corner.u_px * scale_u, corner.v_px * scale_v)
@@ -859,6 +979,7 @@ def _draw_overlay_points(
     sensor: Sensor,
     scale_u: float,
     scale_v: float,
+    inks: Mapping[str, str] | None,
 ) -> int:
     try:
         camera_from_world = transform(
@@ -900,7 +1021,7 @@ def _draw_overlay_points(
             ys.append(projected.v_px * scale_v)
         if not xs:
             continue
-        axes.scatter(xs, ys, s=8, c=_agent_color(agent), linewidths=0, alpha=0.9, zorder=3)
+        axes.scatter(xs, ys, s=8, c=_agent_color(agent, inks), linewidths=0, alpha=0.9, zorder=3)
         total += len(xs)
     return total
 
