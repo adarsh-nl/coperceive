@@ -3245,7 +3245,8 @@ impl Drop for ClusterCommand {
 /// The `cluster-command-progress` event for one progress line: the line's own
 /// fields (`event` and the event's numbers) plus `requestId`, `kind` ("scan" or
 /// "index") and `elapsedMs` since the command started. The final `result` line
-/// is not sent: its document is the command's return value.
+/// is not sent: its document is the command's return value. `check_scene` sends
+/// the same payload, with kind "scene-check", as its `scene-check-progress` event.
 fn cluster_progress_payload(
     request_id: &str,
     kind: &str,

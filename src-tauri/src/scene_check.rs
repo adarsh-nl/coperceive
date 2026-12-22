@@ -165,6 +165,11 @@ pub fn check(
         RUN_COUNTER.fetch_add(1, Ordering::SeqCst)
     );
     let work = WorkDir(store.join(format!(".run-{run}")));
+    // When this is the first thing the app writes, the data folder itself is made
+    // private too, as `state::save_state_to_path` makes it.
+    if let Some(data) = store.parent().filter(|data| !data.exists()) {
+        create_private_dir(data)?;
+    }
     create_private_dir(store)?;
     create_private_dir(&work.0)?;
     let json_path = work.0.join("report.json");
@@ -592,6 +597,16 @@ echo '# report' > "$markdown"
         assert_eq!(fixture.kept(), [key.clone()]);
         let entry = fixture.store.join(&key);
         assert_eq!(names(&entry), ["check.json", "report.json", "report.md"]);
+        // Private folders (the reports hold full paths): the data folder this run had to
+        // create, the store and the scene's folder in it.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let data = fixture.store.parent().expect("the data folder");
+            for dir in [data, fixture.store.as_path(), entry.as_path()] {
+                let mode = fs::metadata(dir).expect("metadata").permissions().mode();
+                assert_eq!(mode & 0o777, 0o700, "{}", dir.display());
+            }
+        }
         assert_eq!(
             fs::read_to_string(entry.join("report.json")).expect("report"),
             REPORT
