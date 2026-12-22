@@ -65,9 +65,9 @@ unknown key is refused.
 - `log`: an ordered list of entries. An edit has `id`, `entry: "edit"`, `op`, `agent_id`, `time_us`, the box key, the values of its
   operation and an optional `note` (up to 500 characters, written by the author). `undo` and `redo` entries have an `id` and an optional note.
 - **No paths, hosts or account names.** There is no field for an author, a machine or a file, and every string is refused when it holds
-  an absolute path (a `/`, `~/` or drive letter that no letter or digit precedes, so also inside quotes, backticks and brackets, or a
-  `\\` share), a URL, an `account@host`, a host name under one of ten common top-level domains, or an IPv4 address. The rule is the same
-  on every machine: it does not look up the current user. What it cannot see is listed under Risks.
+  an absolute path (a `/`, `~/`, `~name/` or drive letter that no letter or digit precedes, so also inside quotes, backticks and brackets,
+  or a `\\` share), a URL, an `account@host`, a host name under one of ten common top-level domains, or an IPv4 address. The rule is the
+  same on every machine: it does not look up the current user. What it cannot see is listed under Risks.
 - A rotation is a unit quaternion `[qw, qx, qy, qz]`, the scene's own form, so a value copied from a box and written back is unchanged.
   Euler angles (the alternative) are easier to type and lose bits; the viewer's edit mode shows degrees and converts. Lengths are metres,
   times are integer microseconds.
@@ -175,8 +175,9 @@ a patch is started from Python (`new_patch`; the guide shows how), a patched sce
   says V2V4Real keys are per file and DAIR-V2X-C ids are list positions that restart every frame: there a carried box needs its id cleared,
   and a "track" over time is not an object. Parts 4 and 7 state this per dataset.
 - **Text rule.** It is a net, not a guarantee. It cannot see a bare host label or account name without `@` (`node17`, `alice`), a host
-  under a top-level domain outside its list, an IPv6 address or a relative path (`labels/fix.json`): a patch still has to be read before
-  it is shared. It also refuses some harmless text: "see fig.de" as a host name, a four-part version number as an address.
+  under a top-level domain outside its list, an IPv6 address, a relative path (`labels/fix.json`), an absolute path right after a letter or
+  digit of any script (it reads as a relative one) or one whose slash no letter, digit, `_` or `.` follows: a patch still has to be read before
+  it is shared. It also refuses harmless text: "see fig.de" as a host name, a four-part version number as an address, `5 °/s` as a path.
 - **The fingerprint covers the annotation table only.** A value given in the other frame, a body-frame box and every propagation also
   depend on the pose table. A scene prepared again with the same boxes and other poses still accepts the patch, and its stored numbers
   then mean other places in the world. A pose fingerprint in `scene` is a candidate for the part that first writes patches from the app.

@@ -52,7 +52,7 @@ _NOT_IN_A_PATCH = (
     (re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\[^\s\\]"), "an absolute path"),
     (re.compile(r"[^\s@]+@[^\s@]+"), "an account or e-mail address"),
     (re.compile(_HOST), "a host name"),
-    (re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])"), "a network address"),
+    (re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)"), "a network address"),
 )
 
 

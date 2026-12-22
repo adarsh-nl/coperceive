@@ -362,6 +362,44 @@ def test_ordinary_notes_and_names_are_not_mistaken_for_paths_or_hosts() -> None:
         assert check_patch(document) == [], category
 
 
+def test_the_text_rule_on_shapes_built_to_slip_past_it() -> None:
+    document = _document(cooperative_scene(), *_every_entry())
+    refused = {
+        "file:///srv/labels/fix.json": "a URL",
+        "file:/srv/labels/fix.json": "an absolute path",
+        "~alice/labels/fix.json": "an absolute path",
+        "//store/labels/fix.json": "an absolute path",
+        '"/srv/labels"': "an absolute path",
+        "{/srv/labels}": "an absolute path",
+        "\u2192/srv/labels": "an absolute path",  # after a symbol outside ASCII
+        "\u00e9C:\\labels": "an absolute path",  # a drive letter after a letter outside ASCII
+        "LOGIN.EXAMPLE.EDU": "a host name",
+        "copied from 10.0.0.5.": "a network address",  # at the end of a sentence
+        # Harmless text that is refused all the same; the design note lists it under Risks.
+        "see fig.de": "a host name",
+        "tool version 1.2.3.4": "a network address",
+        "turning at 5 \u00b0/s": "an absolute path",  # a slash right after a symbol
+    }
+    for note, what in refused.items():
+        document["log"][3]["note"] = note
+        problems = check_patch(document)
+        assert len(problems) == 1, note
+        assert problems[0].startswith(f"$.log[3].note: looks like {what}; "), note
+    # What the rule cannot see, as the guide and the design note say: read before sharing.
+    for note in (
+        "labels/srv/fix.json",  # a path right after a letter reads as a relative path
+        "caf\u00e9/srv/fix.json",  # and so it does after a letter outside ASCII
+        "/-old/labels",  # after the slash comes no letter, digit, "_" or "."
+        "node17 as alice",  # a bare host label and a bare account name
+        "login.example.ch",  # a top-level domain outside the list
+        "2001:db8::7",  # an IPv6 address
+        "release 1.2.3.4.5",  # five numbers are not an address
+        "turning at 5 deg/s",  # what the guide says to write for a rate
+    ):
+        document["log"][3]["note"] = note
+        assert check_patch(document) == [], note
+
+
 def test_the_checker_names_the_place_of_each_problem_and_a_non_object() -> None:
     document = _document(cooperative_scene(), *_every_entry())
     document["log"][0]["center"] = "here"
