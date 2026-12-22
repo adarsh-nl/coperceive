@@ -5,6 +5,7 @@ import App from "./App.tsx";
 import { ErrorBoundary } from "./desktop/ErrorBoundary";
 import "./index.css";
 import "./viewer/viewerStyles.css";
+import "./viewer/poseInspector.css";
 import "./fonts.css";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";

@@ -10,6 +10,7 @@ These files are the machine-readable contracts next to the reference pages. They
 | Fault spec (perturbations) | [fault-spec.schema.json](../spec/fault-spec.schema.json) |
 | Pipeline | [pipeline.schema.json](../spec/pipeline.schema.json) |
 | Repro card | [repro-card.schema.json](../spec/repro-card.schema.json) |
+| Repro card, version 2 (the capsule) | [repro-card-v2.schema.json](../spec/repro-card-v2.schema.json) |
 | Result bundle | [result-bundle.schema.json](../spec/result-bundle.schema.json) |
 | Robustness sweep | [robustness-sweep.schema.json](../spec/robustness-sweep.schema.json) |
 
