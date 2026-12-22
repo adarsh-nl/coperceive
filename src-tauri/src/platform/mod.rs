@@ -368,8 +368,12 @@ mod tests {
         let (code, _tests) = source.split_once("#[cfg(test)]").expect("a tests module");
 
         assert!(
-            body_of(code, "pub fn python_command(").contains("hide_console_window(&mut cmd);"),
-            "python_command must apply the Windows creation flags"
+            body_of(code, "pub fn console_command(").contains("hide_console_window(&mut cmd);"),
+            "console_command must apply the Windows creation flags"
+        );
+        assert!(
+            body_of(code, "pub fn python_command(").contains("console_command(python_bin)"),
+            "python_command must delegate to console_command"
         );
         let windows_helper = "#[cfg(windows)]\nfn hide_console_window(cmd: &mut std::process::Command) {";
         assert!(
@@ -380,13 +384,13 @@ mod tests {
         // windows.rs is compiled on Windows only, so its use of the helper is checked here.
         let windows = include_str!("windows.rs").replace("\r\n", "\n");
         assert_eq!(
-            windows.matches("Command::new(\"icacls\")").count(),
+            windows.matches("console_command(\"icacls\")").count(),
             1,
             "icacls must be started in one place only"
         );
         assert!(
             body_of(&windows, "fn icacls_command() -> std::process::Command {")
-                .contains("super::hide_console_window(&mut cmd);"),
+                .contains("super::console_command(\"icacls\")"),
             "icacls must be created without a console window"
         );
         assert_eq!(
