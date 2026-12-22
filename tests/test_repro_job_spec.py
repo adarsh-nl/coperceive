@@ -255,7 +255,9 @@ def test_the_header_values_and_the_pinned_time_come_from_the_resolved_plan(
         job_name="model-fake-r1",
         partition="test-partition",
         gres="gpu:1",
+        own_gres=False,
         constraint="feata|featb",
+        own_constraint=False,
         cpus=8,
         mem_gb=16,
         time=plan.time,
@@ -290,6 +292,48 @@ def test_the_header_values_and_the_pinned_time_come_from_the_resolved_plan(
     assert (resolved.slurm.gres, resolved.slurm.constraint) == ("gpu:typea:1", "feata&featb")
     assert resolved.slurm.time == "1-02:00:00"
     assert resolved.renderer.coperceive_commit is None  # tmp_path is not a checkout
+
+
+@pytest.mark.parametrize(
+    ("gres", "constraint"),
+    [(None, None), ("gpu:1", None), (None, "feata|featb"), ("gpu:typea:1", "feata&featb")],
+)
+def test_the_job_spec_says_which_header_values_the_run_set_itself(
+    roots: Roots, tmp_path: Path, gres: str | None, constraint: str | None
+) -> None:
+    """A run's own GPU request and node features each write one comment line into the
+    header, also when they equal the manifest's (the second case asks for exactly the
+    manifest's ``gpu:1``). The job spec records both facts, and the comment lines of the
+    script are written again from it alone."""
+    manifest = _manifest(gpu=True, cpus=8, memory_gb=16, slurm_constraint="feata|featb")
+    scenes, out, scene = roots
+    plan = plan_sbatch(
+        manifest,
+        select_model(manifest, "default"),
+        scenes_root=scenes,
+        scenes={"coop": scene},
+        run_id="r1",
+        out_root=out,
+        options=RunOptions(),
+        python=PYTHON,
+        logs_dir=tmp_path / "logs",
+        results_dir=tmp_path / "results",
+        partition="test-partition",
+        scratch_template=SCRATCH,
+        gres=gres,
+        constraint=constraint,
+    )
+    job = _job(plan)
+    assert job.slurm.own_gres == (gres is not None)
+    assert job.slurm.own_constraint == (constraint is not None)
+    assert job.slurm.gres == (gres or "gpu:1")
+    assert job.slurm.constraint == (constraint or "feata|featb")
+    again = [
+        *(slurm.OWN_GRES_NOTE if job.slurm.own_gres else ()),
+        *(slurm.OWN_CONSTRAINT_NOTE if job.slurm.own_constraint else ()),
+    ]
+    in_script = [line for line in plan.script.splitlines() if "this run's own request" in line]
+    assert in_script == again
 
 
 def test_the_selection_and_the_flags_are_recorded_as_given(roots: Roots, tmp_path: Path) -> None:

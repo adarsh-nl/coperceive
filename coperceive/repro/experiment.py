@@ -292,12 +292,16 @@ class Estimate:
 @dataclass(frozen=True)
 class Slurm:
     """The resolved values of the job header. ``time`` is pinned, never estimated again;
-    ``estimate`` is what that limit was computed from when the job was planned."""
+    ``estimate`` is what that limit was computed from when the job was planned.
+    ``own_gres`` and ``own_constraint`` say whether the run passed that value itself (the
+    script then carries a comment line saying so) or took the manifest's."""
 
     job_name: str
     partition: str
     gres: str | None
+    own_gres: bool
     constraint: str | None
+    own_constraint: bool
     cpus: int
     mem_gb: int
     time: str

@@ -522,6 +522,11 @@ class SlurmPlan:
     # earlier runs they may come from are not the same on another day.
     estimate_samples: int = 0
     estimate_parts: tuple[EstimatePart, ...] = ()
+    # Whether the run passed its own GPU request and its own node features. Each writes one
+    # comment line into the header, also when the value equals the manifest's, so `gres`
+    # and `constraint` alone cannot say whether that line is there. The job spec records both.
+    own_gres: bool = False
+    own_constraint: bool = False
 
 
 def checkpoint_files(
@@ -876,6 +881,8 @@ def plan_sbatch(
         checkpoints=checkpoints,
         estimate_samples=samples,
         estimate_parts=tuple(estimate),
+        own_gres=gres is not None,
+        own_constraint=constraint is not None,
     )
     # The job spec is made from the finished plan and never changes it: a job whose values
     # do not fit the format keeps its script and gets a note in place of the spec.
