@@ -4,9 +4,11 @@
 Each test here goes through ``coperceive model run`` (or the library call behind it) with
 the shipped manifests and the tests' fake worker, and reads the result back from what the
 run wrote. The module imports nothing that the plugin contract added, so the same file runs
-against the release before it, where each test fails on its first assertion:
+against the release before it, where each test fails on an assertion about behaviour:
 
-- a Griffin run with ``--perturb`` was accepted (no refusal text);
+- a Griffin run with ``--perturb`` got no refusal for the fault (the command of the test
+  stops there too, but only because the model's required ``ckpt_root`` option is missing:
+  the refusal text is absent);
 - a manifest that says nothing about its frame inputs ran without a warning;
 - on a scene that lists a roadside unit first, the ego recorded for a model with the
   OpenCOOD plugin's ``inputs`` block was the roadside unit.

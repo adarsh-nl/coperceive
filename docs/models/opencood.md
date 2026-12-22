@@ -479,6 +479,8 @@ with a paper's noisy-setting numbers.
   in place of `"none"`, next to `trained_with_noise` (unchanged) and `perturbation` (the
   spec). The value is the name of the fault spec format for both versions of the spec; a
   version 1 spec is recorded as its eight flat fields, without a `format` key of its own.
+  A spec that switches nothing on (the neutral cell of a robustness sweep, or a spec with
+  only a seed) is still a fault spec: its run records the same value, not `"none"`.
   The predictions panel shows the spec in one line. A faulted run is never labelled
   "noise-free": for a checkpoint trained with noise the line under the run menu reads
   "fault spec applied (trained with delay + location noise)", and for a checkpoint trained

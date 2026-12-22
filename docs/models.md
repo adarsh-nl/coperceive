@@ -140,6 +140,8 @@ Completed scenes are cached under the run directory at:
 
 Before sending `configure` for a scene, `model run` checks the cache. On a rerun, the parent never trusts the old `run.json` digest alone: it checks `provenance.checkpoint` (`path`, `size`, `mtime_ns`, `md5`) against the file on disk, re-computing the MD5 whenever the file's size or mtime changed. When `manifest_sha256` and effective `options` match and all cached rows validate, `boxes.parquet` is written directly from the cache without starting the child process (`cache_hits` increments in `provenance`). `--no-cache` disables reading and writing the cache.
 
+`manifest_sha256` is the hash of the manifest file's bytes, so any change to a manifest has two effects on the runs made before it, and an upgrade of coperceive that changes a shipped manifest is such a change. `model run` into a run folder that was written with the earlier manifest stops with `was written with manifest_sha256 ...`, and the cached scenes of that folder no longer match. Use a new `--run-id` and keep the old run as it is, or pass `--force` to write into the old folder; either way the scenes are computed again. The manifests of the Griffin and OpenCOOD plugins both changed when they gained `inputs.frame_inputs` (see `inputs` above).
+
 ### Transient artefacts (`outputs.transient_artifacts`)
 
 Some intermediate artefacts are too large to duplicate into every scene's cache directory or copy back from node-local scratch to `$HOME`. In Griffin, the drone-side pass writes 1,490 `track_query` pickle files (11 GB across the 10 val scenes) that only the `instance-fusion` pass in the same job reads. Listing `transient_artifacts: [track_query]` under `outputs`:

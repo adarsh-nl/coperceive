@@ -418,6 +418,9 @@ def test_a_faulted_run_tells_a_declared_model_its_ego_and_delays(tmp_path: Path)
         assert frame["poses"]["car-a"]["ty"] == 0.0
         assert frame["poses"]["rsu"]["tx"] != 40.0 and frame["poses"]["rsu"]["ty"] != -6.0
         assert frame["poses"]["car-b"]["ty"] != 5.0
+        # A delayed agent's sweep is sent as well (the earlier one), so the delay is
+        # reported for data the model is actually given.
+        assert {entry["agent_id"] for entry in frame["points"]} == {"rsu", "car-a", "car-b"}
     assert recorded_ego(out) == "car-a"
     assert _provenance(out)["perturbation"] == NOISE.to_json()
 

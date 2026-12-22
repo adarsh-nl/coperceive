@@ -28,7 +28,7 @@ from coperceive.robustness.spec import SPEC_FORMAT, AgentFaults, PerturbationSpe
 from coperceive.se3 import SE3
 from coperceive.store import write_scene
 
-from tests.fault_boundary import SCENE_ID, rsu_first_scene
+from tests.fault_boundary import SCENE_ID, rsu_first_scene, sent
 from tests.opencood_plugin import (
     MANIFEST,
     copy_plugin_for_tests,
@@ -549,3 +549,10 @@ def test_a_faulted_model_run_through_the_fake_open_cood(tmp_path: Path) -> None:
     assert [row.agent_id for row in rows] == ["car-a"] * 4
     assert sorted(row.center[0] for row in rows) == pytest.approx([8.0, 9.0, 10.0, 11.0])
     assert all(row.center[1] == pytest.approx(-2.0) for row in rows)
+    # After the first frame the worker was sent the sweeps of both cooperating agents, one
+    # sample late: the stand-in dataset saw a delayed CAV in each of those frames, and it
+    # fails a frame whose delay is not the stated one.
+    for frame in sent(predictions, "frame", "faulted")[1:]:
+        assert {entry["agent_id"] for entry in frame["points"]} == {"rsu", "car-a", "car-b"}
+        delays = {name: entry["delay_us"] for name, entry in frame["faults"]["agents"].items()}
+        assert delays == {"rsu": 100_000, "car-a": 0, "car-b": 100_000}
