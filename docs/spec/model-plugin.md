@@ -222,6 +222,8 @@ Every message has `type` (str) and `protocol` (int, `1`).
 
 Two more optional keys describe evaluation noise, e.g. `"eval_noise": "none", "trained_with_noise": {"async": true, "async_mode": "sim", "loc_err": true, "xyz_std": 0.2, "ryp_std": 0.2}`. `eval_noise` is a string naming the noise the child applied to its inputs (`"none"`: frames were evaluated noise-free). `trained_with_noise` is `null` or a flat object whose values are booleans, numbers or strings: what the checkpoint says it was trained with (the OpenCOOD plugin copies its config's allow-listed `wild_setting` keys; a key the checkpoint does not carry is absent and means unknown). An **absent** key and **`null`** differ: absent means the child does not report it; `null` means the child reports that the checkpoint states nothing. Any other type for either key is rejected as `bad_message`. A child that reports them sends them on every `configured`; the parent keeps the latest values for the run (§Provenance). The protocol version stays 1.
 
+One more optional key says what was loaded: `"loaded_model": "point_pillar_cobevt"` is the model the child loaded, in its own words (the OpenCOOD plugin sends the model its checkpoint's config names, the name its `plugin.log` line `loaded:` shows). A model key is only a label: a checkpoint of another architecture can run under it, and this key is how the run records it. A string, `null` (the child does not know which model it loaded) or absent; `null` is recorded as an absent key is. Any other type is rejected as `bad_message`. The protocol version stays 1.
+
 **`frame`** (parent):
 
 ```json
@@ -320,6 +322,7 @@ The parent creates `{work_dir}` and gives it to the child in `configure.work_dir
 | `slurm_job_id` | str or null | `$SLURM_JOB_ID` when set. |
 | `eval_noise` | str | Only when the child reported `eval_noise` in `configured`: the latest value it reported. Absent otherwise. |
 | `trained_with_noise` | object or null | Only when the child reported `trained_with_noise` in `configured`: the latest value it reported, `null` included. Absent otherwise; never filled in for a child that did not report it. A rerun served entirely from the cache keeps both keys from the stored `provenance` when the stored checkpoint digest still verifies. |
+| `loaded_model` | str | Only when the child reported `loaded_model` in `configured`: the latest value it reported. Absent otherwise. A rerun served from the cache keeps it from the stored `provenance`, as it keeps the two noise keys. |
 | `plugin_python` | str | Only when the run was given `--plugin-python`: that interpreter path, exactly as given. Absent otherwise; the interpreter then came from the manifest's `environment`. |
 
 `model` in `run.json` is `"<plugin> <model> <version>"`; `notes` is the licence `notice`, then `citation`, then the manifest `notes`, joined with ` | `. `score_note`, `categories` and `sources` are the model's `outputs`.

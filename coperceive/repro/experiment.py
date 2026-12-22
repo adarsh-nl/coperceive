@@ -224,6 +224,8 @@ class RunRecord:
     outputs: Outputs
     eval_noise: str | None
     trained_with_noise: tuple[Row, ...] | None
+    # What the plugin says it loaded from the checkpoint; the model key alone does not say.
+    loaded_model: str | None
 
     def problems(self) -> list[str]:
         return validate_run(_encode(self))

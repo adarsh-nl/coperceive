@@ -29,6 +29,7 @@ _COMMAND_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("coperceive.adapters.commands", ("adapters",)),
     ("coperceive.evaluation.commands", ("predictions", "eval")),
     ("coperceive.models.commands", ("model",)),
+    ("coperceive.models.experiment_commands", ("experiment",)),
     ("coperceive.remote.commands", ("remote",)),
     ("coperceive.repro.commands", ("repro",)),
     ("coperceive.robustness.commands", ("robustness",)),

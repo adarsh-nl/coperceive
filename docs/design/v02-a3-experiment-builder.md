@@ -42,7 +42,7 @@ that is off until the last part turns it on.
 | a3a | The first batch of OpenCOOD models as manifest entries, with dataset, fusion, method and noise facts (`zoo` block); the worker serves whatever the manifest lists; `model list` shows the facts in text and JSON. This document. | nothing |
 | a3b | Scheduler resources for one run: GPU type (GRES) and constraint, validated, on the CLI and in the app with parity cases. A guard so the job script does not fail where the shell that runs it has no `module` command. | nothing |
 | a3c | One confirm-command dialog (exact command shown, focus starts on Cancel, Escape cancels, keyboard reachable) used by every action that runs something on the cluster, starting with New evaluation's submit. | nothing |
-| a3d | `coperceive experiment plan|submit|status|fetch`: an experiment file in the capsule format of item A1 is turned into the same plan `model run --slurm` renders; submit asks for confirmation; status reads the scheduler through the existing adapter; fetch writes the run record. | A1's experiment and run format, a3b |
+| a3d | `coperceive experiment plan|submit|status|fetch`: an experiment file in the capsule format of item A1 is turned into the same plan `model run --slurm` renders; submit asks for confirmation; status reads the scheduler through the existing adapter; fetch writes the run record. Done: see "a3d in detail". | A1's experiment and run format, a3b |
 | a3e | The app's builder: the chooser chain fed by `model list --json` and the dataset index, presets (A2) and faults (A6) as fields, the shared dialog, results fetched into a run record. Turns the setting on. | a3a, a3c, a3d |
 | a3f | Config overrides: read the checkpoint's own base config safely, validate each override against it, pass them to the plugin as one option, show a diff against the base in the app and the CLI. | a3d |
 
@@ -106,6 +106,72 @@ that is off until the last part turns it on.
 - `coperceive/models/slurm.py`: the "only one checkpoint is staged" refusal now looks at the
   models the job would start, not at every model of the manifest.
 
+## a3d in detail
+
+Written on `2a31511`, which contains A1a, A1b, A2a, A3a, A3b, A3c and A6a.
+
+- **One code path.** `coperceive/models/experiment_commands.py` turns the experiment block and
+  the `--bind NAME=PATH` values into a `model run` argument list (`model_run_argv`), parses it
+  with `model run`'s own parser (`run_arguments` in `coperceive/models/commands.py`), and
+  plans it with the functions `model run --slurm` itself calls (`prepare_run`, `plan_slurm`,
+  split out of the old `_emit_slurm` without a change to its output). The list is printed as
+  `same job as: coperceive model run ...`. Every value is passed as `--flag=value`, so a value
+  that starts with `-` stays a value. Tests plan several experiments both ways and compare
+  the script, the job spec and the scenes list byte for byte, and the printed line run again
+  gives the same files.
+- **Paths are bindings, with the job spec's names.** `scenes` and `out` are required;
+  `coperceive` cannot be bound (the job runs the coperceive that plans it). The experiment's
+  model options that name no path, the partition, the run's own GPU request and node
+  features and the scratch template are `model run`'s own flags. The job is always scored
+  (`--evaluate`), with `eval.protocol` as `--protocol`.
+- **Facts are checked against the bound files before anything is written**: plugin and
+  key, scene count and scene id hash, `dataset.json`'s hash, the checkpoint's file name and
+  size, the evaluation config's hash, the fault seed. A different manifest hash or plugin
+  version is a note, not a refusal (the risk below). The checkpoint's sha256 and md5 are
+  not computed at plan time; fetch compares the md5 the run recorded. `split.listing_sha256`,
+  `checkpoint.sha256`, `config.base_sha256` and `model.code` are notes too (nothing at plan
+  time can check them); fetch warns when the plugin reports a code commit that is not `model.code`'s.
+  An experiment file the format refuses is refused with every problem, one per line.
+- **What a job of this base cannot honour is refused, not dropped**: an evaluation preset
+  (`model run` has no preset option on `2a31511`; the refusal says how to score the fetched
+  run under the preset) and config overrides (a3f). When the base has `model run
+  --eval-preset`, the preset becomes `--eval-preset=<id>`, refused when its sha256 is not the
+  built-in preset's, and the byte-equality test gains preset cases.
+- **Submit** writes the same files as plan, then shows `sbatch <absolute script path>` and
+  submits after `y` or `yes` on a terminal (default no; the end of input is no) or with
+  `--yes` elsewhere. It refuses a run id that was submitted (a submission record exists)
+  or that has a run folder under `out`, before it writes anything; plan refuses the first
+  too, so a submitted job's script is never planned over. It never adds `--force`. Without
+  `--run-id` the id is the experiment id and the UTC time.
+- **The submission record** `<out>/.slurm/<run_id>.submission.json` (format
+  `coperceive-experiment-submission`, version 1) holds the job id and name, the script and
+  its sha256, the logs and results folders, the manifest's `zoo.method` for the key, and
+  the experiment. It holds paths of the cluster, as the job script beside it does, and is
+  not part of a capsule.
+- **Status** goes through `SlurmAdapter` in `coperceive/hpc/scheduler.py`, which gains
+  `job_state` (state and Slurm's own word) with a `sacct` fallback once `squeue` no longer
+  knows the job. Its state words map as the desktop app's Slurm adapter maps them (a test
+  holds the two equal), so `COMPLETING` is running and `CONFIGURING` pending (neither has
+  ended) and `OUT_OF_MEMORY` failed. Any other word is `unknown`, shown with the word. On a
+  cluster without job accounting `sacct` fails once `squeue` has forgotten a job: status and
+  fetch then stop with a message that says the state is not known and what to
+  look at; such a run cannot be fetched by this command.
+- **Fetch** refuses a job that has not ended, copies regular files of the run's own kinds
+  up to 256 MiB each from `<results>/<job id>/<run_id>/` (links and other files are listed,
+  not copied), never writes over files, and writes `run-record.json` (`RunRecord`, checked
+  by the schema), `experiment.json` and `job.json`. It reads `run.json` and the box files
+  and builds the run record before it writes anything, so a refused fetch leaves no folder;
+  a fetch that stops while writing says that its folder must be removed. `--out` and `--to`
+  expand a leading `~` as `--bind` does.
+- **The loaded model** (the risk below): the `configured` message gains an optional
+  `loaded_model`; the OpenCOOD worker sends the model its checkpoint's config names (the
+  value of its `loaded:` log line); `run.json` records it as `provenance.loaded_model`; the
+  capsule's `run` block gains a required `loaded_model` (label or null, both schema copies);
+  fetch writes it and warns when it is not the key's `zoo.method`.
+- **The app has no experiment screen yet.** Its builder (a3e) maps an experiment to its
+  plan request; the app-side parity cases for experiments come with it. The CLI renderer
+  stays the reference (ADR 0021).
+
 ## Risks
 
 - **No in-domain run of the OPV2V models.** Each of the five loaded strictly through the
@@ -114,15 +180,18 @@ that is off until the last part turns it on.
   `train_params.max_cav`). The attentive-fusion entry's member paths were read from the
   archive. `model check`'s synthetic scene gives every entry an empty voxel set (rule 3 fails).
 - **A run record carries the model key, not the loaded model's name.** A run under the wrong
-  key shows only in `plugin.log`. a3d is the place to close this: the plugin reports the
-  name beside its noise record and fetch writes it into the run record.
+  key showed only in `plugin.log`. Closed in a3d as planned: the plugin reports the name
+  beside its noise record (`configured.loaded_model`), `run.json` keeps it, and fetch writes
+  it into the run record and warns on a difference from the key's `zoo.method`. A plugin
+  that does not report it leaves `loaded_model` null.
 - **The manifest hash is of the whole file.** `provenance.manifest_sha256` hashes the file's
   bytes, so an edit of any entry (a corrected member hint, the next batch) makes a resume of
   every OpenCOOD run need `--force` and ends cache reuse in those runs, not only the edited
   model's. a3d must not turn that into a refusal to rerun: `experiment submit` always starts
-  a new run directory, and where it compares a plan with an old run it compares the chosen
-  model's resolved entry (after anchors, with the manifest's environment and commands) and
-  reports a file-hash difference as a note. A1's capsule holds the hash (its experiment's
+  a new run directory (done: a used run id is refused, `--force` is never added), and a
+  file-hash difference against the experiment's `model.manifest_sha256` is a note (done).
+  The experiment holds no resolved entry to compare with, so the note asks the user to read
+  the model's entry. A1's capsule holds the hash (its experiment's
   `model.manifest_sha256`); whether A1's rerun, not written yet, refuses on it is **unverified**.
 - **A site's OpenCOOD environment may need a particular GPU generation** (until a3b, passed
   on the `sbatch` command line) **and, on an old torch, the pickle opt-in**; the builder

@@ -12,13 +12,13 @@ There is no `coperceive import` command. A raw dataset is read with
 
 ```text
 usage: coperceive [-h] [--version]
-       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,disagreement,download,convert,validate,export,dataset}
+       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,experiment,remote,repro,robustness,scenes,disagreement,download,convert,validate,export,dataset}
        ...
 
 Cooperative multi-agent perception data tools.
 
 positional arguments:
-  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,disagreement,download,convert,validate,export,dataset}
+  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,experiment,remote,repro,robustness,scenes,disagreement,download,convert,validate,export,dataset}
     schema              Print the on-disk schema version.
     capabilities        Print what this build supports, as JSON (for the desktop app).
     bundle              Export or open a shareable result bundle.
@@ -30,6 +30,7 @@ positional arguments:
     predictions         Import model predictions beside schema 1 scenes (ADR 0010).
     eval                Evaluate and report prediction runs (ADR 0010).
     model               Model plugins: list, inspect, check, run (ADR 0011).
+    experiment          Plan, submit, follow and fetch one Slurm run of an experiment file.
     remote              Manage remote coperceive serve sessions on Slurm clusters.
     repro               Export or check a reproducibility card for a run.
     robustness          Robustness sweeps of one model over one scene split.
@@ -848,6 +849,127 @@ options:
   --run-id RUN_ID
   --plugin PLUGIN
   --model MODEL
+```
+
+## `coperceive experiment`
+
+```text
+usage: coperceive experiment [-h] {plan,submit,status,fetch} ...
+
+An experiment file is the experiment block of a reproducibility capsule (repro card version 2):
+dataset, scenes, model, checkpoint, evaluation and faults, with no paths. These commands run it as
+'coperceive model run --slurm --evaluate' would, with the paths given as --bind NAME=PATH.
+
+positional arguments:
+  {plan,submit,status,fetch}
+    plan                Write and print the job script of an experiment; submit nothing.
+    submit              Plan an experiment as 'plan' does, then submit it after a confirmation.
+    status              The scheduler state of a submitted run's job.
+    fetch               Copy a finished run's small files and write its run record.
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `coperceive experiment plan`
+
+```text
+usage: coperceive experiment plan [-h] [--bind NAME=PATH] [--run-id RUN_ID] [--option K=V]
+       [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint
+       SLURM_CONSTRAINT] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] FILE
+
+Checks the experiment file and the bound paths, prints the equivalent 'model run' command line,
+then writes and prints exactly the job script and job spec that command writes. Nothing is
+submitted.
+
+positional arguments:
+  FILE                  The experiment file (JSON).
+
+options:
+  -h, --help  show this help message and exit
+  --bind NAME=PATH  Where a binding is on this cluster, by the job spec's names: scenes and
+                        out (required), manifest, python, logs, results, raw, media-<n>,
+                        artifacts, eval_config, plugin_python, option-<name>. Repeat for each.
+  --run-id RUN_ID  Run id; default the experiment id and the current UTC time.
+  --option K=V  A model option that names no path, as model run --option.
+  --slurm-partition SLURM_PARTITION
+                        As model run --slurm-partition.
+  --slurm-gres SLURM_GRES
+                        This run's own GPU request, as model run.
+  --slurm-constraint SLURM_CONSTRAINT
+                        This run's own node features, as model run.
+  --slurm-scratch-template SLURM_SCRATCH_TEMPLATE
+                        As model run --slurm-scratch-template.
+```
+
+## `coperceive experiment submit`
+
+```text
+usage: coperceive experiment submit [-h] [--bind NAME=PATH] [--run-id RUN_ID] [--option K=V]
+       [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint
+       SLURM_CONSTRAINT] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] [--yes] FILE
+
+Plans the experiment as 'experiment plan' does, shows the sbatch command, and submits only after a
+yes: a question on a terminal (the answer defaults to no), --yes elsewhere. It always starts a new
+run: a run id that was submitted or has a run folder under the out binding is refused, and --force
+is never added. Writes <out>/.slurm/<run_id>.submission.json, which status and fetch read.
+
+positional arguments:
+  FILE                  The experiment file (JSON).
+
+options:
+  -h, --help  show this help message and exit
+  --bind NAME=PATH  Where a binding is on this cluster, by the job spec's names: scenes and
+                        out (required), manifest, python, logs, results, raw, media-<n>,
+                        artifacts, eval_config, plugin_python, option-<name>. Repeat for each.
+  --run-id RUN_ID  Run id; default the experiment id and the current UTC time.
+  --option K=V  A model option that names no path, as model run --option.
+  --slurm-partition SLURM_PARTITION
+                        As model run --slurm-partition.
+  --slurm-gres SLURM_GRES
+                        This run's own GPU request, as model run.
+  --slurm-constraint SLURM_CONSTRAINT
+                        This run's own node features, as model run.
+  --slurm-scratch-template SLURM_SCRATCH_TEMPLATE
+                        As model run --slurm-scratch-template.
+  --yes  Submit without asking, for scripts and other places without a terminal.
+                        Read the plan first: the job runs as printed.
+```
+
+## `coperceive experiment status`
+
+```text
+usage: coperceive experiment status [-h] --out PATH RUN_ID
+
+Prints pending, running, completed, failed, cancelled or unknown, with Slurm's own word for it.
+Asks squeue, then Slurm's accounting (sacct) once the job has left the queue; a job neither knows
+is unknown, never guessed.
+
+positional arguments:
+  RUN_ID      The run id that submit printed.
+
+options:
+  -h, --help  show this help message and exit
+  --out PATH  The out binding the run was submitted with (a leading ~ is expanded).
+```
+
+## `coperceive experiment fetch`
+
+```text
+usage: coperceive experiment fetch [-h] --out PATH --to DIR RUN_ID
+
+Copies the run's small files (JSON, Parquet, logs, text) from the results folder its job script
+names to <to>/<run_id>/ and writes run-record.json (the run block of a capsule), experiment.json
+and job.json beside them. A run whose job has not ended is refused with its state; files are never
+written over.
+
+positional arguments:
+  RUN_ID      The run id that submit printed.
+
+options:
+  -h, --help  show this help message and exit
+  --out PATH  The out binding the run was submitted with (a leading ~ is expanded).
+  --to DIR  Folder to copy the run into (a leading ~ is expanded).
 ```
 
 ## `coperceive remote`

@@ -99,6 +99,10 @@ class Configured:
     # none. ``trained_with_noise_reported`` tells an explicit null from an absent key.
     trained_with_noise: Mapping[str, NoiseValue] | None = None
     trained_with_noise_reported: bool = False
+    # Optional: the model the child loaded, in its own words (for an OpenCOOD checkpoint,
+    # the model its config names), so a run records what it ran and not only the key it
+    # was started under. None when the child did not say.
+    loaded_model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -243,6 +247,8 @@ def _fields(message: Message) -> dict[str, object]:
         if message.trained_with_noise_reported or message.trained_with_noise is not None:
             noise = message.trained_with_noise
             out_c["trained_with_noise"] = dict(noise) if noise is not None else None
+        if message.loaded_model is not None:
+            out_c["loaded_model"] = message.loaded_model
         return out_c
     if isinstance(message, Frame):
         return {
@@ -505,12 +511,16 @@ def _configured(node: _Obj) -> Configured:
     if eval_noise is not None and not isinstance(eval_noise, str):
         raise ProtocolError(f"{node.at('eval_noise')}: expected a string or null")
     reported = "trained_with_noise" in node.payload
+    loaded_model = node.payload.get("loaded_model")
+    if loaded_model is not None and not isinstance(loaded_model, str):
+        raise ProtocolError(f"{node.at('loaded_model')}: expected a string or null")
     return Configured(
         scene_id=node.str("scene_id"),
         timings=timings,
         eval_noise=eval_noise,
         trained_with_noise=_noise_map(node, "trained_with_noise"),
         trained_with_noise_reported=reported,
+        loaded_model=loaded_model,
     )
 
 

@@ -187,6 +187,7 @@ _CAPSULE: Capsule = {
             {"name": "async_mode", "value": "sim"},
             {"name": "xyz_std", "value": 0.2},
         ],
+        "loaded_model": "fusion_a_net",
     },
     "job": {
         "kind": "model-run",
