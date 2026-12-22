@@ -2999,3 +2999,70 @@ def test_m_does_nothing_in_the_poster_viewer_of_the_landing_page(
         assert page.locator("section[aria-label='Measure']").count() == 0
     finally:
         page.close()
+
+
+def test_a_pose_chart_changes_the_time_while_measuring_and_is_never_a_pick(
+    measuring: _Session,
+) -> None:
+    """The measure tool together with "Pose over time". A click on a chart goes to that
+    sample and is not taken as an end; a measurement between two tracked boxes follows that
+    time change exactly as it follows the timeline; with a chart focused an arrow key is a
+    time change too, Esc clears the measurement and leaves the focus on the chart, and M
+    belongs to the section's Agent menu while that is open."""
+    page = measuring.page
+    card = page.locator(".pose-card")
+    card.scroll_into_view_if_needed()
+    card.get_by_role("button", name="Show").click()
+    body = card.locator(".pose-body")
+    measuring.wait_for(lambda: body.get_attribute("data-loaded") == "3", "every sample loaded")
+
+    page.keyboard.press("m")
+    _click_world(measuring, BOX_A)
+    measuring.wait_for(lambda: "car 7" in _measure_card(measuring), "end A")
+    _click_world(measuring, BOX_B)
+    _wait_numbers(measuring, ["6.50 m", "6.00 m", "+2.50 m"])
+    ends = _measure_ends(measuring)
+
+    # A click on a chart at the second of the three samples: a time change, not a pick.
+    page.mouse.click(*_pose_chart_x(measuring, "Speed over time", 1, 3))
+    measuring.wait_status(f"{SCENE_MEASURE} at 100000 µs")
+    _wait_numbers(measuring, ["13.00 m", "12.00 m", "+5.00 m"])
+    assert _measure_ends(measuring) == ends
+    assert _measure_pressed(measuring) == "true"
+
+    # With a chart focused, an arrow key steps the time and the measurement follows.
+    pitch = card.locator('[role=slider][aria-label="Pitch over time"]')
+    pitch.focus()
+    page.keyboard.press("ArrowLeft")
+    measuring.wait_status(f"{SCENE_MEASURE} at 0 µs")
+    _wait_numbers(measuring, ["6.50 m", "6.00 m", "+2.50 m"])
+    on_chart = "() => document.activeElement?.getAttribute('aria-label') ?? ''"
+    assert page.evaluate(on_chart) == "Pitch over time"
+
+    # Esc clears the measurement, stays in measure mode and leaves the focus where it was.
+    page.keyboard.press("Escape")
+    _wait_numbers(measuring, NO_NUMBERS)
+    assert _measure_ends(measuring) == ["End A: not picked yet", "End B: not picked yet"]
+    assert _measure_pressed(measuring) == "true"
+    assert page.evaluate(on_chart) == "Pitch over time"
+
+    # An end without a track: End on a chart is a time change, so the measurement is cleared.
+    _click_world(measuring, BOX_A)
+    measuring.wait_for(lambda: "car 7" in _measure_card(measuring), "end A again")
+    _click_world(measuring, CONE)
+    _wait_numbers(measuring, ["5.58 m", "5.57 m", "−0.25 m"])
+    pitch.focus()
+    page.keyboard.press("End")
+    measuring.wait_status(f"{SCENE_MEASURE} at 200000 µs")
+    cleared = "Measurement cleared because the time changed: end B (cone) has no track to follow."
+    measuring.wait_for(lambda: cleared in _measure_card(measuring), "the cleared note")
+    assert _measure_numbers(measuring) == NO_NUMBERS
+
+    # While the Agent menu is open, M and Esc belong to it.
+    page.locator("#pose-agent").click()
+    measuring.wait_for(lambda: page.locator("[role=listbox]").count() == 1, "the Agent menu")
+    page.keyboard.press("m")
+    assert _measure_pressed(measuring) == "true"
+    page.keyboard.press("Escape")
+    measuring.wait_for(lambda: page.locator("[role=listbox]").count() == 0, "the menu to close")
+    assert _measure_pressed(measuring) == "true"

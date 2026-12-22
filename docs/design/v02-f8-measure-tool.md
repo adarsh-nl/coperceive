@@ -1,6 +1,6 @@
 # v0.2 F8: measure tool in the viewer
 
-Written on 2026-12-21 against `release/v0.2.0` at `fb530b8`. User documentation: [Viewer, Measure](../viewer.md#measure).
+Written on 2026-12-21 against `release/v0.2.0` at `fb530b8`; the branch now includes the base at `11c31a0`, which added the Pose over time section. Its charts change the time through the same frame effect as the timeline, so the follow-or-clear rule below applies to a chart click, drag or key with no extra wiring, and a chart press takes pointer capture, so it never reaches the 3D view as a pick. User documentation: [Viewer, Measure](../viewer.md#measure).
 
 ## What the feature is
 
