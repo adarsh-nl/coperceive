@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
 import shutil
@@ -475,6 +476,68 @@ def test_slurm_refuses_an_empty_checkpoint_option(
             partition="test-partition",
             scratch_template="/scratch/$USER/$SLURM_JOB_ID",
         )
+
+
+def _two_checkpoint_models(*, dependent: bool) -> Any:
+    """The checkpoint manifest with a second model that declares a checkpoint too; with
+    ``dependent`` the first model needs an artefact of the second."""
+    payload = _checkpoint_payload()
+    second = copy.deepcopy(payload["models"]["default"])
+    payload["models"]["second"] = second
+    if dependent:
+        second["outputs"]["artifacts"] = ["features"]
+        payload["models"]["default"]["depends_on"] = [{"model": "second", "artifact": "features"}]
+    return _parse(payload, CHECKPOINT_MANIFEST)
+
+
+def test_slurm_stages_the_requested_checkpoint_when_another_model_declares_one(
+    roots: tuple[Path, Path, Scene], checkpoint: Path, tmp_path: Path
+) -> None:
+    """Two models of one plugin, each with its own checkpoint option and neither needing
+    the other: a job for one stages that one's file. (A plugin with one model per
+    checkpoint family could not be planned at all before.)"""
+    scenes, out, scene = roots
+    manifest = _two_checkpoint_models(dependent=False)
+    staged = f"$SCRATCH/checkpoints/checkpoint/{checkpoint.name}"
+    for key in ("default", "second"):
+        plan = plan_sbatch(
+            manifest,
+            select_model(manifest, key),
+            scenes_root=scenes,
+            scenes={"coop": scene},
+            run_id="r1",
+            out_root=out,
+            options=RunOptions(options={"checkpoint": str(checkpoint)}),
+            python=Path("/opt/venv/bin/python"),
+            logs_dir=tmp_path / "logs",
+            results_dir=tmp_path / "results",
+            partition="test-partition",
+            scratch_template="/scratch/$USER/$SLURM_JOB_ID",
+        )
+        assert plan.checkpoints == (("checkpoint", str(checkpoint.resolve()), staged),)
+        assert f"--model {key}" in " ".join(plan.command)
+
+
+def test_slurm_still_refuses_a_dependency_that_declares_its_own_checkpoint(
+    checkpoint: Path,
+) -> None:
+    """The refusal is about models the same job would start: a dependency with its own
+    checkpoint is not staged, so the job is refused and the message says what to do. When
+    the dependency is not run here, nothing is refused."""
+    manifest = _two_checkpoint_models(dependent=True)
+    spec = select_model(manifest, "default")
+    given = {"checkpoint": str(checkpoint)}
+    with pytest.raises(SlurmError) as caught:
+        checkpoint_files(manifest, spec, RunOptions(options=given))
+    message = str(caught.value)
+    assert message.startswith("model second declares a checkpoint option")
+    assert "run second as its own --slurm job" in message
+    staged = f"$SCRATCH/checkpoints/checkpoint/{checkpoint.name}"
+    alone = checkpoint_files(manifest, spec, RunOptions(options=given, auto_dependencies=False))
+    assert alone == (("checkpoint", str(checkpoint.resolve()), staged),)
+    # The dependency by itself has no dependency of its own: it is planned as usual.
+    second = select_model(manifest, "second")
+    assert checkpoint_files(manifest, second, RunOptions(options=given)) == alone
 
 
 def test_checkpoint_files_is_empty_for_a_model_without_the_key(tmp_path: Path) -> None:

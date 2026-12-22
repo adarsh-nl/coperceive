@@ -1,3 +1,5 @@
+import { VIEWER_AGENT_COLOURS, type AgentColourMode } from "./exportColours.ts";
+
 export const PAPER_METRICS = [
   { id: "precision", label: "Precision" },
   { id: "recall", label: "Recall" },
@@ -14,6 +16,8 @@ export type PaperOptions = {
   qualitative: boolean;
   allowGriffin: boolean;
   allowCarla: boolean;
+  /** How the qualitative frames colour agents; starts in the viewer's mode. */
+  agentColours: AgentColourMode;
 };
 
 export type PaperFrame = {
@@ -32,6 +36,7 @@ export type PaperRequest = {
   qualitative: boolean;
   allow_datasets: string[];
   frames: PaperFrame[];
+  agent_colors: AgentColourMode;
 };
 
 export function defaultPaperOptions(): PaperOptions {
@@ -43,6 +48,7 @@ export function defaultPaperOptions(): PaperOptions {
     qualitative: false,
     allowGriffin: false,
     allowCarla: false,
+    agentColours: VIEWER_AGENT_COLOURS,
   };
 }
 
@@ -90,6 +96,7 @@ export function paperRequestBody(
     qualitative: options.qualitative,
     allow_datasets: allowDatasets,
     frames: options.qualitative && frame ? [frame] : [],
+    agent_colors: options.agentColours,
   };
 }
 

@@ -8,6 +8,7 @@ These files are the machine-readable contracts next to the reference pages. They
 | Cluster profile | [cluster-profile.schema.json](../spec/cluster-profile.schema.json) |
 | Run comparison | [compare.schema.json](../spec/compare.schema.json) |
 | Failure ranking | [failures.schema.json](../spec/failures.schema.json) |
+| Fault spec (perturbations) | [fault-spec.schema.json](../spec/fault-spec.schema.json) |
 | Pipeline | [pipeline.schema.json](../spec/pipeline.schema.json) |
 | Repro card | [repro-card.schema.json](../spec/repro-card.schema.json) |
 | Repro card, version 2 (the capsule) | [repro-card-v2.schema.json](../spec/repro-card-v2.schema.json) |

@@ -4,7 +4,7 @@
 
 ## Steps
 
-1. List installed plugins: `coperceive model list`.
+1. List installed plugins and their models: `coperceive model list`.
 2. Check a plugin against the synthetic scene:
 
     ```bash

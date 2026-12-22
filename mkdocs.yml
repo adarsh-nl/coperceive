@@ -139,3 +139,4 @@ nav:
           - Local server port: adr/0023-local-server-binds-its-own-port.md
           - Reproducibility capsule (proposed): adr/0024-reproducibility-capsule.md
           - Evaluation presets (proposed): adr/0025-evaluation-presets.md
+          - Fault spec version 2 (proposed): adr/0026-fault-spec-v2.md

@@ -43,6 +43,15 @@ import { pickScene } from "./scenePick";
 import { MEASURE_IDLE, useMeasure, type MeasureHandlers } from "./useMeasure";
 import PoseInspector from "./PoseInspector";
 import { Inspector, Radar, SceneCard } from "./SidePanel";
+import {
+  AGENT_COLOUR_NOTE,
+  AGENT_COLOUR_OPTIONS,
+  SEEN_BY_FIGURE_NOTE,
+  VIEWER_AGENT_COLOURS,
+  figureColourFields,
+  isAgentColourMode,
+  type AgentColourMode,
+} from "./exportColours";
 import ExportDialog from "./ExportDialog";
 import {
   getDatasetScenes,
@@ -1447,6 +1456,8 @@ export default function Viewer({
   const [exportEnd, setExportEnd] = useState(10);
   const [exporting, setExporting] = useState(false);
   const [plotFormat, setPlotFormat] = useState<"png" | "svg">("png");
+  // How the bird's-eye and camera-overlay figures colour agents; starts in the viewer's mode.
+  const [plotColours, setPlotColours] = useState<AgentColourMode>(VIEWER_AGENT_COLOURS);
   const [plotNote, setPlotNote] = useState("");
   const [plotUrl, setPlotUrl] = useState<string | null>(null);
   const [plotAlt, setPlotAlt] = useState("Bird's-eye plot");
@@ -4421,7 +4432,7 @@ export default function Viewer({
         time_us: when,
         format: plotFormat,
         theme: appearance.theme,
-        color_by: appearance.colorBy,
+        ...figureColourFields(appearance.colorBy, plotColours),
         points: appearance.points,
         boxes: appearance.boxes,
         map: appearance.map,
@@ -5958,6 +5969,17 @@ export default function Viewer({
               }
             }}
           />
+          <Menu
+            id="plot-colour-by"
+            label="Colour agents by"
+            value={plotColours}
+            options={AGENT_COLOUR_OPTIONS}
+            onChange={(value) => {
+              if (isAgentColourMode(value)) {
+                setPlotColours(value);
+              }
+            }}
+          />
           <button type="button" className="ghost" onClick={() => void savePlot("bev")} disabled={!summary || plotting}>
             Bird's-eye
           </button>
@@ -5973,6 +5995,10 @@ export default function Viewer({
             Export Rerun
           </button>
         </div>
+        <p id="plot-colour-note" className="paper-note">
+          {AGENT_COLOUR_NOTE}
+          {appearance.colorBy === "seen" && seenByAvailable ? ` ${SEEN_BY_FIGURE_NOTE}` : ""}
+        </p>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "1rem", marginTop: "0.8rem" }}>
           <p className="muted" style={{ margin: 0 }}>
             {exportNote || plotNote || "Sequence, still, bird's-eye, camera overlay, and Rerun use the current sample and layers."}
