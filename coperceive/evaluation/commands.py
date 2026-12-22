@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""CLI actions for ``coperceive predictions import`` and ``coperceive eval run|report|compare``.
+"""CLI actions for ``coperceive predictions import`` and ``coperceive eval run|report|compare``,
+and ``coperceive eval presets list|show`` for the built-in evaluation presets.
 
 The contract is ``docs/spec/predictions.md`` §Import and §``metrics.json``. Every
 user-facing failure prints one line to stderr and exits 1; argparse keeps its
@@ -63,6 +64,17 @@ from coperceive.evaluation.predictions import (
     validate_boxes,
     write_run,
 )
+from coperceive.evaluation.presets import (
+    LIST_FORMAT,
+    LIST_VERSION,
+    declared_requirements,
+    get_preset,
+    load_presets,
+    preset_document,
+    reference_line,
+    render_list,
+    render_show,
+)
 from coperceive.evaluation.report import (
     Row,
     collect,
@@ -75,7 +87,7 @@ from coperceive.evaluation.report import (
     render_compare,
     render_report,
 )
-from coperceive.evaluation.scoring import score_run
+from coperceive.evaluation.scoring import config_sha256, score_run
 from coperceive.model import Scene
 from coperceive.store import read_scene
 
@@ -139,8 +151,39 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
             "config key protocol."
         ),
     )
+    run.add_argument(
+        "--preset",
+        default=None,
+        metavar="ID",
+        help=(
+            "Score under a built-in evaluation preset: a named, locked rule set that fixes "
+            "every config key and is recorded with the result. `coperceive eval presets list` "
+            "prints the ids. A --config or --protocol that says something else is refused."
+        ),
+    )
     run.add_argument("--scenes", default=None, help="Comma-separated scene ids. Default: all.")
     run.set_defaults(func=run_command)
+
+    presets = eval_commands.add_parser(
+        "presets",
+        help="List and show the built-in evaluation presets (locked rule sets for eval run).",
+    )
+    preset_commands = presets.add_subparsers(dest="presets_command", required=True)
+    listing = preset_commands.add_parser(
+        "list", help="Print every built-in evaluation preset: id, hash and title."
+    )
+    listing.add_argument("--json", action="store_true", help="Print one JSON document instead.")
+    listing.set_defaults(func=presets_list_command)
+    show = preset_commands.add_parser(
+        "show",
+        help=(
+            "Print one evaluation preset: every locked value with its source, the declared "
+            "requirements, and the deviations from the protocol it approximates."
+        ),
+    )
+    show.add_argument("preset_id", metavar="ID", help="An id from `eval presets list`.")
+    show.add_argument("--json", action="store_true", help="Print one JSON object instead.")
+    show.set_defaults(func=presets_show_command)
 
     report = eval_commands.add_parser("report", help="Print the Markdown table of one run.")
     report.add_argument("run_id")
@@ -396,7 +439,8 @@ def _run(args: argparse.Namespace) -> None:
     config_path = args.config
     protocol = args.protocol if isinstance(args.protocol, str) else None
     # A model run can record the evaluation protocol it was made for: score_run uses it
-    # only when neither --protocol nor the config file chose one (an explicit choice wins).
+    # only when neither --protocol, the config file nor --preset chose one (an explicit
+    # choice wins).
     scoring = score_run(
         root,
         predictions,
@@ -406,10 +450,52 @@ def _run(args: argparse.Namespace) -> None:
         scene_ids=_split(args.scenes),
         created_utc=_now_utc(),
         command="eval run",
+        preset=args.preset if isinstance(args.preset, str) else None,
     )
     print_scoring(scoring.report)
+    if scoring.preset is not None:
+        print(reference_line(scoring.preset.reference))
+        declared = declared_requirements(scoring.preset)
+        if declared:
+            print(
+                f"note: evaluation preset {scoring.preset.id!r} declares {declared}; "
+                "eval run does not check the run against them"
+            )
     if scoring.report.errors:
         raise SystemExit(1)
+
+
+def presets_list_command(args: argparse.Namespace) -> None:
+    _guarded(_presets_list, args)
+
+
+def _presets_list(args: argparse.Namespace) -> None:
+    presets = load_presets()
+    if not args.json:
+        print(render_list(presets), end="")
+        return
+    document = {
+        "format": LIST_FORMAT,
+        "format_version": LIST_VERSION,
+        "presets": [
+            preset_document(preset, config_sha256=config_sha256(preset.config))
+            for preset in presets
+        ],
+    }
+    print(json.dumps(document, indent=2, allow_nan=False))
+
+
+def presets_show_command(args: argparse.Namespace) -> None:
+    _guarded(_presets_show, args)
+
+
+def _presets_show(args: argparse.Namespace) -> None:
+    preset = get_preset(str(args.preset_id))
+    digest = config_sha256(preset.config)
+    if args.json:
+        print(json.dumps(preset_document(preset, config_sha256=digest), indent=2, allow_nan=False))
+    else:
+        print(render_show(preset, config_sha256=digest), end="")
 
 
 def print_scoring(report: RunReport) -> None:

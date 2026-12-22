@@ -78,6 +78,49 @@ The switch restores the protocol, not the defects v0.1.2 fixed. These still diff
 - every AP of `eval compare --by`, now the AP of the bin;
 - the ground truth of scenes and agents with no prediction, which now counts.
 
+## Evaluation presets
+
+An evaluation preset is a named, locked rule set. It fixes every key of the config above, so two people who name the same preset score under the same rules, and the result says which one it was. (The word "preset" on its own means a dataset download preset, as in `coperceive download griffin --preset dev`; this page always says "evaluation preset".)
+
+```bash
+coperceive eval presets list
+coperceive eval presets show griffin-25m-acceptance-iou-v1
+coperceive eval run <run_id> --root <scenes> --preset griffin-25m-acceptance-iou-v1
+```
+
+| Evaluation preset | What it is |
+| --- | --- |
+| `coperceive-default-v1` | The defaults above. |
+| `coperceive-legacy-v1` | The defaults under `protocol: legacy`: pooled ranking, each output against its own agent's ground truth. |
+| `griffin-25m-acceptance-iou-v1`, `-iou-mapped-v1`, `-centre-v1`, `-centre-mapped-v1` | The four rule sets of the Griffin acceptance table in [Run a model](models.md#expected-map-per-evaluation-config): within 50 m, operating point 0.4, pooled ranking, own-agent ground truth; BEV IoU or centre distance, ground-truth classes as labelled or mapped. The table's page does not state the ranking and ground-truth scopes. They were inferred from the date in the name of the folder that holds the documented runs, then checked on 2026-12-21 by scoring those runs' stored boxes again under the four presets, which reproduced the table. That check is recorded in the pull request that added the presets, not in a repository file, and `eval presets show` says so for each value. |
+| `opencood-style-v1` | The defaults with OpenCOOD's three IoU thresholds, 0.3, 0.5 and 0.7. A declared approximation of OpenCOOD's evaluation, not that evaluation. |
+
+`eval presets show <id>` prints every locked value with its source, or with `unverified` and what would settle it. It also prints two things a config file cannot hold:
+
+- **Requirements**: the dataset, split, classes, noise setting and lowest prediction score the rule set assumes. They are declared, not checked: `eval run` cannot see which split a run covers. When a preset declares any, `eval run` prints a `note:` that lists them and says they were not checked. A recorded preset tells you which rules were asked for, not that the run met them.
+- **Deviations**: where a preset differs from the protocol it approximates. `opencood-style-v1` applies no rectangular range, for example, because the config has a radius only. The list holds the differences this repository documents and ends by saying what it does not cover; it is not a full comparison with the other code.
+
+`--json` on `list` and `show` prints the same as JSON. `show --json` prints one object:
+
+| Key | Value |
+| --- | --- |
+| `id`, `title`, `summary` | Text. |
+| `sha256` | The preset hash: 64 hex digits. |
+| `approximates` | The outside protocol the preset stands in for, or `null` for Coperceive's own rules. |
+| `config` | The locked config, every key, as `metrics.json` stores it. |
+| `config_sha256` | The hash of `config` alone, equal to `config_sha256` in `evaluation.json`. |
+| `requirements` | `dataset`, `split`, `noise` (text or `null`), `classes` (list of text or `null`), `min_prediction_score` (number or `null`). `null` is "not declared". |
+| `sources` | `config` and `requirements`: per key, `{"source": text or null, "unverified": text or null}`, at least one of them text. `config` has every config key, `requirements` the declared ones. |
+| `deviations` | List of text; empty for Coperceive's own rules. |
+
+`list --json` prints `{"format": "coperceive-eval-preset-list", "format_version": 1, "presets": [...]}`, with one such object per preset, in the order of `list`.
+
+**What is recorded.** `eval run` writes `"preset": {"id": ..., "sha256": ...}` beside `config` in `evaluation.json` and in every `metrics.json`, never inside `config`. Without `--preset` the value is `null`, also when your own config happens to equal a preset's: nothing is guessed. A result written before v0.2 has no `preset` key and reads the same way. `config` and `config_sha256` are exactly what the equivalent `--config` run writes. `eval run --preset` prints `evaluation preset: <id> (sha256 <hash>)` after its `evaluated N skipped M errors E` line and any error and warning lines, and `eval report` prints the same line under the protocol line when the run records one.
+
+**With other flags.** `--preset` takes the preset's config as it is. It wins over the protocol a model run recorded in `run.json`, as `--protocol` does. `--protocol` and `--config` may repeat what the preset locks. If one says something else, `eval run` stops before scoring, names both values, and says which flag to drop. A config file is compared as resolved, on every key: a key the file does not state takes its default. A partial file therefore agrees with a preset only where the defaults agree too. A file with only `max_range_m: 50` and `score_threshold: 0.4`, such as `docs/release/griffin-eval.yaml`, is refused beside a Griffin preset, because its `ranking_scope` and `gt_scope` resolve to the defaults and the preset locks `pooled` and `ego_only`.
+
+**Locked.** The hash is the SHA-256 of the preset's id, config and requirements as JSON with sorted keys and no spaces. A shipped preset never changes under its id: a test pins every hash, and a different rule set gets a new id such as `-v2`. Presets are built in; for rules of your own, write a config file. The decision is [ADR 0025](adr/0025-evaluation-presets.md).
+
 ## Matching rules
 
 Matching is done per scene, per output (an `(agent_id, source)` pair of the run, evaluated in every covered scene where its agent exists), per pose time, per category. The ground truth is that agent's own annotations at that time, except for a `fused` output under the default `gt_scope: connected_union`, which is scored against the union of the connected agents' observed boxes ([What the evaluator computes](eval-spec.md), A.4). Everything is placed in the world frame first: a `body` box with the agent pose at `time_us`, with no interpolation. The footprint of a box is its rectangle in the world XY plane, rotated by the yaw of its world rotation; roll and pitch are ignored. BEV IoU is the area of the intersection of two footprints over the area of their union. Centre distance is the horizontal distance between the two centres.
@@ -104,7 +147,7 @@ The cooperative counts are computed per box of the ground-truth set of agent X's
 
 ## CLI
 
-`coperceive eval run <run_id> --root <scenes> [--predictions DIR] [--config FILE] [--scenes a,b]` evaluates every scene of the run that has `boxes.parquet`, or the listed ones, and prints `evaluated N skipped M errors E`. A scene that fails prints one `error\t<scene>: <reason>` line after that and the command exits 1 once every scene has been tried. A class that appears in a scene's ground truth or predictions but not in `run.json` `categories` is evaluated anyway and prints one `warning\t<scene>: category '<name>' is not in run.json categories` line; warnings do not change the exit code. A missing predictions root, an unknown run or a missing config file is one line on stderr and exit 1.
+`coperceive eval run <run_id> --root <scenes> [--predictions DIR] [--config FILE] [--preset ID] [--scenes a,b]` evaluates every scene of the run that has `boxes.parquet`, or the listed ones, and prints `evaluated N skipped M errors E`. A scene that fails prints one `error\t<scene>: <reason>` line after that and the command exits 1 once every scene has been tried. A class that appears in a scene's ground truth or predictions but not in `run.json` `categories` is evaluated anyway and prints one `warning\t<scene>: category '<name>' is not in run.json categories` line; warnings do not change the exit code. A missing predictions root, an unknown run or a missing config file is one line on stderr and exit 1.
 
 `coperceive eval report <run_id> --root <scenes>` first prints the protocol the run was scored under (`protocol: ranking per_frame, ground truth connected_union (70 m)`, or `protocol: legacy (pooled, ego-only)` for a run evaluated before 2026-11-16), then one Markdown row per scene and output: `scene`, `agent`, `source`, `gt`, `predictions`, `tp`, `fp`, `miss`, `precision`, `recall`, per threshold `mAP@<t> (BEV) all` and `mAP@<t> (BEV) model` (every AP is a bird's-eye-view AP; under `criterion: centre` the label is `m (centre)`) (on a scene row, that scene's mean over the classes with ground truth and over the `run.json` classes), `recovered`, `lost_by_fusion`. Then come the headline rows, labelled `all`: one per output and a last one over every output. They sum the counts, recompute precision and recall from the sums, and take `mAP@<t>` from the **pooled** curve: every prediction of every scene of the output in one precision/recall walk per class, with the ground-truth count summed over scenes, then the mean over the classes that have ground truth. The order of that walk is the `ranking_scope` of the eval config. The default, `per_frame`, takes each scene's predictions frame by frame, by score within a frame, with no sort over the whole list: OpenCOOD, whose evaluation produced the published OPV2V numbers, sorts detections only within each frame by default, joins the frames without a sort and builds one curve over the test set, and its README says the OPV2V paper did not perform the global sort ([OpenCOOD README](https://github.com/DerrickXuNu/OpenCOOD), "Test the model"; the per-frame sort is the behaviour of OpenCOOD at commit `31ba160` as read by a separate session, [What the evaluator computes](eval-spec.md) A.5). **With `per_frame` the AP depends on the order of the frames**, as in OpenCOOD: the same detections visited in another frame order can give another AP. The order here is fixed and does not depend on file order: scenes by `scene_id` (plain string order), then sample time, earliest first; within one time, by score, then `agent_id`, `source` and row order. Whether this is the order in which OpenCOOD's test loader visits a dataset's frames is unverified, so a number can differ from OpenCOOD's on the same detections for that reason alone. `pooled` does not depend on frame order, except through equal scores. `pooled` sorts every prediction once, as KITTI does over its split ([Simonelli et al. 2019](https://arxiv.org/abs/1905.12365), Sec. 1). A `fused` output is scored against the boxes of every agent within `comm_range_m` (70 m) that a connected agent's LiDAR hits, following OPV2V and V2X-ViT, with the choices their papers leave open listed in [What the evaluator computes](eval-spec.md), A.4 (`gt_scope: connected_union`); `gt_scope: ego_only` scores it against its own agent's boxes. `eval compare` refuses two runs scored under different protocols. See [What the evaluator computes](eval-spec.md), A.2, A.4 and A.5. The pooled value is not the mean of the per-scene values (two scenes with APs 1.0 and 0.5 can pool to 0.833, see [the spec](spec/predictions.md#pooled-ap)). A second table lists the pooled AP per class and output, `n/a` for a class without ground truth. `recovered` and `lost_by_fusion` belong to an agent, not to an output, so the last `all` row counts them once per scene and agent. A run that has not been evaluated exits 1 with a line that says to run `eval run`, and so does a run whose scenes were evaluated with different configs: one headline needs one rule set. What every number means, and how it compares with the benchmarks' own definitions, is in [What the evaluator computes](eval-spec.md).
 
@@ -185,6 +228,7 @@ Everything on this page has run on synthetic fixtures only. There is no real mod
 
 - `tests/test_eval_geometry.py` pins the normative IoU, centre distance and yaw error values of the spec.
 - `tests/test_eval_config.py` pins the defaults and the config errors.
+- `tests/test_eval_presets.py` pins the hash of every evaluation preset, checks that each states every config key with a source, and that a malformed presets file is refused; the `--preset` cases of `tests/test_eval_cli.py` cover the commands and what is recorded.
 - `tests/test_eval_matching.py` and `tests/test_eval_metrics.py` pin the normative matching and AP cases, equal-score ordering, the ignored and below-threshold statuses, and a `metrics.json` with no `NaN` and an AP of 0 for a listed class without predictions.
 - `tests/test_eval_predictions.py` covers the format, validation (including a time that is a pose of a different agent), `write_run` and the scene-id rule.
 - `tests/test_eval_run.py`, `tests/test_eval_cli.py`, `tests/test_evalview.py` and the prediction tests in `tests/test_app.py` cover `eval run|report|compare`, `predictions import`, the three routes, path traversal and the case of a run that was imported but not evaluated.
