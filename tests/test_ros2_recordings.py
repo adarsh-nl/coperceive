@@ -125,11 +125,6 @@ def _config() -> dict[str, Any]:
     }
 
 
-def _frames(topic: str, tolerance_ms: float, max_pose_gap_ms: float) -> dict[str, Any]:
-    frames = {"topic": topic, "tolerance_ms": tolerance_ms, "max_pose_gap_ms": max_pose_gap_ms}
-    return {"frames": frames}
-
-
 def _standard_rows() -> list[Row]:
     rows: list[Row] = []
     for k in range(5):
@@ -577,7 +572,7 @@ def test_random_field_tables_are_converted_or_refused_and_nothing_else() -> None
 
 def test_a_configuration_is_read_into_its_parts() -> None:
     raw = _config()
-    raw["time"] = {**_frames("/car2/points", 20, 150.5), "stamp": "header_or_receive"}
+    raw["time"] = {"stamp": "header_or_receive"}
     raw["agents"].append(
         {
             "id": "rsu-1",
@@ -586,23 +581,22 @@ def test_a_configuration_is_read_into_its_parts() -> None:
                 "fixed": {"translation": [5, 6, 7], "rotation_xyzw": [0, 0, S, S]},
                 "frame": "world",
             },
+            "point_clouds": [{"topic": "/rsu/points", "sensor": "lidar", "frame": "body"}],
         }
     )
     config = parse_config(raw)
     assert config.world_frame == "map"
     assert config.stamp == "header_or_receive"
-    assert config.frames is not None
-    assert (config.frames.topic, config.frames.tolerance_us) == ("/car2/points", 20_000)
-    assert config.frames.max_pose_gap_us == 150_500
     car1, car2, rsu = config.agents
     assert (car1.agent_id, car1.agent_type, car1.pose) == ("car1", AgentType.VEHICLE, "/car1/odom")
     assert car1.point_clouds[0].body_from_sensor == SE3(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.8)
     assert car2.point_clouds[0].body_from_sensor == SE3.identity()
     assert (car2.point_clouds[0].topic, car2.point_clouds[0].sensor_id) == ("/car2/points", "top")
-    assert rsu.agent_type is AgentType.INFRASTRUCTURE and rsu.point_clouds == ()
+    assert rsu.agent_type is AgentType.INFRASTRUCTURE
+    assert [entry.topic for entry in rsu.point_clouds] == ["/rsu/points"]
     assert isinstance(rsu.pose, SE3)
     assert rsu.pose.almost_equal(SE3(S, 0.0, 0.0, S, 5.0, 6.0, 7.0), abs_tol=1e-12)
-    assert parse_config(_config()).stamp == "header" and parse_config(_config()).frames is None
+    assert parse_config(_config()).stamp == "header"
 
 
 def _changed(path: tuple[str | int, ...], value: object) -> dict[str, Any]:
@@ -621,7 +615,6 @@ def _changed(path: tuple[str | int, ...], value: object) -> dict[str, Any]:
 _CLOUD = ("agents", 0, "point_clouds", 0)
 _FIXED: dict[str, Any] = {"translation": [5, 6, 7], "rotation_xyzw": [0, 0, 0, 1]}
 _RSU_ALONE = {"id": "rsu", "type": "infrastructure", "pose": {"fixed": _FIXED, "frame": "world"}}
-_FRAMES: dict[str, Any] = {"topic": "/car1/points", "tolerance_ms": 20, "max_pose_gap_ms": 100}
 
 
 @pytest.mark.parametrize(
@@ -634,7 +627,6 @@ _FRAMES: dict[str, Any] = {"topic": "/car1/points", "tolerance_ms": 20, "max_pos
         ((*_CLOUD, "frame_id"), "lidar", r"point_clouds\[0\] has the unknown key 'frame_id'"),
         ((*_CLOUD, "body_from_sensor", "scale"), 1, "body_from_sensor has the unknown key"),
         (("time",), {"zone": "utc"}, "time has the unknown key 'zone'"),
-        (("time",), {"frames": {**_FRAMES, "rate_hz": 10}}, "time.frames has the unknown key"),
         (("version",), ..., "the file needs the key version"),
         (("version",), 2, "version must be 1"),
         (("version",), True, "version must be 1"),
@@ -667,9 +659,6 @@ _FRAMES: dict[str, Any] = {"topic": "/car1/points", "tolerance_ms": 20, "max_pos
         ((*_CLOUD, "body_from_sensor", "translation"), [0, True, 2], "must be a number"),
         (("agents", 0, "point_clouds"), "/car1/points", "point_clouds must be a list"),
         (("time",), {"stamp": "bag"}, "time.stamp must be one of: header, header_or_receive"),
-        (("time",), {"frames": {**_FRAMES, "topic": "/car1/odom"}}, "not one of the point cloud"),
-        (("time",), {"frames": {**_FRAMES, "tolerance_ms": -1}}, "tolerance_ms must be a number"),
-        (("time",), {"frames": {"topic": "/car1/points"}}, "needs the key tolerance_ms"),
     ],
 )
 def test_the_configuration_validator_names_the_key(
@@ -835,6 +824,9 @@ _MERGE_KEYS = "a0: &a0 {x: 1}\n" + "".join(
     f"a{level}: &a{level} {{<<: [*a{level - 1}, *a{level - 1}]}}\n" for level in range(1, 20)
 )
 _ANCHORS = "uses YAML anchors or aliases, which are not read from a recording"
+_LONG_NUMBER = "has an unquoted or tagged value longer than 4096 characters"
+_BASE_60 = "1:" * 2100 + "1"  # the loader would build this number in quadratic time
+_NOT_YAML = r"is not readable YAML \(\w+\)"
 
 
 @pytest.mark.parametrize(
@@ -845,9 +837,14 @@ _ANCHORS = "uses YAML anchors or aliases, which are not read from a recording"
         ("first: 1\nsecond: *one\n", _ANCHORS),
         ("[" * 5000, "is nested deeper than 16 levels"),  # would pass the recursion limit
         ("{a: " * 17 + "1" + "}" * 17, "is nested deeper than 16 levels"),
+        (f"a: {_BASE_60}\n", _LONG_NUMBER),
+        (f'a: !!int "{_BASE_60}"\n', _LONG_NUMBER),
+        ('a: !!int ""\n', _NOT_YAML),  # the loader raises IndexError, not a YAML error
+        ("a: !!bool maybe\n", _NOT_YAML),  # KeyError
+        ("a: !!timestamp soon\n", _NOT_YAML),  # AttributeError
     ],
 )
-def test_metadata_that_could_exhaust_the_loader_is_refused_before_it_is_loaded(
+def test_metadata_that_could_exhaust_or_break_the_loader_is_one_clear_refusal(
     text: str, match: str, tmp_path: Path
 ) -> None:
     folder = write_bag(tmp_path / "recording", _standard_rows())
@@ -861,6 +858,12 @@ def test_metadata_that_could_exhaust_the_loader_is_refused_before_it_is_loaded(
 def test_the_metadata_limits_hold_at_their_exact_values(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    worded = write_bag(tmp_path / "worded", _standard_rows())
+    _set_metadata(worded, note="n" * 4096, profiles="history: 3 " * 500)  # the second: quoted
+    assert open_bag(worded).declared  # a quoted text may be longer than the limit
+    _set_metadata(worded, note="n" * 4097)
+    with pytest.raises(BagError, match="an unquoted or tagged value longer than 4096 characters"):
+        open_bag(worded)
     folder = write_bag(tmp_path / "recording", _standard_rows())
     size = (folder / "metadata.yaml").stat().st_size
     monkeypatch.setattr("coperceive.ros2.bag.MAX_METADATA_BYTES", size)
@@ -920,6 +923,22 @@ def test_the_connection_cannot_write_and_counts_without_reading(tmp_path: Path) 
         "/car3/odom": 1,
     }
     assert _digest(folder) == before
+
+
+def test_text_from_metadata_in_a_refusal_is_escaped_and_cut(tmp_path: Path) -> None:
+    changes: tuple[dict[str, object], ...] = (
+        {"storage_identifier": "\x1b[31m" + "s" * 5000},
+        {"relative_file_paths": [["\x1b[31m"] * 2000]},
+        {"relative_file_paths": ["f" * 300 + ".db3"]},
+    )
+    matches = ("names the storage", "not a plain file name", "not a plain file name")
+    for index, (change, match) in enumerate(zip(changes, matches, strict=True)):
+        folder = write_bag(tmp_path / f"recording{index}", _standard_rows())
+        _set_metadata(folder, **change)
+        with pytest.raises(BagError, match=match) as refused:
+            open_bag(folder)
+        message = str(refused.value)
+        assert "\x1b" not in message and len(message) < len(str(folder)) + 400
 
 
 def test_text_from_the_file_in_an_sqlite_error_is_escaped_and_cut(tmp_path: Path) -> None:
@@ -996,7 +1015,7 @@ def test_a_recording_becomes_a_scene_that_reads_back_and_validates(tmp_path: Pat
     main(["validate", str(out), "--json", reports[0], "--markdown", reports[1], "--strict"])
 
 
-def _frames_rows() -> list[Row]:
+def _own_stamp_rows() -> list[Row]:
     rows: list[Row] = [
         _odom(0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0)),
         _odom(100, (1.0, 0.0, 0.0), YAW90),
@@ -1004,15 +1023,15 @@ def _frames_rows() -> list[Row]:
         _odom(300, (3.0, 0.0, 0.0), YAW90),
         _pose2(0, (10.0, 0.0, 0.0)),
         _pose2(100, (10.0, 1.0, 0.0)),
-        _pose2(300, (10.0, 3.0, 0.0)),  # 200 ms after the one before: too wide a gap
+        _pose2(300, (10.0, 3.0, 0.0)),
     ]
     rows += [_cloud("/car1/points", ms) for ms in (50, 150, 250, 350)]
     rows += [_cloud("/car2/points", ms, POINTS[:1]) for ms in (60, 190, 245, 255)]
     return rows
 
 
-def test_without_time_frames_every_message_keeps_its_own_time(tmp_path: Path) -> None:
-    folder, config, out = _run(tmp_path, _frames_rows())
+def test_each_message_keeps_its_own_time_and_unposed_sweeps_are_counted(tmp_path: Path) -> None:
+    folder, config, out = _run(tmp_path, _own_stamp_rows())
     report = convert(folder, config, out)
     scene = read_scene(out)
     assert scene.pose_times("car1") == tuple(_us(ms) for ms in (0, 100, 200, 300))
@@ -1021,39 +1040,7 @@ def test_without_time_frames_every_message_keeps_its_own_time(tmp_path: Path) ->
     assert report.unposed == 8
     text = format_report(report)
     assert "warning: 8 point sweeps are at a time where their agent has no pose" in text
-    assert "Without time.frames in the configuration, add it" in text
-    _balanced(report)
-
-
-def test_time_frames_put_poses_and_sweeps_on_one_topics_stamps(tmp_path: Path) -> None:
-    raw = _config()
-    raw["time"] = _frames("/car1/points", 20, 150)
-    folder, config, out = _run(tmp_path, _frames_rows(), raw)
-    report = convert(folder, config, out)
-    scene = read_scene(out)
-    car1 = scene.agent("car1").poses
-    assert [pose.time_us for pose in car1] == [_us(50), _us(150), _us(250)]  # 350: after the last
-    half_turn = SE3.from_rpy_deg(0.0, 0.0, 45.0).translation(0.5, 0.0, 0.0)
-    assert car1[0].world_from_body.almost_equal(half_turn, abs_tol=1e-12)  # the format's slerp
-    assert car1[1].world_from_body.almost_equal(SE3(S, 0.0, 0.0, S, 1.5, 0.0, 0.0), abs_tol=1e-12)
-    car2 = scene.agent("car2").poses
-    assert [pose.time_us for pose in car2] == [_us(50)]  # 150 and 250 lie in the wide gap
-    assert car2[0].world_from_body.almost_equal(SE3(1.0, 0.0, 0.0, 0.0, 10.0, 0.5, 0.0))
-    moved = sorted(cloud.time_us for cloud in scene.point_clouds if cloud.agent_id == "car2")
-    assert moved == [_us(50), _us(250)]  # 60 -> 50; 245 and 255 -> 250, the earlier one kept
-    assert report.topics["/car2/points"].skipped == {
-        "no time step within time.frames.tolerance_ms": 1,
-        "another message of this topic is at, or nearer to, the same time": 1,
-    }
-    gap_note = "time steps without a pose (outside the recorded poses, or in too wide a gap)"
-    written = "poses written at the time steps (recorded, or interpolated between two recorded)"
-    assert report.topics["/car1/odom"].notes == {written: 3, gap_note: 1}
-    assert report.topics["/car2/pose"].notes == {written: 1, gap_note: 3}
-    assert (report.poses, report.sweeps, report.unposed) == (4, 6, 2)
-    text = format_report(report)  # "converted" counts recorded poses; the scene holds 3 and 1
-    assert "pose /car1/odom (nav_msgs/msg/Odometry): read 4, converted 4, skipped 0" in text
-    assert f"  {written}: 3" in text and f"  {written}: 1" in text
-    assert "sweeps moved to the nearest stamp of /car1/points" in scene.clock.scale_note
+    assert "Every message keeps its own time: this fits a recording whose poses" in text
     _balanced(report)
 
 
@@ -1080,13 +1067,6 @@ def test_an_agent_with_a_fixed_pose_gets_it_at_its_own_sweep_times(tmp_path: Pat
     want = SE3(S, 0.0, 0.0, S, 5.0, 6.0, 7.0)
     assert all(pose.world_from_body.almost_equal(want, abs_tol=1e-12) for pose in rsu.poses)
     assert report.unposed == 0
-    raw["time"] = _frames("/car1/points", 10, 100)
-    report = convert(folder, parse_config(raw), tmp_path / "framed")
-    assert read_scene(tmp_path / "framed").scene_id == "framed"
-    framed = read_scene(tmp_path / "framed").agent("rsu-1")
-    assert [pose.time_us for pose in framed.poses] == [_us(0), _us(100), _us(200)]
-    skipped = report.topics["/rsu/points"].skipped
-    assert skipped == {"no time step within time.frames.tolerance_ms": 1}
 
 
 def test_what_cannot_be_converted_is_counted_with_its_reason(
@@ -1124,7 +1104,7 @@ def test_what_cannot_be_converted_is_counted_with_its_reason(
     _balanced(report)
     assert report.topics["/car1/odom"].skipped == {
         "orientation is not a unit quaternion": 1,
-        "another message of this topic is at, or nearer to, the same time": 1,
+        "another message of this topic is at the same time": 1,
     }
     car2 = report.topics["/car2/pose"]
     assert car2.skipped["frame_id is not the world_frame of the configuration"] == 1
@@ -1216,12 +1196,7 @@ def test_a_failed_conversion_leaves_no_folder_behind(
         convert(folder, parse_config(wrong_world), tmp_path / "scene")
     assert "No pose was converted" in str(none.value)
     assert "skipped 3: frame_id is not the world_frame of the configuration" in str(none.value)
-    framed = _config()
-    framed["time"] = _frames("/car2/points", 1, 100)
-    with pytest.raises(ConvertError) as no_steps:
-        convert(folder, parse_config(framed), tmp_path / "scene")
-    assert "No message of time.frames.topic /car2/points was converted" in str(no_steps.value)
-    assert "not decoded: encapsulation 0x0009 is not plain CDR" in str(no_steps.value)
+    assert "not decoded: encapsulation 0x0009 is not plain CDR" in str(none.value)
     assert sorted(path.name for path in tmp_path.iterdir()) == ["recording"]
     deep = tmp_path / "new" / "library" / "scene"  # neither parent exists
     with pytest.raises(ConvertError, match="No pose was converted"):
@@ -1307,8 +1282,8 @@ def test_the_guides_example_configuration_is_valid() -> None:
     block = text.split("```yaml\n", 1)[1].split("```", 1)[0]
     config = parse_config(yaml.safe_load(block))
     assert [agent.agent_id for agent in config.agents] == ["car1", "rsu1"]
-    assert isinstance(config.agents[1].pose, SE3) and config.frames is not None
-    assert (config.frames.tolerance_us, config.frames.max_pose_gap_us) == (50_000, 200_000)
+    assert isinstance(config.agents[1].pose, SE3) and config.stamp == "header"
+    assert [entry.topic for entry in config.agents[1].point_clouds] == ["/rsu1/points"]
 
 
 # --- the command ---------------------------------------------------------------------

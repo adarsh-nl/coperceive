@@ -45,20 +45,10 @@ class AgentConfig:
 
 
 @dataclass(frozen=True)
-class Frames:
-    """Common time steps: the stamps of one topic, with the two limits that go with them."""
-
-    topic: str
-    tolerance_us: int
-    max_pose_gap_us: int
-
-
-@dataclass(frozen=True)
 class BridgeConfig:
     world_frame: str
     agents: tuple[AgentConfig, ...]
     stamp: str = "header"
-    frames: Frames | None = None
 
 
 def wxyz_from_ros(
@@ -107,27 +97,15 @@ def parse_config(loaded: object) -> BridgeConfig:
     for agent_id in ids:
         if ids.count(agent_id) > 1:
             raise ConfigError(f"agent id {agent_id} is used twice. Give each agent its own id.")
-    time = _keys(top.get("time", {}), "time", (), ("stamp", "frames"))
+    time = _keys(top.get("time", {}), "time", (), ("stamp",))
     stamp = _choice(time.get("stamp", "header"), "time.stamp", STAMP_MODES)
-    frames: Frames | None = None
-    if "frames" in time:
-        keys = _keys(time["frames"], "time.frames", ("topic", "tolerance_ms", "max_pose_gap_ms"))
-        topic = _text(keys["topic"], "time.frames.topic")
-        if topic not in {entry.topic for agent in agents for entry in agent.point_clouds}:
-            raise ConfigError(
-                f"time.frames.topic {topic!a} is not one of the point cloud topics of this "
-                "file. Name one of them: its stamps become the scene's time steps."
-            )
-        tolerance = _number(keys["tolerance_ms"], "time.frames.tolerance_ms", 0.0)
-        gap = _number(keys["max_pose_gap_ms"], "time.frames.max_pose_gap_ms", 0.0)
-        frames = Frames(topic, round(tolerance * 1000), round(gap * 1000))
     for agent in agents:
-        if frames is None and isinstance(agent.pose, SE3) and not agent.point_clouds:
+        if isinstance(agent.pose, SE3) and not agent.point_clouds:
             raise ConfigError(
                 f"agent {agent.agent_id}: a fixed pose is written at the times of the agent's "
-                "point clouds or of time.frames. Give it a point cloud topic or add time.frames."
+                "point clouds. Give it a point cloud topic."
             )
-    return BridgeConfig(world_frame, agents, stamp, frames)
+    return BridgeConfig(world_frame, agents, stamp)
 
 
 def _agent(value: object, index: int, used: set[str]) -> AgentConfig:

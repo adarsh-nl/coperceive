@@ -12,13 +12,13 @@ There is no `coperceive import` command. A raw dataset is read with
 
 ```text
 usage: coperceive [-h] [--version]
-       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,download,convert,validate,export,dataset}
+       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,ros2,download,convert,validate,export,dataset}
        ...
 
 Cooperative multi-agent perception data tools.
 
 positional arguments:
-  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,download,convert,validate,export,dataset}
+  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,ros2,download,convert,validate,export,dataset}
     schema              Print the on-disk schema version.
     capabilities        Print what this build supports, as JSON (for the desktop app).
     bundle              Export or open a shareable result bundle.
@@ -34,6 +34,7 @@ positional arguments:
     repro               Export or check a reproducibility card for a run.
     robustness          Robustness sweeps of one model over one scene split.
     scenes              Index a folder of prepared scenes and search it with a query.
+    ros2                Convert a recorded ROS 2 bag to a scene (no ROS 2 installation needed).
     download            Download a dataset.
     convert             Convert a raw dataset.
     validate            Write a JSON report and a Markdown report for schema 1 scenes.
@@ -1159,6 +1160,36 @@ options:
                 inside a scene folder.
   --no-check  Do not compare the index with the scene folders before searching.
   --json  Print the result as JSON.
+```
+
+## `coperceive ros2`
+
+```text
+usage: coperceive ros2 [-h] {convert} ...
+
+positional arguments:
+  {convert}
+    convert   Write one scene from the poses and point clouds of a rosbag2 SQLite recording.
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `coperceive ros2 convert`
+
+```text
+usage: coperceive ros2 convert [-h] --config CONFIG --out OUT bag
+
+positional arguments:
+  bag              The recording: one .db3 file, or the rosbag2 folder that holds it. It is opened
+                   read-only. MCAP recordings are not read.
+
+options:
+  -h, --help  show this help message and exit
+  --config CONFIG  Topic configuration (YAML): which topic is which agent's pose or point cloud.
+                   See docs/guides/ros2-recordings.md.
+  --out OUT  The scene folder to write; its name becomes the scene's id. It must be new or
+                   empty, and outside the recording's folder.
 ```
 
 ## `coperceive download`

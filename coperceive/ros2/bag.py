@@ -24,8 +24,10 @@ MCAP_MAGIC = b"\x89MCAP"
 MAX_MESSAGE_BYTES = 256 * 1024 * 1024  # one serialised message
 MAX_METADATA_BYTES = 4 * 1024 * 1024  # metadata.yaml
 MAX_METADATA_DEPTH = 16  # collections nested inside each other in metadata.yaml
+MAX_METADATA_NUMBER_CHARS = 4096  # an unquoted or tagged value of metadata.yaml
 MAX_TOPICS = 10_000  # rows of the topics table
-MAX_NAME_CHARS = 256  # a topic name, a type name
+MAX_NAME_CHARS = 256  # a topic name, a type name, a listed file name
+MAX_SHOWN_CHARS = 80  # of one value of metadata.yaml inside a message
 _TABLES = {
     "topics": ("id", "name", "type", "serialization_format"),
     "messages": ("id", "topic_id", "timestamp", "data"),
@@ -40,7 +42,8 @@ _NOT_ROSBAG = (
     "the .db3 that `ros2 bag record` wrote."
 )
 _SELECT_MESSAGES = (
-    "SELECT topic_id, timestamp, CASE WHEN length(data) <= ? THEN data END "
+    "SELECT topic_id, timestamp, "
+    "CASE WHEN typeof(data) = 'blob' AND length(data) <= ? THEN data END "
     "FROM messages WHERE topic_id IN ({marks}) ORDER BY id"
 )
 _COUNT_MESSAGES = "SELECT topic_id, COUNT(*) FROM messages GROUP BY topic_id"
@@ -77,7 +80,7 @@ class Bag:
         for name, declared_type in self.declared:
             if name in found and found[name].type != declared_type:
                 raise BagError(
-                    f"metadata.yaml gives topic {name!a} the type {declared_type!a}, the "
+                    f"metadata.yaml gives topic {name!a} the type {_shown(declared_type)}, the "
                     f"database says {found[name].type!a}. They do not belong together: "
                     "check the folder, or give the .db3 file from another copy."
                 )
@@ -155,7 +158,9 @@ def _metadata(path: Path) -> tuple[tuple[tuple[str, str], ...], list[str]]:
             refused = _not_plain(text)
             if refused is None:
                 loaded = yaml.safe_load(text)
-    except (yaml.YAMLError, ValueError, RecursionError) as exc:
+    except OSError:
+        raise
+    except Exception as exc:  # on a tagged value the loader also raises IndexError, KeyError, ...
         refused = f"is not readable YAML ({type(exc).__name__})"
     if refused is not None:
         raise BagError(
@@ -165,7 +170,7 @@ def _metadata(path: Path) -> tuple[tuple[tuple[str, str], ...], list[str]]:
     info = _mapping(_mapping(loaded).get("rosbag2_bagfile_information"))
     storage = info.get("storage_identifier")
     if storage != "sqlite3":
-        raise BagError(f"{path} names the storage {storage!a}. {_OTHER_STORAGE}")
+        raise BagError(f"{path} names the storage {_shown(storage)}. {_OTHER_STORAGE}")
     if info.get("compression_mode") or info.get("compression_format"):
         raise BagError(
             f"{path} says the recording is compressed. Decompress it with ROS 2's own tools "
@@ -180,10 +185,10 @@ def _metadata(path: Path) -> tuple[tuple[tuple[str, str], ...], list[str]]:
     names: list[str] = []
     for item in _sequence(info.get("relative_file_paths")):
         plain = item if isinstance(item, str) and item.isprintable() else ""
-        if Path(plain).name != plain or plain in ("", ".."):
+        if Path(plain).name != plain or plain in ("", "..") or len(plain) > MAX_NAME_CHARS:
             raise BagError(
-                f"{path} lists the file {item!a}, which is not a plain file name inside the "
-                "recording's folder. Give the .db3 file itself instead of the folder."
+                f"{path} lists the file {_shown(item)}, which is not a plain file name inside "
+                "the recording's folder. Give the .db3 file itself instead of the folder."
             )
         names.append(plain)
     return tuple(declared), names
@@ -191,7 +196,8 @@ def _metadata(path: Path) -> tuple[tuple[tuple[str, str], ...], list[str]]:
 
 def _not_plain(text: str) -> str | None:
     """Why ``text`` is not given to the YAML loader, from one flat pass over its events:
-    merge keys that repeat an alias double a mapping at every level, and it recurses."""
+    merge keys that repeat an alias double a mapping at every level, it recurses, and it
+    builds a long base-60 number (``1:2:3:...``) in time that grows with the square."""
     import yaml
 
     events: Any = yaml.SafeLoader(text)  # its parser methods are untyped
@@ -206,7 +212,16 @@ def _not_plain(text: str) -> str | None:
             depth -= 1
         if depth > MAX_METADATA_DEPTH:
             return f"is nested deeper than {MAX_METADATA_DEPTH} levels"
+        if isinstance(event, yaml.ScalarEvent) and len(event.value) > MAX_METADATA_NUMBER_CHARS:
+            if event.tag is not None or event.implicit[0]:  # the loader may read a number
+                limit = MAX_METADATA_NUMBER_CHARS
+                return f"has an unquoted or tagged value longer than {limit} characters"
     return None
+
+
+def _shown(value: object) -> str:
+    """A value of ``metadata.yaml`` as a message prints it: escaped, and cut."""
+    return ascii(value)[:MAX_SHOWN_CHARS]
 
 
 def _mapping(value: object) -> dict[object, object]:

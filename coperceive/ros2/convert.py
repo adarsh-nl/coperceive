@@ -16,7 +16,6 @@ import os
 import shutil
 import sys
 from array import array
-from bisect import bisect_left
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -41,7 +40,7 @@ from coperceive.model import (
 from coperceive.ros2 import cdr
 from coperceive.ros2.bag import MAX_MESSAGE_BYTES, Bag, Topic, open_bag
 from coperceive.ros2.config import BridgeConfig, wxyz_from_ros
-from coperceive.se3 import SE3, slerp
+from coperceive.se3 import SE3
 from coperceive.store import write_scene
 
 ADAPTER = "ros2-recording"  # the adapter name COMPLETE.json records
@@ -50,10 +49,7 @@ MAX_POINT_STEP = 4096  # bytes of one point of a PointCloud2
 MAX_REASONS = 12  # distinct reasons kept per table; the rest are counted under one label
 POSE_TYPES = ("geometry_msgs/msg/PoseStamped", "nav_msgs/msg/Odometry")
 CLOUD_TYPES = ("sensor_msgs/msg/PointCloud2",)
-_SAME_TIME = "another message of this topic is at, or nearer to, the same time"
-_NO_STEP = "no time step within time.frames.tolerance_ms"
-_NO_POSE = "time steps without a pose (outside the recorded poses, or in too wide a gap)"
-_AT_STEPS = "poses written at the time steps (recorded, or interpolated between two recorded)"
+_SAME_TIME = "another message of this topic is at the same time"
 _ZERO_STAMP = "header stamps that are zero (time.stamp: header_or_receive uses the receive time)"
 _STAMP_NOTES = {
     "header": "ROS 2 header stamp, sec * 1 000 000 + nanosec // 1000",
@@ -361,66 +357,21 @@ def _collect(bag: Bag, config: BridgeConfig, report: Report) -> tuple[_Poses, _S
     return poses, sweeps
 
 
-def _nearest(steps: list[int], time_us: int, tolerance_us: int) -> int | None:
-    """The step nearest to ``time_us`` within the tolerance; of two equally near, the earlier."""
-    at = bisect_left(steps, time_us)
-    best: int | None = None
-    for step in steps[max(0, at - 1) : at + 1]:
-        near = abs(step - time_us) <= tolerance_us
-        if near and (best is None or abs(step - time_us) < abs(best - time_us)):
-            best = step
-    return best
-
-
-def _place(
-    entries: list[tuple[int, _T]], steps: list[int] | None, tolerance_us: int, row: TopicReport
-) -> list[tuple[int, _T]]:
-    """Each entry at its final time: its own, or the nearest time step within the tolerance.
-
-    One entry per time: the nearest wins, then the earlier; the other is counted as skipped.
-    """
-    placed: dict[int, tuple[int, _T]] = {}
-    for time_us, item in sorted(entries, key=lambda entry: entry[0]):
-        target = time_us if steps is None else _nearest(steps, time_us, tolerance_us)
-        if target is None:
-            _count(row.skipped, _NO_STEP)
-            continue
-        distance = abs(target - time_us)
-        if target in placed:
+def _place(entries: list[tuple[int, _T]], row: TopicReport) -> list[tuple[int, _T]]:
+    """One entry per time, in time order: the first recorded is kept, the other is counted."""
+    placed: dict[int, _T] = {}
+    for time_us, item in entries:
+        if time_us in placed:
             _count(row.skipped, _SAME_TIME)
-            if distance >= placed[target][0]:
-                continue
-        placed[target] = (distance, item)
+        else:
+            placed[time_us] = item
     row.converted = len(placed)
-    return [(time_us, placed[time_us][1]) for time_us in sorted(placed)]
-
-
-def _pose_at(times: list[int], poses: list[SE3], time_us: int, max_gap_us: int) -> SE3 | None:
-    """The recorded pose at ``time_us``, or the scene format's own interpolation between
-    its two neighbours when they are at most ``max_gap_us`` apart. Never extrapolated."""
-    at = bisect_left(times, time_us)
-    if at < len(times) and times[at] == time_us:
-        return poses[at]
-    if at == 0 or at == len(times) or times[at] - times[at - 1] > max_gap_us:
-        return None
-    fraction = (time_us - times[at - 1]) / (times[at] - times[at - 1])
-    return slerp(poses[at - 1], poses[at], fraction)
+    return [(time_us, placed[time_us]) for time_us in sorted(placed)]
 
 
 def _build(
     config: BridgeConfig, scene_id: str, poses: _Poses, sweeps: _Sweeps, report: Report
 ) -> Scene:
-    frames = config.frames
-    steps: list[int] | None = None
-    if frames is not None:
-        steps = sorted({time_us for time_us, _ in sweeps[frames.topic]})
-        if not steps:
-            raise ConvertError(
-                f"No message of time.frames.topic {frames.topic} was converted, so there "
-                f"are no time steps. What was read:\n{format_report(report)}\nName another "
-                "point cloud topic, or correct what the skipped lines say."
-            )
-    tolerance_us = 0 if frames is None else frames.tolerance_us
     agents: list[Agent] = []
     sensors: list[Sensor] = []
     clouds: list[PointCloud] = []
@@ -430,26 +381,13 @@ def _build(
             mount = entry.body_from_sensor
             sensors.append(Sensor(entry.sensor_id, agent.agent_id, Modality.LIDAR, mount))
             row = report.topics[entry.topic]
-            for time_us, (blob, kept) in _place(sweeps[entry.topic], steps, tolerance_us, row):
+            for time_us, (blob, kept) in _place(sweeps[entry.topic], row):
                 mine.append(PointCloud(agent.agent_id, entry.sensor_id, time_us, kept, blob))
         if isinstance(agent.pose, SE3):
-            wanted = steps if steps is not None else sorted({cloud.time_us for cloud in mine})
+            wanted = sorted({cloud.time_us for cloud in mine})
             samples = [(time_us, agent.pose) for time_us in wanted]
         else:
-            row = report.topics[agent.pose]
-            samples = _place(poses[agent.pose], None, 0, row)
-            if frames is not None and steps is not None:
-                times = [time_us for time_us, _ in samples]
-                recorded = [pose for _, pose in samples]
-                at_steps: list[tuple[int, SE3]] = []
-                for step in steps:
-                    pose = _pose_at(times, recorded, step, frames.max_pose_gap_us)
-                    if pose is not None:
-                        at_steps.append((step, pose))
-                _count(row.notes, _AT_STEPS, len(at_steps))
-                if len(at_steps) < len(steps):
-                    _count(row.notes, _NO_POSE, len(steps) - len(at_steps))
-                samples = at_steps
+            samples = _place(poses[agent.pose], report.topics[agent.pose])
         posed = {time_us for time_us, _ in samples}
         report.unposed += sum(1 for cloud in mine if cloud.time_us not in posed)
         report.poses += len(samples)
@@ -464,17 +402,11 @@ def _build(
             f"{format_report(report)}\nCheck world_frame and the pose topics in the "
             "configuration."
         )
-    note = _STAMP_NOTES[config.stamp]
-    if frames is not None:
-        note += (
-            f"; sweeps moved to the nearest stamp of {frames.topic} within "
-            f"{frames.tolerance_us} us, poses interpolated at those stamps"
-        )
     return Scene(
         schema_version=SCHEMA_VERSION,
         scene_id=scene_id,
         world_frame=config.world_frame,
-        clock=Clock("us", note),
+        clock=Clock("us", _STAMP_NOTES[config.stamp]),
         agents=display_names(agents),
         sensors=tuple(sensors),
         annotations=(),
@@ -507,8 +439,7 @@ def format_report(report: Report) -> str:
     if report.unposed:
         lines.append(
             f"warning: {report.unposed} point sweeps are at a time where their agent has no "
-            "pose, and the viewer shows a sweep only where it has one. Without time.frames in "
-            "the configuration, add it to put poses on the sweeps' time steps; with it, see "
-            "the counts of time steps without a pose above."
+            "pose, and the viewer shows a sweep only where it has one. Every message keeps "
+            "its own time: this fits a recording whose poses are stamped with the scan times."
         )
     return "\n".join(lines)
