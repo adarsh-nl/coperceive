@@ -54,7 +54,7 @@ For each value on its own: the run's own value, then the manifest, then the defa
 - Where the text is read (CLI flags and variables, the app's form) outer spaces are dropped and
   a blank is "not given"; the renderers never trim. A manifest's constraint can only be replaced.
 - The CLI prints `--gres from <source>` and `--constraint from <source>` for a value the run
-  set, as it prints where `--time` came from; both scripts say so in a comment.
+  set, as for `--time`; its script has a comment per value, the app's for the node features.
 - Without the new options the header is what it was before.
 
 **One rule about the pair.** A typed request beside the *manifest's* constraint must be a type
@@ -86,7 +86,7 @@ it, ask the administrators. The plan's contract-check script gets the same guard
   the run's own differs in wording per side and falls under the existing comments row.
 - One new ledger row: in a job that loads no modules the CLI still clears what its submitting
   shell had loaded (`if command -v module ...; then module purge; fi`) and the app writes no
-  module line. The difference is older than the guard (a bare `module purge`); now it is listed.
+  module line. The difference is older than the guard (a bare `module purge`); ADR 0027 records it.
 - Refusals are the same on both sides (the vector file), so none is a listed difference.
 
 ## Risks and limits

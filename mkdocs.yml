@@ -137,3 +137,4 @@ nav:
           - Drop macOS Intel: adr/0022-drop-macos-intel.md
           - Local server port: adr/0023-local-server-binds-its-own-port.md
           - Reproducibility capsule (proposed): adr/0024-reproducibility-capsule.md
+          - Plan parity, own resources and module lines (proposed): adr/0027-plan-parity-own-resources-and-module-lines.md

@@ -714,7 +714,7 @@
       "match": "if command -v module >/dev/null 2>&1; then module purge; fi",
       "kind": "intended",
       "why": "A job that loads no modules on either side. The CLI has always cleared the modules its submitting shell had loaded (a bare `module purge` at this place); it now does so only when the batch shell has `module`, so such a job runs on without it. The app writes no module line for a job that loads none. The two comment lines above the CLI's line fall under the comments row.",
-      "cite": "coperceive/models/slurm.py MODULE_PURGE_IF_PRESENT; src-tauri/src/run_plan.rs environment_lines",
+      "cite": "docs/adr/0027-plan-parity-own-resources-and-module-lines.md; coperceive/models/slurm.py MODULE_PURGE_IF_PRESENT; src-tauri/src/run_plan.rs environment_lines",
       "cases": [
         "no_modules"
       ]
