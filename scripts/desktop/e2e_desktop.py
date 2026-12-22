@@ -3288,6 +3288,13 @@ def step_5f_move_library(ctx: E2EContext) -> None:
     ctrl.wait_for_viewer_closed()
 
     ctx.mock_dialog_file.write_text(f"{lib_b}\n", encoding="utf-8")
+    ctrl.wait_for(
+        "Library tab on Connect window",
+        "!!Array.from(document.querySelectorAll('nav button'))"
+        ".find((item) => (item.textContent || '').trim() === 'Library')",
+        seconds=15.0,
+        window="main",
+    )
     ctrl.click_button("Library")
     ctrl.wait_for(
         "Library screen with the seeded temp library",
