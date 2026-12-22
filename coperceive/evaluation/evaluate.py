@@ -1081,6 +1081,8 @@ def evaluate_run(
     *,
     scene_ids: Sequence[str] | None = None,
     created_utc: str,
+    preset: Mapping[str, str] | None = None,
+    record_preset: bool = False,
 ) -> RunReport:
     """Evaluate every scene of ``run_id`` that has ``boxes.parquet`` and write its files.
 
@@ -1089,6 +1091,11 @@ def evaluate_run(
     directory, a scene that fails to load, and a validation or evaluation
     failure go into ``errors`` as ``"<scene_id>: <message>"`` and the run goes
     on. Nothing is written for a scene that failed.
+
+    With ``record_preset`` every ``metrics.json`` gains ``preset`` beside ``config``: the
+    evaluation preset reference ``{"id", "sha256"}`` the config came from, or ``null`` when
+    it came from no preset. :func:`~coperceive.evaluation.scoring.score_run` always records;
+    a caller that does not writes the file without the key.
     """
     check_run_id(run_id)
     meta = read_run_meta(predictions_root, run_id)
@@ -1127,6 +1134,8 @@ def evaluate_run(
                 scene, meta, boxes, config, created_utc=created_utc, outputs=outputs
             )
             result.metrics["run_status"] = "partial" if partial else "complete"
+            if record_preset or preset is not None:
+                result.metrics["preset"] = None if preset is None else dict(preset)
             if partial:
                 result.metrics["missing_scenes"] = list(missing)
             write_scene_evaluation(output_dir, result)
