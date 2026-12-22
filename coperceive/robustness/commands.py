@@ -29,7 +29,7 @@ from coperceive.robustness.sweep import (
     SweepError,
     SweepOptions,
     default_eval,
-    emit_slurm,
+    emit_slurm_files,
     load_grid,
     run_sweep,
 )
@@ -108,7 +108,12 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     sweep.add_argument(
         "--slurm",
         action="store_true",
-        help="Emit one sbatch per cell under <out>/.slurm/ and print it; run nothing.",
+        help=(
+            "Emit one sbatch per cell under <out>/.slurm/ and print it; run nothing. Each "
+            "cell also gets a job spec (<run_id>.job.json) beside its script when every "
+            "value of the job fits the capsule format; otherwise one line for that cell "
+            "says which value does not and what to change."
+        ),
     )
     sweep.add_argument(
         "--slurm-python", default=None, help="Interpreter on the node; default this one."
@@ -180,10 +185,14 @@ def _sweep(args: argparse.Namespace) -> None:
         print(f"warning: {warning}", file=sys.stderr)
     if args.slurm:
         options = _with_slurm(options, args)
-        paths = emit_slurm(options)
-        for path in paths:
-            print(f"wrote {path}")
-        print(f"emitted {len(paths)} sbatch files for {grid.cell_count} cells; no job submitted")
+        written = emit_slurm_files(options)
+        for files in written:
+            print(f"wrote {files.script}")
+            if files.job_spec is None and files.job_spec_note:
+                print(files.job_spec_note)
+        specs = sum(files.job_spec is not None for files in written)
+        print(f"emitted {len(written)} sbatch files for {grid.cell_count} cells; no job submitted")
+        print(f"job specs beside the scripts: {specs} of {len(written)}")
         print("after the jobs copy their runs home, run the same command without --slurm")
         return
     result = run_sweep(options, progress=print)
