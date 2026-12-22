@@ -1,8 +1,10 @@
-# OpenCOOD model plugin: CoBEVT LiDAR on V2XSet
+# OpenCOOD model plugin
 
 `plugins/opencood/` (`coperceive-opencood-model`) makes `coperceive model run opencood …`
-run an **OpenCOOD checkpoint** over Coperceive schema-1 scenes — first model:
-`cobevt-lidar-v2xset`, CoBEVT LiDAR intermediate fusion on the V2XSet/OPV2V release layout —
+run an **OpenCOOD checkpoint** over Coperceive schema-1 scenes — the first model was
+`cobevt-lidar-v2xset`, CoBEVT LiDAR intermediate fusion on the V2XSet/OPV2V release layout,
+and five OPV2V-trained models are registered beside it
+([Registered models](#registered-models)) —
 locally and through `model run --slurm`, writing an ordinary predictions format 1 run that
 `eval run`, `report`, `compare`, the viewer and `export bev` read unchanged.
 
@@ -12,6 +14,102 @@ locally and through `model run --slurm`, writing an ordinary predictions format 
 > number are **unknown** here. They are cluster checks: see
 > [What the maintainer must check on the cluster](#what-the-maintainer-must-check-on-the-cluster). Expected
 > AP is **to be measured**, not quoted.
+
+## Registered models
+
+Each registered model is one entry of the plugin's manifest (`model.yaml`), named with
+`--model <key>` on `model run`. The plugin has more than one model, so **`--model` is
+required**; without it `model run` stops with the list of keys. `coperceive model list`
+prints the same list with each model's dataset and fusion, and `model list --json` gives it
+to programs ([spec](../spec/model-plugin.md#cli)).
+
+Pass `--model` to `coperceive model check` as well whenever you give it a checkpoint.
+Without `--model`, `model check` goes through all six entries with the one archive you
+passed: it starts six workers that each load that archive, and it exits 1, because no
+archive suits every entry (a single-model archive does not hold the default member paths of
+`pointpillar-attentive-lidar-opv2v`, and that entry's two-model archive is ambiguous for
+the other five).
+
+| Key (`--model`) | Model | Trained on | Fusion | OpenCOOD model | Training noise in the config | Weights load strictly | Ran end to end through this plugin |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `cobevt-lidar-v2xset` | CoBEVT LiDAR | V2XSet | intermediate | `point_pillar_cobevt` | block present, both switches off | yes | yes |
+| `cobevt-lidar-opv2v-compressed` | CoBEVT LiDAR with feature compression | OPV2V | intermediate | `point_pillar_cobevt` | block present, both switches off | yes | yes, on V2XSet scenes |
+| `cobevt-lidar-opv2v` | CoBEVT LiDAR without feature compression | OPV2V | intermediate | `point_pillar_cobevt` | block present, both switches off | yes | yes, on V2XSet scenes |
+| `fcooper-lidar-opv2v` | F-Cooper on PointPillar | OPV2V | intermediate | `point_pillar_fcooper` | no block | yes | yes, on V2XSet scenes |
+| `pointpillar-attentive-lidar-opv2v` | PointPillar with attentive fusion | OPV2V | intermediate | `point_pillar_intermediate` | no block | yes | yes, on V2XSet scenes |
+| `pointpillar-early-lidar-opv2v` | PointPillar with early fusion | OPV2V | early | `point_pillar` | no block | yes | yes, on V2XSet scenes |
+
+- **Where the table comes from.** The zoo design note (`docs/design/opencood-zoo.md` in the
+  repository) gives the order, the train set, the strict-load result and the training-noise
+  column; that the two OPV2V CoBEVT entries are the same model class as the first entry
+  (which this plugin already described as `point_pillar_cobevt`, intermediate fusion);
+  F-Cooper's model name and "intermediate"; and "early fusion" for the last row. It records
+  a strict-load review of 2026-11-28 that read each checkpoint's weights and config with
+  OpenCOOD at commit `31ba160`, torch 1.12.1+cu113 and spconv-cu113 2.3.6. "Weights load
+  strictly" means `load_state_dict(strict=True)` succeeded there. It does not mean the
+  model ran.
+- **What is not in the note's text.** These were read from the archives themselves on
+  2026-12-22, when each of the five OPV2V entries was loaded strictly through this plugin
+  (OpenCOOD at the commit above) and its archive listed: the "OpenCOOD model" names of the
+  two PointPillar baselines (`point_pillar_intermediate`, `point_pillar`), which are also
+  what each run's `loaded:` line printed; that attentive fusion is an intermediate fusion
+  (its config uses `IntermediateFusionDataset`); the compression values of the two OPV2V
+  CoBEVT entries (`model.args.compression` 64 and 0); that the attentive-fusion archive
+  also holds a compressed variant (`compression` 2), and both models' member paths; and the
+  `max_cav` facts under "Number of agents" below. The archives are not files of this
+  repository, so a reader cannot check these here.
+- **Compression.** "With" and "without feature compression" only tell the two OPV2V CoBEVT
+  archives apart. They say nothing about the V2XSet model: its title names no compression
+  setting because the design note records none. Its config has `model.args.compression: 32`
+  (read from the archive in the same check), so it is a compressed model too.
+- **What was run.** On 2026-12-22 each of the five OPV2V entries ran end to end through
+  this plugin (`model run`, then `eval run`) on two prepared V2XSet test scenes, 144
+  samples, on one NVIDIA A40: every run completed, wrote boxes for every sample and was
+  scored. The first entry ran the same two scenes on 2026-12-21. V2XSet scenes are not the
+  OPV2V models' test split, so those five runs show that the pieces work together (member
+  choice, strict load, a forward pass on real sweeps, box conversion, scoring) and give no
+  benchmark number: **AP on OPV2V is unverified for every OPV2V row.** The plugin sends
+  every frame with `time_delay` 0 and an identity correction; a run that completes does not
+  show that a model's output is independent of fields the plugin does not send.
+- **`model check` and these models.** The conformance check sends a small synthetic scene.
+  Its points give an empty voxel set, and the forward pass of each of the six entries then
+  fails (rule 3), while the other rules pass. Use a real scene to see a forward pass.
+- **A key is a label.** The architecture, fusion class, voxel sizes and thresholds always
+  come from the checkpoint's own `config.yaml`. The plugin does not check that the archive
+  you pass is the one the key describes, so pass the matching archive. To see what a run
+  loaded, read the `loaded:` line of its `plugin.log`: `model=` is the loaded config's
+  `model.core_method` and `fusion=` its dataset class, to compare with the "OpenCOOD model"
+  and "Fusion" columns above (`IntermediateFusionDataset` is intermediate,
+  `EarlyFusionDataset` is early). `run.json` records the key the run was given, its
+  options, the archive's MD5 and `provenance.trained_with_noise`; it does **not** record
+  the loaded model's name, so a run under the wrong key shows in `plugin.log` only.
+- **Noise.** Every model is evaluated noise-free (`eval_noise: none`,
+  [How the input is built](#how-the-input-is-built)). The manifest's `trained_with_noise`
+  repeats the two switches the design note records (`async`, `loc_err`), or `null` where the
+  config has no `wild_setting` block; a run's `run.json` records every allow-listed key of
+  the checkpoint it loaded, and that record is the one to trust.
+- **Two models in one archive.** The archive reviewed for `pointpillar-attentive-lidar-opv2v`
+  also holds a compressed variant, so the worker could not tell which config and weights to
+  use. That entry therefore sets default values for `checkpoint_config` and
+  `checkpoint_weights` ([The checkpoint](#the-checkpoint)). The weights path is the member
+  the review read and the config path is the `config.yaml` beside it. Both members exist in
+  the archive as written, and the entry loaded strictly and ran with them (2026-12-22).
+- **Number of agents.** The configs reviewed for `fcooper-lidar-opv2v` and
+  `pointpillar-attentive-lidar-opv2v` have no `train_params.max_cav`, so the plugin sends up
+  to its default of 7 agents; the F-Cooper config builds its model with
+  `model.args.max_cav: 5`. Whether a frame with more agents in range than that runs is
+  **unverified**.
+- **Adding a model** is a manifest entry only: the worker serves every key of the
+  `model.yaml` beside it. Two limits:
+    - The worker reads the file named `model.yaml` in its own folder and no other. A
+      manifest under another file name in that folder (`--manifest other.yaml`) is checked
+      by `coperceive` but not read by the worker, so a key that only that file lists is
+      refused by the worker before it starts (exit 2, with the keys it does serve). Add the
+      entry to `model.yaml`, or copy the plugin folder and edit the copy's `model.yaml`.
+    - The worker needs PyYAML (an OpenCOOD environment has it) to read the list. Without
+      it a run still works: the worker serves the one key it was started for and says so
+      in its log. Any `model check` of the plugin then fails its rule 1 and names the keys
+      `hello` did not list, with or without `--model`; install PyYAML in that environment.
 
 ## Licence
 
@@ -113,6 +211,12 @@ from:
 
 ## What is unverified until the cluster run
 
+This list was written before any cluster run of the plugin. Since then the entries have been
+loaded and run as [Registered models](#registered-models) says; for the archives used there, items 1 and 3
+below are answered by those runs (the archives were listed, and the runs completed and were
+scored), and item 5 by two runs of the first entry on the same GPU model that wrote the
+same boxes. The list is kept for a checkpoint of your own.
+
 1. **The archive's contents**: directory layout, config file name, weights file name/epoch, and
    therefore whether that config really is a CoBEVT/point-pillar config for V2XSet.
 2. **The OpenCOOD commit in the user's environment** and whether that checkout exposes the
@@ -193,7 +297,13 @@ inside a directory); the worker discovers them by suffix and prefers a config-na
 weight name containing `bestval`/`best`/`latest`/`epoch`. If the archive holds more than one
 YAML or more than one weights file, the worker's error lists the candidates and you choose with
 `--option checkpoint_config=<path inside the archive>` and
-`--option checkpoint_weights=<path inside the archive>`. The worker extracts the archive
+`--option checkpoint_weights=<path inside the archive>`. A registered model can carry those
+two paths as defaults: `pointpillar-attentive-lidar-opv2v` does, because its archive holds
+two models ([Registered models](#registered-models)). `coperceive model inspect opencood`
+shows the defaults. If your copy of that archive is laid out differently, pass your own
+paths, or pass both options empty (`--option checkpoint_config= --option checkpoint_weights=`)
+for an archive with one model, which the worker then searches itself. A default that is not
+in the archive is an error that names the path. The worker extracts the archive
 into a **temporary directory under the run's work directory**, discovers the two files, loads
 the config and the weights into memory, deletes the extraction immediately, and logs which
 files it used (name and archive-relative path) to `<work_dir>/plugin.log`. The archive itself
@@ -332,6 +442,9 @@ Staged scenes come from `coperceive adapters ingest v2xset …` (see
 [datasets/opencood.md](../datasets/opencood.md)); lidar points must be present, and
 `model run --slurm` stages `points.bin` for this lidar model.
 
+The examples run the V2XSet model; for another registered model change `--model` and the
+archive ([Registered models](#registered-models)).
+
 Local (inside an allocation or on a workstation with the OpenCOOD env):
 
 ```bash
@@ -339,6 +452,7 @@ coperceive model run opencood \
   --scenes /path/to/staged-scenes \
   --out /path/to/predictions \
   --run-id opencood-cobevt \
+  --model cobevt-lidar-v2xset \
   --option checkpoint=/path/to/cobevt_lidar.zip
 ```
 
@@ -349,6 +463,7 @@ coperceive model run opencood \
   --scenes /path/to/staged-scenes \
   --out /path/to/predictions \
   --run-id opencood-cobevt \
+  --model cobevt-lidar-v2xset \
   --option checkpoint=/path/to/cobevt_lidar.zip \
   --slurm --submit
 ```
@@ -361,6 +476,7 @@ coperceive model run opencood \
   --scenes /path/to/staged-scenes \
   --out /path/to/predictions \
   --run-id opencood-cobevt \
+  --model cobevt-lidar-v2xset \
   --option checkpoint=/path/to/cobevt_lidar.zip \
   --plugin-python /path/to/envs/opencood-official/bin/python \
   --slurm --submit
@@ -540,6 +656,7 @@ checkpoint bytes in the repository).
 
    ```bash
    coperceive model run opencood --scenes SCENES --out PREDICTIONS --run-id opencood-1 \
+     --model cobevt-lidar-v2xset \
      --option checkpoint=/data/v2xset-checkpoints/cobevt_lidar.zip \
      --scene-ids SCENE_ID --slurm --submit
    ```
@@ -615,5 +732,14 @@ Checked by this repository's tests:
   `yaml_parser` is looked up, never evaluated; the trusted path uses upstream's loader and
   logs it; and the torch gate (2.5.1, 1.13, 2.6.0 pre-releases and unknown versions refused
   before `torch.load` unless trusted; 2.6.0, `+cu` builds and newer keep `weights_only=True`).
+- `tests/test_opencood_zoo.py` and `tests/test_model_zoo.py`: every registered model's
+  manifest entry (order, dataset, fusion, method, noise record, the same options and safety
+  defaults as the first model, member hints only where an archive holds two models), the
+  refusal of `model run` without `--model`, the worker serving exactly the manifest's keys
+  (and a key added to a copy of the manifest, with no code change), the member hints picking
+  one model's config and weights out of a synthetic two-model archive (and the errors
+  without them), the same entry through `model run` against `tests/fake_opencood`, the
+  `model=` value of the `loaded:` line for the hinted member (and that a config cannot forge
+  that line), and both forms of `model list`. All archives in these tests are synthetic.
 - **Not checked here** (the [unverified list](#what-is-unverified-until-the-cluster-run)):
   the real OpenCOOD run, the real archive, the real numeric boxes and AP.

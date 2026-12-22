@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
+import palette from "../../../coperceive/agent_palette.json";
+
 /**
  * Agent colour. This is the one table every viewer site reads: lidar points, boxes
  * coloured by agent, frustums, trails, the drone leader line, the agent-list
  * swatches, the legend, the radar dots, the camera overlays and the telemetry dot.
+ *
+ * The colours themselves are written once, in `coperceive/agent_palette.json`, which
+ * the Python exports read too (`coperceive/agent_palette.py`), so a figure exported
+ * with "Colour agents by: Agent" matches this view. Do not spell a colour out here:
+ * `tests/test_agent_palette.py` fails if this file contains one.
  *
  * The eight colours are Okabe-Ito / Wong (as in `coperceive/plot_style.py`) with
  * black swapped for a light neutral, because they are drawn on the always-dark 3D
@@ -19,23 +26,14 @@
  * (Machado 2009 protan/deutan/tritan, OKLab) are checked in agentPalette.test.ts.
  */
 
-/** Type order for slots and the legend; an unknown type sorts with "other". */
-export const AGENT_TYPE_ORDER = ["vehicle", "uav", "infrastructure", "other"] as const;
+/** Type order for slots and the legend (vehicle, uav, infrastructure, other); an unknown type sorts with the last. */
+export const AGENT_TYPE_ORDER: readonly string[] = palette.type_order;
 
 /** Slot order: yellow, blue, vermillion, sky blue, orange, bluish green, reddish purple, light neutral. */
-export const AGENT_PALETTE: readonly string[] = [
-  "#F0E442",
-  "#0072B2",
-  "#D55E00",
-  "#56B4E9",
-  "#E69F00",
-  "#009E73",
-  "#CC79A7",
-  "#C4C4C4",
-];
+export const AGENT_PALETTE: readonly string[] = palette.slots;
 
 /** The ninth and later agents of a scene share this grey (distinct from all eight slots). */
-export const AGENT_FALLBACK = "#6E6E6E";
+export const AGENT_FALLBACK: string = palette.fallback;
 
 export type AgentInk = {
   /** `#rrggbb`, for CSS and SVG. */
@@ -60,7 +58,7 @@ const FALLBACK_INK: AgentInk = inkOf(AGENT_FALLBACK, null);
 const INTEGER_ID = /^[+-]?\d+$/;
 
 function typeRank(agentType: string): number {
-  const rank = (AGENT_TYPE_ORDER as readonly string[]).indexOf(agentType);
+  const rank = AGENT_TYPE_ORDER.indexOf(agentType);
   return rank >= 0 ? rank : AGENT_TYPE_ORDER.length - 1;
 }
 
