@@ -89,7 +89,10 @@ Uses the server profile's environment by default, or check **Override the enviro
 Once the plan is saved, the **Submit this run** card appears below the plan review:
 
 1. Check the walltime summary (`"Walltime <HH:MM:SS> (coperceive model run --slurm estimates <HH:MM:SS>)"` or `"(no estimate: enter one under Advanced)"`).
-2. Click **Advanced** if you need to adjust **Walltime**, **CPUs per task**, or **GPU** (`No GPU (CPU-only)` or a discovered partition GRES).
+2. Click **Advanced** if you need to adjust **Walltime**, **CPUs per task**, **GPU** (`No GPU (CPU-only)` or a discovered partition GRES) or **Node features**.
+   - **Node features** is optional. Type the feature names of the nodes this run may use, joined by `&` (all of them) or by `|` (any of them), for example `feata|featb` (placeholders: use the names your cluster lists). The job then asks for them with `--constraint`, in place of the model's own setting. Leave the field empty to keep the model's own setting.
+   - Use it together with a typed **GPU** choice when your environment needs one class of GPU. A GPU type you choose beside the model's own constraint must be a type that constraint names; a pair you set yourself is not checked, the scheduler judges it.
+   - The same two values exist on the command line as `--slurm-gres` and `--slurm-constraint` ([Slurm mode](../models.md#slurm-mode-and-provenance-timings)), with the same rule for what may be written.
 3. Click **Generate submission script** to render and verify the full Slurm batch script against the saved plan and fingerprints on the cluster.
 4. Read the script, then click **Submit job…**. Nothing is sent yet: a confirmation dialog opens.
 5. In the dialog, check what will run and where:
@@ -101,6 +104,8 @@ Once the plan is saved, the **Submit this run** card appears below the plan revi
 The app sends a submission only with this confirmation and with the fingerprint of the script that was shown. Before it calls `sbatch` it reads the saved plan again, renders the script again and refuses when the fingerprint differs.
 
 ### What the job runs
+
+A job that loads environment modules first checks that its shell has the `module` command. If it has not, the job stops with exit 1 and says so in its error log, instead of failing with `module: command not found` (exit 127). The plan's environment check tests the same thing on the login node before you save the plan, so a job that still stops this way ran in a batch shell that differs from the login node's: ask the cluster's administrators how batch shells get `module`. The contract-check script shown with the plan has the same check. A job that loads no modules has no module line.
 
 1. Runs `coperceive model run ...` (with `--protocol legacy` if Legacy was chosen, and `--plugin-python <path>` last if set), writes `environment.json`, and copies `work/` logs and non-transient artefacts home.
 2. **Scoring step (`PR #245`)**: when **Score the run after it finishes** is checked, if `<output_dir>/<plan_id>/run.json` exists, the job runs `<python> -m coperceive eval run <plan_id> --root <scenes> --predictions "$OUT_DIR"` (adding `--protocol legacy` for legacy plans, and wrapped in `apptainer exec` for container plans). If `run.json` is missing, it logs `eval run skipped: no run.json for <plan_id>` to stderr and sets `EVAL_RC=1`. The model's own non-zero exit code always wins; only if `RC=0` and `EVAL_RC!=0` does the job exit `5`.
@@ -253,7 +258,9 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"The plan's command arguments are empty or contain a line break."`
 - `"The model <model> needs a GPU (gpu: true in its manifest), so it cannot be submitted without one. Keep the plan's GPU request (<gres>) or choose another GPU. Nothing was submitted."`
 - `"The walltime <walltime> is longer than partition <partition>'s time limit <limit>, so Slurm would refuse the job. Enter <limit> or less. Nothing was submitted."`
-- `"The GPU request <gres> asks for <gpu_type>, but the model's manifest pins the GPU with --constraint=\"<constraint>\", so no node would fit. Choose gpu:1 (the constraint picks the type) or a type it names. Nothing was submitted."`
+- `"The GPU request <gres> asks for <gpu_type>, but the model's manifest pins the GPU with --constraint=\"<constraint>\", which does not name it, so no node may fit. Choose gpu:1 (the constraint picks the type) or a type it names; if this site names GPU types and node features differently, set the node features for this run as well (Advanced). Nothing was submitted."`
+- `"The GPU request <gres> is not one coperceive writes into a job script. Use gpu:<count> or gpu:<type>:<count>, for example gpu:1 or gpu:typea:1. A type is up to 64 letters, digits, '_', '.' or '-', starting with a letter or digit; a count is 1 to 999. Nothing was submitted."`
+- `"The node feature constraint <constraint> is not one coperceive writes into a job script. Use node feature names joined by '&' (all of them) or by '|' (any of them), not both, for example feata|featb. A name is up to 64 letters, digits, '_', '.' or '-', starting with a letter or digit; at most 16 names. Nothing was submitted."`
 - `"The saved plan's coperceive root <root> is not an absolute path without control characters. Rebuild this plan before submitting."`
 - `"The saved plan names a transient artefact <item> that is not <model>/<name>. Rebuild this plan before submitting."`
 - `"The saved plan's GPU constraint <constraint> is not a Slurm feature expression coperceive can write. Check slurm_constraint in the model's manifest, then rebuild this plan."`

@@ -1016,6 +1016,136 @@ def test_pages_do_not_rerender_controlled_inputs_while_idle(
         context.close()
 
 
+# A saved plan and its generated script, which only a cluster gives the real app. Seeded
+# through the screen's test-only event so that the Submit this run card is shown. Every
+# value is a placeholder.
+_SEED_SAVED_PLAN_EVAL = """(planId) => {
+  const profiles = window.__SEEDED_HPC_PROFILES__ || [];
+  const none = { path: "", sha256: null, kind: "file", real_path: null };
+  const plan = {
+    schema: "coperceive-run-plan",
+    id: planId,
+    created_unix: 1790000000,
+    profile_id: profiles[0] ? profiles[0].id : "cluster-a",
+    profile_name: "cluster-a",
+    pipeline: { id: "builtin:model-a", name: "model-a", version: "1", source: "builtin" },
+    argv: ["/opt/venv/bin/python", "-m", "coperceive", "model", "run"],
+    environment: {
+      kind: "venv",
+      modules: [],
+      interpreter: "/opt/venv/bin/python",
+      container_image: null,
+      coperceive_command: ["/opt/venv/bin/python", "-m", "coperceive"],
+      wheelhouse: null,
+      compute_has_internet: false,
+    },
+    environment_from_override: false,
+    environment_note: "",
+    checkpoint: none,
+    split: none,
+    model: "model-a",
+    raw_root: none,
+    media_root: none,
+    ckpt_root: none,
+    eval_protocol: "default",
+    work_dir: "/scratch/work",
+    staging_seconds: null,
+    output_dir: "/data/results/runs/" + planId,
+    scratch_dir: "/scratch/job",
+    gres: "gpu:1",
+    time_estimate: "00:20:00",
+    partition_max_time: null,
+    checks: [],
+    contract_check_script: "#!/bin/bash",
+    nothing_submitted: true,
+    saved_path: "/data/results/plans/" + planId + ".json",
+  };
+  const preview = {
+    plan_id: planId,
+    job_name: "coperceive-run-" + planId,
+    partition: "gpu-a",
+    walltime: "00:20:00",
+    cpus_per_task: 8,
+    gres: "gpu:1",
+    constraint: null,
+    script: "#!/bin/bash\\n#SBATCH --gres=gpu:1\\n",
+    preview_hash: "0".repeat(64),
+  };
+  window.dispatchEvent(new CustomEvent("coperceive-test-evaluation-seed", {
+    detail: { profiles, pipelines: [], plan, preview },
+  }));
+}"""
+
+
+def test_new_evaluation_node_features_field_under_advanced(
+    visual_browser: Browser, app_url: str
+) -> None:
+    """Submit this run, Advanced: the Node features field has its label and its help text,
+    is reached with Tab after the GPU choice, withdraws a generated script when its value
+    changes (the script no longer matches the form), and is empty again for a new plan.
+
+    The real app shows the card only for a plan saved on a cluster, so the plan and the
+    script are seeded; what the server does with the value is held by the Rust tests.
+    """
+    context = visual_browser.new_context(viewport={"width": 1280, "height": 900})
+    page = context.new_page()
+    script = 'pre[aria-label="Submission job script"]'
+    try:
+        page.add_init_script(RICH_FIXTURE_INIT_SCRIPT)
+        page.goto(f"{app_url}/#/connect", wait_until="networkidle")
+        page.wait_for_selector(".c-sidebar", timeout=15000)
+        page.evaluate(SEED_FIXTURES_EVAL)
+        page.locator(".c-sidebar button", has_text="New evaluation").first.click()
+        page.wait_for_timeout(250)
+        page.evaluate(_SEED_SAVED_PLAN_EVAL, "plan-a")
+        page.get_by_role("heading", name="Submit this run").wait_for(timeout=10000)
+        page.wait_for_selector(script, timeout=10000)
+        summary = "Partition gpu-a · walltime 00:20:00 · GPU: gpu:1 · coperceive-run-plan-a"
+        assert page.get_by_text(summary, exact=True).count() == 1
+
+        # The field is under Advanced, named by its label and described by its help text.
+        assert page.locator("#submit-constraint").count() == 0
+        page.get_by_role("button", name="Advanced", exact=True).click()
+        field = page.get_by_label("Node features", exact=True)
+        field.wait_for(timeout=10000)
+        assert field.get_attribute("id") == "submit-constraint"
+        assert field.input_value() == ""
+        assert field.get_attribute("placeholder") == "the model's own setting"
+        described_by = field.get_attribute("aria-describedby")
+        assert described_by == "submit-constraint-help"
+        help_text = " ".join(page.locator(f"#{described_by}").inner_text().split())
+        assert help_text == (
+            "Optional. Feature names of the nodes this run may use, joined by & (all of them) "
+            "or | (any of them), for example feata|featb. Leave it empty to keep the model's "
+            "own setting."
+        )
+
+        # Keyboard: Tab from the GPU choice reaches the field, and typing fills it.
+        page.focus("#submit-gres")
+        page.keyboard.press("Tab")
+        focused = page.evaluate("document.activeElement ? document.activeElement.id : ''")
+        assert focused == "submit-constraint"
+        assert page.locator(script).count() == 1
+        page.keyboard.type("feata|featb")
+        assert field.input_value() == "feata|featb"
+        # The generated script was made for the old value: it is withdrawn with its
+        # confirmation, so the old script cannot be submitted with the new value.
+        page.wait_for_selector(script, state="detached", timeout=10000)
+        assert page.get_by_role("button", name="Submit job").count() == 0
+        assert page.get_by_role("button", name="Generate submission script").count() == 1
+
+        # A new plan starts with an empty field: the value belongs to one submission.
+        page.evaluate(_SEED_SAVED_PLAN_EVAL, "plan-b")
+        page.get_by_role("heading", name="Plan plan-b").wait_for(timeout=10000)
+        page.wait_for_function(
+            "() => { const el = document.getElementById('submit-constraint');"
+            " return el !== null && el.value === ''; }",
+            timeout=10000,
+        )
+    finally:
+        context.close()
+
+
 # Answers every desktop command New evaluation sends on the way to a submission, records the
 # calls, and seeds one server and one pipeline. The script is long, has one very long line and
 # holds markup. Names and paths are placeholders.
