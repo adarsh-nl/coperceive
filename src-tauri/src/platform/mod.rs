@@ -365,7 +365,9 @@ mod tests {
         }
         // A Windows checkout may have CRLF line endings.
         let source = include_str!("mod.rs").replace("\r\n", "\n");
-        let (code, _tests) = source.split_once("#[cfg(test)]").expect("a tests module");
+        let (code, _tests) = source
+            .split_once("#[cfg(test)]\nmod tests")
+            .expect("a tests module");
 
         assert!(
             body_of(code, "pub fn console_command(").contains("hide_console_window(&mut cmd);"),
