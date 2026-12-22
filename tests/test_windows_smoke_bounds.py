@@ -71,7 +71,7 @@ def test_the_job_start_is_recorded_before_any_other_step() -> None:
     assert "- name: Record the job start time" in first
     assert "SMOKE_JOB_STARTED_UTC=" in first
     assert "$env:GITHUB_ENV" in first
-    assert job.index("SMOKE_JOB_STARTED_UTC=") < job.index("actions/checkout@v4")
+    assert job.index("SMOKE_JOB_STARTED_UTC=") < job.index("actions/checkout@")
 
 
 def test_no_limit_that_existed_before_was_changed() -> None:
