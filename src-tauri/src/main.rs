@@ -4767,6 +4767,18 @@ fn main() {
     let startup_crash = coperceive_desktop::diagnostics::start_run().map(|record| {
         serde_json::to_value(record).unwrap_or_default()
     });
+    // L2: clean up leftover per-sidecar folders from killed app instances on a
+    // background thread so startup latency is unaffected and I/O errors never panic.
+    let _ = std::thread::Builder::new()
+        .name("sidecar-cleanup".to_string())
+        .spawn(|| {
+            for outcome in coperceive_desktop::sidecar::remove_leftover_dirs(
+                &std::env::temp_dir(),
+                &coperceive_desktop::platform::process_start,
+            ) {
+                eprintln!("{}", outcome.line);
+            }
+        });
     // Test-only forced crash: the real hook writes the real crash file, and the
     // running marker is left behind so the next launch shows the notice.
     if coperceive_desktop::test_seams::test_env_active()

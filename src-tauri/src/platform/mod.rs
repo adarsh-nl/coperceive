@@ -5,6 +5,19 @@ use std::path::{Path, PathBuf};
 
 use crate::remote_static::{default_resource_dir_for_exe, OsLayout};
 
+/// Result of querying when a process started, used to distinguish a live owner
+/// from an exited process or a reused pid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProcessStart {
+    /// The process exists and its platform-specific start identifier is known.
+    Started(String),
+    /// The OS positively confirmed no process with this pid exists.
+    NoSuchProcess,
+    /// Could not determine (permission denied, unreadable `/proc`, or other error).
+    /// Callers must never treat `Unknown` as gone.
+    Unknown,
+}
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
