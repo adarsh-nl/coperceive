@@ -27,7 +27,7 @@ import shlex
 import subprocess
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
@@ -36,6 +36,7 @@ from coperceive.evaluation.predictions import list_runs, read_run_meta
 from coperceive.model import Scene
 from coperceive.models.batch import EXIT_EVAL, RunOptions, select_agents
 from coperceive.models.inputs import raw_files, selected_sensors
+from coperceive.models.jobspec import JOB_SPEC_SUFFIX, plan_job_spec, write_job_spec
 from coperceive.models.spec import (
     Manifest,
     ModelSpec,
@@ -495,6 +496,19 @@ def staged_files(
 
 
 @dataclass(frozen=True)
+class EstimatePart:
+    """What one model of the job adds to the ``--time`` estimate, as the script's opening
+    comment states it. ``source`` is ``earlier-run`` when the seconds are the timings of the
+    newest earlier run under ``--out``, and ``manifest`` when they are the plugin's own."""
+
+    model: str
+    source: str
+    staging_s: float
+    conversion_s: float
+    per_sample_s: float
+
+
+@dataclass(frozen=True)
 class SlurmPlan:
     job_name: str
     scratch_template: str
@@ -514,6 +528,22 @@ class SlurmPlan:
     # (option name, absolute source path, staged shell path) for a model whose checkpoint is
     # a file named by an option. `checkpoint: {option: NAME}` in the manifest.
     checkpoints: tuple[tuple[str, str, str], ...] = ()
+    # The text of `<run_id>.job.json`, the job spec `write_plan` puts beside the script
+    # (docs/spec/repro-card.md, `job`). None when a value of the job does not fit that
+    # format; `job_spec_note` is then the one line that says which. The script is the same.
+    # A job array has none and no note: the format describes one run (see `plan_sbatch`).
+    job_spec: str | None = None
+    job_spec_note: str = ""
+    # What the opening comment of the script was written from: the sample count and one
+    # part for each model of the closure, in order. The job spec records them, because the
+    # earlier runs they may come from are not the same on another day.
+    estimate_samples: int = 0
+    estimate_parts: tuple[EstimatePart, ...] = ()
+    # Whether the run passed its own GPU request and its own node features. Each writes one
+    # comment line into the header, also when the value equals the manifest's, so `gres`
+    # and `constraint` alone cannot say whether that line is there. The job spec records both.
+    own_gres: bool = False
+    own_constraint: bool = False
     # Set when the script is one job array: `write_plan` then writes the task map too.
     array: ArrayJob | None = None
 
@@ -628,23 +658,26 @@ def read_array_task_map(text: str) -> tuple[ArrayTask, ...]:
     return tuple(tasks)
 
 
-def array_select_lines(task_map: Path, tasks: int) -> list[str]:
+def array_select_lines(task_map: Path, tasks: int, record: Path) -> list[str]:
     """The script lines with which one array task finds its run id and its own arguments.
 
     They stand where a single job has its ``RUN_ID=`` line, before the scratch directory is
     made, so a task that cannot be found creates nothing. Every value of the map reaches a
     variable through ``read -r`` and is used only inside double quotes; the two numbers and the
     run id are matched against fixed patterns before they are compared or used in a path.
+
+    ``record`` is the array's record (``<run-id>.array.json``). A submitted array's files are
+    not written again while the record holds its job id, so a task that cannot use its map
+    says to delete the record, once no task of the array is waiting or running, and emit
+    the job again.
     """
-    damaged = (
-        "the task map $TASK_MAP is not what coperceive wrote. Emit the job again and leave "
-        "the file as it is."
-    )
+    damaged = "the task map $TASK_MAP is not what coperceive wrote; do not edit it by hand. $AGAIN"
     return [
         "# One task of a job array. Its run id and the arguments only its run takes come from",
         "# the task map beside this script, read line by line with `read -r`: a line is kept",
         "# as one word and is never evaluated, expanded or split.",
         f"TASK_MAP={shlex.quote(str(task_map))}",
+        f"TASK_RECORD={shlex.quote(str(record))}",
         'TASK="${SLURM_ARRAY_TASK_ID:-}"',
         'RUN_ID=""',
         "CELL_ARGV=()",
@@ -652,6 +685,8 @@ def array_select_lines(task_map: Path, tasks: int) -> list[str]:
         "  printf 'coperceive: %s Nothing was run.\\n' \"$1\" >&2",
         "  exit 1",
         "}",
+        'AGAIN="Once no task of this job array is waiting or running, delete its record '
+        '$TASK_RECORD and emit the job again."',
         f'MAP_DAMAGED="{damaged}"',
         'case "$TASK" in',
         "  '' | *[!0-9]*)",
@@ -659,8 +694,7 @@ def array_select_lines(task_map: Path, tasks: int) -> list[str]:
         'a task number. Submit it with sbatch, which reads its --array line."',
         "    ;;",
         "esac",
-        '[ -r "$TASK_MAP" ] || cell_stop "the task map $TASK_MAP cannot be read. Emit the job '
-        'again."',
+        '[ -r "$TASK_MAP" ] || cell_stop "the task map $TASK_MAP cannot be read. $AGAIN"',
         "{",
         '  IFS= read -r LINE || LINE=""',
         f'  [ "$LINE" = "{ARRAY_TASKS_HEADER}" ] || cell_stop "$MAP_DAMAGED"',
@@ -686,7 +720,8 @@ def array_select_lines(task_map: Path, tasks: int) -> list[str]:
         'case "$RUN_ID" in',
         "  '')",
         f'    cell_stop "array task $TASK is not in the task map $TASK_MAP, which lists tasks 0 '
-        f'to {tasks - 1}. Submit the script as it was written, or emit the job again."',
+        f"to {tasks - 1}. Submit the script as it was written; if it was, the map belongs to "
+        'another array. $AGAIN"',
         "    ;;",
         '  . | .. | *[!A-Za-z0-9._-]*) cell_stop "$MAP_DAMAGED" ;;',
         "esac",
@@ -839,6 +874,7 @@ def plan_sbatch(
     per_sample = staging = conversion = 0.0
     parts: list[str] = []
     sources: list[str] = []
+    estimate: list[EstimatePart] = []
     for member in closure:
         requested = options.agent_ids if member is spec else None
         member_agents = {
@@ -876,6 +912,8 @@ def plan_sbatch(
         parts.append(
             f"{member.key} {m_stage:g} s staging + {m_conv:g} s conversion + {m_per:g} s/sample"
         )
+        origin = "manifest" if measured is None else "earlier-run"
+        estimate.append(EstimatePart(member.key, origin, m_stage, m_conv, m_per))
     scene_files = sorted(scene_set)
     raw = sorted(raw_set)
     source = (
@@ -972,7 +1010,9 @@ def plan_sbatch(
             *(
                 [f"RUN_ID={shlex.quote(run_id)}"]
                 if array is None
-                else array_select_lines(slurm_dir / f"{stem}.tasks.txt", len(array.tasks))
+                else array_select_lines(
+                    slurm_dir / f"{stem}.tasks.txt", len(array.tasks), slurm_dir / f"{stem}.json"
+                )
             ),
             'mkdir -p "$SCRATCH"',
             "trap 'rm -rf \"$SCRATCH\"' EXIT",
@@ -1062,7 +1102,7 @@ def plan_sbatch(
             "",
         ]
     )
-    return SlurmPlan(
+    plan = SlurmPlan(
         job_name=job_name,
         scratch_template=scratch_template,
         partition=partition,
@@ -1079,8 +1119,33 @@ def plan_sbatch(
         script="\n".join(lines),
         estimate_source=source,
         checkpoints=checkpoints,
+        estimate_samples=samples,
+        estimate_parts=tuple(estimate),
+        own_gres=gres is not None,
+        own_constraint=constraint is not None,
         array=array,
     )
+    if array is not None:
+        # No job spec for a job array. The format describes one run: one run id, one fault
+        # spec and the hash of a script that runs only that run. The array's run id names
+        # no run, and each cell's own job spec would hash a script that never ran.
+        return plan
+    # The job spec is made from the finished plan and never changes it: a job whose values
+    # do not fit the format keeps its script and gets a note in place of the spec.
+    job_spec, note = plan_job_spec(
+        plan,
+        manifest=manifest,
+        model=spec.key,
+        run_id=run_id,
+        scenes_root=scenes_root,
+        out_root=out_root,
+        options=options,
+        python=python,
+        logs_dir=logs_dir,
+        results_dir=results_dir,
+        repo_root=root,
+    )
+    return replace(plan, job_spec=job_spec, job_spec_note=note)
 
 
 def evaluate_lines(
@@ -1118,6 +1183,8 @@ def evaluate_lines(
         argv.extend(["--protocol", shlex.quote(options.eval_protocol)])
     if options.eval_config is not None:
         argv.extend(["--config", shlex.quote(str(options.eval_config.resolve()))])
+    if options.eval_preset is not None:
+        argv.extend(["--preset", shlex.quote(options.eval_preset)])
     return [
         "",
         "# --evaluate: score the run, as 'eval run' does, on the scenes staged above.",
@@ -1235,12 +1302,39 @@ def write_text_atomic(path: Path, text: str) -> None:
         raise
 
 
+def job_spec_path(out_root: Path, run_id: str) -> Path:
+    """Where ``write_plan`` puts the job spec of ``run_id``: beside its job script."""
+    return out_root / SLURM_DIR / f"{validate_run_id(run_id)}{JOB_SPEC_SUFFIX}"
+
+
+@dataclass(frozen=True)
+class PlanFiles:
+    """What ``write_plan_files`` wrote: the job script, and the job spec beside it. Without
+    a job spec, ``job_spec`` is ``None`` and ``job_spec_note`` is the one line that says why
+    (empty for a job array, which never has one)."""
+
+    script: Path
+    job_spec: Path | None
+    job_spec_note: str
+
+
 def write_plan(plan: SlurmPlan, out_root: Path, run_id: str) -> Path:
-    """``<out_root>/.slurm/<run_id>.sbatch`` plus the two ``--files-from`` lists; for a job
-    array ``<run_id>.array.sbatch``, its lists and the task map ``<run_id>.array.tasks.txt``.
+    """``<out_root>/.slurm/<run_id>.sbatch`` plus the two ``--files-from`` lists, and the
+    job spec ``<run_id>.job.json`` when the plan has one; for a job array
+    ``<run_id>.array.sbatch``, its lists and the task map ``<run_id>.array.tasks.txt``.
+    Returns the script's path; ``write_plan_files`` also says what became of the job spec."""
+    return write_plan_files(plan, out_root, run_id).script
+
+
+def write_plan_files(plan: SlurmPlan, out_root: Path, run_id: str) -> PlanFiles:
+    """Write the files of ``plan`` and say which. The job script and its lists come first,
+    as they always did. The job spec is written last and can never stop a plan: when the
+    plan has none, or the file cannot be written, the script stays as written and the
+    result carries one line to show.
 
     A task of an array reads the lists and the task map when it starts, so each file of an
-    array is moved into place whole: the lists and the task map first, the script last.
+    array is moved into place whole: the lists and the task map first, the script last. An
+    array has no job spec, and no job spec file is written or removed for it.
     """
     run_id = validate_run_id(run_id)
     directory = out_root / SLURM_DIR
@@ -1256,7 +1350,7 @@ def write_plan(plan: SlurmPlan, out_root: Path, run_id: str) -> Path:
             )
         write_text_atomic(directory / f"{stem}.tasks.txt", array_task_map(plan.array))
         write_text_atomic(directory / f"{stem}.sbatch", plan.script)
-        return directory / f"{stem}.sbatch"
+        return PlanFiles(script=directory / f"{stem}.sbatch", job_spec=None, job_spec_note="")
     check_single_run_id(run_id)
     (directory / f"{run_id}.scenes.txt").write_text(
         "".join(f"{item}\n" for item in plan.scene_files), encoding="utf-8"
@@ -1267,7 +1361,10 @@ def write_plan(plan: SlurmPlan, out_root: Path, run_id: str) -> Path:
         )
     path = directory / f"{run_id}.sbatch"
     path.write_text(plan.script, encoding="utf-8")
-    return path
+    written, note = write_job_spec(
+        job_spec_path(out_root, run_id), run_id, plan.job_spec, plan.job_spec_note
+    )
+    return PlanFiles(script=path, job_spec=written, job_spec_note=note)
 
 
 def submit(path: Path) -> str:
@@ -1300,6 +1397,8 @@ __all__ = [
     "work_copy_filter",
     "ArrayJob",
     "ArrayTask",
+    "EstimatePart",
+    "PlanFiles",
     "SlurmError",
     "SlurmPlan",
     "array_select_lines",
@@ -1312,6 +1411,7 @@ __all__ = [
     "coperceive_root",
     "estimate_from_runs",
     "interpreter_module",
+    "job_spec_path",
     "plan_sbatch",
     "read_array_task_map",
     "staged_files",
@@ -1322,5 +1422,6 @@ __all__ = [
     "validate_logs_dir",
     "validate_run_id",
     "write_plan",
+    "write_plan_files",
     "write_text_atomic",
 ]

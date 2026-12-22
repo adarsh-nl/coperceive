@@ -198,7 +198,9 @@ def test_the_array_differs_from_a_cells_own_script_only_where_the_task_decides(
     task = _tasks(root)[0]
     cell = (_slurm(root) / f"{task.run_id}.sbatch").read_text(encoding="utf-8").splitlines()
     array = (_slurm(root) / "job.array.sbatch").read_text(encoding="utf-8").splitlines()
-    select = array_select_lines(_slurm(root) / "job.array.tasks.txt", 4)
+    select = array_select_lines(
+        _slurm(root) / "job.array.tasks.txt", 4, _slurm(root) / "job.array.json"
+    )
     out = shlex.quote(str(root / "out"))
     expected: list[str] = []
     for line in cell:
@@ -251,7 +253,7 @@ def _select(
     assert BASH is not None
     lines = [
         "set -euo pipefail",
-        *array_select_lines(task_map, tasks),
+        *array_select_lines(task_map, tasks, _record_beside(task_map)),
         'printf \'%s\\0\' "$RUN_ID" "${CELL_ARGV[@]}"',
     ]
     environment = {"PATH": str(cwd / "no-programs")}
@@ -263,6 +265,16 @@ def _select(
         cwd=cwd,
         capture_output=True,
     )
+
+
+def _record_beside(task_map: Path) -> Path:
+    """The record the selection lines name: the array's ``.json`` beside its task map."""
+    return task_map.with_name(task_map.name.removesuffix(".tasks.txt") + ".json")
+
+
+#: What a task that cannot use its map tells the user to do: a submitted array's files are
+#: not written again while its record holds the job id, so the record goes first.
+AGAIN = "Once no task of this job array is waiting or running, delete its record "
 
 
 def _found(done: subprocess.CompletedProcess[bytes]) -> list[str]:
@@ -322,6 +334,7 @@ def test_a_task_outside_the_map_stops_with_a_message(
     assert "sbatch" in error or "emit the job again" in error
     if "not in the task map" in error:
         assert "lists tasks 0 to 2" in error and str(task_map) in error
+        assert f"{AGAIN}{_record_beside(task_map)} and emit the job again." in error
     assert not (tmp_path / "EXPANDED").exists()
 
 
@@ -352,7 +365,8 @@ def test_a_damaged_task_map_stops_the_task_and_is_refused_by_the_reader(
     done = _select(task_map, 1, tmp_path, "0")
     error = done.stderr.decode("utf-8")
     assert done.returncode == 1 and done.stdout == b"", (name, error)
-    assert "is not what coperceive wrote" in error and "Emit the job again" in error, name
+    assert "is not what coperceive wrote; do not edit it by hand." in error, name
+    assert f"{AGAIN}{_record_beside(task_map)} and emit the job again." in error, name
     assert "Nothing was run." in error, name
     assert not (tmp_path / "EXPANDED").exists(), name
     with pytest.raises(SlurmError, match="not what coperceive writes"):
@@ -362,7 +376,8 @@ def test_a_damaged_task_map_stops_the_task_and_is_refused_by_the_reader(
 def test_a_missing_task_map_stops_the_task(tmp_path: Path) -> None:
     done = _select(tmp_path / "gone.tasks.txt", 1, tmp_path, "0")
     error = done.stderr.decode("utf-8")
-    assert done.returncode == 1 and "cannot be read" in error and "Emit the job again" in error
+    assert done.returncode == 1 and "cannot be read" in error
+    assert f"{AGAIN}{tmp_path / 'gone.json'} and emit the job again." in error
 
 
 @pytest.mark.parametrize(
@@ -1477,6 +1492,36 @@ def test_a_submitted_array_whose_record_cannot_be_written_is_not_lost(
     assert scheduler.calls("sbatch") == [f"sbatch {script}"]
 
 
+def test_the_scoring_run_refuses_while_a_submission_is_open(
+    root: Path, capsys: pytest.CaptureFixture[str], scheduler: FakeScheduler
+) -> None:
+    """While the marker of a started submission is there, a job may be queued whose id is in
+    no record. The scoring run then scores nothing: it runs no model here for cells that are
+    not home, and it copies no record without that job id into sweep.json."""
+    main(sweep_argv(root, TWO_CELLS, *ARRAY))
+    marker = _slurm(root) / "job.array.submitting"
+    marker.write_text("A submission of this job array was started.\n", encoding="utf-8")
+    capsys.readouterr()
+    argv = ["robustness", "sweep", TWO_CELLS, "--manifest", str(FAKE), "--run-id", "job"]
+    argv += ["--scenes", str(root / "scenes"), "--out", str(root / "out")]
+    assert _code(argv) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith(
+        "Nothing was scored. A submission of the job array of run id 'job' was started and "
+        "did not finish"
+    )
+    assert str(marker) in captured.err and "squeue" in captured.err
+    assert sorted(path.name for path in (root / "out").iterdir()) == [".slurm"]  # no run
+    assert scheduler.calls() == []
+    # Nothing was queued after all: the user deletes the marker, and the sweep scores.
+    marker.unlink()
+    _, document = _evaluate(root)
+    capsys.readouterr()
+    assert cast(dict[str, object], document["slurm_array"])["job_id"] is None
+    validate_schema(document, SCHEMA)
+
+
 # --- names ------------------------------------------------------------------------------
 
 
@@ -1502,10 +1547,11 @@ def test_a_single_job_cannot_take_the_names_of_an_arrays_files(
     with pytest.raises(SlurmError, match="ends in '.array'"):
         write_plan(plan, root / "out", "job.array")
     assert _array_files(root) == before
-    # Any other run id is a single job as before, beside the array's files.
+    # Any other run id is a single job as before, beside the array's files, with the job
+    # spec every single job gets.
     assert _code([*single, "--run-id", "job.arrays"]) == 0
     new = sorted(set(_array_files(root)) - set(before))
-    assert new == ["job.arrays.sbatch", "job.arrays.scenes.txt"]
+    assert new == ["job.arrays.job.json", "job.arrays.sbatch", "job.arrays.scenes.txt"]
     # A sweep's own run id may end in the word: its array's files are another name again.
     argv = sweep_argv(root, TWO_CELLS, *ARRAY)
     argv[argv.index("--run-id") + 1] = "job.array"

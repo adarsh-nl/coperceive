@@ -1,6 +1,8 @@
 # v0.2 item A5: ablation grids
 
-Written on 2026-12-22 against `release/v0.2.0` at `2e18f74`, the commit code is cited from.
+Written on 2026-12-22 against `release/v0.2.0` at `2e18f74`, the commit code is cited from,
+and brought up to date when part a5a was merged with `747cf4e`, which adds the job spec that
+every planned job writes beside its script (item A1, `coperceive/models/jobspec.py`).
 The plan for the whole item; later parts keep it up to date. **Unverified** marks what
 neither the code nor a recorded run settles.
 
@@ -81,7 +83,10 @@ that many lines, one argument each, exactly as the run receives it. Rules:
 - The shell checks the index, the count and the run id against fixed patterns before it
   uses them. A task index outside the map, a missing file, a damaged header, task line,
   number or run id, a missing line, and a start without a task index each stop with a
-  message before the scratch folder is made.
+  message before the scratch folder is made. For a map that is missing, damaged or of
+  another array, the message says to delete the record (`<run-id>.array.json`, named by
+  its path) once no task of the array is waiting or running, and then to emit the job
+  again: while the record holds a job id, the array's files are not written again.
 - The Python reader is stricter: it also refuses extra tabs in a task line, indices that
   are not 0, 1, 2, ..., a repeated run id and a control character in an argument. The shell
   would pass those on as data; it never evaluates what it reads.
@@ -106,7 +111,10 @@ page shows them: `docs/robustness.md`, "One job array").
   form refuses it). It writes a marker file first and removes it when the record holds the
   job id: if the record cannot be written after `sbatch` has answered, the id is already
   printed, the error says what to do, and the marker stops every later write, submission
-  and status for that run id until the user has dealt with the job.
+  and status for that run id until the user has dealt with the job. The scoring run (the
+  sweep without the Slurm flags) stops at it too, before it runs or scores anything: it
+  would otherwise run the model itself for every cell that is not home, while the array may
+  be queued, and copy a record without the job id into `sweep.json`.
 - `<out>/.slurm/<run-id>.array.json` (`coperceive-sweep-array` version 1): the script and the
   task map (relative to `--out`), task count, limit, time limit, and the job id once
   `--submit` has submitted it. An array submitted by hand is neither tracked nor protected.
@@ -121,6 +129,32 @@ page shows them: `docs/robustness.md`, "One job array").
 - `sweep.json` gains the optional `slurm_array` (the record's fields) when the record's task
   map names exactly the sweep's cells: this array was emitted for these cells, which is not
   proof that a cell ran in it. Format version 1 stays; other documents are unchanged.
+
+### No job spec for the array
+
+Every planned job writes a job spec, `<run_id>.job.json`, beside its script (item A1): the
+values the script was rendered from, for a capsule that can run it again. The per-cell form
+keeps doing so for each cell. The array form writes none, and `plan_sbatch` makes none for
+an array plan.
+
+- Options. (a) No job spec for an array. (b) One job spec beside the array's script, holding
+  what the tasks share: the format describes one run (`run_id`, one fault spec, the hash of
+  a script that runs only that run), so it would name a run directory that does not exist
+  and a rerun from it would render a single job, not the array; making it true needs an
+  array block in the format, a schema change in both copies. (c) The per-cell job spec of
+  every cell: each would hash a per-cell script that never ran, and the array's set of files,
+  which a submitted array keeps, would grow by one file per cell.
+- Chosen: (a). It is the smallest and it is reversible: nothing reads or writes an array's
+  job spec today, so a later part can add an array block to the format and start writing one
+  without breaking a file that exists. It follows A1's rule that a job spec is written only
+  when the format can hold the job. No line is printed for it, unlike a single job whose
+  job spec cannot be written, because an array never has one; the `--slurm-array` help and
+  the user page say so, and the array form's printed lines stay as they are.
+- Consequence: a run that came from an array has no job spec, so a capsule of it cannot be
+  used to run it again. A `<cell>.job.json` left by an earlier per-cell emission of the same
+  sweep describes that cell's own script, not the array task that ran; whatever builds a
+  capsule from a run folder and its job spec has to tell the two apart (the array's task
+  map names the run ids of its tasks).
 
 ### Status
 

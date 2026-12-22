@@ -19,6 +19,7 @@ SCRATCH="/TMP/scratch/$SLURM_JOB_ID"
 # the task map beside this script, read line by line with `read -r`: a line is kept
 # as one word and is never evaluated, expanded or split.
 TASK_MAP=/TMP/out/.slurm/job.array.tasks.txt
+TASK_RECORD=/TMP/out/.slurm/job.array.json
 TASK="${SLURM_ARRAY_TASK_ID:-}"
 RUN_ID=""
 CELL_ARGV=()
@@ -26,13 +27,14 @@ cell_stop() {
   printf 'coperceive: %s Nothing was run.\n' "$1" >&2
   exit 1
 }
-MAP_DAMAGED="the task map $TASK_MAP is not what coperceive wrote. Emit the job again and leave the file as it is."
+AGAIN="Once no task of this job array is waiting or running, delete its record $TASK_RECORD and emit the job again."
+MAP_DAMAGED="the task map $TASK_MAP is not what coperceive wrote; do not edit it by hand. $AGAIN"
 case "$TASK" in
   '' | *[!0-9]*)
     cell_stop "this script is one task of a job array, but SLURM_ARRAY_TASK_ID is not a task number. Submit it with sbatch, which reads its --array line."
     ;;
 esac
-[ -r "$TASK_MAP" ] || cell_stop "the task map $TASK_MAP cannot be read. Emit the job again."
+[ -r "$TASK_MAP" ] || cell_stop "the task map $TASK_MAP cannot be read. $AGAIN"
 {
   IFS= read -r LINE || LINE=""
   [ "$LINE" = "coperceive-array-tasks 1" ] || cell_stop "$MAP_DAMAGED"
@@ -57,7 +59,7 @@ esac
 } < "$TASK_MAP"
 case "$RUN_ID" in
   '')
-    cell_stop "array task $TASK is not in the task map $TASK_MAP, which lists tasks 0 to 3. Submit the script as it was written, or emit the job again."
+    cell_stop "array task $TASK is not in the task map $TASK_MAP, which lists tasks 0 to 3. Submit the script as it was written; if it was, the map belongs to another array. $AGAIN"
     ;;
   . | .. | *[!A-Za-z0-9._-]*) cell_stop "$MAP_DAMAGED" ;;
 esac

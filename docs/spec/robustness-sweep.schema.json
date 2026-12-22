@@ -22,6 +22,16 @@
     "model": {"$ref": "#/$defs/model"},
     "dataset": {"$ref": "#/$defs/dataset"},
     "eval": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/evalChoice"}},
+    "preset": {
+      "description": "The evaluation preset every cell was scored under (`robustness sweep --preset`): its id and its hash, as each cell's metrics.json and evaluation.json record it. Optional: a sweep scored without --preset has no such key, and so does every file written before it existed. The one entry of `eval` then carries the preset's id as its name and the preset's config.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "sha256"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "minLength": 64}
+      }
+    },
     "grid": {"$ref": "#/$defs/grid"},
     "cells": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/cell"}},
     "aggregates": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/aggregate"}},

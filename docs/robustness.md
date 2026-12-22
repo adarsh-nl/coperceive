@@ -121,6 +121,38 @@ A cell's `eval` object then has one entry per config name, each with `criterion`
 `metrics.json` is one file per scene, the **last** config's evaluation is the one left on
 disk in the run directory — `sweep.json` keeps every config's numbers.
 
+### Evaluation preset
+
+`--preset ID` scores every cell under a built-in
+[evaluation preset](eval.md#evaluation-presets), as `coperceive eval run --preset ID`
+scores one run:
+
+```bash
+coperceive robustness sweep sweep.yaml --manifest det.yaml --scenes /data/scenes \
+  --out /data/sweeps --run-id locked --preset coperceive-default-v1
+```
+
+- `sweep.json` records the preset once, as `"preset": {"id": ..., "sha256": ...}` after
+  `eval`. The one `eval` entry carries the preset's id as its name and the preset's config.
+- Each cell's run directory records it as `eval run --preset` does: `preset` in every
+  `metrics.json`, and an `evaluation.json` with the preset and one result per requirement
+  the preset declares (`matches`, `contradicts` or `not reported`).
+- The command prints `evaluation preset: <id> (sha256 <hash>)` at the end. When cells
+  contradict what the preset declares it also prints one `warning:` line with their number
+  and the requirements. A perturbed cell contradicts a preset that declares `noise: none`
+  by design: quote such a cell as a robustness result, not under the preset's name.
+- `--preset` and `--config` cannot be used together, because a preset locks every key of
+  the config; an unknown id is refused before any cell runs. Both messages say what to do.
+- With `--slurm` the id is checked and the emitted jobs are unchanged: scoring happens when
+  the same command, `--preset` included, is run again without `--slurm`.
+
+Without `--preset`, `sweep.json` and the cells' files are what they were before the flag
+existed. Such a sweep writes no `evaluation.json`. Cell run ids do not depend on how the
+cells are scored, so a sweep run again in the same `--out` scores the same run directories
+again: without `--preset` it removes an `evaluation.json` that an earlier scoring left in
+a cell (a sweep with `--preset`, or `coperceive eval run` on the cell), because that record
+would name a preset and a config the new `metrics.json` files were not scored under.
+
 ## `sweep.json`
 
 The file is written to `<out>/sweep.json` and its contract is
@@ -213,6 +245,14 @@ scratch template, runs the same `coperceive model run --perturb ...` on the node
 copies the run home before the trap wipes the scratch — results never live in the scratch.
 Submit the scripts yourself, under your site's policy.
 
+As for any `model run --slurm` plan, each cell also gets a job spec (`<run_id>.job.json`)
+beside its script when its values fit the
+[capsule format](spec/repro-card.md#the-job-spec-file). The command prints one `wrote` line
+for each script, as before, and then one line that counts the job specs
+(`job specs beside the scripts: 4 of 4`). A cell without one gets a line straight after its
+`wrote` line that starts with `no <run_id>.job.json written:` and says which value does not
+fit and what to change; its script is written all the same.
+
 ### One job array
 
 `--slurm --slurm-array` emits **one script for all cells**, a Slurm job array with one task
@@ -268,7 +308,15 @@ The first line names the format and its version. Each task then has one tab-sepa
 lines, one argument per line, exactly as the cell's `model run` receives it. Task `i` is
 cell `i`. The job reads the lines as text: nothing in the file is run or expanded. A task
 whose index is not in the map, or whose map is missing or damaged, stops with a message in
-its log before it runs anything.
+its log before it runs anything. The message says to delete the record
+`<run-id>.array.json` once no task of the array is waiting or running, and then to emit the
+job again: while the record holds a job id, the array's files are not written again.
+
+A job array has no job spec (`<run-id>.job.json`). The capsule format describes one run:
+one run id, one fault spec and the hash of a script that runs only that run. The array's
+run id names no run, and a per-cell job spec would hash a script that never ran. A run that
+came from an array therefore has no job spec, and a capsule of it cannot be used to run it
+again.
 
 The array's files are `<run-id>.array.*`, so a single `model run --slurm` refuses a run id
 that ends in `.array`: its script would take an array's file names.
@@ -297,7 +345,8 @@ report it and its files are not protected from a later emission.
 `sbatch` until the job id is in the record. If the record cannot be written after `sbatch`
 has answered (a full disk, for example), the command prints the job id, says what to do, and
 that file stays: until you have put the id into the record or cancelled the job, and deleted
-the file, the array is not written, submitted or reported again.
+the file, the array is not written, submitted or reported again, and the scoring run (the
+sweep command without the Slurm flags) refuses to start.
 
 When the sweep is evaluated, `sweep.json` repeats the record as `slurm_array`, provided
 the task map names exactly the sweep's cells. The block says that this array was emitted

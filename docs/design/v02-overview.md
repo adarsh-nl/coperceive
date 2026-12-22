@@ -111,7 +111,9 @@ checks the versions it knows strictly and treats a higher one as an envelope. Ad
   v0.1.x readers passing on the envelope. A capsule holds spec, environment, fingerprints and results, never data or weights.
 - **Never copied into a capsule as they stand:** node name, checkpoint path, interpreter path and path-valued options in `provenance`.
 - **Closed schemas:** `failures.json` (`coperceive-failures` v1) and the compare document (`coperceive-compare` v1) refuse unknown
-  keys, so B2's cause groups are a separate document. Formats of A8 to A10 sidecars are fixed in those items' design docs.
+  keys. B2's cause groups are therefore format version 2 of `failures.json`, written only when `eval failures` is run with
+  `--group-by`, `--list` or `--against`; version 1 and the default output are unchanged and the readers accept both (reasons in
+  `v02-b2-failure-miner.md`). Formats of A8 to A10 sidecars are fixed in those items' design docs.
 - **Sidecar roots:** predictions and patches sit beside the scenes, because re-preparing a scene removes its folder. Evaluation
   stays unpatched in v0.2 (D-29). Where A8 to A10 sidecars live is planned as the run folder.
 

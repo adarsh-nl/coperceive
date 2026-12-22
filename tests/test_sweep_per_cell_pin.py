@@ -26,12 +26,15 @@ def test_the_per_cell_form_writes_what_it_wrote_before_the_array_form(
     assert printed == [
         *(f"wrote {slurm / f'{run_id}.sbatch'}" for run_id in run_ids),
         "emitted 4 sbatch files for 4 cells; no job submitted",
+        "job specs beside the scripts: 4 of 4",
         "after the jobs copy their runs home, run the same command without --slurm",
     ]
     assert len(set(run_ids)) == 4 and all(run_id.startswith("job-") for run_id in run_ids)
-    # Two files per cell and nothing else: no array script, task map or record.
+    # Three files per cell (the script, its file list and its job spec) and nothing else:
+    # no array script, task map or record.
+    suffixes = (".sbatch", ".scenes.txt", ".job.json")
     assert sorted(path.name for path in slurm.iterdir()) == sorted(
-        f"{run_id}{suffix}" for run_id in run_ids for suffix in (".sbatch", ".scenes.txt")
+        f"{run_id}{suffix}" for run_id in run_ids for suffix in suffixes
     )
     assert not (root / "out" / "sweep.json").exists()
 
