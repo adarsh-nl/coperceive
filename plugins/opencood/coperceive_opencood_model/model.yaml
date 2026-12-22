@@ -31,22 +31,47 @@ environment:
   # If this cluster's OpenCOOD environment needs CUDA modules on compute nodes, add them
   # here; the Slurm emitter writes one `module load` per entry. None are pinned here because
   # the environment's CUDA stack has not been checked from this repository.
+# One entry per shipped checkpoint family, in the ship order of the zoo design note
+# (docs/design/opencood-zoo.md). The worker serves every key listed here: a new entry needs
+# no code change. The entries share the input, output, resource and option blocks of the
+# first one through YAML anchors; what differs is the description, the `zoo` block, the
+# fused source's text and, where one archive holds two models, the default member
+# hints. `zoo` holds statements from that design note's strict-load review, not measurements
+# made from this repository: a forward pass through the plugin and every AP number stay
+# unverified until a model's first cluster run (docs/models/opencood.md lists them). What
+# the note's text does not state (the compression values, the OpenCOOD model names of the
+# two PointPillar baselines, that the attentive-fusion archive holds two models and its
+# weights member path) is from that review's per-checkpoint record and from reads of the
+# checkpoint configs; neither is a file of this repository. A run's plugin.log names the
+# model and fusion class of the config it loaded (`loaded: model=..., fusion=...`).
 models:
   cobevt-lidar-v2xset:
     description: >-
       CoBEVT LiDAR intermediate fusion (OpenCOOD `point_pillar_cobevt`) over every CAV's
       lidar sweep, for V2XSet (and the same OpenCOOD layout from OPV2V); fusion method,
       voxel sizes, anchor ranges, box order and score threshold come from the checkpoint's
-      own config.yaml, never from this manifest.
-    inputs:
+      own config.yaml, never from this manifest. The title names no compression setting;
+      the titles of the two OPV2V CoBEVT entries only tell those two archives apart. A read
+      of this checkpoint's config outside this repository found `model.args.compression` set
+      to 32, so this model compresses its features too; that value is unverified here.
+    zoo:
+      title: CoBEVT LiDAR (V2XSet)
+      dataset: v2xset
+      fusion: intermediate
+      method: point_pillar_cobevt
+      # The plugin sends every frame without delay or location noise (worker `eval_noise`).
+      eval_noise: "none"
+      # The checkpoint's config has a wild_setting block with both switches off.
+      trained_with_noise: {async: false, loc_err: false}
+    inputs: &lidar_inputs
       modalities: [lidar]
       # Vehicles and the V2XSet roadside unit both contribute a sweep; the fused rows are
       # attributed to the ego vehicle (outputs.agent below). See docs/models/opencood.md.
       agents: [vehicle, infrastructure]
       frames: single
     outputs:
-      categories: [vehicle] # the OPV2V/V2XSet releases annotate vehicles only
-      score_note: >-
+      categories: &categories [vehicle] # the OPV2V/V2XSet releases annotate vehicles only
+      score_note: &score_note >-
         classification probability of the checkpoint's post-processor after its own score
         threshold (config postprocess.target_args.score_threshold); override with
         --option score_threshold=F. Boxes are the checkpoint's ego-frame predictions
@@ -54,7 +79,7 @@ models:
       sources:
         fused: "CoBEVT LiDAR intermediate fusion of every CAV's sweep, ego vehicle's frame"
       agent: vehicle
-    resources:
+    resources: &resources
       gpu: true
       cpus: 8
       memory_gb: 16
@@ -66,7 +91,7 @@ models:
       staging_seconds: 180       # ESTIMATE: rsync of the staged scenes' points.bin
       conversion_seconds: 60     # ESTIMATE: zip extraction + config parse + model load
       frame_timeout_s: 600
-    options:
+    options: &options
       checkpoint:
         type: str
         default: ""
@@ -128,6 +153,146 @@ models:
           refuse an archive whose declared uncompressed size exceeds this many bytes
           (default 20 GiB) before extracting anything; raise only for a trusted checkpoint.
     checkpoint: {option: checkpoint}
+  cobevt-lidar-opv2v-compressed:
+    description: >-
+      CoBEVT LiDAR intermediate fusion (OpenCOOD `point_pillar_cobevt`) trained on OPV2V, the
+      variant whose config sets `model.args.compression` to 64. Its weights loaded strictly
+      in the strict-load review; a forward pass through this plugin and every AP number are
+      unverified.
+    zoo:
+      title: CoBEVT LiDAR with feature compression (OPV2V)
+      dataset: opv2v
+      fusion: intermediate
+      method: point_pillar_cobevt
+      eval_noise: "none"
+      trained_with_noise: {async: false, loc_err: false}
+    inputs: *lidar_inputs
+    outputs:
+      categories: *categories
+      score_note: *score_note
+      sources:
+        fused: "CoBEVT LiDAR intermediate fusion of every CAV's sweep, ego vehicle's frame"
+      agent: vehicle
+    resources: *resources
+    options: *options
+    checkpoint: {option: checkpoint}
+  cobevt-lidar-opv2v:
+    description: >-
+      CoBEVT LiDAR intermediate fusion (OpenCOOD `point_pillar_cobevt`) trained on OPV2V, the
+      variant without feature compression (its config sets `model.args.compression` to 0).
+      Its weights loaded strictly in the strict-load review; a forward pass through this
+      plugin and every AP number are unverified.
+    zoo:
+      title: CoBEVT LiDAR without feature compression (OPV2V)
+      dataset: opv2v
+      fusion: intermediate
+      method: point_pillar_cobevt
+      eval_noise: "none"
+      trained_with_noise: {async: false, loc_err: false}
+    inputs: *lidar_inputs
+    outputs:
+      categories: *categories
+      score_note: *score_note
+      sources:
+        fused: "CoBEVT LiDAR intermediate fusion of every CAV's sweep, ego vehicle's frame"
+      agent: vehicle
+    resources: *resources
+    options: *options
+    checkpoint: {option: checkpoint}
+  fcooper-lidar-opv2v:
+    description: >-
+      F-Cooper LiDAR intermediate fusion on PointPillar (OpenCOOD `point_pillar_fcooper`)
+      trained on OPV2V. Its weights loaded strictly in the strict-load review; a forward pass
+      through this plugin and every AP number are unverified.
+    zoo:
+      title: F-Cooper LiDAR (OPV2V)
+      dataset: opv2v
+      fusion: intermediate
+      method: point_pillar_fcooper
+      eval_noise: "none"
+      # The checkpoint's config has no wild_setting block: it states nothing.
+      trained_with_noise: null
+    inputs: *lidar_inputs
+    outputs:
+      categories: *categories
+      score_note: *score_note
+      sources:
+        fused: "F-Cooper LiDAR intermediate fusion of every CAV's sweep, ego vehicle's frame"
+      agent: vehicle
+    resources: *resources
+    options: *options
+    checkpoint: {option: checkpoint}
+  pointpillar-attentive-lidar-opv2v:
+    description: >-
+      PointPillar LiDAR with attentive intermediate fusion (OpenCOOD
+      `point_pillar_intermediate`) trained on OPV2V. The archive the strict-load review read
+      also holds a compressed variant, so this entry's `checkpoint_config` and
+      `checkpoint_weights` default to this model's members: the weights path is the one
+      that review read, the config path is inferred from it and unverified until the first
+      load through the plugin. Its weights loaded strictly in that review; a forward pass
+      through this plugin and every AP number are unverified.
+    zoo:
+      title: PointPillar attentive fusion LiDAR (OPV2V)
+      dataset: opv2v
+      fusion: intermediate
+      method: point_pillar_intermediate
+      eval_noise: "none"
+      trained_with_noise: null
+    inputs: *lidar_inputs
+    outputs:
+      categories: *categories
+      score_note: *score_note
+      sources:
+        fused: "PointPillar attentive fusion of every CAV's sweep, ego vehicle's frame"
+      agent: vehicle
+    resources: *resources
+    options:
+      <<: *options
+      # The weights member is the one the strict-load review read. The config member is
+      # taken to be the config.yaml beside it (the review found every weights file beside
+      # its own config.yaml); that path is unverified until the first load through the
+      # plugin, and the option's description says so because `model inspect` drops comments.
+      checkpoint_config:
+        type: str
+        default: pointpillar_attentive_fusion/pointpillar_attentive_fusion/config.yaml
+        description: >-
+          path of this model's config YAML inside the archive; the default is meant to name
+          this model's member of the two-model archive (config path inferred from the
+          weights path, unverified until the first load through the plugin; if it is wrong
+          the worker's error names it and you pass the right path here). Pass an empty value
+          (--option checkpoint_config=) for a single-model archive, which the worker
+          searches itself
+      checkpoint_weights:
+        type: str
+        default: pointpillar_attentive_fusion/pointpillar_attentive_fusion/latest.pth
+        description: >-
+          path of this model's weights file inside the archive; the default names this
+          model's member of the two-model archive as the strict-load review read it. Pass
+          an empty value (--option checkpoint_weights=) for a single-model archive
+    checkpoint: {option: checkpoint}
+  pointpillar-early-lidar-opv2v:
+    description: >-
+      PointPillar LiDAR with early fusion (OpenCOOD `point_pillar`, the plugin's
+      `EarlyFusionDataset` path) trained on OPV2V: the agents' sweeps are merged before the
+      detector. Its weights loaded strictly in the strict-load review; a forward pass
+      through this plugin and every AP number are unverified.
+    zoo:
+      title: PointPillar early fusion LiDAR (OPV2V)
+      dataset: opv2v
+      fusion: early
+      method: point_pillar
+      eval_noise: "none"
+      trained_with_noise: null
+    inputs: *lidar_inputs
+    outputs:
+      categories: *categories
+      score_note: *score_note
+      sources:
+        fused: "PointPillar early fusion of every CAV's merged sweeps, ego vehicle's frame"
+      agent: vehicle
+    resources: *resources
+    options: *options
+    checkpoint: {option: checkpoint}
 commands:
   # {option:checkpoint} reaches the worker before `configure`, so `hello` can report the
   # archive's MD5 (the cache key) and the parent can verify it by hashing the same file.
@@ -143,4 +308,5 @@ commands:
 notes: >-
   OpenCOOD checkout commit, checkpoint archive contents, config names, and AP numbers are
   unverified from this repository; docs/models/opencood.md lists the read-only cluster checks
-  (unzip -l, config head) and keeps AP "to be measured" until a cluster run exists.
+  (unzip -l, config head) and keeps AP "to be measured" until a cluster run exists. The `zoo`
+  blocks repeat what the strict-load review in docs/design/opencood-zoo.md recorded.

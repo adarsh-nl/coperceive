@@ -592,7 +592,7 @@ usage: coperceive model [-h] {list,inspect,check,run,perturb-inputs,cache} ...
 
 positional arguments:
   {list,inspect,check,run,perturb-inputs,cache}
-    list                Installed model plugins.
+    list                Installed model plugins and the models each one registers.
     inspect             Print the validated manifest and interpreter.
     check               Run the conformance rules over a synthetic scene.
     run                 Run a model over scenes; write a predictions run.
@@ -609,10 +609,15 @@ options:
 ```text
 usage: coperceive model list [-h] [--json]
 
+One line per installed plugin (name, source, location) and, indented under it, one line per model:
+its key and, when the manifest gives the model a zoo block, the dataset it was trained on, its
+fusion kind, method, modalities and title. Pass a model key to 'model run' with --model.
+
 options:
   -h, --help  show this help message and exit
   --json  Machine-readable listing: each plugin's manifest as a resolved path, its modules,
-              and per model whether it needs a GPU and which --option keys it takes.
+              and per model whether it needs a GPU, which --option keys it takes and, when the
+              manifest states them, its zoo facts (dataset, fusion, method, modalities, noise).
 ```
 
 ## `coperceive model inspect`

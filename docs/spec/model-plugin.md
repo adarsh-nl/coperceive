@@ -21,7 +21,7 @@ Compute nodes install nothing. A plugin that is not installed runs with `--manif
 
 ## Manifest
 
-YAML, one document, loaded with `yaml.safe_load`. An unknown key anywhere is an error that names its key path. Types: `str`, `int`, `float`, `bool`, `list`, `map`.
+YAML, one document, loaded with `yaml.safe_load`. An unknown key anywhere is an error that names its key path. Types: `str`, `int`, `float`, `bool`, `list`, `map`. Anchors, aliases and merge keys (`&name`, `*name`, `<<: *name`) are plain YAML and may be used to share a block between models (the OpenCOOD plugin shares its options this way); they are resolved when the file is read, and the provenance hash is still the hash of the file's bytes as written.
 
 ### Top level
 
@@ -72,6 +72,7 @@ Each entry of `models`:
 | `depends_on` | list map | no | `[]` | Each `{model: <model key>, artifact: <name>}`: an artefact a run of that model writes under `artifacts/` (§Working directory). |
 | `checkpoint` | map | no | null | `{option: <name>}`: the model's checkpoint is the file that option names. The worker hashes it for `hello`; `--slurm` stages it into scratch and rewrites the inner `--option` (§Checkpoint staging). |
 | `options` | map str → map | no | `{}` | Each `{type: str|int|float|bool, default?, choices?, description?}`. `--option k=v` values are checked against this. An option with no `default` is required: a run, check or script that does not give it is refused by name before anything starts. |
+| `zoo` | map | no | null | §Zoo entry: what a model chooser lists for this model. Shown by `coperceive model list`. |
 
 #### Inputs
 
@@ -114,6 +115,33 @@ Each entry of `models`:
 | `slurm_constraint` | str | no | null | Slurm `--constraint`. |
 | `max_inflight` | int | no | `1` | Frames the parent may send before a result. |
 
+#### Zoo entry
+
+Optional. It states, for people and for a model chooser, what the model is, so that models can be listed and filtered by dataset and fusion without starting a child. The values are statements of the manifest's author. Nothing in a run depends on them: the checkpoint a run loads is still the authority, and `run.json` records what that checkpoint reports (§Provenance). Once the block is present every key is required.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `title` | str | The display name: one line of printable text, no leading, trailing or repeated spaces. |
+| `dataset` | str | `[a-z0-9_-]+`. The dataset the checkpoint was trained on, named as its built-in adapter is where Coperceive has one (`opv2v`, `v2xset`), so that models and prepared scenes can be matched. |
+| `fusion` | str | `early`, `late` or `intermediate`: where the model combines its agents. |
+| `method` | str | `[a-z0-9_-]+`. The fusion method or model name as the model's own codebase spells it (the OpenCOOD plugin uses the checkpoint config's `model.core_method`, for example `point_pillar_cobevt`). |
+| `eval_noise` | str | `[a-z0-9_-]+`. The noise the plugin applies to its inputs when it evaluates, as its child reports it in `configured.eval_noise` (§Protocol); `none` for noise-free evaluation. |
+| `trained_with_noise` | map or null | What the checkpoint says it was trained with, in the shape of `configured.trained_with_noise`: a flat map of booleans, finite numbers and strings, or `null` when the checkpoint's config states nothing. The key must be written, `null` included. A key left out of the map means "not stated", not "off". |
+
+The model's modalities are not repeated in the block: they are `inputs.modalities`.
+
+Example (from the OpenCOOD plugin):
+
+```yaml
+zoo:
+  title: PointPillar early fusion LiDAR (OPV2V)
+  dataset: opv2v
+  fusion: early
+  method: point_pillar
+  eval_noise: "none"
+  trained_with_noise: null
+```
+
 ### Commands
 
 | Key | Type | Required | Meaning |
@@ -150,6 +178,7 @@ A model can name its checkpoint with `checkpoint: {option: checkpoint}`: the opt
 - The option value is resolved to an absolute path against the parent's working directory before the child starts (the child's `cwd` is its work directory), and the effective option value in `configure`, `run.json` `provenance.options` and the cache key is that absolute path.
 - Once a model declares the key, `hello.environment.checkpoint_path` is required: the parent hashes that file and refuses a `hello` that omits it, names a different file than the declared option, or reports a digest that disagrees (§Protocol; a protocol violation, exit 3). A model without the key may omit it.
 - `model run --slurm` stages that file into the job's scratch under `$SCRATCH/checkpoints/<option>/<file name>` with `rsync` before the run, and writes the inner `model run` with `--option <option>=$SCRATCH/checkpoints/<option>/<file name>`. The job's `rsync` on the compute node reads the shared path once to stage it; the inner `model run`/inference process never reads it, and the checkpoint never appears in the copy-home `rsync` targets, only in the staged inputs. `coperceive model inspect` shows the key as part of the manifest.
+- Only the requested model's checkpoint is staged. `model run --slurm` therefore refuses a run that would also start a dependency (`depends_on`) which declares a checkpoint of its own, and says to run that model as its own job. Other models of the same manifest do not matter: a plugin may register several models that each declare a checkpoint (the OpenCOOD plugin has one per checkpoint family).
 
 The file is the checkpoint the worker hashes: `hello.environment.checkpoint_path` names it and `checkpoint_md5` is its MD5 (the parent hashes it too, §Protocol), so the cache key changes when the file changes. A model without the key is staged exactly as before.
 
@@ -313,7 +342,7 @@ Rules: the parent looks a scene up before `configure`; an entry whose `manifest_
 ## CLI
 
 ```text
-coperceive model list
+coperceive model list [--json]
 coperceive model inspect <plugin> [--manifest FILE]
 coperceive model check <plugin> [--manifest FILE] [--model NAME] [--keep]
 coperceive model run <plugin> --scenes ROOT --out PREDICTIONS --run-id ID
@@ -325,7 +354,11 @@ coperceive model cache prune --out ROOT [--run-id ID] [--plugin NAME] [--model N
 coperceive serve ... --model <plugin> [--model-name NAME] [--manifest FILE] [--eval-config FILE]
 ```
 
-`list` prints `name  source  location` per plugin, as `adapters list` does. `inspect` prints the validated manifest as YAML plus the resolved interpreter path, or the reason it cannot be resolved. `run` prints one line per scene (`scene <id>: <frames> frames, <hits> cached, <boxes> boxes`), then `wrote <out>/<run_id>` and `scenes N frames M cached C boxes B`. `--slurm` prints the sbatch path and its text; `--submit` runs `sbatch` and prints the job id. `--model` is required when the plugin has more than one model, unless one of them is keyed `default`, which is then chosen (the convention of ADR 0011 decision 1; the maintainer, 2026-10-18). For a model with `depends_on`, the dependency model is run first, as a run of its own named `<run_id>-<model>` (its own boxes and provenance) in the same work directory, and its artefacts stay under `<work_dir>/artifacts/<model>/<name>/` unless `--artifacts DIR` names an earlier run or `--no-auto-dependencies` turns the missing artefact into an error. A resumed run whose stored `provenance.manifest_sha256` differs from the current manifest is refused without `--force`. The dependency is resolved only when the run needs a child: a run served entirely from the cache runs no dependency. A path reaches the child only through `configure.artifacts` (`{model: {name: path}}`), never through a directory the two children happen to share; a cached dependency whose transient artefact is gone is run again with the cache bypassed. The Slurm emitter stages the dependency's raw files, adds its time (the sum of each model's staging, conversion and per-sample time) and keeps transient artefacts out of the copy home.
+`list` prints `name  source  location` per plugin, as `adapters list` does, and under each plugin one indented line per model in manifest order: the model key and, for a model with a `zoo` block, `dataset  fusion  method  modalities  title` in aligned columns (modalities joined by commas). A model without the block is its key alone. A plugin whose manifest cannot be read gets one indented line, `manifest not read: <reason>`, and the other plugins are still listed. Reading a manifest imports the plugin's entry point, so whatever a plugin prints while it is imported goes to stderr.
+
+`list --json` prints one document for programs (the desktop app reads it): `{"format": "coperceive-model-list", "format_version": 1, "plugins": [...]}`. Each plugin has `name`, `source`, `location`, `manifest` (the resolved manifest path, or null with the reason in `error`), `modules` and `models`, a map from model key to `gpu`, `cpus`, `memory_gb`, `options` (the option names, sorted), `depends_on`, `transient_artifacts`, `slurm_constraint`, `seconds_per_sample`, `staging_seconds`, `conversion_seconds` and `raw_inputs`. A model with a `zoo` block also has `zoo`: `{"title", "dataset", "fusion", "method", "modalities", "eval_noise", "trained_with_noise"}`, where `modalities` repeats `inputs.modalities` and the rest are the block's values (`trained_with_noise` is an object or null). A model without the block has no `zoo` key, so a reader treats a missing key as "not stated". The document is written with sorted keys, so the order of the entries of `models` is alphabetical and carries no meaning: the manifest's order is in the plain listing only, and a reader that shows models orders them itself (for example by `zoo.title`). Keys are only ever added to this document within format version 1; a reader ignores keys it does not know.
+
+`inspect` prints the validated manifest as YAML plus the resolved interpreter path, or the reason it cannot be resolved. `run` prints one line per scene (`scene <id>: <frames> frames, <hits> cached, <boxes> boxes`), then `wrote <out>/<run_id>` and `scenes N frames M cached C boxes B`. `--slurm` prints the sbatch path and its text; `--submit` runs `sbatch` and prints the job id. `--model` is required when the plugin has more than one model, unless one of them is keyed `default`, which is then chosen (the convention of ADR 0011 decision 1; the maintainer, 2026-10-18). For a model with `depends_on`, the dependency model is run first, as a run of its own named `<run_id>-<model>` (its own boxes and provenance) in the same work directory, and its artefacts stay under `<work_dir>/artifacts/<model>/<name>/` unless `--artifacts DIR` names an earlier run or `--no-auto-dependencies` turns the missing artefact into an error. A resumed run whose stored `provenance.manifest_sha256` differs from the current manifest is refused without `--force`. The dependency is resolved only when the run needs a child: a run served entirely from the cache runs no dependency. A path reaches the child only through `configure.artifacts` (`{model: {name: path}}`), never through a directory the two children happen to share; a cached dependency whose transient artefact is gone is run again with the cache bypassed. The Slurm emitter stages the dependency's raw files, adds its time (the sum of each model's staging, conversion and per-sample time) and keeps transient artefacts out of the copy home.
 
 ## Exit codes
 

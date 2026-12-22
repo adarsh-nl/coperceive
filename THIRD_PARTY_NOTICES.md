@@ -36,6 +36,12 @@ The Hugging Face dataset card YAML says `license: mit`. That covers the software
 
 Town OpenDRIVE files are read from the CARLA 0.9.15 package, `https://downloads.carlasim.com/Linux/CARLA_0.9.15.tar.gz`. CARLA is MIT, `https://github.com/carla-simulator/carla`. The `.xodr` bytes and the derived map directories are not committed. `coperceive maps fetch` writes them outside this repository.
 
+## OpenCOOD
+
+The OpenCOOD model plugin (`plugins/opencood/`) calls an OpenCOOD checkout that the user has installed in their own environment. OpenCOOD is a runtime dependency used through that installation. It is not vendored, not installed by a Coperceive package and not distributed with Coperceive, and no OpenCOOD checkpoint, configuration file or dataset frame is committed here.
+
+OpenCOOD is not Apache-2.0. Its `LICENSE`, read at `https://github.com/DerrickXuNu/OpenCOOD/blob/main/LICENSE` on 2026-11-06, is the "Academic Software License: © 2021 UCLA Mobility Lab": academic or nonprofit researchers may use it free of charge for educational or academic research, transferring the software or derivatives to any other person or entity is prohibited, and commercial entities must contact the licensor. Its source files also carry a `License: TDG-Attribution-NonCommercial-NoDistrib` header. Check the licence of your own checkout before use; commercial or redistributed use needs a licence review. The checkpoint archives a user passes to the plugin are not distributed with Coperceive, and their licence is unknown here. `docs/models/opencood.md` has the details.
+
 ## Python and JavaScript dependencies
 
 NumPy, PyArrow, Pillow, FastAPI, Uvicorn, Pydantic, huggingface_hub, and the development tools are installed from PyPI under their own licences. They are not vendored. MP4 export runs a system `ffmpeg` when it is on `PATH`. That binary is not vendored.
