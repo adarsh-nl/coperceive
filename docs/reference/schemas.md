@@ -6,6 +6,7 @@ These files are the machine-readable contracts next to the reference pages. They
 | --- | --- |
 | Agent disagreement | [disagreement.schema.json](../spec/disagreement.schema.json) |
 | Annotation patch | [annotation-patch.schema.json](../spec/annotation-patch.schema.json) |
+| Box comparison of two runs on one scene | [box-comparison.schema.json](../spec/box-comparison.schema.json) |
 | Cluster profile | [cluster-profile.schema.json](../spec/cluster-profile.schema.json) |
 | Dataset statistics | [dataset-stats.schema.json](../spec/dataset-stats.schema.json) |
 | Run comparison | [compare.schema.json](../spec/compare.schema.json) |

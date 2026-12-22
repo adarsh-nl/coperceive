@@ -595,8 +595,8 @@ options:
 
 ```text
 usage: coperceive eval compare [-h] --root ROOT [--predictions PREDICTIONS] [--by BY] [--json JSON]
-       [--from-scores] [--distance-bins DISTANCE_BINS] [--visibility-bins VISIBILITY_BINS] RUN [RUN
-       ...]
+       [--from-scores] [--distance-bins DISTANCE_BINS] [--visibility-bins VISIBILITY_BINS]
+       [--box-comparison SCENE PATH] RUN [RUN ...]
 
 positional arguments:
   RUN                   Two, three or four run ids.
@@ -613,6 +613,11 @@ options:
                         Ascending distance edges in metres. Default: 0,30,50.
   --visibility-bins VISIBILITY_BINS
                         Ascending visibility-fraction edges inside (0, 1). Default: 0.2,0.6.
+  --box-comparison SCENE PATH
+                        With exactly two runs: also write the box-by-box comparison of one scene
+                        (schema docs/spec/box-comparison.schema.json) to PATH. It reads the stored
+                        outcomes and never opens the scene; the bins are --distance-bins and
+                        --visibility-bins.
 ```
 
 ## `coperceive eval failures`
