@@ -477,8 +477,9 @@ def _fill(work: Path, options: PaperOptions, inputs: PaperInputs, built: _Built)
         built.inputs["degradation"] = "present"
         _try_degradation(work, degradation, built)
 
+    # Version 2 adds totals, groups and a named list beside the same ranked frames.
     failures = _load_named(
-        inputs.failures_path, FAILURES_FORMAT, "failures", inputs.explicit_failures
+        inputs.failures_path, FAILURES_FORMAT, "failures", inputs.explicit_failures, (1, 2)
     )
     if failures is None:
         built.inputs["failures"] = "missing"
@@ -527,7 +528,11 @@ def _load_metrics(inputs: PaperInputs, built: _Built) -> list[Mapping[str, objec
 
 
 def _load_named(
-    path: Path | None, expected: str, label: str, explicit: bool
+    path: Path | None,
+    expected: str,
+    label: str,
+    explicit: bool,
+    versions: tuple[int, ...] = (1,),
 ) -> dict[str, object] | None:
     if path is None:
         return None
@@ -555,9 +560,10 @@ def _load_named(
             raise PaperExportError(f"{label} file format must be {expected}")
         return None
     version = document.get("format_version")
-    if type(version) is not int or version != 1:
+    if type(version) is not int or version not in versions:
         if explicit:
-            raise PaperExportError(f"{label} file format_version must be 1")
+            allowed = " or ".join(str(item) for item in versions)
+            raise PaperExportError(f"{label} file format_version must be {allowed}")
         return None
     return document
 
