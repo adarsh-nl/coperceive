@@ -2003,6 +2003,9 @@ export default function Viewer({
   // viewLocation.ts). Its time waits for the scene's samples; its run, output and compared
   // run wait for the scene's run list. The landing page's poster never follows the hash.
   const wantedPlaceRef = useRef<ViewLocation>(poster ? {} : parseViewLocation(window.location.hash));
+  // The scene whose samples are being read ("" when none). A place that arrives meanwhile
+  // lands when they do: landed at once, the read would put the playhead back on its own start.
+  const readingSceneRef = useRef("");
   // The hash the viewer last read or wrote: the only one the hash keeper below writes over.
   const knownHashRef = useRef(window.location.hash);
   // Counts the places asked for while open: each is applied and has the hash written again.
@@ -2011,6 +2014,9 @@ export default function Viewer({
     (scene: string, runs: readonly RunInfo[], selected: string) => {
       const wanted = wantedPlaceRef.current;
       if (wanted.scene !== undefined && wanted.scene !== scene) return;
+      // A time still in the place has not landed (its scene is being read): the samples come
+      // first, and the run list that is read after them decides the runs.
+      if (wanted.timeUs !== undefined) return;
       const choice = chooseRuns(wanted, runs, selected);
       if (!choice) return;
       wantedPlaceRef.current = {};
@@ -2127,7 +2133,7 @@ export default function Viewer({
       const place = asked.scene === undefined && sceneIdRef.current ? { ...asked, scene: sceneIdRef.current } : asked;
       wantedPlaceRef.current = place;
       const shown = summaryRef.current;
-      if (!shown || shown.scene_id !== sceneIdRef.current) return;
+      if (!shown || shown.scene_id !== sceneIdRef.current || readingSceneRef.current) return;
       if (place.scene !== undefined && place.scene !== shown.scene_id) {
         if (!navRef.current.ready.has(place.scene)) pinPlaceNote(shown.scene_id, [awaitedSceneNote(place.scene)], "place");
         return;
@@ -3207,6 +3213,7 @@ export default function Viewer({
     poseLogRef.current.clear();
     stageRef.current?.clearMotion();
     const controller = new AbortController();
+    readingSceneRef.current = sceneId;
     void (async () => {
       const response = await fetch(`${apiBase()}/api/scenes/${encodeURIComponent(sceneId)}`, {
         headers: authHeaders(effectiveToken),
@@ -3287,7 +3294,11 @@ export default function Viewer({
       const landing = awaited === null ? landInScene(wantedPlace, body.scene_id, body.times_us) : null;
       if (landing) {
         wantedPlaceRef.current = landing.rest;
-        initialFrame = landing.index ?? initialFrame;
+        if (landing.index !== null) {
+          initialFrame = landing.index;
+          // A place with a time is a seek: "continue to the next scene" does not play on from the first sample.
+          autoPlayRef.current = false;
+        }
       }
       if (loopChoiceRef.current !== null) {
         loopRef.current = loopChoiceRef.current;
@@ -3326,6 +3337,8 @@ export default function Viewer({
       if (!controller.signal.aborted) {
         setStatus(error instanceof Error ? error.message : "Could not read the scene.");
       }
+    }).finally(() => {
+      if (!controller.signal.aborted) readingSceneRef.current = "";
     });
     return () => controller.abort();
   }, [sceneId, effectiveToken]);

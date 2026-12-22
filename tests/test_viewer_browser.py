@@ -70,7 +70,7 @@ def _unavailable(reason: str) -> NoReturn:
 
 
 try:
-    from playwright.sync_api import Browser, Page, Playwright, sync_playwright
+    from playwright.sync_api import Browser, Page, Playwright, Route, sync_playwright
     from playwright.sync_api import Error as PlaywrightError
 except ImportError:  # pragma: no cover - the dev extra installs it
     if REQUIRED:
@@ -3320,6 +3320,114 @@ def test_the_landing_page_preview_ignores_a_place_in_the_address(
         assert _hash(page) == changed
         assert page.locator(".hero .viewer-poster").count() == 1
         assert scene_requests(SCENE_BARE) == []
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_place_in_the_address_is_a_time_change_for_a_measurement(measuring: _Session) -> None:
+    """A place asked for through the address changes the time as a step does, so the measure
+    tool's rule holds for it too: a measurement between two tracked boxes follows them to
+    the place's sample, one with an end that has no track is cleared and the card says why,
+    and measure mode stays on."""
+    page = measuring.page
+    page.keyboard.press("m")
+    _click_world(measuring, BOX_A)
+    measuring.wait_for(lambda: "car 7" in _measure_card(measuring), "end A")
+    _click_world(measuring, BOX_B)
+    _wait_numbers(measuring, ["6.50 m", "6.00 m", "+2.50 m"])
+    _set_hash(page, "time_us=100000")
+    measuring.wait_status(f"{SCENE_MEASURE} at 100000 µs")
+    _wait_numbers(measuring, ["13.00 m", "12.00 m", "+5.00 m"])
+    _set_hash(page, f"scene={SCENE_MEASURE}&time_us=0")
+    measuring.wait_status(f"{SCENE_MEASURE} at 0 µs")
+    _wait_numbers(measuring, ["6.50 m", "6.00 m", "+2.50 m"])
+    assert _measure_pressed(measuring) == "true"
+
+    _click_world(measuring, BOX_A)  # a third pick starts a new measurement
+    _wait_numbers(measuring, NO_NUMBERS)
+    _click_world(measuring, CONE)
+    _wait_numbers(measuring, ["5.58 m", "5.57 m", "−0.25 m"])
+    _set_hash(page, "time_us=100000")
+    cleared = "Measurement cleared because the time changed: end B (cone) has no track to follow."
+    measuring.wait_for(lambda: cleared in _measure_card(measuring), "the cleared note")
+    assert _measure_numbers(measuring) == NO_NUMBERS
+    assert _measure_pressed(measuring) == "true"  # still measuring, as after a step
+
+
+def _hold_summary(page: Page, scene_id: str) -> list[Route]:
+    """Hold back the answer to a scene's summary request, so that "the scene is still
+    loading" lasts as long as a test needs. Returns the held requests, to let go."""
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:
+        held.append(route)
+
+    page.route(f"**/api/scenes/{scene_id}", hold)
+    return held
+
+
+def test_a_place_for_the_scene_just_left_lands_on_its_time_while_another_scene_loads(
+    browser: Browser, noise_viewer_url: str
+) -> None:
+    """A place can name the scene the viewer is leaving: another scene was asked for and
+    has not loaded yet (Back, pressed at once). The scene is read again, and the place
+    lands on that read: its time first, then its run. It must not land on the samples
+    still shown and then be put back on the first sample when the read arrives."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, noise_viewer_url)
+    try:
+        session.open()
+        run = page.locator("#prediction-run")
+        session.wait_for(
+            lambda: run.count() == 1 and run.inner_text().strip() == "synthetic", "the default run"
+        )
+        held = _hold_summary(page, SCENE_BARE)
+        _set_hash(page, f"scene={SCENE_BARE}")
+        session.wait_for(lambda: len(held) == 1, "the other scene's summary to be asked for")
+        _set_hash(page, f"scene={SCENE_FULL}&time_us=200000&predictions={NOISE_RUN}")
+        session.wait_for(lambda: run.inner_text().strip() == NOISE_RUN, "the run of the place")
+        session.wait_status(f"{SCENE_FULL} at 200000 µs")
+        page.wait_for_timeout(500)  # the scene's second read has long arrived
+        assert session.slider("aria-valuenow") == 4
+        assert f"{SCENE_FULL} at 200000 µs" in session.status()
+        assert page.locator("button[aria-label=Play]").count() == 1
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_place_asked_for_while_the_next_scene_loads_opens_paused_on_its_sample(
+    browser: Browser, viewer_url: str
+) -> None:
+    """With "continue to the next scene automatically" on, the next scene plays from its
+    first sample once it has loaded. A place with a time that arrives while it loads is a
+    seek and wins: the scene opens paused on the place's sample."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, viewer_url)
+    try:
+        session.open()
+        page.evaluate(
+            "window.dispatchEvent(new CustomEvent('coperceive-auto-next-scene', {detail: true}))"
+        )
+        held = _hold_summary(page, SCENE_BARE)
+        _play_once(session, SCENE_FULL)
+        session.wait_for(lambda: len(held) == 1, "the next scene's summary to be asked for")
+        # Resolves after the viewer's own listeners have seen the change of the address.
+        page.evaluate(
+            """(hash) => new Promise((done) => {
+                window.addEventListener('hashchange', () => done(null), {once: true});
+                window.location.hash = hash;
+            })""",
+            f"#/viewer?scene={SCENE_BARE}&time_us=2000000",
+        )
+        held[0].continue_()
+        session.wait_status(f"{SCENE_BARE} at 2000000 µs")
+        page.wait_for_timeout(500)  # five sample gaps: playback from the start would show
+        assert page.locator("button[aria-label=Pause]").count() == 0
+        assert page.locator("button[aria-label=Play]").count() == 1
+        assert session.slider("aria-valuenow") == 20
+        assert f"{SCENE_BARE} at 2000000 µs" in session.status()
         assert session.errors == [], session.errors
     finally:
         page.close()

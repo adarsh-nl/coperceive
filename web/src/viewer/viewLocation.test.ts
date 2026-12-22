@@ -50,6 +50,10 @@ test("a hash without a query, and keys this module does not know, give nothing",
   assert.deepEqual(parseViewLocation("#/viewer?"), {});
   assert.deepEqual(parseViewLocation("#/viewer?view=chase&t=3.7&Scene=a&time=5&TIME_US=5"), {});
   assert.deepEqual(parseViewLocation("#/viewer?view=chase&scene=a&cam=x"), { scene: "a" });
+  // Names every object inherits are keys like any other: unknown, so ignored.
+  const inherited = parseViewLocation("#/viewer?__proto__=x&constructor=y&toString=z&hasOwnProperty=1&scene=a");
+  assert.deepEqual(inherited, { scene: "a" });
+  assert.equal(Object.getPrototypeOf(inherited), Object.prototype);
 });
 
 test("the time is digits only: every other form is dropped and the rest is kept", () => {
