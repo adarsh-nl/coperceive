@@ -148,7 +148,7 @@ def collect(scenes_root: Path, predictions_root: Path, run_id: str) -> tuple[Row
         thresholds = tuple(
             float(cast(float, t)) for t in cast(Sequence[object], config.get("thresholds", ()))
         )
-        preset = _preset_reference(metrics.get("preset"))
+        preset = preset_reference(metrics.get("preset"))
         pools = _pools(directory, threshold_count(metrics))
         for item in cast(Sequence[object], metrics.get("outputs", ())):
             output = _dict(item)
@@ -236,8 +236,8 @@ def _pools(directory: Path, n_thresholds: int) -> dict[OutputKey, _PartialPool]:
     return pools
 
 
-def _preset_reference(value: object) -> tuple[str, str] | None:
-    """``(id, sha256)`` of a ``metrics.json`` ``preset`` object; ``None`` for null or absent."""
+def preset_reference(value: object) -> tuple[str, str] | None:
+    """``(id, sha256)`` of a recorded ``preset`` object; ``None`` for null or absent."""
     reference = _dict(value)
     preset_id, digest = reference.get("id"), reference.get("sha256")
     if isinstance(preset_id, str) and isinstance(digest, str):
@@ -383,6 +383,83 @@ def preset_line(rows: Sequence[Row]) -> str | None:
     return (
         f"evaluation preset: mixed ({names}); the scenes of this run were not all scored "
         "under one evaluation preset, so run `coperceive eval run` again over every scene"
+    )
+
+
+# ``kind`` of the compare.json warning for two runs whose evaluation presets differ.
+PRESET_WARNING = "evaluation_preset_differs"
+_PRESET_DIFFERENCES = {
+    "id": "were scored under different evaluation presets",
+    "sha256": (
+        "record the same evaluation preset id with different hashes, so the locked content "
+        "of the preset differs between them"
+    ),
+    "missing": "do not both record an evaluation preset",
+    "mixed": "were not each scored under one evaluation preset",
+}
+
+
+def recorded_presets(rows: Sequence[Row]) -> tuple[tuple[str, str] | None, ...]:
+    """The distinct evaluation presets the scenes of one run record, in scene order.
+
+    One entry for a run scored in one go: ``(id, sha256)``, or ``None`` when it records no
+    preset. Scoring some scenes again with ``--scenes`` can leave more than one.
+    """
+    return tuple(dict.fromkeys(row.preset for row in rows))
+
+
+def run_presets_json(
+    runs: Sequence[tuple[str, Sequence[Row]]],
+) -> list[dict[str, object]] | None:
+    """The ``run_presets`` list of ``compare.json``, or ``None`` when no run records a preset."""
+    entries: list[dict[str, object]] = []
+    named = False
+    for run_id, rows in runs:
+        found = recorded_presets(rows)
+        named = named or any(item is not None for item in found)
+        presets = [None if item is None else {"id": item[0], "sha256": item[1]} for item in found]
+        entries.append({"run": run_id, "presets": presets})
+    return entries if named else None
+
+
+def preset_warning(
+    a_id: str, a: Sequence[Row], b_id: str, b: Sequence[Row]
+) -> dict[str, object] | None:
+    """The warning for two runs that differ in evaluation preset id or hash, or ``None``.
+
+    Two runs agree when each records one preset over all its scenes and the two are the
+    same id and hash, or when neither records any. Everything else is a difference of kind
+    ``id``, ``sha256``, ``missing`` (only one run names a preset) or ``mixed`` (a run whose
+    scenes disagree). The returned object is the ``compare.json`` entry; its ``message`` is
+    the ``warning:`` line ``eval compare`` prints.
+    """
+    left, right = recorded_presets(a), recorded_presets(b)
+    if left == right and len(left) == 1:
+        return None
+    if len(left) != 1 or len(right) != 1:
+        difference = "mixed"
+    elif left[0] is None or right[0] is None:
+        difference = "missing"
+    else:
+        difference = "sha256" if left[0][0] == right[0][0] else "id"
+    message = (
+        f"warning: runs {a_id!r} and {b_id!r} {_PRESET_DIFFERENCES[difference]} "
+        f"({a_id}: {_presets_text(left)}; {b_id}: {_presets_text(right)}); the differences "
+        "below include the effect of that. To compare like with like, run "
+        "`coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    )
+    return {
+        "kind": PRESET_WARNING,
+        "runs": [a_id, b_id],
+        "difference": difference,
+        "message": message,
+    }
+
+
+def _presets_text(found: Sequence[tuple[str, str] | None]) -> str:
+    return ", ".join(
+        "no evaluation preset" if item is None else f"{item[0]} sha256 {item[1][:12]}"
+        for item in found
     )
 
 
