@@ -47,7 +47,9 @@ def test_manifest_declares_the_first_model_and_its_checkpoint_option() -> None:
     assert manifest.name == "opencood" and manifest.version == "0.1.0"
     assert manifest.environment.kind == "conda"
     assert manifest.environment.value == "opencood"
-    spec = select_model(manifest, None)
+    # The plugin registers several models now, so the key is given (tests/test_opencood_zoo.py
+    # covers the refusal without one).
+    spec = select_model(manifest, MODEL)
     assert spec.key == MODEL
     assert spec.checkpoint is not None and spec.checkpoint.option == "checkpoint"
     assert spec.options["checkpoint"].type == "str"
@@ -711,6 +713,8 @@ def test_model_run_eval_run_chain_with_the_fake_open_cood(
             str(predictions),
             "--run-id",
             PREDICTIONS,
+            "--model",
+            MODEL,
             "--option",
             f"checkpoint={checkpoint}",
         ]
@@ -817,6 +821,8 @@ def test_model_run_records_the_checkpoint_training_noise_in_provenance(tmp_path:
             str(predictions),
             "--run-id",
             PREDICTIONS,
+            "--model",
+            MODEL,
             "--option",
             f"checkpoint={checkpoint}",
         ]
@@ -982,6 +988,8 @@ def test_slurm_run_requires_the_checkpoint_option(
                 str(tmp_path / "predictions"),
                 "--run-id",
                 "r1",
+                "--model",
+                MODEL,
                 "--slurm",
                 "--slurm-partition",
                 "test-partition",
