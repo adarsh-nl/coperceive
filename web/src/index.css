@@ -2426,6 +2426,120 @@ button.c-scene-hit:focus-visible { outline-offset: -2px; }
   overflow-wrap: anywhere;
 }
 
+/* Confirm-command dialog (desktop/components/ConfirmCommandDialog.tsx): the one modal
+   for anything the app runs on a server. Colours come from the theme tokens only. The
+   panel never grows past the window: the text block takes the spare height and scrolls,
+   long lines wrap, details and messages are limited in height, and the buttons stay in
+   view. It is drawn over every other dialog of the app and under the toasts only. */
+.c-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 5000;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.5);
+}
+.c-confirm {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(760px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  padding: 16px 18px;
+  border: 1px solid var(--line-elevated);
+  border-radius: var(--radius-xl);
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  text-align: left;
+}
+.c-confirm:focus {
+  outline: none;
+}
+.c-confirm > * {
+  flex: none;
+  min-width: 0;
+}
+.c-confirm-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.c-confirm-where,
+.c-confirm-details {
+  margin: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.c-confirm-details {
+  font-size: 12px;
+}
+/* Facts and messages from the caller can be long (a scheduler's answer): each block is
+   limited in height and scrolls by itself. The dialog makes a block that scrolls a Tab stop. */
+.c-confirm-details,
+.c-confirm-notes {
+  max-height: min(96px, 16vh);
+  overflow: auto;
+}
+.c-confirm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.c-confirm-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.c-confirm > .c-confirm-text {
+  flex: 1 1 auto;
+  min-height: 72px;
+  overflow: auto;
+  border: 1px solid var(--line-elevated);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+}
+.c-confirm-text pre {
+  margin: 0;
+  padding: 10px 12px;
+  font: 12px/1.5 "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+.c-confirm-notes p {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+/* The Copy result is a live region. It stays rendered while it is empty, taking no room,
+   so that a screen reader already knows it when its text arrives. */
+.c-confirm-notes p.c-confirm-live:empty {
+  margin: 0;
+}
+.c-confirm-notes p.is-danger {
+  color: var(--danger);
+}
+.c-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+/* The default focus (Cancel) must show even when the dialog was opened with the mouse,
+   where :focus-visible alone would draw no ring. */
+.c-confirm button:focus,
+.c-confirm-text:focus,
+.c-confirm-details:focus,
+.c-confirm-notes:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* Run history: state labels and filter chips. */
 .c-state {
   display: inline-flex;
