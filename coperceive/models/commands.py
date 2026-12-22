@@ -33,6 +33,7 @@ from coperceive.models.batch import (
     utc_now,
 )
 from coperceive.models.cache import CacheError, prune
+from coperceive.models.capture import DEFAULT_MAX_BYTES
 from coperceive.models.check import check_plugin, render_check
 from coperceive.models.inputs import InputError
 from coperceive.models.registry import (
@@ -189,6 +190,28 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help=(
             "Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7, or one "
             "JSON object (needed for per-agent faults; see the Perturbations page of the docs)."
+        ),
+    )
+    run.add_argument(
+        "--capture-features",
+        action="store_true",
+        help=(
+            "Also save feature maps: per frame, one reduced bird's-eye-view map per agent "
+            "before fusion and one of the fused features, under <run>/<scene>/features/. "
+            "Off by default; only for a plugin and model that support it (OpenCOOD "
+            "intermediate fusion). The run's boxes do not change, and the result cache is "
+            "not read. Not with --slurm."
+        ),
+    )
+    run.add_argument(
+        "--capture-max-bytes",
+        type=int,
+        default=None,
+        metavar="BYTES",
+        help=(
+            "With --capture-features: the most bytes of feature files this run may store "
+            f"(default {DEFAULT_MAX_BYTES}, 256 MiB). When it is reached capture stops at a "
+            "frame boundary, the run goes on, and run.json says the capture is partial."
         ),
     )
     run.add_argument(
@@ -525,6 +548,11 @@ def _run(args: argparse.Namespace) -> None:
     _check_evaluate(options)
     out = Path(args.out)
     if args.slurm:
+        if options.capture_features or options.capture_max_bytes is not None:
+            raise BatchError(
+                "--capture-features is not written into a job script by --slurm. Run the "
+                "same command without --slurm inside your own job to capture features."
+            )
         _emit_slurm(args, manifest, options, out)
         return
     if args.submit:
@@ -540,6 +568,8 @@ def _run(args: argparse.Namespace) -> None:
     _print_report(report, out, str(args.run_id))
     if options.perturbation is not None:
         print(f"perturbation {options.perturbation.canonical()}")
+    if report.features is not None:
+        print(report.features)
     if report.completed == () and report.skipped and not options.force:
         print(
             f"run {args.run_id!r} already has every selected scene; use --force to redo it",
@@ -684,6 +714,8 @@ def _run_options(args: argparse.Namespace) -> RunOptions:
         evaluate=bool(args.evaluate),
         eval_config=Path(args.eval_config) if args.eval_config else None,
         plugin_python=Path(args.plugin_python) if args.plugin_python else None,
+        capture_features=bool(args.capture_features),
+        capture_max_bytes=args.capture_max_bytes,
     )
 
 

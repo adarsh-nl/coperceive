@@ -514,6 +514,57 @@ checkpoints; neither is a claim about *this archive's* epoch/config. Quote a num
 after a cluster run of this exact checkpoint on this exact staged split, and record the run id
 and job id next to it.
 
+## Capture feature maps
+
+`--capture-features` also saves, for every frame the model runs, one map per agent of the
+bird's-eye-view features that agent brings to the fusion and one map of the fused features.
+The run's boxes are the same with and without it. The files, the reduction (`mean_abs`), the
+grid and the byte budget are specified in [Feature capture](../spec/feature-capture.md).
+
+```bash
+coperceive model run opencood \
+  --scenes /path/to/staged-scenes \
+  --out /path/to/predictions \
+  --run-id opencood-cobevt-features \
+  --model cobevt-lidar-v2xset \
+  --option checkpoint=/path/to/cobevt_lidar.zip \
+  --capture-features --capture-max-bytes 268435456
+```
+
+- **Where the files go.** `<out>/<run-id>/<scene>/features/`: two files per frame and an
+  `index.json` per scene. `run.json` `provenance.feature_capture` lists the scenes with sizes
+  and hashes and says, for the run folder and for each scene, whether capture is `complete`,
+  `partial` or `unavailable`, with the reason; the command prints the same in one line.
+- **How.** The worker registers two forward hooks on the model your OpenCOOD environment
+  built and removes them when the run ends. Nothing of OpenCOOD is changed or copied, and
+  `plugin.log` names the two hooked modules (`feature capture on: …`). Each hook keeps only
+  the mean over channels of the absolute activation: no raw feature tensor is held or written.
+- **Which models,** by the model class the checkpoint's config builds:
+
+    | Registered models | Per-agent map, before fusion | Fused map |
+    | --- | --- | --- |
+    | the three CoBEVT entries, F-Cooper | the output of the last of `backbone`, `shrink_conv` and `naive_compressor` the model has, which is what its fusion module receives | the output of `fusion_net` |
+    | PointPillar attentive fusion | the output of the backbone's first block (after its compression module, when the model has one) | the output of the backbone's first fusion module |
+    | PointPillar early fusion | not available: the sweeps are merged before the network, so there are no per-agent features | |
+
+    Any other model class is reported as not available, by name: the plugin does not guess
+    from attribute names. So is a checkpoint whose config sets `fusion.args.proj_first` to
+    false.
+- **Agents and frame.** A frame's planes are in the order the agents were sent (the ego, then
+  the others by distance) and carry the scene's agent ids. The grid is the checkpoint
+  config's `preprocess.cav_lidar_range` in the ego's body frame, already converted from
+  OpenCOOD's left-handed frame, with the ego pose the frame's boxes were placed with. A
+  frame whose feature rows cannot be matched to agents (the model kept fewer agents than
+  were sent, or two agents share one sweep file) is not written: capture stops there for
+  the rest of the run, with that reason, and the run goes on.
+- **Budget, cache and jobs.** A run folder stores at most 256 MiB of feature files unless
+  `--capture-max-bytes` says otherwise, counting what earlier commands with the same run id
+  stored; when that is reached, capture stops at a frame boundary and the run goes on. With the option the per-scene result cache is not read,
+  because features come only from a model that runs. `--slurm` refuses the option; to
+  capture on a cluster, run the command without `--slurm` inside your own job.
+- **Unverified until a real run:** the size of each model's maps, the time the hooks add per
+  frame, and the row and column directions on real data.
+
 ## What the maintainer must check on the cluster
 
 All commands below are read-only. Record the output in the task/PR (no dataset bytes, no
@@ -720,5 +771,16 @@ Checked by this repository's tests:
   without them), the same entry through `model run` against `tests/fake_opencood`, the
   `model=` value of the `loaded:` line for the hinted member (and that a config cannot forge
   that line), and both forms of `model list`. All archives in these tests are synthetic.
+- `tests/test_opencood_features.py` and `tests/test_feature_capture.py`: feature capture.
+  The reduction on a tensor worked by hand, the grid's corner and edges worked by hand, the
+  modules each known model class gives and the refusal of an unknown class (even one with
+  the same attribute names), hooks registered on two modules and removed, a hook that cannot
+  use an output leaving the forward pass alone, whole frames that the parent's reader
+  accepts, the stop at the byte budget on a frame boundary, the worker's messages with and
+  without the request (agents in sending order, a roadside unit nearer than a vehicle first),
+  and the parent's side: storage, `run.json`, the budget, and every file name or link it
+  refuses. They use a stand-in model with the hook interface and need no torch; three tests
+  use torch itself and, like the plugin's other torch tests, run where it is installed (the
+  CI `test` jobs).
 - **Not checked here** (the [unverified list](#what-is-unverified-until-the-cluster-run)):
   the real OpenCOOD run, the real archive, the real numeric boxes and AP.

@@ -83,6 +83,9 @@ class Configure:
     device: str
     sensors: tuple[SensorJson, ...]
     samples: tuple[int, ...]
+    # Optional: what the parent asks the child to capture beside its boxes (feature
+    # capture, docs/spec/feature-capture.md). Absent unless the run asked for it.
+    capture: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -99,6 +102,8 @@ class Configured:
     # none. ``trained_with_noise_reported`` tells an explicit null from an absent key.
     trained_with_noise: Mapping[str, NoiseValue] | None = None
     trained_with_noise_reported: bool = False
+    # Optional: the child's answer to ``configure.capture``; absent when it gave none.
+    capture: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +150,8 @@ class Result:
     id: int
     boxes: tuple[BoxRow, ...]
     artifacts: tuple[str, ...]
+    # Optional: sent on the frame at which the child stopped capturing, with the reason.
+    capture: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -233,6 +240,8 @@ def _fields(message: Message) -> dict[str, object]:
             out["raw_root"] = message.raw_root
         if message.artifacts:
             out["artifacts"] = {k: dict(v) for k, v in message.artifacts.items()}
+        if message.capture is not None:
+            out["capture"] = dict(message.capture)
         return out
     if isinstance(message, Configured):
         out_c: dict[str, object] = {"scene_id": message.scene_id}
@@ -243,6 +252,8 @@ def _fields(message: Message) -> dict[str, object]:
         if message.trained_with_noise_reported or message.trained_with_noise is not None:
             noise = message.trained_with_noise
             out_c["trained_with_noise"] = dict(noise) if noise is not None else None
+        if message.capture is not None:
+            out_c["capture"] = dict(message.capture)
         return out_c
     if isinstance(message, Frame):
         return {
@@ -266,7 +277,7 @@ def _fields(message: Message) -> dict[str, object]:
             ],
         }
     if isinstance(message, Result):
-        return {
+        out_r: dict[str, object] = {
             "id": message.id,
             "boxes": [
                 {
@@ -284,6 +295,9 @@ def _fields(message: Message) -> dict[str, object]:
             ],
             "artifacts": list(message.artifacts),
         }
+        if message.capture is not None:
+            out_r["capture"] = dict(message.capture)
+        return out_r
     if isinstance(message, Progress):
         return {"id": message.id, "fraction": message.fraction, "text": message.text}
     if isinstance(message, Error):
@@ -489,6 +503,7 @@ def _configure(node: _Obj) -> Configure:
         device=node.str("device"),
         sensors=tuple(dict(sensor.payload) for sensor in node.objs("sensors")),
         samples=node.ints("samples"),
+        capture=_capture(node),
     )
 
 
@@ -511,7 +526,15 @@ def _configured(node: _Obj) -> Configured:
         eval_noise=eval_noise,
         trained_with_noise=_noise_map(node, "trained_with_noise"),
         trained_with_noise_reported=reported,
+        capture=_capture(node),
     )
+
+
+def _capture(node: _Obj) -> dict[str, object] | None:
+    """The optional ``capture`` object of a message, as plain JSON; its content is read by
+    ``coperceive.models.capture``, which owns its meaning."""
+    raw = node.obj("capture", optional=True)
+    return dict(raw.payload) if raw is not None else None
 
 
 def _noise_map(node: _Obj, key: str) -> dict[str, NoiseValue] | None:
@@ -592,6 +615,7 @@ def _result(node: _Obj) -> Result:
         id=node.int("id"),
         boxes=tuple(_box(box) for box in node.objs("boxes")),
         artifacts=node.strs("artifacts", optional=True),
+        capture=_capture(node),
     )
 
 

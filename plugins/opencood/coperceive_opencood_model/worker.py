@@ -40,6 +40,7 @@ import opencood_batch as batch
 import opencood_checkpoint as checkpoint
 import opencood_convert as convert
 import opencood_engine as engine
+import opencood_features as features
 
 PROTOCOL = 1
 PLUGIN = "opencood"
@@ -215,6 +216,8 @@ class Worker:
         self._pending_inference_s = 0.0
         self._config_rel = ""
         self._weights_rel = ""
+        # Feature capture: off, with no hook on the model, unless configure asks for it.
+        self.capture = features.CaptureSession(_log)
 
     # -- hello ---------------------------------------------------------------------------
 
@@ -249,6 +252,12 @@ class Worker:
     # -- loop ----------------------------------------------------------------------------
 
     def run(self) -> int:
+        try:
+            return self._serve()
+        finally:
+            self.capture.close()  # the run ended: no hook stays on the model
+
+    def _serve(self) -> int:
         self.hello()
         for line in sys.stdin:
             try:
@@ -342,6 +351,9 @@ class Worker:
             self._pending_inference_s = 0.0
         if timings:
             configured["timings"] = timings
+        capture = self.capture.configure(message, self.engine, self.model)
+        if capture is not None:
+            configured["capture"] = capture
         _emit(configured)
 
     def _load_engine(self, message: dict[str, Any], option_path: str) -> None:
@@ -413,11 +425,14 @@ class Worker:
         ) as exc:
             _error(frame_id, "frame_failed", f"{type(exc).__name__}: {exc}")
             return
-        _emit({"type": "result", "id": frame_id, "boxes": boxes})
+        result: dict[str, Any] = {"type": "result", "id": frame_id, "boxes": boxes}
+        result.update(self.capture.result_fields())  # nothing unless capture is on
+        _emit(result)
 
     def _answer(self, message: dict[str, Any]) -> list[dict[str, Any]]:
         if self.engine is None or self.ego is None:
             raise engine.EngineError("frame before a successful configure")
+        self.capture.begin()
         poses = _mapping(message.get("poses")) or {}
         points_by_agent: dict[str, tuple[str, str, int, str]] = {}
         points: object = message.get("points")
@@ -440,6 +455,15 @@ class Worker:
                 int(count) if isinstance(count, int) else 0,
                 str(layout or ""),
             )
+        # The sweeps are read once per agent sent, in the order sent: that order names the
+        # planes of a captured frame (each agent has its own sweep file).
+        members: list[str] = []
+        owners = {entry[0]: agent_id for agent_id, entry in points_by_agent.items()}
+
+        def reader(path: str, count: int, layout: str) -> list[list[float]]:
+            members.append(owners[path])
+            return batch.read_points(path, count, layout)
+
         # point_reader is an unannotated test seam in opencood_batch, so pyright sees it unknown.
         base_data = batch.build_base_data(  # pyright: ignore[reportUnknownMemberType]
             agents=self.agents,
@@ -449,16 +473,15 @@ class Worker:
             com_range=self.engine.com_range,
             max_cav=self.engine.max_cav,
             preferred_ego=self.ego,
+            point_reader=reader,
         )
         if base_data is None:
             return []
         time_us = message.get("time_us")
         started = time.monotonic()
-        predictions = self.engine.infer(
-            base_data,
-            scene_id=self.scene_id or "",
-            time_us=int(time_us) if isinstance(time_us, int) else 0,
-        )
+        frame_time = int(time_us) if isinstance(time_us, int) else 0
+        scene_id = self.scene_id or ""
+        predictions = self.engine.infer(base_data, scene_id=scene_id, time_us=frame_time)
         self._pending_inference_s += time.monotonic() - started
         ego_pose = poses.get(self.ego)
         if ego_pose is None:
@@ -481,6 +504,10 @@ class Worker:
                     score=float(score),
                 )
             )
+        # Last, so a frame that fails above leaves no feature files behind. Two agents that
+        # share one sweep file cannot be told apart above: capture then gets no agent order.
+        shared = len(owners) != len(points_by_agent)
+        self.capture.finish_frame(frame_time, [] if shared else members, self.ego, ego_pose)
         return boxes
 
 

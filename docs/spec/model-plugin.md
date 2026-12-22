@@ -218,9 +218,13 @@ Every message has `type` (str) and `protocol` (int, `1`).
 
 `samples` is the full ordered list of times the parent will request, so a `sequence` model can plan. `raw_root` and `artifacts` are present only when the model declares them. Ground truth is never sent.
 
+One more optional key asks the child to capture something beside its boxes. `"capture": {"features": {"max_bytes": 268435456}}` asks for feature maps and gives the bytes still free in the run's budget ([feature capture](feature-capture.md)). The key is absent unless the run was started with `--capture-features`, and a child that does not know it ignores it.
+
 **`configured`** (child): `{"type": "configured", "protocol": 1, "scene_id": "Town03-000"}`, with an optional `timings` map of non-negative seconds the child measured while setting up, e.g. `"timings": {"conversion_s": 98.0, "inference_s": 587.0}`. `conversion_s` is one-off work before the first frame and `inference_s` the model's own time over the whole scene set; a child that sets up scene by scene reports them on the `configured` of the scene that did the work (the parent sums what it receives). A child that measures nothing omits the key (the maintainer, 2026-10-19).
 
 Two more optional keys describe evaluation noise, e.g. `"eval_noise": "none", "trained_with_noise": {"async": true, "async_mode": "sim", "loc_err": true, "xyz_std": 0.2, "ryp_std": 0.2}`. `eval_noise` is a string naming the noise the child applied to its inputs (`"none"`: frames were evaluated noise-free). `trained_with_noise` is `null` or a flat object whose values are booleans, numbers or strings: what the checkpoint says it was trained with (the OpenCOOD plugin copies its config's allow-listed `wild_setting` keys; a key the checkpoint does not carry is absent and means unknown). An **absent** key and **`null`** differ: absent means the child does not report it; `null` means the child reports that the checkpoint states nothing. Any other type for either key is rejected as `bad_message`. A child that reports them sends them on every `configured`; the parent keeps the latest values for the run (§Provenance). The protocol version stays 1.
+
+A child that was asked to capture answers with a `capture` key, e.g. `"capture": {"features": {"state": "on", "reason": ""}}`. `state` is `on`; `unavailable` (this model cannot be captured, and `reason` says why); `budget` (the byte budget is used up); or `failed`. A `configured` without the key after a request means the plugin does not support capture. Every state but `on` ends capture for the run: the parent stops asking, and the run goes on.
 
 **`frame`** (parent):
 
@@ -243,6 +247,8 @@ Two more optional keys describe evaluation noise, e.g. `"eval_noise": "none", "t
 ```
 
 Each box becomes a `PredictionBox` and passes the same checks as an import: finite numbers, positive sizes, unit quaternion within `1e-6`, `frame` in `{body, world}`, `source` in `outputs.sources`, `agent_id` an agent of the scene, `time_us` (the frame's) a pose time of that agent (`validate_boxes`). A frame may return no boxes. `artifacts` names files the child finished under `artifacts/`.
+
+While feature capture is on, `artifacts` also names the frame's two files by their bare file names, `<time_us>.features.bin` and `<time_us>.features.json`; the child has written them, whole, into `<work_dir>/artifacts/<model>/features/<scene_id>/`. The parent accepts exactly those two names for the frame's own time and builds every path itself: it reads the two files from that one folder only (regular files, no link in the folder or the file), checks them against the format and the byte budget, and moves them into the run folder. Any other name with those endings, or a file that fails a check, ends capture for the run and is never copied. `features` is therefore a reserved name under `artifacts/<model>/` while capture is on: `model run --capture-features` refuses a model whose manifest declares an artefact of that name in `outputs.artifacts`. A `result` may carry a `capture` key as in `configured`, once, on the frame at which the child stopped capturing (`budget` or `failed`). A run without `--capture-features` has none of these keys or names.
 
 **`progress`** (child, any time): `{"type": "progress", "protocol": 1, "id": 17, "fraction": 0.4, "text": "loading checkpoint"}`. `id` and `fraction` optional.
 
@@ -286,6 +292,7 @@ The parent creates `{work_dir}` and gives it to the child in `configure.work_dir
 <work_dir>/
   inputs/<frame id>/            sweeps the parent extracted for that frame; deleted after the result
   artifacts/<model>/<name>/     what the child writes for depends_on consumers; kept
+  artifacts/<model>/features/<scene_id>/   a captured frame's two files, until the parent has moved them
   plugin.log                    the child's stderr
   parent.log                    the parent's protocol log, secrets redacted
 ```
@@ -321,6 +328,7 @@ The parent creates `{work_dir}` and gives it to the child in `configure.work_dir
 | `eval_noise` | str | Only when the child reported `eval_noise` in `configured`: the latest value it reported. Absent otherwise. |
 | `trained_with_noise` | object or null | Only when the child reported `trained_with_noise` in `configured`: the latest value it reported, `null` included. Absent otherwise; never filled in for a child that did not report it. A rerun served entirely from the cache keeps both keys from the stored `provenance` when the stored checkpoint digest still verifies. |
 | `plugin_python` | str | Only when the run was given `--plugin-python`: that interpreter path, exactly as given. Absent otherwise; the interpreter then came from the manifest's `environment`. |
+| `feature_capture` | object | Only for a run that asked for feature capture, or whose folder still holds a scene listed by an earlier invocation that did: `status` (`complete`, `partial` or `unavailable`), `reason`, the byte budget, the bytes and frames stored, and one entry per scene with its index, size, SHA-256, `status` and `reason` ([feature capture](feature-capture.md)). It covers the whole run folder, not one invocation. Absent otherwise. It never changes the run's own `status`. |
 
 `model` in `run.json` is `"<plugin> <model> <version>"`; `notes` is the licence `notice`, then `citation`, then the manifest `notes`, joined with ` | `. `score_note`, `categories` and `sources` are the model's `outputs`.
 
@@ -337,7 +345,7 @@ Contents of a scene's directory:
 - `result.json`: `{"manifest_sha256": "…", "options": {…}, "environment": {…}, "inputs": [{"path": "…", "size": n, "mtime_ns": n}, …], "rows": [<result rows of every frame, in time order>], "written_utc": "…"}`. `inputs` lists every image, sweep and raw file the scene's frames referenced, sorted by path, relative to the scenes root or the raw root.
 - the artefacts the model declared in `outputs.artifacts`, copied from `<work_dir>/artifacts/` for that scene (Griffin: `track_query/`, `det_pkl`, `det_json`).
 
-Rules: the parent looks a scene up before `configure`; an entry whose `manifest_sha256` and `options` equal the current ones is written to `boxes.parquet` without running the scene and counts in `provenance.cache_hits`; an entry that differs in either is ignored and overwritten after the scene runs; an entry whose rows fail validation on read is deleted and the scene runs again. The parent writes an entry only after the scene's rows passed validation. `--no-cache` neither reads nor writes. A `depends_on` artefact is read from the dependency model's cache directory of the same run, or of the run `--artifacts DIR` names. `coperceive model cache prune --out ROOT [--run-id ID] [--plugin NAME] [--model NAME]` deletes the matching cache directories and prints the count.
+Rules: the parent looks a scene up before `configure`; an entry whose `manifest_sha256` and `options` equal the current ones is written to `boxes.parquet` without running the scene and counts in `provenance.cache_hits`; an entry that differs in either is ignored and overwritten after the scene runs; an entry whose rows fail validation on read is deleted and the scene runs again. The parent writes an entry only after the scene's rows passed validation. `--no-cache` neither reads nor writes. With `--capture-features` no scene is served from the cache, because features come only from a model that runs; the entry is still written, without the names of the frame's feature files. A `depends_on` artefact is read from the dependency model's cache directory of the same run, or of the run `--artifacts DIR` names. `coperceive model cache prune --out ROOT [--run-id ID] [--plugin NAME] [--model NAME]` deletes the matching cache directories and prints the count.
 
 ## CLI
 
@@ -349,6 +357,7 @@ coperceive model run <plugin> --scenes ROOT --out PREDICTIONS --run-id ID
     [--manifest FILE] [--model NAME] [--agents a,b] [--source NAME] [--scene-ids a,b]
     [--raw-root DIR] [--media-root DIR ...] [--artifacts DIR | --no-auto-dependencies] [--option k=v ...]
     [--frame-timeout S] [--run-timeout S] [--no-cache] [--hash-inputs] [--work DIR] [--force]
+    [--capture-features [--capture-max-bytes BYTES]]
     [--slurm [--submit]]
 coperceive model cache prune --out ROOT [--run-id ID] [--plugin NAME] [--model NAME]
 coperceive serve ... --model <plugin> [--model-name NAME] [--manifest FILE] [--eval-config FILE]
