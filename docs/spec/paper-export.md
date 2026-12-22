@@ -34,7 +34,7 @@ Discovered next to the run when `--run` and `--predictions` are set, or passed e
 | File | Format | Producer |
 | --- | --- | --- |
 | `compare.json` | `coperceive-compare` version 1 | `coperceive eval compare --json` (draft, not on this branch) |
-| `failures.json` | `coperceive-failures` version 1 | `coperceive eval failures --json` (draft, not on this branch) |
+| `failures.json` | `coperceive-failures` version 1 or 2 (the table uses `frames`, which both have) | `coperceive eval failures --json` (draft, not on this branch) |
 | `degradation.json` | `coperceive-degradation` version 1 | Not written yet. A robustness sweep can drop this file. |
 | `repro-card.json` or `repro-cards/*.json` | `coperceive-repro-card`, id `card-` plus 12 hex digits | `coperceive repro export` (draft, not on this branch) |
 | `bookmarks.json` | `{ "frames": [ { "scene_id", "time_us", "agent_id", "sensor_id" } ] }` | Bookmark list, when that feature is present |

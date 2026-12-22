@@ -228,7 +228,13 @@ them) into the cluster profile's scratch template, runs the same `coperceive mod
 results never live in the scratch. The site values are the same as `model run --slurm`:
 `--slurm-python`, `--slurm-partition` (or `COPERCEIVE_SLURM_PARTITION`),
 `--slurm-scratch-template` (or `COPERCEIVE_SLURM_SCRATCH_TEMPLATE`, normally
-`/scratch/$USER/$SLURM_JOB_ID`), `--slurm-logs` and `--slurm-results`.
+`/scratch/$USER/$SLURM_JOB_ID`), `--slurm-logs` and `--slurm-results`. As for any
+`model run --slurm` plan, each cell also gets a job spec (`<run_id>.job.json`) beside its
+script when its values fit the [capsule format](spec/repro-card.md#the-job-spec-file). The
+command prints one `wrote` line for each script, as before, and then one line that counts
+the job specs (`job specs beside the scripts: 4 of 4`). A cell without one gets a line
+straight after its `wrote` line that starts with `no <run_id>.job.json written:` and says
+which value does not fit and what to change; its script is written all the same.
 
 After the jobs copy their runs home, run the same command **without** `--slurm`: every cell
 is already complete, so the sweep only evaluates and writes `sweep.json`.
