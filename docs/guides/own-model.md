@@ -34,7 +34,7 @@ It checks every value, then prints the clone folder, the `model.code` record and
 coperceive model clone --url ... --commit ... --package ... --results-root ... --run
 ```
 
-The clone goes into `<results-root>/coperceive-models/github.com/<owner>/<repository>/<commit>`. The command runs git only, and no code from the repository:
+The clone goes into `<results-root>/coperceive-models/github.com/<owner>/<repository>/<commit>`. The command runs only `git`, `mkdir` (to create the folders), `find` and `id` (to check who can change them) and, where it exists, `timeout`, and no code from the repository:
 
 - git reads neither the system's nor your own git configuration files, and no git settings passed in your environment (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`); it runs no askpass program (some editors' terminals set one), never prompts and asks no credential helper. So no token or address rewrite from your git set-up is used. If your site's git needs a proxy or a certificate authority, set it in the environment (`https_proxy`, `GIT_SSL_CAINFO`), not only in a git configuration file;
 - hooks are switched off, submodules are not fetched and Git LFS content is not downloaded;
@@ -46,6 +46,8 @@ After the clone, and every time the command runs again, it checks three things: 
 
 The `coperceive-models` folder must be writable by you only. The command creates it that way, also inside a results folder your group can write, and refuses a clone someone else could have changed. In such a shared results folder another member could still swap `coperceive-models` for a folder of their own between two checks; the next check refuses it, but a results folder writable by you only rules this out.
 
+Symbolic links: `coperceive-models` and the three folders between it and the clone folder (`github.com`, `<owner>` and `<repository>`) must be real folders; a symbolic link in place of one of them is refused with exit code 8, even your own. The clone folder itself may be your own symbolic link: the command follows it and checks the folder it points to and everything in it, but not the folders above that folder, so point such a link only into a place that only you can change. Symbolic links inside the clone are not followed. The results folder and the folders above `coperceive-models` are not checked.
+
 | Exit code | Meaning |
 |---|---|
 | 0 | The folder is at the registered commit with no changes. |
@@ -54,7 +56,7 @@ The `coperceive-models` folder must be writable by you only. The command creates
 | 5 | The folder is at another commit. |
 | 6 | Files in the folder were changed, deleted or added. |
 | 7 | The clone failed, took too long or reached the 2 GiB file limit. |
-| 8 | Another account could change the folder or a folder above it. |
+| 8 | Another account could change the folder or a folder above it, or a folder above it is a symbolic link. |
 
 ## What comes next
 

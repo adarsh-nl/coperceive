@@ -295,10 +295,12 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         description=(
             "Checks the registration, then prints the exact command that clones that commit "
             "into <results-root>/coperceive-models/<host>/<owner>/<repository>/<commit> and the "
-            "experiment's model.code record. Nothing runs without --run. The command runs git "
-            "only: no prompts, no hooks, no submodules, no LFS download, https only; it then "
-            "refuses a clone whose HEAD is not the commit or whose files changed. Running a "
-            "model from the clone later runs that repository's code under your own account."
+            "experiment's model.code record. Nothing runs without --run. The command runs only "
+            "git, mkdir, find, id and, where it exists, timeout, and no code from the "
+            "repository. git gets no prompts, no hooks, no submodules, no LFS download, https "
+            "only; the command then refuses a clone that another account could change, whose "
+            "HEAD is not the commit or whose files changed. Running a model from the clone "
+            "later runs that repository's code under your own account."
         ),
     )
     clone.add_argument(
@@ -892,8 +894,9 @@ def _clone(args: argparse.Namespace) -> None:
     print(plan.command)
     if not args.run:
         print(
-            "Nothing was run. Add --run to run this command on this machine. It runs git only "
-            "and no code from the repository; a model run from the clone later does."
+            "Nothing was run. Add --run to run this command on this machine. It runs only git, "
+            "mkdir, find, id and, where it exists, timeout, and no code from the repository; a "
+            "model run from the clone later does."
         )
         return
     sys.stdout.flush()  # the command writes to the same terminal

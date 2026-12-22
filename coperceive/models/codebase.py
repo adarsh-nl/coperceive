@@ -72,13 +72,14 @@ CLONE_SCRIPT = (
     "failed). Nothing was run; remove the folder $t, check the commit and the network, then run "
     'this command again." >&2; exit 4; }; fi; '
     'i=$(id -u); w=$(find "${t%/*/*/*/*}" "${t%/*/*/*}" "${t%/*/*}" "${t%/*}" -prune '
-    '-perm -020 -print -o -perm -002 -print -o -user "$i" -o -print && find "$t" -type l '
-    '-user "$i" -o -perm -020 -print -o -perm -002 -print -o -user "$i" -o -print) '
-    "|| w=unreadable; "
+    '-type l -print -o -perm -020 -print -o -perm -002 -print -o -user "$i" -o -print && '
+    'find -H "$t" -type l -user "$i" -o -perm -020 -print -o -perm -002 -print -o -user "$i" '
+    "-o -print) || w=unreadable; "
     '[ -z "$w" ] || { echo "coperceive: $t, or a folder above it up to coperceive-models, can be '
     "changed by another account (writable by the group or by others, or owned by another "
-    "account). Nothing in it was run; remove that folder, make the folders above it writable by "
-    'you only (chmod go-w), then run this command again." >&2; exit 8; }; '
+    "account), or a folder above it is a symbolic link. Nothing in it was run; remove that "
+    "folder, make the folders above it real folders (not symbolic links) writable by you only "
+    '(chmod go-w), then run this command again." >&2; exit 8; }; '
     'h=$("$@" -C "$t" rev-parse --verify HEAD) || h=unknown; '
     '[ "$h" = "$c" ] || { echo "coperceive: $t is at commit $h, not at the registered commit '
     '$c. Remove that folder and run this command again; nothing in it was run." >&2; exit 5; }; '

@@ -418,6 +418,50 @@ def test_a_symbolic_link_in_the_clone_is_not_taken_for_a_writable_file(
     assert again.returncode == 0, again.stderr
 
 
+def test_a_clone_folder_that_is_a_symbolic_link_is_followed_and_checked(
+    tmp_path: Path, fake_git: Path
+) -> None:
+    plan, first = _clone(tmp_path)
+    assert first.returncode == 0, first.stderr
+    target = Path(plan.target)
+    copy = tmp_path / "elsewhere" / COMMIT
+    copy.parent.mkdir()
+    target.rename(copy)
+    target.symlink_to(copy, target_is_directory=True)
+    # The user's own link to a folder only the user can change: followed, checked and accepted.
+    _, linked = _clone(tmp_path)
+    assert linked.returncode == 0, linked.stderr
+    # A file behind the link that the group can change is found too, before git runs.
+    head = copy / ".git" / "fake-head"
+    head.chmod(head.stat().st_mode | stat.S_IWGRP)
+    calls = len(_calls(fake_git))
+    _, again = _clone(tmp_path)
+    assert again.returncode == 8
+    refusal = f"{plan.target}, or a folder above it up to coperceive-models, can be changed"
+    assert refusal in again.stderr
+    assert len(_calls(fake_git)) == calls
+
+
+@pytest.mark.parametrize("where", ["coperceive-models", "folder holding the clone"])
+def test_a_symbolic_link_above_the_clone_is_refused_before_git_runs(
+    tmp_path: Path, fake_git: Path, where: str
+) -> None:
+    plan, first = _clone(tmp_path)
+    assert first.returncode == 0, first.stderr
+    folder = {
+        "coperceive-models": Path(work_area(str(tmp_path / "results"))),
+        "folder holding the clone": Path(plan.target).parent,
+    }[where]
+    moved = tmp_path / "elsewhere"
+    folder.rename(moved)
+    folder.symlink_to(moved, target_is_directory=True)
+    calls = len(_calls(fake_git))
+    _, again = _clone(tmp_path)
+    assert again.returncode == 8
+    assert "or a folder above it is a symbolic link" in again.stderr
+    assert len(_calls(fake_git)) == calls
+
+
 def test_the_clone_is_writable_by_the_user_only_whatever_the_umask(
     tmp_path: Path, fake_git: Path
 ) -> None:
