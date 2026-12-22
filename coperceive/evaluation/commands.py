@@ -28,6 +28,15 @@ from coperceive.evaluation.breakdown import (
 )
 from coperceive.evaluation.config import ConfigError
 from coperceive.evaluation.evaluate import EvaluationError, RunReport
+from coperceive.evaluation.failure_groups import (
+    CAUSES,
+    LIST_HELP,
+    SCENE_CAUSES,
+    check_request,
+    load_measures,
+    mine_failure_groups,
+    render_extras,
+)
 from coperceive.evaluation.failures import (
     FailureWeights,
     declares_latency,
@@ -238,7 +247,41 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     failures.add_argument(
         "--from-scores",
         action="store_true",
-        help="Read outcomes.json or matches only; do not reopen scenes.",
+        help=(
+            "Read outcomes.json or matches only; do not reopen scenes, except the pose and "
+            "box tables for the --group-by causes pose_disagreement and timing_gap."
+        ),
+    )
+    failures.add_argument(
+        "--group-by",
+        default=None,
+        metavar="CAUSES",
+        help=(
+            "Count every miss and false positive of the whole run, before the --top cut, per "
+            f"bucket of these comma-separated causes: {', '.join(CAUSES)}. A cause is a rule "
+            f"label, not a causal claim. {' and '.join(SCENE_CAUSES)} read each evaluated "
+            "scene's pose and box tables (never its points), also with --from-scores."
+        ),
+    )
+    failures.add_argument(
+        "--list",
+        default=None,
+        metavar="NAME",
+        help=(
+            f"List frames by a named rule instead of the plain ranking: {LIST_HELP}. "
+            "bucket needs its cause in --group-by. fusion-worse compares the fused and the "
+            "single output of one agent on that agent's own ground-truth boxes."
+        ),
+    )
+    failures.add_argument(
+        "--against",
+        default=None,
+        metavar="RUN",
+        help=(
+            "List the frames where this run is worse than RUN: this run's badness minus RUN's "
+            "for the same scene, time, agent and source. Both runs must have been evaluated "
+            "under one protocol. To see what adding an agent changed, pass the run without it."
+        ),
     )
     failures.set_defaults(func=failures_command)
 
@@ -543,7 +586,7 @@ def _failures(args: argparse.Namespace) -> None:
         raise PredictionError("--top must be at least 1")
     root = _scenes_root(args)
     predictions = _existing_predictions_root(args)
-    _evaluated_rows(root, predictions, args.run_id)
+    rows = _evaluated_rows(root, predictions, args.run_id)
     weights = FailureWeights()
     if isinstance(args.weights, str):
         try:
@@ -553,7 +596,16 @@ def _failures(args: argparse.Namespace) -> None:
         if not isinstance(loaded, dict):
             raise PredictionError("--weights must be a JSON object")
         weights = weights_from_json(cast(dict[str, object], loaded))
-    records, _origin = load_run_records(
+    by = tuple(_split(args.group_by) or ())
+    named = args.list if isinstance(args.list, str) else None
+    reference = args.against if isinstance(args.against, str) else None
+    extended = args.group_by is not None or named is not None or reference is not None
+    if extended:
+        # Every refusal that needs no record comes before the records are read.
+        check_request(by, named, against=reference is not None)
+        if reference is not None:
+            _check_comparable(root, predictions, args.run_id, rows, reference)
+    records, origin = load_run_records(
         root, predictions, args.run_id, from_scores=bool(args.from_scores)
     )
     latency: tuple[OutcomeRecord, ...] | None = None
@@ -567,17 +619,151 @@ def _failures(args: argparse.Namespace) -> None:
         latency, _latency_origin = load_run_records(
             root, predictions, args.latency_run, from_scores=bool(args.from_scores)
         )
-    document = mine_failures(
-        records, run_id=args.run_id, weights=weights, top=args.top, latency_records=latency
-    )
+    if not extended:
+        document = mine_failures(
+            records, run_id=args.run_id, weights=weights, top=args.top, latency_records=latency
+        )
+    else:
+        document = _failure_groups(
+            args, root, predictions, rows, (records, origin), weights, latency, by
+        )
     if args.json == "-":
         print(json.dumps(document, indent=2, allow_nan=False))
         return
-    print(render_failures(document), end="")
+    if "list" not in document:
+        print(render_failures(document), end="")
+    print(render_extras(document), end="")
     if isinstance(args.json, str):
         destination = Path(args.json)
         write_failures(destination, document)
         print(f"wrote {destination}", file=sys.stderr)
+
+
+def _check_comparable(
+    root: Path, predictions: Path, run_id: str, rows: Sequence[Row], reference: str
+) -> None:
+    """The refusals of `eval compare`: badness under other rules is another quantity.
+
+    Runs it does not refuse get a note for another config and a warning for another
+    evaluation preset (id or hash; scored without a preset counts as another one).
+    """
+    other = _evaluated_rows(root, predictions, reference)
+    if _thresholds(other) != _thresholds(rows):
+        raise PredictionError(
+            f"run {reference!r} thresholds {list(_thresholds(other))} differ from "
+            f"{run_id!r} {list(_thresholds(rows))}; run `coperceive eval run` again with "
+            "one config"
+        )
+    if protocol_label(other) != protocol_label(rows):
+        raise PredictionError(
+            f"runs {run_id!r} and {reference!r} were evaluated under different "
+            f"protocols ({protocol_label(rows)} vs {protocol_label(other)}), so their "
+            "numbers cannot be compared; run `coperceive eval run` again with one config"
+        )
+    difference = config_note(run_id, rows, reference, other)
+    if difference:
+        print(difference, file=sys.stderr)
+    presets, other_presets = {row.preset for row in rows}, {row.preset for row in other}
+    if presets != other_presets:
+        print(
+            f"warning: runs {run_id!r} and {reference!r} were not evaluated under the same "
+            f"evaluation preset ({_preset_names(presets)} vs {_preset_names(other_presets)}), "
+            "so the list can include the effect of that; run `coperceive eval run` again "
+            "with one --preset to compare them under one locked rule set",
+            file=sys.stderr,
+        )
+
+
+def _preset_names(found: set[tuple[str, str] | None]) -> str:
+    """Preset references for a message: ``<id> sha256 <12 hex digits>``, ``none`` without one."""
+    named = sorted(f"{item[0]} sha256 {item[1][:12]}" for item in found if item is not None)
+    return ", ".join([*named, "none"] if None in found else named)
+
+
+def _failure_groups(
+    args: argparse.Namespace,
+    root: Path,
+    predictions: Path,
+    rows: Sequence[Row],
+    loaded: tuple[Sequence[OutcomeRecord], str],
+    weights: FailureWeights,
+    latency: Sequence[OutcomeRecord] | None,
+    by: tuple[str, ...],
+) -> dict[str, object]:
+    """Version 2 of ``failures.json``: ``--group-by``, ``--list`` and ``--against``."""
+    records, origin = loaded
+    run_id = str(args.run_id)
+    scene_causes = any(cause in SCENE_CAUSES for cause in by)
+    against: tuple[str, tuple[OutcomeRecord, ...]] | None = None
+    if isinstance(args.against, str):
+        # A run read from its match table alone has no distances: a box both runs miss
+        # would weigh differently on the two sides and show up as a difference.
+        _refuse_without_distances(run_id, origin)
+        other, other_origin = load_run_records(
+            root, predictions, args.against, from_scores=bool(args.from_scores)
+        )
+        _refuse_without_distances(args.against, other_origin)
+        against = (args.against, other)
+    elif origin == "unavailable":
+        print(
+            f"note: run {run_id!r} has no stored outcomes.json for every evaluated scene, so "
+            "with --from-scores some distances are unknown: those failures are in the distance "
+            "bucket unknown, their agents bucket is 1, 2+ or unknown, and their badness uses "
+            f"the unknown-distance weight; run `coperceive eval run {run_id}` again or drop "
+            "--from-scores",
+            file=sys.stderr,
+        )
+    document = mine_failure_groups(
+        records,
+        run_id=run_id,
+        weights=weights,
+        top=args.top,
+        latency_records=latency,
+        group_by=by,
+        measures=load_measures(root, predictions, run_id) if scene_causes else None,
+        named_list=args.list if isinstance(args.list, str) else None,
+        against=against,
+        run_perturbation=_perturbation(predictions, run_id) if scene_causes else None,
+        distance_source=origin,
+    )
+    # A stale outcomes.json (--from-scores after a new `eval run` failed half way) would
+    # make the groups disagree with the report: say so instead of printing both silently.
+    totals = cast(dict[str, object], document["totals"])
+    counted = (totals["misses"], totals["false_positives"])
+    scored = tuple(sum(_count(row.values.get(key)) for row in rows) for key in ("miss", "fp"))
+    if counted != scored:
+        print(
+            f"warning: run {run_id!r} counts {counted[0]} misses and {counted[1]} false "
+            f"positives here but {scored[0]} and {scored[1]} in metrics.json; run "
+            f"`coperceive eval run {run_id}` again so both read one evaluation",
+            file=sys.stderr,
+        )
+    return document
+
+
+def _refuse_without_distances(run_id: str, origin: str) -> None:
+    if origin == "unavailable":
+        raise PredictionError(
+            f"run {run_id!r} has no stored outcomes.json for every evaluated scene, so with "
+            "--from-scores its distances are unknown and its badness cannot be compared with "
+            f"another run's; run `coperceive eval run {run_id}` again or drop --from-scores"
+        )
+
+
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _perturbation(predictions: Path, run_id: str) -> dict[str, object] | None:
+    """The perturbation the run recorded: run.json provenance, else its perturbation.json."""
+    raw: object = (read_run_meta(predictions, run_id).provenance or {}).get("perturbation")
+    path = predictions / run_id / "perturbation.json"
+    if not isinstance(raw, dict) and path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise PredictionError(f"{path}: {error}") from error
+    return cast(dict[str, object], raw) if isinstance(raw, dict) else None
 
 
 def _declares_latency(predictions: Path, run_id: str) -> bool:

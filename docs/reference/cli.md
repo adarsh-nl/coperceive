@@ -611,7 +611,8 @@ options:
 
 ```text
 usage: coperceive eval failures [-h] --root ROOT [--predictions PREDICTIONS] [--top TOP] [--json
-       [JSON]] [--weights WEIGHTS] [--latency-run LATENCY_RUN] [--from-scores] run_id
+       [JSON]] [--weights WEIGHTS] [--latency-run LATENCY_RUN] [--from-scores] [--group-by CAUSES]
+       [--list NAME] [--against RUN] run_id
 
 positional arguments:
   run_id
@@ -627,7 +628,21 @@ options:
   --latency-run LATENCY_RUN
                         A run whose perturbation delays other agents, for the latency-sensitive
                         tag.
-  --from-scores  Read outcomes.json or matches only; do not reopen scenes.
+  --from-scores  Read outcomes.json or matches only; do not reopen scenes, except the pose
+                        and box tables for the --group-by causes pose_disagreement and timing_gap.
+  --group-by CAUSES  Count every miss and false positive of the whole run, before the --top
+                        cut, per bucket of these comma-separated causes: distance, occlusion,
+                        agents, class, pose_disagreement, timing_gap. A cause is a rule label, not
+                        a causal claim. pose_disagreement and timing_gap read each evaluated
+                        scene's pose and box tables (never its points), also with --from-scores.
+  --list NAME  List frames by a named rule instead of the plain ranking: tag:<tag>,
+                        bucket:<cause>=<bucket> or fusion-worse. bucket needs its cause in
+                        --group-by. fusion-worse compares the fused and the single output of one
+                        agent on that agent's own ground-truth boxes.
+  --against RUN  List the frames where this run is worse than RUN: this run's badness minus
+                        RUN's for the same scene, time, agent and source. Both runs must have been
+                        evaluated under one protocol. To see what adding an agent changed, pass
+                        the run without it.
 ```
 
 ## `coperceive model`

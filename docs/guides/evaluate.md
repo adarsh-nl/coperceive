@@ -72,6 +72,28 @@ coperceive eval run det-v1 --root /data/demo/scenes --preset coperceive-default-
 
 These are not the dataset download presets of `coperceive download` and `coperceive dataset`. More in [Evaluate, Evaluation presets](../eval.md#evaluation-presets).
 
+## Find where a run fails
+
+After `eval run`, three commands answer "which frames, and where":
+
+```bash
+# The worst frames, and every miss and false positive of the run counted per cause
+coperceive eval failures det-v1 --root /data/demo/scenes --group-by distance,class,agents
+# The 20 worst frames for one bucket
+coperceive eval failures det-v1 --root /data/demo/scenes --group-by class \
+  --list bucket:class=pedestrian --top 20
+# The frames where det-v2 is worse than det-v1
+coperceive eval failures det-v2 --root /data/demo/scenes --against det-v1
+```
+
+- The buckets of a cause add up to the run's misses and false positives. A cause is a label for where failures were counted, not a claim about why the model failed.
+- `occlusion` is `unknown` on a dataset that records no visibility. `pose_disagreement` and `timing_gap` are measured on the scene's own poses and labels; they read the scene tables, never the points.
+- `--list fusion-worse` lists the frames where the fused output did worse than the same agent alone, compared on that agent's own boxes.
+- "Did adding an agent make it worse?" needs two runs, one with the agent and one without. Pass the run without it to `--against`.
+- `--json PATH` writes the document; put it in the run folder as `failures.json` and the paper export and a bundle's `worst:N` use its ranking.
+
+Definitions, units and bin edges: [Evaluate, "Failure groups and lists"](../eval.md#failure-groups-and-lists).
+
 The demo's own run id is `demo` after `coperceive demo create`. That run is labelled as a simulated detector in the generator, not as a trained model.
 
 ## More detail
