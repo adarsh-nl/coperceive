@@ -488,11 +488,13 @@ options:
 ## `coperceive eval`
 
 ```text
-usage: coperceive eval [-h] {run,report,compare,failures} ...
+usage: coperceive eval [-h] {run,presets,report,compare,failures} ...
 
 positional arguments:
-  {run,report,compare,failures}
+  {run,presets,report,compare,failures}
     run                 Match a run to ground truth; write matches.parquet and metrics.json.
+    presets             List and show the built-in evaluation presets (locked rule sets for eval
+                        run).
     report              Print the Markdown table of one run.
     compare             Compare 2 to 4 runs. Two runs keep the b - a table; --by adds breakdowns.
     failures            Rank the worst frames of a run and tag why each failed.
@@ -505,7 +507,7 @@ options:
 
 ```text
 usage: coperceive eval run [-h] --root ROOT [--predictions PREDICTIONS] [--config CONFIG]
-       [--protocol {default,legacy}] [--scenes SCENES] run_id
+       [--protocol {default,legacy}] [--preset ID] [--scenes SCENES] run_id
 
 positional arguments:
   run_id
@@ -520,7 +522,49 @@ options:
                         default: per-frame ranking, connected-union ground truth (70 m). legacy:
                         the v0.1.1 rules, pooled ranking and each agent's own ground truth. Same
                         as the config key protocol.
+  --preset ID  Score under a built-in evaluation preset: a named, locked rule set that
+                        fixes every config key and is recorded with the result. `coperceive eval
+                        presets list` prints the ids. A --config or --protocol that says something
+                        else is refused.
   --scenes SCENES  Comma-separated scene ids. Default: all.
+```
+
+## `coperceive eval presets`
+
+```text
+usage: coperceive eval presets [-h] {list,show} ...
+
+positional arguments:
+  {list,show}
+    list       Print every built-in evaluation preset: id, hash and title.
+    show       Print one evaluation preset: every locked value with its source, the declared
+               requirements, and the deviations from the protocol it approximates.
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `coperceive eval presets list`
+
+```text
+usage: coperceive eval presets list [-h] [--json]
+
+options:
+  -h, --help  show this help message and exit
+  --json  Print one JSON document instead.
+```
+
+## `coperceive eval presets show`
+
+```text
+usage: coperceive eval presets show [-h] [--json] ID
+
+positional arguments:
+  ID          An id from `eval presets list`.
+
+options:
+  -h, --help  show this help message and exit
+  --json  Print one JSON object instead.
 ```
 
 ## `coperceive eval report`

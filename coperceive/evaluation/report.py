@@ -36,6 +36,7 @@ from coperceive.evaluation.evaluate import (
 from coperceive.evaluation.matching import IGNORED
 from coperceive.evaluation.metrics import average_precision, mean_ap
 from coperceive.evaluation.predictions import check_run_id, read_run_meta
+from coperceive.evaluation.presets import reference_line
 from coperceive.viewdata import scene_directories
 
 AGGREGATE_LABEL = "all"
@@ -79,7 +80,9 @@ class Row:
     mean over categories, or ``None``), ``recovered``, ``lost_by_fusion`` and
     ``thresholds`` (the run's thresholds, so a caller can render without
     reopening ``metrics.json``). ``pool`` is what the row adds to the pooled AP;
-    a row without one adds nothing.
+    a row without one adds nothing. ``preset`` is the evaluation preset reference
+    (``id``, ``sha256``) the scene's ``metrics.json`` records beside its config, or
+    ``None`` when it records none (scored without a preset, or before presets existed).
     """
 
     scene_id: str
@@ -90,6 +93,7 @@ class Row:
     pool: ApPool | None = None
     model_categories: tuple[str, ...] = ()
     config: Mapping[str, object] | None = None
+    preset: tuple[str, str] | None = None
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -144,6 +148,7 @@ def collect(scenes_root: Path, predictions_root: Path, run_id: str) -> tuple[Row
         thresholds = tuple(
             float(cast(float, t)) for t in cast(Sequence[object], config.get("thresholds", ()))
         )
+        preset = _preset_reference(metrics.get("preset"))
         pools = _pools(directory, threshold_count(metrics))
         for item in cast(Sequence[object], metrics.get("outputs", ())):
             output = _dict(item)
@@ -190,6 +195,7 @@ def collect(scenes_root: Path, predictions_root: Path, run_id: str) -> tuple[Row
                     pool=pool,
                     model_categories=model_categories,
                     config=config,
+                    preset=preset,
                 )
             )
     return tuple(rows)
@@ -228,6 +234,15 @@ def _pools(directory: Path, n_thresholds: int) -> dict[OutputKey, _PartialPool]:
                     )
                 )
     return pools
+
+
+def _preset_reference(value: object) -> tuple[str, str] | None:
+    """``(id, sha256)`` of a ``metrics.json`` ``preset`` object; ``None`` for null or absent."""
+    reference = _dict(value)
+    preset_id, digest = reference.get("id"), reference.get("sha256")
+    if isinstance(preset_id, str) and isinstance(digest, str):
+        return (preset_id, digest)
+    return None
 
 
 def _dict(value: object) -> dict[str, object]:
@@ -347,6 +362,28 @@ def protocol_block(rows: Sequence[Row]) -> dict[str, object]:
         "gt_scope": gt_scope,
         "comm_range_m": config.get("comm_range_m"),
     }
+
+
+def preset_line(rows: Sequence[Row]) -> str | None:
+    """The ``evaluation preset:`` line of a report, or ``None`` when no scene records one.
+
+    :func:`collect` guarantees one config per run, not one preset: scoring some scenes again
+    with ``--scenes`` can leave a run whose scenes name different presets, or name one in
+    some scenes only. The line then says so instead of speaking for the first scene.
+    """
+    found = list(dict.fromkeys(row.preset for row in rows))
+    named = [item for item in found if item is not None]
+    if not named:
+        return None
+    if len(found) == 1:
+        return reference_line({"id": named[0][0], "sha256": named[0][1]})
+    names = ", ".join(
+        "none" if item is None else f"{item[0]} sha256 {item[1][:12]}" for item in found
+    )
+    return (
+        f"evaluation preset: mixed ({names}); the scenes of this run were not all scored "
+        "under one evaluation preset, so run `coperceive eval run` again over every scene"
+    )
 
 
 def config_note(a_id: str, a: Sequence[Row], b_id: str, b: Sequence[Row]) -> str | None:
@@ -515,10 +552,9 @@ def render_report(rows: Sequence[Row], thresholds: Sequence[float]) -> str:
     for output in outputs_of(rows):
         class_lines.extend(_class_lines(list(output), _of_output(rows, output), thresholds))
     class_lines.extend(_class_lines([AGGREGATE_LABEL, ""], rows, thresholds))
-    protocol = f"protocol: {protocol_label(rows)}\n\n"
-    return (
-        protocol + main + "\n" + _table(labelled(_class_header(thresholds), criterion), class_lines)
-    )
+    preset = preset_line(rows)
+    head = f"protocol: {protocol_label(rows)}\n" + (f"{preset}\n" if preset else "") + "\n"
+    return head + main + "\n" + _table(labelled(_class_header(thresholds), criterion), class_lines)
 
 
 def overlap_tag(criterion: object) -> str:

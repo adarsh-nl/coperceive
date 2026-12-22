@@ -1,0 +1,308 @@
+# SPDX-License-Identifier: Apache-2.0
+# Built-in evaluation presets (docs/adr/0025-evaluation-presets.md, docs/eval.md).
+#
+# A preset is locked: its hash is the SHA-256 of the canonical JSON of {id, config,
+# requirements}, and tests/test_eval_presets.py pins every hash. To change a value of `config`
+# or `requirements`, add a new preset with the next version in its id; never edit a shipped one.
+# `title`, `summary`, `sources` and `deviations` are not hashed and may be corrected.
+#
+# `config` states every key of the evaluation config (docs/spec/predictions.md, Evaluation
+# config). `requirements` are declared, not checked by the evaluator; null means "not declared".
+# Their values are labels, hashed and so locked: a later check maps a run's metadata onto them
+# and never renames them. What happens to the hashes when the evaluation config gains a key is
+# a rule of docs/adr/0025-evaluation-presets.md (Consequences).
+# `sources` gives, for every config key and every declared requirement, a `source` (a file of
+# this repository with a section or symbol, or a paper section the docs already cite), an
+# `unverified` note that says what would settle the value, or both.
+format: coperceive-eval-presets
+format_version: 1
+
+# YAML anchors only: the loader reads nothing from `shared`.
+shared:
+  default_config_sources: &default_config_sources
+    criterion:
+      source: "coperceive/evaluation/config.py::DEFAULT_CONFIG. IoU on the x-y plane as in the OPV2V paper (arXiv:2109.07644, Sec. V-B), cited in docs/eval-spec.md B.1."
+    thresholds:
+      source: "coperceive/evaluation/config.py::DEFAULT_CONFIG. AP at IoU 0.5 and 0.7 as in the OPV2V paper (arXiv:2109.07644, Sec. V-B, Table IV) and the V2X-ViT paper (arXiv:2203.10638, Sec. 4.2), cited in docs/eval-spec.md B.1 and B.2."
+    display_threshold:
+      source: "coperceive/evaluation/config.py::DEFAULT_CONFIG. Coperceive's own choice of the threshold that stored statuses use; it enters no AP."
+    class_thresholds:
+      source: "coperceive/evaluation/config.py::DEFAULT_CONFIG: no class has its own thresholds."
+    ignore_gt_visibility_below:
+      source: "coperceive/evaluation/config.py::DEFAULT_CONFIG: no ground truth is ignored for low visibility."
+    max_range_m:
+      source: "coperceive/evaluation/config.py::DEFAULT_CONFIG: no range limit (docs/eval-spec.md C.1, row 4)."
+    score_threshold:
+      source: "coperceive/evaluation/config.py::DEFAULT_CONFIG. Coperceive's own operating point (docs/release/griffin-eval.yaml calls it the viewer default); it enters no AP and no outside source is claimed."
+    gt_class_map:
+      source: "coperceive/evaluation/config.py::EvalConfig: no ground-truth class is renamed."
+    ranking_scope:
+      source: "coperceive/evaluation/config.py::EvalConfig. OpenCOOD's default per-frame sort, docs/eval-spec.md A.5 and docs/notes/opencood-ap-behaviour.md section 1."
+      unverified: "Whether Coperceive's frame order is the order of OpenCOOD's test loader (docs/eval-spec.md A.5). A side-by-side run of OpenCOOD's own evaluation on the same detections would settle it."
+    gt_scope:
+      source: "coperceive/evaluation/config.py::EvalConfig. Targets hit by a LiDAR point from any connected agent: OPV2V paper (arXiv:2109.07644, Sec. V-B) and V2X-ViT paper (arXiv:2203.10638, Sec. 4.2), cited in docs/eval-spec.md A.4."
+      unverified: "That the targets are the union of the connected agents' own annotations is Coperceive's reading (docs/eval-spec.md A.4). Neither paper states it; the papers' evaluation code would settle it."
+    comm_range_m:
+      source: "coperceive/evaluation/config.py::EvalConfig. 70 m broadcast range: OPV2V paper (arXiv:2109.07644, Sec. V-B) and V2X-ViT paper (arXiv:2203.10638, Sec. 4.2), cited in docs/eval-spec.md A.4."
+  legacy_scope_source: &legacy_scope_source
+    source: "coperceive/evaluation/config.py::LEGACY_PROTOCOL; docs/eval.md, Reproduce v0.1.1 numbers."
+  unused_comm_range_source: &unused_comm_range_source
+    source: "coperceive/evaluation/config.py::EvalConfig (the default). It has no effect under gt_scope ego_only."
+  griffin_config_sources: &griffin_config_sources
+    <<: *default_config_sources
+    criterion:
+      source: "docs/models.md, Expected mAP per evaluation config: the IoU columns."
+    thresholds:
+      source: "docs/models.md, Expected mAP per evaluation config: the column headed 0.5 / 0.7."
+    display_threshold:
+      source: "coperceive/evaluation/config.py::DEFAULT_CONFIG; docs/release/griffin-eval.yaml sets only max_range_m and score_threshold."
+    max_range_m:
+      source: "docs/release/griffin-eval.yaml; docs/models.md, Expected mAP per evaluation config (within 50 m range)."
+    score_threshold:
+      source: "docs/release/griffin-eval.yaml; docs/models.md, Expected mAP per evaluation config (operating point score threshold 0.40)."
+    ranking_scope:
+      source: "Inferred, not stated. docs/models.md, Reference paths, keeps the documented runs under a folder whose name ends in 20261020; if that is their date, they predate 2026-11-16, before which pooled ranking was the only rule (docs/eval-spec.md A.2). The page gives no run or scoring date."
+      unverified: "No repository file states this value. It was checked once outside the repository: on 2026-12-21 the stored boxes of the four documented runs were scored again under the four Griffin presets, and every scene's stored metrics and the documented table were reproduced. The pull request that added the presets records the check."
+    gt_scope:
+      source: "Inferred, not stated. docs/models.md, Reference paths, keeps the documented runs under a folder whose name ends in 20261020; if that is their date, they predate 2026-11-16, before which each output was scored against its own agent's ground truth (docs/eval-spec.md A.2). The page gives no run or scoring date."
+      unverified: "No repository file states this value. It was checked once outside the repository: on 2026-12-21 the stored boxes of the four documented runs were scored again under the four Griffin presets, and every scene's stored metrics and the documented table were reproduced. The pull request that added the presets records the check."
+    comm_range_m: *unused_comm_range_source
+  griffin_centre_sources: &griffin_centre_sources
+    <<: *griffin_config_sources
+    criterion:
+      source: "docs/models.md, Expected mAP per evaluation config: the Centre columns."
+    thresholds:
+      source: "docs/models.md, Expected mAP per evaluation config: the column headed 4 / 2 / 1 / 0.5 m."
+    display_threshold:
+      source: "2 m is the one centre distance nuScenes uses for its true-positive errors (nuScenes paper, arXiv:1903.11027, Sec. 3.1, cited in docs/eval-spec.md B.7). It enters no AP."
+      unverified: "No file in this repository states the display threshold of the documented runs. Read outside the repository on 2026-12-21: the config stored with the documented centre runs says 2.0. The pull request that added the presets records it."
+  griffin_class_map_source: &griffin_class_map_source
+    source: "docs/eval.md, Class vocabulary; docs/adr/0010-eval-predictions.md (gt_class_map). The Griffin toolkit maps the same classes in code."
+  griffin_requirement_sources: &griffin_requirement_sources
+    dataset:
+      source: "docs/models.md, Reproducing the Griffin numbers."
+    split:
+      source: "docs/models.md, Reproducing the Griffin numbers: the val split, 10 scenes, 1,490 frames."
+    classes:
+      source: "plugins/griffin/coperceive_griffin_model/model.yaml: categories of every model."
+    noise:
+      source: "docs/models.md, Slurm execution commands: the documented runs pass no --perturb."
+    min_prediction_score:
+      source: "docs/models.md, Expected mAP per evaluation config (minimum prediction score 0.05); plugins/griffin/coperceive_griffin_model/model.yaml, option min_score."
+  griffin_requirements: &griffin_requirements
+    dataset: griffin-25m
+    split: val
+    classes: [car, bicycle, pedestrian]
+    noise: none
+    min_prediction_score: 0.05
+
+presets:
+  - id: coperceive-default-v1
+    title: Coperceive default
+    summary: >-
+      The rules `coperceive eval run` applies when no config is given: BEV IoU at 0.5 and 0.7,
+      per-frame ranking, and a fused output scored against the boxes of every connected agent
+      within 70 m.
+    approximates: null
+    config:
+      criterion: iou_bev
+      thresholds: [0.5, 0.7]
+      display_threshold: 0.5
+      class_thresholds: {}
+      ignore_gt_visibility_below: null
+      max_range_m: null
+      score_threshold: 0.3
+      gt_class_map: {}
+      ranking_scope: per_frame
+      gt_scope: connected_union
+      comm_range_m: 70.0
+    requirements: {dataset: null, split: null, classes: null, noise: null, min_prediction_score: null}
+    sources:
+      config: *default_config_sources
+      requirements: {}
+    deviations: []
+
+  - id: coperceive-legacy-v1
+    title: Coperceive legacy protocol (the rules of v0.1.1)
+    summary: >-
+      The default thresholds under the protocol of v0.1.1 and earlier: one pooled ranking, and
+      every output scored against its own agent's ground truth. It restores the protocol, not
+      every v0.1.1 number (docs/eval.md, Reproduce v0.1.1 numbers).
+    approximates: null
+    config:
+      criterion: iou_bev
+      thresholds: [0.5, 0.7]
+      display_threshold: 0.5
+      class_thresholds: {}
+      ignore_gt_visibility_below: null
+      max_range_m: null
+      score_threshold: 0.3
+      gt_class_map: {}
+      ranking_scope: pooled
+      gt_scope: ego_only
+      comm_range_m: 70.0
+    requirements: {dataset: null, split: null, classes: null, noise: null, min_prediction_score: null}
+    sources:
+      config:
+        <<: *default_config_sources
+        ranking_scope: *legacy_scope_source
+        gt_scope: *legacy_scope_source
+        comm_range_m: *unused_comm_range_source
+      requirements: {}
+    deviations: []
+
+  - id: griffin-25m-acceptance-iou-v1
+    title: Griffin-25m acceptance table, BEV IoU, classes as labelled
+    summary: >-
+      The rule set of the "IoU unmapped" column of the Griffin acceptance table in
+      docs/models.md: BEV IoU at 0.5 and 0.7 within 50 m, operating point 0.4, pooled ranking,
+      own-agent ground truth. It is Coperceive's own table, not the Griffin paper's protocol.
+    approximates: null
+    config:
+      criterion: iou_bev
+      thresholds: [0.5, 0.7]
+      display_threshold: 0.5
+      class_thresholds: {}
+      ignore_gt_visibility_below: null
+      max_range_m: 50.0
+      score_threshold: 0.4
+      gt_class_map: {}
+      ranking_scope: pooled
+      gt_scope: ego_only
+      comm_range_m: 70.0
+    requirements: *griffin_requirements
+    sources:
+      config: *griffin_config_sources
+      requirements: *griffin_requirement_sources
+    deviations: []
+
+  - id: griffin-25m-acceptance-iou-mapped-v1
+    title: Griffin-25m acceptance table, BEV IoU, ground-truth classes mapped
+    summary: >-
+      The "IoU mapped" column of the Griffin acceptance table in docs/models.md: as
+      griffin-25m-acceptance-iou-v1, with truck and bus ground truth counted as car and
+      motorcycle as bicycle.
+    approximates: null
+    config:
+      criterion: iou_bev
+      thresholds: [0.5, 0.7]
+      display_threshold: 0.5
+      class_thresholds: {}
+      ignore_gt_visibility_below: null
+      max_range_m: 50.0
+      score_threshold: 0.4
+      gt_class_map: {truck: car, bus: car, motorcycle: bicycle}
+      ranking_scope: pooled
+      gt_scope: ego_only
+      comm_range_m: 70.0
+    requirements: *griffin_requirements
+    sources:
+      config:
+        <<: *griffin_config_sources
+        gt_class_map: *griffin_class_map_source
+      requirements: *griffin_requirement_sources
+    deviations: []
+
+  - id: griffin-25m-acceptance-centre-v1
+    title: Griffin-25m acceptance table, centre distance, classes as labelled
+    summary: >-
+      The "Centre unmapped" column of the Griffin acceptance table in docs/models.md: one AP
+      per centre distance of 4, 2, 1 and 0.5 m within 50 m, operating point 0.4, pooled
+      ranking, own-agent ground truth. It is not the Griffin toolkit's nuScenes-style mAP.
+    approximates: null
+    config:
+      criterion: centre
+      thresholds: [4.0, 2.0, 1.0, 0.5]
+      display_threshold: 2.0
+      class_thresholds: {}
+      ignore_gt_visibility_below: null
+      max_range_m: 50.0
+      score_threshold: 0.4
+      gt_class_map: {}
+      ranking_scope: pooled
+      gt_scope: ego_only
+      comm_range_m: 70.0
+    requirements: *griffin_requirements
+    sources:
+      config: *griffin_centre_sources
+      requirements: *griffin_requirement_sources
+    deviations: []
+
+  - id: griffin-25m-acceptance-centre-mapped-v1
+    title: Griffin-25m acceptance table, centre distance, ground-truth classes mapped
+    summary: >-
+      The "Centre mapped" column of the Griffin acceptance table in docs/models.md: as
+      griffin-25m-acceptance-centre-v1, with truck and bus ground truth counted as car and
+      motorcycle as bicycle.
+    approximates: null
+    config:
+      criterion: centre
+      thresholds: [4.0, 2.0, 1.0, 0.5]
+      display_threshold: 2.0
+      class_thresholds: {}
+      ignore_gt_visibility_below: null
+      max_range_m: 50.0
+      score_threshold: 0.4
+      gt_class_map: {truck: car, bus: car, motorcycle: bicycle}
+      ranking_scope: pooled
+      gt_scope: ego_only
+      comm_range_m: 70.0
+    requirements: *griffin_requirements
+    sources:
+      config:
+        <<: *griffin_centre_sources
+        gt_class_map: *griffin_class_map_source
+      requirements: *griffin_requirement_sources
+    deviations: []
+
+  - id: opencood-style-v1
+    title: OpenCOOD-style thresholds (BEV IoU 0.3, 0.5 and 0.7)
+    summary: >-
+      The default protocol with OpenCOOD's three IoU thresholds, for runs on OPV2V and V2XSet.
+      `eval compare` refuses to set a run scored under it beside a run scored at 0.5 and 0.7
+      only: the threshold lists differ.
+    approximates: "OpenCOOD's default evaluation at commit 31ba160, as docs/notes/opencood-ap-behaviour.md describes it."
+    config:
+      criterion: iou_bev
+      thresholds: [0.3, 0.5, 0.7]
+      display_threshold: 0.5
+      class_thresholds: {}
+      ignore_gt_visibility_below: null
+      max_range_m: null
+      score_threshold: 0.3
+      gt_class_map: {}
+      ranking_scope: per_frame
+      gt_scope: connected_union
+      comm_range_m: 70.0
+    requirements:
+      dataset: null
+      split: test
+      classes: [vehicle]
+      noise: none
+      min_prediction_score: null
+    sources:
+      config:
+        <<: *default_config_sources
+        criterion:
+          source: "docs/notes/opencood-ap-behaviour.md section 3: IoU of the two bird's-eye-view footprints, not 3D IoU."
+        thresholds:
+          source: "docs/notes/opencood-ap-behaviour.md section 1: one result store per IoU threshold 0.3, 0.5 and 0.7."
+      requirements:
+        split:
+          source: "docs/eval-spec.md B.1 and B.2: the OPV2V and V2X-ViT papers report on the test splits."
+        classes:
+          source: "docs/models/opencood.md, How the input is built: fused rows have category vehicle; coperceive/adapters/builtin/opv2v.yaml writes the same category."
+        noise:
+          source: "docs/design/opencood-zoo.md, evaluation noise, option B; docs/models/opencood.md, How the input is built: evaluation is noise-free."
+    deviations:
+      - "Range. The OPV2V and V2X-ViT papers evaluate x in [-140, 140] m and y in [-40, 40] m around the ego. The evaluation config has a radius only (max_range_m), so no range is applied (docs/eval-spec.md C.1, row 4)."
+      - "Frame order. Under per-frame ranking the AP depends on the order of the frames, and whether Coperceive's order is that of OpenCOOD's test loader is unverified (docs/eval-spec.md A.5)."
+      - "Ground truth. The connected union is Coperceive's reading of the papers' target rule (docs/eval-spec.md A.4), not a rule either paper states."
+      - "Predictions. The boxes scored are what the checkpoint keeps after its own score threshold (docs/models/opencood.md, How the input is built); the preset does not fix that threshold."
+      - "Equal scores. Coperceive takes equal scores in the row order of boxes.parquet; OpenCOOD's code leaves the order of equal-score detections undefined (docs/eval-spec.md C.1, row 8; docs/notes/opencood-ap-behaviour.md, Open points 1). With tied scores the same detections can give another AP."
+      - "IoU at a threshold. A pair whose IoU equals the threshold passes here (docs/eval-spec.md A.4, rule 3). OpenCOOD compares a 32-bit IoU with the threshold, so such a pair can land on either side there; the note calls the effect negligible (docs/notes/opencood-ap-behaviour.md, Open points 2)."
+      - "Tilted boxes. Coperceive's footprint is the length by width rectangle at the box heading; roll and pitch are not projected. OpenCOOD takes the x-y polygon of each box's corners. Whether tilted boxes reach OpenCOOD's evaluation, and so whether the two differ, is unverified (docs/eval-spec.md C.1, row 14)."
+      - "Which rows. A fused output is the row this preset approximates. A single output is scored against its own agent's boxes, so its AP is not the No Fusion number of a table that scores No Fusion against the union; which set the papers score No Fusion against is not stated (docs/eval-spec.md C.1, row 3). The row over every output is not the AP of any model output (docs/eval-spec.md C.1, row 10)."
+      - "Noise. The preset declares noise none, and the OpenCOOD plugin evaluates every checkpoint noise-free: a wild_setting block in a checkpoint's config (delay and localisation noise) is recorded and never applied (docs/models/opencood.md, How the input is built). The numbers of a checkpoint trained with that noise are not comparable with its paper's (docs/design/opencood-zoo.md, evaluation noise, option B)."
+      - "No published number is claimed for any run scored under this preset (docs/models/opencood.md, Evaluate)."
+      - "What this list covers. The differences this repository documents for AP: docs/eval-spec.md A.4, A.5 and C.1 (rows 2, 3, 4, 8, 10 and 14), docs/notes/opencood-ap-behaviour.md (Open points 1 and 2) and the plugin's pages. It is not a full comparison with OpenCOOD: the note did not read OpenCOOD's post-processing, range limits, ground-truth selection or late-fusion merge (Open points 5 and 6), and its edge cases of a test set without ground truth and of zero-area boxes (Open points 3 and 4) are left out. Precision, recall and the cooperative counts have no OpenCOOD counterpart (docs/eval-spec.md C.1, row 11)."
