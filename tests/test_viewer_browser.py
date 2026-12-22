@@ -2282,6 +2282,127 @@ def test_a_noise_free_run_of_a_noisy_checkpoint_says_so(
         page.close()
 
 
+def _pose_chart_x(session: _Session, name: str, sample: int, samples: int) -> tuple[float, float]:
+    """The viewport point on a "Pose over time" chart that stands for one sample (the time
+    axis runs from the first sample to the last across the plot's width)."""
+    plot = session.page.locator(f'[role=slider][aria-label="{name}"]')
+    plot.scroll_into_view_if_needed()
+    box = plot.bounding_box()
+    assert box is not None, name
+    return box["x"] + box["width"] * sample / (samples - 1), box["y"] + box["height"] / 2
+
+
+def _has_pose(frame: dict[str, object], agent_id: str) -> bool:
+    """Whether the frame API gives that agent a pose at this sample."""
+    for agent in cast(list[dict[str, object]], frame["agents"]):
+        if agent["agent_id"] == agent_id:
+            return agent["pose"] is not None
+    return False
+
+
+def test_pose_over_time_seeks_counts_missing_poses_and_updates_ten_times_a_second(
+    session: _Session, shots: Path
+) -> None:
+    """The side panel's "Pose over time" section. On the cooperative scene: four charts for
+    the chased vehicle, the count of samples where it has no pose (read from the frame API,
+    not assumed) and each chart's text alternative. On the 30-sample scene: a click and a
+    drag on a chart seek the viewer, and with a chart focused an arrow key steps exactly one
+    sample (the viewer's own window handler must not step a second time). During 4x
+    playback a chart is redrawn at most ten times per second."""
+    page = session.page
+    frames = _frames(session, SCENE_FULL)
+    without_pose = [index for index, frame in enumerate(frames) if not _has_pose(frame, "vehicle")]
+    assert 1 < len(without_pose) < len(frames), without_pose  # the fixture has both kinds
+
+    card = page.locator(".pose-card")
+    card.scroll_into_view_if_needed()
+    assert card.locator("[role=slider]").count() == 0, "closed: no chart yet"
+    card.get_by_role("button", name="Show").click()
+    body = card.locator(".pose-body")
+    # Paused, the viewer reads every frame for its telemetry series, so the log fills.
+    session.wait_for(
+        lambda: body.get_attribute("data-loaded") == str(len(frames)), "every sample loaded"
+    )
+    charts = card.locator("[role=slider]")
+    names = [charts.nth(i).get_attribute("aria-label") for i in range(charts.count())]
+    assert names == ["Roll over time", "Pitch over time", "Yaw over time", "Speed over time"]
+    assert card.locator("#pose-agent").inner_text().strip() == "Vehicle 1"
+    assert body.get_attribute("data-missing") == str(len(without_pose))
+    count_text = f"{len(without_pose)} samples without a pose"
+    assert card.locator(".pose-missing").inner_text() == count_text
+    assert card.locator(".pose-loaded").inner_text() == f"All {len(frames)} samples loaded."
+    assert card.get_by_role("button", name="Load all poses").count() == 0
+    assert card.locator(".linechart-shade").count() == 0
+    yaw_text = f"Yaw: now 0.0°. Minimum 0.0°, maximum 0.0°. At 0.0 s, sample 1 of {len(frames)}."
+    assert charts.nth(2).get_attribute("aria-valuetext") == yaw_text
+    assert "nose down" in (card.locator('[title^="Pitch:"]').get_attribute("title") or "")
+    card.screenshot(path=str(shots / "pose-over-time.png"))
+
+    # The section stays open across scenes; the 30-sample scene has a pose at every sample.
+    session.choose_scene(SCENE_BARE)
+    session.wait_for(
+        lambda: body.get_attribute("data-loaded") == str(BARE_SAMPLES), "the bare scene loaded"
+    )
+    assert card.locator(".pose-missing").inner_text() == "No samples without a pose"
+    speed = card.locator('[role=slider][aria-label="Speed over time"]')
+
+    # Click-to-seek: the point for sample 20 seeks the viewer there and pauses nothing new.
+    page.mouse.click(*_pose_chart_x(session, "Speed over time", 20, BARE_SAMPLES))
+    session.wait_for(lambda: session.slider("aria-valuenow") == 20, "the click to seek")
+    session.wait_status(f"{SCENE_BARE} at 2000000 µs")
+    session.wait_for(lambda: speed.get_attribute("aria-valuenow") == "20", "the chart cursor")
+    speed_text = "Speed: now 10.0 m/s. Minimum 10.0 m/s, maximum 10.0 m/s."
+    assert speed.get_attribute("aria-valuetext") == f"{speed_text} At 2.0 s, sample 21 of 30."
+
+    # Drag: press on sample 5, release on sample 12.
+    page.mouse.move(*_pose_chart_x(session, "Roll over time", 5, BARE_SAMPLES))
+    page.mouse.down()
+    session.wait_for(lambda: session.slider("aria-valuenow") == 5, "the press to seek")
+    page.mouse.move(*_pose_chart_x(session, "Roll over time", 12, BARE_SAMPLES), steps=6)
+    page.mouse.up()
+    session.wait_for(lambda: session.slider("aria-valuenow") == 12, "the drag to seek")
+
+    # Keyboard: with a chart focused, one arrow key is one sample.
+    pitch = card.locator('[role=slider][aria-label="Pitch over time"]')
+    pitch.focus()
+    assert page.evaluate("document.activeElement.getAttribute('aria-label')") == "Pitch over time"
+    page.keyboard.press("ArrowRight")
+    session.wait_for(lambda: session.slider("aria-valuenow") == 13, "one step forward")
+    page.wait_for_timeout(250)
+    assert session.slider("aria-valuenow") == 13, "the window key handler did not step again"
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.press("ArrowLeft")
+    session.wait_for(lambda: session.slider("aria-valuenow") == 11, "two steps back")
+    page.wait_for_timeout(250)
+    assert session.slider("aria-valuenow") == 11
+    session.wait_for(lambda: pitch.get_attribute("aria-valuenow") == "11", "the chart to follow")
+    assert page.locator("button[aria-label=Play]").count() == 1  # seeking never starts playback
+
+    # Playback at 4x moves 40 samples a second; a chart may redraw at most 10 times a second.
+    page.evaluate(
+        """() => {
+            const chart = document.querySelector('[role=slider][aria-label="Speed over time"]');
+            window.__poseChartUpdates = 0;
+            new MutationObserver((records) => { window.__poseChartUpdates += records.length; })
+              .observe(chart, { attributes: true, attributeFilter: ['aria-valuenow'] });
+        }"""
+    )
+    page.locator("button[aria-label=Play]").click()
+    page.keyboard.press("]")
+    page.keyboard.press("]")
+    assert page.locator("button[aria-label='Speed 4×'][aria-pressed=true]").count() == 1
+    page.wait_for_timeout(300)
+    read = "() => [window.__poseChartUpdates, performance.now()]"
+    first = cast(list[float], page.evaluate(read))
+    page.wait_for_timeout(1200)
+    second = cast(list[float], page.evaluate(read))
+    page.locator("button[aria-label=Pause]").click()
+    updates = second[0] - first[0]
+    elapsed_ms = second[1] - first[1]
+    assert updates >= 3, (updates, elapsed_ms)  # it does follow playback
+    assert updates <= elapsed_ms / 100 + 1, (updates, elapsed_ms)
+
+
 # Measure tool. Its own scene and server: two tracked boxes that move, a box without a
 # track id and two lidar points, at world positions whose distances are exact to two
 # decimals. Every number below is made up for the fixture.

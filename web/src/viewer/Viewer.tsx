@@ -41,6 +41,7 @@ import { MEASURE_HINT_ID, MeasurePanel, MeasureStageNote } from "./MeasurePanel"
 import { createMeasureLayer, type MeasureLayer } from "./measureLayer";
 import { pickScene } from "./scenePick";
 import { MEASURE_IDLE, useMeasure, type MeasureHandlers } from "./useMeasure";
+import PoseInspector from "./PoseInspector";
 import { Inspector, Radar, SceneCard } from "./SidePanel";
 import ExportDialog from "./ExportDialog";
 import {
@@ -5783,6 +5784,18 @@ export default function Viewer({
                 focus={focusAgent}
                 open={appearance.radarOpen}
                 onToggle={() => setAppearance((current) => ({ ...current, radarOpen: !current.radarOpen }))}
+              />
+              <PoseInspector
+                summary={summary && summary.scene_id === sceneId ? summary : null}
+                index={Math.min(frameIndex, last)}
+                log={poseLog}
+                cache={cacheRef}
+                token={effectiveToken}
+                onIndex={(index) => {
+                  releaseStall();
+                  setPlaying(false);
+                  setFrameIndex(index);
+                }}
               />
               <details className="side-fold">
                 <summary>Telemetry</summary>

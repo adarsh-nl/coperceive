@@ -27,6 +27,10 @@ Both changed in v0.1.3.
 
 The details are in [Viewer](../viewer.md).
 
+## Pose over time
+
+In the right panel, choose **Show** beside **Pose over time** to chart one agent's roll, pitch, yaw and speed over the whole scene. Click or drag on a chart to go to that time. Ticks on a chart's axis mark samples where the agent has no pose, and hatched parts are not loaded yet. Units, axes and signs are in [Viewer: Pose over time](../viewer.md#pose-over-time).
+
 ## Measure a distance
 
 Press `M`, or **Measure** in the top bar, then click two boxes or lidar points. The Measure card in the right panel shows the 3D distance, the ground distance and the height difference, in metres in the scene's world frame. `Esc` clears the measurement. With the keyboard, `Tab` steps through the boxes in view and `Enter` picks one. See [Measure](../viewer.md#measure) for what each number means and what happens when the time changes.
