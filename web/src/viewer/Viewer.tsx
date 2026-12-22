@@ -37,6 +37,10 @@ import {
 import { createImagePlane, disposeImageTextures, FRUSTUM_DEPTH, FRUSTUM_TEXTURE, textureForBitmap } from "./frustumImages";
 import { boxCenter, followPick, type PickRecord } from "./inspect";
 import { pickFromObject, syncFrustumPicks, syncPicks } from "./picks";
+import { MEASURE_HINT_ID, MeasurePanel, MeasureStageNote } from "./MeasurePanel";
+import { createMeasureLayer, type MeasureLayer } from "./measureLayer";
+import { pickScene } from "./scenePick";
+import { MEASURE_IDLE, useMeasure, type MeasureHandlers } from "./useMeasure";
 import PoseInspector from "./PoseInspector";
 import { Inspector, Radar, SceneCard } from "./SidePanel";
 import ExportDialog from "./ExportDialog";
@@ -206,6 +210,8 @@ type Stage = {
   highlight: THREE.Mesh;
   /** The selected object's name, drawn above its box. */
   pickTag: CSS2DObject;
+  /** The measure tool's line, end markers and Tab outline. */
+  measure: MeasureLayer;
   /** Prediction wires per status (and per run in compare mode), ADR 0010. */
   predictions: THREE.Group;
   /** Invisible pick meshes for the drawn prediction rows. */
@@ -837,6 +843,8 @@ async function drawFrame(
     cursor += sweep.xyz.length;
   }
   replaceColored(stage.points.geometry, positions, colors);
+  // Which agent's sweep each run of merged points came from, for the measure tool's point ends.
+  stage.points.userData.sweeps = activeSensors.map((sensor, i) => ({ agentId: sensor.agent_id, points: sweeps[i]!.xyz.length / 3 }));
   stage.points.visible = positions.length > 0;
   stage.shownTimes.points = frame.time_us;
   // From here on this frame is the one on screen; anything that redraws boxes from
@@ -1890,6 +1898,9 @@ export default function Viewer({
   const agentInks = useMemo(() => agentColors(summary?.agents ?? []), [summary]);
   // The legend names each agent in palette-slot order; past the eighth they share the fallback grey.
   const legendAgents = useMemo(() => agentOrder(summary?.agents ?? []), [summary]);
+  const measureAgentIds = useMemo(() => legendAgents.map((agent) => agent.agent_id), [legendAgents]);
+  const measureHandlers = useRef<MeasureHandlers>(MEASURE_IDLE);
+  const measure = useMeasure({ stageRef, canvasRef, handlersRef: measureHandlers, enabled: !poster, frame: cameraFrame, sceneId: summary?.scene_id ?? "", agentIds: measureAgentIds });
   // Predictions (ADR 0010). Fetched state is keyed by scene and run, so a change of either reads as "not loaded"
   // without a reset; nothing here persists except `appearance.predictionScore`.
   const [runList, setRunList] = useState<{ sceneId: string; runs: RunInfo[]; note: string } | null>(null);
@@ -2627,6 +2638,8 @@ export default function Viewer({
     const leaderLines = new Map<string, THREE.Line>();
     const labelNodes = new Map<string, CSS2DObject>();
     scene.add(grid, mapLines, points, boxes, egoBoxes, otherBoxes, dimmedBoxes, predictions, solids, frustums, images, picks, predictionPicks, frustumPicks, highlight, agents, trails, leaders, labels);
+    const measureLayer = createMeasureLayer();
+    scene.add(measureLayer.group);
     const clock = new THREE.Clock();
     let frameId = 0;
     let sizedWidth = 0;
@@ -2763,34 +2776,29 @@ export default function Viewer({
       if (rect.width <= 0 || rect.height <= 0) {
         return;
       }
+      // The one ray-caster and the one pick: selecting and measuring both use this hit.
       const raycaster = new THREE.Raycaster();
-      raycaster.setFromCamera(
-        new THREE.Vector2(
-          ((event.clientX - rect.left) / rect.width) * 2 - 1,
-          -((event.clientY - rect.top) / rect.height) * 2 + 1,
-        ),
-        camera,
-      );
-      const boxHit = raycaster.intersectObjects([...picks.children, ...predictionPicks.children], false)[0];
-      const frustumHit = raycaster.intersectObjects(frustumPicks.children, false)[0];
-      if (boxHit && (!frustumHit || boxHit.distance <= frustumHit.distance)) {
-        const evalHit: unknown = boxHit.object.userData.evalPick;
-        if (evalHit && typeof evalHit === "object") {
-          onPickRef.current(null);
-          onEvalPickRef.current(evalHit as EvalPick);
-          return;
-        }
-        onEvalPickRef.current(null);
-        onPickRef.current(pickFromObject(boxHit.object));
+      const measuring = measureHandlers.current.measuring();
+      const hit = pickScene(raycaster, camera, rect, event.clientX, event.clientY, {
+        boxes: [...picks.children, ...predictionPicks.children],
+        frustums: measuring ? [] : frustumPicks.children,
+        points: measuring ? points : null,
+      });
+      if (measuring) {
+        measureHandlers.current.onHit(hit);
         return;
       }
-      const cameraKeyHit = frustumHit?.object.userData.cameraKey;
-      if (frustumHit && typeof cameraKeyHit === "string") {
-        onFrustumRef.current(cameraKeyHit);
+      if (hit?.kind === "prediction") {
+        onPickRef.current(null);
+        onEvalPickRef.current(hit.evalPick);
         return;
       }
-      onPickRef.current(null);
+      if (hit?.kind === "frustum") {
+        onFrustumRef.current(hit.cameraKey);
+        return;
+      }
       onEvalPickRef.current(null);
+      onPickRef.current(hit?.kind === "box" ? hit.pick : null);
     };
     canvas.addEventListener("pointerdown", onPointerDown);
     canvas.addEventListener("pointerup", onPointerUp);
@@ -2881,6 +2889,7 @@ export default function Viewer({
       imagePlanes,
       highlight,
       pickTag,
+      measure: measureLayer,
       predictions,
       predictionPicks,
       dimmedBoxes,
@@ -2945,6 +2954,7 @@ export default function Viewer({
       window.cancelAnimationFrame(frameId);
       controls.dispose();
       bloom.dispose();
+      measureLayer.dispose();
       labelRenderer.domElement.remove();
       grid.geometry.dispose();
       if (grid.material instanceof THREE.Material) {
@@ -2977,6 +2987,9 @@ export default function Viewer({
       if (event.metaKey || event.ctrlKey || event.altKey) {
         return;
       }
+      if (measureHandlers.current.onKey(event)) {
+        return; // M, or Tab and Enter on the canvas while measuring
+      }
       if (event.key === " ") {
         event.preventDefault();
         handleTogglePlayRef.current();
@@ -2996,6 +3009,8 @@ export default function Viewer({
         if (isFullScreenRef.current) {
           event.preventDefault();
           setIsFullScreen(false);
+        } else if (measureHandlers.current.onEscape()) {
+          event.preventDefault(); // a measurement clears, then measure mode ends, before the split camera closes
         } else {
           setAppearance((current) => (current.splitCamera === null ? current : { ...current, splitCamera: null }));
         }
@@ -3650,6 +3665,7 @@ export default function Viewer({
       const boxes = body.boxes.filter((box) => boxShown(box, hidden, appearance)).length;
       const frustums = body.frustums.filter((frustum) => appearance.frustums && !hidden[frustum.agent_id]).length;
       setCameraFrame(body);
+      measureHandlers.current.onSample(body.time_us); // in the same render as the frame it belongs to
       setStatus(
         `${summary.scene_id} at ${time} µs. ${shown} points, ${boxes} boxes, ${frustums} frustums. ${mapNote}${holdNote(modeRef.current, body, types, cameraKeyRef.current, poseLogRef.current, agentLabels(summary))}`,
       );
@@ -5128,6 +5144,16 @@ export default function Viewer({
       >
         {isFullScreen ? "Exit Full Screen" : "Full Screen"}
       </button>
+      <button
+        type="button"
+        className="ghost measure-toggle"
+        aria-pressed={measure.state.active}
+        aria-keyshortcuts="M"
+        title={measure.state.active ? "Stop measuring and clear the measurement (M)" : "Measure a distance between two points (M)"}
+        onClick={measure.toggle}
+      >
+        Measure
+      </button>
       <button type="button" className="ghost" onClick={() => setExportOpen(true)} disabled={!summary}>
         Export
       </button>
@@ -5501,9 +5527,10 @@ export default function Viewer({
       <div className="viewport">
         <canvas
           ref={canvasRef}
-          className="viewer-canvas"
+          className={measure.state.active ? "viewer-canvas measuring" : "viewer-canvas"}
           tabIndex={0}
           aria-label="Scene view. Click here, then use Space to play and 1 through 5 for viewpoints."
+          aria-describedby={measure.state.active ? MEASURE_HINT_ID : undefined}
           onPointerDown={() => canvasRef.current?.focus()}
         />
         <div className="label-host" />
@@ -5606,6 +5633,7 @@ export default function Viewer({
                 ))}
               </ul>
             ) : null}
+            {isFullScreen && measure.state.active ? <MeasureStageNote state={measure.state} view={measure.view} /> : null}
             </div>
             <div
               className="glass legend"
@@ -5859,6 +5887,15 @@ export default function Viewer({
                   setEvalPick(null);
                 }}
               />
+              {measure.state.active ? (
+                <MeasurePanel
+                  state={measure.state}
+                  view={measure.view}
+                  names={agentNames}
+                  worldFrame={summary?.world_frame ?? ""}
+                  onClear={measure.clear}
+                />
+              ) : null}
               <Radar
                 frame={cameraFrame}
                 pick={pick}
