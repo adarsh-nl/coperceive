@@ -599,10 +599,15 @@ def test_eval_run_with_a_preset_records_it_beside_the_config(
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == "evaluated 1 skipped 0 errors 0"
     assert f"evaluation preset: {GRIFFIN_PRESET} (sha256 {preset['sha256']})" in lines
-    note = next(line for line in lines if line.startswith("note: "))
-    assert "dataset griffin-25m" in note and "split val" in note and "does not check" in note
+    # Each declared requirement is reported with what run.json records about it; the earlier
+    # note that they were declared and not checked is gone.
+    assert not any(line.startswith("note: ") for line in lines)
+    dataset = "run.json has no field that names the dataset"
+    assert f"requirement dataset griffin-25m: not reported ({dataset})" in lines
+    assert sum(line.startswith("requirement ") for line in lines) == 5
     main(["eval", "run", "second", "--root", str(root), "--config", str(by_hand_config)])
-    assert "evaluation preset" not in capsys.readouterr().out
+    by_hand_out = capsys.readouterr().out
+    assert "evaluation preset" not in by_hand_out and "requirement " not in by_hand_out
 
     with_preset, by_hand = _scene_metrics(root, "synthetic"), _scene_metrics(root, "second")
     assert with_preset["preset"] == reference
@@ -615,6 +620,9 @@ def test_eval_run_with_a_preset_records_it_beside_the_config(
     record, by_hand_record = _evaluation(root, "synthetic"), _evaluation(root, "second")
     assert record["preset"] == reference
     assert "preset" in by_hand_record and by_hand_record["preset"] is None
+    # The requirement results sit beside the preset, and only there.
+    assert len(record["preset_requirements"]) == 5
+    assert "preset_requirements" not in by_hand_record
     assert record["config_sha256"] == by_hand_record["config_sha256"] == preset["config_sha256"]
     canonical = json.dumps(with_preset["config"], sort_keys=True, separators=(",", ":"))
     assert record["config_sha256"] == hashlib.sha256(canonical.encode()).hexdigest()
@@ -766,3 +774,171 @@ def test_a_preset_wins_over_the_protocol_recorded_in_run_json(
     assert metrics["config"] == _shown(capsys, DEFAULT_PRESET)["config"]
     assert metrics["config"]["ranking_scope"] == "per_frame"
     assert metrics["preset"]["id"] == DEFAULT_PRESET
+
+
+# --- an evaluation preset's requirements against run.json (docs/eval.md) -----------------------
+
+REQUIREMENT_NAMES = ["dataset", "split", "classes", "noise", "min_prediction_score"]
+
+
+def _edit_run_json(root: Path, run_id: str, **changes: object) -> None:
+    path = root / "predictions" / run_id / "run.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document.update(changes)
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+def _results(root: Path, run_id: str) -> dict[str, str]:
+    record = _evaluation(root, run_id)
+    assert [item["requirement"] for item in record["preset_requirements"]] == REQUIREMENT_NAMES
+    return {item["requirement"]: item["result"] for item in record["preset_requirements"]}
+
+
+def test_eval_run_reports_each_requirement_as_matches_contradicts_or_not_reported(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run that contradicts its preset is scored with a warning; a run that records what
+    the preset declares matches; what run.json does not record is "not reported"."""
+    root = _two_runs(tmp_path)
+    capsys.readouterr()
+
+    # `synthetic`: imported boxes, so no provenance, and classes the preset does not declare.
+    main(["eval", "run", "synthetic", "--root", str(root), "--preset", GRIFFIN_PRESET])
+    lines = capsys.readouterr().out.splitlines()
+    reference = next(i for i, line in enumerate(lines) if line.startswith("evaluation preset: "))
+    reported = lines[reference + 1 : reference + 6]
+    assert [line.split(":")[0] for line in reported] == [
+        "requirement dataset griffin-25m",
+        "requirement split val",
+        "requirement classes car/bicycle/pedestrian",
+        "requirement noise none",
+        "requirement min prediction score 0.05",
+    ]
+    assert reported[2].startswith(
+        "requirement classes car/bicycle/pedestrian: contradicts (run.json categories: "
+    )
+    warning = lines[reference + 6]
+    assert warning.startswith("warning: run 'synthetic' contradicts 1 requirement of ")
+    assert f"evaluation preset '{GRIFFIN_PRESET}' (classes)" in warning
+    strict = f"`coperceive eval run --preset {GRIFFIN_PRESET} --strict-requirements`"
+    assert warning.endswith(f"; {strict} makes this an error.")
+    assert len(lines) == reference + 7
+    assert _results(root, "synthetic") == {
+        "dataset": "not reported",
+        "split": "not reported",
+        "classes": "contradicts",
+        "noise": "not reported",
+        "min_prediction_score": "not reported",
+    }
+    record = _evaluation(root, "synthetic")
+    assert record["status"] == "ok" and record["preset"]["id"] == GRIFFIN_PRESET
+    classes = record["preset_requirements"][2]
+    assert classes["declared"] == ["car", "bicycle", "pedestrian"]
+    assert classes["recorded"] == list(read_run_meta(root / "predictions", "synthetic").categories)
+    assert classes["detail"].startswith("run.json categories: ")
+    assert _scene_metrics(root, "synthetic")["preset"]["id"] == GRIFFIN_PRESET
+
+    # `second`: run.json records the preset's classes and a plugin's noise-free report.
+    _edit_run_json(
+        root,
+        "second",
+        categories=["pedestrian", "car", "bicycle"],
+        provenance={"eval_noise": "none"},
+    )
+    flags = ["--preset", GRIFFIN_PRESET, "--strict-requirements"]
+    main(["eval", "run", "second", "--root", str(root), *flags])
+    out = capsys.readouterr().out
+    assert "requirement classes car/bicycle/pedestrian: matches (run.json categories: " in out
+    assert "requirement noise none: matches (run.json provenance.eval_noise: none)" in out
+    assert "warning: run" not in out
+    assert _results(root, "second") == {
+        "dataset": "not reported",
+        "split": "not reported",
+        "classes": "matches",
+        "noise": "matches",
+        "min_prediction_score": "not reported",
+    }
+
+    # A preset that declares nothing has no requirement line and an empty result list.
+    main(["eval", "run", "second", "--root", str(root), "--preset", DEFAULT_PRESET])
+    assert "requirement " not in capsys.readouterr().out
+    assert _evaluation(root, "second")["preset_requirements"] == []
+    # Without a preset the record is written as before: no such key.
+    main(["eval", "run", "second", "--root", str(root)])
+    assert "requirement " not in capsys.readouterr().out
+    assert "preset_requirements" not in _evaluation(root, "second")
+
+
+def test_strict_requirements_stops_a_contradicting_run_before_it_is_scored(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, jsonl = _prepare(tmp_path)
+    _import(root, jsonl)
+    capsys.readouterr()
+    metrics = root / "predictions" / "synthetic" / SCENE_ID / "metrics.json"
+
+    with pytest.raises(SystemExit) as caught:
+        main(["eval", "run", "synthetic", "--root", str(root), "--strict-requirements"])
+    assert caught.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.count("\n") == 1
+    assert "--strict-requirements needs --preset" in captured.err
+    assert "eval presets list" in captured.err and "or drop --strict-requirements" in captured.err
+    assert not metrics.exists()
+
+    flags = ["--preset", GRIFFIN_PRESET, "--strict-requirements"]
+    with pytest.raises(SystemExit) as caught:
+        main(["eval", "run", "synthetic", "--root", str(root), *flags])
+    assert caught.value.code == 1
+    captured = capsys.readouterr()
+    # Strict mode stops the scoring, not the report: the preset and every result are
+    # printed, the ones that match or are not reported too. No line says anything was
+    # evaluated, and the error is one line.
+    printed = captured.out.splitlines()
+    assert printed[0].startswith(f"evaluation preset: {GRIFFIN_PRESET} (sha256 ")
+    assert [line.split(":")[0] for line in printed[1:]] == [
+        "requirement dataset griffin-25m",
+        "requirement split val",
+        "requirement classes car/bicycle/pedestrian",
+        "requirement noise none",
+        "requirement min prediction score 0.05",
+    ]
+    assert ": contradicts (run.json categories: " in printed[3]
+    assert sum(": not reported (" in line for line in printed) == 4
+    assert captured.err.count("\n") == 1
+    assert "run 'synthetic' contradicts 1 requirement of evaluation preset" in captured.err
+    classes = "classes: the preset declares car/bicycle/pedestrian, run.json categories: "
+    assert classes in captured.err
+    assert "--strict-requirements is set, so nothing was scored" in captured.err
+    assert "drop --strict-requirements to score with a warning" in captured.err
+    assert not metrics.exists()
+    # The record of the refusal: nothing was scored, so no preset and no config, and the
+    # results the refusal rests on are kept.
+    record = _evaluation(root, "synthetic")
+    assert record["status"] == "failed" and record["preset"] is None
+    assert record["config_sha256"] is None and record["evaluated"] == []
+    assert "contradicts 1 requirement" in record["error"]
+    assert _results(root, "synthetic") == {
+        "dataset": "not reported",
+        "split": "not reported",
+        "classes": "contradicts",
+        "noise": "not reported",
+        "min_prediction_score": "not reported",
+    }
+    # Any other failure records no results: an unknown preset has no requirements to set
+    # the run against.
+    with pytest.raises(SystemExit):
+        main(["eval", "run", "synthetic", "--root", str(root), "--preset", "nope-v1"])
+    capsys.readouterr()
+    unknown = _evaluation(root, "synthetic")
+    assert unknown["status"] == "failed" and "preset_requirements" not in unknown
+
+    # The same run without the flag is scored, with the warning. A requirement that is only
+    # "not reported" is never an error, strict or not.
+    main(["eval", "run", "synthetic", "--root", str(root), "--preset", GRIFFIN_PRESET])
+    assert "warning: run 'synthetic' contradicts 1 requirement" in capsys.readouterr().out
+    assert metrics.is_file()
+    _edit_run_json(root, "synthetic", categories=["car", "bicycle", "pedestrian"])
+    main(["eval", "run", "synthetic", "--root", str(root), *flags])
+    assert "requirement noise none: not reported" in capsys.readouterr().out
+    assert _evaluation(root, "synthetic")["status"] == "ok"

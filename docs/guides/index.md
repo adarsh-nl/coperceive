@@ -12,3 +12,4 @@ Short task pages. Each one links to the longer note that already lived in the re
 - [Result bundles](bundles.md)
 - [Search scenes](search-scenes.md)
 - [ROS 2 recordings](ros2-recordings.md)
+- [Annotation patches](annotation-patches.md)

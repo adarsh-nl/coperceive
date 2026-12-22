@@ -928,6 +928,8 @@ def evaluate_lines(python: Path, options: RunOptions, *, results: Path, target: 
         argv.extend(["--protocol", shlex.quote(options.eval_protocol)])
     if options.eval_config is not None:
         argv.extend(["--config", shlex.quote(str(options.eval_config.resolve()))])
+    if options.eval_preset is not None:
+        argv.extend(["--preset", shlex.quote(options.eval_preset)])
     return [
         "",
         "# --evaluate: score the run, as 'eval run' does, on the scenes staged above.",

@@ -12,13 +12,13 @@ There is no `coperceive import` command. A raw dataset is read with
 
 ```text
 usage: coperceive [-h] [--version]
-       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,disagreement,ros2,download,convert,validate,export,dataset}
+       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,disagreement,download,convert,validate,export,dataset}
        ...
 
 Cooperative multi-agent perception data tools.
 
 positional arguments:
-  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,remote,repro,robustness,scenes,disagreement,ros2,download,convert,validate,export,dataset}
+  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,disagreement,download,convert,validate,export,dataset}
     schema              Print the on-disk schema version.
     capabilities        Print what this build supports, as JSON (for the desktop app).
     bundle              Export or open a shareable result bundle.
@@ -30,12 +30,12 @@ positional arguments:
     predictions         Import model predictions beside schema 1 scenes (ADR 0010).
     eval                Evaluate and report prediction runs (ADR 0010).
     model               Model plugins: list, inspect, check, run (ADR 0011).
+    patches             Check annotation patches (edits to a scene's boxes).
     remote              Manage remote coperceive serve sessions on Slurm clusters.
     repro               Export or check a reproducibility card for a run.
     robustness          Robustness sweeps of one model over one scene split.
     scenes              Index a folder of prepared scenes and search it with a query.
     disagreement        Report where the agents' ground truth disagrees, per scene.
-    ros2                Convert a recorded ROS 2 bag to a scene (no ROS 2 installation needed).
     download            Download a dataset.
     convert             Convert a raw dataset.
     validate            Write a JSON report and a Markdown report for schema 1 scenes.
@@ -510,7 +510,7 @@ options:
 
 ```text
 usage: coperceive eval run [-h] --root ROOT [--predictions PREDICTIONS] [--config CONFIG]
-       [--protocol {default,legacy}] [--preset ID] [--scenes SCENES] run_id
+       [--protocol {default,legacy}] [--preset ID] [--strict-requirements] [--scenes SCENES] run_id
 
 positional arguments:
   run_id
@@ -528,7 +528,13 @@ options:
   --preset ID  Score under a built-in evaluation preset: a named, locked rule set that
                         fixes every config key and is recorded with the result. `coperceive eval
                         presets list` prints the ids. A --config or --protocol that says something
-                        else is refused.
+                        else is refused. Each requirement the preset declares (dataset, split,
+                        classes, noise, lowest prediction score) is compared with what run.json
+                        records and reported as matches, contradicts or not reported.
+  --strict-requirements
+                        With --preset: stop before scoring, exit 1, when run.json contradicts a
+                        requirement the preset declares. Without it a contradiction is a warning.
+                        A requirement the run does not report is never an error.
   --scenes SCENES  Comma-separated scene ids. Default: all.
 ```
 
@@ -726,8 +732,8 @@ options:
 usage: coperceive model run [-h] [--manifest MANIFEST] --scenes SCENES --out OUT --run-id RUN_ID
        [--model MODEL] [--agents AGENTS] [--source SOURCE] [--scene-ids SCENE_IDS] [--raw-root
        RAW_ROOT] [--media-root MEDIA_ROOT] [--artifacts ARTIFACTS] [--no-auto-dependencies]
-       [--option K=V] [--protocol {default,legacy}] [--evaluate] [--eval-config PATH]
-       [--plugin-python PATH] [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT]
+       [--option K=V] [--protocol {default,legacy}] [--evaluate] [--eval-config PATH] [--eval-preset
+       ID] [--plugin-python PATH] [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT]
        [--no-cache] [--hash-inputs] [--work WORK] [--force] [--perturb PERTURB] [--staging-seconds
        STAGING_SECONDS] [--slurm] [--submit] [--slurm-python SLURM_PYTHON] [--slurm-partition
        SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint SLURM_CONSTRAINT]
@@ -765,6 +771,11 @@ options:
                         its code.
   --eval-config PATH  Evaluation config YAML for --evaluate (as eval run --config). Default: the
                         spec.
+  --eval-preset ID  Built-in evaluation preset for --evaluate (as eval run --preset): a named,
+                        locked rule set recorded with the result. `coperceive eval presets list`
+                        prints the ids. Refused without --evaluate, and with a --protocol or
+                        --eval-config that says something else. With --slurm the job's scoring
+                        step gets --preset ID.
   --plugin-python PATH  The plugin's interpreter (full path to its python) instead of the
                         manifest's environment; checked before anything runs, passed to a Slurm
                         job as given.
@@ -849,6 +860,38 @@ options:
   --run-id RUN_ID
   --plugin PLUGIN
   --model MODEL
+```
+
+## `coperceive patches`
+
+```text
+usage: coperceive patches [-h] {check} ...
+
+An annotation patch is a JSON file of edits to the boxes of one scene. It is kept beside the
+scenes, in SCENES/annotation-patches/SCENE/. Checking a patch applies it in memory: nothing is
+written, and the scene and the raw dataset are never changed.
+
+positional arguments:
+  {check}
+    check     Check a patch file and, with --scenes, that it applies to its scene.
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `coperceive patches check`
+
+```text
+usage: coperceive patches check [-h] [--scenes SCENES] [--history] patch
+
+positional arguments:
+  patch            Path to a patch file.
+
+options:
+  -h, --help  show this help message and exit
+  --scenes SCENES  Directory of scene directories. The scene is the directory named by its scene
+                   id. The patch is applied in memory and nothing is written.
+  --history  Also print every log entry: each edit as applied or undone, each undo and redo.
 ```
 
 ## `coperceive remote`
@@ -1084,9 +1127,10 @@ usage: coperceive robustness sweep [-h] [--manifest MANIFEST] [--model MODEL] --
        [--scene-ids SCENE_IDS] --out OUT [--run-id RUN_ID] [--agents AGENTS] [--source SOURCE]
        [--raw-root RAW_ROOT] [--media-root MEDIA_ROOT] [--option K=V] [--frame-timeout
        FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT] [--no-cache] [--hash-inputs] [--work WORK]
-       [--force] [--config [NAME=]FILE] [--max-cells MAX_CELLS] [--slurm] [--slurm-python
-       SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-logs SLURM_LOGS] [--slurm-results
-       SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition [plugin]
+       [--force] [--config [NAME=]FILE] [--preset ID] [--max-cells MAX_CELLS] [--slurm]
+       [--slurm-python SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-logs SLURM_LOGS]
+       [--slurm-results SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition
+       [plugin]
 
 positional arguments:
   definition            Sweep definition: a YAML or JSON file path, or the YAML itself when it is
@@ -1116,6 +1160,10 @@ options:
   --force  Re-emit every cell even when its run exists, reusing the per-scene cache.
   --config [NAME=]FILE  Evaluation config YAML; repeatable. Without a name the file stem is used;
                         default: the eval spec's default config, recorded as 'default'.
+  --preset ID  Score every cell under a built-in evaluation preset (as eval run --preset)
+                        and record its id and hash in sweep.json. `coperceive eval presets list`
+                        prints the ids. Not together with --config: a preset locks every key of
+                        the config.
   --max-cells MAX_CELLS
                         Refuse a sweep with more runs than this; default 64.
   --slurm  Emit one sbatch per cell under <out>/.slurm/ and print it; run nothing.
@@ -1213,36 +1261,6 @@ options:
                         The FRACTION of the longer box length in that gate. Default 0.5.
   --max-records N  List at most N records per scene in the report, scored records first; 0
                         lists all. Counts and scores always cover every record. Default 1000.
-```
-
-## `coperceive ros2`
-
-```text
-usage: coperceive ros2 [-h] {convert} ...
-
-positional arguments:
-  {convert}
-    convert   Write one scene from the poses and point clouds of a rosbag2 SQLite recording.
-
-options:
-  -h, --help  show this help message and exit
-```
-
-## `coperceive ros2 convert`
-
-```text
-usage: coperceive ros2 convert [-h] --config CONFIG --out OUT bag
-
-positional arguments:
-  bag              The recording: one .db3 file, or the rosbag2 folder that holds it. It is opened
-                   read-only. MCAP recordings are not read.
-
-options:
-  -h, --help  show this help message and exit
-  --config CONFIG  Topic configuration (YAML): which topic is which agent's pose or point cloud.
-                   See docs/guides/ros2-recordings.md.
-  --out OUT  The scene folder to write; its name becomes the scene's id. It must be new or
-                   empty, and outside the recording's folder.
 ```
 
 ## `coperceive download`
