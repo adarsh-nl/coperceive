@@ -41,20 +41,20 @@ export default function DisagreementPanel({ on, onToggle, view, note, name, prev
       <div className="stack disagree">
         <EyeToggle on={on} label="Show disagreement" onChange={onToggle} />
         {!on ? (
-          <p className="muted empty-state">
+          <p className="muted panel-note">
             Marks where the agents' own boxes disagree at the sample shown: an object only one agent has, a pose, size
             or class difference, and label times that do not line up.
           </p>
         ) : (
           <>
-            <p className="muted empty-state" role="status">
+            <p className="muted panel-note" role="status">
               {note ||
                 (view
                   ? `This sample: score ${view.sample?.score ?? 0}, ${view.records_total} ${view.records_total === 1 ? "record" : "records"}.`
                   : "Reading the records of this sample…")}
             </p>
             {limits ? (
-              <p className="muted empty-state">
+              <p className="muted panel-note">
                 Thresholds: centre {limits.center_m} m, yaw {limits.yaw_deg}°, size {limits.size_m} m, timing {limits.timing_ms} ms
                 (the defaults of <code>coperceive disagreement</code>).
               </p>
@@ -114,7 +114,7 @@ export default function DisagreementPanel({ on, onToggle, view, note, name, prev
               </ol>
             ) : null}
             {view && view.records_omitted > 0 ? (
-              <p className="muted empty-state">
+              <p className="muted panel-note">
                 {view.records_omitted} more records at this sample are not listed: at most {view.max_records} are, scored ones
                 first.
                 Counts and scores cover them all.

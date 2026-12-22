@@ -750,6 +750,9 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .empty-pill li::before { content: "·"; margin-right: 6px; opacity: 0.6; }
 .empty-state { margin: 2px 0 0; font-size: 0.76rem; }
+/* A note that is always there (what a block does, its status, its settings) looks like an
+   empty state but is not one: only notes that say what is missing carry .empty-state. */
+.panel-note { margin: 2px 0 0; font-size: 0.76rem; }
 .view-pill {
   top: 10px;
   right: 10px;
@@ -3500,6 +3503,7 @@ main > .tab-panel:not([hidden]) {
 .viewer .panel .eye > span:not(.eye-meta) { min-width: 0; overflow-wrap: anywhere; }
 .viewer .panel .eye-meta { min-width: 0; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 .viewer .panel .empty-state,
+.viewer .panel .panel-note,
 .viewer .panel .empty-state p,
 .viewer .panel .empty-state button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .viewer .panel .agent-list .swatch > span:first-of-type,
