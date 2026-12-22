@@ -47,7 +47,13 @@ from coperceive.evaluation.evaluate import evaluate_run
 from coperceive.evaluation.predictions import PredictionError, check_run_id
 from coperceive.evaluation.report import aggregate, ap_column, collect
 from coperceive.models.batch import BatchReport, RunOptions, run_batch, utc_now
-from coperceive.models.slurm import SlurmError, plan_sbatch, validate_run_id, write_plan
+from coperceive.models.slurm import (
+    PlanFiles,
+    SlurmError,
+    plan_sbatch,
+    validate_run_id,
+    write_plan_files,
+)
 from coperceive.models.spec import Manifest, ModelSpec, manifest_sha256, select_model
 from coperceive.robustness.spec import PerturbationError, PerturbationSpec
 from coperceive.store import read_scene
@@ -405,6 +411,13 @@ def emit_slurm(options: SweepOptions) -> tuple[Path, ...]:
     the scratch; results never live in the scratch. The sweep writes ``sweep.json``
     when it is run again without ``--slurm`` once the jobs have copied their runs home.
     """
+    return tuple(files.script for files in emit_slurm_files(options))
+
+
+def emit_slurm_files(options: SweepOptions) -> tuple[PlanFiles, ...]:
+    """``emit_slurm``, saying for each cell what was written: its script, and its job spec
+    (``<run_id>.job.json``, as for any ``model run --slurm`` plan) or the one line that
+    says why that cell has none."""
     if options.slurm is None:
         raise SweepError("--slurm needs the site settings of SlurmSettings")
     model = _prepare(options)
@@ -418,7 +431,7 @@ def emit_slurm(options: SweepOptions) -> tuple[Path, ...]:
     selected = _selected(directories, options.scene_ids)
     scenes = {scene_id: read_scene(directories[scene_id]) for scene_id in selected}
     settings = options.slurm
-    paths: list[Path] = []
+    written: list[PlanFiles] = []
     for cell in options.grid.cells():
         run_id = run_id_for(options, model, cell.spec)
         plan = plan_sbatch(
@@ -435,8 +448,8 @@ def emit_slurm(options: SweepOptions) -> tuple[Path, ...]:
             partition=settings.partition,
             scratch_template=settings.scratch_template,
         )
-        paths.append(write_plan(plan, options.out, run_id))
-    return tuple(paths)
+        written.append(write_plan_files(plan, options.out, run_id))
+    return tuple(written)
 
 
 def run_id_for(options: SweepOptions, model: ModelSpec, spec: PerturbationSpec) -> str:
@@ -798,6 +811,7 @@ __all__ = [
     "check_cell_limit",
     "default_eval",
     "emit_slurm",
+    "emit_slurm_files",
     "load_grid",
     "parse_grid",
     "run_id_for",

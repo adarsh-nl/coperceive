@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 from coperceive.repro import schema as cards
+from coperceive.repro.capsule import card_id, experiment_id, scene_ids_sha256
 from coperceive.repro.export import check_card
 from coperceive.repro.scrub import leaks, scrub_card, scrub_json
 
@@ -206,6 +207,7 @@ _CAPSULE: Capsule = {
             "cache": True,
             "hash_inputs": False,
             "auto_dependencies": True,
+            "force": False,
             "frame_timeout_s": None,
             "run_timeout_s": 1200.0,
         },
@@ -221,6 +223,18 @@ _CAPSULE: Capsule = {
             "modules": ["python/3.11.9", "cuda/12.1"],
             "interpreter_module": "python/3.11.9",
             "scratch_template": ["scratch", "$USER", "$SLURM_JOB_ID"],
+            "estimate": {
+                "samples": 40,
+                "models": [
+                    {
+                        "model": "fusion-a",
+                        "source": "manifest",
+                        "staging_s": 120.0,
+                        "conversion_s": 0,
+                        "per_sample_s": 0.5,
+                    }
+                ],
+            },
         },
         "bindings": [
             {
@@ -265,6 +279,11 @@ _CAPSULE: Capsule = {
         }
     },
 }
+# The hash of the scene ids and the two ids come from the content (the card check refuses
+# any other value), so they are stamped here and not written out as literals.
+_CAPSULE["experiment"]["split"]["scene_ids_sha256"] = scene_ids_sha256(["scene_a", "scene_b"])
+_CAPSULE["experiment"]["id"] = experiment_id(_CAPSULE["experiment"])
+_CAPSULE["id"] = card_id(_CAPSULE)
 BLOCKS = ("experiment", "run", "job", "results")
 
 
@@ -758,6 +777,33 @@ REFUSED: list[tuple[str, Callable[[Capsule], None], str]] = [
     ),
     ("no scores", _set(*_SUMMARY_ROW, "scores", value=[]), "$.results.summary.rows[0].scores"),
     ("md5 that is not hex", _set("checkpoint", "md5", value="md5:0f0f"), "$.checkpoint.md5"),
+    ("job flags without force", _drop("job", "flags", "force"), "$.job.flags.force"),
+    (
+        "force that is not a boolean",
+        _set("job", "flags", "force", value="yes"),
+        "$.job.flags.force",
+    ),
+    ("job header without an estimate", _drop("job", "slurm", "estimate"), "$.job.slurm.estimate"),
+    (
+        "estimate without a model",
+        _set("job", "slurm", "estimate", "models", value=[]),
+        "$.job.slurm.estimate.models",
+    ),
+    (
+        "estimate from a source the format does not name",
+        _set("job", "slurm", "estimate", "models", 0, "source", value="guess"),
+        "$.job.slurm.estimate.models[0].source",
+    ),
+    (
+        "estimate with negative seconds",
+        _set("job", "slurm", "estimate", "models", 0, "staging_s", value=-1.0),
+        "$.job.slurm.estimate.models[0].staging_s",
+    ),
+    (
+        "estimate without a sample count",
+        _drop("job", "slurm", "estimate", "samples"),
+        "$.job.slurm.estimate.samples",
+    ),
     ("text that is too long", _set("run", "eval_noise", value="n" * 2049), "$.run.eval_noise"),
 ]
 

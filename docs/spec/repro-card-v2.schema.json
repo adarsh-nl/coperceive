@@ -31,7 +31,7 @@
     "utc_or_null": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$(?!\\n)"},
     "text_or_null": {"type": ["string", "null"]},
     "count": {"type": "integer", "minimum": 0}, "count_or_null": {"type": ["integer", "null"], "minimum": 0},
-    "seconds_or_null": {"type": ["number", "null"], "minimum": 0},
+    "seconds": {"type": "number", "minimum": 0}, "seconds_or_null": {"type": ["number", "null"], "minimum": 0},
     "ratio_or_null": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
     "name": {
       "description": "One name without a path separator: an id, a file name, a scene, an agent, a class. No space at its start or end.",
@@ -195,16 +195,16 @@
                 "type": ["string", "object"], "maxLength": 2048, "pattern": "^(?!.*(?:^|[^A-Za-z0-9])[/~])(?!.*[0-9]{1,3}(?:\\.[0-9]{1,3}){3}:[0-9])[^@\\\\\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$(?!\\n)",
                 "additionalProperties": false, "required": ["binding"], "properties": {"binding": {"$ref": "#/$defs/key"}}}}}},
         "flags": {"type": "object", "additionalProperties": false,
-          "required": ["evaluate", "eval_protocol", "cache", "hash_inputs", "auto_dependencies", "frame_timeout_s", "run_timeout_s"],
+          "required": ["evaluate", "eval_protocol", "cache", "hash_inputs", "auto_dependencies", "force", "frame_timeout_s", "run_timeout_s"],
           "properties": {
             "evaluate": {"type": "boolean"}, "cache": {"type": "boolean"}, "hash_inputs": {"type": "boolean"},
-            "auto_dependencies": {"type": "boolean"}, "eval_protocol": {"enum": ["default", "legacy", null]},
+            "auto_dependencies": {"type": "boolean"}, "force": {"type": "boolean"}, "eval_protocol": {"enum": ["default", "legacy", null]},
             "frame_timeout_s": {"$ref": "#/$defs/seconds_or_null"}, "run_timeout_s": {"$ref": "#/$defs/seconds_or_null"}}},
         "perturbation": {"$ref": "#/$defs/label_or_null"},
         "slurm": {
-          "description": "time is pinned: HH:MM:SS or D-HH:MM:SS. scratch_template is the scratch folder as path segments with the leading '/' implied: [\"scratch\", \"$USER\", \"$SLURM_JOB_ID\"] is /scratch/$USER/$SLURM_JOB_ID.",
+          "description": "time is pinned: HH:MM:SS or D-HH:MM:SS. scratch_template is the scratch folder as path segments with the leading '/' implied: [\"scratch\", \"$USER\", \"$SLURM_JOB_ID\"] is /scratch/$USER/$SLURM_JOB_ID. estimate is what the job script's opening comment says time was computed from.",
           "type": "object", "additionalProperties": false,
-          "required": ["job_name", "partition", "gres", "constraint", "cpus", "mem_gb", "time", "modules", "interpreter_module", "scratch_template"],
+          "required": ["job_name", "partition", "gres", "constraint", "cpus", "mem_gb", "time", "modules", "interpreter_module", "scratch_template", "estimate"],
           "properties": {
             "job_name": {"$ref": "#/$defs/name"}, "partition": {"$ref": "#/$defs/name"},
             "gres": {"$ref": "#/$defs/label_or_null"}, "constraint": {"$ref": "#/$defs/label_or_null"},
@@ -212,7 +212,17 @@
             "time": {"type": "string", "pattern": "^(?:[0-9]{1,3}-[0-9]{2}|[0-9]{2,4}):[0-5][0-9]:[0-5][0-9]$(?!\\n)"},
             "modules": {"type": "array", "items": {"$ref": "#/$defs/label"}}, "interpreter_module": {"$ref": "#/$defs/label_or_null"},
             "scratch_template": {"type": "array", "minItems": 1, "maxItems": 16,
-              "items": {"type": "string", "maxLength": 255, "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9_.${}-]+$(?!\\n)"}}}},
+              "items": {"type": "string", "maxLength": 255, "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9_.${}-]+$(?!\\n)"}},
+            "estimate": {
+              "description": "The number of samples, and for each model the job runs, in the order it runs them, the seconds it adds and where they came from: the plugin manifest, or an earlier measured run. The script's comment is written from these values; time is the limit itself and is not computed from them again.",
+              "type": "object", "additionalProperties": false, "required": ["samples", "models"],
+              "properties": {
+                "samples": {"$ref": "#/$defs/count"},
+                "models": {"type": "array", "minItems": 1,
+                  "items": {"type": "object", "additionalProperties": false, "required": ["model", "source", "staging_s", "conversion_s", "per_sample_s"],
+                    "properties": {
+                      "model": {"$ref": "#/$defs/name"}, "source": {"enum": ["manifest", "earlier-run"]},
+                      "staging_s": {"$ref": "#/$defs/seconds"}, "conversion_s": {"$ref": "#/$defs/seconds"}, "per_sample_s": {"$ref": "#/$defs/seconds"}}}}}}}},
         "bindings": {"type": "array", "items": {"$ref": "#/$defs/binding"}},
         "script_sha256": {"$ref": "#/$defs/sha256_or_null"}
       }
