@@ -636,7 +636,7 @@ usage: coperceive model [-h] {list,inspect,check,run,perturb-inputs,cache} ...
 
 positional arguments:
   {list,inspect,check,run,perturb-inputs,cache}
-    list                Installed model plugins.
+    list                Installed model plugins and the models each one registers.
     inspect             Print the validated manifest and interpreter.
     check               Run the conformance rules over a synthetic scene.
     run                 Run a model over scenes; write a predictions run.
@@ -653,10 +653,15 @@ options:
 ```text
 usage: coperceive model list [-h] [--json]
 
+One line per installed plugin (name, source, location) and, indented under it, one line per model:
+its key and, when the manifest gives the model a zoo block, the dataset it was trained on, its
+fusion kind, method, modalities and title. Pass a model key to 'model run' with --model.
+
 options:
   -h, --help  show this help message and exit
   --json  Machine-readable listing: each plugin's manifest as a resolved path, its modules,
-              and per model whether it needs a GPU and which --option keys it takes.
+              and per model whether it needs a GPU, which --option keys it takes and, when the
+              manifest states them, its zoo facts (dataset, fusion, method, modalities, noise).
 ```
 
 ## `coperceive model inspect`
@@ -750,7 +755,9 @@ options:
   --hash-inputs
   --work WORK
   --force
-  --perturb PERTURB  Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7.
+  --perturb PERTURB  Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7,
+                        or one JSON object (needed for per-agent faults; see the Perturbations
+                        page of the docs).
   --staging-seconds STAGING_SECONDS
                         The rsync wall time the Slurm job measured; recorded as timings.staging_s.
   --slurm  Emit the sbatch for this run under <out>/.slurm/ and print it; run
@@ -780,7 +787,8 @@ options:
   -h, --help  show this help message and exit
   --scenes SCENES  Directory of schema 1 scenes.
   --scene SCENE  Scene id.
-  --perturb PERTURB  Perturbation spec.
+  --perturb PERTURB  Perturbation spec: key=value pairs, or one JSON object (needed for per-agent
+                     faults; see the Perturbations page of the docs).
   --out OUT  Directory for perturbation.json and frames.json.
   --ego EGO  Ego agent id. Default: the first agent.
 ```
@@ -1227,7 +1235,8 @@ options:
 
 ```text
 usage: coperceive export bev [-h] --out OUT [--time-us TIME_US] [--maps MAPS] [--format {png,svg}]
-       [--theme {dark,light}] [--color {agent,class}] [--run RUN] [--predictions PREDICTIONS] scene
+       [--theme {dark,light}] [--color {agent,class}] [--colour-by {type,agent}] [--run RUN]
+       [--predictions PREDICTIONS] scene
 
 positional arguments:
   scene                 One schema 1 scene directory.
@@ -1240,6 +1249,15 @@ options:
   --format {png,svg}  png or svg. Default follows the --out suffix.
   --theme {dark,light}
   --color {agent,class}
+                        What a box takes its colour from: the agent it belongs to (agent, the
+                        default) or its class (class). How the agents themselves are coloured is
+                        --colour-by.
+  --colour-by {type,agent}
+                        How each agent is coloured: type (the default) gives every agent the
+                        colour of its type; agent gives each agent its own colour, the same as in
+                        the viewer. Points, trails, markers and agent-coloured boxes follow it. It
+                        is not --color, which only chooses whether boxes take their agent's colour
+                        or a class colour. Also accepted as --color-by.
   --run RUN  Draw the match rows of this evaluated run at the sample.
   --predictions PREDICTIONS
                         Predictions root. Defaults to <scene>/../predictions when it holds a run.
@@ -1249,7 +1267,8 @@ options:
 
 ```text
 usage: coperceive export overlay [-h] --out OUT --agent AGENT --sensor SENSOR [--time-us TIME_US]
-       [--format {png,svg}] [--theme {dark,light}] [--color {agent,class}] scene
+       [--format {png,svg}] [--theme {dark,light}] [--color {agent,class}] [--colour-by
+       {type,agent}] scene
 
 positional arguments:
   scene                 One schema 1 scene directory.
@@ -1263,6 +1282,15 @@ options:
   --format {png,svg}  png or svg. Default follows the --out suffix.
   --theme {dark,light}
   --color {agent,class}
+                        What a box takes its colour from: the agent it belongs to (agent, the
+                        default) or its class (class). How the agents themselves are coloured is
+                        --colour-by.
+  --colour-by {type,agent}
+                        How each agent is coloured: type (the default) gives every agent the
+                        colour of its type; agent gives each agent its own colour, the same as in
+                        the viewer. Projected lidar and agent-coloured boxes follow it. It is not
+                        --color, which only chooses whether boxes take their agent's colour or a
+                        class colour. Also accepted as --color-by.
 ```
 
 ## `coperceive export paper`
@@ -1273,7 +1301,7 @@ usage: coperceive export paper [-h] --out OUT [--run RUN] [--predictions PREDICT
        REPRO_CARD] [--bookmarks BOOKMARKS] [--frames FRAMES] [--decimals DECIMALS] [--bold-best |
        --no-bold-best] [--include-counts | --no-include-counts] [--metric
        {precision,recall,ap,recovered,lost_by_fusion}] [--qualitative] [--allow-dataset
-       ALLOW_DATASET]
+       ALLOW_DATASET] [--colour-by {type,agent}]
 
 options:
   -h, --help  show this help message and exit
@@ -1302,6 +1330,11 @@ options:
                         Opt in a dataset for qualitative frames. Fixtures are already allowed.
                         Griffin and CARLA can be named. OPV2V, V2XSet and V2V4Real are never
                         drawn.
+  --colour-by {type,agent}
+                        How each agent is coloured: type (the default) gives every agent the
+                        colour of its type; agent gives each agent its own colour, the same as in
+                        the viewer. Only the qualitative frames follow it. Also accepted as
+                        --color-by.
 ```
 
 ## `coperceive dataset`

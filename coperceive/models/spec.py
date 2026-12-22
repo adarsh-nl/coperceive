@@ -8,6 +8,7 @@ bytes are hashed for provenance and the cache key.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -26,6 +27,8 @@ RAW_PLACEHOLDERS = frozenset({"scene", "agent", "agent_root", "sensor", "time_us
 MODALITIES = ("camera", "lidar", "radar")
 AGENT_TYPES = ("vehicle", "uav", "infrastructure", "other")
 OPTION_TYPES = ("str", "int", "float", "bool")
+# `zoo.fusion`: where a cooperative model combines its agents (spec §Zoo entry).
+FUSION_KINDS = ("early", "late", "intermediate")
 ERROR_CODES = ("unsupported", "configure_failed", "frame_failed", "cancelled", "bad_message")
 
 # Always used with fullmatch: `re.match('^...$')` also accepts a final "\n", and these names
@@ -146,6 +149,25 @@ class CheckpointSpec:
 
 
 @dataclass(frozen=True)
+class ZooEntry:
+    """What a chooser lists for a model without running it (spec §Zoo entry).
+
+    Statements of the manifest's author, not measurements: the checkpoint a run loads is
+    still the authority, and ``run.json`` records what that checkpoint's own config says.
+    """
+
+    title: str
+    dataset: str  # the dataset the checkpoint was trained on, by adapter name where one exists
+    fusion: str  # one of FUSION_KINDS
+    method: str  # the fusion method or model name, as the model's codebase spells it
+    # The same two values a child reports on `configured` (spec §Protocol): the noise the
+    # plugin applies when it evaluates, and what the checkpoint says it was trained with
+    # (None: its config states nothing).
+    eval_noise: str
+    trained_with_noise: Mapping[str, object] | None
+
+
+@dataclass(frozen=True)
 class ModelSpec:
     key: str
     description: str | None
@@ -156,6 +178,7 @@ class ModelSpec:
     depends_on: tuple[Dependency, ...]
     options: Mapping[str, OptionSpec]
     checkpoint: CheckpointSpec | None = None
+    zoo: ZooEntry | None = None
 
 
 @dataclass(frozen=True)
@@ -590,9 +613,64 @@ def _model(key: str, node: _Node) -> ModelSpec:
         depends_on=_depends_on(node),
         options=options,
         checkpoint=_checkpoint(node.sub("checkpoint", optional=True), options, key),
+        zoo=_zoo(node.sub("zoo", optional=True)),
     )
     node.done()
     return spec
+
+
+def _zoo(node: _Node | None) -> ZooEntry | None:
+    """The optional ``zoo`` block of a model: every key is required once the block exists."""
+    if node is None:
+        return None
+    title = node.str("title")
+    if title != " ".join(title.split()) or not title.isprintable():
+        raise ModelSpecError(
+            f"{node.at('title')}: expected one line of printable text without leading, "
+            "trailing or repeated spaces; it is printed as one cell of `model list`"
+        )
+    names: dict[str, str] = {}
+    for key in ("dataset", "method", "eval_noise"):
+        names[key] = node.str(key)
+        if not _NAME.fullmatch(names[key]):
+            raise ModelSpecError(f"{node.at(key)}: expected [a-z0-9_-]+, got {names[key]!r}")
+    fusion = node.str("fusion", choices=FUSION_KINDS)
+    node.seen.add("trained_with_noise")
+    if "trained_with_noise" not in node.payload:
+        raise ModelSpecError(
+            f"{node.at('trained_with_noise')}: required; write null when the checkpoint's "
+            "config states nothing about training noise"
+        )
+    entry = ZooEntry(
+        title=title,
+        dataset=names["dataset"],
+        fusion=fusion,
+        method=names["method"],
+        eval_noise=names["eval_noise"],
+        trained_with_noise=_noise_record(
+            node.at("trained_with_noise"), node.payload["trained_with_noise"]
+        ),
+    )
+    node.done()
+    return entry
+
+
+def _noise_record(path: str, value: object) -> dict[str, object] | None:
+    """``null``, or a flat map of booleans, finite numbers and strings: the shape a child's
+    ``configured.trained_with_noise`` has (spec §Protocol), so the two can be compared."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ModelSpecError(f"{path}: expected null or a mapping")
+    out: dict[str, object] = {}
+    for key, item in cast(dict[object, object], value).items():
+        if not isinstance(key, str) or not key:
+            raise ModelSpecError(f"{path}: keys are non-empty strings, got {key!r}")
+        plain = isinstance(item, (bool, int, str))
+        if not plain and not (isinstance(item, float) and math.isfinite(item)):
+            raise ModelSpecError(f"{path}.{key}: expected a boolean, a finite number or a string")
+        out[key] = item
+    return out
 
 
 def _inputs(node: _Node | None) -> Inputs:
@@ -843,6 +921,7 @@ def _argv(node: _Node, key: str) -> tuple[str, ...]:
 
 __all__ = [
     "AGENT_TYPES",
+    "FUSION_KINDS",
     "GROUP",
     "MODALITIES",
     "PLACEHOLDERS",
@@ -860,6 +939,7 @@ __all__ = [
     "OptionSpec",
     "Outputs",
     "Resources",
+    "ZooEntry",
     "check_artifact_name",
     "check_model_key",
     "check_module_name",

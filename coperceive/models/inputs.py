@@ -3,7 +3,9 @@
 
 Every path the child receives is resolved through ``confine`` against the scene directory,
 a media root or the raw root, as the image route does. Sweeps are written as little-endian
-float32 ``x, y, z, intensity`` under ``<work_dir>/inputs/<frame id>/``.
+float32 ``x, y, z, intensity`` under ``<work_dir>/inputs/<frame id>/``. A perturbation spec
+changes only what is sent: poses, which sample an agent's data comes from, which sensors
+are left out, and (for a LiDAR calibration fault) the points of the written sweep copy.
 """
 
 from __future__ import annotations
@@ -19,7 +21,12 @@ from coperceive.errors import CoperceiveError, TimeQueryError
 from coperceive.model import Modality, PointCloud, Scene, Sensor
 from coperceive.models.protocol import Frame, ImageInput, PointsInput
 from coperceive.models.spec import ModelSpec
-from coperceive.robustness.apply import AgentDecision, decide
+from coperceive.robustness.apply import (
+    AgentDecision,
+    calibration_transform,
+    decide,
+    transform_sweep,
+)
 from coperceive.robustness.spec import PerturbationSpec
 from coperceive.se3 import SE3
 from coperceive.transform import lookup_pose
@@ -107,10 +114,16 @@ def resolve_image(scene_dir: Path, media_roots: Sequence[Path], relative: str) -
     return None
 
 
-def extract_sweep(cloud: PointCloud, dest: Path) -> int:
-    """Write the sweep as little-endian float32 ``x, y, z, intensity``; returns the count."""
+def extract_sweep(cloud: PointCloud, dest: Path, transform: SE3 | None = None) -> int:
+    """Write the sweep as little-endian float32 ``x, y, z, intensity``; returns the count.
+
+    ``transform`` (a LiDAR calibration fault) moves every point of the written copy.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(cloud.xyz_i_f32)
+    if transform is None:
+        dest.write_bytes(cloud.xyz_i_f32)
+    else:
+        dest.write_bytes(transform_sweep(cloud.xyz_i_f32, transform))
     return cloud.count
 
 
@@ -185,7 +198,9 @@ def build_frame(
 
     ``poses`` holds every agent of the scene with a pose at ``time_us`` (the child may need
     the others' positions); images and sweeps are the requested agents' selected sensors.
-    ``perturbation`` replaces non-ego poses and sensor times. Ground truth is not read.
+    ``perturbation`` replaces non-ego poses and sensor times, leaves out the sensors its
+    per-agent faults drop and applies its LiDAR calibration faults to the written sweeps.
+    Ground truth is not read.
     """
     decisions = _decisions(scene, time_us, agent_ids, perturbation, ego_agent_id)
     poses: dict[str, dict[str, float]] = {}
@@ -207,7 +222,7 @@ def build_frame(
     points: list[PointsInput] = []
     for sensor in sensors:
         sensor_time = _sensor_time(sensor.agent_id, time_us, decisions)
-        if sensor_time is None:
+        if sensor_time is None or _dropped(sensor, decisions):
             continue
         if sensor.modality is Modality.CAMERA:
             relative = image_path(scene, sensor_time, sensor.agent_id, sensor.sensor_id)
@@ -232,7 +247,7 @@ def build_frame(
             if cloud is None:
                 continue
             dest = work_dir / "inputs" / str(frame_id) / f"{sensor.agent_id}-{sensor.sensor_id}.bin"
-            count = extract_sweep(cloud, dest)
+            count = extract_sweep(cloud, dest, _calibration(sensor, decisions))
             points.append(
                 PointsInput(sensor.agent_id, sensor.sensor_id, str(dest), count, POINT_LAYOUT)
             )
@@ -246,7 +261,11 @@ def build_frame(
             if raw_time is None:
                 continue
             agent = by_id[agent_id]
-            sensor_ids = [s.sensor_id for s in sensors if s.agent_id == agent_id]
+            sensor_ids = [
+                s.sensor_id
+                for s in sensors
+                if s.agent_id == agent_id and not _dropped(s, decisions)
+            ]
             files.extend(
                 raw_files(
                     spec,
@@ -296,6 +315,21 @@ def _sensor_time(
     if decision is None or not decision.message or decision.source_time_us is None:
         return None
     return decision.source_time_us
+
+
+def _dropped(sensor: Sensor, decisions: dict[str, AgentDecision] | None) -> bool:
+    """True when a per-agent sensor dropout removed this sensor from the frame."""
+    decision = None if decisions is None else decisions.get(sensor.agent_id)
+    return decision is not None and decision.dropped(sensor.sensor_id)
+
+
+def _calibration(sensor: Sensor, decisions: dict[str, AgentDecision] | None) -> SE3 | None:
+    """The transform a LiDAR calibration fault applies to this sensor's sweep, or None."""
+    decision = None if decisions is None else decisions.get(sensor.agent_id)
+    values = None if decision is None else decision.calibration(sensor.sensor_id)
+    if values is None:
+        return None
+    return calibration_transform(sensor.body_from_sensor, values)
 
 
 def remove_inputs(work_dir: Path, frame_id: int) -> None:
