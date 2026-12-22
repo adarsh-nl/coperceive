@@ -114,7 +114,7 @@ def _plan(
         scenes={"coop": scene},
         run_id="r1",
         out_root=default_out if out is None else out,
-        options=RunOptions(**options),  # type: ignore[arg-type]
+        options=RunOptions(**cast(dict[str, Any], options)),
         python=PYTHON,
         logs_dir=tmp_path / "logs",
         results_dir=tmp_path / "results" if results is None else results,

@@ -14,7 +14,7 @@ import hashlib
 import json
 import re
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -620,13 +620,13 @@ def _summary_capsule(root: Path, scenes: int = 1) -> Capsule:
     """The fixture capsule with the counts of a run that coperceive scored in ``root``."""
     predictions = root / "predictions"
     rows = collect(root, predictions, RUN_ID)
-    thresholds = rows[0].values["thresholds"]
+    thresholds = cast(Sequence[float], rows[0].values["thresholds"])
     document = capsule()
     template = document["results"]["summary"]["rows"][0]
     written: list[Capsule] = []
     for output in [*outputs_of(rows), None]:
         chosen = [row for row in rows if output is None or row.output == output]
-        counts = aggregate(chosen, thresholds)  # type: ignore[arg-type]
+        counts = aggregate(chosen, thresholds)
         agent, source = (None, None) if output is None else output
         written.append(
             {
