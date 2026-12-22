@@ -4,6 +4,7 @@ These files are the machine-readable contracts next to the reference pages. They
 
 | Schema | File |
 | --- | --- |
+| Annotation patch | [annotation-patch.schema.json](../spec/annotation-patch.schema.json) |
 | Cluster profile | [cluster-profile.schema.json](../spec/cluster-profile.schema.json) |
 | Run comparison | [compare.schema.json](../spec/compare.schema.json) |
 | Failure ranking | [failures.schema.json](../spec/failures.schema.json) |
@@ -15,6 +16,7 @@ These files are the machine-readable contracts next to the reference pages. They
 
 ## More detail
 
+- [Annotation patches](../guides/annotation-patches.md)
 - [Pipeline output](../spec/pipeline-output.md)
 - [Repro card](../spec/repro-card.md)
 - [Perturbations](../spec/perturbations.md)
