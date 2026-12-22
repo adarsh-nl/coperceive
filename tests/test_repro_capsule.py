@@ -806,6 +806,17 @@ REFUSED: list[tuple[str, Callable[[Capsule], None], str]] = [
         _drop("job", "slurm", "estimate", "samples"),
         "$.job.slurm.estimate.samples",
     ),
+    ("job header without own_gres", _drop("job", "slurm", "own_gres"), "$.job.slurm.own_gres"),
+    (
+        "job header without own_constraint",
+        _drop("job", "slurm", "own_constraint"),
+        "$.job.slurm.own_constraint",
+    ),
+    (
+        "own_constraint that is not a boolean",
+        _set("job", "slurm", "own_constraint", value="yes"),
+        "$.job.slurm.own_constraint",
+    ),
     ("text that is too long", _set("run", "eval_noise", value="n" * 2049), "$.run.eval_noise"),
 ]
 
