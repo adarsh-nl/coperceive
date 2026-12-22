@@ -584,7 +584,8 @@ def test_without_the_new_flags_the_cli_prints_what_it_printed_before(
         "#SBATCH --mail-type=END,FAIL",
     ]
     before_script = text[: text.index("#!/bin/bash")].splitlines()
-    assert [line.split(" ", 1)[0] for line in before_script] == ["wrote", "--time"]
+    # Two files are written before the script is printed: the script and its job spec.
+    assert [line.split(" ", 1)[0] for line in before_script] == ["wrote", "wrote", "--time"]
     assert "this run's own request" not in text
 
 

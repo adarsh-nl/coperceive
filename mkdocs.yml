@@ -75,10 +75,12 @@ nav:
       - Evaluate predictions: guides/evaluate.md
       - Evaluate a model on the HPC from the app: guides/evaluate-on-hpc.md
       - Robustness sweeps: guides/robustness.md
+      - Agent disagreement: guides/agent-disagreement.md
       - Run a model: guides/run-a-model.md
       - Result bundles: guides/bundles.md
       - Search scenes: guides/search-scenes.md
       - Share a place with a link: guides/links.md
+      - Annotation patches: guides/annotation-patches.md
       - Longer notes:
           - Viewer: viewer.md
           - Validate: validate.md

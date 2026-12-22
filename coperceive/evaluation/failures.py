@@ -203,6 +203,29 @@ def mine_failures(
     if top < 1:
         raise EvaluationError("--top must be at least 1")
     chosen = weights or FailureWeights()
+    ranked = ranked_frames(records, run_id=run_id, weights=chosen, latency_records=latency_records)
+    return {
+        "format": FAILURES_FORMAT,
+        "format_version": FAILURES_VERSION,
+        "run_id": run_id,
+        "formula": FORMULA,
+        "weights": chosen.to_json(),
+        "latency_compared": latency_records is not None,
+        "frames": ranked[:top],
+    }
+
+
+def ranked_frames(
+    records: Sequence[OutcomeRecord],
+    *,
+    run_id: str,
+    weights: FailureWeights,
+    latency_records: Sequence[OutcomeRecord] | None = None,
+) -> list[dict[str, object]]:
+    """Every frame of ``run_id`` with badness or a tag, worst first, each with its ``rank``.
+
+    This is the whole run, before any cut: ``mine_failures`` keeps the first ``top``.
+    """
     latency = _latency_index(latency_records) if latency_records is not None else None
     grouped: dict[tuple[str, int, str, str], list[OutcomeRecord]] = {}
     for record in records:
@@ -212,7 +235,7 @@ def mine_failures(
         grouped.setdefault(key, []).append(record)
     frames: list[dict[str, object]] = []
     for key in sorted(grouped):
-        frame = _frame(key, grouped[key], chosen, latency)
+        frame = _frame(key, grouped[key], weights, latency)
         if frame is not None:
             frames.append(frame)
     frames.sort(
@@ -224,18 +247,9 @@ def mine_failures(
             str(item["source"]),
         )
     )
-    ranked = frames[:top]
-    for index, frame in enumerate(ranked, start=1):
+    for index, frame in enumerate(frames, start=1):
         frame["rank"] = index
-    return {
-        "format": FAILURES_FORMAT,
-        "format_version": FAILURES_VERSION,
-        "run_id": run_id,
-        "formula": FORMULA,
-        "weights": chosen.to_json(),
-        "latency_compared": latency is not None,
-        "frames": ranked,
-    }
+    return frames
 
 
 def render_failures(document: Mapping[str, object]) -> str:

@@ -93,7 +93,7 @@ No token, password, key, cookie, or other credential. No environment-variable du
 
 A capsule is a repro card with `schema_version` 2. It keeps every version 1 field and adds four blocks: `experiment` (what was asked for), `run` (what happened), `job` (the cluster job, written so the same job script can be made again) and `results` (the pooled scores). It holds no data and no weights. The contract is [`repro-card-v2.schema.json`](repro-card-v2.schema.json). It is strict: a key the schema does not name is refused.
 
-`coperceive repro export` still writes version 1. `coperceive repro check` and opening a bundle check a version 2 card against the version 2 schema. The four blocks can also be checked alone, for example a job spec saved beside a job script (`validate_experiment`, `validate_run`, `validate_job` and `validate_results` in `coperceive/repro/schema.py`). Checked alone, a job spec must be the job object: `null` is accepted only as the `job` of a card.
+`coperceive repro export` still writes version 1. What is written today is the `job` block: `coperceive model run --slurm` writes it beside the job script as a job spec (see [The job spec file](#the-job-spec-file)). `coperceive repro check` and opening a bundle check a version 2 card against the version 2 schema, and then check the rules the schema cannot state (see [What the check adds to the schema](#what-the-check-adds-to-the-schema)). The four blocks can also be checked alone, for example a job spec saved beside a job script (`validate_experiment`, `validate_run`, `validate_job` and `validate_results` in `coperceive/repro/schema.py`). Checked alone, a job spec must be the job object: `null` is accepted only as the `job` of a card.
 
 ### Version 1 fields in a capsule
 
@@ -111,14 +111,16 @@ A capsule's `id` and its `experiment.id` come from the content. `experiment.id` 
 - `experiment.id` is `exp-` plus the first 12 hex digits of the sha256 of the canonical JSON of the `experiment` object without its `id`.
 - `id` is `card-` plus the first 12 hex digits of the sha256 of the canonical JSON of the whole card without `id` and `created_utc`.
 
-A version 1 `id` identifies one export; a version 2 `id` identifies the content. The schema checks the shape of an id, not its value.
+A capsule holds JSON values only. Python reads and writes `NaN` and `Infinity` as numbers, but they are not JSON, no other reader accepts them, and they have no canonical text. So the check refuses a capsule, or one of its blocks, that holds a number that is not finite, wherever it is, also inside `metrics.by_scene` or `experiment.fault`. Version 1 cards are checked as before.
+
+A version 1 `id` identifies one export; a version 2 `id` identifies the content. The schema checks the shape of an id, not its value. `coperceive repro check` computes both ids again and refuses a capsule whose `id` or `experiment.id` is not the one its content gives, so a capsule that was edited by hand no longer checks out.
 
 ### `experiment`
 
 | Field | Meaning |
 | --- | --- |
 | `dataset` | `id` and `version` of the dataset, the sha256 of its `dataset.json` (`manifest_sha256`) and the `adapter` that read it. |
-| `split` | `name`, the number of scenes (`scene_count`), the scene ids or `null`, `scene_ids_sha256` (the sha256 of the sorted scene ids as UTF-8 text, one per line, each followed by a line feed), and `listing_sha256` (a hash of the scenes folder's file listing, when one was recorded). A capsule can leave `scene_ids` out and keep the two hashes, for a dataset whose scene names should not be shared. |
+| `split` | `name`, the number of scenes (`scene_count`), the scene ids or `null`, `scene_ids_sha256` (the sha256 of the sorted scene ids as UTF-8 text, one per line, each followed by a line feed; half of a surrogate pair, which a JSON file can hold although it is not text, is hashed as the three bytes the same encoding rule gives for it), and `listing_sha256` (a hash of the scenes folder's file listing, when one was recorded). A capsule can leave `scene_ids` out and keep the two hashes, for a dataset whose scene names should not be shared. |
 | `model` | The plugin (`plugin`, `plugin_version`), the model `key`, the sha256 of the plugin manifest, and `code`: where the model's code came from, or `null`. |
 | `model.code` | `{forge, owner, name, commit}`. `forge` is a short name such as `github`, never a host name. `owner` and `name` are letters, digits, `_` and `-`; a repository whose owner or name has a dot or a slash cannot be written here and stays `null`. `commit` is 40 hex digits. No URL is stored. |
 | `checkpoint` | `file_name`, `sha256`, `md5`, `size_bytes`, all four required. Never a path. |
@@ -143,30 +145,75 @@ A version 1 `id` identifies one export; a version 2 `id` identifies the content.
 
 ### `job` and its bindings
 
-`job` is `null` when no job was recorded, for example a run on this machine or an older run. Such a capsule describes a run but cannot make its job script again.
+`job` is `null` when no job was recorded, for example a run on this machine or an older run. Such a capsule describes a run but cannot make its job script again. Today only the command line records a job (`coperceive model run --slurm` and `coperceive robustness sweep --slurm`). A job planned in the desktop app has no job spec yet, so a capsule of such a run has `job` `null`.
 
 | Field | Meaning |
 | --- | --- |
 | `kind` | `model-run`: a `coperceive model run` job. |
 | `renderer` | `name` is `cli` or `app`: which side wrote the job script. The CLI is the reference (ADR 0021). `coperceive_commit` is the commit of that side. |
-| `run_id`, `model`, `scene_ids`, `agents`, `source` | The selection, as given. `null` means the flag was not given. |
+| `run_id`, `model` | The run id and the key of the model that was planned. The CLI always writes the key, also when `--model` was left out because the plugin has one model. |
+| `scene_ids`, `agents`, `source` | The selection, as given. `null` means the flag was not given. |
 | `options` | The model options in the order given, each `{name, value}`. `value` is the option's text, or `{"binding": "<name>"}` when the option names a file or a folder. An option name has at most 64 characters and a binding name at most 128, so `option-<name>` always fits. |
-| `flags` | `evaluate`, `eval_protocol`, `cache`, `hash_inputs`, `auto_dependencies`, `frame_timeout_s`, `run_timeout_s`. |
+| `flags` | `evaluate`, `eval_protocol`, `cache`, `hash_inputs`, `auto_dependencies`, `force`, `frame_timeout_s`, `run_timeout_s`. `force` is true when the job was planned with `--force`, which writes over a run that already exists. It is recorded because it is part of the job script. |
 | `perturbation` | The canonical text of the fault spec the job was given, or `null`. |
-| `slurm` | `job_name`, `partition`, `gres`, `constraint`, `cpus`, `mem_gb`, `time`, `modules`, `interpreter_module`, `scratch_template`: the resolved values of the job header. `time` is pinned as `HH:MM:SS` or `D-HH:MM:SS`; it is not estimated again. |
+| `slurm` | `job_name`, `partition`, `gres`, `constraint`, `cpus`, `mem_gb`, `time`, `modules`, `interpreter_module`, `scratch_template`: the resolved values of the job header. `time` is pinned as `HH:MM:SS` or `D-HH:MM:SS`; it is not estimated again. `own_gres` and `own_constraint` are `true` when the run passed its own GPU request or node features (`--slurm-gres`, `--slurm-constraint` or their environment variables) and `false` when the value is the model manifest's: the script's header carries one comment line for each value the run set itself, also when it equals the manifest's, so the value alone does not say whether the line is there. `estimate` is what the script's opening comment says that limit was computed from (see below). |
 | `script_sha256` | The sha256 of the job script that was written. |
 
 `slurm.scratch_template` is a list of path segments with the leading `/` implied: `["scratch", "$USER", "$SLURM_JOB_ID"]` stands for `/scratch/$USER/$SLURM_JOB_ID`. It is a list because a string that starts with `/` is an absolute path to every reader's leak scan.
 
 A job spec is written only when every value of the job fits the schema. For the scratch template that means: it starts with `/` and has no empty segment and no `.` segment (so no doubled `/` and no `/` at the end). The job script accepts other templates, for example one without the leading `/`. Recording such a template as segments would make a rerun use, and clean up, a different folder, so planning then says which value does not fit and writes no job spec, and a capsule of that run has `job` `null`.
 
-`bindings` lists every path the job needs. A capsule never stores the path. Each binding is `{name, kind, role, relative, file_name, sha256}`:
+`slurm.estimate` is `{samples, models}`. The job script opens with a comment that says where `--time` came from: the number of samples, and for each model the job runs the seconds for staging, for conversion and for one sample. Those seconds are the plugin manifest's own, or the timings of the newest earlier run of that model under `--out`, so the same command gives another comment once such a run exists. The comment is part of the script and of `script_sha256`, so the job spec records what it was written from:
+
+- `samples` is the number of samples the plan counted in the selected scenes.
+- `models` has one entry for each model the job runs, in the order it runs them (a model's dependencies come first): `model` is its key, `source` is `manifest` or `earlier-run`, and `staging_s`, `conversion_s` and `per_sample_s` are the seconds that model adds. The comment's totals are their sums in that order.
+
+`time` stays the limit itself. A rerun writes the comment from `estimate` and the limit from `time`, and computes neither again.
+
+`bindings` lists every path the plan was given: the folders and files named on the command line, and the coperceive tree. A capsule never stores the path. Each binding is `{name, kind, role, relative, file_name, sha256}`:
 
 - `kind` is `file`, `dir` or `interpreter`.
-- `role` and `relative` are filled when the path sits under a profile root (`data_roots`, `code_roots`, `results_root`), as in `paths`. Otherwise both are `null`.
+- `role` and `relative` say where the path sits under a profile root (`data_roots`, `code_roots`, `results_root`), as in `paths`. Planning knows no profile, so in a job spec file both are always `null`; whatever builds a capsule with a profile at hand fills them. For a path under no profile root both stay `null`.
 - `file_name` is the last segment of a file's path. `sha256` is the file's hash, or the listing hash of a scenes folder.
 
-Whoever reruns the job says where each name is on their cluster. A binding with a `sha256` can be checked before anything is submitted. A name is lower-case letters, digits, `_` and `-`, with no dot: a dotted name such as `option.net` looks like a host name. The reserved names are `manifest`, `scenes`, `out`, `python`, `logs`, `results`, `coperceive`, `raw`, `media-<n>`, `artifacts`, `eval_config`, `plugin_python`, and `option-<name>` for a model option.
+A path that is written inside the plugin manifest is not an input of the plan and has no binding of its own. The one case today is a checkpoint option whose value is the manifest's default: the job stages that file, and what names it is the manifest, which is the `manifest` binding with its hash.
+
+Whoever reruns the job says where each name is on their cluster. A binding with a `sha256` can be checked before anything is submitted. A name is lower-case letters, digits, `_` and `-`, with no dot: a dotted name such as `option.net` looks like a host name. A name appears once in `bindings`.
+
+| Binding | Kind | What it stands for |
+| --- | --- | --- |
+| `manifest` | file | The plugin manifest (`--manifest`). |
+| `scenes` | dir | The scenes folder (`--scenes`). |
+| `out` | dir | The predictions root (`--out`). |
+| `python` | interpreter | The interpreter the job runs (`--slurm-python`). |
+| `logs`, `results` | dir | The Slurm log folder and the per-job results root (`--slurm-logs`, `--slurm-results`). |
+| `coperceive` | dir | The coperceive tree the job puts on `PYTHONPATH`. `renderer.coperceive_commit` is its commit. |
+| `raw` | dir | `--raw-root`, when it was given. |
+| `media-<n>` | dir | The `--media-root` folders in the order given. `media-1` is the first. |
+| `artifacts` | dir | `--artifacts`, when it was given. |
+| `eval_config` | file | `--eval-config`, when it was given. |
+| `plugin_python` | interpreter | `--plugin-python`, when it was given. |
+| `option-<name>` | file or dir | A model option whose value names a file or a folder. |
+
+### The job spec file
+
+`coperceive model run --slurm` writes the job spec to `<out>/.slurm/<run_id>.job.json`, beside `<run_id>.sbatch`, and prints where. The file is the `job` object described above, as indented JSON with sorted keys. It is what a capsule of the run later carries in `job`, and it can be checked alone with `validate_job`. Planning a robustness sweep with `--slurm` writes one for each cell; the sweep prints how many cells got one, and for each cell that got none the line that says why.
+
+Together with the files its bindings stand for (the manifest and the scenes among them), the job spec holds what the job script was written from, so the same bindings and the same run id give the same script, byte for byte, and `script_sha256` can confirm it.
+
+- **It holds no path.** Every path is a binding. The job script beside it still holds the paths, as it always did.
+- **Header values come from the plan.** `slurm` repeats what the script's `#SBATCH` lines say, whichever flag, variable or manifest value they were resolved from. `time` is the limit that was written, so a later rerun does not estimate it again.
+- **Which option is a binding.** A checkpoint option that was given and that the job stages into scratch is always a `file` binding. Any other option is a binding only when its value is an absolute path (or starts with `~`) that exists on the machine that plans the job: a file gives `file`, a folder gives `dir`. Every other value is kept as the text that was given, a relative path included, because the job passes it on unchanged.
+- **Which hashes are taken.** Planning hashes the two small files, the manifest and the evaluation config. It does not hash the checkpoint or the scenes: `sha256` of `scenes`, `option-<name>` and the other bindings is `null` in the job spec.
+- **`file_name` is a hint.** A file or an interpreter keeps the last segment of its path when that segment fits the rule for a name; otherwise `file_name` is `null` and the binding is still written. A folder never keeps a name.
+- **`script_sha256`** is the sha256 of the job script's bytes as written, the opening comment included.
+- **`renderer.coperceive_commit`** is the commit checked out in the coperceive tree that planned the job, or `null` when that tree is not a git checkout. Planning does not look for changes that are not committed, so with such changes the commit alone does not say which code wrote the script; `script_sha256` does not depend on it.
+
+The rule is general: when any value of the job does not fit the schema, or a file the job spec needs cannot be read, no job spec is written. The job script is written exactly as before. The command prints one line that starts with `no <run_id>.job.json written:`, names the value, says why (for a text the format refuses, in the words of the schema's rule) and ends with what to change. A job spec left there by an earlier plan of the same run id is removed, because it would describe another script. A capsule of such a run has `job` `null`.
+
+Some examples: a scratch template that is not `/` followed by plain segments (see above), or with more than 16 segments; a module name with `@`; an option whose value has a backslash, an `@`, a control character, a numeric address with a port, or a `/` or `~` that does not follow a letter or digit; an option spelled as an absolute or `~` path that does not exist on the machine that plans the job, because it is then not known to be a file or a folder; an option name longer than 64 characters; a scene id, an agent id or a source that the rule for a name refuses; a fault spec, a GPU request or a node constraint that the rule for free text refuses; a time-out that is negative or not a finite number; a manifest or an evaluation config that cannot be read for its hash.
+
+The job spec can never stop a plan. If the file itself cannot be written, or an earlier one cannot be removed, the script is still written and printed, and the line says what happened to the file.
 
 ### `results`
 
@@ -188,7 +235,22 @@ Everything under [What a card must not contain](#what-a-card-must-not-contain) h
 
 No field needs a URL, a host name, an account name, an absolute path or a `~` path. So a capsule can always be written that passes the leak scan of a reader that only knows version 1, and that reader then accepts it as an envelope. The schema does not prove this for a given file. A value can fit its pattern and still be refused by the scan: a run id or a file name that looks like a host name (`fusion.v2.io`, `weights.io`), or any value that holds the user or host name of the machine that runs the scan. Whatever writes a capsule therefore runs the leak scan before it writes, and `coperceive repro check` runs it on every card, whatever the schema says.
 
-The schema checks one field at a time. It does not check that an option's binding exists in `bindings`, that `job.run_id` equals `run.run_id`, that `checkpoint` equals `experiment.checkpoint`, that `metrics.by_scene` is left out only when a summary is present, or that an id matches its content. It also cannot tell a bare numeric address (four numbers with dots) from a version number with four parts, so it accepts both.
+The schema cannot tell a bare numeric address (four numbers with dots) from a version number with four parts, so it accepts both.
+
+### What the check adds to the schema
+
+The schema checks one field at a time. `coperceive repro check` and opening a bundle also refuse a capsule when one of these does not hold, and say which:
+
+- Every `{"binding": "<name>"}` in `job.options` is a name in `job.bindings`, and no name is listed there twice.
+- `job.run_id` equals `run.run_id`.
+- `checkpoint` agrees with `experiment.checkpoint` on `file_name`, `sha256`, `size_bytes` and, when the top-level `md5` is present, `md5`. `perturbation` equals `experiment.fault`. `split.scene_ids` equals `experiment.split.scene_ids`. Two values are equal here when their canonical JSON is the same text, the rule the ids use: `1` and `1.0` are not equal.
+- When `experiment.split.scene_ids` is present, `scene_count` is its length and `scene_ids_sha256` is its hash.
+- `metrics.by_scene` is left out only when `results.summary` is present.
+- `experiment.id` and `id` are the ids their content gives.
+
+A message of this check tells the user to export the capsule again. `coperceive repro export` does not write version 2 yet, so today a capsule comes from whatever tool assembled it, and "export again" means that this tool writes it again from the run.
+
+These rules are checked only on a capsule the schema accepts. The functions are `capsule_problems`, `experiment_id` and `card_id` in `coperceive/repro/capsule.py`. The dataclasses in `coperceive/repro/experiment.py` (`Experiment`, `RunRecord`, `JobSpec`) read and write the three blocks: `from_json` and `to_json` ask the schema, so a block they hand out is one the schema accepts.
 
 ## Commands
 
@@ -204,7 +266,9 @@ coperceive repro check card.json --run-dir <run directory>
 
 `--markdown` writes a short companion rendered from the JSON.
 
-`coperceive repro check` validates the schema (version 1 or 2), checks that `metrics.authoritative` is true and `pipeline_report.authoritative` is false, and scans for secrets and absolute paths. With `--run-dir`, it also recomputes the sha256 of `predictions.jsonl` in that directory and fails when the file no longer matches `predictions_sha256`.
+`coperceive repro check` validates the schema (version 1 or 2), checks that `metrics.authoritative` is true and `pipeline_report.authoritative` is false, and scans for secrets and absolute paths. For a version 2 card it also applies the rules under [What the check adds to the schema](#what-the-check-adds-to-the-schema). With `--run-dir`, it also recomputes the sha256 of `predictions.jsonl` in that directory and fails when the file no longer matches `predictions_sha256`.
+
+With `--predictions` and `--run-id`, the embedded scores are compared with each scene's `metrics.json`. A capsule that left `by_scene` out has nothing per scene to compare, so its summary is compared instead: `scenes_evaluated` must be the number of scored scenes in the run folder, each row's `gt`, `predictions`, `tp`, `fp` and `miss` must be the sums over those scenes, and there must be a row for every output the scenes score and one for all outputs pooled. The AP values of a summary are not computed again by this check.
 
 `--time-limit`, `--gpus`, and `--memory` record scheduler resources the caller already knows (for example the time limit in Run history). They are plain strings. They are not read from the environment.
 

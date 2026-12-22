@@ -68,12 +68,17 @@ def build_compare(
     distance_source: str,
     ranking_scope: str = "pooled",
     protocol: Mapping[str, object] | None = None,
+    run_presets: Sequence[Mapping[str, object]] | None = None,
+    warnings: Sequence[Mapping[str, object]] = (),
 ) -> dict[str, object]:
     """The ``compare.json`` document. ``runs`` is ``(run_id, records)`` in caller order.
 
     ``ranking_scope`` orders every bin's AP walk as the runs were evaluated
     (``docs/eval-spec.md`` A.5); the caller reads it from their ``metrics.json``.
     ``protocol`` is recorded as the document's ``protocol`` object (spec A.12).
+    ``run_presets`` (the evaluation presets each run records) and ``warnings`` are written
+    only when given and not empty, so a comparison of runs scored without an evaluation
+    preset is the document it was before those keys existed.
     """
     unknown = [name for name in breakdowns if name not in BREAKDOWNS]
     if unknown:
@@ -93,21 +98,27 @@ def build_compare(
         "distance_source": distance_source,
         "definitions": dict(DEFINITIONS),
         "protocol": dict(protocol) if protocol is not None else {"ranking_scope": ranking_scope},
-        "outputs": [
-            _output_block(
-                agent_id,
-                source,
-                runs,
-                thresholds=thresholds,
-                breakdowns=breakdowns,
-                distance_edges=distance_edges,
-                visibility_edges=visibility_edges,
-                ranking_scope=ranking_scope,
-            )
-            for agent_id, source in outputs
-        ],
-        "objects": _objects(runs, distance_edges=distance_edges, visibility_edges=visibility_edges),
     }
+    if run_presets:
+        document["run_presets"] = [dict(entry) for entry in run_presets]
+    if warnings:
+        document["warnings"] = [dict(entry) for entry in warnings]
+    document["outputs"] = [
+        _output_block(
+            agent_id,
+            source,
+            runs,
+            thresholds=thresholds,
+            breakdowns=breakdowns,
+            distance_edges=distance_edges,
+            visibility_edges=visibility_edges,
+            ranking_scope=ranking_scope,
+        )
+        for agent_id, source in outputs
+    ]
+    document["objects"] = _objects(
+        runs, distance_edges=distance_edges, visibility_edges=visibility_edges
+    )
     return document
 
 

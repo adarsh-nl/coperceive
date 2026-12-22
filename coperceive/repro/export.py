@@ -20,7 +20,14 @@ from coperceive.errors import CoperceiveError
 from coperceive.evaluation.evaluate import METRICS_FORMAT, read_metrics
 from coperceive.evaluation.predictions import check_scene_id, predictions_root, read_run_meta
 from coperceive.hpc.profile import ProfileError, ServerProfile
-from coperceive.repro.schema import SCHEMA_NAME, SCHEMA_VERSION, ReproError, validate_card
+from coperceive.repro.capsule import capsule_problems
+from coperceive.repro.schema import (
+    CAPSULE_VERSION,
+    SCHEMA_NAME,
+    SCHEMA_VERSION,
+    ReproError,
+    validate_card,
+)
 from coperceive.repro.scrub import file_name, leaks, relativise, scrub_card
 
 _HEX64 = re.compile(r"^[a-f0-9]{64}$")
@@ -30,6 +37,7 @@ _MODULE = re.compile(r"^[A-Za-z0-9_./+][A-Za-z0-9_./+-]{0,127}$")
 _READ_LIMIT = 8_000_000
 _PIPELINE_LABEL = "Pipeline report. Not the coperceive score."
 _ROLES = frozenset({"checkpoint", "test_data", "config", "output", "other"})
+_SUMMARY_COUNTS = ("gt", "predictions", "tp", "fp", "miss")
 
 
 @dataclass(frozen=True)
@@ -304,11 +312,19 @@ def check_card(
     predictions: Path | None = None,
     run_id: str | None = None,
 ) -> list[str]:
-    """Schema, secret and hash problems. Empty means the card checks out."""
+    """Schema, secret and hash problems. Empty means the card checks out.
+
+    A version 2 card (a capsule) that its schema accepts is also checked for what the
+    schema cannot say: see :func:`coperceive.repro.capsule.capsule_problems`.
+    """
     problems = validate_card(card)
+    version = card.get("schema_version") if isinstance(card, dict) else None
+    capsule = not problems and version == CAPSULE_VERSION
     problems.extend(leaks(card))
     if not isinstance(card, dict):
         return problems or ["the card is not a JSON object"]
+    if capsule:
+        problems.extend(capsule_problems(card))
     report = card.get("pipeline_report")
     if isinstance(report, dict) and report.get("authoritative") is not False:
         problems.append("pipeline_report.authoritative must be false")
@@ -318,7 +334,8 @@ def check_card(
     if run_dir is not None:
         problems.extend(_check_predictions(card, run_dir))
     if predictions is not None and run_id is not None and isinstance(metrics, dict):
-        problems.extend(_check_metrics(metrics, predictions, run_id))
+        summary = _object(card.get("results")).get("summary") if capsule else None
+        problems.extend(_check_metrics(metrics, predictions, run_id, summary))
     return problems
 
 
@@ -341,9 +358,13 @@ def _check_predictions(card: Mapping[str, object], run_dir: Path) -> list[str]:
     return []
 
 
-def _check_metrics(metrics: Mapping[str, object], predictions: Path, run_id: str) -> list[str]:
+def _check_metrics(
+    metrics: Mapping[str, object], predictions: Path, run_id: str, summary: object = None
+) -> list[str]:
     by_scene = metrics.get("by_scene")
     if not isinstance(by_scene, dict):
+        if isinstance(summary, dict):
+            return _check_summary(cast(dict[str, object], summary), predictions, run_id)
         return ["metrics.by_scene is missing"]
     problems: list[str] = []
     for scene_id, recorded in by_scene.items():
@@ -361,6 +382,64 @@ def _check_metrics(metrics: Mapping[str, object], predictions: Path, run_id: str
         if recorded != on_disk:
             problems.append(f"metrics for {scene_id} do not match coperceive's metrics.json")
     return problems
+
+
+def _check_summary(summary: Mapping[str, object], predictions: Path, run_id: str) -> list[str]:
+    """A capsule that left ``by_scene`` out: compare what its summary counts with the scenes'
+    ``metrics.json`` files. Each row's ``gt``, ``predictions``, ``tp``, ``fp`` and ``miss``
+    must be the sums over the scenes, ``scenes_evaluated`` the number of scored scenes, and
+    there must be one row for each output the scenes score and one for all of them pooled.
+    The AP values are not computed again here."""
+    sums: dict[tuple[str | None, str | None], dict[str, int]] = {}
+    scenes = 0
+    run_dir = predictions / run_id
+    for child in sorted(run_dir.iterdir()) if run_dir.is_dir() else []:
+        if not (child / "metrics.json").is_file():
+            continue
+        try:
+            outputs = read_metrics(child).get("outputs")
+        except CoperceiveError as exc:
+            return [str(exc)]
+        scenes += 1
+        for item in cast(list[object], outputs) if isinstance(outputs, list) else []:
+            output = _object(item)
+            totals = _object(output.get("totals"))
+            for key in ((str(output.get("agent_id")), str(output.get("source"))), (None, None)):
+                counts = sums.setdefault(key, dict.fromkeys(_SUMMARY_COUNTS, 0))
+                for name in _SUMMARY_COUNTS:
+                    value = totals.get(name)
+                    counts[name] += value if type(value) is int else 0
+    if summary.get("scenes_evaluated") != scenes:
+        return [
+            f"results.summary says {summary.get('scenes_evaluated')} scenes were scored, but "
+            f"{scenes} scenes under {run_dir} have a metrics.json. Check the capsule against "
+            "the run it was exported from, or export it again."
+        ]
+    rows = summary.get("rows")
+    missing = set(sums)
+    for item in cast(list[object], rows) if isinstance(rows, list) else []:
+        row = _object(item)
+        agent, source = row.get("agent_id"), row.get("source")
+        label = "all outputs" if agent is None and source is None else f"{agent} {source}"
+        key = (None if agent is None else str(agent), None if source is None else str(source))
+        found = sums.get(key)
+        missing.discard(key)
+        for name in _SUMMARY_COUNTS:
+            if found is None or row.get(name) != found[name]:
+                return [
+                    f"results.summary counts for {label} do not match the scenes' "
+                    f"metrics.json files under {run_dir} ({name} differs). The run was "
+                    "scored again after the capsule was written, or this is another run; "
+                    "export the capsule again."
+                ]
+    if missing:
+        labels = sorted("all outputs" if a is None else f"{a} {b}" for a, b in missing)
+        return [
+            f"results.summary has no row for {', '.join(labels)}, which the scenes' "
+            f"metrics.json files under {run_dir} score. A summary lists every output and "
+            "all of them pooled; export the capsule again."
+        ]
+    return []
 
 
 def _local_scenes(
@@ -876,7 +955,11 @@ def _code_commit(provenance: Mapping[str, object] | None, unknown: list[str]) ->
 
 
 def _repo_commit() -> str | None:
-    root = Path(__file__).resolve().parents[2]
+    return repo_commit(Path(__file__).resolve().parents[2])
+
+
+def repo_commit(root: Path) -> str | None:
+    """The commit checked out at ``root``, when that folder is a git checkout; else ``None``."""
     if not (root / ".git").exists():
         return None
     try:
