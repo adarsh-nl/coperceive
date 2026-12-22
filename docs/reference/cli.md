@@ -656,16 +656,18 @@ options:
 ## `coperceive model`
 
 ```text
-usage: coperceive model [-h] {list,inspect,check,run,perturb-inputs,cache} ...
+usage: coperceive model [-h] {list,inspect,check,run,perturb-inputs,clone,cache} ...
 
 positional arguments:
-  {list,inspect,check,run,perturb-inputs,cache}
+  {list,inspect,check,run,perturb-inputs,clone,cache}
     list                Installed model plugins and the models each one registers.
     inspect             Print the validated manifest and interpreter.
     check               Run the conformance rules over a synthetic scene.
     run                 Run a model over scenes; write a predictions run.
     perturb-inputs      Write perturbed poses and the unchanged ground truth for an external
                         script.
+    clone               Register a model codebase by https address and full commit; print its
+                        clone command.
     cache               The per-scene result cache of runs.
 
 options:
@@ -833,6 +835,34 @@ options:
                      faults; see the Perturbations page of the docs).
   --out OUT  Directory for perturbation.json and frames.json.
   --ego EGO  Ego agent id. Default: the first agent.
+```
+
+## `coperceive model clone`
+
+```text
+usage: coperceive model clone [-h] --url URL --commit COMMIT --package PACKAGE [--python PATH]
+       --results-root DIR [--run]
+
+Checks the registration, then prints the exact command that clones that commit into <results-
+root>/coperceive-models/<host>/<owner>/<repository>/<commit> and the experiment's model.code
+record. Nothing runs without --run. The command runs git only: no prompts, no hooks, no
+submodules, no LFS download, https only; it then refuses a clone whose HEAD is not the commit or
+whose files changed. Running a model from the clone later runs that repository's code under your
+own account.
+
+options:
+  -h, --help  show this help message and exit
+  --url URL  The repository's https address on github.com, without a user name or a
+                      token.
+  --commit COMMIT  The full 40-character commit id in lowercase hexadecimal; never a branch or
+                      tag.
+  --package PACKAGE  The top-level Python package to import from the repository, for example
+                      opencood.
+  --python PATH  Interpreter to run the model with (full path on the cluster). Checked and
+                      printed only; it is not stored, and the run's own interpreter option sets
+                      it.
+  --results-root DIR  The cluster profile's results folder (full path); the clone goes under it.
+  --run  Run the printed command here and now (each git step at most 600 s).
 ```
 
 ## `coperceive model cache`

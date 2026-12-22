@@ -77,6 +77,7 @@ nav:
       - Robustness sweeps: guides/robustness.md
       - Agent disagreement: guides/agent-disagreement.md
       - Run a model: guides/run-a-model.md
+      - Bring your own model: guides/own-model.md
       - Result bundles: guides/bundles.md
       - Search scenes: guides/search-scenes.md
       - Annotation patches: guides/annotation-patches.md
