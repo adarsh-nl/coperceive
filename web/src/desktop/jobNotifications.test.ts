@@ -292,7 +292,7 @@ test("turning the setting on: asks only when needed, and says why it stays off",
   assert.match(PERMISSION_FAILED, /could not ask.*stays off.*Restart Coperceive and try again/);
 });
 
-test("the text holds the job's name and state, and never a path, an address, a host or a token", () => {
+test("the text holds the job's name and state; a name shaped like a path, an address, a host or a token is replaced", () => {
   assert.equal(notificationText("Job 700001", "finished"), "Job 700001: finished");
   assert.equal(notificationText("Job 700001", "cancelled", "ignored unless it failed"), "Job 700001: cancelled");
   assert.equal(notificationText("Job 700001", "failed"), "Job 700001: failed");
@@ -334,9 +334,12 @@ test("the text holds the job's name and state, and never a path, an address, a h
   }
   assert.equal(safeJobName("Job 700005", "700005"), "Job 700005", "a name that may be shown is shown as it is");
 
-  // What the check cannot see: a bare word has no shape of a path, an address or a host.
-  // Such words stay out because the watchers never put one into a name.
-  for (const bare of ["someone", "login", "login.example"]) assert.equal(safeJobName(bare), bare);
+  // What the check cannot see: a bare word has no shape of a path, an address or a host,
+  // and a numeric network address or a short token has none it looks for either.
+  // Such text stays out because the watchers never put any into a name.
+  for (const bare of ["someone", "login", "login.example", "10.0.0.1", "a1b2c3d4e5f6"]) {
+    assert.equal(safeJobName(bare), bare);
+  }
 });
 
 test("a click opens the job once, and only for a notification of this session", async () => {

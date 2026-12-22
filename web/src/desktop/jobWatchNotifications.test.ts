@@ -49,7 +49,8 @@ dom.window.HTMLElement.prototype.scrollIntoView = () => {
 
 /** The fake desktop shell: the saved setting, each job's state, and every command it was sent. */
 const shell = {
-  setting: false,
+  // undefined: a saved state written before the setting existed, which has no such key.
+  setting: false as boolean | undefined,
   states: new Map<string, string>(),
   commands: [] as string[],
   listeners: [] as Array<(event: { payload: number }) => void>,
@@ -335,4 +336,21 @@ test("no extra cluster reads: the watch sends the shell the same commands with t
     assert.equal(commands.filter((command) => command.startsWith("plugin:notification|")).length, 0);
   }
   assert.equal(off.includes("plugin:event|listen"), false, "off: no click listener either");
+});
+
+test("a saved state without the setting counts as off: nothing is sent and nothing of the plugin is touched", async () => {
+  shell.setting = undefined;
+  const before = shown.length;
+  const touched = permissionReads + permissionRequests;
+  const listeners = count("plugin:event|listen");
+  shell.states.set("700013", "running");
+  const job = await watch("700013");
+  shell.states.set("700013", "completed");
+  const settingReads = count("get_persistent_state");
+  await job.refresh();
+  await until(() => count("get_persistent_state") > settingReads, "the setting was read when the job ended");
+  await settle();
+  assert.equal(shown.length, before);
+  assert.equal(permissionReads + permissionRequests, touched);
+  assert.equal(count("plugin:event|listen"), listeners);
 });

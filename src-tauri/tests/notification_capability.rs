@@ -3,8 +3,8 @@
 //!
 //! The job notifications (Settings → "Notify me when a cluster job finishes") need three
 //! commands of the notification plugin in the main window and none in the viewer window.
-//! A later change that widens either list, or that turns on another capability in the
-//! app's configuration, fails here and has to be made on purpose.
+//! A later change that widens either list, that turns on another capability in the app's
+//! configuration, or that adds a capability file, fails here and has to be made on purpose.
 
 use serde_json::Value;
 
@@ -81,6 +81,26 @@ fn the_app_turns_on_exactly_the_two_capabilities_pinned_here() {
             .any(|name| name.starts_with("notification:")),
         "the viewer window gets nothing of the notification plugin"
     );
+}
+
+/// The capabilities folder holds the two files read above and no other. The configuration
+/// names the capabilities it turns on, and with an empty or missing list every file in the
+/// folder would count, so a new file there has to be added to this test on purpose.
+#[test]
+fn the_capabilities_folder_holds_only_the_two_files_pinned_here() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+    let mut names: Vec<String> = std::fs::read_dir(&folder)
+        .expect("the capabilities folder can be listed")
+        .map(|entry| {
+            entry
+                .expect("a readable folder entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    assert_eq!(names, ["default.json", "viewer-window.json"]);
 }
 
 #[test]

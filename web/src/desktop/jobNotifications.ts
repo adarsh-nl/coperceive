@@ -80,9 +80,10 @@ function clean(text: string): string {
  * True for text with the shape of a path, an address, a full host name or a
  * secret: a slash, backslash, "@" or "~", "..", a host name of three or more
  * dotted labels, or an unbroken run of 24 or more letters and digits. A bare
- * word (a user name, a one-label host name) has no such shape and passes:
- * what keeps those out is that the watchers build the name from the job
- * number, the adapter name, the split folder name and fixed words only.
+ * word (a user name, a host name of one or two labels), a numeric network
+ * address and a shorter token have no such shape and pass: what keeps those
+ * out is that the watchers build the name from the job number, the adapter
+ * name, the split folder name and fixed words only.
  */
 function couldIdentify(text: string): boolean {
   return /[\\/@~]|\.\.|[A-Za-z0-9-]+\.[A-Za-z0-9-]+\.[A-Za-z]{2,}|[A-Za-z0-9+_=-]{24,}/.test(text);
