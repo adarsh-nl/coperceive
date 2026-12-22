@@ -54,6 +54,24 @@ On the command line, `coperceive eval run <run> --root <scenes> --protocol legac
 
 `eval report` prints the protocol above its table. `eval compare` refuses runs evaluated under different protocols: AP under another protocol is another quantity. The app's viewer shows the same protocol line and offers only runs with the same protocol in its Compare menu.
 
+## Evaluation presets
+
+An evaluation preset is a named, locked set of evaluation rules. Use one when a number has to be comparable with someone else's, or with a documented table:
+
+```bash
+coperceive eval presets list
+coperceive eval presets show opencood-style-v1
+coperceive eval run det-v1 --root /data/demo/scenes --preset coperceive-default-v1
+```
+
+- `list` prints the built-in evaluation presets. `show` prints one: every value with its source, the dataset, split, classes and noise setting it assumes, and where it deviates from the protocol it approximates.
+- The result records the preset's id and hash beside its config, in `evaluation.json` and in each scene's `metrics.json`, and `eval report` prints them under the protocol line.
+- `eval run` does not check the run against what the preset assumes. When a preset assumes anything, it prints a note that lists it and says so. `coperceive-default-v1` assumes nothing, so it suits any run; `opencood-style-v1` assumes a test split, the class `vehicle` and no noise, so name it only for a run that meets them.
+- `--preset` together with a `--config` or `--protocol` that says something else is an error. The message names both values and says which flag to drop. A config file counts as a whole: a key it does not state takes its default, so a file that repeats only some of a preset's values is refused when the defaults of the others differ from the preset.
+- For rules of your own, keep using `--config`. The result then records no evaluation preset.
+
+These are not the dataset download presets of `coperceive download` and `coperceive dataset`. More in [Evaluate, Evaluation presets](../eval.md#evaluation-presets).
+
 The demo's own run id is `demo` after `coperceive demo create`. That run is labelled as a simulated detector in the generator, not as a trained model.
 
 ## More detail

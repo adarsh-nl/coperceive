@@ -9,6 +9,14 @@ first ``configure`` extracts the archive into the work directory, reads the chec
 built from the protocol's poses and lidar sweeps (``batch``), run through OpenCOOD's own
 inference pipeline, and converted back to schema 1 world boxes (``convert``).
 
+The models this worker serves are the keys of the manifest beside it: it has no list of its
+own, so registering a model is a manifest entry and nothing else. That manifest is the file
+named ``model.yaml`` in the worker's folder and no other: the command line has no manifest
+argument, so a manifest under another file name (``--manifest other.yaml``) is checked by the
+parent but not read here, and a key only that file lists is refused before ``hello``. A model
+key is only a label here; the architecture always comes from the checkpoint's own config, and
+the ``loaded:`` line of ``plugin.log`` names the model and fusion class that config states.
+
 The worker imports neither coperceive nor any vendored OpenCOOD code: OpenCOOD is imported
 from the conda environment at runtime, behind ``engine``. Ground truth is never read; the
 scene directory is never touched. ``--option checkpoint=FILE`` is required and the checkpoint
@@ -36,7 +44,8 @@ import opencood_engine as engine
 PROTOCOL = 1
 PLUGIN = "opencood"
 VERSION = "0.1.0"
-MODELS = ("cobevt-lidar-v2xset",)
+# The manifest this worker ships beside; ``{plugin_dir}`` is the manifest file's parent.
+MANIFEST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model.yaml")
 DEFAULT_CATEGORY = "vehicle"  # the V2XSet/OPV2V releases annotate vehicles only
 
 
@@ -66,6 +75,45 @@ def _progress(text: str, fraction: float | None = None) -> None:
 
 def _md5_of(path: str) -> str:
     return checkpoint.md5_of(path)
+
+
+def manifest_models(path: str) -> list[str]:
+    """The model keys of the manifest at ``path``, in file order.
+
+    Raises ``ImportError`` without PyYAML, ``OSError`` when the file cannot be read and
+    ``ValueError`` when it is not a manifest with a ``models`` mapping.
+    """
+    import yaml  # noqa: PLC0415 - PyYAML comes from the OpenCOOD environment, lazily
+
+    with open(path, "rb") as handle:  # PyYAML detects UTF-8/UTF-16 itself
+        try:
+            payload = yaml.safe_load(handle)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"{path} is not valid YAML: {exc}") from None
+    manifest = _mapping(payload)
+    models = _mapping(manifest.get("models")) if manifest is not None else None
+    if not models:
+        raise ValueError(f"{path} has no models mapping")
+    return [str(key) for key in models]
+
+
+def served_models(requested: str, path: str = MANIFEST_PATH) -> list[str]:
+    """What ``hello.models`` lists: every model of the manifest beside the worker.
+
+    When that manifest cannot be read here (PyYAML is missing from this environment, or the
+    file is not beside the worker), the worker still says ``hello`` with the one model it
+    was started for and gives the reason on stderr: the parent has already checked that key
+    against the manifest it loaded, and ``hello`` keeps reporting the environment.
+    """
+    try:
+        return manifest_models(path)
+    except (ImportError, OSError, ValueError) as exc:
+        _log(
+            f"the model list could not be read from {path} ({type(exc).__name__}: {exc}); "
+            f"serving only {requested!r}. Install PyYAML in this environment and keep "
+            "model.yaml beside worker.py to list every model."
+        )
+        return [requested]
 
 
 def _option(message: dict[str, Any], key: str, default: object = "") -> object:
@@ -153,8 +201,9 @@ def _choose_ego(agents: list[dict[str, str]], pinned: str) -> str:
 
 
 class Worker:
-    def __init__(self, model: str, checkpoint_path: str) -> None:
+    def __init__(self, model: str, checkpoint_path: str, models: list[str] | None = None) -> None:
         self.model = model
+        self.models = list(models) if models else [model]
         self.checkpoint_path = os.path.abspath(checkpoint_path) if checkpoint_path else ""
         self.agents: list[dict[str, str]] = []
         self.sensors: object = []
@@ -187,7 +236,7 @@ class Worker:
                 "type": "hello",
                 "plugin": PLUGIN,
                 "version": VERSION,
-                "models": list(MODELS),
+                "models": list(self.models),
                 "capabilities": {"live": False, "cancel": False, "max_inflight": 1},
                 "environment": environment,
                 "git_commit": None,
@@ -437,15 +486,25 @@ class Worker:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", required=True, choices=sorted(MODELS))
+    parser.add_argument("--model", required=True, help="a model key of the manifest (model.yaml)")
     parser.add_argument(
         "--checkpoint",
         default="",
         help="the checkpoint archive the manifest's checkpoint.option names",
     )
     args = parser.parse_args(argv)
+    model = str(args.model)
+    models = served_models(model)
+    if model not in models:
+        parser.error(
+            f"argument --model: {model!r} is not a model of {MANIFEST_PATH}; its models are: "
+            + ", ".join(models)
+            + ". The worker reads only the file named model.yaml in its own folder: add the "
+            "model there (a manifest under another file name, passed with --manifest, is not "
+            "read by the worker)."
+        )
     try:
-        return Worker(str(args.model), str(args.checkpoint)).run()
+        return Worker(model, str(args.checkpoint), models).run()
     except BrokenPipeError:
         return 0
     except Exception:  # noqa: BLE001 - a worker that dies still says why on stderr
