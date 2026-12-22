@@ -137,6 +137,17 @@ import { formatHeading, formatSpeed, headingDeg, sparkPaths, speedMps } from "./
 import Timeline, { type Marker } from "./timeline";
 import { camerasFoldCount, initialSampleIndex, neighbourScene, resolveActiveDataset } from "./sceneNav";
 import {
+  VIEW_LOCATION_EVENT,
+  awaitedSceneNote,
+  chooseRuns,
+  formatViewLocation,
+  landInScene,
+  parseViewLocation,
+  replaceViewLocationHash,
+  type PlaceNote,
+  type ViewLocation,
+} from "./viewLocation";
+import {
   agentRole,
   boxesInView,
   compactCount,
@@ -1190,9 +1201,7 @@ declare global {
 /** `scene=` from `#/viewer?scene=…`: the scene the app asked this viewer to show. */
 function hashScene(): string {
   try {
-    const hash = window.location.hash;
-    const queryAt = hash.indexOf("?");
-    return queryAt < 0 ? "" : (new URLSearchParams(hash.slice(queryAt + 1)).get("scene") ?? "");
+    return parseViewLocation(window.location.hash).scene ?? "";
   } catch {
     return "";
   }
@@ -1495,7 +1504,7 @@ export default function Viewer({
   // (`#/viewer?scene=…`): no new window.
   useEffect(() => {
     const onHash = () => {
-      const asked = hashScene();
+      const asked = poster ? "" : hashScene();
       if (!asked || asked === sceneIdRef.current) return;
       if (navRef.current.ready.has(asked)) {
         setPlaying(false);
@@ -1509,8 +1518,12 @@ export default function Viewer({
       }
     };
     window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
+    window.addEventListener(VIEW_LOCATION_EVENT, onHash);
+    return () => {
+      window.removeEventListener("hashchange", onHash);
+      window.removeEventListener(VIEW_LOCATION_EVENT, onHash);
+    };
+  }, [poster]);
 
   // A scene the dataset view now reports ready but this list lacks: read the list again.
   const missingReady = Object.entries(datasetSceneStatuses)
@@ -1882,26 +1895,25 @@ export default function Viewer({
   const [runList, setRunList] = useState<{ sceneId: string; runs: RunInfo[]; note: string } | null>(null);
   const [runId, setRunId] = useState("");
   const [compareId, setCompareId] = useState("");
-  // "Open predictions" links to #/viewer?predictions=<run_id>; keep the wanted run
-  // until the scene's run list contains it, then select it once.
-  const wantedPredictionRunRef = useRef<string>(
-    (() => {
-      try {
-        const hash = window.location.hash;
-        const queryAt = hash.indexOf("?");
-        if (queryAt < 0) return "";
-        return new URLSearchParams(hash.slice(queryAt + 1)).get("predictions") ?? "";
-      } catch {
-        return "";
-      }
-    })(),
-  );
   const [outputChoice, setOutputChoice] = useState("");
   const [hiddenSources, setHiddenSources] = useState<ReadonlySet<string>>(() => new Set());
   const [hiddenStatuses, setHiddenStatuses] = useState<ReadonlySet<StatusChip>>(() => new Set());
   const [cooperative, setCooperative] = useState<ReadonlySet<CooperativeView>>(() => new Set());
   const [predFrame, setPredFrame] = useState<{ sceneId: string; runId: string; compareId: string; frame: PredictionFrame } | null>(null);
   const [predNote, setPredNote] = useState<{ key: string; text: string } | null>(null);
+  // What a place asked for through the hash could not show as asked, for the status line
+  // (PlaceNote in viewLocation.ts; the place itself is held further down, at wantedPlaceRef).
+  const [placeNote, setPlaceNote] = useState<PlaceNote | null>(null);
+  const pinPlaceNote = useCallback((scene: string, notes: readonly string[], kind: "sample" | "place" | "runs", index = -1) => {
+    if (notes.length === 0) return;
+    const said = ` ${[...notes].join(" ")}`;
+    setPlaceNote((current) => {
+      const kept = current && current.scene === scene ? current : { scene, index: -1, sample: "", place: "", runs: "" };
+      return kind === "sample" ? { ...kept, index, sample: said } : { ...kept, [kind]: kept[kind] + said };
+    });
+  }, []);
+  // A choice in the Predictions menus ends what a place said about runs.
+  const dropRunNotes = () => setPlaceNote((current) => (current && current.runs ? { ...current, runs: "" } : current));
   const [predSeries, setPredSeries] = useState<{
     sceneId: string;
     runId: string;
@@ -1976,6 +1988,33 @@ export default function Viewer({
   }, []);
   const summaryRef = useRef(summary);
   summaryRef.current = summary;
+  // A place asked for through the hash (#/viewer?scene=…&time_us=…&predictions=…, see
+  // viewLocation.ts). Its time waits for the scene's samples; its run, output and compared
+  // run wait for the scene's run list. The landing page's poster never follows the hash.
+  const wantedPlaceRef = useRef<ViewLocation>(poster ? {} : parseViewLocation(window.location.hash));
+  // The hash the viewer last read or wrote: the only one the hash keeper below writes over.
+  const knownHashRef = useRef(window.location.hash);
+  // Counts the places asked for while open: each is applied and has the hash written again.
+  const [placeRev, setPlaceRev] = useState(0);
+  const chooseWantedRuns = useCallback(
+    (scene: string, runs: readonly RunInfo[], selected: string) => {
+      const wanted = wantedPlaceRef.current;
+      if (wanted.scene !== undefined && wanted.scene !== scene) return;
+      const choice = chooseRuns(wanted, runs, selected);
+      if (!choice) return;
+      wantedPlaceRef.current = {};
+      setRunId(choice.runId);
+      if (choice.outputKey !== undefined) setOutputChoice(choice.outputKey);
+      if (choice.compareId !== undefined) setCompareId(choice.compareId);
+      pinPlaceNote(scene, choice.notes, "runs");
+    },
+    [pinPlaceNote],
+  );
+  // Select the run, output and compared run of the wanted place once the runs of its scene
+  // are known (an empty or unreadable list answers too), before the default run is painted.
+  useLayoutEffect(() => {
+    if (runList) chooseWantedRuns(runList.sceneId, runList.runs, runId);
+  }, [runList, runId, placeRev, chooseWantedRuns]);
 
   // Streaming settings (Settings → Viewer): the buffer target, the client memory
   // limit and the stats line, kept live like the camera strip setting.
@@ -2053,7 +2092,7 @@ export default function Viewer({
   }
 
   /** Leave the buffering state on purpose: a seek, a step or an explicit pause. */
-  const releaseStall = () => {
+  const releaseStall = useCallback(() => {
     stallPausedRef.current = false;
     stallOverrideRef.current = false;
     if (underrunTimerRef.current !== null) {
@@ -2061,7 +2100,46 @@ export default function Viewer({
       underrunTimerRef.current = null;
     }
     setBuffering(false);
-  };
+  }, []);
+
+  // The hash changed while the viewer is open, or goToViewLocation asked again for the place
+  // the hash names. Another scene is opened by the scene handler above and lands on the time
+  // when its samples arrive; in the scene shown, the playhead moves now.
+  useEffect(() => {
+    if (poster) return;
+    const onPlace = () => {
+      knownHashRef.current = window.location.hash;
+      setPlaceNote(null);
+      setPlaceRev((rev) => rev + 1);
+      const asked = parseViewLocation(window.location.hash);
+      // Without a scene, the place is for the scene chosen now.
+      const place = asked.scene === undefined && sceneIdRef.current ? { ...asked, scene: sceneIdRef.current } : asked;
+      wantedPlaceRef.current = place;
+      const shown = summaryRef.current;
+      if (!shown || shown.scene_id !== sceneIdRef.current) return;
+      if (place.scene !== undefined && place.scene !== shown.scene_id) {
+        if (!navRef.current.ready.has(place.scene)) pinPlaceNote(shown.scene_id, [awaitedSceneNote(place.scene)], "place");
+        return;
+      }
+      const landing = landInScene(place, shown.scene_id, shown.times_us);
+      wantedPlaceRef.current = landing.rest;
+      if (landing.index !== null) {
+        // A seek like one on the timeline: without leaving an underrun pause first, the
+        // refill would start playback again and run on from the sample asked for.
+        releaseStall();
+        setPlaying(false);
+        setFrameIndex(landing.index);
+        frameRef.current = landing.index;
+      }
+      pinPlaceNote(shown.scene_id, landing.notes, "sample", frameRef.current);
+    };
+    window.addEventListener("hashchange", onPlace);
+    window.addEventListener(VIEW_LOCATION_EVENT, onPlace);
+    return () => {
+      window.removeEventListener("hashchange", onPlace);
+      window.removeEventListener(VIEW_LOCATION_EVENT, onPlace);
+    };
+  }, [poster, pinPlaceNote, releaseStall]);
 
   const handleTogglePlay = () => {
     canvasRef.current?.focus();
@@ -3071,12 +3149,15 @@ export default function Viewer({
         typeof window !== "undefined"
           ? window.__COPERCEIVE_INITIAL_STATE__?.last_scene_id
           : undefined;
-      const asked = hashScene();
+      const asked = poster ? "" : hashScene();
       if (asked && ids.includes(asked)) {
         initialScene = asked;
       } else if (saved && ids.includes(saved)) {
         initialScene = saved;
       }
+      // On open, a place whose scene is not listed yet (still being prepared) waits for it,
+      // as it does when the hash changes while the viewer is open.
+      if (asked && !ids.includes(asked) && !sceneIdRef.current) wantedSceneRef.current = asked;
       setScenes(ids);
       const wanted = wantedSceneRef.current;
       if (wanted && ids.includes(wanted)) {
@@ -3184,6 +3265,15 @@ export default function Viewer({
       if (isEndZone(body.times_us, initialFrame)) {
         initialFrame = 0;
       }
+      // A wanted place (viewLocation.ts) wins over the saved playhead, in the end zone too.
+      // A place for a scene that is still awaited (wantedSceneRef) stays for that scene.
+      const wantedPlace = wantedPlaceRef.current;
+      const awaited = wantedPlace.scene !== undefined && wantedPlace.scene === wantedSceneRef.current ? wantedPlace.scene : null;
+      const landing = awaited === null ? landInScene(wantedPlace, body.scene_id, body.times_us) : null;
+      if (landing) {
+        wantedPlaceRef.current = landing.rest;
+        initialFrame = landing.index ?? initialFrame;
+      }
       if (loopChoiceRef.current !== null) {
         loopRef.current = loopChoiceRef.current;
         setLoop(loopChoiceRef.current);
@@ -3214,6 +3304,9 @@ export default function Viewer({
         return first ? cameraKey(first.agent_id, first.sensor_id) : "";
       });
       setStatus(`${body.scene_id}: ${body.times_us.length} samples, world ${body.world_frame}.`);
+      setPlaceNote(null);
+      if (landing) pinPlaceNote(body.scene_id, landing.notes, "sample", initialFrame);
+      if (awaited !== null) pinPlaceNote(body.scene_id, [awaitedSceneNote(awaited)], "place");
     })().catch((error: unknown) => {
       if (!controller.signal.aborted) {
         setStatus(error instanceof Error ? error.message : "Could not read the scene.");
@@ -3780,6 +3873,27 @@ export default function Viewer({
     ? (run.outputs.find((output) => outputKey(output.agent_id, output.source) === outputChoice) ?? defaultOutput(run, agentTypes))
     : null;
   const evalSummary = run && activeOutput ? summarizeOutput(run, compareRun, activeOutput.agent_id, activeOutput.source) : null;
+  // Keep the hash on the place shown (viewLocation.ts), so a reload or a copied address opens
+  // it again. Written 400 ms after the last change, and after a place was asked for, by
+  // replacing the history entry: scrubbing adds no entries. While playing the hash names no
+  // time, so it changes only with the scene or the run and never names a sample left behind.
+  const shownPlace =
+    poster || !summary || summary.scene_id !== sceneId
+      ? null
+      : formatViewLocation({
+          scene: summary.scene_id,
+          timeUs: playing ? undefined : summary.times_us[frameIndex],
+          predictions: run?.run_id,
+          output: run?.evaluated && activeOutput ? outputKey(activeOutput.agent_id, activeOutput.source) : undefined,
+          compare: activeCompare || undefined,
+        });
+  useEffect(() => {
+    if (shownPlace === null) return;
+    const timer = window.setTimeout(() => {
+      knownHashRef.current = replaceViewLocationHash(shownPlace, knownHashRef.current);
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [shownPlace, placeRev]);
   const evalSeries =
     liveSeries?.series && activeOutput && summary
       ? alignSeries(liveSeries.series, activeOutput.agent_id, activeOutput.source, summary.times_us)
@@ -3827,11 +3941,6 @@ export default function Viewer({
       }
       setRunList({ sceneId, runs: body.runs, note: body.runs.length === 0 ? "no prediction runs for this scene." : "" });
       setRunId((current) => {
-        const wanted = wantedPredictionRunRef.current;
-        if (wanted && body.runs.some((item) => item.run_id === wanted)) {
-          wantedPredictionRunRef.current = "";
-          return wanted;
-        }
         return body.runs.some((item) => item.run_id === current)
           ? current
           : ((body.runs.find((item) => item.evaluated) ?? body.runs[0])?.run_id ?? "");
@@ -5321,11 +5430,18 @@ export default function Viewer({
               setCompareId((current) => (current === id ? "" : current));
               setOutputChoice("");
               setEvalPick(null);
+              dropRunNotes();
             }}
             compareId={activeCompare}
-            onCompare={setCompareId}
+            onCompare={(id) => {
+              setCompareId(id);
+              dropRunNotes();
+            }}
             outputKey={activeOutput ? outputKey(activeOutput.agent_id, activeOutput.source) : ""}
-            onOutput={setOutputChoice}
+            onOutput={(key) => {
+              setOutputChoice(key);
+              dropRunNotes();
+            }}
             sources={sources}
             hiddenSources={hiddenSources}
             onToggleSource={(source) => setHiddenSources((current) => toggleIn(current, source))}
@@ -5652,7 +5768,12 @@ export default function Viewer({
               </button>
             </div>
           ) : null}
-          <p className="status-line">{status}</p>
+          <p className="status-line">
+            {status}
+            {placeNote && placeNote.scene === sceneKey
+              ? `${placeNote.index === frameIndex ? placeNote.sample : ""}${placeNote.place}${placeNote.runs}`
+              : ""}
+          </p>
           {streamSettings.showStreamStats && streamStats ? (
             <p
               className="stream-stats num"

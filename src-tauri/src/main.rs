@@ -1857,8 +1857,9 @@ async fn start_local_session(
     app: &tauri::AppHandle,
     state: &AppState,
     data_root: String,
+    view_query: Option<&str>,
 ) -> Result<SessionPayload, String> {
-    start_local_session_inner(app, state, data_root, false).await
+    start_local_session_inner(app, state, data_root, false, view_query).await
 }
 
 async fn start_local_session_inner(
@@ -1866,6 +1867,7 @@ async fn start_local_session_inner(
     state: &AppState,
     data_root: String,
     is_restore: bool,
+    view_query: Option<&str>,
 ) -> Result<SessionPayload, String> {
     let root_path = PathBuf::from(&data_root);
     if let Err(msg) = state::validate_dataset_root(&root_path) {
@@ -2026,7 +2028,9 @@ async fn start_local_session_inner(
         "opening_viewer",
         serde_json::json!({ "origin": origin }),
     );
-    if let Err(e) = open_viewer_window(app, &origin, &token, &data_root, ctrl_port, state, None) {
+    if let Err(e) = open_viewer_window(
+        app, &origin, &token, &data_root, ctrl_port, state, view_query,
+    ) {
         set_auto_connect_state(
             app,
             state,
@@ -2072,6 +2076,7 @@ async fn start_local(
     state: tauri::State<'_, Arc<AppState>>,
     data_root: String,
     start_fresh: Option<bool>,
+    view_query: Option<String>,
 ) -> Result<SessionPayload, String> {
     if start_fresh.unwrap_or(false) {
         let mut persistent = state::load_state();
@@ -2085,7 +2090,8 @@ async fn start_local(
         persistent.panel_collapse = Some(state::PanelCollapseState::default());
         let _ = state::save_state(&persistent);
     }
-    start_local_session(&app, state.inner(), data_root).await
+    let view_query = checked_view_query(view_query);
+    start_local_session(&app, state.inner(), data_root, view_query.as_deref()).await
 }
 
 #[tauri::command]
@@ -4650,6 +4656,22 @@ fn show_scene_in_viewer(app: &tauri::AppHandle, state: &AppState, origin: &str, 
     true
 }
 
+/// The place a new viewer window opens at (`time_us=…&predictions=…`), as the web side's
+/// `formatViewLocation` writes it for `start_local`. Only percent-encoded pairs pass, so the
+/// text cannot end the hash or start another part of the URL; anything else is ignored and
+/// the viewer opens as it does without a place. The viewer checks every value itself.
+fn checked_view_query(query: Option<String>) -> Option<String> {
+    let query = query?;
+    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.~%&=".contains(&byte);
+    if query.is_empty() || query.len() > VIEW_QUERY_MAX_BYTES || !query.bytes().all(allowed) {
+        return None;
+    }
+    Some(query)
+}
+
+/// Five values of at most 255 characters each, percent-encoded, fit well inside this.
+const VIEW_QUERY_MAX_BYTES: usize = 16 * 1024;
+
 fn urlencoding_component(value: &str) -> String {
     value
         .bytes()
@@ -5552,7 +5574,7 @@ fn main() {
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_millis(300));
                         tauri::async_runtime::block_on(async move {
-                            match start_local_session_inner(&h, &st, root_str, true).await {
+                            match start_local_session_inner(&h, &st, root_str, true, None).await {
                                 Ok(payload) => {
                                     println!("[auto-connect] Successfully connected: origin={}", payload.origin);
                                     let _ = std::io::Write::flush(&mut std::io::stdout());
@@ -5979,6 +6001,67 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod view_query_tests {
+    use super::{checked_view_query, VIEW_QUERY_MAX_BYTES};
+
+    fn checked(query: &str) -> Option<String> {
+        checked_view_query(Some(query.to_string()))
+    }
+
+    #[test]
+    fn a_percent_encoded_place_passes_unchanged() {
+        let place = "scene=Town03-000&time_us=200000&predictions=run-a&output=vehicle%7Cfused&compare=run_b.2~x";
+        assert_eq!(checked(place).as_deref(), Some(place));
+        assert_eq!(checked("time_us=0").as_deref(), Some("time_us=0"));
+        assert_eq!(
+            checked("scene=%E5%9C%BA%E6%99%AF").as_deref(),
+            Some("scene=%E5%9C%BA%E6%99%AF")
+        );
+    }
+
+    #[test]
+    fn nothing_and_anything_that_could_leave_the_query_is_ignored() {
+        assert_eq!(checked_view_query(None), None);
+        assert_eq!(checked(""), None);
+        for query in [
+            "time_us=5#/connect",
+            "time_us=5?x=1",
+            "scene=a/b",
+            "scene=a\\b",
+            "scene=a b",
+            "scene=a+b",
+            "scene=\"a\"",
+            "scene='a'",
+            "scene=a;b",
+            "scene=<script>",
+            "scene=$(id)",
+            "scene=`id`",
+            "scene=-x,y",
+            "scene=a\nb",
+            "scene=a\0b",
+            "scene=sc\u{e8}ne",
+            "scene=\u{573a}",
+            "javascript:alert(1)",
+            "time_us=5&next=http://example.invalid/",
+        ] {
+            assert_eq!(checked(query), None, "{query:?}");
+        }
+    }
+
+    #[test]
+    fn a_leading_dash_is_plain_text_and_an_over_long_query_is_ignored() {
+        assert_eq!(
+            checked("scene=-rf&predictions=--help").as_deref(),
+            Some("scene=-rf&predictions=--help")
+        );
+        let fits = format!("scene={}", "a".repeat(VIEW_QUERY_MAX_BYTES - 6));
+        assert_eq!(checked(&fits).as_deref(), Some(fits.as_str()));
+        let over = format!("scene={}", "a".repeat(VIEW_QUERY_MAX_BYTES - 5));
+        assert_eq!(checked(&over), None);
+    }
 }
 
 #[cfg(test)]

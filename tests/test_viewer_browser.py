@@ -2398,3 +2398,260 @@ def test_pose_over_time_seeks_counts_missing_poses_and_updates_ten_times_a_secon
     elapsed_ms = second[1] - first[1]
     assert updates >= 3, (updates, elapsed_ms)  # it does follow playback
     assert updates <= elapsed_ms / 100 + 1, (updates, elapsed_ms)
+
+
+def _hash(page: Page) -> str:
+    return cast(str, page.evaluate("window.location.hash"))
+
+
+def _set_hash(page: Page, query: str) -> None:
+    """Change the hash of the open page, as a link, the desktop app or a list does."""
+    page.evaluate("(hash) => { window.location.hash = hash; }", f"#/viewer?{query}")
+
+
+def test_a_link_opens_the_viewer_at_its_sample_run_output_and_compared_run(
+    browser: Browser, noise_viewer_url: str
+) -> None:
+    """`#/viewer?scene=…&time_us=…&predictions=…&output=…&compare=…` opens the page on
+    that sample with that run, that output of it and that compared run, none of which is
+    the default. The hash then names the place shown, so a reload opens it again."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, noise_viewer_url)
+    place = (
+        f"scene={SCENE_FULL}&time_us=200000&predictions={NOISE_RUN}"
+        "&output=vehicle%7Cfused&compare=synthetic"
+    )
+    run = page.locator("#prediction-run")
+    output = page.locator("#prediction-output")
+    compare = page.locator("#prediction-compare")
+
+    def at_the_place(visit: str) -> None:
+        session.wait_status(f"{SCENE_FULL} at 200000 µs")
+        assert session.slider("aria-valuenow") == 4, visit  # the fifth of seven pose times
+        session.wait_for(
+            lambda: run.count() == 1 and run.inner_text().strip() == NOISE_RUN, f"run, {visit}"
+        )
+        session.wait_for(
+            lambda: output.inner_text().strip() == "vehicle · fused", f"the output, {visit}"
+        )
+        session.wait_for(
+            lambda: compare.inner_text().strip() == "B: synthetic", f"the compared run, {visit}"
+        )
+        assert "No sample" not in session.status(), visit
+        session.wait_for(lambda: _hash(page) == f"#/viewer?{place}", f"the hash, {visit}")
+
+    try:
+        page.goto(f"{noise_viewer_url}/#/viewer?{place}", wait_until="networkidle")
+        at_the_place("from the link")
+        page.reload(wait_until="networkidle")
+        at_the_place("after a reload")
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_the_hash_moves_an_open_viewer_and_follows_what_is_shown(
+    browser: Browser, noise_viewer_url: str
+) -> None:
+    """Changing the hash while the viewer is open moves the playhead and chooses the run
+    without a reload: the nearest sample for a time that is none (said in the status line),
+    a sample in another scene's last seconds, plain words for a run, an output and a scene
+    that are not there. The hash follows the place shown by replacing the history entry, and
+    names no time while playing."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, noise_viewer_url)
+    try:
+        session.open()
+        run = page.locator("#prediction-run")
+        session.wait_for(
+            lambda: run.count() == 1 and run.inner_text().strip() == "synthetic", "the default run"
+        )
+        page.evaluate("window.__SAME_PAGE__ = true")
+
+        # A time between two samples and another run, for the scene shown.
+        _set_hash(page, f"time_us=170000&predictions={NOISE_RUN}")
+        session.wait_status(f"{SCENE_FULL} at 160000 µs")
+        session.wait_status("No sample at 170000 µs: showing the nearest one, 160000 µs.")
+        assert session.slider("aria-valuenow") == 3
+        session.wait_for(lambda: run.inner_text().strip() == NOISE_RUN, "the run of the hash")
+        shown = (
+            f"#/viewer?scene={SCENE_FULL}&time_us=160000&predictions={NOISE_RUN}"
+            "&output=vehicle%7Csingle"
+        )
+        session.wait_for(lambda: _hash(page) == shown, "the hash to name the place shown")
+
+        # A step is followed by replacing the entry, and the note is for the sample left.
+        entries = page.evaluate("window.history.length")
+        page.keyboard.press("ArrowRight")
+        session.wait_status(f"{SCENE_FULL} at 200000 µs")
+        session.wait_for(lambda: "time_us=200000" in _hash(page), "the hash to follow a step")
+        assert "No sample" not in session.status()
+        assert page.evaluate("window.history.length") == entries
+
+        # A run and an output this scene does not have: said, and the run shown stays.
+        _set_hash(page, "predictions=no-such-run&output=uav%7Cfused")
+        session.wait_status(
+            f"Run no-such-run has no predictions for this scene; showing {NOISE_RUN}. "
+            f"Run {NOISE_RUN} has no output uav|fused for this scene."
+        )
+        assert run.inner_text().strip() == NOISE_RUN
+        assert session.slider("aria-valuenow") == 4
+        session.wait_for(lambda: "no-such-run" not in _hash(page), "the hash to drop the run")
+
+        # These sentences are about the run, not about a sample: they stay through a step
+        # and through playback (a place without a time does not pause), and end when the
+        # user chooses in the Predictions menus.
+        no_run = f"Run no-such-run has no predictions for this scene; showing {NOISE_RUN}."
+        page.keyboard.press("ArrowLeft")
+        session.wait_status(f"{SCENE_FULL} at 160000 µs")
+        assert no_run in session.status()
+        page.locator("button[aria-label=Play]").click()
+        pause = page.locator("button[aria-label=Pause]")
+        session.wait_for(lambda: pause.count() == 1, "playback to start")
+        _set_hash(page, "predictions=no-such-run")
+        session.wait_for(
+            lambda: no_run in session.status() and "has no output" not in session.status(),
+            "the sentence of the new place alone",
+        )
+        page.wait_for_timeout(600)  # six sample gaps and more: the sentence outlives the sample
+        assert no_run in session.status()
+        assert pause.count() == 1
+        pause.click()
+        session.wait_for(lambda: page.locator("button[aria-label=Play]").count() == 1, "the pause")
+        assert no_run in session.status()
+        run.click()
+        page.get_by_role("option", name="synthetic", exact=True).click()
+        session.wait_for(lambda: run.inner_text().strip() == "synthetic", "the menu's run")
+        session.wait_for(lambda: "no-such-run" not in session.status(), "the sentence to end")
+
+        # Another scene, at a sample in its last two seconds (a saved playhead restarts there).
+        _set_hash(page, f"scene={SCENE_BARE}&time_us=2000000")
+        session.wait_status(f"{SCENE_BARE} at 2000000 µs")
+        assert session.slider("aria-valuenow") == 20
+        bare = f"#/viewer?scene={SCENE_BARE}"
+        session.wait_for(lambda: _hash(page) == f"{bare}&time_us=2000000", "the other scene's hash")
+
+        # Playing: the hash names no time. Asking for the place the hash already names (what
+        # goToViewLocation does then) pauses on it.
+        page.locator("button[aria-label=Play]").click()
+        session.wait_for(lambda: _hash(page) == bare, "the hash without a time while playing")
+        page.evaluate(
+            f"""() => {{
+                window.history.replaceState(null, '', '{bare}&time_us=500000');
+                window.dispatchEvent(new Event('coperceive-view-location'));
+            }}"""
+        )
+        session.wait_status(f"{SCENE_BARE} at 500000 µs")
+        session.wait_for(
+            lambda: page.locator("button[aria-label=Play]").count() == 1, "playback to pause"
+        )
+        assert session.slider("aria-valuenow") == 5
+
+        # Values that fail their rule are dropped and the rest applies; a scene the library
+        # does not have is said and nothing else changes.
+        _set_hash(page, "time_us=1e3&time_us=700000")
+        page.wait_for_timeout(300)
+        assert session.slider("aria-valuenow") == 5  # neither a number nor a single value
+        _set_hash(page, "scene=a%2Fb&time_us=700000")
+        session.wait_status(f"{SCENE_BARE} at 700000 µs")
+        _set_hash(page, "scene=Town99-999&time_us=0")
+        session.wait_status("Scene Town99-999 is not in this library.")
+        assert f"{SCENE_BARE} at 700000 µs" in session.status()
+        assert page.evaluate("window.__SAME_PAGE__") is True
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+LATE_SCENE = "Town08-001"  # written into the library while the page is open
+
+
+def test_a_link_to_a_scene_that_is_listed_later_waits_and_then_opens_its_place(
+    browser: Browser, noise_viewer_url: str, tmp_path: Path
+) -> None:
+    """A link can name a scene the library does not list yet (a scene that is still being
+    prepared). The page opens on the first scene and says so, the place's run is not
+    applied to that scene, and when the scene is listed the viewer opens it on the link's
+    sample with the link's run, which is not that scene's default run."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, noise_viewer_url)
+    place = f"scene={LATE_SCENE}&time_us=2500000&predictions=late-b"
+    waiting = (
+        f"Scene {LATE_SCENE} is not in this library. "
+        "If it is being prepared, it opens here when it is ready."
+    )
+    run = page.locator("#prediction-run")
+    try:
+        page.goto(f"{noise_viewer_url}/#/viewer?{place}", wait_until="networkidle")
+        session.wait_status(SCENE_FULL)
+        session.wait_status(waiting)
+        session.wait_for(
+            lambda: run.count() == 1 and run.inner_text().strip() == "synthetic",
+            "the first scene's own run",
+        )
+        # While the place waits, the address names what is shown, and the sentence stays.
+        session.wait_for(
+            lambda: _hash(page).startswith(f"#/viewer?scene={SCENE_FULL}&"), "the hash shown"
+        )
+        page.keyboard.press("ArrowRight")
+        session.wait_for(lambda: session.slider("aria-valuenow") == 1, "a step")
+        assert waiting in session.status()
+
+        # The scene arrives with two evaluated runs; the dataset view reports it ready.
+        scenes, predictions = tmp_path / "scenes", tmp_path / "predictions"
+        late = replace(_bare_scene(), scene_id=LATE_SCENE)
+        write_scene(late, scenes / LATE_SCENE)
+        (scenes / LATE_SCENE / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
+        meta, boxes = synthetic_predictions(late)
+        for run_id in ("late-a", "late-b"):
+            write_run(predictions, run_id, replace(meta, run_id=run_id), boxes)
+            report = evaluate_run(
+                scenes, predictions, run_id, DEFAULT_CONFIG, created_utc="2026-10-17T00:00:00Z"
+            )
+            assert report.evaluated == (LATE_SCENE,), report
+        page.evaluate(
+            """(scene) => window.dispatchEvent(new CustomEvent(
+                'coperceive-dataset-scene-statuses', {detail: {statuses: {[scene]: 'ready'}}}
+            ))""",
+            LATE_SCENE,
+        )
+        session.wait_status(f"{LATE_SCENE} at 2500000 µs")
+        assert session.slider("aria-valuenow") == 25
+        session.wait_for(lambda: run.inner_text().strip() == "late-b", "the run of the link")
+        assert "not in this library" not in session.status()
+        session.wait_for(
+            lambda: _hash(page) == f"#/viewer?{place}&output=vehicle%7Csingle",
+            "the hash to name the place",
+        )
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_the_landing_page_preview_ignores_a_place_in_the_address(
+    browser: Browser, viewer_url: str
+) -> None:
+    """The preview on the landing page is not the viewer: a scene and a time in the address
+    do not choose what it shows, a change of the address does not move it, and it never
+    writes the address."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, viewer_url)
+
+    def scene_requests(scene_id: str) -> list[str]:
+        return [url for url in session.requests if f"/api/scenes/{scene_id}" in url]
+
+    try:
+        page.goto(f"{viewer_url}/#/?scene={SCENE_BARE}&time_us=2000000", wait_until="load")
+        page.wait_for_selector(".hero .viewer-poster", timeout=30000)
+        session.wait_for(
+            lambda: len(scene_requests(SCENE_FULL)) > 1, "the preview to open the first scene"
+        )
+        changed = f"#/?scene={SCENE_BARE}&time_us=1000000"
+        page.evaluate("(hash) => { window.location.hash = hash; }", changed)
+        page.wait_for_timeout(600)  # longer than the 400 ms after which a viewer writes its hash
+        assert _hash(page) == changed
+        assert page.locator(".hero .viewer-poster").count() == 1
+        assert scene_requests(SCENE_BARE) == []
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
