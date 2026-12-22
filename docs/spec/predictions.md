@@ -47,7 +47,7 @@ One UTF-8 JSON object in the run directory, written each time the run is scored 
 | `format` | string | `coperceive-evaluation`. |
 | `format_version` | int | `1`. |
 | `run_id` | string | Equal to the directory name. |
-| `command` | string | `eval run` or `model run --evaluate`. A Slurm job's scoring step is `eval run`. |
+| `command` | string | `eval run`, `model run --evaluate`, or `robustness sweep` for a sweep cell scored under `--preset`. A Slurm job's scoring step is `eval run`. |
 | `created_utc` | string | ISO 8601, `Z`. The `created_utc` of the `metrics.json` files it wrote. |
 | `status` | string | `ok` (every scene scored or skipped), `errors` (some scenes failed, listed in `errors`), or `failed` (scoring did not run: `error` says why). |
 | `error` | string or null | Why scoring failed, when `status` is `failed`. |
@@ -55,6 +55,7 @@ One UTF-8 JSON object in the run directory, written each time the run is scored 
 | `ranking_scope`, `gt_scope` | string or null | The resolved config's values. |
 | `config_sha256` | string or null | SHA-256 of the resolved config as `metrics.json` writes it under `config`, serialised as JSON with sorted keys and no spaces. |
 | `preset` | object or null, optional | The evaluation preset the config came from: `{"id": "<preset id>", "sha256": "<preset hash>"}`, or null when the run was scored without `--preset` (also when scoring failed). The hash is the SHA-256 of `{"id", "config", "requirements"}` of the preset as JSON with sorted keys and no spaces ([ADR 0025](../adr/0025-evaluation-presets.md)). Absent in a record written before v0.2; a reader treats absent and null alike. Never part of `config` or `config_sha256`. |
+| `preset_requirements` | list of object, optional | When the run was set against an evaluation preset: one entry per requirement the preset declares, in the order `dataset`, `split`, `classes`, `noise`, `min_prediction_score`, with what `run.json` says about it. Each entry has `requirement` (the key), `declared` (the preset's label, unchanged), `result` (`matches`, `contradicts`, or `not reported` when `run.json` records nothing to compare with), `recorded` (the value read from `run.json`, or null) and `detail` (one sentence: where the value was read, or what is missing). Empty for a preset that declares nothing. What can be compared is listed in [Evaluate, Requirements against the run](../eval.md#requirements-against-the-run). Present beside a `preset` object, and in the `failed` record of a run that `eval run --strict-requirements` refused because it contradicts a requirement: there `preset` is null, since nothing was scored under it, and `error` names the preset. Absent when the run was scored without a preset, when scoring failed for any other reason, and in a record written before the key existed. |
 | `config_file`, `config_file_sha256` | string or null | The config file given (`--config`, `--eval-config`) and the SHA-256 of its bytes; null without one. |
 | `evaluated`, `skipped`, `errors` | list of string | As `eval run` prints them: scene ids, and `"<scene_id>: <message>"` lines. |
 

@@ -17,7 +17,9 @@ from typing import cast
 import pytest
 from coperceive.cli import main
 from coperceive.demo import DemoScene, create
+from coperceive.evaluation.presets import get_preset
 from coperceive.evaluation.schemautil import SchemaError, validate_schema
+from coperceive.evaluation.scoring import config_sha256, read_record
 from coperceive.models.spec import Manifest, load_manifest, select_model
 from coperceive.robustness.sweep import (
     DEFAULT_MAX_CELLS,
@@ -27,6 +29,7 @@ from coperceive.robustness.sweep import (
     check_cell_limit,
     default_eval,
     load_grid,
+    preset_eval,
     run_id_for,
     run_sweep,
 )
@@ -475,6 +478,244 @@ def test_a_max_agents_axis_leaves_no_chart_slice(coop: Path, tmp_path: Path) -> 
     assert len(result.cells) == 4
     assert len(result.aggregates) == 4
     assert _arr(result.document["charts"]) == []
+
+
+# --- an evaluation preset for every cell (docs/robustness.md) -------------------------
+
+# The top-level keys of sweep.json before `preset` existed, in order.
+KEYS_WITHOUT_PRESET = [
+    "format",
+    "format_version",
+    "model",
+    "dataset",
+    "eval",
+    "grid",
+    "cells",
+    "aggregates",
+    "charts",
+]
+PRESET_GRID = "pose_noise_xy: [0.0, 0.5]\nseeds: [0]"
+
+
+def _cell_files(out: Path, cell: object) -> tuple[dict[str, object], dict[str, object] | None]:
+    """One cell's scene ``metrics.json`` and its ``evaluation.json`` (``None`` without one)."""
+    run_id = str(_obj(cell)["run_id"])
+    metrics = _obj(json.loads((out / run_id / "coop" / "metrics.json").read_text("utf-8")))
+    return metrics, read_record(out, run_id)
+
+
+def test_a_sweep_under_an_evaluation_preset_records_it_once_and_in_every_cell(
+    coop: Path, tmp_path: Path
+) -> None:
+    """coperceive-default-v1 locks the default config, so the sweep under it has the numbers
+    of the plain sweep: sweep.json differs only by the preset and the name of its one eval
+    entry, and each cell says what ``eval run --preset`` says."""
+    plain_out, preset_out = tmp_path / "plain", tmp_path / "preset"
+    preset = get_preset("coperceive-default-v1")
+    run_sweep(_options(coop, plain_out, PRESET_GRID))
+    result = run_sweep(_options(coop, preset_out, PRESET_GRID, evals=(preset_eval(preset.id),)))
+    plain, document = _document(plain_out), _document(preset_out)
+
+    # Without a preset: the document and the cells' files are what they were.
+    assert list(plain) == KEYS_WITHOUT_PRESET
+    validate_schema(plain, SCHEMA)
+    for cell in _arr(plain["cells"]):
+        metrics, record = _cell_files(plain_out, cell)
+        assert "preset" not in metrics and record is None
+
+    # With one: recorded once, after `eval`; nothing else moves.
+    assert list(document) == [*KEYS_WITHOUT_PRESET[:5], "preset", *KEYS_WITHOUT_PRESET[5:]]
+    assert document["preset"] == preset.reference
+    validate_schema(document, SCHEMA)
+    (choice,) = _arr(document["eval"])
+    assert _obj(choice)["name"] == preset.id and _obj(choice)["path"] is None
+    renamed = json.dumps({key: document[key] for key in KEYS_WITHOUT_PRESET})
+    assert renamed.replace(f'"{preset.id}"', '"default"') == json.dumps(plain)
+    assert len(_arr(document["cells"])) == 2
+    for cell in _arr(document["cells"]):
+        metrics, record = _cell_files(preset_out, cell)
+        assert metrics["preset"] == preset.reference
+        assert record is not None and record["preset"] == preset.reference
+        assert record["command"] == "robustness sweep" and record["status"] == "ok"
+        assert record["preset_requirements"] == []
+    assert all(cell.requirements == () for cell in result.cells)
+    with pytest.raises(SchemaError):
+        validate_schema({**document, "preset": {"id": preset.id}}, SCHEMA)
+
+
+def test_a_sweep_without_a_preset_leaves_no_record_of_an_earlier_preset_sweep(
+    coop: Path, tmp_path: Path
+) -> None:
+    """Cell run ids do not depend on the eval choice, so a second sweep in the same folder
+    scores the same run directories again. Without --preset it writes no evaluation.json,
+    and the one the preset sweep wrote must not stay behind to name a preset, a config hash
+    and requirement results for metrics that were scored under another config."""
+    out, fresh = tmp_path / "out", tmp_path / "fresh"
+    preset = get_preset("opencood-style-v1")
+    run_sweep(_options(coop, out, PRESET_GRID, evals=(preset_eval(preset.id),)))
+    cells = _arr(_document(out)["cells"])
+    assert len(cells) == 2
+    for cell in cells:
+        metrics, record = _cell_files(out, cell)
+        assert metrics["preset"] == preset.reference
+        assert record is not None and record["preset"] == preset.reference
+
+    run_sweep(_options(coop, out, PRESET_GRID))
+    run_sweep(_options(coop, fresh, PRESET_GRID))
+    # The same run directories, scored again under the default config: what a sweep in a
+    # new folder writes, and nothing of the preset.
+    assert (out / "sweep.json").read_bytes() == (fresh / "sweep.json").read_bytes()
+    again = _arr(_document(out)["cells"])
+    assert [_obj(cell)["run_id"] for cell in again] == [_obj(cell)["run_id"] for cell in cells]
+    for cell in again:
+        metrics, record = _cell_files(out, cell)
+        assert "preset" not in metrics and record is None
+        fresh_metrics, _none = _cell_files(fresh, cell)
+        assert metrics["config"] == fresh_metrics["config"]
+        assert _obj(metrics["config"])["thresholds"] != list(preset.config.thresholds)
+        assert not (out / str(_obj(cell)["run_id"]) / "evaluation.json").exists()
+
+    # A record that `eval run` wrote for a cell goes the same way when the sweep scores the
+    # cell again: the sweep's metrics are not that record's.
+    run_id = str(_obj(again[0])["run_id"])
+    main(["eval", "run", run_id, "--root", str(coop), "--predictions", str(out)])
+    assert read_record(out, run_id) is not None
+    run_sweep(_options(coop, out, PRESET_GRID))
+    assert read_record(out, run_id) is None
+
+
+def test_a_sweep_run_again_under_another_preset_names_only_the_new_one(
+    coop: Path, tmp_path: Path
+) -> None:
+    """The other two reruns in one folder. Under another preset the same run directories
+    are scored again, and their files and sweep.json name the new preset alone; under the
+    same preset once more nothing moves. Both leave what a sweep in a new folder writes."""
+    out, fresh = tmp_path / "out", tmp_path / "fresh"
+    first, second = get_preset("opencood-style-v1"), get_preset("coperceive-default-v1")
+    run_sweep(_options(coop, out, PRESET_GRID, evals=(preset_eval(first.id),)))
+    run_ids = [_obj(cell)["run_id"] for cell in _arr(_document(out)["cells"])]
+    assert len(run_ids) == 2
+    run_sweep(_options(coop, fresh, PRESET_GRID, evals=(preset_eval(second.id),)))
+    for _rerun in ("another preset", "the same preset"):
+        run_sweep(_options(coop, out, PRESET_GRID, evals=(preset_eval(second.id),)))
+        assert (out / "sweep.json").read_bytes() == (fresh / "sweep.json").read_bytes()
+        document = _document(out)
+        assert document["preset"] == second.reference
+        assert first.id not in (out / "sweep.json").read_text(encoding="utf-8")
+        assert [_obj(cell)["run_id"] for cell in _arr(document["cells"])] == run_ids
+        for cell in _arr(document["cells"]):
+            metrics, record = _cell_files(out, cell)
+            assert metrics["preset"] == second.reference
+            assert _obj(metrics["config"])["thresholds"] == list(second.config.thresholds)
+            assert record is not None and record["preset"] == second.reference
+            assert record["config_sha256"] == config_sha256(second.config)
+            # opencood-style-v1 declares requirements; coperceive-default-v1 declares none.
+            assert record["preset_requirements"] == []
+
+
+def test_cli_sweep_preset_is_checked_before_any_run_and_reports_contradictions(
+    coop: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    config = tmp_path / "eval.yaml"
+    config.write_text("thresholds: [0.5]\n", encoding="utf-8")
+    argv = [
+        "robustness",
+        "sweep",
+        PRESET_GRID,
+        "--manifest",
+        str(SWEEP_MANIFEST),
+        "--scenes",
+        str(coop),
+        "--out",
+        str(out),
+    ]
+    together = "--preset and --config cannot be used together"
+    refusals = (
+        (["--preset", "nope-v1"], "unknown evaluation preset 'nope-v1'", "eval presets list"),
+        (["--preset", "coperceive-default-v1", "--config", str(config)], together, "Drop --config"),
+    )
+    for flags, what, remedy in refusals:
+        with pytest.raises(SystemExit) as info:
+            main([*argv, *flags])
+        assert info.value.code == 1
+        error = capsys.readouterr().err
+        assert what in error and remedy in error and error.count("\n") == 1
+        assert not out.exists()  # nothing ran
+
+    # opencood-style-v1 declares the class vehicle and noise none: this plugin lists other
+    # classes (both cells), and the second cell is perturbed.
+    preset = get_preset("opencood-style-v1")
+    main([*argv, "--preset", preset.id])
+    printed = capsys.readouterr().out.splitlines()
+    assert f"evaluation preset: {preset.id} (sha256 {preset.sha256})" in printed
+    (warning,) = [line for line in printed if line.startswith("warning:")]
+    assert f"2 of 2 cells contradict what evaluation preset '{preset.id}' declares" in warning
+    assert "(classes, noise)" in warning and "evaluation.json lists the result" in warning
+    document = _document(out)
+    assert document["preset"] == preset.reference
+    validate_schema(document, SCHEMA)
+    noise: list[object] = []
+    for cell in _arr(document["cells"]):
+        _metrics, record = _cell_files(out, cell)
+        assert record is not None
+        results = {
+            str(_obj(item)["requirement"]): _obj(item)["result"]
+            for item in _arr(record["preset_requirements"])
+        }
+        assert results["classes"] == "contradicts" and results["split"] == "not reported"
+        noise.append(results["noise"])
+    # The baseline cell (pose_noise_xy 0) turns nothing on; the other cell is perturbed.
+    assert noise == ["not reported", "contradicts"]
+
+
+def test_slurm_jobs_are_the_same_with_and_without_an_evaluation_preset(
+    coop: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The sweep scores when it is run again without --slurm, so --preset changes no job:
+    with --slurm the id is only checked."""
+    out = tmp_path / "out"
+    argv = [
+        "robustness",
+        "sweep",
+        PRESET_GRID,
+        "--manifest",
+        str(FAKE),
+        "--scenes",
+        str(coop),
+        "--out",
+        str(out),
+        "--run-id",
+        "job",
+        "--slurm",
+        "--slurm-partition",
+        "test-partition",
+        "--slurm-scratch-template",
+        "/scratch/$USER/$SLURM_JOB_ID",
+        "--slurm-python",
+        "/opt/venv/bin/python",
+        "--slurm-logs",
+        str(tmp_path / "logs"),
+        "--slurm-results",
+        str(tmp_path / "results"),
+    ]
+
+    def scripts() -> list[str]:
+        paths = sorted((out / ".slurm").glob("job-*.sbatch"))
+        return [path.read_text(encoding="utf-8") for path in paths]
+
+    main(argv)
+    plain = scripts()
+    assert len(plain) == 2
+    main([*argv, "--preset", "coperceive-default-v1"])
+    assert scripts() == plain
+    assert not any("preset" in text for text in plain)
+    assert not (out / "sweep.json").exists()
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as info:
+        main([*argv, "--preset", "nope-v1"])
+    assert info.value.code == 1
+    assert "unknown evaluation preset 'nope-v1'" in capsys.readouterr().err
 
 
 # --- Slurm ----------------------------------------------------------------------------

@@ -26,7 +26,7 @@ Three things constrain the answer:
 ## Consequences
 
 - Two results scored under the same preset id and hash were scored under the same rules and the same declared assumptions. Later work builds on that: the compare warning for different presets, the experiment and capsule formats, the leaderboard's "never rank across presets".
-- A recorded preset says which rules were asked for. It does not say the run met the requirements; checking them against `run.json` is separate work.
+- A recorded preset says which rules were asked for. It does not say the run met the requirements. `eval run --preset` therefore sets each declared requirement against what `run.json` records and writes the result beside the preset: `matches`, `contradicts`, or `not reported` when the run records nothing to compare with. A contradiction is a warning, and an error only when the user asks for that.
 - The pairing gate of the cooperative counts, the bin edges of `eval compare --by` and the evaluator's version are not in the config, so they are not in the hash either.
 - Presets with different threshold lists or protocols still cannot be compared: the existing refusals of `eval compare` stay.
 - A preset that turns out to be wrong cannot be fixed in place. It stays, and a `-v2` is added beside it.
