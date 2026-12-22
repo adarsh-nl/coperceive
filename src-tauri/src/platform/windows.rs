@@ -105,12 +105,27 @@ extern "system" {
         lpUserTime: *mut FileTime,
     ) -> i32;
     fn GetLastError() -> u32;
+    fn CreateJobObjectW(
+        lpJobAttributes: *mut std::ffi::c_void,
+        lpName: *const u16,
+    ) -> *mut std::ffi::c_void;
+    fn SetInformationJobObject(
+        hJob: *mut std::ffi::c_void,
+        JobObjectInformationClass: u32,
+        lpJobObjectInformation: *const std::ffi::c_void,
+        cbJobObjectInformationLength: u32,
+    ) -> i32;
+    fn AssignProcessToJobObject(
+        hJob: *mut std::ffi::c_void,
+        hProcess: *mut std::ffi::c_void,
+    ) -> i32;
     #[cfg(test)]
     fn GetCurrentProcess() -> *mut std::ffi::c_void;
     #[cfg(test)]
     fn GetProcessHandleCount(hProcess: *mut std::ffi::c_void, pdwHandleCount: *mut u32) -> i32;
 }
 
+#[derive(Debug)]
 struct OwnedHandle(*mut std::ffi::c_void);
 
 impl Drop for OwnedHandle {
@@ -121,6 +136,85 @@ impl Drop for OwnedHandle {
             }
         }
     }
+}
+
+#[repr(C)]
+struct IoCounters {
+    read_operation_count: u64,
+    write_operation_count: u64,
+    other_operation_count: u64,
+    read_transfer_count: u64,
+    write_transfer_count: u64,
+    other_transfer_count: u64,
+}
+
+#[repr(C)]
+struct JobObjectBasicLimitInformation {
+    per_process_user_time_limit: i64,
+    per_job_user_time_limit: i64,
+    limit_flags: u32,
+    minimum_working_set_size: usize,
+    maximum_working_set_size: usize,
+    active_process_limit: u32,
+    affinity: usize,
+    priority_class: u32,
+    scheduling_class: u32,
+}
+
+#[repr(C)]
+struct JobObjectExtendedLimitInformation {
+    basic_limit_information: JobObjectBasicLimitInformation,
+    io_info: IoCounters,
+    process_memory_limit: usize,
+    job_memory_limit: usize,
+    peak_process_memory_used: usize,
+    peak_job_memory_used: usize,
+}
+
+/// Holds a Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+/// When dropped (or when the owning app exits, crashes, or is hard-killed), Windows
+/// closes the handle and terminates every process in the job (sidecar and its children).
+#[derive(Debug)]
+pub struct SidecarJobGuard {
+    _handle: OwnedHandle,
+}
+
+unsafe impl Send for SidecarJobGuard {}
+unsafe impl Sync for SidecarJobGuard {}
+
+/// No-op on Windows: parent-death teardown is enforced by `attach_sidecar_to_job`.
+pub fn configure_sidecar_parent_death(_cmd: &mut std::process::Command) {}
+
+/// Attaches the spawned sidecar child process to a dedicated Job Object with
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so no sidecar or child survives app death.
+pub fn attach_sidecar_to_job(child: &std::process::Child) -> std::io::Result<SidecarJobGuard> {
+    use std::os::windows::io::AsRawHandle;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    let raw_job = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+    if raw_job.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let handle = OwnedHandle(raw_job);
+    let mut info: JobObjectExtendedLimitInformation = unsafe { std::mem::zeroed() };
+    info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let ok_set = unsafe {
+        SetInformationJobObject(
+            handle.0,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            (&info as *const JobObjectExtendedLimitInformation).cast::<std::ffi::c_void>(),
+            std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+        )
+    };
+    if ok_set == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let ok_assign = unsafe { AssignProcessToJobObject(handle.0, child.as_raw_handle()) };
+    if ok_assign == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(SidecarJobGuard { _handle: handle })
 }
 
 /// Returns the Windows `FILETIME` creation timestamp of `pid` as a decimal u64 string.
@@ -392,5 +486,30 @@ mod process_start_tests {
             after <= before + 16,
             "handle count grew unexpectedly over 1000 calls: before={before}, after={after}"
         );
+    }
+
+    #[test]
+    fn job_object_kills_child_when_guard_is_dropped() {
+        let mut child = super::super::console_command("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1 >nul"])
+            .spawn()
+            .expect("spawn long-running child");
+        let guard = attach_sidecar_to_job(&child).expect("attach child to job object");
+        // Drop the job handle -> JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE must terminate the child.
+        drop(guard);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut exited = false;
+        while std::time::Instant::now() < deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if !exited {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(exited, "child in kill-on-close Job Object did not exit within 5 s");
     }
 }

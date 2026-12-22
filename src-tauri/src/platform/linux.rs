@@ -105,6 +105,33 @@ pub fn resume_process(pid: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// No-op on Linux: parent-death teardown is enforced by `PR_SET_PDEATHSIG`.
+#[derive(Debug)]
+pub struct SidecarJobGuard;
+
+/// Configures the sidecar `Command` so Linux delivers `SIGTERM` to the child
+/// immediately if the parent desktop process dies for any reason (including `SIGKILL`).
+/// Also checks `getppid() != parent_pid` right after `prctl` to close the fork-to-prctl race.
+pub fn configure_sidecar_parent_death(cmd: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    let parent_pid = unsafe { libc::getpid() };
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != parent_pid {
+                libc::_exit(0);
+            }
+            Ok(())
+        });
+    }
+}
+
+pub fn attach_sidecar_to_job(_child: &std::process::Child) -> std::io::Result<SidecarJobGuard> {
+    Ok(SidecarJobGuard)
+}
+
 pub fn get_log_dir() -> PathBuf {
     if let Some(state_home) = std::env::var_os("XDG_STATE_HOME") {
         PathBuf::from(state_home).join("coperceive")
@@ -272,5 +299,13 @@ mod process_start_tests {
         assert!(matches!(self_start, ProcessStart::Started(_)));
         assert!(matches!(child_start, ProcessStart::Started(_)));
         assert_ne!(self_start, child_start);
+    }
+
+    #[test]
+    fn configure_sidecar_parent_death_spawns_and_exits_cleanly() {
+        let mut cmd = std::process::Command::new("/bin/true");
+        configure_sidecar_parent_death(&mut cmd);
+        let status = cmd.status().expect("spawn /bin/true with PR_SET_PDEATHSIG");
+        assert!(status.success(), "child with PR_SET_PDEATHSIG failed: {status}");
     }
 }

@@ -188,6 +188,13 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
         "port=<n>, before the first request is answered. With --port 0 the system picks "
         "a free port and this file is how the caller learns it. The directory must exist.",
     )
+    serve.add_argument(
+        "--exit-on-stdin-eof",
+        action="store_true",
+        default=False,
+        help="Exit the server as soon as stdin reaches EOF (used by the desktop app so the "
+        "sidecar terminates if the parent app crashes or is hard-killed).",
+    )
     serve.add_argument("--root", required=True, help="Directory the server is allowed to touch.")
     serve.add_argument(
         "--token",
@@ -1480,6 +1487,31 @@ def _serve(args: argparse.Namespace) -> None:
         print(root_error, file=sys.stderr)
         raise SystemExit(2)
     import importlib
+
+    if getattr(args, "exit_on_stdin_eof", False):
+        import os as _os
+        import signal as _signal
+        import threading as _threading
+
+        def _watch_parent_stdin() -> None:
+            try:
+                while True:
+                    chunk = sys.stdin.buffer.read(1)
+                    if not chunk:
+                        break
+            except Exception:
+                pass
+            try:
+                _os.kill(_os.getpid(), _signal.SIGTERM)
+            except Exception:
+                pass
+            _threading.Timer(1.0, _os._exit, args=(0,)).start()
+
+        _threading.Thread(
+            target=_watch_parent_stdin,
+            name="parent-stdin-watchdog",
+            daemon=True,
+        ).start()
 
     module = importlib.import_module("coperceive.app.serve")
     run = module.run  # type: ignore[attr-defined]
