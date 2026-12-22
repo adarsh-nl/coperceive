@@ -87,7 +87,8 @@ def test_no_limit_that_existed_before_was_changed() -> None:
     assert "Wait-SmokeChild -Process $uninstallerProc -TimeoutSeconds 120)" in smoke_step
 
     smoke = SMOKE.read_text(encoding="utf-8")
-    assert re.findall(r"-TimeoutSec (\d+)", smoke) == ["10"] * 14
+    # 14 pre-existing -TimeoutSec 10 HTTP calls + 1 CSP violation probe (G13).
+    assert re.findall(r"-TimeoutSec (\d+)", smoke) == ["10"] * 15
     assert "$timeout = 90\n" in smoke
     for loop_head, _, _ in POLLS:
         assert loop_head in smoke, loop_head
