@@ -145,6 +145,8 @@
       "why": "The app's --out is on results_root (<results_root>/runs/<plan id>), not staged in scratch.",
       "cite": "src-tauri/src/job_submit.rs render_run_script, job_scratch_dir; docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -198,6 +200,8 @@
       "why": "Stages the scenes. The app runs against data already on the cluster and stages nothing.",
       "cite": "docs/release/v0.1.1-eval-pipeline-test.md, 'App-plan parity'",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -328,6 +332,8 @@
       "why": "Stages the raw files. The app runs against data already on the cluster and stages nothing.",
       "cite": "docs/release/v0.1.1-eval-pipeline-test.md, 'App-plan parity'",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -396,6 +402,8 @@
       "why": "Makes the per-job results folder. The CLI runs --out in scratch and copies the run home; the app's --out is already its run directory on results_root, so only the work directory's logs and artefacts are copied (work_copy).",
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -433,6 +441,8 @@
       "why": "Copies the staged --out to the per-job results folder. The CLI runs --out in scratch and copies the run home; the app's --out is already its run directory on results_root, so only the work directory's logs and artefacts are copied (work_copy).",
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -470,6 +480,8 @@
       "why": "Makes the run's folder under --out. The CLI runs --out in scratch and copies the run home; the app's --out is already its run directory on results_root, so only the work directory's logs and artefacts are copied (work_copy).",
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -514,6 +526,8 @@
       "why": "Copies the run home to --out. The CLI runs --out in scratch and copies the run home; the app's --out is already its run directory on results_root, so only the work directory's logs and artefacts are copied (work_copy).",
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -558,6 +572,8 @@
       "why": "The CLI's last progress line. The CLI runs --out in scratch and copies the run home; the app's --out is already its run directory on results_root, so only the work directory's logs and artefacts are copied (work_copy).",
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -602,6 +618,8 @@
       "why": "The work directory's logs and artefacts come home from scratch. Same rsync filter as the app's line (the test compares the filter words); the CLI copies into its per-job results folder.",
       "cite": "coperceive/models/slurm.py work_copy_filter",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -655,6 +673,8 @@
       "why": "As the CLI's.",
       "cite": "tests/test_plan_parity.py",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "base",
         "legacy_protocol",
         "no_media_root",
@@ -785,6 +805,8 @@
       "why": "The scoring step is guarded by the run's run.json on both sides; the CLI's run is in scratch under $RUN_ID, the app's is written in place under its output directory and plan id.",
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "evaluate_after_run"
       ]
     },
@@ -796,6 +818,8 @@
       "why": "The scoring step is guarded by the run's run.json on both sides; the CLI's run is in scratch under $RUN_ID, the app's is written in place under its output directory and plan id.",
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "evaluate_after_run"
       ]
     },
@@ -822,6 +846,30 @@
       ]
     },
     {
+      "id": "scoring-eval-run-preset-cli",
+      "side": "cli",
+      "match": "  /opt/venv/bin/python -m coperceive eval run \"\\$RUN_ID\" --root \"\\$SCRATCH/scenes\" --predictions \"\\$SCRATCH/out\" --preset griffin-25m-acceptance-iou-v1",
+      "kind": "intended",
+      "why": "The scoring line of evaluate_after_run with the evaluation preset last on both sides (the CLI's --eval-preset, the app plan's eval_preset): `--preset <id>` is the same two words; the rest of the line differs as in scoring-eval-run-cli and scoring-eval-run-app, because the CLI scores the copy it staged into scratch and the app scores its run in place (test_both_jobs_pass_the_evaluation_preset_to_the_scoring_step_and_change_nothing_else).",
+      "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
+      "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request"
+      ]
+    },
+    {
+      "id": "scoring-eval-run-preset-app",
+      "side": "app",
+      "match": "  /opt/venv/bin/python -m coperceive eval run plan-[0-9]+-[0-9a-f]+ --root /data/griffin/scenes --predictions \"\\$OUT_DIR\" --preset griffin-25m-acceptance-iou-v1",
+      "kind": "intended",
+      "why": "The scoring line of evaluate_after_run with the evaluation preset last on both sides (the CLI's --eval-preset, the app plan's eval_preset): `--preset <id>` is the same two words; the rest of the line differs as in scoring-eval-run-cli and scoring-eval-run-app, because the CLI scores the copy it staged into scratch and the app scores its run in place (test_both_jobs_pass_the_evaluation_preset_to_the_scoring_step_and_change_nothing_else).",
+      "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
+      "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request"
+      ]
+    },
+    {
       "id": "scoring-copy-home",
       "side": "cli",
       "match": "  rsync -a \"\\$SCRATCH/out/(\\$RUN_ID/)?\" \\S+/",
@@ -829,6 +877,8 @@
       "why": "The CLI's run lives in scratch, so after scoring it copies the run directory home again with metrics.json and evaluation.json; the app's run already writes to its output directory, so there is nothing to copy.",
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "evaluate_after_run"
       ]
     },
@@ -840,6 +890,8 @@
       "why": "The same message when there is no run.json to score; the CLI names the run by $RUN_ID, the app by its plan id.",
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "evaluate_after_run"
       ]
     },
@@ -851,6 +903,8 @@
       "why": "The same message when there is no run.json to score; the CLI names the run by $RUN_ID, the app by its plan id.",
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "evaluate_after_run"
       ]
     },
@@ -862,6 +916,8 @@
       "why": "The blank line before the scoring step: the CLI's base script already has one at that point, the app's does not.",
       "cite": "cosmetic",
       "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
         "evaluate_after_run"
       ]
     }
