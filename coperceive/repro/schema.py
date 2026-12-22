@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
-"""Validate a repro card against ``repro-card.schema.json``.
+"""Validate a repro card against the schema of its ``schema_version``.
 
-The checker understands the slice of JSON Schema this file uses (type, const,
-enum, required, properties, additionalProperties, items, anyOf, pattern,
-minimum, minLength, and local ``$ref``). Version 1 is checked in full. A
-higher ``schema_version`` is an envelope only: later cards may add fields.
+Version 1 (``repro-card.schema.json``) and version 2, the capsule
+(``repro-card-v2.schema.json``), are each checked in full. A higher
+``schema_version`` is an envelope only: later cards may add fields.
+
+The checker understands the slice of JSON Schema these files use: the keywords
+in ``SCHEMA_KEYWORDS``, with ``$ref`` to a place in the same file only. It
+skips any other keyword, so a schema must not use one; a test walks the
+version 2 file to make sure.
 """
 
 from __future__ import annotations
@@ -18,7 +22,35 @@ from pathlib import Path
 from coperceive.errors import CoperceiveError
 
 SCHEMA_NAME = "coperceive-repro-card"
+#: The version ``coperceive repro export`` writes.
 SCHEMA_VERSION = 1
+#: The capsule: version 1 plus the experiment, run, job and results blocks.
+CAPSULE_VERSION = 2
+_SCHEMA_FILES = {
+    SCHEMA_VERSION: "repro-card.schema.json",
+    CAPSULE_VERSION: "repro-card-v2.schema.json",
+}
+#: Every validation keyword ``_check`` applies.
+SCHEMA_KEYWORDS = frozenset(
+    {
+        "$ref",
+        "additionalProperties",
+        "anyOf",
+        "const",
+        "enum",
+        "items",
+        "maxItems",
+        "maxLength",
+        "maximum",
+        "minItems",
+        "minLength",
+        "minimum",
+        "pattern",
+        "properties",
+        "required",
+        "type",
+    }
+)
 _REF = re.compile(r"^#/(.+)$")
 
 
@@ -26,40 +58,87 @@ class ReproError(CoperceiveError):
     """A repro card could not be built or does not check out."""
 
 
-def schema_text() -> str:
-    """The schema shipped with this package (the same file as ``docs/spec``)."""
-    return files("coperceive.repro").joinpath("repro-card.schema.json").read_text(encoding="utf-8")
+def _schema_file(version: int) -> str:
+    name = _SCHEMA_FILES.get(version)
+    if name is None:
+        known = ", ".join(str(number) for number in sorted(_SCHEMA_FILES))
+        raise ReproError(
+            f"There is no repro card schema for version {version}. "
+            f"This coperceive has schemas for versions {known}; pass one of them."
+        )
+    return name
 
 
-def load_schema() -> dict[str, object]:
-    loaded: object = json.loads(schema_text())
+def schema_text(version: int = SCHEMA_VERSION) -> str:
+    """The schema of ``version`` shipped with this package (the same file as ``docs/spec``)."""
+    return files("coperceive.repro").joinpath(_schema_file(version)).read_text(encoding="utf-8")
+
+
+def load_schema(version: int = SCHEMA_VERSION) -> dict[str, object]:
+    loaded: object = json.loads(schema_text(version))
     if not isinstance(loaded, dict):
         raise ReproError("The repro card schema is not a JSON object.")
     return {str(key): value for key, value in loaded.items()}
 
 
-def repo_schema_path() -> Path:
-    return Path(__file__).resolve().parents[2] / "docs" / "spec" / "repro-card.schema.json"
+def repo_schema_path(version: int = SCHEMA_VERSION) -> Path:
+    return Path(__file__).resolve().parents[2] / "docs" / "spec" / _schema_file(version)
 
 
 def validate_card(instance: object, schema: dict[str, object] | None = None) -> list[str]:
-    """Problems that stop a version-1 card. Empty means the schema accepts it.
+    """Problems that stop a version 1 or version 2 card. Empty means the schema accepts it.
 
-    A ``schema_version`` above 1 returns no schema problems. Callers still scan
-    the document for secrets and absolute paths.
+    Each of the two versions is checked against its own schema; ``schema``
+    replaces that file. A ``schema_version`` above 2 returns no schema problems
+    beyond the envelope. Callers still scan the document for secrets and
+    absolute paths.
     """
-    root = load_schema() if schema is None else schema
     version = _schema_version(instance)
     if version is None:
         return ["schema_version is missing or not an integer"]
-    if version > SCHEMA_VERSION:
+    if version > CAPSULE_VERSION:
         problems: list[str] = []
         if not isinstance(instance, dict) or instance.get("schema") != SCHEMA_NAME:
             problems.append(f"schema must be {SCHEMA_NAME!r}")
         return problems
     if version < SCHEMA_VERSION:
         return [f"schema_version {version} is older than {SCHEMA_VERSION}"]
+    root = load_schema(version) if schema is None else schema
     return _check(instance, root, root, "$")
+
+
+def validate_experiment(instance: object) -> list[str]:
+    """Problems in a standalone ``experiment`` block of a version 2 card."""
+    return _check_block(instance, "experiment")
+
+
+def validate_run(instance: object) -> list[str]:
+    """Problems in a standalone ``run`` block of a version 2 card."""
+    return _check_block(instance, "run")
+
+
+def validate_job(instance: object) -> list[str]:
+    """Problems in a standalone job spec: the ``job`` block of a version 2 card.
+
+    Inside a card ``job`` may be ``null`` (no job was recorded). A job spec on its
+    own has to be an object, so ``None`` is refused here.
+    """
+    if instance is None:
+        return [
+            "$: the job spec is null. Only the job field of a card may be null; "
+            "a job spec on its own must be the job object."
+        ]
+    return _check_block(instance, "job")
+
+
+def validate_results(instance: object) -> list[str]:
+    """Problems in a standalone ``results`` block of a version 2 card."""
+    return _check_block(instance, "results")
+
+
+def _check_block(instance: object, name: str) -> list[str]:
+    root = load_schema(CAPSULE_VERSION)
+    return _check(instance, {"$ref": f"#/$defs/{name}"}, root, "$")
 
 
 def _schema_version(instance: object) -> int | None:
@@ -122,13 +201,25 @@ def _check(instance: object, node: object, root: dict[str, object], path: str) -
         min_length = schema.get("minLength")
         if type(min_length) is int and len(instance) < min_length:
             problems.append(f"{path}: is too short")
-    if type(instance) is int:
+        max_length = schema.get("maxLength")
+        if type(max_length) is int and len(instance) > max_length:
+            problems.append(f"{path}: is longer than {max_length} characters")
+    if isinstance(instance, (int, float)) and not isinstance(instance, bool):
         minimum = schema.get("minimum")
-        if type(minimum) is int and instance < minimum:
+        if isinstance(minimum, (int, float)) and instance < minimum:
             problems.append(f"{path}: is below {minimum}")
+        maximum = schema.get("maximum")
+        if isinstance(maximum, (int, float)) and instance > maximum:
+            problems.append(f"{path}: is above {maximum}")
     if isinstance(instance, dict):
         problems.extend(_check_object(instance, schema, root, path))
     if isinstance(instance, list):
+        min_items = schema.get("minItems")
+        if type(min_items) is int and len(instance) < min_items:
+            problems.append(f"{path}: has fewer than {min_items} items")
+        max_items = schema.get("maxItems")
+        if type(max_items) is int and len(instance) > max_items:
+            problems.append(f"{path}: has more than {max_items} items")
         item_schema = schema.get("items")
         if item_schema is not None:
             for index, item in enumerate(instance):
