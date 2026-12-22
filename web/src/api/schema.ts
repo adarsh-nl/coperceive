@@ -217,6 +217,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/scenes/{scene_id}/disagreement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Disagreement View
+         * @description Where the agents' ground truth disagrees (``coperceive disagreement`` on this one
+         *     scene): the summary, every sample's score and the records at ``time_us``, at most
+         *     1000 of them with the scored ones first.
+         */
+        get: operations["scene_disagreement_view_api_scenes__scene_id__disagreement_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scenes/{scene_id}/image": {
         parameters: {
             query?: never;
@@ -374,6 +396,219 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ClassRecord */
+        ClassRecord: {
+            /** Time Us */
+            time_us: number;
+            /** Agent A */
+            agent_a: string;
+            /** Agent B */
+            agent_b: string;
+            /** Score */
+            score: number;
+            /** Row A */
+            row_a: number;
+            /** Track Id A */
+            track_id_a: string | null;
+            /** Category A */
+            category_a: string;
+            /** Center A */
+            center_a: [
+                number,
+                number,
+                number
+            ];
+            /**
+             * Match
+             * @enum {string}
+             */
+            match: "shared_track" | "same_id" | "computed";
+            /** Row B */
+            row_b: number;
+            /** Track Id B */
+            track_id_b: string | null;
+            /** Category B */
+            category_b: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "class";
+        };
+        /**
+         * DisagreementEntry
+         * @description One record as the report lists it, and where its boxes are in the frame document.
+         */
+        DisagreementEntry: {
+            /** Record */
+            record: components["schemas"]["PresenceRecord"] | components["schemas"]["GeometryRecord"] | components["schemas"]["ClassRecord"] | components["schemas"]["TimingRecord"];
+            /** Box A */
+            box_a: number | null;
+            /** Box B */
+            box_b: number | null;
+            /** Pair Gate M */
+            pair_gate_m: number | null;
+        };
+        /**
+         * DisagreementLimits
+         * @description The thresholds of ``coperceive disagreement``, with the same defaults.
+         */
+        DisagreementLimits: {
+            /**
+             * Center M
+             * @default 1
+             */
+            center_m: number;
+            /**
+             * Yaw Deg
+             * @default 15
+             */
+            yaw_deg: number;
+            /**
+             * Size M
+             * @default 0.5
+             */
+            size_m: number;
+            /**
+             * Timing Ms
+             * @default 0
+             */
+            timing_ms: number;
+            /**
+             * Match Center M
+             * @default 2
+             */
+            match_center_m: number;
+            /**
+             * Match Size Fraction
+             * @default 0.5
+             */
+            match_size_fraction: number;
+        };
+        /** DisagreementSample */
+        DisagreementSample: {
+            /** Time Us */
+            time_us: number;
+            /** Score */
+            score: number;
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+        };
+        /** DisagreementSampleScore */
+        DisagreementSampleScore: {
+            /** Time Us */
+            time_us: number;
+            /** Score */
+            score: number;
+        };
+        /** DisagreementScoreRule */
+        DisagreementScoreRule: {
+            /** Formula */
+            formula: string;
+            /** Unit */
+            unit: string;
+            /** Weights */
+            weights: {
+                [key: string]: number;
+            };
+        };
+        /** DisagreementSeenBy */
+        DisagreementSeenBy: {
+            /** Available */
+            available: boolean;
+            /** Dataset */
+            dataset: string;
+            /** Field */
+            field: string;
+        };
+        /** DisagreementView */
+        DisagreementView: {
+            /** Scene Id */
+            scene_id: string;
+            thresholds: components["schemas"]["DisagreementLimits"];
+            score_rule: components["schemas"]["DisagreementScoreRule"];
+            seen_by: components["schemas"]["DisagreementSeenBy"];
+            /** Agents */
+            agents: string[];
+            /** Unlabelled Agents */
+            unlabelled_agents: string[];
+            /** Boxes Unplaced */
+            boxes_unplaced: number;
+            /** Score */
+            score: number;
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Id Pairs Beyond Gate */
+            id_pairs_beyond_gate: number;
+            /** Samples */
+            samples: components["schemas"]["DisagreementSampleScore"][];
+            /** Time Us */
+            time_us: number;
+            sample: components["schemas"]["DisagreementSample"] | null;
+            /** Records */
+            records: components["schemas"]["DisagreementEntry"][];
+            /** Records Total */
+            records_total: number;
+            /** Records Omitted */
+            records_omitted: number;
+            /** Max Records */
+            max_records: number;
+        };
+        /** GeometryRecord */
+        GeometryRecord: {
+            /** Time Us */
+            time_us: number;
+            /** Agent A */
+            agent_a: string;
+            /** Agent B */
+            agent_b: string;
+            /** Score */
+            score: number;
+            /** Row A */
+            row_a: number;
+            /** Track Id A */
+            track_id_a: string | null;
+            /** Category A */
+            category_a: string;
+            /** Center A */
+            center_a: [
+                number,
+                number,
+                number
+            ];
+            /**
+             * Match
+             * @enum {string}
+             */
+            match: "shared_track" | "same_id" | "computed";
+            /** Row B */
+            row_b: number;
+            /** Track Id B */
+            track_id_b: string | null;
+            /** Category B */
+            category_b: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "geometry";
+            /** Center M */
+            center_m: number;
+            /** Yaw Deg */
+            yaw_deg: number;
+            /** Size M */
+            size_m: [
+                number,
+                number,
+                number
+            ];
+            /** Exceeded */
+            exceeded: ("center" | "yaw" | "length" | "width" | "height")[];
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -535,6 +770,46 @@ export interface components {
             /** Run Id */
             run_id?: string | null;
         };
+        /** PresenceRecord */
+        PresenceRecord: {
+            /** Time Us */
+            time_us: number;
+            /** Agent A */
+            agent_a: string;
+            /** Agent B */
+            agent_b: string;
+            /** Score */
+            score: number;
+            /** Row A */
+            row_a: number;
+            /** Track Id A */
+            track_id_a: string | null;
+            /** Category A */
+            category_a: string;
+            /** Center A */
+            center_a: [
+                number,
+                number,
+                number
+            ];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "presence";
+            /**
+             * Listed Adjacent
+             * @enum {string}
+             */
+            listed_adjacent: "both" | "before" | "after" | "neither" | "unknown";
+            /** Adjacent Time Us */
+            adjacent_time_us: [
+                number | null,
+                number | null
+            ];
+            /** Visibility A */
+            visibility_a: number | null;
+        };
         /** SequenceRequest */
         SequenceRequest: {
             /** Agent Id */
@@ -562,6 +837,28 @@ export interface components {
             height: number;
             /** Format */
             format: string;
+        };
+        /** TimingRecord */
+        TimingRecord: {
+            /** Time Us */
+            time_us: number;
+            /** Agent A */
+            agent_a: string;
+            /** Agent B */
+            agent_b: string;
+            /** Score */
+            score: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "timing";
+            /** Other Time Us */
+            other_time_us: number;
+            /** Gap Ms */
+            gap_ms: number;
+            /** Agent B Has Pose */
+            agent_b_has_pose: boolean;
         };
         /** ValidationError */
         ValidationError: {
@@ -968,6 +1265,45 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_disagreement_view_api_scenes__scene_id__disagreement_get: {
+        parameters: {
+            query: {
+                center_m?: number;
+                yaw_deg?: number;
+                size_m?: number;
+                timing_ms?: number;
+                match_center_m?: number;
+                match_size_fraction?: number;
+                time_us: number;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisagreementView"];
                 };
             };
             /** @description Validation Error */
