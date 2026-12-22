@@ -64,6 +64,7 @@ Lidar points are 2 CSS pixels and do not shrink with distance. A 6 pixel size fi
 | GET | `/api/scenes/{scene_id}/predictions` | `{runs: [{run_id, run, evaluated, config, outputs}]}`: every run under the predictions root with `boxes.parquet` for the scene |
 | GET | `/api/scenes/{scene_id}/predictions/{run_id}/frame?time_us=&compare=` | `{run_id, time_us, display_threshold, score_threshold, rows, compare}`: the `matches.parquet` rows at that sample with `center`, `size_lwh`, `pose`, `lines`; 404 until `coperceive eval run` |
 | GET | `/api/scenes/{scene_id}/predictions/{run_id}/series?compare=` | `{run_id, outputs: [{agent_id, source, times_us, tp, fp, miss, precision, recall}], compare}` from `metrics.json` |
+| GET | `/api/scenes/{scene_id}/predictions/{run_id}/box-comparison?compare=` | the [box comparison](eval.md#two-runs-on-one-scene-box-by-box) of the two runs on the scene: every ground-truth box with its status in each run and a difference class; the page does not use it yet |
 | GET | `/favicon.ico` | `favicon.svg` as `image/svg+xml` |
 | POST | `/api/scenes/{scene_id}/export/rerun` | `{path, samples}` |
 | POST | `/api/scenes/{scene_id}/export/sequence` | `{path, frames, width, height, fps, format}` for one camera |

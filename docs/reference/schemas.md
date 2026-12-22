@@ -4,6 +4,7 @@ These files are the machine-readable contracts next to the reference pages. They
 
 | Schema | File |
 | --- | --- |
+| Box comparison of two runs on one scene | [box-comparison.schema.json](../spec/box-comparison.schema.json) |
 | Cluster profile | [cluster-profile.schema.json](../spec/cluster-profile.schema.json) |
 | Run comparison | [compare.schema.json](../spec/compare.schema.json) |
 | Failure ranking | [failures.schema.json](../spec/failures.schema.json) |
