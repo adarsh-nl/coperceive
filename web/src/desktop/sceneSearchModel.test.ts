@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The Library's search box: its words and decisions (sceneSearch.ts), how an answer is
+ * The Library's search box: its words and decisions (sceneSearchModel.ts), how an answer is
  * asked for (askSceneSearch in local.ts) and the box itself (SceneSearch.tsx), rendered in
  * jsdom with made-up answers. Scene names, paths and times are invented.
  */
@@ -37,7 +37,7 @@ const {
   indexNotice,
   matchLabel,
   summaryLine,
-} = await import("./sceneSearch.ts");
+} = await import("./sceneSearchModel.ts");
 const axeMod = await import("axe-core");
 const axe = (axeMod as { default?: { run: typeof axeMod.run } }).default ?? axeMod;
 

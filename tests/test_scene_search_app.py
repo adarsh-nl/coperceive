@@ -366,7 +366,7 @@ def test_the_parser_limits_hold_on_the_route(tmp_path: Path) -> None:
 
 def test_the_examples_under_the_search_box_are_queries(tmp_path: Path) -> None:
     """The app shows two example queries and lets the parser word the length limit."""
-    web = Path(__file__).resolve().parents[1] / "web" / "src" / "desktop" / "sceneSearch.ts"
+    web = Path(__file__).resolve().parents[1] / "web" / "src" / "desktop" / "sceneSearchModel.ts"
     source = web.read_text(encoding="utf-8")
     listed = re.search(r"QUERY_EXAMPLES = \[(.*?)\] as const", source, re.DOTALL)
     assert listed is not None

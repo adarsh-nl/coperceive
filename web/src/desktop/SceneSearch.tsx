@@ -17,7 +17,7 @@ import {
   matchLabel,
   summaryLine,
   type SceneIndexState,
-} from "./sceneSearch";
+} from "./sceneSearchModel";
 import type { LibrarySceneInfo } from "./types";
 
 interface Props {

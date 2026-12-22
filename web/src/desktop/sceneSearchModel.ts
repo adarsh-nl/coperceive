@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Scene search in the Library: the words and the decisions of the search box, apart from
- * its component (SceneSearch.tsx) so that they are plain functions. The answers come from
+ * its component (SceneSearch.tsx) so that they are plain functions. The file name differs
+ * from the component's by more than letter case: on macOS and Windows the file system
+ * ignores case, and "./SceneSearch" would then name both. The answers come from
  * `askSceneSearch` in local.ts; the query language is described in
  * docs/guides/search-scenes.md.
  */
