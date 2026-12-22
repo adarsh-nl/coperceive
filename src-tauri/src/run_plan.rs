@@ -7407,6 +7407,7 @@ mod tests {
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let script = format!("set -euo pipefail\n{}\necho PROLOGUE_DONE\n", lines.join("\n"));
         let run = |path: &std::path::Path| {
+            // spawn-guard: allowed (bash runs the job script's first lines in a test, not the bundled interpreter)
             std::process::Command::new(&bash)
                 .args(["--noprofile", "--norc", "-c", script.as_str()])
                 .env_clear()
