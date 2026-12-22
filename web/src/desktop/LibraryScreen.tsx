@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useMemo, useState } from "react";
 import type { LibrarySceneInfo, StorageStats } from "./types";
+import type { ViewLocation } from "../viewer/viewLocation";
 import PanelState from "./PanelState";
 import { PANEL_DEFINITIONS } from "./panelStates";
 import {
@@ -46,7 +47,8 @@ function formatBytes(bytes: number): string {
 }
 
 interface Props {
-  onOpenScene: (scenePath: string) => void;
+  /** Opens the scene in the viewer; with a place, at that sample time and prediction run. */
+  onOpenScene: (scenePath: string, viewLocation?: ViewLocation) => void;
   onNavigateGetData: (initialDatasetId?: string, initialPresetId?: string) => void;
   onNavigateOpenFolder?: () => void;
   onNavigateServers?: () => void;

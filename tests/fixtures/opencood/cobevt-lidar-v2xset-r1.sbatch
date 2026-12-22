@@ -20,7 +20,9 @@ trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH/tmp"
 mkdir -p "$TMPDIR" "$SCRATCH/scenes" "$SCRATCH/out" "$SCRATCH/work"
 
-module purge
+# No modules to load: 'module purge' only clears what the submitting shell had loaded,
+# so a batch shell without the 'module' function skips it.
+if command -v module >/dev/null 2>&1; then module purge; fi
 
 export PYTHONPATH=<repo>  # the coperceive that emitted this job, not the venv's editable target
 
