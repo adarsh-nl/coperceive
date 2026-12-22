@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import cast
 
 from coperceive.adapters.paths import PathError, confine
+from coperceive.agent_palette import AGENT_COLOR_MODES, UNKNOWN_AGENT_COLOR_MODE
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.evaluate import read_metrics
 from coperceive.evaluation.predictions import PredictionError, check_run_id, check_scene_id
@@ -71,7 +72,12 @@ class PaperExportError(CoperceiveError):
 
 @dataclass(frozen=True)
 class PaperOptions:
-    """What the tables include. Decimals apply to every ratio."""
+    """What the tables include. Decimals apply to every ratio.
+
+    ``agent_colors`` is how the qualitative frames colour agents: ``type`` (the
+    default, one colour per agent type) or ``agent`` (one colour per agent, as in
+    the viewer). It changes nothing else in the zip.
+    """
 
     decimals: int = 3
     bold_best: bool = True
@@ -79,10 +85,13 @@ class PaperOptions:
     metrics: tuple[str, ...] = ("precision", "recall", "ap")
     qualitative: bool = False
     allow_datasets: tuple[str, ...] = ()
+    agent_colors: str = "type"
 
     def __post_init__(self) -> None:
         if self.decimals < 0 or self.decimals > 6:
             raise PaperExportError("decimals must be from 0 to 6")
+        if self.agent_colors not in AGENT_COLOR_MODES:
+            raise PaperExportError(UNKNOWN_AGENT_COLOR_MODE)
         unknown = [name for name in self.metrics if name not in METRIC_NAMES]
         if unknown:
             raise PaperExportError(f"unknown metric {unknown[0]!r}")
@@ -1125,7 +1134,7 @@ def _qualitative(work: Path, options: PaperOptions, inputs: PaperInputs, built: 
             if message and message not in built.notes:
                 built.notes.append(message)
             continue
-        if _draw_frame(work, frame, inputs, built):
+        if _draw_frame(work, frame, inputs, built, options.agent_colors):
             rendered += 1
     if rendered:
         built.inputs["qualitative"] = "rendered"
@@ -1174,7 +1183,9 @@ def _frames_from_bookmarks(path: Path, scenes_root: Path, built: _Built) -> list
     return frames
 
 
-def _draw_frame(work: Path, frame: PaperFrame, inputs: PaperInputs, built: _Built) -> bool:
+def _draw_frame(
+    work: Path, frame: PaperFrame, inputs: PaperInputs, built: _Built, agent_colors: str
+) -> bool:
     from coperceive.plot import PlotError, render_bev, render_overlay
     from coperceive.store import read_scene
 
@@ -1197,6 +1208,7 @@ def _draw_frame(work: Path, frame: PaperFrame, inputs: PaperInputs, built: _Buil
                 time_us=frame.time_us,
                 theme="light",
                 predictions=predictions,
+                agent_colors=agent_colors,
             )
             built.files[dest.relative_to(work).as_posix()] = "figure"
             drew = True
@@ -1217,6 +1229,7 @@ def _draw_frame(work: Path, frame: PaperFrame, inputs: PaperInputs, built: _Buil
                     sensor_id=frame.sensor_id,
                     time_us=frame.time_us,
                     theme="light",
+                    agent_colors=agent_colors,
                 )
                 built.files[dest.relative_to(work).as_posix()] = "figure"
                 drew = True
@@ -1398,6 +1411,7 @@ def paper_inputs_from_cli(
     metrics: tuple[str, ...],
     qualitative: bool,
     allow_datasets: tuple[str, ...],
+    agent_colors: str = "type",
 ) -> tuple[PaperOptions, PaperInputs]:
     """Shared by ``coperceive export paper``. Explicit files win over sidecars."""
     options = PaperOptions(
@@ -1407,6 +1421,7 @@ def paper_inputs_from_cli(
         metrics=metrics,
         qualitative=qualitative,
         allow_datasets=allow_datasets,
+        agent_colors=agent_colors,
     )
     cards = list(repro_cards)
     explicit_compare = compare is not None

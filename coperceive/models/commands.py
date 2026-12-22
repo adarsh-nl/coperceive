@@ -50,7 +50,13 @@ from coperceive.models.slurm import (
     validate_partition,
     write_plan,
 )
-from coperceive.models.spec import Manifest, ModelSpecError, load_manifest, select_model
+from coperceive.models.spec import (
+    Manifest,
+    ModelSpec,
+    ModelSpecError,
+    load_manifest,
+    select_model,
+)
 from coperceive.robustness.apply import export_perturbed_inputs
 from coperceive.robustness.spec import PerturbationError, load_perturbation
 from coperceive.store import read_scene
@@ -94,13 +100,24 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     model = sub.add_parser("model", help="Model plugins: list, inspect, check, run (ADR 0011).")
     commands = model.add_subparsers(dest="model_command", required=True)
 
-    listing = commands.add_parser("list", help="Installed model plugins.")
+    listing = commands.add_parser(
+        "list",
+        help="Installed model plugins and the models each one registers.",
+        description=(
+            "One line per installed plugin (name, source, location) and, indented under "
+            "it, one line per model: its key and, when the manifest gives the model a zoo "
+            "block, the dataset it was trained on, its fusion kind, method, modalities and "
+            "title. Pass a model key to 'model run' with --model."
+        ),
+    )
     listing.add_argument(
         "--json",
         action="store_true",
         help=(
             "Machine-readable listing: each plugin's manifest as a resolved path, its "
-            "modules, and per model whether it needs a GPU and which --option keys it takes."
+            "modules, and per model whether it needs a GPU, which --option keys it takes "
+            "and, when the manifest states them, its zoo facts (dataset, fusion, method, "
+            "modalities, noise)."
         ),
     )
     listing.set_defaults(func=list_command)
@@ -180,7 +197,10 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     run.add_argument(
         "--perturb",
         default=None,
-        help="Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7.",
+        help=(
+            "Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7, or one "
+            "JSON object (needed for per-agent faults; see the Perturbations page of the docs)."
+        ),
     )
     run.add_argument(
         "--staging-seconds",
@@ -223,7 +243,14 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     )
     perturb.add_argument("--scenes", required=True, help="Directory of schema 1 scenes.")
     perturb.add_argument("--scene", required=True, help="Scene id.")
-    perturb.add_argument("--perturb", required=True, help="Perturbation spec.")
+    perturb.add_argument(
+        "--perturb",
+        required=True,
+        help=(
+            "Perturbation spec: key=value pairs, or one JSON object (needed for per-agent "
+            "faults; see the Perturbations page of the docs)."
+        ),
+    )
     perturb.add_argument(
         "--out", required=True, help="Directory for perturbation.json and frames.json."
     )
@@ -283,37 +310,54 @@ LIST_FORMAT_VERSION = 1
 
 def list_command(args: argparse.Namespace) -> None:
     rows = list_plugins()
+    # Importing a plugin runs its code: whatever it prints (through Python or straight to
+    # file descriptor 1) goes to stderr, so stdout holds only the listing.
+    with _stdout_to_stderr():
+        plugins = [(row, _read_plugin(row)) for row in rows]
     if getattr(args, "json", False):
-        # Importing a plugin runs its code: whatever it prints (through Python or straight
-        # to file descriptor 1) goes to stderr, so stdout holds only the JSON document.
-        with _stdout_to_stderr():
-            plugins = [_plugin_json(row) for row in rows]
         payload = {
             "format": LIST_FORMAT,
             "format_version": LIST_FORMAT_VERSION,
-            "plugins": plugins,
+            "plugins": [_plugin_json(row, found) for row, found in plugins],
         }
         print(json.dumps(payload, indent=2, sort_keys=True))
         return
     width = max((len(row.name) for row in rows), default=4)
-    for row in rows:
+    for row, found in plugins:
         print(f"{row.name.ljust(width)}  {row.source.ljust(11)}  {row.location}")
+        if isinstance(found, str):
+            print(f"  manifest not read: {' '.join(found.split())}")
+        else:
+            for line in _model_lines(found[1]):
+                print(line)
     if not rows:
         print("no model plugins installed (entry point group coperceive.models)")
 
 
-def _plugin_json(row: PluginInfo) -> dict[str, object]:
-    """One plugin of ``model list --json``. A plugin whose manifest cannot be resolved or
-    read is listed with ``manifest: null`` and the reason, never dropped or guessed."""
-    entry: dict[str, object] = {
-        "name": row.name,
-        "source": row.source,
-        "location": row.location,
-        "manifest": None,
-        "error": None,
-        "modules": [],
-        "models": {},
-    }
+def _model_lines(manifest: Manifest) -> list[str]:
+    """The plain listing's lines for one plugin's models, in manifest order: the key and,
+    for a model with a zoo block, dataset, fusion, method, modalities and title, in columns
+    as wide as the plugin's widest value."""
+    rows: list[tuple[str, ...]] = []
+    for key, spec in manifest.models.items():
+        zoo = spec.zoo
+        if zoo is None:
+            rows.append((key,))
+        else:
+            modalities = ",".join(spec.inputs.modalities)
+            rows.append((key, zoo.dataset, zoo.fusion, zoo.method, modalities, zoo.title))
+    widths = [max((len(row[i]) for row in rows if len(row) > i), default=0) for i in range(5)]
+    lines: list[str] = []
+    for row in rows:
+        # Every cell but the last is padded, so a row never ends in spaces.
+        padded = [cell.ljust(widths[i]) for i, cell in enumerate(row[:-1])]
+        lines.append("  " + "  ".join([*padded, row[-1]]))
+    return lines
+
+
+def _read_plugin(row: PluginInfo) -> tuple[Path, Manifest] | str:
+    """The plugin's manifest file and manifest, or the reason they cannot be read. A
+    plugin with a reason is still listed, never dropped or guessed."""
     try:
         path = manifest_path(row.name)
         manifest = load_manifest(path)
@@ -329,33 +373,66 @@ def _plugin_json(row: PluginInfo) -> dict[str, object]:
         if isinstance(exc, SystemExit):
             code = exc.code
             reason = code if isinstance(code, str) and code else f"SystemExit: {code!r}"
-            entry["error"] = f"{reason} (the plugin exited while it was imported)"
-        else:
-            entry["error"] = str(exc) or type(exc).__name__
+            return f"{reason} (the plugin exited while it was imported)"
+        return str(exc) or type(exc).__name__
+    return path, manifest
+
+
+def _plugin_json(row: PluginInfo, found: tuple[Path, Manifest] | str) -> dict[str, object]:
+    """One plugin of ``model list --json``. A plugin whose manifest cannot be resolved or
+    read is listed with ``manifest: null`` and the reason."""
+    entry: dict[str, object] = {
+        "name": row.name,
+        "source": row.source,
+        "location": row.location,
+        "manifest": None,
+        "error": None,
+        "modules": [],
+        "models": {},
+    }
+    if isinstance(found, str):
+        entry["error"] = found
         return entry
+    path, manifest = found
     entry["manifest"] = str(path.resolve())
     entry["modules"] = list(manifest.environment.modules)
-    entry["models"] = {
-        key: {
-            "gpu": spec.resources.gpu,
-            "options": sorted(spec.options),
-            "cpus": spec.resources.cpus,
-            "memory_gb": spec.resources.memory_gb,
-            "transient_artifacts": list(spec.outputs.transient_artifacts),
-            "depends_on": sorted({dependency.model for dependency in spec.depends_on}),
-            # plan_sbatch writes it as #SBATCH --constraint (the Griffin GPU pin).
-            "slurm_constraint": spec.resources.slurm_constraint,
-            # plan_sbatch's --time estimate (time_limit) from the manifest's resources.
-            "seconds_per_sample": spec.resources.seconds_per_sample,
-            "staging_seconds": spec.resources.staging_seconds,
-            "conversion_seconds": spec.resources.conversion_seconds,
-            # True when inputs.raw is non-empty: the model reads files under --raw-root.
-            # An empty list (OpenCOOD CoBEVT, the fake plugin) does not.
-            "raw_inputs": bool(spec.inputs.raw),
-        }
-        for key, spec in manifest.models.items()
-    }
+    entry["models"] = {key: _model_json(spec) for key, spec in manifest.models.items()}
     return entry
+
+
+def _model_json(spec: ModelSpec) -> dict[str, object]:
+    """One model of ``model list --json``. ``zoo`` is present only when the manifest gives
+    the model a zoo block, so a reader treats a missing key as "not stated"."""
+    model: dict[str, object] = {
+        "gpu": spec.resources.gpu,
+        "options": sorted(spec.options),
+        "cpus": spec.resources.cpus,
+        "memory_gb": spec.resources.memory_gb,
+        "transient_artifacts": list(spec.outputs.transient_artifacts),
+        "depends_on": sorted({dependency.model for dependency in spec.depends_on}),
+        # plan_sbatch writes it as #SBATCH --constraint (the Griffin GPU pin).
+        "slurm_constraint": spec.resources.slurm_constraint,
+        # plan_sbatch's --time estimate (time_limit) from the manifest's resources.
+        "seconds_per_sample": spec.resources.seconds_per_sample,
+        "staging_seconds": spec.resources.staging_seconds,
+        "conversion_seconds": spec.resources.conversion_seconds,
+        # True when inputs.raw is non-empty: the model reads files under --raw-root.
+        # An empty list (the OpenCOOD models, the fake plugin) does not.
+        "raw_inputs": bool(spec.inputs.raw),
+    }
+    if spec.zoo is not None:
+        noise = spec.zoo.trained_with_noise
+        model["zoo"] = {
+            "title": spec.zoo.title,
+            "dataset": spec.zoo.dataset,
+            "fusion": spec.zoo.fusion,
+            "method": spec.zoo.method,
+            # From inputs.modalities, repeated here so a chooser reads one object.
+            "modalities": list(spec.inputs.modalities),
+            "eval_noise": spec.zoo.eval_noise,
+            "trained_with_noise": dict(noise) if noise is not None else None,
+        }
+    return model
 
 
 @contextlib.contextmanager
