@@ -84,7 +84,8 @@ options:
 ```text
 usage: coperceive bundle export [-h] --root ROOT --predictions PREDICTIONS -o OUT [--title TITLE]
        [--frames FRAMES] [--dataset-id DATASET_ID] [--include-sensor-data] [--sensor-max-bytes
-       SENSOR_MAX_BYTES] [--include-full-predictions] [--marker MARKER] run_id
+       SENSOR_MAX_BYTES] [--include-full-predictions] [--marker MARKER] [--capsule] [--checkpoint
+       CHECKPOINT] run_id
 
 positional arguments:
   run_id
@@ -108,6 +109,12 @@ options:
                         Uncompressed sensor-data cap in bytes (default 50 MiB).
   --include-full-predictions
   --marker MARKER  Extra identifier to scrub.
+  --capsule  Embed the run's capsule (repro card version 2) as repro/card.json, with
+                        the bytes coperceive repro export --capsule writes. Needs the job spec
+                        beside the run's job script under PREDICTIONS/.slurm.
+  --checkpoint CHECKPOINT
+                        With --capsule: a copy of the checkpoint the run loaded, when it is not at
+                        the path the run recorded. Its md5 must equal the one the run recorded.
 ```
 
 ## `coperceive bundle preview`
@@ -115,7 +122,8 @@ options:
 ```text
 usage: coperceive bundle preview [-h] --root ROOT --predictions PREDICTIONS [--title TITLE]
        [--frames FRAMES] [--dataset-id DATASET_ID] [--include-sensor-data] [--sensor-max-bytes
-       SENSOR_MAX_BYTES] [--include-full-predictions] [--marker MARKER] run_id
+       SENSOR_MAX_BYTES] [--include-full-predictions] [--marker MARKER] [--capsule] [--checkpoint
+       CHECKPOINT] run_id
 
 positional arguments:
   run_id
@@ -131,6 +139,12 @@ options:
   --sensor-max-bytes SENSOR_MAX_BYTES
   --include-full-predictions
   --marker MARKER
+  --capsule  Embed the run's capsule (repro card version 2) as repro/card.json, with
+                        the bytes coperceive repro export --capsule writes. Needs the job spec
+                        beside the run's job script under PREDICTIONS/.slurm.
+  --checkpoint CHECKPOINT
+                        With --capsule: a copy of the checkpoint the run loaded, when it is not at
+                        the path the run recorded. Its md5 must equal the one the run recorded.
 ```
 
 ## `coperceive bundle open`
@@ -1016,7 +1030,7 @@ options:
 ```text
 usage: coperceive repro export [-h] [--out OUT] [--stdout] [--root ROOT] [--predictions PREDICTIONS]
        [--profile PROFILE] [--markdown MARKDOWN] [--time-limit TIME_LIMIT] [--gpus GPUS] [--memory
-       MEMORY] run_id
+       MEMORY] [--capsule] [--job-spec JOB_SPEC] [--checkpoint CHECKPOINT] run_id
 
 positional arguments:
   run_id                Predictions run id, or the saved plan id.
@@ -1034,6 +1048,18 @@ options:
                         Scheduler time the job requested.
   --gpus GPUS  Scheduler GPU request, such as a GRES string.
   --memory MEMORY  Scheduler memory the job requested.
+  --capsule  Write a capsule (repro card version 2) instead: the run, the job spec
+                        planning wrote beside its job script, fingerprints of its boxes, scenes
+                        listing and checkpoint, and its pooled scores. Needs --root; the scheduler
+                        request comes from the job spec. Nothing is written when the capsule fails
+                        its own check.
+  --job-spec JOB_SPEC  With --capsule: the job spec, when it is not
+                        PREDICTIONS/.slurm/RUN_ID.job.json. The scenes listing is read from beside
+                        it.
+  --checkpoint CHECKPOINT
+                        With --capsule: a copy of the checkpoint file the run loaded, when it is
+                        not at the path the run recorded (a cluster job loads a copy in its
+                        scratch folder). Its md5 must equal the one the run recorded.
 ```
 
 ## `coperceive repro check`
@@ -1049,7 +1075,9 @@ options:
   -h, --help  show this help message and exit
   --run-dir RUN_DIR  Run directory. Recomputes the sha256 of predictions.jsonl.
   --predictions PREDICTIONS
-                        Predictions root. Compares embedded scores with each scene's metrics.json.
+                        Predictions root. Compares embedded scores with each scene's metrics.json,
+                        or a capsule's pooled summary with the scores built again from the run
+                        folder.
   --run-id RUN_ID  Run id under --predictions. Required when --predictions is set.
 ```
 

@@ -222,6 +222,28 @@ coperceive repro check card.json --run-dir /path/scenes/predictions/det-v1
 
 Run history has the same export. Fields that were not recorded are `null` and named in `unknown`; the card does not guess them.
 
+### Capsule of a cluster run
+
+A capsule is a repro card that also holds what is needed to make the same job again: the experiment (dataset, scenes, model, checkpoint, evaluation config, fault spec), what the run did, the job spec, fingerprints of its files, and the pooled scores. It holds no data, no weights, no path, no host name and no account name. The format is [version 2 of the repro card](spec/repro-card.md#version-2-the-capsule).
+
+It is made from a finished `coperceive model run --slurm` job: planning writes the job spec beside the job script, the job writes the run folder. Copy the run folder and the predictions root's `.slurm` folder together, then:
+
+```bash
+coperceive repro export det-v1 --capsule --root /path/scenes --out capsule.json \
+    --checkpoint /path/weights/model.pth
+coperceive repro check capsule.json --predictions /path/scenes/predictions --run-id det-v1
+```
+
+- `--checkpoint` names a copy of the checkpoint the run loaded. A cluster job loads a copy in its scratch folder, which is gone afterwards; the command says which md5 the file must have, and refuses a file with another one. Leave it out when the run loaded the file from a path that still holds it.
+- The command fingerprints each scene's `boxes.parquet`, the listing of the files the job staged, and the checkpoint, reading each in small chunks. It never opens a scene file.
+- It checks the finished capsule (the schema, a scan for paths, host and account names, and the rules the schema cannot state) before it writes anything. A refusal names the field and says what to change.
+- Exporting the same run twice with the same coperceive gives the same file, byte for byte: the capsule's time is the newest time the run records, not the time of the export. Another coperceive version or commit gives another file, because the capsule records the exporter's version and commit.
+- `repro check` with `--predictions` builds the pooled scores again from the run folder and compares every count exactly and every precision, recall and AP value within 1e-9 (see [the spec](spec/repro-card.md#commands) for why).
+
+`coperceive bundle export ... --capsule` puts the same capsule, byte for byte, into a result bundle instead of the version 1 card (see [Result bundles](guides/bundles.md)).
+
+A run without a job spec (a run on this machine, or one planned before job specs existed) has no capsule: export a version 1 card without `--capsule`.
+
 ## What was checked
 
 Everything on this page has run on synthetic fixtures only. There is no real model output in the repository yet, and no number from a real detector has been through `eval run`.

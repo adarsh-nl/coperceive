@@ -32,7 +32,22 @@ _HOSTNAME = re.compile(
 )
 _USER_AT = re.compile(r"\b[A-Za-z0-9._-]{1,32}@[A-Za-z0-9.-]+\b")
 _HOME_PATH = re.compile(r"(?:^|[\s\"'])(?:/(?:home|Users)/[A-Za-z0-9._-]+)(?:/|\b)")
-_ABS_PATH = re.compile(r"(?:^|[\s\"'])(?:~|/|/[A-Za-z0-9._-]+)(?:/[^\s\"']+)+")
+# An absolute or home path that starts inside a value: `key=/abs`, `key=~/x`, `key=~me/x`,
+# `key="/abs x"`, `a=/x,b=/y`, `(/abs)`, `file:///x`, `key=C:\x` or `key=\\server\share`.
+# A path starts only at the start of the text or after `=`, `:`, white space, a quote, a
+# comma or an opening bracket. Anything else before a `/` starts none (`km/h`, `1/2`,
+# `(a+b)/2`, `50%/50%`, the scrubber's own `[redacted]/x` and `<path>/x`), and neither does
+# a `/` that white space, a quote or the end of the text follows (`a / b`).
+_PATH_START = r"(?:^|(?<=[=:\s\"',(\[{]))"
+_EMBEDDED_PATH = re.compile(
+    _PATH_START + r"(?:~[A-Za-z0-9._-]*)?/(?=[^\s\"'])"
+    r"|" + _PATH_START + r"[A-Za-z]:[\\/]"
+    r"|" + _PATH_START + r"\\\\[^\s\\\"']+\\"
+)
+# A URL with a scheme other than `file` names no file on this machine: its host is redacted
+# as before, and the rest of it is not read as a filesystem path. It ends at white space, a
+# quote or a comma, so a path after one of those in the same value is still found.
+_URL = re.compile(r"(?i)(?<![a-z0-9+.-])(?!file:)[a-z][a-z0-9+.-]+://[^\s\"',]*")
 
 
 def _runtime_markers() -> tuple[str, ...]:
@@ -78,16 +93,30 @@ def leaks(document: object) -> list[str]:
     return found
 
 
+def _string_leaks(value: str, markers: tuple[str, ...]) -> list[str]:
+    """What the leak scan reports for one string. The scrubber asks the same question of
+    every string it keeps, so its output always passes the scan."""
+    found: list[str] = []
+    if any(marker in value for marker in markers):
+        found.append("contains a runtime identifier")
+    if _TOKEN_VALUE.search(value):
+        found.append("looks like a credential")
+    if _HOSTNAME.search(value) or _USER_AT.search(value):
+        found.append("contains a hostname or an account name")
+    if _has_path(value):
+        found.append("contains a filesystem path")
+    return found
+
+
+def _has_path(value: str) -> bool:
+    if _looks_absolute(value) or _HOME_PATH.search(value):
+        return True
+    return _EMBEDDED_PATH.search(_URL.sub("url", value)) is not None
+
+
 def _scan(value: object, path: str, found: list[str], markers: tuple[str, ...]) -> None:
     if isinstance(value, str):
-        if any(marker in value for marker in markers):
-            found.append(f"{path} contains a runtime identifier")
-        if _TOKEN_VALUE.search(value):
-            found.append(f"{path} looks like a credential")
-        if _HOSTNAME.search(value) or _USER_AT.search(value):
-            found.append(f"{path} contains a hostname or an account name")
-        if _looks_absolute(value) or _HOME_PATH.search(value):
-            found.append(f"{path} contains a filesystem path")
+        found.extend(f"{path} {problem}" for problem in _string_leaks(value, markers))
         return
     if isinstance(value, dict):
         for key, item in value.items():
@@ -140,14 +169,11 @@ def _scrub_object(
 def _scrub_string(value: str, path: str, markers: tuple[str, ...]) -> tuple[object, list[str]]:
     if any(marker in value for marker in markers):
         return None, [path]
-    if _TOKEN_VALUE.search(value) or _USER_AT.search(value):
-        return None, [path]
-    if _looks_absolute(value):
+    if _TOKEN_VALUE.search(value) or _USER_AT.search(value) or _has_path(value):
         return None, [path]
     redacted = _HOSTNAME.sub("[redacted]", value)
-    redacted = _HOME_PATH.sub(" ", redacted)
     if redacted != value:
-        if not redacted.strip() or redacted.strip() == "[redacted]":
+        if redacted.strip() == "[redacted]" or _string_leaks(redacted, markers):
             return None, [path]
         return redacted, [path]
     return value, []
