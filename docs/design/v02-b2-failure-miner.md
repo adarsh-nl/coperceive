@@ -1,6 +1,6 @@
 # B2: failure miner
 
-Design note for v0.2 item B2, against `release/v0.2.0` at `11c31a0`. It is kept up to date
+Design note for v0.2 item B2, against `release/v0.2.0` at `d5ea9b5`. It is kept up to date
 by each part. User documentation: [Evaluate, "Failure groups and lists"](../eval.md#failure-groups-and-lists).
 
 ## Why
@@ -110,7 +110,8 @@ reference run; the summary counts worse, better and unchanged frames and the out
 one run has. It refuses two runs with different thresholds or evaluated under different
 protocols, with the rule and wording of `eval compare`, and, with `--from-scores`, a run
 without `outcomes.json` for a scene: its records have no distance, so a box both runs miss
-would get two badness weights. Every refusal that needs no record comes before the load.
+would get two badness weights. Every refusal that needs no record comes before the load. Runs
+it compares get a `note:` for another config and a `warning:` for another evaluation preset.
 
 The example this item was specified with, "the 20 worst frames where adding agent k made it
 worse", **needs two runs**: one without agent k and one with it. No single run records which agent contributed
@@ -164,7 +165,6 @@ as it is and keeps the list, the totals and the groups of one request in one obj
   its counts with `metrics.json` and prints a warning when they differ.
 - Stored scores without distances (a scene evaluated before `outcomes.json` existed): the
   groups print a note and the document's `distance_source` is `unavailable`; the delta refuses.
-- The delta of two runs evaluated with different configs under one protocol is allowed, as
-  in `eval compare`; the config difference is printed.
-- Evaluation presets are not on this base. When they land, the delta must apply the same
-  preset rule as `eval compare`.
+- Two runs with different configs under one protocol are compared, as in `eval compare`, with a `note:`.
+- Runs scored under different evaluation presets: the delta prints a `warning:` when the two
+  runs do not record the same preset id and hash. `failures.json` itself records no preset.

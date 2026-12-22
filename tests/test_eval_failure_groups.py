@@ -544,7 +544,10 @@ def test_cli_groups_the_breakdown_scene(
     destination = tmp_path / "groups.json"
     command = ["eval", "failures", "det-a", "--root", str(root), "--group-by", ",".join(CAUSES)]
     main([*command, "--json", str(destination)])
-    out = capsys.readouterr().out
+    captured = capsys.readouterr()
+    out = captured.out
+    # Counts that agree with metrics.json and distances read from the scene: nothing to report.
+    assert "warning:" not in captured.err and "note:" not in captured.err
     assert "1\tbins\t0\tvehicle/fused\tbadness 3.000\t" in out  # the ranking is still printed
     assert "totals\tframes 1\tmisses 2\tfalse positives 1\tbadness 3.000\n" in out
     assert "group\tdistance\t30-50m\tmisses 1\tfalse positives 0\tbadness 2.000\tframes 1" in out
@@ -730,6 +733,40 @@ def test_cli_delta_against_a_second_run_and_the_protocol_refusal(
     error = refused()
     assert "runs 'det-c' and 'det-b' were evaluated under different protocols" in error
     assert "legacy (pooled, ego-only)" in error and "cannot be compared" in error
+
+
+def test_cli_delta_warns_when_the_runs_name_different_evaluation_presets(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = prepare_breakdown_scene(tmp_path)
+    preset = "coperceive-default-v1"  # locks the rules eval run applies when no config is given
+    evaluate_run(root, "det-b")
+    main(["eval", "run", "det-c", "--root", str(root), "--preset", preset])
+    capsys.readouterr()
+    command = ["eval", "failures", "det-c", "--root", str(root), "--against", "det-b"]
+    main([*command, "--json", "-"])
+    captured = capsys.readouterr()
+    # The same rules under another name: compared, with a warning and no config note.
+    assert json.loads(captured.out)["list"]["total"] == 1
+    assert (
+        "warning: runs 'det-c' and 'det-b' were not evaluated under the same evaluation "
+        f"preset ({preset} sha256 "
+    ) in captured.err
+    remedy = " vs none), so the list can include the effect of that; run `coperceive eval run`"
+    assert remedy in captured.err
+    assert "note:" not in captured.err
+    main(["eval", "failures", "det-b", "--root", str(root), "--against", "det-c"])
+    assert f"preset (none vs {preset} sha256 " in capsys.readouterr().err
+    # Both runs under the one preset, and neither under any: nothing to warn about.
+    main(["eval", "run", "det-b", "--root", str(root), "--preset", preset])
+    capsys.readouterr()
+    main(command)
+    assert "warning:" not in capsys.readouterr().err
+    for run_id in ("det-b", "det-c"):
+        evaluate_run(root, run_id)
+    capsys.readouterr()
+    main(command)
+    assert "warning:" not in capsys.readouterr().err
 
 
 def _failures_table(tmp_path: Path, document: dict[str, object], name: str) -> str:

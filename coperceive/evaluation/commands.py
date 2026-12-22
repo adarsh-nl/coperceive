@@ -642,7 +642,11 @@ def _failures(args: argparse.Namespace) -> None:
 def _check_comparable(
     root: Path, predictions: Path, run_id: str, rows: Sequence[Row], reference: str
 ) -> None:
-    """The refusals of `eval compare`: badness under other rules is another quantity."""
+    """The refusals of `eval compare`: badness under other rules is another quantity.
+
+    Runs it does not refuse get a note for another config and a warning for another
+    evaluation preset (id or hash; scored without a preset counts as another one).
+    """
     other = _evaluated_rows(root, predictions, reference)
     if _thresholds(other) != _thresholds(rows):
         raise PredictionError(
@@ -659,6 +663,21 @@ def _check_comparable(
     difference = config_note(run_id, rows, reference, other)
     if difference:
         print(difference, file=sys.stderr)
+    presets, other_presets = {row.preset for row in rows}, {row.preset for row in other}
+    if presets != other_presets:
+        print(
+            f"warning: runs {run_id!r} and {reference!r} were not evaluated under the same "
+            f"evaluation preset ({_preset_names(presets)} vs {_preset_names(other_presets)}), "
+            "so the list can include the effect of that; run `coperceive eval run` again "
+            "with one --preset to compare them under one locked rule set",
+            file=sys.stderr,
+        )
+
+
+def _preset_names(found: set[tuple[str, str] | None]) -> str:
+    """Preset references for a message: ``<id> sha256 <12 hex digits>``, ``none`` without one."""
+    named = sorted(f"{item[0]} sha256 {item[1][:12]}" for item in found if item is not None)
+    return ", ".join([*named, "none"] if None in found else named)
 
 
 def _failure_groups(
