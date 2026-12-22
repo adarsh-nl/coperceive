@@ -23,6 +23,8 @@ test("paper options default to fixtures and three metrics", () => {
   assert.equal(body.run_id, "det-a");
   assert.deepEqual(body.allow_datasets, []);
   assert.deepEqual(body.frames, []);
+  assert.equal(options.agentColours, "agent");
+  assert.equal(body.agent_colors, "agent");
   assert.equal(paperSavedNote("scene-paper.zip"), "Ready for Overleaf. Saved to scene-paper.zip.");
 });
 
@@ -45,6 +47,12 @@ test("qualitative frames and dataset opt-in follow the checkboxes", () => {
   assert.equal(body.frames.length, 1);
   assert.equal(body.frames[0]?.scene_id, "synth_001");
   assert.equal(clampDecimals(Number.NaN), 3);
+});
+
+test("the qualitative frames' agent colours follow the panel, and a toggle keeps them", () => {
+  const byType = { ...defaultPaperOptions(), agentColours: "type" as const };
+  assert.equal(paperRequestBody(byType, null, null).agent_colors, "type");
+  assert.equal(toggleMetric(byType, "recall").agentColours, "type");
 });
 
 test("metric toggles keep a stable order", () => {

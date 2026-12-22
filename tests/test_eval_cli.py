@@ -6,13 +6,19 @@ cooperative fixture with the synthetic predictions of ``tests/eval_fixture.py``.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from coperceive.cli import main
+from coperceive.evaluation.config import DEFAULT_CONFIG
+from coperceive.evaluation.evaluate import evaluate_run
 from coperceive.evaluation.predictions import PredictionBox, read_run_meta
+from coperceive.evaluation.scoring import read_record
 from coperceive.store import write_scene
 
 from tests.cooperative import cooperative_scene
@@ -466,3 +472,297 @@ def test_import_reports_a_malformed_scene_manifest_in_one_line(
     err = capsys.readouterr().err
     assert err.count("\n") == 1 and "row 0" in err and SCENE_ID in err
     assert not (root / "predictions").exists()
+
+
+# --- evaluation presets (docs/adr/0025-evaluation-presets.md) ---------------------------------
+
+DEFAULT_PRESET = "coperceive-default-v1"
+GRIFFIN_PRESET = "griffin-25m-acceptance-iou-v1"
+
+
+def _shown(capsys: pytest.CaptureFixture[str], preset_id: str) -> dict[str, Any]:
+    """One evaluation preset as ``eval presets show --json`` prints it."""
+    capsys.readouterr()
+    main(["eval", "presets", "show", preset_id, "--json"])
+    return cast(dict[str, Any], json.loads(capsys.readouterr().out))
+
+
+def _two_runs(tmp_path: Path) -> Path:
+    """The same boxes imported under the run ids ``synthetic`` and ``second``."""
+    root, jsonl = _prepare(tmp_path)
+    _import(root, jsonl)
+    main(
+        [
+            "predictions",
+            "import",
+            str(jsonl),
+            "--run",
+            "second",
+            "--root",
+            str(root),
+            "--score-note",
+            "constant",
+        ]
+    )
+    return root
+
+
+def _scene_metrics(root: Path, run_id: str) -> dict[str, Any]:
+    path = root / "predictions" / run_id / SCENE_ID / "metrics.json"
+    return cast(dict[str, Any], json.loads(path.read_text(encoding="utf-8")))
+
+
+def _evaluation(root: Path, run_id: str) -> dict[str, Any]:
+    path = root / "predictions" / run_id / "evaluation.json"
+    return cast(dict[str, Any], json.loads(path.read_text(encoding="utf-8")))
+
+
+def _rules_and_numbers(metrics: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in metrics.items() if k not in {"run_id", "created_utc", "preset"}}
+
+
+def test_eval_presets_list_prints_every_built_in_evaluation_preset(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    main(["eval", "presets", "list"])
+    out = capsys.readouterr().out
+    assert "built-in evaluation presets" in out and "eval presets show <id>" in out
+    main(["eval", "presets", "list", "--json"])
+    document = json.loads(capsys.readouterr().out)
+    assert document["format"] == "coperceive-eval-preset-list"
+    assert document["format_version"] == 1
+    ids = [preset["id"] for preset in document["presets"]]
+    assert len(ids) == len(set(ids)) == 7
+    assert {DEFAULT_PRESET, "coperceive-legacy-v1", GRIFFIN_PRESET, "opencood-style-v1"} <= set(ids)
+    for preset in document["presets"]:
+        assert re.fullmatch("[0-9a-f]{64}", preset["sha256"])
+        line = next(line for line in out.splitlines() if line.startswith(preset["id"] + " "))
+        assert preset["sha256"][:12] in line and preset["title"] in line
+        assert preset == _shown(capsys, preset["id"])
+
+
+def test_eval_presets_show_prints_every_value_with_its_source(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    document = _shown(capsys, "opencood-style-v1")
+    main(["eval", "presets", "show", "opencood-style-v1"])
+    out = capsys.readouterr().out
+    assert out.startswith("evaluation preset: opencood-style-v1\n")
+    assert f"sha256: {document['sha256']} " in out
+    assert f"config sha256: {document['config_sha256']} " in out
+    assert len(document["config"]) == 11
+    for name in ("config", "requirements"):
+        for key, value in document[name].items():
+            assert f"  {key}: {json.dumps(value)}\n" in out
+            if name == "requirements" and value is None:
+                assert key not in document["sources"][name]
+                continue
+            source = document["sources"][name][key]
+            assert source["source"] or source["unverified"], key
+            for label, text in source.items():
+                assert text is None or f"      {label}: {text}\n" in out
+    assert "      unverified: " in out and "      not declared\n" in out
+    assert document["approximates"] and f"approximates: {document['approximates']}\n" in out
+    assert document["deviations"]
+    for deviation in document["deviations"]:
+        assert f"  - {deviation}\n" in out
+    assert document["requirements"]["classes"] == ["vehicle"]
+    assert document["config"]["thresholds"] == [0.3, 0.5, 0.7]
+    canonical = json.dumps(document["config"], sort_keys=True, separators=(",", ":"))
+    assert document["config_sha256"] == hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def test_eval_presets_show_of_an_unknown_id_says_how_to_list_them(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as caught:
+        main(["eval", "presets", "show", "nope-v1"])
+    assert caught.value.code == 1
+    err = capsys.readouterr().err
+    assert "unknown evaluation preset 'nope-v1'" in err
+    assert DEFAULT_PRESET in err and "eval presets list" in err and err.count("\n") == 1
+
+
+def test_eval_run_with_a_preset_records_it_beside_the_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--preset scores exactly as the equivalent --config does and adds one sibling object:
+    the config, its hash and every number are the same; only `preset` says where they came
+    from. A hand-written config that equals a preset's is not attributed to it."""
+    root = _two_runs(tmp_path)
+    preset = _shown(capsys, GRIFFIN_PRESET)
+    reference = {"id": GRIFFIN_PRESET, "sha256": preset["sha256"]}
+    by_hand_config = tmp_path / "eval.yaml"
+    by_hand_config.write_text(json.dumps(preset["config"]), encoding="utf-8")  # JSON is YAML
+
+    main(["eval", "run", "synthetic", "--root", str(root), "--preset", GRIFFIN_PRESET])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "evaluated 1 skipped 0 errors 0"
+    assert f"evaluation preset: {GRIFFIN_PRESET} (sha256 {preset['sha256']})" in lines
+    note = next(line for line in lines if line.startswith("note: "))
+    assert "dataset griffin-25m" in note and "split val" in note and "does not check" in note
+    main(["eval", "run", "second", "--root", str(root), "--config", str(by_hand_config)])
+    assert "evaluation preset" not in capsys.readouterr().out
+
+    with_preset, by_hand = _scene_metrics(root, "synthetic"), _scene_metrics(root, "second")
+    assert with_preset["preset"] == reference
+    assert "preset" in by_hand and by_hand["preset"] is None
+    assert with_preset["config"] == by_hand["config"] == preset["config"]
+    assert "preset" not in with_preset["config"]
+    assert _rules_and_numbers(with_preset) == _rules_and_numbers(by_hand)
+    assert with_preset["format_version"] == 1
+
+    record, by_hand_record = _evaluation(root, "synthetic"), _evaluation(root, "second")
+    assert record["preset"] == reference
+    assert "preset" in by_hand_record and by_hand_record["preset"] is None
+    assert record["config_sha256"] == by_hand_record["config_sha256"] == preset["config_sha256"]
+    canonical = json.dumps(with_preset["config"], sort_keys=True, separators=(",", ":"))
+    assert record["config_sha256"] == hashlib.sha256(canonical.encode()).hexdigest()
+    assert record["protocol"] == by_hand_record["protocol"] == "legacy (pooled, ego-only)"
+    assert record["format_version"] == 1 and record["status"] == "ok"
+    assert record["config_file"] is None and by_hand_record["config_file"] == str(by_hand_config)
+
+
+def test_eval_run_without_a_preset_records_null_and_never_guesses_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, jsonl = _prepare(tmp_path)
+    _import(root, jsonl)
+    main(["eval", "run", "synthetic", "--root", str(root)])
+    capsys.readouterr()
+    # The default config is exactly coperceive-default-v1's, and still no preset is recorded.
+    assert _scene_metrics(root, "synthetic")["config"] == _shown(capsys, DEFAULT_PRESET)["config"]
+    assert _scene_metrics(root, "synthetic")["preset"] is None
+    assert _evaluation(root, "synthetic")["preset"] is None
+    # A direct library call that does not ask for the record writes the file as before.
+    created = "2026-01-01T00:00:00Z"
+    predictions = root / "predictions"
+    evaluate_run(root, predictions, "synthetic", DEFAULT_CONFIG, created_utc=created)
+    assert "preset" not in _scene_metrics(root, "synthetic")
+    evaluate_run(
+        root, predictions, "synthetic", DEFAULT_CONFIG, created_utc=created, record_preset=True
+    )
+    assert _scene_metrics(root, "synthetic")["preset"] is None
+
+
+def test_eval_report_prints_the_evaluation_preset_line_when_one_is_recorded(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _two_runs(tmp_path)
+    preset = _shown(capsys, DEFAULT_PRESET)
+    main(["eval", "run", "synthetic", "--root", str(root), "--preset", DEFAULT_PRESET])
+    main(["eval", "run", "second", "--root", str(root)])
+    capsys.readouterr()
+    main(["eval", "report", "synthetic", "--root", str(root)])
+    with_preset = capsys.readouterr().out.splitlines()
+    main(["eval", "report", "second", "--root", str(root)])
+    plain = capsys.readouterr().out.splitlines()
+    protocol = "protocol: ranking per_frame, ground truth connected_union (70 m)"
+    assert with_preset[0] == plain[0] == protocol
+    assert with_preset[1] == f"evaluation preset: {DEFAULT_PRESET} (sha256 {preset['sha256']})"
+    assert with_preset[2] == ""
+    # The same boxes under the same rules: the preset line is the only difference.
+    assert [*with_preset[:1], *with_preset[2:]] == plain
+    assert not any("evaluation preset" in line for line in plain)
+
+
+def test_results_written_before_presets_existed_still_load_and_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, jsonl = _prepare(tmp_path)
+    _import(root, jsonl)
+    main(["eval", "run", "synthetic", "--root", str(root)])
+    capsys.readouterr()
+    main(["eval", "report", "synthetic", "--root", str(root)])
+    report = capsys.readouterr().out
+    assert "evaluation preset" not in report
+    # An older result has no `preset` key at all, in either file.
+    run_dir = root / "predictions" / "synthetic"
+    for path in (run_dir / "evaluation.json", run_dir / SCENE_ID / "metrics.json"):
+        document = json.loads(path.read_text(encoding="utf-8"))
+        assert document.pop("preset", "absent") is None
+        path.write_text(json.dumps(document), encoding="utf-8")
+    main(["eval", "report", "synthetic", "--root", str(root)])
+    assert capsys.readouterr().out == report
+    main(["eval", "compare", "synthetic", "synthetic", "--root", str(root)])
+    assert "+0.000" in capsys.readouterr().out
+    record = read_record(root / "predictions", "synthetic")
+    assert record is not None and record["status"] == "ok" and "preset" not in record
+
+
+def test_eval_run_refuses_a_preset_with_a_conflicting_protocol_or_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, jsonl = _prepare(tmp_path)
+    _import(root, jsonl)
+    capsys.readouterr()
+    metrics = root / "predictions" / "synthetic" / SCENE_ID / "metrics.json"
+
+    def refused(*flags: str) -> str:
+        with pytest.raises(SystemExit) as caught:
+            main(["eval", "run", "synthetic", "--root", str(root), *flags])
+        assert caught.value.code == 1
+        captured = capsys.readouterr()
+        assert captured.out == "" and captured.err.count("\n") == 1
+        assert not metrics.exists()
+        record = _evaluation(root, "synthetic")
+        assert record["status"] == "failed" and record["preset"] is None
+        return captured.err
+
+    err = refused("--preset", DEFAULT_PRESET, "--protocol", "legacy")
+    assert '--protocol legacy means ranking_scope: "pooled", gt_scope: "ego_only"' in err
+    assert f"evaluation preset '{DEFAULT_PRESET}' locks" in err and '"per_frame"' in err
+    assert "Drop --protocol to score under the preset" in err and "or drop --preset" in err
+    err = refused("--preset", GRIFFIN_PRESET, "--protocol", "default")
+    assert "Drop --protocol" in err
+
+    config = tmp_path / "eval.yaml"
+    config.write_text("max_range_m: 50\nscore_threshold: 0.4\n", encoding="utf-8")
+    err = refused("--preset", DEFAULT_PRESET, "--config", str(config))
+    assert f"{config} resolves to max_range_m: 50.0, score_threshold: 0.4" in err
+    assert f"'{DEFAULT_PRESET}' locks max_range_m: null, score_threshold: 0.3" in err
+    assert "Drop --config to score under the preset" in err and "or drop --preset" in err
+    assert "criterion" not in err
+
+    # A config file is compared as resolved, on every key. This one states only the range and
+    # the operating point the Griffin preset locks, so it agrees on both; the two scopes it
+    # leaves out take the defaults, which the preset does not use, and the file is refused.
+    err = refused("--preset", GRIFFIN_PRESET, "--config", str(config))
+    resolved = 'ranking_scope: "per_frame", gt_scope: "connected_union"'
+    locked = 'ranking_scope: "pooled", gt_scope: "ego_only"'
+    assert f"{config} resolves to {resolved} (a key the file does not state" in err
+    assert f"'{GRIFFIN_PRESET}' locks {locked}" in err
+    assert "max_range_m" not in err and "score_threshold" not in err
+    assert "Drop --config to score under the preset" in err and "or drop --preset" in err
+
+    err = refused("--preset", "nope-v1")
+    assert "unknown evaluation preset 'nope-v1'" in err and "eval presets list" in err
+
+    # Saying the same thing twice is fine, as it is for --protocol and a config file.
+    config.write_text("thresholds: [0.5, 0.7]\ncomm_range_m: 70\n", encoding="utf-8")
+    flags = ["--preset", DEFAULT_PRESET, "--protocol", "default", "--config", str(config)]
+    main(["eval", "run", "synthetic", "--root", str(root), *flags])
+    assert _scene_metrics(root, "synthetic")["preset"]["id"] == DEFAULT_PRESET
+    assert _evaluation(root, "synthetic")["config_file"] == str(config)
+    flags = ["--preset", "coperceive-legacy-v1", "--protocol", "legacy"]
+    main(["eval", "run", "synthetic", "--root", str(root), *flags])
+    assert _scene_metrics(root, "synthetic")["preset"]["id"] == "coperceive-legacy-v1"
+
+
+def test_a_preset_wins_over_the_protocol_recorded_in_run_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Naming a preset is an explicit choice, like --protocol or a config file's protocol:
+    the run's recorded default neither changes the locked config nor is called a conflict."""
+    root, jsonl = _prepare(tmp_path)
+    _import(root, jsonl)
+    run_json = root / "predictions" / "synthetic" / "run.json"
+    document = json.loads(run_json.read_text(encoding="utf-8"))
+    document["provenance"] = {"eval_protocol": "legacy"}
+    run_json.write_text(json.dumps(document), encoding="utf-8")
+
+    main(["eval", "run", "synthetic", "--root", str(root), "--preset", DEFAULT_PRESET])
+    metrics = _scene_metrics(root, "synthetic")
+    assert metrics["config"] == _shown(capsys, DEFAULT_PRESET)["config"]
+    assert metrics["config"]["ranking_scope"] == "per_frame"
+    assert metrics["preset"]["id"] == DEFAULT_PRESET

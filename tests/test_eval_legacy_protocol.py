@@ -31,11 +31,13 @@ GOLDEN = Path(__file__).parent / "fixtures" / "eval" / "v011_golden.json"
 # the demo, 5.6e-16 on the cooperative fixture). Only tp_errors.iou_bev may differ.
 IOU_LAST_BITS = 1e-15
 # Keys v0.1.2 adds to metrics.json: the protocol it was scored under, and the overlap.
+# v0.2 adds `preset` beside the config: null here, since --protocol legacy names no preset.
 ADDED = {
     "/config/ranking_scope": "pooled",
     "/config/gt_scope": "ego_only",
     "/config/comm_range_m": 70.0,
     "/iou": "bev",
+    "/preset": None,
 }
 SKIPPED = {"/created_utc", "/coperceive_version"}
 

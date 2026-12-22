@@ -1076,6 +1076,11 @@
             "title": "Color By",
             "default": "agent"
           },
+          "agent_colors": {
+            "type": "string",
+            "title": "Agent Colors",
+            "default": "type"
+          },
           "points": {
             "type": "boolean",
             "title": "Points",
@@ -1173,6 +1178,11 @@
             },
             "type": "array",
             "title": "Frames"
+          },
+          "agent_colors": {
+            "type": "string",
+            "title": "Agent Colors",
+            "default": "type"
           }
         },
         "type": "object",
@@ -1245,6 +1255,11 @@
             "type": "string",
             "title": "Color By",
             "default": "agent"
+          },
+          "agent_colors": {
+            "type": "string",
+            "title": "Agent Colors",
+            "default": "type"
           },
           "points": {
             "type": "boolean",
