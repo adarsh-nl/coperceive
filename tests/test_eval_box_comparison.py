@@ -50,7 +50,6 @@ from coperceive.evaluation.box_comparison import (
 )
 from coperceive.evaluation.evaluate import EvaluationError
 from coperceive.evaluation.predictions import PredictionBox, PredictionError, RunMeta, write_run
-from coperceive.evaluation.report import Row
 from coperceive.evaluation.schemautil import SchemaError, validate_schema
 from coperceive.model import (
     SCHEMA_VERSION,
