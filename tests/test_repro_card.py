@@ -208,7 +208,7 @@ def test_cli_export_and_check_round_trip(tmp_path: Path) -> None:
 def test_check_accepts_a_newer_envelope_and_still_rejects_a_secret() -> None:
     envelope = {
         "schema": "coperceive-repro-card",
-        "schema_version": 2,
+        "schema_version": 3,
         "id": "card-0123456789ab",
         "created_utc": "2026-11-02T12:00:00Z",
         "extra": "a later field",
@@ -218,6 +218,20 @@ def test_check_accepts_a_newer_envelope_and_still_rejects_a_secret() -> None:
     leaked["extra"] = TOKEN
     problems = check_card(leaked)
     assert problems and "credential" in problems[0]
+
+
+def test_check_refuses_a_version_2_card_with_an_unknown_field() -> None:
+    """Version 2 is a defined version: it is checked in full, not as an envelope."""
+    card = {
+        "schema": "coperceive-repro-card",
+        "schema_version": 2,
+        "id": "card-0123456789ab",
+        "created_utc": "2026-11-02T12:00:00Z",
+        "extra": "a later field",
+    }
+    problems = check_card(card)
+    assert "$.extra: is not part of the repro card" in problems
+    assert "$.experiment: is required" in problems
 
 
 def test_capture_script_writes_environment_without_secrets(tmp_path: Path) -> None:
