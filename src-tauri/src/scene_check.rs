@@ -1,0 +1,920 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The dataset check of one local scene: run it, report progress, stop it, keep its result.
+//!
+//! [`check`] runs `coperceive validate <scene> --progress-json` with the bundled Python
+//! (through `platform::python_command`) under the streaming runner. Its progress lines
+//! go to the caller; a set cancel flag kills the child. A run that ends well leaves a
+//! folder of its own under the app's data folder, `scene-checks/<SHA-1 of the scene
+//! path>/`, never inside the scene folder and not in `state.json`:
+//!
+//! - `report.json` and `report.md`: the CLI's two report files, byte for byte;
+//! - `check.json`: a [`StoredCheck`], which holds the findings document of the CLI's
+//!   `result` line unchanged, the manifest's modification time and the valid flag.
+//!
+//! The same call writes that valid flag into the validation cache of `state.json`, so the
+//! Library's flag and the kept report come from one run. [`read`] returns a kept check
+//! only while the manifest is unchanged and the cache holds the same answer. A run that
+//! was stopped or failed keeps nothing, and leaves an earlier kept check as it was.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha1::{Digest, Sha1};
+
+use crate::library::manifest_mtime_ms;
+use crate::slurm_adapter::progress_event;
+use crate::ssh::{run_command_streaming, seconds_text, StreamError, StreamLimits};
+use crate::state::{self, ValidationRecord};
+
+pub const STORED_SCHEMA: &str = "coperceive-scene-check-1";
+
+/// The folder of kept checks, inside the app's data folder.
+pub const STORE_DIR: &str = "scene-checks";
+
+/// Start-up, silence and whole-run limits of one check. The CLI prints a line at least
+/// every five seconds while it works, so only a frozen process reaches the first two.
+pub const CHECK_LIMITS: StreamLimits = StreamLimits::new(
+    Duration::from_secs(120),
+    Duration::from_secs(120),
+    Duration::from_secs(30 * 60),
+);
+
+/// The error of a check the user stopped.
+pub const STOPPED: &str = "The check was stopped. Nothing was saved.";
+
+const UNREADABLE: &str = "The check finished but its result could not be read, so nothing was \
+    saved. Check the scene again; if this repeats, update or reinstall the app.";
+
+const CHANGED: &str = "The scene changed on disk while it was being checked, so the result was \
+    not kept. Check the scene again.";
+
+/// One kept check: what `check_scene` returns and `check.json` holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredCheck {
+    pub schema: String,
+    pub scene_path: String,
+    /// `manifest.json` modification time (ms since the epoch) of the scene that was checked.
+    pub manifest_mtime_ms: u64,
+    /// The Library's flag: one scene read, none failed, no hard failure.
+    pub valid: bool,
+    /// The CLI's findings document (`coperceive-validate-findings-1`), unchanged.
+    pub document: Value,
+}
+
+/// A finished check: the kept result and what the child printed.
+#[derive(Debug, Clone)]
+pub struct Checked {
+    pub stored: StoredCheck,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Where kept checks live: `scene-checks` beside `state.json`.
+pub fn default_store() -> PathBuf {
+    crate::platform::get_state_file_path().with_file_name(STORE_DIR)
+}
+
+/// The folder name of a scene's kept check: the SHA-1 of its path, in hex.
+pub fn store_key(scene_path: &str) -> String {
+    Sha1::digest(scene_path.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The kept check of `scene_path`, or `None` when there is none for the scene as it is
+/// now: the manifest changed since, or the validation cache (`state.json`) does not hold
+/// the same answer for the same manifest, so the two can never be shown disagreeing.
+pub fn read(
+    store: &Path,
+    scene_path: &str,
+    cache: &HashMap<String, ValidationRecord>,
+) -> Option<StoredCheck> {
+    let text = fs::read_to_string(store.join(store_key(scene_path)).join("check.json")).ok()?;
+    let stored: StoredCheck = serde_json::from_str(&text).ok()?;
+    let mtime = manifest_mtime_ms(Path::new(scene_path))?;
+    let record = cache.get(scene_path)?;
+    let current = stored.schema == STORED_SCHEMA
+        && stored.scene_path == scene_path
+        && stored.manifest_mtime_ms == mtime
+        && record.manifest_mtime_ms == mtime
+        && record.valid == stored.valid;
+    current.then_some(stored)
+}
+
+/// Numbers the working folders of this process's runs.
+static RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Held while a finished run's report folder and its flag in `state.json` are written, so
+/// two checks of one scene that end together each leave a matching pair.
+static KEEP: Mutex<()> = Mutex::new(());
+
+/// A run's working folder in the store, removed when the run ends without being kept;
+/// also the place an earlier kept check waits in while the new one moves in.
+struct WorkDir(PathBuf);
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Check the scene at `scene_path` and keep the result (see the module text).
+///
+/// `on_event` receives every progress event except `written` (its two paths are inside
+/// this run's working folder, which is gone when the call returns) and the last, `result`.
+/// `cancel` stops the run within the runner's poll interval; the error is then [`STOPPED`].
+pub fn check(
+    python: &Path,
+    scene_path: &str,
+    store: &Path,
+    state_file: &Path,
+    limits: StreamLimits,
+    cancel: &AtomicBool,
+    on_event: &mut dyn FnMut(&Value),
+) -> Result<Checked, String> {
+    let scene_dir = Path::new(scene_path);
+    if !scene_dir.is_absolute() {
+        return Err(format!(
+            "A scene is checked by its full path, and {scene_path:?} is not one. Choose the \
+             scene from the Library."
+        ));
+    }
+    let mtime = manifest_mtime_ms(scene_dir).ok_or_else(|| {
+        format!(
+            "{scene_path} has no readable manifest.json, so it cannot be checked. Choose a \
+             scene folder from the Library."
+        )
+    })?;
+    if store_is_inside(store, scene_dir) {
+        return Err(format!(
+            "The app keeps check results in {}, which is inside this scene folder, and it \
+             never writes into a scene. Move the scene to another folder, then check it again.",
+            store.display()
+        ));
+    }
+    let run = format!(
+        "{}-{}",
+        std::process::id(),
+        RUN_COUNTER.fetch_add(1, Ordering::SeqCst)
+    );
+    let work = WorkDir(store.join(format!(".run-{run}")));
+    create_private_dir(store)?;
+    create_private_dir(&work.0)?;
+    let json_path = work.0.join("report.json");
+    let markdown_path = work.0.join("report.md");
+    let mut command = crate::platform::python_command(python);
+    command
+        .args([
+            "-m",
+            "coperceive.cli",
+            "validate",
+            scene_path,
+            "--progress-json",
+            "--json",
+        ])
+        .arg(&json_path)
+        .arg("--markdown")
+        .arg(&markdown_path);
+
+    let mut document: Option<Value> = None;
+    let outcome = run_command_streaming(command, limits, cancel, &mut |line| {
+        let Some(event) = progress_event(line) else {
+            return false;
+        };
+        match event.get("event").and_then(Value::as_str) {
+            Some("result") => document = event.get("document").cloned(),
+            Some("written") => {}
+            _ => on_event(&event),
+        }
+        true
+    });
+    let output = outcome.map_err(|error| stream_error_text(&error))?;
+    if !output.success {
+        return Err(format!(
+            "The check did not finish: {}. Make sure the scene folder is complete, then check \
+             it again.",
+            last_line(&output.stderr)
+        ));
+    }
+    let document = document.ok_or_else(|| UNREADABLE.to_string())?;
+    if !markdown_path.is_file() {
+        return Err(UNREADABLE.to_string());
+    }
+    let report = fs::read_to_string(&json_path).map_err(|_| UNREADABLE.to_string())?;
+    // The CLI writes a non-finite number (two samples with one time give an infinite
+    // speed) in a way this reader refuses. Only the Library's frame count and time
+    // range come from the report, so such a check is kept without them.
+    let parsed: Value = serde_json::from_str(&report).unwrap_or_default();
+    let (frames, time_range_us) = report_timing(&parsed);
+    let stored = StoredCheck {
+        schema: STORED_SCHEMA.to_string(),
+        scene_path: scene_path.to_string(),
+        manifest_mtime_ms: mtime,
+        valid: document_is_valid(&document),
+        document,
+    };
+    let text = serde_json::to_string_pretty(&stored).map_err(save_error)?;
+    fs::write(work.0.join("check.json"), text).map_err(save_error)?;
+
+    let _keeping = KEEP.lock().unwrap_or_else(PoisonError::into_inner);
+    if manifest_mtime_ms(scene_dir) != Some(mtime) {
+        return Err(CHANGED.to_string());
+    }
+    // Folders change places by rename only, so the scene's folder always holds the three
+    // files of one run: the earlier kept check moves aside, the new one moves in, and the
+    // earlier one is deleted when `aside` drops. If the new one cannot be moved in, or its
+    // flag cannot be written, the earlier check is put back.
+    let entry = store.join(store_key(scene_path));
+    let aside = WorkDir(store.join(format!(".old-{run}")));
+    let had_earlier = fs::rename(&entry, &aside.0).is_ok();
+    let mut kept = fs::rename(&work.0, &entry).map_err(save_error);
+    if kept.is_ok() {
+        let mut persistent = state::load_state_from_path(state_file);
+        persistent
+            .validation_cache
+            .get_or_insert_with(HashMap::new)
+            .insert(
+                scene_path.to_string(),
+                ValidationRecord {
+                    valid: stored.valid,
+                    manifest_mtime_ms: mtime,
+                    frames,
+                    time_range_us,
+                },
+            );
+        kept = state::save_state_to_path(&persistent, state_file).map_err(save_error);
+        if kept.is_err() {
+            let _ = fs::rename(&entry, &work.0);
+        }
+    }
+    if let Err(error) = kept {
+        if had_earlier {
+            let _ = fs::rename(&aside.0, &entry);
+        }
+        return Err(error);
+    }
+    Ok(Checked {
+        stored,
+        stdout: output.stdout,
+        stderr: output.stderr,
+    })
+}
+
+/// True when the store is the scene folder or inside it, as the paths are written or
+/// with links resolved. The store itself may not exist yet, so its parent is resolved.
+fn store_is_inside(store: &Path, scene_dir: &Path) -> bool {
+    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let real_store = match (store.parent(), store.file_name()) {
+        (Some(parent), Some(name)) => real(parent).join(name),
+        _ => real(store),
+    };
+    store.starts_with(scene_dir) || real_store.starts_with(real(scene_dir))
+}
+
+/// A folder only this user can read (the reports hold full paths).
+fn create_private_dir(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path).map_err(save_error)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+fn save_error(error: impl std::fmt::Display) -> String {
+    format!(
+        "The check's result could not be saved in the app's data folder: {error}. Make sure \
+         that folder is writable and the disk is not full, then check the scene again."
+    )
+}
+
+/// What a stopped run tells the user: what happened and what to do next.
+fn stream_error_text(error: &StreamError) -> String {
+    match error {
+        StreamError::Cancelled => STOPPED.to_string(),
+        StreamError::FirstLine(limit) => format!(
+            "The check did not start within {}, so it was stopped. Nothing was saved. Check \
+             the scene again; if this repeats, restart the app.",
+            seconds_text(*limit)
+        ),
+        StreamError::Idle(limit) => format!(
+            "The check gave no sign of life for {}, so it was stopped. Nothing was saved. \
+             Check the scene again.",
+            seconds_text(*limit)
+        ),
+        StreamError::Total(limit) => format!(
+            "The check ran longer than {} and was stopped. Nothing was saved. For a scene \
+             this long, run `coperceive validate` on it in a terminal.",
+            seconds_text(*limit)
+        ),
+        StreamError::TooLarge(_) => "The check printed more than the app accepts, so it was \
+            stopped. Nothing was saved. Run `coperceive validate` on the scene in a terminal."
+            .to_string(),
+        StreamError::Failed(message) => format!(
+            "The check could not start: {message}. Restart the app; if this repeats, \
+             reinstall it."
+        ),
+    }
+}
+
+fn last_line(text: &str) -> &str {
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("it printed no error")
+}
+
+/// The Library's valid flag, from the counts the findings document copies out of the
+/// report: one scene read, none failed, no hard failure. A missing count counts against it.
+fn document_is_valid(document: &Value) -> bool {
+    let count = |key: &str, missing: u64| {
+        document
+            .pointer(&format!("/summary/{key}"))
+            .and_then(Value::as_u64)
+            .unwrap_or(missing)
+    };
+    count("scenes_read", 0) == 1
+        && count("scenes_failed", 1) == 0
+        && count("hard_failure_count", 1) == 0
+}
+
+/// The most samples any agent has and the pose time range (µs) of the report's one scene.
+fn report_timing(report: &Value) -> (Option<usize>, Option<(i64, i64)>) {
+    let scene = report.pointer("/scenes/0");
+    let frames = scene
+        .and_then(|scene| scene.get("frames"))
+        .and_then(Value::as_object)
+        .and_then(|frames| frames.values().filter_map(Value::as_u64).max())
+        .map(|count| count as usize);
+    let time_range_us = scene
+        .and_then(|scene| scene.get("time_range_us"))
+        .and_then(Value::as_array)
+        .and_then(|range| Some((range.first()?.as_i64()?, range.get(1)?.as_i64()?)));
+    (frames, time_range_us)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_store_key_is_the_sha1_of_the_path_in_hex() {
+        assert_eq!(store_key(""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+        let key = store_key("/data/scenes/Town03-000");
+        assert_eq!(key.len(), 40);
+        assert!(key.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_ne!(key, store_key("/data/scenes/Town03-001"));
+        // No part of the path reaches the folder name.
+        assert!(!store_key("../../outside").contains(['.', '/', '\\']));
+    }
+
+    #[test]
+    fn the_valid_flag_needs_one_scene_read_none_failed_and_no_hard_failure() {
+        let document = |read: u64, failed: u64, hard: u64| {
+            serde_json::json!({"summary": {
+                "scenes_read": read, "scenes_failed": failed, "hard_failure_count": hard,
+            }})
+        };
+        assert!(document_is_valid(&document(1, 0, 0)));
+        assert!(!document_is_valid(&document(1, 0, 2)));
+        assert!(!document_is_valid(&document(0, 1, 1)));
+        assert!(!document_is_valid(&document(2, 0, 0)));
+        assert!(!document_is_valid(
+            &serde_json::json!({"summary": {"scenes_read": 1}})
+        ));
+        assert!(!document_is_valid(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn every_stop_says_what_happened_and_what_to_do() {
+        let limit = Duration::from_secs(120);
+        let stops = [
+            StreamError::Cancelled,
+            StreamError::FirstLine(limit),
+            StreamError::Idle(limit),
+            StreamError::Total(limit),
+            StreamError::TooLarge(1),
+            StreamError::Failed("No such file or directory".to_string()),
+        ];
+        for stop in stops {
+            let text = stream_error_text(&stop);
+            assert!(text.starts_with("The check "), "{text}");
+            assert!(
+                text.matches(". ").count() >= 1 && text.ends_with('.'),
+                "{text}"
+            );
+        }
+        assert_eq!(stream_error_text(&StreamError::Cancelled), STOPPED);
+        assert!(stream_error_text(&StreamError::Total(limit)).contains("120 s"));
+    }
+}
+
+/// The run itself, with a shell script standing in for the bundled Python.
+#[cfg(all(test, unix))]
+mod child_tests {
+    use super::*;
+    use std::time::{Instant, SystemTime};
+
+    /// Finds the two report paths among the arguments, as the real CLI would.
+    const FAKE_HEAD: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+printf '%s\n' "$@" > "$here/argv"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --json) json="$2" ;;
+    --markdown) markdown="$2" ;;
+  esac
+  shift
+done
+"#;
+
+    /// Prints the committed lines, then writes both reports.
+    const FAKE_GOOD: &str = r##"cat "$here/lines"
+cp "$here/report.json" "$json"
+echo '# report' > "$markdown"
+"##;
+
+    const REPORT: &str = r#"{"aggregate":{"scenes_read":1,"scenes_failed":0,"hard_failure_count":0},
+"scenes":[{"frames":{"vehicle":3},"time_range_us":[0,200000]}]}"#;
+
+    /// Long enough that only a child that was not killed reaches it.
+    const WALL: StreamLimits = StreamLimits::wall(Duration::from_secs(60));
+
+    struct Fixture {
+        root: PathBuf,
+        scene: String,
+        store: PathBuf,
+        state_file: PathBuf,
+        python: PathBuf,
+    }
+
+    /// The lines `tests/test_validate_findings.py` holds the real CLI to.
+    fn shared_lines() -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/scene_check/pose_jump.ndjson");
+        fs::read_to_string(path).expect("the shared fixture")
+    }
+
+    fn fixture(name: &str, body: &str) -> Fixture {
+        fixture_at(name, "scene", body)
+    }
+
+    /// A fixture whose scene folder has the given name.
+    fn fixture_at(name: &str, scene_name: &str, body: &str) -> Fixture {
+        let root = std::env::temp_dir().join(format!(
+            "coperceive-scene-check-{}-{name}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let scene = root.join(scene_name);
+        fs::create_dir_all(&scene).expect("scene folder");
+        fs::write(scene.join("manifest.json"), "{}").expect("manifest");
+        fs::write(root.join("lines"), shared_lines()).expect("lines");
+        fs::write(root.join("report.json"), REPORT).expect("report");
+        let python = root.join("fake-python");
+        crate::test_seams::write_executable_atomically(&python, &format!("{FAKE_HEAD}{body}"))
+            .expect("fake python");
+        Fixture {
+            scene: scene.to_string_lossy().into_owned(),
+            store: root.join("data").join(STORE_DIR),
+            state_file: root.join("data").join("state.json"),
+            python,
+            root,
+        }
+    }
+
+    impl Fixture {
+        fn check(&self, on_event: &mut dyn FnMut(&Value)) -> Result<Checked, String> {
+            self.check_with(WALL, &AtomicBool::new(false), on_event)
+        }
+
+        fn check_with(
+            &self,
+            limits: StreamLimits,
+            cancel: &AtomicBool,
+            on_event: &mut dyn FnMut(&Value),
+        ) -> Result<Checked, String> {
+            let Fixture {
+                python,
+                scene,
+                store,
+                state_file,
+                ..
+            } = self;
+            check(python, scene, store, state_file, limits, cancel, on_event)
+        }
+
+        fn cache(&self) -> HashMap<String, ValidationRecord> {
+            state::load_state_from_path(&self.state_file)
+                .validation_cache
+                .unwrap_or_default()
+        }
+
+        /// Names in the store: one folder per kept check, and no working folder.
+        fn kept(&self) -> Vec<String> {
+            names(&self.store)
+        }
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut found: Vec<String> = entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// Every file of a folder with its size and modification time.
+    fn listing(dir: &Path) -> Vec<(String, u64, SystemTime)> {
+        names(dir)
+            .into_iter()
+            .map(|name| {
+                let meta = fs::metadata(dir.join(&name)).expect("metadata");
+                (name, meta.len(), meta.modified().expect("modified"))
+            })
+            .collect()
+    }
+
+    fn set_manifest_time(scene: &str, seconds: u64) {
+        let manifest = fs::File::options()
+            .append(true)
+            .open(Path::new(scene).join("manifest.json"))
+            .expect("open the manifest");
+        manifest
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+            .expect("set the manifest time");
+    }
+
+    #[test]
+    fn the_kept_check_is_the_clis_document_and_reports_from_one_run() {
+        let fixture = fixture("kept", FAKE_GOOD);
+        let before = listing(Path::new(&fixture.scene));
+        let mut events = Vec::new();
+        let checked = fixture
+            .check(&mut |event| events.push(event.clone()))
+            .expect("checked");
+
+        // Parity with the CLI: the document is the `result` line's, value for value, and
+        // every other line reached the caller in order, except `written`: its two paths
+        // are inside the working folder, which no longer exists.
+        let lines: Vec<Value> = shared_lines()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a JSON line"))
+            .collect();
+        let (result, progress) = lines.split_last().expect("lines");
+        assert_eq!(checked.stored.document, result["document"]);
+        let forwarded: Vec<&Value> = progress
+            .iter()
+            .filter(|line| line["event"] != "written")
+            .collect();
+        assert_eq!(forwarded.len(), progress.len() - 1);
+        assert_eq!(events.iter().collect::<Vec<_>>(), forwarded);
+        assert_eq!(checked.stored.schema, STORED_SCHEMA);
+        assert_eq!(checked.stored.scene_path, fixture.scene);
+        assert!(checked.stored.valid);
+        assert_eq!(checked.stdout, shared_lines());
+
+        // One folder for the scene, keyed by its path, holding the CLI's own files.
+        let key = store_key(&fixture.scene);
+        assert_eq!(fixture.kept(), [key.clone()]);
+        let entry = fixture.store.join(&key);
+        assert_eq!(names(&entry), ["check.json", "report.json", "report.md"]);
+        assert_eq!(
+            fs::read_to_string(entry.join("report.json")).expect("report"),
+            REPORT
+        );
+        assert_eq!(
+            fs::read_to_string(entry.join("report.md")).expect("markdown"),
+            "# report\n"
+        );
+        let on_disk: StoredCheck =
+            serde_json::from_str(&fs::read_to_string(entry.join("check.json")).expect("check"))
+                .expect("a stored check");
+        assert_eq!(on_disk, checked.stored);
+
+        // The flag in state.json is this run's, with the same manifest time.
+        let mtime = manifest_mtime_ms(Path::new(&fixture.scene)).expect("mtime");
+        assert_eq!(checked.stored.manifest_mtime_ms, mtime);
+        let cache = fixture.cache();
+        assert_eq!(
+            cache.get(&fixture.scene),
+            Some(&ValidationRecord {
+                valid: true,
+                manifest_mtime_ms: mtime,
+                frames: Some(3),
+                time_range_us: Some((0, 200_000)),
+            })
+        );
+        assert_eq!(
+            read(&fixture.store, &fixture.scene, &cache),
+            Some(checked.stored)
+        );
+
+        // The child was told to write under the store, and the scene folder is untouched.
+        let argv = fs::read_to_string(fixture.root.join("argv")).expect("argv");
+        let argv: Vec<&str> = argv.lines().collect();
+        let scene = fixture.scene.as_str();
+        let head = [
+            "-m",
+            "coperceive.cli",
+            "validate",
+            scene,
+            "--progress-json",
+            "--json",
+        ];
+        assert_eq!(argv[..6], head);
+        assert_eq!(argv[7], "--markdown");
+        for path in [argv[6], argv[8]] {
+            assert!(Path::new(path).starts_with(&fixture.store), "{path}");
+            assert!(!Path::new(path).starts_with(&fixture.scene), "{path}");
+        }
+        assert_eq!(listing(Path::new(&fixture.scene)), before);
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    #[test]
+    fn cancel_kills_the_child_and_keeps_nothing() {
+        // The child says it is reading, leaves a partial report, and would run for ten
+        // minutes. The test cancels when it sees the `reading` event: no timing involved.
+        let fixture = fixture(
+            "cancel",
+            r#"echo '{"schema":"coperceive-progress-1","event":"started"}'
+echo $$ > "$here/pid"
+echo partial > "$json"
+echo '{"schema":"coperceive-progress-1","event":"reading","folder":"scene","done":0,"total":1}'
+exec sleep 600
+"#,
+        );
+        let cancel = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let started = Instant::now();
+        let result = fixture.check_with(WALL, &cancel, &mut |event| {
+            seen.push(event["event"].as_str().unwrap_or_default().to_string());
+            if event["event"] == "reading" {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        });
+        assert_eq!(result.expect_err("stopped"), STOPPED);
+        assert_eq!(seen, ["started", "reading"]);
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{:?}",
+            started.elapsed()
+        );
+
+        // The child is gone: its process id no longer names a process.
+        let pid = fs::read_to_string(fixture.root.join("pid")).expect("pid");
+        let alive = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("kill -0 {} 2>/dev/null", pid.trim())])
+            .status()
+            .expect("kill -0")
+            .success();
+        assert!(!alive, "the child {} is still running", pid.trim());
+
+        // Nothing is kept: no report folder, no working folder, no flag.
+        assert!(fixture.kept().is_empty(), "{:?}", fixture.kept());
+        assert!(!fixture.state_file.exists());
+        assert_eq!(read(&fixture.store, &fixture.scene, &fixture.cache()), None);
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    #[test]
+    fn a_stopped_run_leaves_the_earlier_kept_check_as_it_was() {
+        let fixture = fixture("earlier", FAKE_GOOD);
+        let first = fixture.check(&mut |_| {}).expect("checked").stored;
+        let again = fixture.check_with(WALL, &AtomicBool::new(true), &mut |_| {});
+        assert_eq!(again.expect_err("stopped before it started"), STOPPED);
+        assert_eq!(fixture.kept(), [store_key(&fixture.scene)]);
+        assert_eq!(
+            read(&fixture.store, &fixture.scene, &fixture.cache()),
+            Some(first)
+        );
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    #[test]
+    fn a_run_that_fails_or_gives_no_readable_result_keeps_nothing() {
+        let failed = fixture("failed", "echo 'ValueError: no such table' >&2\nexit 3\n");
+        let error = failed.check(&mut |_| {}).expect_err("exit 3");
+        let start = "The check did not finish: ValueError: no such table.";
+        assert!(error.starts_with(start), "{error}");
+        assert!(failed.kept().is_empty());
+        assert!(!failed.state_file.exists());
+
+        // Exit 0 without a `result` line, and then without the report files.
+        let silent = fixture("silent", "cp \"$here/report.json\" \"$json\"\n");
+        assert_eq!(
+            silent.check(&mut |_| {}).expect_err("no result line"),
+            UNREADABLE
+        );
+        let empty = fixture("empty", "cat \"$here/lines\"\n");
+        assert_eq!(empty.check(&mut |_| {}).expect_err("no report"), UNREADABLE);
+        for fixture in [&silent, &empty] {
+            assert!(fixture.kept().is_empty());
+            assert!(!fixture.state_file.exists());
+        }
+        for fixture in [failed, silent, empty] {
+            let _ = fs::remove_dir_all(&fixture.root);
+        }
+    }
+
+    #[test]
+    fn a_report_with_a_non_finite_number_is_kept_as_the_cli_wrote_it() {
+        // Python writes an infinite speed as `Infinity`, which is not JSON to serde.
+        let report = r#"{"aggregate": {"max_speed_m_s": Infinity}}"#;
+        let body =
+            format!("cat \"$here/lines\"\necho '{report}' > \"$json\"\necho x > \"$markdown\"\n");
+        let fixture = fixture("infinite", &body);
+        let stored = fixture.check(&mut |_| {}).expect("checked").stored;
+        assert!(stored.valid, "the flag comes from the findings document");
+        let entry = fixture.store.join(store_key(&fixture.scene));
+        let kept = fs::read_to_string(entry.join("report.json")).expect("report");
+        assert_eq!(kept, format!("{report}\n"));
+        // The Library's frame count and time range are simply not known for it.
+        let record = fixture.cache().remove(&fixture.scene).expect("record");
+        assert_eq!(
+            (record.valid, record.frames, record.time_range_us),
+            (true, None, None)
+        );
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    #[test]
+    fn a_child_that_never_prints_is_stopped_at_the_start_limit() {
+        let fixture = fixture("mute", "exec sleep 600\n");
+        let limits = StreamLimits::new(
+            Duration::from_millis(300),
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
+        let error = fixture
+            .check_with(limits, &AtomicBool::new(false), &mut |_| {})
+            .expect_err("no first line");
+        assert!(
+            error.starts_with("The check did not start within 0.3 s"),
+            "{error}"
+        );
+        assert!(fixture.kept().is_empty());
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    #[test]
+    fn a_kept_check_is_read_only_while_the_manifest_and_the_cache_agree() {
+        let fixture = fixture("keyed", FAKE_GOOD);
+        set_manifest_time(&fixture.scene, 1_000_000);
+        let stored = fixture.check(&mut |_| {}).expect("checked").stored;
+        assert_eq!(stored.manifest_mtime_ms, 1_000_000_000);
+        let cache = fixture.cache();
+        assert_eq!(
+            read(&fixture.store, &fixture.scene, &cache),
+            Some(stored.clone())
+        );
+
+        // Another scene, no cache record, or a cache record from another run: nothing.
+        let other = format!("{}-other", fixture.scene);
+        assert_eq!(read(&fixture.store, &other, &cache), None);
+        assert_eq!(read(&fixture.store, &fixture.scene, &HashMap::new()), None);
+        let mut disagreeing = cache.clone();
+        disagreeing.get_mut(&fixture.scene).expect("record").valid = false;
+        assert_eq!(read(&fixture.store, &fixture.scene, &disagreeing), None);
+        let mut older = cache.clone();
+        older
+            .get_mut(&fixture.scene)
+            .expect("record")
+            .manifest_mtime_ms -= 1;
+        assert_eq!(read(&fixture.store, &fixture.scene, &older), None);
+
+        // The scene changes on disk: the kept check no longer answers for it.
+        set_manifest_time(&fixture.scene, 2_000_000);
+        assert_eq!(read(&fixture.store, &fixture.scene, &cache), None);
+
+        // The next check replaces it: still one folder, with the new manifest time.
+        let again = fixture.check(&mut |_| {}).expect("checked again").stored;
+        assert_eq!(again.manifest_mtime_ms, 2_000_000_000);
+        let key = store_key(&fixture.scene);
+        assert_eq!(fixture.kept(), [key.clone()]);
+        assert_eq!(
+            names(&fixture.store.join(&key)),
+            ["check.json", "report.json", "report.md"]
+        );
+        assert_eq!(
+            read(&fixture.store, &fixture.scene, &fixture.cache()),
+            Some(again)
+        );
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    #[test]
+    fn a_scene_that_changes_during_the_check_keeps_nothing() {
+        // The child rewrites the manifest (as an import would) before it reports.
+        let body = format!("echo '{{}}' > \"$here/scene/manifest.json\"\n{FAKE_GOOD}");
+        let fixture = fixture("changed", &body);
+        set_manifest_time(&fixture.scene, 1_000_000);
+        assert_eq!(fixture.check(&mut |_| {}).expect_err("changed"), CHANGED);
+        assert!(fixture.kept().is_empty());
+        assert!(!fixture.state_file.exists());
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    #[test]
+    fn a_check_that_cannot_be_saved_puts_the_earlier_kept_check_back() {
+        let fixture = fixture("unsaved", FAKE_GOOD);
+        set_manifest_time(&fixture.scene, 1_000_000);
+        let first = fixture.check(&mut |_| {}).expect("checked").stored;
+        // state.json becomes a folder, so the flag of the next run cannot be written.
+        fs::remove_file(&fixture.state_file).expect("remove state.json");
+        fs::create_dir(&fixture.state_file).expect("a folder in its place");
+        set_manifest_time(&fixture.scene, 2_000_000);
+        let error = fixture.check(&mut |_| {}).expect_err("not saved");
+        assert!(error.contains("could not be saved"), "{error}");
+
+        // One whole folder, and it is the first run's: no half of each, nothing left over.
+        let key = store_key(&fixture.scene);
+        assert_eq!(fixture.kept(), [key.clone()]);
+        let entry = fixture.store.join(&key);
+        assert_eq!(names(&entry), ["check.json", "report.json", "report.md"]);
+        let on_disk: StoredCheck =
+            serde_json::from_str(&fs::read_to_string(entry.join("check.json")).expect("check"))
+                .expect("a stored check");
+        assert_eq!(on_disk, first);
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    #[test]
+    fn a_scene_path_with_shell_characters_is_one_argument_and_one_key() {
+        // A leading dash, a space, both quotes, a dollar name, a backtick pair and a
+        // non-ASCII letter. No shell reads the path, so it must arrive exactly as it is.
+        let fixture = fixture_at("odd", "-it's a \"scene\" $HOME `id` \u{e9}", FAKE_GOOD);
+        let before = listing(Path::new(&fixture.scene));
+        let stored = fixture.check(&mut |_| {}).expect("checked").stored;
+        assert_eq!(stored.scene_path, fixture.scene);
+
+        // The child got nine arguments, and the fourth is the path, byte for byte. It
+        // cannot be read as an option: a path that is checked is a full path.
+        let argv = fs::read_to_string(fixture.root.join("argv")).expect("argv");
+        let argv: Vec<&str> = argv.lines().collect();
+        assert_eq!(argv.len(), 9, "{argv:?}");
+        assert_eq!(argv[3], fixture.scene);
+        assert!(argv[3].starts_with('/'), "{}", argv[3]);
+
+        // One folder, named by the key of that path; the cache record is under the path.
+        assert_eq!(fixture.kept(), [store_key(&fixture.scene)]);
+        let cache = fixture.cache();
+        assert_eq!(cache.len(), 1);
+        assert!(cache.contains_key(&fixture.scene), "{:?}", cache.keys());
+        assert_eq!(read(&fixture.store, &fixture.scene, &cache), Some(stored));
+        assert_eq!(listing(Path::new(&fixture.scene)), before);
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    #[test]
+    fn a_check_refuses_a_store_inside_the_scene_and_a_path_that_is_not_a_scene() {
+        let fixture = fixture("refused", FAKE_GOOD);
+        let before = listing(Path::new(&fixture.scene));
+        let cancel = AtomicBool::new(false);
+        let run = |scene: &str, store: &Path| {
+            check(
+                &fixture.python,
+                scene,
+                store,
+                &fixture.state_file,
+                WALL,
+                &cancel,
+                &mut |_| {},
+            )
+            .expect_err("refused")
+        };
+
+        let inside = Path::new(&fixture.scene).join("checks").join(STORE_DIR);
+        let error = run(&fixture.scene, &inside);
+        assert!(error.contains("never writes into a scene"), "{error}");
+        // A relative word, and two that the CLI would read as options.
+        for path in ["scene", "-x", "--strict"] {
+            let error = run(path, &fixture.store);
+            assert!(error.contains("full path"), "{path}: {error}");
+        }
+        let empty = fixture.root.join("empty");
+        fs::create_dir_all(&empty).expect("empty folder");
+        let error = run(&empty.to_string_lossy(), &fixture.store);
+        assert!(error.contains("no readable manifest.json"), "{error}");
+
+        // None of them ran the child or wrote anything.
+        assert!(!fixture.root.join("argv").exists());
+        assert_eq!(listing(Path::new(&fixture.scene)), before);
+        assert!(fixture.kept().is_empty());
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+}
