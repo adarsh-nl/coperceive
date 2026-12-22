@@ -18,6 +18,26 @@ Numbers from that fake plugin are fixture numbers. They are not a detector's sco
 
 A single perturbed model run, without a grid, is `coperceive model run ... --perturb`. The help example is `latency_frames=2,pose_noise_xy=0.2,seed=7`.
 
+## On a cluster, as one job array
+
+Add `--slurm --slurm-array` (with the partition and scratch template your cluster needs) to
+write one Slurm job array over the cells instead of running them. The command prints the
+limits first: the number of cells, how many run at once (`--slurm-array-limit`, default 1,
+at most 8), the time limit per task, and an upper bound in GPU or CPU hours. Read them and
+the script, then run the same command with `--submit` to submit it:
+
+```bash
+coperceive robustness sweep sweep.yaml --manifest det.yaml --scenes /data/scenes \
+  --out /data/sweep --run-id noise --slurm --slurm-array \
+  --slurm-partition <partition> --slurm-scratch-template '/scratch/$USER/$SLURM_JOB_ID'
+coperceive robustness status --out /data/sweep --run-id noise
+```
+
+`status` prints the scheduler's state of every cell. When all are completed, run the sweep
+command once more without the Slurm flags to score the cells and write `sweep.json`. The
+task map, the upper-bound formula and the status words are in
+[the longer note](../robustness.md#one-job-array).
+
 ## Faults for one agent
 
 To fault one named agent, pass the spec as JSON with an `agents` block. This moves the pose of `car-2` half a metre along world x and drops its `lidar` sweep in half of the frames:

@@ -1048,11 +1048,13 @@ options:
 ## `coperceive robustness`
 
 ```text
-usage: coperceive robustness [-h] {sweep} ...
+usage: coperceive robustness [-h] {sweep,status} ...
 
 positional arguments:
-  {sweep}
-    sweep     Run a grid of seeded perturbations, evaluate every cell and write sweep.json.
+  {sweep,status}
+    sweep         Run a grid of seeded perturbations, evaluate every cell and write sweep.json.
+    status        Ask the scheduler for the state of each cell of a sweep submitted as a job
+                  array.
 
 options:
   -h, --help  show this help message and exit
@@ -1063,11 +1065,13 @@ options:
 ```text
 usage: coperceive robustness sweep [-h] [--manifest MANIFEST] [--model MODEL] --scenes SCENES
        [--scene-ids SCENE_IDS] --out OUT [--run-id RUN_ID] [--agents AGENTS] [--source SOURCE]
-       [--raw-root RAW_ROOT] [--media-root MEDIA_ROOT] [--option K=V] [--frame-timeout
-       FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT] [--no-cache] [--hash-inputs] [--work WORK]
-       [--force] [--config [NAME=]FILE] [--max-cells MAX_CELLS] [--slurm] [--slurm-python
-       SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-logs SLURM_LOGS] [--slurm-results
-       SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition [plugin]
+       [--raw-root RAW_ROOT] [--media-root MEDIA_ROOT] [--option K=V] [--plugin-python PATH]
+       [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT] [--no-cache] [--hash-inputs]
+       [--work WORK] [--force] [--config [NAME=]FILE] [--max-cells MAX_CELLS] [--slurm]
+       [--slurm-array] [--slurm-array-limit N] [--submit] [--slurm-python SLURM_PYTHON]
+       [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint
+       SLURM_CONSTRAINT] [--slurm-logs SLURM_LOGS] [--slurm-results SLURM_RESULTS]
+       [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition [plugin]
 
 positional arguments:
   definition            Sweep definition: a YAML or JSON file path, or the YAML itself when it is
@@ -1089,6 +1093,9 @@ options:
   --raw-root RAW_ROOT
   --media-root MEDIA_ROOT
   --option K=V
+  --plugin-python PATH  The plugin's interpreter (full path to its python) for every cell instead
+                        of the manifest's environment; checked before anything runs, passed to a
+                        Slurm job as given.
   --frame-timeout FRAME_TIMEOUT
   --run-timeout RUN_TIMEOUT
   --no-cache
@@ -1100,10 +1107,23 @@ options:
   --max-cells MAX_CELLS
                         Refuse a sweep with more runs than this; default 64.
   --slurm  Emit one sbatch per cell under <out>/.slurm/ and print it; run nothing.
+  --slurm-array  With --slurm: emit one job array over the cells instead of one sbatch per
+                        cell, and print its limits first. Each task reads its cell from a task map
+                        beside the script.
+  --slurm-array-limit N
+                        With --slurm-array: how many cells run at once; default 1, at most 8.
+  --submit  With --slurm-array: also sbatch the array and record its job id.
   --slurm-python SLURM_PYTHON
                         Interpreter on the node; default this one.
   --slurm-partition SLURM_PARTITION
                         Slurm partition for --slurm.
+  --slurm-gres SLURM_GRES
+                        GPU request for --slurm, written as #SBATCH --gres: gpu:<count> or
+                        gpu:<type>:<count>. Default: the manifest's (gpu:1 for a GPU model).
+  --slurm-constraint SLURM_CONSTRAINT
+                        Node features for --slurm, written as #SBATCH --constraint: feature names
+                        joined by '&' or by '|'. Default: the manifest's
+                        resources.slurm_constraint.
   --slurm-logs SLURM_LOGS
                         Slurm log directory; default ~/logs.
   --slurm-results SLURM_RESULTS
@@ -1111,6 +1131,17 @@ options:
   --slurm-scratch-template SLURM_SCRATCH_TEMPLATE
                         Scratch template for the job (default:
                         $COPERCEIVE_SLURM_SCRATCH_TEMPLATE).
+```
+
+## `coperceive robustness status`
+
+```text
+usage: coperceive robustness status [-h] --out OUT [--run-id RUN_ID]
+
+options:
+  -h, --help  show this help message and exit
+  --out OUT  The sweep's predictions root (its --out).
+  --run-id RUN_ID  The sweep's run id prefix.
 ```
 
 ## `coperceive scenes`

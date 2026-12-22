@@ -540,7 +540,12 @@ def test_slurm_emits_one_sbatch_per_cell(
     assert [path.read_text(encoding="utf-8") for path in scripts] == texts
 
 
-def test_slurm_has_no_submit_flag(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_submit_is_refused_without_the_job_array_form(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--submit`` belongs to the job array form (tests/test_sweep_array.py). Without that
+    form the sweep still submits nothing: the flag is refused before any work, alone and
+    with the per-cell ``--slurm``."""
     argv = [
         "robustness",
         "sweep",
@@ -553,7 +558,11 @@ def test_slurm_has_no_submit_flag(tmp_path: Path, capsys: pytest.CaptureFixture[
         str(tmp_path / "out"),
         "--submit",
     ]
-    with pytest.raises(SystemExit) as info:
-        main(argv)
-    assert info.value.code == 2  # argparse: unknown option
-    assert "--submit" in capsys.readouterr().err
+    for extra in ([], ["--slurm"]):
+        with pytest.raises(SystemExit) as info:
+            main([*argv, *extra])
+        assert info.value.code == 1
+        error = capsys.readouterr().err
+        assert "--submit needs --slurm and --slurm-array" in error
+        assert "submits nothing" in error
+        assert not (tmp_path / "out").exists()
