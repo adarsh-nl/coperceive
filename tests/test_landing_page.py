@@ -490,3 +490,101 @@ def test_reduced_motion_holds_still(site_server: str):
             == "none"
         )
         browser.close()
+
+
+def _parse_meta_csp(html: str) -> dict[str, list[str]]:
+    import re
+
+    match = re.search(
+        r'<meta\b[^>]*http-equiv="Content-Security-Policy"[^>]*content="([^"]+)"',
+        html,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if match is None:
+        match = re.search(
+            r'<meta\b[^>]*content="([^"]+)"[^>]*http-equiv="Content-Security-Policy"',
+            html,
+            re.IGNORECASE | re.DOTALL,
+        )
+    assert match is not None, "Missing <meta http-equiv='Content-Security-Policy'>"
+    directives: dict[str, list[str]] = {}
+    for raw in match.group(1).split(";"):
+        part = raw.strip()
+        if not part:
+            continue
+        tokens = part.split()
+        name = tokens[0].lower()
+        assert name not in directives, f"Duplicate CSP directive: {name}"
+        directives[name] = tokens[1:]
+    return directives
+
+
+def test_site_csp_meta_directives() -> None:
+    import re
+
+    if not (DIST_DIR / "index.html").is_file():
+        _unavailable(f"site/dist missing at {DIST_DIR}. Run npm run build in site/.")
+    for filename in ("index.html", "404.html", "tour.html"):
+        html = (DIST_DIR / filename).read_text(encoding="utf-8")
+        directives = _parse_meta_csp(html)
+        assert directives.get("default-src") == ["'self'"], filename
+        assert directives.get("script-src") == ["'self'"], filename
+        assert directives.get("object-src") == ["'none'"], filename
+        assert directives.get("base-uri") == ["'self'"], filename
+        assert directives.get("connect-src") == ["'self'", "https://api.github.com"], filename
+        assert directives.get("font-src") == ["'self'"], filename
+        all_tokens = [tok for toks in directives.values() for tok in toks]
+        assert "'unsafe-eval'" not in all_tokens, filename
+        assert "*" not in all_tokens, filename
+        for script_match in re.finditer(
+            r"<script\b([^>]*)>(.*?)</script>", html, re.IGNORECASE | re.DOTALL
+        ):
+            attrs, body = script_match.group(1), script_match.group(2)
+            assert "src=" in attrs.lower(), f"Inline <script> in {filename}"
+            assert not body.strip(), f"Non-empty inline <script> in {filename}"
+
+
+def test_site_csp_zero_violations_and_download_button(site_server: str) -> None:
+    with sync_playwright() as playwright:
+        browser = _launch(playwright)
+        for suffix in ("", "tour.html"):
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            _stub_latest_release(page)
+            csp_console: list[str] = []
+
+            def _on_console(msg: ConsoleMessage, bucket: list[str] = csp_console) -> None:
+                text = msg.text
+                if "content security policy" in text.lower() or "csp" in text.lower():
+                    bucket.append(text)
+
+            page.on("console", _on_console)
+            page.add_init_script(
+                "window.__SITE_CSP_VIOLATIONS__ = [];"
+                "document.addEventListener('securitypolicyviolation', (e) => {"
+                "  window.__SITE_CSP_VIOLATIONS__.push({"
+                "    directive: e.violatedDirective, blockedURI: e.blockedURI"
+                "  });"
+                "});"
+            )
+            page.goto(f"{site_server}{suffix}", wait_until="networkidle")
+            page.wait_for_timeout(500)
+            if suffix == "":
+                page.wait_for_selector("canvas[data-bev=hero]", timeout=15000)
+                hrefs = page.evaluate(
+                    "() => [...document.querySelectorAll('a[href]')]"
+                    ".map((a) => a.getAttribute('href') || '')"
+                )
+                assert isinstance(hrefs, list)
+                dl_links = [
+                    str(h)
+                    for h in cast(list[object], hrefs)
+                    if str(h).startswith("https://") and "Coperceive_" in str(h)
+                ]
+                assert dl_links, f"Expected a resolved release download URL, got {hrefs}"
+            violations = page.evaluate("() => window.__SITE_CSP_VIOLATIONS__")
+            assert violations == [], f"CSP violations on {suffix or 'index.html'}: {violations}"
+            assert csp_console == [], (
+                f"Console CSP errors on {suffix or 'index.html'}: {csp_console}"
+            )
+            page.close()
+        browser.close()
