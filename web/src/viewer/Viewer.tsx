@@ -3212,7 +3212,7 @@ export default function Viewer({
       }
     });
     return () => controller.abort();
-  }, [effectiveToken, sceneListRev]);
+  }, [effectiveToken, sceneListRev, poster]);
 
   useEffect(() => {
     if (!sceneId) {
@@ -3352,7 +3352,7 @@ export default function Viewer({
       if (!controller.signal.aborted) readingSceneRef.current = "";
     });
     return () => controller.abort();
-  }, [sceneId, effectiveToken]);
+  }, [sceneId, effectiveToken, pinPlaceNote]);
 
   useEffect(() => {
     window.__COPERCEIVE_PLAYBACK__ = (action: string, value?: number) => {
