@@ -44,6 +44,10 @@ pub struct ControllerConfig {
     /// the window the request names (`"window": "main"`).
     pub eval_dispatcher: Option<EvalDispatcher>,
     pub window_closer: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    /// Reports `(viewer_open, server_running)` so tests can wait for the
+    /// viewer window to close and its sidecar server to stop instead of
+    /// sleeping a fixed duration (test mode only).
+    pub viewer_state: Option<Arc<dyn Fn() -> (bool, bool) + Send + Sync>>,
     /// Triggers a clean app exit (test mode only).
     pub app_quitter: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Shows and focuses the main window on its Library; returns whether it is visible.
@@ -75,6 +79,7 @@ impl ControllerConfig {
             eval_counter: Arc::new(Mutex::new(0)),
             eval_dispatcher: None,
             window_closer: None,
+            viewer_state: None,
             app_quitter: None,
             library_shower: None,
             export_picker: None,
@@ -372,6 +377,27 @@ pub fn handle_client<R: Read, W: Write, F: Fn() + Send + 'static>(
             closer("viewer");
         }
         write_json_response(writer, 200, "OK", cors_origin.as_deref(), b"{\"closed\":true}")?;
+        return Ok(());
+    }
+
+    if method == "GET" && path == "/viewer-state" {
+        if let Some(ref state_fn) = config.viewer_state {
+            let (viewer_open, server_running) = state_fn();
+            let payload = serde_json::to_vec(&serde_json::json!({
+                "viewer_open": viewer_open,
+                "server_running": server_running,
+            }))
+            .unwrap_or_else(|_| b"{}".to_vec());
+            write_json_response(writer, 200, "OK", cors_origin.as_deref(), &payload)?;
+        } else {
+            write_json_response(
+                writer,
+                501,
+                "Not Implemented",
+                cors_origin.as_deref(),
+                b"{\"status\":\"error\",\"error\":\"No viewer state provider registered\"}",
+            )?;
+        }
         return Ok(());
     }
 
@@ -2057,5 +2083,83 @@ pub mod tests {
         );
         server.join().unwrap();
         drop(client);
+    }
+
+    #[test]
+    fn test_viewer_state_reports_open_and_closed_transitions() {
+        let _port_guard = crate::test_seams::PORT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let viewer_open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let server_running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+
+        let v_clone = viewer_open.clone();
+        let s_clone = server_running.clone();
+        let (addr, done_rx, server) = serve_one_loopback_connection(move |config| {
+            config.viewer_state = Some(Arc::new(move || {
+                (
+                    v_clone.load(std::sync::atomic::Ordering::SeqCst),
+                    s_clone.load(std::sync::atomic::Ordering::SeqCst),
+                )
+            }));
+        });
+
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let req = format!(
+            "GET /viewer-state HTTP/1.1\r\n\
+             Host: 127.0.0.1:{}\r\n\
+             Authorization: Bearer secret-token-test-123\r\n\r\n",
+            addr.port()
+        );
+        client.write_all(req.as_bytes()).unwrap();
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).unwrap();
+        let text = String::from_utf8_lossy(&reply).into_owned();
+        assert!(text.starts_with("HTTP/1.1 200 OK"), "got {text:?}");
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        let parsed: serde_json::Value = serde_json::from_str(body).expect("json body");
+        assert_eq!(parsed["viewer_open"], true);
+        assert_eq!(parsed["server_running"], true);
+        drop(client);
+        done_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        server.join().unwrap();
+
+        viewer_open.store(false, std::sync::atomic::Ordering::SeqCst);
+        server_running.store(false, std::sync::atomic::Ordering::SeqCst);
+        let v_clone2 = viewer_open.clone();
+        let s_clone2 = server_running.clone();
+        let (addr2, done_rx2, server2) = serve_one_loopback_connection(move |config| {
+            config.viewer_state = Some(Arc::new(move || {
+                (
+                    v_clone2.load(std::sync::atomic::Ordering::SeqCst),
+                    s_clone2.load(std::sync::atomic::Ordering::SeqCst),
+                )
+            }));
+        });
+        let mut client2 = TcpStream::connect(addr2).unwrap();
+        client2
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let req2 = format!(
+            "GET /viewer-state HTTP/1.1\r\n\
+             Host: 127.0.0.1:{}\r\n\
+             Authorization: Bearer secret-token-test-123\r\n\r\n",
+            addr2.port()
+        );
+        client2.write_all(req2.as_bytes()).unwrap();
+        let mut reply2 = Vec::new();
+        client2.read_to_end(&mut reply2).unwrap();
+        let text2 = String::from_utf8_lossy(&reply2).into_owned();
+        assert!(text2.starts_with("HTTP/1.1 200 OK"), "got {text2:?}");
+        let body2 = text2.split("\r\n\r\n").nth(1).unwrap_or("");
+        let parsed2: serde_json::Value = serde_json::from_str(body2).expect("json body");
+        assert_eq!(parsed2["viewer_open"], false);
+        assert_eq!(parsed2["server_running"], false);
+        drop(client2);
+        done_rx2.recv_timeout(Duration::from_secs(10)).unwrap();
+        server2.join().unwrap();
     }
 }

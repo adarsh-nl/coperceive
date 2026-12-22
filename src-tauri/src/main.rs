@@ -1546,6 +1546,18 @@ fn start_desktop_controller(app_handle: tauri::AppHandle, app_state: Arc<AppStat
             let _ = w.close();
         }
     }));
+    let handle_viewer_state = app_handle.clone();
+    let state_viewer_state = app_state.clone();
+    cfg.viewer_state = Some(Arc::new(move || {
+        use tauri::Manager;
+        let viewer_open = handle_viewer_state.get_webview_window("viewer").is_some();
+        let server_running = match state_viewer_state.sidecar.try_lock() {
+            Ok(guard) => guard.is_some(),
+            // Lock held while sidecar is starting or stopping.
+            Err(_) => true,
+        };
+        (viewer_open, server_running)
+    }));
     let handle_quit = app_handle.clone();
     cfg.app_quitter = Some(Arc::new(move || {
         handle_quit.exit(0);
@@ -5898,6 +5910,11 @@ fn main() {
                         if state_for_window.replacing_viewer.load(Ordering::SeqCst) {
                             let _ = window.destroy();
                         } else {
+                            if let Some(delay) =
+                                coperceive_desktop::test_seams::viewer_close_delay()
+                            {
+                                std::thread::sleep(delay);
+                            }
                             if let Ok(mut lock) = state_for_window.sidecar.lock() {
                                 if let Some(mut s) = lock.take() {
                                     let _ = s.stop();

@@ -97,6 +97,36 @@ pub fn take_dialog_path_from_file(path: &Path) -> Option<String> {
     Some(answer.to_string())
 }
 
+/// Maximum allowed test-mode delay on viewer close (5 seconds).
+pub const MAX_VIEWER_CLOSE_DELAY_MS: u64 = 5000;
+
+/// Parse a viewer-close delay in milliseconds from an env var string.
+/// Returns `None` for missing, non-numeric, or zero values; clamps to
+/// [`MAX_VIEWER_CLOSE_DELAY_MS`].
+pub fn parse_viewer_close_delay_ms(raw: Option<&str>) -> Option<std::time::Duration> {
+    let ms = raw?.trim().parse::<u64>().ok()?;
+    if ms == 0 {
+        return None;
+    }
+    Some(std::time::Duration::from_millis(
+        ms.min(MAX_VIEWER_CLOSE_DELAY_MS),
+    ))
+}
+
+/// Optional test-mode delay injected before closing the viewer window
+/// (`COPERCEIVE_TEST_VIEWER_CLOSE_DELAY_MS`, inert outside test mode).
+///
+/// Used by E2E tests (L4) to deterministically exercise a slow viewer
+/// teardown and verify the harness waits for the viewer and sidecar to
+/// finish closing rather than racing with a fixed sleep.
+pub fn viewer_close_delay() -> Option<std::time::Duration> {
+    if !test_env_active() {
+        return None;
+    }
+    let raw = std::env::var("COPERCEIVE_TEST_VIEWER_CLOSE_DELAY_MS").ok();
+    parse_viewer_close_delay_ms(raw.as_deref())
+}
+
 /// True when the harness asked for the deterministic local dataset job
 /// (`COPERCEIVE_TEST_FAKE_DATASET_JOB=1`, test mode only).
 pub fn fake_dataset_job_enabled() -> bool {
@@ -475,6 +505,32 @@ mod tests {
     #[test]
     fn dataset_flow_probe_request_is_inert_outside_test_mode() {
         assert!(dataset_flow_probe_request().is_none());
+    }
+
+    #[test]
+    fn viewer_close_delay_is_inert_outside_test_mode() {
+        assert!(viewer_close_delay().is_none());
+    }
+
+    #[test]
+    fn parse_viewer_close_delay_ms_handles_valid_invalid_and_clamped_values() {
+        assert_eq!(parse_viewer_close_delay_ms(None), None);
+        assert_eq!(parse_viewer_close_delay_ms(Some("")), None);
+        assert_eq!(parse_viewer_close_delay_ms(Some("0")), None);
+        assert_eq!(parse_viewer_close_delay_ms(Some("-10")), None);
+        assert_eq!(parse_viewer_close_delay_ms(Some("abc")), None);
+        assert_eq!(
+            parse_viewer_close_delay_ms(Some("2000")),
+            Some(std::time::Duration::from_millis(2000))
+        );
+        assert_eq!(
+            parse_viewer_close_delay_ms(Some(" 350 ")),
+            Some(std::time::Duration::from_millis(350))
+        );
+        assert_eq!(
+            parse_viewer_close_delay_ms(Some("999999")),
+            Some(std::time::Duration::from_millis(MAX_VIEWER_CLOSE_DELAY_MS))
+        );
     }
 
     #[test]
