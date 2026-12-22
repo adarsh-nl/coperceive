@@ -17,6 +17,8 @@ import {
   slurmSeconds,
   defaultWalltime,
   walltimeProblem,
+  submitOptionsFromForm,
+  submissionSummary,
   historyStateLabel,
   historyTiming,
   reproPreviewLines,
@@ -547,6 +549,47 @@ test("a walltime over the partition's discovered limit is refused before the pre
   assert.match(walltimeProblem("48:00:00", plan) ?? "", /1-00:00:00/);
   // No discovered limit: nothing to refuse.
   assert.strictEqual(walltimeProblem("7-00:00:00", { time_estimate: "01:00:00", partition_max_time: null }), null);
+});
+
+test("the Advanced form sends the run's own node features, and an empty field sends none", () => {
+  const form = { walltime: " 01:00:00 ", cpus: "", gres: "gpu:typea:1", constraint: "" };
+  assert.deepStrictEqual(submitOptionsFromForm(form), {
+    walltime: "01:00:00",
+    cpus_per_task: null,
+    account: null,
+    qos: null,
+    gres: "gpu:typea:1",
+    constraint: null,
+  });
+  // Spaces alone are an empty field; typed names are sent as typed, without outer spaces.
+  assert.strictEqual(submitOptionsFromForm({ ...form, constraint: "   " }).constraint, null);
+  const own = submitOptionsFromForm({ ...form, cpus: " 8 ", constraint: " feata|featb " });
+  assert.strictEqual(own.constraint, "feata|featb");
+  assert.strictEqual(own.cpus_per_task, 8);
+  // "No GPU" stays the empty string the server reads as an explicit choice.
+  assert.strictEqual(submitOptionsFromForm({ ...form, gres: "" }).gres, "");
+  // A GPU request loses its outer spaces as the node features do (the command line drops
+  // them before it validates too); spaces alone are the same explicit "no GPU".
+  assert.strictEqual(submitOptionsFromForm({ ...form, gres: " gpu:typea:1\t" }).gres, "gpu:typea:1");
+  assert.strictEqual(submitOptionsFromForm({ ...form, gres: "   " }).gres, "");
+  // Inner spaces are not touched here: the server refuses them with its own message.
+  assert.strictEqual(submitOptionsFromForm({ ...form, gres: " gpu: 1 " }).gres, "gpu: 1");
+});
+
+test("the line above the script names the node features only when the job asks for some", () => {
+  const preview = { partition: "gpu-a", walltime: "01:00:00", gres: "gpu:1", job_name: "coperceive-run-x" };
+  assert.strictEqual(
+    submissionSummary({ ...preview, constraint: null }),
+    "Partition gpu-a · walltime 01:00:00 · GPU: gpu:1 · coperceive-run-x",
+  );
+  assert.strictEqual(
+    submissionSummary({ ...preview, gres: "gpu:typea:1", constraint: "feata|featb" }),
+    "Partition gpu-a · walltime 01:00:00 · GPU: gpu:typea:1 · node features: feata|featb · coperceive-run-x",
+  );
+  assert.strictEqual(
+    submissionSummary({ ...preview, gres: "" }),
+    "Partition gpu-a · walltime 01:00:00 · GPU: no GPU requested · coperceive-run-x",
+  );
 });
 
 const record = (over: Partial<EvaluationRecord> = {}): EvaluationRecord => ({

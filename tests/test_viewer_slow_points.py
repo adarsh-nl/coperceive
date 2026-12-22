@@ -296,3 +296,57 @@ def test_the_buffer_bar_fills_and_playback_buffers_then_resumes(
     assert "buffer" in page.locator("[data-testid=stream-stats]").inner_text()
     assert session.errors == [], session.errors
     page.close()
+
+
+def test_a_place_asked_for_while_buffering_stays_paused_on_its_sample(
+    browser: Browser,  # noqa: F811 - the imported fixture
+    slow_url: str,
+) -> None:
+    """A place with a time (`#/viewer?time_us=…`, what a list entry or a link sets) is a
+    seek, like a click on the timeline: asked for while playback is paused by an underrun,
+    it must leave the buffering state. Otherwise the refill at the new position would start
+    playback again and the viewer would run on from the sample that was asked for."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    page.add_init_script(
+        "window.__COPERCEIVE_TEST_ENV__ = true;"
+        "window.__COPERCEIVE_INITIAL_STATE__ = {buffer_target_seconds: 1};"
+    )
+    session = _Session(page, slow_url)
+    page.goto(f"{slow_url}/#/viewer", wait_until="domcontentloaded")
+    session.wait_status(SCENE)
+    session.wait_for(lambda: "64 points" in session.status(), "the first sweep to draw")
+    page.locator("button[aria-label=Play]").click()
+
+    def paused_by_the_underrun() -> bool:
+        # The label alone also shows while playback holds on a sample that is still being
+        # drawn; with the Play button back it is the pause that the refill ends by itself.
+        return (
+            page.locator(".clock .buffering").count() > 0
+            and page.locator("button[aria-label=Play]").count() == 1
+        )
+
+    session.wait_for(paused_by_the_underrun, 'playback to pause with "Buffering…"', timeout_s=30.0)
+
+    sample = SAMPLES // 2  # more than a playback second before the end of the scene
+    page.evaluate(
+        "(hash) => { window.location.hash = hash; }", f"#/viewer?time_us={sample * 100_000}"
+    )
+    session.wait_for(lambda: session.slider("aria-valuenow") == sample, "the playhead to move")
+
+    def refilled() -> bool:
+        # One playback second buffered ahead of the place: what ends an underrun pause.
+        # (Playback that started again by itself ends the wait too; the checks below fail.)
+        if page.locator("button[aria-label=Pause]").count() > 0:
+            return True
+        stats = page.evaluate("window.__COPERCEIVE_BUFFER_STATS__ || null")
+        return bool(stats and stats["resumable"] and stats["buffered_us"] >= 1_000_000)
+
+    session.wait_for(refilled, "a playback second buffered at the place", timeout_s=40.0)
+    page.wait_for_timeout(500)  # five sample gaps: resumed playback would have moved on
+    assert page.locator("button[aria-label=Pause]").count() == 0
+    assert page.locator("button[aria-label=Play]").count() == 1
+    assert page.locator(".clock .buffering").count() == 0
+    assert session.slider("aria-valuenow") == sample
+    assert f"{SCENE} at {sample * 100_000} µs" in session.status()
+    assert session.errors == [], session.errors
+    page.close()
