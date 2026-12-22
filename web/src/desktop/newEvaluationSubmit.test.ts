@@ -298,6 +298,12 @@ test("the job is submitted only from the dialog, with the hash of the script the
       previewHash: second.preview_hash,
       confirmed: true,
     });
+    const rendered = calls.filter((call) => call.command === "preview_submission").at(-1);
+    assert.deepEqual(
+      submits()[0].args.options,
+      rendered?.args.options,
+      "submitted with the options the script on screen was rendered with",
+    );
     assert.match(document.body.textContent ?? "", /Submitted as job 4242/);
   } finally {
     await unmount();
@@ -393,6 +399,44 @@ test("a refused submission keeps the dialog open with the reason, and Cancel lea
     assert.equal(submits().length, 2);
     assert.match(document.body.textContent ?? "", /Submitted as job 4244/);
     assert.doesNotMatch(document.body.textContent ?? "", /The rendered script changed/, "the old reason is cleared");
+  } finally {
+    await unmount();
+  }
+});
+
+test("a dialog whose page has lost its server submits nothing and says what to do", async () => {
+  submitAnswer = async () => ({ job_id: "4245", state: "pending", queue_reason: null, plan_id: "plan-1" });
+  const unmount = await panelWithJobScript();
+  try {
+    await click(button("Submit job…"));
+    const shown = dialog();
+    assert.ok(shown);
+    // The page's server list is replaced by an empty one while the dialog is open (the
+    // page's test-only seed event): the plan and the dialog stay, the server is gone.
+    await act(async () => {
+      dom.window.dispatchEvent(
+        new dom.window.CustomEvent("coperceive-test-evaluation-seed", { detail: { profiles: [] } }),
+      );
+    });
+    assert.equal(dialog(), shown, "the dialog is still open");
+    const confirm = Array.from(shown.querySelectorAll("button")).find((item) => item.textContent === "Submit job");
+    assert.ok(confirm);
+    await click(confirm);
+    await until("the message", () => shown.querySelector('[role="alert"]') !== null);
+    const said =
+      "Nothing was submitted: this page no longer holds the server or the saved plan this script was made for. " +
+      "Check and save the plan again, then generate the script again.";
+    assert.equal(
+      shown.querySelector('[role="alert"]')?.textContent,
+      `${said} Nothing more runs from this dialog. Choose Cancel, then try again.`,
+    );
+    assert.deepEqual(submits(), [], "no submit command was sent");
+    assert.equal(document.activeElement?.textContent, "Cancel", "the focus is on Cancel");
+    assert.equal(confirm.disabled, true);
+    await click(document.activeElement as HTMLButtonElement);
+    assert.equal(dialog(), null);
+    assert.ok((document.body.textContent ?? "").includes(said), "the page keeps the message");
+    assert.deepEqual(submits(), []);
   } finally {
     await unmount();
   }
