@@ -72,6 +72,9 @@ pub struct AppState {
     /// Each profile's cluster coperceive probe (capabilities and version) for
     /// this app session; see `cluster_coperceive_status`.
     pub cluster_versions: coperceive_desktop::cluster_datasets::VersionCache,
+    /// The shared link (`coperceive://open?…`) the main window has not taken yet; see
+    /// `receive_view_links`.
+    pub view_link: coperceive_desktop::view_link::Pending,
 }
 
 impl Default for AppState {
@@ -99,6 +102,7 @@ impl Default for AppState {
             cluster_commands: coperceive_desktop::cluster_datasets::CancelRegistry::default(),
             no_progress_profiles: Mutex::new(std::collections::HashSet::new()),
             cluster_versions: coperceive_desktop::cluster_datasets::VersionCache::default(),
+            view_link: coperceive_desktop::view_link::Pending::default(),
         }
     }
 }
@@ -4656,6 +4660,58 @@ fn show_scene_in_viewer(app: &tauri::AppHandle, state: &AppState, origin: &str, 
     true
 }
 
+/// One hand-over of shared links from the operating system (`coperceive://open?…`): at
+/// start as the program's argument (Windows, Linux), while running as an open-URL event
+/// (macOS). `view_link::receive` reads the text, and only its result goes on: the query of
+/// the place, or the bare fact that a link was refused, with a line for the log that holds
+/// the reason and never the link. The result waits in `AppState::view_link` until the main
+/// window takes it (`take_view_link`), which looks the scene up in the library. Nothing
+/// else happens here: no state file is touched and no session started or stopped.
+fn receive_view_links(app: &tauri::AppHandle, urls: &[&str]) {
+    use tauri::{Emitter, Manager};
+    let (delivery, refusal) = coperceive_desktop::view_link::receive(urls);
+    if let Some(line) = refusal {
+        eprintln!("{line}");
+        let log_dir = platform::get_log_dir();
+        let _ = fs::create_dir_all(&log_dir);
+        let log_file = log_dir.join("desktop.log");
+        if let Ok(mut file) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_file)
+        {
+            use std::io::Write;
+            let _ = writeln!(file, "{line}");
+        }
+    }
+    app.state::<Arc<AppState>>().view_link.put(delivery);
+    // The main window shows what happens next, also while the viewer is in front. No
+    // waiting here: on macOS this runs on the main thread.
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.unminimize();
+        let _ = main.show();
+        let _ = main.set_focus();
+        let _ = app.emit_to("main", "view-link", ());
+    }
+}
+
+/// The shared link that waits for the main window, once, with whether a viewer window is
+/// open now (the window then asks before it opens another scene over it). Called when the
+/// window starts and on every `view-link` event. An app command: only the app's own page
+/// can call it, the viewer window (a page of the local server) cannot.
+#[tauri::command]
+fn take_view_link(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Option<coperceive_desktop::view_link::Taken> {
+    use tauri::Manager;
+    let delivery = state.view_link.take()?;
+    Some(coperceive_desktop::view_link::Taken {
+        delivery,
+        scene_open: app.get_webview_window("viewer").is_some(),
+    })
+}
+
 /// The place a new viewer window opens at (`time_us=…&predictions=…`), as the web side's
 /// `formatViewLocation` writes it for `start_local`. Only percent-encoded pairs pass, so the
 /// text cannot end the hash or start another part of the URL; anything else is ignored and
@@ -4811,6 +4867,7 @@ fn main() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(build_viewer_bridge_plugin())
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
@@ -4821,6 +4878,7 @@ fn main() {
             pick_data_root,
             start_local,
             stop_local,
+            take_view_link,
             import_from_folder,
             cancel_import,
             get_storage_info,
@@ -5510,6 +5568,24 @@ fn main() {
                 }
             }
 
+            // Shared links. The plugin has read the program's argument by now (Windows and
+            // Linux start the app with the link); macOS sends an event, also for the link
+            // that started the app. Both end in `receive_view_links`.
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let links = app.deep_link();
+                if let Ok(Some(urls)) = links.get_current() {
+                    let texts: Vec<&str> = urls.iter().map(|url| url.as_str()).collect();
+                    receive_view_links(&handle, &texts);
+                }
+                let link_handle = handle.clone();
+                links.on_open_url(move |event| {
+                    let urls = event.urls();
+                    let texts: Vec<&str> = urls.iter().map(|url| url.as_str()).collect();
+                    receive_view_links(&link_handle, &texts);
+                });
+            }
+
             let persistent = state::load_state();
 
             // 2. Set native application menu
@@ -5530,9 +5606,11 @@ fn main() {
             let env_auto_root = std::env::var("COPERCEIVE_AUTOCONNECT_ROOT")
                 .or_else(|_| std::env::var("COPERCEIVE_DESKTOP_AUTOCONNECT_ROOT"))
                 .ok();
+            // A shared link decides what opens: the last session is not reopened over it,
+            // and the Library stays in front for what the link's scene needs.
             let (auto_root, from_saved_state) = match env_auto_root {
                 Some(root) => (Some(root), false),
-                None if persistent.reopen_last_session => {
+                None if persistent.reopen_last_session && !state.view_link.arrived() => {
                     (persistent.last_data_root.clone(), true)
                 }
                 None => (None, false),
@@ -5573,6 +5651,11 @@ fn main() {
                     );
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_millis(300));
+                        // macOS hands the link that started the app over after setup.
+                        if from_saved_state && st.view_link.arrived() {
+                            set_auto_connect_state(&h, &st, "idle", serde_json::json!({}));
+                            return;
+                        }
                         tauri::async_runtime::block_on(async move {
                             match start_local_session_inner(&h, &st, root_str, true, None).await {
                                 Ok(payload) => {

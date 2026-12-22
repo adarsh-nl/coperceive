@@ -78,6 +78,7 @@ nav:
       - Run a model: guides/run-a-model.md
       - Result bundles: guides/bundles.md
       - Search scenes: guides/search-scenes.md
+      - Share a place with a link: guides/links.md
       - Longer notes:
           - Viewer: viewer.md
           - Validate: validate.md
