@@ -646,7 +646,9 @@ def test_cli_paper_takes_the_flag(tmp_path: Path) -> None:
 # ---- HTTP routes ------------------------------------------------------------------------
 
 
-def _client(root: Path) -> TestClient:
+def _client(root: Path) -> Any:
+    # Any on purpose: without httpx's types in the environment the client's methods are
+    # unknown to the type checker, and the tests below only read status, text and JSON.
     scene = _mixed()
     write_scene(scene, root / scene.scene_id)
     (root / scene.scene_id / "COMPLETE.json").write_text("{}\n", encoding="utf-8")

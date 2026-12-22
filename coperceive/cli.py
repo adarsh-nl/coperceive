@@ -105,19 +105,29 @@ def _add_colour_by(parser: argparse.ArgumentParser, note: str) -> None:
     """``--colour-by type|agent`` on one export command; ``--color-by`` is the same flag.
 
     The choices are ``coperceive.agent_palette.AGENT_COLOR_MODES``, written out here so
-    that building the parser stays free of that import.
+    that building the parser stays free of that import. The second spelling is its own
+    hidden argument: one argument with two option strings and a value is printed
+    differently by the argparse of Python 3.13 and of earlier versions, and the CLI
+    reference is compared with the help text on every supported version.
     """
     text = (
         "How each agent is coloured: type (the default) gives every agent the colour of "
         "its type; agent gives each agent its own colour, the same as in the viewer. "
     )
+    choices = ("type", "agent")
     parser.add_argument(
         "--colour-by",
+        dest="agent_colors",
+        choices=choices,
+        default="type",
+        help=text + note + " Also accepted as --color-by.",
+    )
+    parser.add_argument(
         "--color-by",
         dest="agent_colors",
-        choices=("type", "agent"),
-        default="type",
-        help=text + note,
+        choices=choices,
+        default=argparse.SUPPRESS,
+        help=argparse.SUPPRESS,
     )
 
 

@@ -1200,12 +1200,12 @@ options:
                         What a box takes its colour from: the agent it belongs to (agent, the
                         default) or its class (class). How the agents themselves are coloured is
                         --colour-by.
-  --colour-by, --color-by {type,agent}
+  --colour-by {type,agent}
                         How each agent is coloured: type (the default) gives every agent the
                         colour of its type; agent gives each agent its own colour, the same as in
                         the viewer. Points, trails, markers and agent-coloured boxes follow it. It
                         is not --color, which only chooses whether boxes take their agent's colour
-                        or a class colour.
+                        or a class colour. Also accepted as --color-by.
   --run RUN  Draw the match rows of this evaluated run at the sample.
   --predictions PREDICTIONS
                         Predictions root. Defaults to <scene>/../predictions when it holds a run.
@@ -1233,12 +1233,12 @@ options:
                         What a box takes its colour from: the agent it belongs to (agent, the
                         default) or its class (class). How the agents themselves are coloured is
                         --colour-by.
-  --colour-by, --color-by {type,agent}
+  --colour-by {type,agent}
                         How each agent is coloured: type (the default) gives every agent the
                         colour of its type; agent gives each agent its own colour, the same as in
                         the viewer. Projected lidar and agent-coloured boxes follow it. It is not
                         --color, which only chooses whether boxes take their agent's colour or a
-                        class colour.
+                        class colour. Also accepted as --color-by.
 ```
 
 ## `coperceive export paper`
@@ -1278,10 +1278,11 @@ options:
                         Opt in a dataset for qualitative frames. Fixtures are already allowed.
                         Griffin and CARLA can be named. OPV2V, V2XSet and V2V4Real are never
                         drawn.
-  --colour-by, --color-by {type,agent}
+  --colour-by {type,agent}
                         How each agent is coloured: type (the default) gives every agent the
                         colour of its type; agent gives each agent its own colour, the same as in
-                        the viewer. Only the qualitative frames follow it.
+                        the viewer. Only the qualitative frames follow it. Also accepted as
+                        --color-by.
 ```
 
 ## `coperceive dataset`
