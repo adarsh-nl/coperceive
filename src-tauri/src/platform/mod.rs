@@ -410,8 +410,8 @@ mod tests {
         );
         assert_eq!(
             windows.matches("icacls_command()").count(),
-            3,
-            "expected the definition of icacls_command and its two uses (protect and verify)"
+            4,
+            "expected the definition of icacls_command and its three uses (protect_file, protect_dir, verify)"
         );
         assert_eq!(
             code.matches(".creation_flags(").count(),
