@@ -2256,16 +2256,22 @@ fn get_storage_info() -> Result<coperceive_desktop::library::StorageStats, Strin
 }
 
 #[tauri::command]
-fn set_library_root(new_root: String) -> Result<coperceive_desktop::library::StorageStats, String> {
+async fn set_library_root(
+    new_root: String,
+) -> Result<coperceive_desktop::library::StorageStats, String> {
     let new_root_clone = new_root.clone();
-    state::mutate_state(|p| {
+    mutate_state_checked_async(move |p| {
         p.library_root = Some(new_root_clone);
-    });
+        Ok(())
+    })
+    .await?;
     Ok(coperceive_desktop::library::get_storage_stats(Path::new(&new_root), true))
 }
 
 #[tauri::command]
-fn move_library_root(new_root: String) -> Result<coperceive_desktop::library::StorageStats, String> {
+async fn move_library_root(
+    new_root: String,
+) -> Result<coperceive_desktop::library::StorageStats, String> {
     let p = state::load_state();
     let old_root = p
         .library_root
@@ -2274,9 +2280,11 @@ fn move_library_root(new_root: String) -> Result<coperceive_desktop::library::St
     coperceive_desktop::library::move_library_scenes(Path::new(&old_root), Path::new(&new_root))
         .map_err(|e| format!("Failed to move library: {e}"))?;
     let new_root_clone = new_root.clone();
-    state::mutate_state(|p| {
+    mutate_state_checked_async(move |p| {
         p.library_root = Some(new_root_clone);
-    });
+        Ok(())
+    })
+    .await?;
     Ok(coperceive_desktop::library::get_storage_stats(Path::new(&new_root), true))
 }
 
