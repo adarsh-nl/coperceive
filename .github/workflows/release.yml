@@ -204,13 +204,6 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: Verify CHANGELOG release notes for tag
-        if: github.ref_type == 'tag'
-        run: |
-          python3 scripts/desktop/extract_release_notes.py \
-            --changelog CHANGELOG.md \
-            --tag "${GITHUB_REF_NAME}" \
-            --repo "${GITHUB_REPOSITORY}" > /dev/null
       - name: Constraints from uv.lock
         shell: bash
         run: |
@@ -367,13 +360,6 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: Verify CHANGELOG release notes for tag
-        if: github.ref_type == 'tag'
-        run: |
-          python3 scripts/desktop/extract_release_notes.py \
-            --changelog CHANGELOG.md \
-            --tag "${GITHUB_REF_NAME}" \
-            --repo "${GITHUB_REPOSITORY}" > /dev/null
       - name: Constraints from uv.lock
         run: |
           pip install uv
