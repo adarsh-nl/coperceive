@@ -1009,12 +1009,70 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "- **Comparison**: \`${LAST_COMPARE_STATE}\`" >> "${GITHUB_STEP_SUMMARY}"
 fi
 
-echo "Terminating demo app process..."
-kill -TERM "${APP_PID}" 2>/dev/null || true
-sleep 1
-if kill -0 "${APP_PID}" 2>/dev/null; then
-    kill -9 "${APP_PID}" 2>/dev/null || true
-fi
+echo "Hard-killing demo app process (G10 no-orphans check)..."
+python3 - "${APP_PID}" <<'PY' || exit 28
+import os
+import signal
+import subprocess
+import sys
+import time
+
+app_pid = int(sys.argv[1])
+
+def list_procs():
+    out = subprocess.check_output(
+        ["ps", "-eo", "pid=,ppid=,lstart=,args="], text=True
+    )
+    procs = {}
+    for line in out.splitlines():
+        parts = line.strip().split(None, 7)
+        if len(parts) < 8:
+            continue
+        pid, ppid = int(parts[0]), int(parts[1])
+        lstart = " ".join(parts[2:7])
+        args = parts[7]
+        procs[pid] = (ppid, lstart, args)
+    return procs
+
+def descendants(procs, root):
+    children = {}
+    for pid, (ppid, _, _) in procs.items():
+        children.setdefault(ppid, []).append(pid)
+    seen, stack = [], [root]
+    while stack:
+        cur = stack.pop()
+        for ch in children.get(cur, ()):
+            seen.append(ch)
+            stack.append(ch)
+    return seen
+
+procs = list_procs()
+sidecars = [
+    (pid, procs[pid][1])
+    for pid in descendants(procs, app_pid)
+    if "python" in procs[pid][2].lower() and "coperceive" in procs[pid][2].lower()
+]
+if not sidecars:
+    print(f"Error: no Python sidecar descendant found under app pid {app_pid}", file=sys.stderr)
+    sys.exit(1)
+
+os.kill(app_pid, signal.SIGKILL)
+deadline = time.monotonic() + 5.0
+while time.monotonic() < deadline:
+    cur = list_procs()
+    alive = [
+        pid for pid, lstart in sidecars
+        if pid in cur and cur[pid][1] == lstart
+    ]
+    if not alive:
+        pids_str = ",".join(str(p) for p, _ in sidecars)
+        print(f"NO_ORPHANS_VERIFIED: os=macos app_pid={app_pid} sidecars={pids_str} gone_within_5s=true")
+        sys.exit(0)
+    time.sleep(0.1)
+
+print(f"Error: sidecar orphan(s) survived >5s after SIGKILL of app {app_pid}: {alive}", file=sys.stderr)
+sys.exit(1)
+PY
 wait "${APP_PID}" 2>/dev/null || true
 APP_PID=""
 SMOKE_PASSED=1

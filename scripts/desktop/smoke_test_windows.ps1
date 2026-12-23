@@ -567,6 +567,17 @@ if ($cspResp.result.Count -ne 0) {
 }
 Write-Host "CSP_CHECK: os=windows window=main violations=0"
 
+Write-Host "Hard-killing demo app process (G10 no-orphans check)..."
+$orphanScript = Join-Path $PSScriptRoot "check_windows_no_orphans.py"
+$orphanCmd = "python " + (ConvertTo-SmokeLiteral $orphanScript) + " " + $demoAppProc.Id
+$orphanCheck = Invoke-SmokeBounded -Name "G10 no-orphans check" -ScriptText $orphanCmd -TimeoutSeconds 20
+if ($orphanCheck.TimedOut -or $orphanCheck.ExitCode -ne 0) {
+    Stop-AppTree $demoAppProc.Id
+    Write-Error "G10 no-orphans check failed: $($orphanCheck.Output) $($orphanCheck.Problem)"
+    exit 28
+}
+Write-Host $orphanCheck.Output
+
 Stop-AppTree $demoAppProc.Id
 Assert-SmokeBoundsHeld "after the demo"
 Start-Sleep -Seconds 1
