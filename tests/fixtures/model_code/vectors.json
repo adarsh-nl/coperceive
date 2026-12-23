@@ -1,0 +1,818 @@
+{
+  "about": "One set of cases for registering a model codebase and building its clone command, read by both test suites: tests/test_model_codebase.py (coperceive/models/codebase.py) and the unit tests of src-tauri/src/model_code.rs. Both must accept the same values, build the same clone folder and the same command text, and refuse the same values with the same message. `script` is the fixed clone script; an accepted case's command is \"sh -c '\" + script + \"' sh \" + args. Every name, address and folder here is a placeholder.",
+  "script": "set -eu; umask 022; t=$1; u=$2; c=$3; unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT; export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_LFS_SKIP_SMUDGE=1; ulimit -f 4194304 2>/dev/null || :; set -- git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.askPass= -c credential.helper= -c http.extraHeader= -c protocol.allow=never -c protocol.https.allow=always -c submodule.recurse=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60; if command -v timeout >/dev/null 2>&1; then set -- timeout 600 \"$@\"; fi; if [ -e \"$t\" ] || [ -L \"$t\" ]; then [ -d \"$t/.git\" ] || { echo \"coperceive: $t exists and is not a git clone. Move it away, then run this command again.\" >&2; exit 3; }; echo \"coperceive: checking the clone that is already in $t\"; else mkdir -p -- \"${t%/*}\"; \"$@\" clone --quiet --no-checkout --no-recurse-submodules --filter=blob:none -- \"$u\" \"$t\" || { echo \"coperceive: cloning $u failed, took longer than 600 seconds or reached the file size limit (see the message above). Nothing was run; check the address and the network of this machine, then run this command again.\" >&2; exit 7; }; \"$@\" -C \"$t\" checkout --quiet --detach \"$c\" || { echo \"coperceive: commit $c could not be checked out from $u (it is not in the repository, or downloading or writing its files failed). Nothing was run; remove the folder $t, check the commit and the network, then run this command again.\" >&2; exit 4; }; fi; i=$(id -u); w=$(find \"${t%/*/*/*/*}\" \"${t%/*/*/*}\" \"${t%/*/*}\" \"${t%/*}\" -prune -type l -print -o -perm -020 -print -o -perm -002 -print -o -user \"$i\" -o -print && find -H \"$t\" -type l -user \"$i\" -o -perm -020 -print -o -perm -002 -print -o -user \"$i\" -o -print) || w=unreadable; [ -z \"$w\" ] || { echo \"coperceive: $t, or a folder above it up to coperceive-models, can be changed by another account (writable by the group or by others, or owned by another account), or a folder above it is a symbolic link. Nothing in it was run; remove that folder, make the folders above it real folders (not symbolic links) writable by you only (chmod go-w), then run this command again.\" >&2; exit 8; }; h=$(\"$@\" -C \"$t\" rev-parse --verify HEAD) || h=unknown; [ \"$h\" = \"$c\" ] || { echo \"coperceive: $t is at commit $h, not at the registered commit $c. Remove that folder and run this command again; nothing in it was run.\" >&2; exit 5; }; s=$(\"$@\" -C \"$t\" status --porcelain --untracked-files=all --ignored) || s=unreadable; [ -z \"$s\" ] || { echo \"coperceive: $t has changed, added, deleted or ignored files, so it is not exactly the registered commit. Remove that folder and run this command again; nothing in it was run.\" >&2; exit 6; }; echo \"coperceive: $t is at commit $c with no changes.\"",
+  "messages": {
+    "url_empty": "No repository address was given. Give the repository's https address, for example https://github.com/<owner>/<repository>.",
+    "url_long": "The repository address is longer than 300 characters. Give the repository's https address, for example https://github.com/<owner>/<repository>.",
+    "url_space": "The repository address contains a space, a line break or another control character. Type the address without them.",
+    "url_ascii": "The repository address contains a character outside ASCII. Type the address with plain ASCII characters, as the forge shows it.",
+    "url_option": "The repository address starts with '-', which git would read as an option. Give the repository's https address, for example https://github.com/<owner>/<repository>.",
+    "url_scheme": "Only https addresses can be registered, for example https://github.com/<owner>/<repository>. SSH, git, http, file and ext:: addresses are refused: cloning must not ask for a key, run a command or use a connection without encryption.",
+    "url_credentials": "The repository address has an '@' before the host, which is how a user name or a token is put into an address. Remove it: only public repositories can be registered, and no credential is ever stored.",
+    "url_port": "The repository address names a port. Give the address without one, for example https://github.com/<owner>/<repository>.",
+    "url_host": "Only repositories on github.com can be registered in this version. Give the github.com address of the repository, or of a mirror of it there.",
+    "url_path": "The repository address must have the form https://github.com/<owner>/<repository>, optionally ending in .git, with nothing after the repository name (no branch, folder, query or fragment).",
+    "url_name": "The owner and the repository name may hold only ASCII letters, digits, '_' and '-', start with a letter or a digit (the repository name may also start with '_') and be at most 100 characters long. A name with a dot cannot be recorded in an experiment, so such a repository cannot be registered.",
+    "commit": "The commit must be the full 40-character commit id in lowercase hexadecimal, as git rev-parse HEAD prints it. A branch, a tag or a short id is refused, because it can point to another commit later.",
+    "package": "The package must be the top-level Python package to import from the repository, for example opencood: ASCII letters, digits and '_', not starting with a digit, at most 100 characters, without a dot.",
+    "python": "The interpreter must be a full path on the cluster that starts with '/' and has no space, line break, control character, '$', backtick, double quote or backslash. Leave it empty to use the plugin's own interpreter.",
+    "results_root": "The results folder must be a full path on the cluster that starts with '/', with no '..' segment and no space, control character, quote, '!', '#', '$', backtick or backslash. The clone goes into its coperceive-models folder.",
+    "target": "The clone folder would not be inside the results folder's coperceive-models folder, so no command was built. Register the repository again."
+  },
+  "accepted": [
+    {
+      "name": "plain address",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "target": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "clone_url": "https://github.com/example-lab/example-model.git",
+      "args": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567 https://github.com/example-lab/example-model.git 0123456789abcdef0123456789abcdef01234567",
+      "code": {
+        "forge": "github",
+        "owner": "example-lab",
+        "name": "example-model",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "package": "example_pkg"
+      }
+    },
+    {
+      "name": "upper-case scheme and host, .git and a final slash, an interpreter, an untidy root",
+      "url": "HTTPS://GitHub.com/Example_Lab/model_x.git/",
+      "commit": "fedcba9876543210fedcba9876543210fedcba98",
+      "package": "_private",
+      "python": "/opt/envs/model-a/bin/python",
+      "results_root": "/data//lab/./runs/",
+      "target": "/data/lab/runs/coperceive-models/github.com/Example_Lab/model_x/fedcba9876543210fedcba9876543210fedcba98",
+      "clone_url": "https://github.com/Example_Lab/model_x.git",
+      "args": "/data/lab/runs/coperceive-models/github.com/Example_Lab/model_x/fedcba9876543210fedcba9876543210fedcba98 https://github.com/Example_Lab/model_x.git fedcba9876543210fedcba9876543210fedcba98",
+      "code": {
+        "forge": "github",
+        "owner": "Example_Lab",
+        "name": "model_x",
+        "commit": "fedcba9876543210fedcba9876543210fedcba98",
+        "package": "_private"
+      }
+    },
+    {
+      "name": "non-ASCII results folder is quoted",
+      "url": "https://github.com/o/r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "opencood",
+      "python": "",
+      "results_root": "/data/\u00e9quipe/runs",
+      "target": "/data/\u00e9quipe/runs/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567",
+      "clone_url": "https://github.com/o/r.git",
+      "args": "'/data/\u00e9quipe/runs/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567' https://github.com/o/r.git 0123456789abcdef0123456789abcdef01234567",
+      "code": {
+        "forge": "github",
+        "owner": "o",
+        "name": "r",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "package": "opencood"
+      }
+    },
+    {
+      "name": "results folder is the root",
+      "url": "https://github.com/a-b/_c-d",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "v2xvit",
+      "python": null,
+      "results_root": "/",
+      "target": "/coperceive-models/github.com/a-b/_c-d/0123456789abcdef0123456789abcdef01234567",
+      "clone_url": "https://github.com/a-b/_c-d.git",
+      "args": "/coperceive-models/github.com/a-b/_c-d/0123456789abcdef0123456789abcdef01234567 https://github.com/a-b/_c-d.git 0123456789abcdef0123456789abcdef01234567",
+      "code": {
+        "forge": "github",
+        "owner": "a-b",
+        "name": "_c-d",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "package": "v2xvit"
+      }
+    },
+    {
+      "name": "shell pattern characters in the results folder are quoted",
+      "url": "https://github.com/o/r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "pkg",
+      "python": null,
+      "results_root": "/srv/a=b,c@d%e/run[1]*",
+      "target": "/srv/a=b,c@d%e/run[1]*/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567",
+      "clone_url": "https://github.com/o/r.git",
+      "args": "'/srv/a=b,c@d%e/run[1]*/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567' https://github.com/o/r.git 0123456789abcdef0123456789abcdef01234567",
+      "code": {
+        "forge": "github",
+        "owner": "o",
+        "name": "r",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "package": "pkg"
+      }
+    }
+  ],
+  "refused": [
+    {
+      "name": "empty address",
+      "url": "",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_empty"
+    },
+    {
+      "name": "space in the address",
+      "url": "https://github.com/example lab/x",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_space"
+    },
+    {
+      "name": "line feed at the end",
+      "url": "https://github.com/o/r\n",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_space"
+    },
+    {
+      "name": "tab",
+      "url": "https://github.com/o/\tr",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_space"
+    },
+    {
+      "name": "NUL byte",
+      "url": "https://github.com/o/r\u0000",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_space"
+    },
+    {
+      "name": "DEL character",
+      "url": "https://github.com/o/r\u007f",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_space"
+    },
+    {
+      "name": "non-ASCII host",
+      "url": "https://g\u00edthub.com/o/r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_ascii"
+    },
+    {
+      "name": "non-ASCII owner",
+      "url": "https://github.com/\u00f6/r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_ascii"
+    },
+    {
+      "name": "line separator",
+      "url": "https://github.com/o/r\u2028",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_ascii"
+    },
+    {
+      "name": "leading dash",
+      "url": "-uhttps://github.com/o/r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_option"
+    },
+    {
+      "name": "git option",
+      "url": "--upload-pack=x",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_option"
+    },
+    {
+      "name": "http",
+      "url": "http://github.com/o/r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_scheme"
+    },
+    {
+      "name": "ssh scheme",
+      "url": "ssh://git@github.com/o/r.git",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_scheme"
+    },
+    {
+      "name": "scp-like ssh",
+      "url": "git@github.com:o/r.git",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_scheme"
+    },
+    {
+      "name": "git protocol",
+      "url": "git://github.com/o/r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_scheme"
+    },
+    {
+      "name": "file",
+      "url": "file:///srv/repo",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_scheme"
+    },
+    {
+      "name": "ext transport",
+      "url": "ext::sh%20-c%20id",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_scheme"
+    },
+    {
+      "name": "too short for a scheme",
+      "url": "https:/",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_scheme"
+    },
+    {
+      "name": "user and token",
+      "url": "https://user:token@github.com/o/r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_credentials"
+    },
+    {
+      "name": "host after an @",
+      "url": "https://github.com@evil.example/o/r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_credentials"
+    },
+    {
+      "name": "port",
+      "url": "https://github.com:443/o/r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_port"
+    },
+    {
+      "name": "another host",
+      "url": "https://gitlab.example.edu/o/r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_host"
+    },
+    {
+      "name": "look-alike host",
+      "url": "https://github.com.evil.example/o/r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_host"
+    },
+    {
+      "name": "query in the host",
+      "url": "https://github.com?x=1/o/r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_host"
+    },
+    {
+      "name": "no path",
+      "url": "https://github.com",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_path"
+    },
+    {
+      "name": "owner only",
+      "url": "https://github.com/o",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_path"
+    },
+    {
+      "name": "branch page",
+      "url": "https://github.com/o/r/tree/main",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_path"
+    },
+    {
+      "name": "query",
+      "url": "https://github.com/o/r?x=1",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_path"
+    },
+    {
+      "name": "fragment",
+      "url": "https://github.com/o/r#readme",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_path"
+    },
+    {
+      "name": "empty owner",
+      "url": "https://github.com//o/r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_path"
+    },
+    {
+      "name": "single quote",
+      "url": "https://github.com/o/r'",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_name"
+    },
+    {
+      "name": "double quote",
+      "url": "https://github.com/o/r\"",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_name"
+    },
+    {
+      "name": "command substitution",
+      "url": "https://github.com/o/$(id)",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_name"
+    },
+    {
+      "name": "backticks",
+      "url": "https://github.com/o/`id`",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_name"
+    },
+    {
+      "name": "dot in the name",
+      "url": "https://github.com/o/r.v2",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_name"
+    },
+    {
+      "name": "owner starting with an underscore",
+      "url": "https://github.com/_o/r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_name"
+    },
+    {
+      "name": "name starting with a dash",
+      "url": "https://github.com/o/-r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_name"
+    },
+    {
+      "name": "parent folder as owner",
+      "url": "https://github.com/../r",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_name"
+    },
+    {
+      "name": "percent-encoded name",
+      "url": "https://github.com/o/r%2F..%2Fx",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "url_name"
+    },
+    {
+      "name": "short commit",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "commit"
+    },
+    {
+      "name": "branch",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "main",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "commit"
+    },
+    {
+      "name": "tag",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "v1.0",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "commit"
+    },
+    {
+      "name": "HEAD",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "HEAD",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "commit"
+    },
+    {
+      "name": "upper-case hexadecimal",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789ABCDEF0123456789ABCDEF01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "commit"
+    },
+    {
+      "name": "41 characters",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef012345670",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "commit"
+    },
+    {
+      "name": "leading dash",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "-123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "commit"
+    },
+    {
+      "name": "empty commit",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "commit"
+    },
+    {
+      "name": "space",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef0123456 ",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "commit"
+    },
+    {
+      "name": "non-ASCII",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef0123456\u00e9",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "commit"
+    },
+    {
+      "name": "dash in the package",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "my-pkg",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "package"
+    },
+    {
+      "name": "dotted package",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "a.b",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "package"
+    },
+    {
+      "name": "package starting with a digit",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "1abc",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "package"
+    },
+    {
+      "name": "empty package",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "package"
+    },
+    {
+      "name": "dollar",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "$x",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "package"
+    },
+    {
+      "name": "semicolon",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "pkg;id",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "package"
+    },
+    {
+      "name": "non-ASCII package",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "p\u00e4ckage",
+      "python": null,
+      "results_root": "/data/lab/runs",
+      "message": "package"
+    },
+    {
+      "name": "relative interpreter",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": "python3",
+      "results_root": "/data/lab/runs",
+      "message": "python"
+    },
+    {
+      "name": "home-relative interpreter",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": "~/env/bin/python",
+      "results_root": "/data/lab/runs",
+      "message": "python"
+    },
+    {
+      "name": "line feed in the interpreter",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": "/opt/env/bin/python\n",
+      "results_root": "/data/lab/runs",
+      "message": "python"
+    },
+    {
+      "name": "dollar in the interpreter",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": "/opt/$HOME/python",
+      "results_root": "/data/lab/runs",
+      "message": "python"
+    },
+    {
+      "name": "space in the interpreter",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": "/opt/env name/python",
+      "results_root": "/data/lab/runs",
+      "message": "python"
+    },
+    {
+      "name": "backtick in the interpreter",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": "/opt/`id`/python",
+      "results_root": "/data/lab/runs",
+      "message": "python"
+    },
+    {
+      "name": "relative results folder",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "runs",
+      "message": "results_root"
+    },
+    {
+      "name": "home-relative results folder",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "~/runs",
+      "message": "results_root"
+    },
+    {
+      "name": "empty results folder",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "",
+      "message": "results_root"
+    },
+    {
+      "name": "space",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab runs",
+      "message": "results_root"
+    },
+    {
+      "name": "single quote",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/it's",
+      "message": "results_root"
+    },
+    {
+      "name": "double quote",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/a\"b",
+      "message": "results_root"
+    },
+    {
+      "name": "dollar",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/$USER/runs",
+      "message": "results_root"
+    },
+    {
+      "name": "backtick",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/`id`",
+      "message": "results_root"
+    },
+    {
+      "name": "backslash",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/a\\b",
+      "message": "results_root"
+    },
+    {
+      "name": "hash",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/#x",
+      "message": "results_root"
+    },
+    {
+      "name": "exclamation mark (csh history expansion)",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/lab!x/runs",
+      "message": "results_root"
+    },
+    {
+      "name": "parent segment",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/../etc",
+      "message": "results_root"
+    },
+    {
+      "name": "line feed",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/runs\n",
+      "message": "results_root"
+    },
+    {
+      "name": "no-break space",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/a\u00a0b",
+      "message": "results_root"
+    },
+    {
+      "name": "C1 control",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/a\u0085b",
+      "message": "results_root"
+    },
+    {
+      "name": "paragraph separator",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": null,
+      "results_root": "/data/a\u2029b",
+      "message": "results_root"
+    }
+  ]
+}

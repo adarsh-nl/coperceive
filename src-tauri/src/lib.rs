@@ -19,6 +19,7 @@ pub mod job_notifications;
 pub mod job_report;
 pub mod job_watch;
 pub mod library;
+pub mod model_code;
 pub mod pack;
 pub mod platform;
 pub mod remote;
