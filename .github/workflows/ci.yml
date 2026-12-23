@@ -14,6 +14,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   changes:
     runs-on: ubuntu-latest
@@ -21,14 +24,15 @@ jobs:
       desktop: ${{ steps.filter.outputs.desktop }}
       docs: ${{ steps.filter.outputs.docs }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
           # The change filter must compare the PR head, not GitHub's merge ref:
           # a stale merge ref still contains base-branch changes and makes the
           # guard report desktop files that this PR never touched.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         id: filter
         with:
           filters: |
@@ -86,10 +90,11 @@ jobs:
               - '.github/workflows/pages.yml'
       - name: Guard check filter accuracy
         if: github.event_name == 'pull_request'
+        env:
+          DESKTOP_FILTER: ${{ steps.filter.outputs.desktop }}
+          DOCS_FILTER: ${{ steps.filter.outputs.docs }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          DESKTOP_FILTER="${{ steps.filter.outputs.desktop }}"
-          DOCS_FILTER="${{ steps.filter.outputs.docs }}"
-          BASE_SHA="${{ github.event.pull_request.base.sha }}"
           if [ -z "${BASE_SHA}" ]; then
             echo "::error title=FilterGuard::BASE_SHA is empty"
             exit 1
@@ -116,8 +121,10 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
           cache: pip
@@ -167,8 +174,10 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -199,8 +208,10 @@ jobs:
     # regenerated from openapi.json and diffed. See CONTRIBUTING.md.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
           cache: pip
@@ -215,7 +226,7 @@ jobs:
         run: |
           python -c "import json,tempfile; from coperceive.app.server import create_app; print(json.dumps(create_app(root=tempfile.mkdtemp(), token=None).openapi(), indent=2))" > /tmp/openapi.json
           diff -u web/openapi.json /tmp/openapi.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -246,8 +257,10 @@ jobs:
     # not the committed coperceive/app/static.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
           cache: pip
@@ -259,7 +272,7 @@ jobs:
             --format requirements-txt -o "$RUNNER_TEMP/constraints.txt" > /dev/null
       - run: pip install -c "$RUNNER_TEMP/constraints.txt" -e ".[app,dev]"
       - run: playwright install --with-deps chromium
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -279,7 +292,7 @@ jobs:
         run: |
           python3 scripts/ci/stage_evidence.py --src /tmp/e2e-shots --out /tmp/evidence/viewer-screenshots
           python3 scripts/ci/scan_evidence.py /tmp/evidence/viewer-screenshots
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && steps.scan_viewer_screenshots.outcome == 'success'
         with:
           name: viewer-screenshots
@@ -294,7 +307,7 @@ jobs:
             --src docs/media/hero_recording.mp4 \
             --out /tmp/evidence/viewer-media
           python3 scripts/ci/scan_evidence.py /tmp/evidence/viewer-media
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: viewer-media
           path: /tmp/evidence/viewer-media
@@ -304,8 +317,10 @@ jobs:
     # Build and verify the coperceive public landing page (bundle, E2E, a11y, media recording)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
       - name: Constraints from uv.lock
@@ -315,7 +330,7 @@ jobs:
             --format requirements-txt -o "$RUNNER_TEMP/constraints.txt" > /dev/null
       - run: pip install -c "$RUNNER_TEMP/constraints.txt" -e ".[app,dev]"
       - run: playwright install --with-deps chromium
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "22"
           cache: npm
@@ -348,7 +363,7 @@ jobs:
         run: |
           python3 scripts/ci/stage_evidence.py --src /tmp/landing-artifacts --out /tmp/evidence/landing-page-media
           python3 scripts/ci/scan_evidence.py /tmp/evidence/landing-page-media
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always() && steps.scan_landing_media.outcome == 'success'
         with:
           name: landing-page-media
@@ -360,13 +375,15 @@ jobs:
     if: github.event_name != 'pull_request' || needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Verify docs inputs exist
         run: |
           test -d docs
           test -f mkdocs.yml
           test -f requirements-docs.txt
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
           cache: pip
@@ -390,8 +407,9 @@ jobs:
   gitleaks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: gitleaks
         run: |
@@ -415,8 +433,10 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
           cache: pip
@@ -427,7 +447,7 @@ jobs:
           uv export --frozen --all-extras --no-hashes --no-emit-project \
             --format requirements-txt -o "$RUNNER_TEMP/constraints.txt" > /dev/null
       - run: pip install -c "$RUNNER_TEMP/constraints.txt" -e ".[app]"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -440,13 +460,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libappindicator3-dev librsvg2-dev patchelf xvfb dbus-x11 imagemagick libfuse2 squashfs-tools
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
           shared-key: "linux-tauri"
       - name: Cache bundled Python runtime and pip downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cache/coperceive-desktop
@@ -598,12 +618,12 @@ jobs:
           echo "APPIMAGE_FILE=${APPIMAGE_FILE}" >> $GITHUB_ENV
           echo "Located Debian package at: ${DEB_FILE}"
           echo "Located AppImage package at: ${APPIMAGE_FILE}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: coperceive-desktop-linux-deb
           path: ${{ env.DEB_FILE }}
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: coperceive-desktop-linux-appimage
           path: ${{ env.APPIMAGE_FILE }}
@@ -616,7 +636,7 @@ jobs:
           python3 scripts/ci/scan_evidence.py /tmp/evidence/desktop-linux-screenshots
       - name: Upload Linux screenshots
         if: always() && steps.scan_linux_screenshots.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-linux-screenshots
           path: /tmp/evidence/desktop-linux-screenshots
@@ -634,8 +654,10 @@ jobs:
         shell: pwsh
         run: |
           "SMOKE_JOB_STARTED_UTC=$([DateTime]::UtcNow.ToString('o'))" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
           cache: pip
@@ -648,7 +670,7 @@ jobs:
             --format requirements-txt -o "$RUNNER_TEMP/constraints.txt" > /dev/null
       - shell: bash
         run: pip install -c "$RUNNER_TEMP/constraints.txt" -e ".[app]"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -658,13 +680,13 @@ jobs:
       - name: Build web static assets
         shell: bash
         run: bash scripts/build_web_static.sh
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
           shared-key: "windows-tauri"
       - name: Cache bundled Python runtime and pip downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~\AppData\Local\coperceive-desktop
@@ -805,7 +827,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload Windows smoke evidence
         if: always() && steps.scan_windows_smoke_evidence.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-windows-smoke-evidence
           path: ${{ runner.temp }}/evidence/desktop-windows-smoke-evidence
@@ -821,7 +843,7 @@ jobs:
           }
           Write-Host "Located NSIS installer at $($installer.FullName)"
           "INSTALLER_PATH=$($installer.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: coperceive-desktop-windows-x86_64
           path: ${{ env.INSTALLER_PATH }}
@@ -837,7 +859,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload Windows screenshots
         if: always() && steps.scan_windows_screenshots.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-windows-screenshots
           path: ${{ runner.temp }}/evidence/desktop-windows-screenshots
@@ -851,8 +873,10 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -862,15 +886,15 @@ jobs:
       - run: npm ci --legacy-peer-deps
         working-directory: web
       - run: bash scripts/build_web_static.sh
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
           shared-key: "macos-tauri"
       - name: Cache bundled Python runtime and pip downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cache/coperceive-desktop
@@ -1035,7 +1059,7 @@ jobs:
           echo "### Desktop macOS (arm64) DMG Artifact" >> $GITHUB_STEP_SUMMARY
           echo "- **File**: \`$(basename "${DMG_ABS}")\`" >> $GITHUB_STEP_SUMMARY
           echo "- **Size**: ${DMG_HUMAN} (${DMG_BYTES} bytes)" >> $GITHUB_STEP_SUMMARY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: coperceive-desktop-macos-arm64
           path: ${{ env.DMG_PATH }}
@@ -1046,7 +1070,7 @@ jobs:
         run: |
           python3 scripts/ci/stage_evidence.py --src /tmp/e2e-shots --out /tmp/evidence/desktop-e2e-screenshots
           python3 scripts/ci/scan_evidence.py /tmp/evidence/desktop-e2e-screenshots
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && steps.scan_macos_screenshots.outcome == 'success'
         with:
           name: desktop-e2e-screenshots
@@ -1061,7 +1085,9 @@ jobs:
     runs-on: ubuntu-latest
     container: python:3.7-slim
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Compile and import the OpenCOOD plugin under Python 3.7
         working-directory: plugins/opencood/coperceive_opencood_model
         run: |
