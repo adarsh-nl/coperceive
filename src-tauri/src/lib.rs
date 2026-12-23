@@ -36,3 +36,4 @@ pub mod state;
 pub mod test_seams;
 pub mod token;
 pub mod updater;
+pub mod view_link;

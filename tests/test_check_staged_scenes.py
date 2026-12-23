@@ -28,6 +28,7 @@ from coperceive.model import (
 from coperceive.se3 import SE3
 from coperceive.store import write_scene
 from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from scripts.griffin import check_staged_scenes as check
 
 from tests.test_viewer_browser import (
@@ -92,6 +93,7 @@ def _scene(scene_id: str) -> Scene:
 def _write(root: Path, scene_id: str) -> None:
     scene = _scene(scene_id)
     write_scene(scene, root / scene_id)
+    (root / scene_id / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
     for image in scene.images:
         target = root / scene_id / image.path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -126,8 +128,13 @@ def test_check_opens_the_scene_it_was_asked_for_whatever_the_page_opened_on(
     ]
     try:
         rc = check.main(argv)
+    except PlaywrightTimeoutError:
+        raise
     except PlaywrightError as exc:  # no browser build or missing system libraries
-        _unavailable(f"chromium cannot start here: {str(exc).splitlines()[0]}")
+        msg = str(exc).splitlines()[0]
+        if "BrowserType.launch" in msg or "Executable doesn't exist" in msg:
+            _unavailable(f"chromium cannot start here: {msg}")
+        raise
     assert rc == 0
     report = json.loads((out / "report.json").read_text(encoding="utf-8"))
     rows = report["scenes"]

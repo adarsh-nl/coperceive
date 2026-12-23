@@ -4,6 +4,7 @@ import { PANEL_DEFINITIONS } from "../desktop/panelStates";
 import { apiBase, authHeaders, errorDetail } from "../api/client";
 import type { FrameCache } from "./cache";
 import { agentInk, type AgentInks } from "./agentPalette";
+import { capDevicePixelRatio } from "./dpr";
 import { IconImage } from "./controls";
 import { cameraKey, type FrameBox, type FrameFrustum, type FrameSensor } from "./types";
 import { projectToImage, type Pinhole } from "./project";
@@ -274,7 +275,7 @@ function drawOverlay(
   }
   const width = canvas.clientWidth || 1;
   const height = canvas.clientHeight || 1;
-  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  const ratio = capDevicePixelRatio(window.devicePixelRatio);
   const bufferWidth = Math.max(1, Math.round(width * ratio));
   const bufferHeight = Math.max(1, Math.round(height * ratio));
   if (canvas.width !== bufferWidth || canvas.height !== bufferHeight) {

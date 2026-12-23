@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://coperceive.dev/spec/dataset-stats.schema.json",
+  "title": "coperceive dataset statistics",
+  "description": "Version 1 statistics of one folder of prepared scenes, written by coperceive dataset stats. It describes the scenes listed under scenes, which may be a small sample of a dataset. It holds no path, user or host name. A sample is one distinct pose time of a scene; definitions says what every count and count table means. In a histogram, counts[i] is the number of values with edges[i] <= value < edges[i + 1]; below counts the values under the first edge and above the values at or over the last edge. The edges of each measure are fixed for this version, so two documents can be compared bin by bin. A measure or coverage block whose status is not measured has no numbers and says why in reason. The measures are one row for each measure of this version, the three box sizes once for each class under classes. The totals are what scenes and the count tables add up to. timing carries the limits the numbers were computed with.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "format_version", "label", "note", "definitions", "adapters", "totals", "scenes", "unreadable", "agent_types", "classes", "coverage", "timing", "measures"],
+  "properties": {
+    "format": {"type": "string", "const": "coperceive-dataset-stats"},
+    "format_version": {"type": "integer", "const": 1},
+    "label": {"type": "string", "minLength": 1},
+    "note": {"type": "string", "minLength": 1},
+    "definitions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["totals", "adapters", "agent_types", "classes", "unreadable"],
+      "properties": {
+        "totals": {"type": "string", "minLength": 1},
+        "adapters": {"type": "string", "minLength": 1},
+        "agent_types": {"type": "string", "minLength": 1},
+        "classes": {"type": "string", "minLength": 1},
+        "unreadable": {"type": "string", "minLength": 1}
+      }
+    },
+    "adapters": {"$ref": "#/$defs/counts"},
+    "totals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scenes", "samples", "agents", "boxes"],
+      "properties": {
+        "scenes": {"type": "integer", "minimum": 1},
+        "samples": {"type": "integer", "minimum": 0},
+        "agents": {"type": "integer", "minimum": 0},
+        "boxes": {"type": "integer", "minimum": 0}
+      }
+    },
+    "scenes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scene_id", "samples", "agents", "boxes"],
+        "properties": {
+          "scene_id": {"type": "string", "minLength": 1},
+          "samples": {"type": "integer", "minimum": 0},
+          "agents": {"type": "integer", "minimum": 0},
+          "boxes": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "unreadable": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder", "error"],
+        "properties": {
+          "folder": {"type": "string", "minLength": 1},
+          "error": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "agent_types": {"$ref": "#/$defs/counts"},
+    "classes": {"$ref": "#/$defs/counts"},
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["visibility", "track_id"],
+      "properties": {
+        "visibility": {"$ref": "#/$defs/coverage"},
+        "track_id": {"$ref": "#/$defs/coverage"}
+      }
+    },
+    "timing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["definition", "gap_factor", "sync_tolerance_us", "nearest_tolerance_us", "agents_timed", "intervals", "gaps", "missing_frames", "cross_agent_queries", "cross_agent_misses"],
+      "properties": {
+        "definition": {"type": "string", "minLength": 1},
+        "gap_factor": {"type": "number", "minimum": 1},
+        "sync_tolerance_us": {"type": "integer", "minimum": 0},
+        "nearest_tolerance_us": {"type": "integer", "minimum": 0},
+        "agents_timed": {"type": "integer", "minimum": 0},
+        "intervals": {"type": "integer", "minimum": 0},
+        "gaps": {"type": "integer", "minimum": 0},
+        "missing_frames": {"type": "integer", "minimum": 0},
+        "cross_agent_queries": {"type": "integer", "minimum": 0},
+        "cross_agent_misses": {"type": "integer", "minimum": 0}
+      }
+    },
+    "measures": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/measure"}}
+  },
+  "$defs": {
+    "counts": {
+      "type": "object",
+      "additionalProperties": {"type": "integer", "minimum": 1}
+    },
+    "status": {"type": "string", "enum": ["measured", "not_recorded", "not_applicable"]},
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["definition", "status", "reason", "boxes", "with_value", "share"],
+      "properties": {
+        "definition": {"type": "string", "minLength": 1},
+        "status": {"$ref": "#/$defs/status"},
+        "reason": {"type": ["string", "null"]},
+        "boxes": {"type": "integer", "minimum": 0},
+        "with_value": {"type": "integer", "minimum": 0},
+        "share": {"type": ["number", "null"], "minimum": 0, "maximum": 1}
+      }
+    },
+    "measure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "class", "unit", "whole", "definition", "status", "reason", "left_out", "summary", "histogram"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "class": {"type": ["string", "null"]},
+        "unit": {"type": "string", "minLength": 1},
+        "whole": {"type": "boolean"},
+        "definition": {"type": "string", "minLength": 1},
+        "status": {"$ref": "#/$defs/status"},
+        "reason": {"type": ["string", "null"]},
+        "left_out": {"type": "integer", "minimum": 0},
+        "summary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["count", "min", "p05", "median", "p95", "max"],
+          "properties": {
+            "count": {"type": "integer", "minimum": 0},
+            "min": {"type": ["number", "null"]},
+            "p05": {"type": ["number", "null"]},
+            "median": {"type": ["number", "null"]},
+            "p95": {"type": ["number", "null"]},
+            "max": {"type": ["number", "null"]}
+          }
+        },
+        "histogram": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["edges", "counts", "below", "above"],
+          "properties": {
+            "edges": {"type": "array", "minItems": 2, "items": {"type": "number"}},
+            "counts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/bin"}},
+            "below": {"$ref": "#/$defs/bin"},
+            "above": {"$ref": "#/$defs/bin"}
+          }
+        }
+      }
+    },
+    "bin": {"type": "integer", "minimum": 0}
+  }
+}
