@@ -16,6 +16,12 @@ holds both sides to the same text.
 
 Nothing is stashed, reset or removed, nothing runs with ``sudo``, the profile is never
 written, and the update runs only with ``--run``.
+
+The command is UTF-8 text end to end, as the app's is, whatever the cluster's locale:
+values from the command line and the file system are read as their own bytes decoded as
+UTF-8 (:func:`os_text`), the lines are written to stdout and stderr as UTF-8 bytes, and
+``sh`` gets the UTF-8 bytes of the same text, so the command printed is byte for byte the
+command run.
 """
 
 from __future__ import annotations
@@ -30,7 +36,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, cast
+from typing import BinaryIO, Protocol, TextIO, cast
 
 from coperceive.errors import CoperceiveError
 
@@ -84,6 +90,40 @@ def shell_quote(arg: str) -> str:
     if all(character in _BARE for character in arg):
         return arg
     return "'" + arg.replace("'", "'\\''") + "'"
+
+
+def os_text(value: str, what: str, todo: str) -> str:
+    """A value from the command line or the file system as the text the app would hold.
+
+    Python decodes ``sys.argv``, ``sys.executable`` and file names with the locale's
+    encoding: under an ISO-8859-1 locale the UTF-8 folder name ``venv ü`` arrives as
+    ``venv Ã¼``. The value's own bytes (:func:`os.fsencode`) decoded as UTF-8 give the name
+    back. Raises :class:`UpdateRefused`, naming ``what`` and saying ``todo``, when those
+    bytes are not UTF-8.
+    """
+    raw = os.fsencode(value)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise UpdateRefused(
+            f"{what} ({raw.decode('utf-8', 'replace')}) is not UTF-8 text, so nothing was "
+            "checked or run. The update command is written in UTF-8, as the app writes it. "
+            f"{todo}"
+        ) from None
+
+
+def _say(text: str, *, err: bool = False) -> None:
+    """Write one line as UTF-8 bytes, not in the locale's encoding, so the command shown
+    is byte for byte the command run."""
+    stream: TextIO = sys.stderr if err else sys.stdout
+    stream.flush()
+    buffer: BinaryIO | None = getattr(stream, "buffer", None)
+    if buffer is None:
+        stream.write(text + "\n")
+        stream.flush()
+        return
+    buffer.write((text + "\n").encode("utf-8"))
+    buffer.flush()
 
 
 def target_ref(version: str) -> str:
@@ -347,11 +387,18 @@ def add_parser(sub: _Commands) -> None:
 
 def _coperceive_command(profile_path: str | None) -> tuple[str, ...]:
     if profile_path is None:
-        return (sys.executable, "-m", "coperceive")
+        python = os_text(
+            sys.executable,
+            "The path of the Python running this command",
+            "Pass --profile with a profile whose coperceive command names a Python in a "
+            "folder with a UTF-8 name.",
+        )
+        return (python, "-m", "coperceive")
     import json
 
     from coperceive.hpc.profile import ProfileError, ServerProfile
 
+    shown = os.fsencode(profile_path).decode("utf-8", "replace")
     try:
         loaded: object = json.loads(Path(profile_path).read_text(encoding="utf-8"))
         if not isinstance(loaded, dict):
@@ -363,47 +410,67 @@ def _coperceive_command(profile_path: str | None) -> tuple[str, ...]:
         profile = ServerProfile.from_json(data)
     except (OSError, ValueError) as exc:
         raise UpdateRefused(
-            f"Could not read the server profile {profile_path}: {exc}. Pass the profile's JSON "
+            f"Could not read the server profile {shown}: {exc}. Pass the profile's JSON "
             "file, or leave --profile out to use the Python running this command."
         ) from exc
-    return profile.environment.coperceive_command
+    command = profile.environment.coperceive_command
+    if not all(_is_utf8_text(part) for part in command):
+        raise UpdateRefused(
+            f"The coperceive command in the server profile {shown} holds a \\u escape that is "
+            "not a character, so nothing was checked or run. Correct "
+            "environment.coperceive_command in the profile."
+        )
+    return command
+
+
+def _is_utf8_text(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _update(args: argparse.Namespace) -> None:
     try:
-        version = release_version(args.to)
+        version = release_version(
+            os_text(args.to, "The --to value", "Give the version as plain text: --to 0.2.0.")
+        )
         command = _coperceive_command(args.profile)
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        location = os.path.abspath(args.checkout) if args.checkout else here
+        location = os_text(
+            os.path.abspath(args.checkout) if args.checkout else here,
+            "The checkout folder",
+            "Give the folder a UTF-8 name (and the folders above it), or update that copy by hand.",
+        )
         target = update_target(command, location, version)
     except UpdateRefused as exc:
-        print(str(exc), file=sys.stderr)
+        _say(str(exc), err=True)
         raise SystemExit(1) from None
-    print(f"Checkout: {target.location}")
+    _say(f"Checkout: {target.location}")
     try:
         checked = subprocess.run(
-            ["sh", "-c", precheck_command(target.location, target.tag)],
+            ["sh", "-c", precheck_command(target.location, target.tag).encode("utf-8")],
             capture_output=True,
-            text=True,
             timeout=PRECHECK_TIMEOUT_S,
             check=False,
-        ).stdout
+        ).stdout.decode("utf-8", "replace")
     except (OSError, subprocess.TimeoutExpired) as exc:
-        print(f"The update check could not finish ({exc}), so nothing was run.", file=sys.stderr)
+        _say(f"The update check could not finish ({exc}), so nothing was run.", err=True)
         raise SystemExit(1) from None
     precheck = read_precheck(checked, target.location, target.tag)
     if precheck.current:
-        print(f"Now: {precheck.current}")
-    print(f"Release: {target.tag}")
-    print("Command:")
-    print(target.command)
+        _say(f"Now: {precheck.current}")
+    _say(f"Release: {target.tag}")
+    _say("Command:")
+    _say(target.command)
     if precheck.outcome != "ready":
-        print(precheck.message, file=sys.stderr)
+        _say(precheck.message, err=True)
         raise SystemExit(1)
     if not args.run:
-        print("Nothing was run. Run this again with --run to run the command above.")
+        _say("Nothing was run. Run this again with --run to run the command above.")
         return
-    print("Running the command above.", flush=True)
+    _say("Running the command above.")
     half = (
         f"{target.location} may be half-updated. Read the output above, fix the problem, then "
         "run the command above to finish."
@@ -412,14 +479,14 @@ def _update(args: argparse.Namespace) -> None:
         returncode = run_in_own_group(target.command, UPDATE_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         stopped = f"The update ran longer than {UPDATE_TIMEOUT_S} s, so it was stopped."
-        print(f"{stopped} {half}", file=sys.stderr)
+        _say(f"{stopped} {half}", err=True)
         raise SystemExit(1) from None
     except KeyboardInterrupt:
-        print(f"Stopped. {half}", file=sys.stderr)
+        _say(f"Stopped. {half}", err=True)
         raise SystemExit(130) from None
     if returncode != 0:
         failed = f"The update command failed (exit status {returncode})."
-        print(f"{failed} {half}", file=sys.stderr)
+        _say(f"{failed} {half}", err=True)
         raise SystemExit(1)
     _report_version(command, target)
 
@@ -427,11 +494,12 @@ def _update(args: argparse.Namespace) -> None:
 def run_in_own_group(command: str, timeout: float) -> int:
     """Run ``command`` with ``sh`` in a process group of its own; return its exit status.
 
-    On the time limit or Ctrl+C the whole group is stopped, so git or pip started by the
-    shell stop with it, and then the exception goes on. Ctrl+C reaches only this process:
-    the group is not the terminal's.
+    ``sh`` gets the UTF-8 bytes of ``command``, the bytes :func:`_say` prints. On the time
+    limit or Ctrl+C the whole group is stopped, so git or pip started by the shell stop
+    with it, and then the exception goes on. Ctrl+C reaches only this process: the group
+    is not the terminal's.
     """
-    process = subprocess.Popen(["sh", "-c", command], start_new_session=True)
+    process = subprocess.Popen(["sh", "-c", command.encode("utf-8")], start_new_session=True)
     try:
         return process.wait(timeout=timeout)
     except BaseException:
@@ -459,18 +527,21 @@ def _report_version(command: Sequence[str], target: UpdateTarget) -> None:
     wanted = target.tag.removeprefix("v")
     try:
         printed = subprocess.run(
-            [*command, "--version"], capture_output=True, text=True, timeout=120, check=False
-        ).stdout.strip()
+            [*(part.encode("utf-8") for part in command), b"--version"],
+            capture_output=True,
+            timeout=120,
+            check=False,
+        ).stdout.decode("utf-8", "replace")
     except (OSError, subprocess.TimeoutExpired):
         printed = ""
-    found = printed.removeprefix("coperceive ").strip() if printed else ""
+    found = printed.strip().removeprefix("coperceive ").strip()
     if same_release(found, wanted):
-        print(f"coperceive in {target.location} now reports {found}.")
+        _say(f"coperceive in {target.location} now reports {found}.")
         return
     shown = found or "no version"
-    print(
+    _say(
         f"The update finished, but coperceive now reports {shown}, not {wanted}. Run "
         f"{shell_quote(command[0])} -m coperceive --version to check it.",
-        file=sys.stderr,
+        err=True,
     )
     raise SystemExit(1)

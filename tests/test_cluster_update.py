@@ -12,6 +12,8 @@ network or a real coperceive copy.
 
 from __future__ import annotations
 
+import codecs
+import io
 import json
 import os
 import shlex
@@ -29,6 +31,7 @@ from coperceive.cli import main
 from coperceive.cluster_update import (
     PRECHECK_SCRIPT,
     UpdateRefused,
+    os_text,
     precheck_command,
     read_precheck,
     same_release,
@@ -220,6 +223,10 @@ def test_the_real_update_moves_the_checkout_and_installs_it_with_the_profile_pyt
 
 
 def _profile(tmp_path: Path, python: Path) -> Path:
+    return _profile_with(tmp_path, [str(python), "-m", "coperceive"])
+
+
+def _profile_with(tmp_path: Path, coperceive_command: list[str]) -> Path:
     path = tmp_path / "profile.json"
     profile = {
         "name": "cluster-a",
@@ -227,7 +234,7 @@ def _profile(tmp_path: Path, python: Path) -> Path:
         "data_roots": ["/data"],
         "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
         "results_root": "/results",
-        "environment": {"kind": "none", "coperceive_command": [str(python), "-m", "coperceive"]},
+        "environment": {"kind": "none", "coperceive_command": coperceive_command},
     }
     path.write_text(json.dumps({"profile": profile}), encoding="utf-8")
     return path
@@ -425,7 +432,7 @@ class _Process:
 
     pid = 4242
 
-    def __init__(self, argv: list[str], **options: object) -> None:
+    def __init__(self, argv: list[str | bytes], **options: object) -> None:
         self.argv = argv
         self.options = options
         self.waits = 0
@@ -443,7 +450,7 @@ def test_a_stopped_update_signals_the_whole_group_it_started_in(
     processes: list[_Process] = []
     signals: list[tuple[int, int]] = []
 
-    def start(argv: list[str], **options: object) -> _Process:
+    def start(argv: list[str | bytes], **options: object) -> _Process:
         processes.append(_Process(argv, **options))
         return processes[-1]
 
@@ -455,7 +462,177 @@ def test_a_stopped_update_signals_the_whole_group_it_started_in(
     with pytest.raises(subprocess.TimeoutExpired):
         cluster_update.run_in_own_group("git fetch && pip install -e .", 5)
     assert [(p.argv, p.options) for p in processes] == [
-        (["sh", "-c", "git fetch && pip install -e ."], {"start_new_session": True})
+        (["sh", "-c", b"git fetch && pip install -e ."], {"start_new_session": True})
     ]
     assert signals == [(4242, signal.SIGTERM)], "the group, not only the shell"
     assert processes[0].waits == 2
+
+
+# The command is UTF-8 text end to end, as the app's is, whatever the locale: on a cluster
+# whose locale is ISO-8859-1, Python reads the UTF-8 name "venv ü" from argv as "venv Ã¼"
+# and would print the profile's "ü" as the single byte 0xfc, which names no file.
+
+
+def _latin1_fsencode(value: str | bytes) -> bytes:
+    """``os.fsencode`` as it is under an ISO-8859-1 locale."""
+    return value if isinstance(value, bytes) else value.encode("latin-1", "surrogateescape")
+
+
+def _utf8_fsencode(value: str | bytes) -> bytes:
+    """``os.fsencode`` as it is under a UTF-8 locale."""
+    return value if isinstance(value, bytes) else value.encode("utf-8", "surrogateescape")
+
+
+def _read_under_latin1(text: str) -> str:
+    """``text`` as Python reads a UTF-8 name from argv under an ISO-8859-1 locale."""
+    return text.encode("utf-8").decode("latin-1")
+
+
+def _latin1_streams(monkeypatch: pytest.MonkeyPatch) -> tuple[io.BytesIO, io.BytesIO]:
+    """stdout and stderr as they are under an ISO-8859-1 locale; returns their bytes."""
+    out, err = io.BytesIO(), io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(out, encoding="latin-1"))
+    monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(err, encoding="latin-1"))
+    return out, err
+
+
+def test_a_command_line_value_is_read_as_its_own_utf8_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The file-system encoding of the process running the tests does not matter here.
+    monkeypatch.setattr(os, "fsencode", _utf8_fsencode)
+    assert os_text("/home/u/données", "The checkout folder", "Rename it.") == "/home/u/données"
+    # Bytes that are not UTF-8 (here 0xfc) reach Python as a surrogate escape.
+    with pytest.raises(UpdateRefused) as refused:
+        os_text("/home/u/venv \udcfc", "The checkout folder", "Rename it.")
+    assert str(refused.value) == (
+        "The checkout folder (/home/u/venv \ufffd) is not UTF-8 text, so nothing was checked "
+        "or run. The update command is written in UTF-8, as the app writes it. Rename it."
+    )
+    with monkeypatch.context() as latin1:
+        latin1.setattr(os, "fsencode", _latin1_fsencode)
+        given = _read_under_latin1("/home/u/venv ü/bin/python")
+        assert given != "/home/u/venv ü/bin/python"
+        assert os_text(given, "The Python", "Rename it.") == "/home/u/venv ü/bin/python"
+        with pytest.raises(UpdateRefused):
+            os_text("/home/u/venv \u00fc", "The checkout folder", "Rename it.")
+
+
+@pytest.mark.parametrize("case", VECTORS["commands"], ids=[c["name"] for c in VECTORS["commands"]])
+def test_under_a_latin1_locale_the_cli_prints_and_checks_the_shared_command_in_utf8(
+    case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = _profile_with(tmp_path, case["coperceive_command"])
+    checks: list[list[str | bytes]] = []
+
+    def check(argv: list[str | bytes], **options: object) -> subprocess.CompletedProcess[bytes]:
+        checks.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout=b"REPO=0\n", stderr=b"")
+
+    monkeypatch.setattr(cluster_update.subprocess, "run", check)
+    out, err = _latin1_streams(monkeypatch)
+    monkeypatch.setattr(os, "fsencode", _latin1_fsencode)
+    with pytest.raises(SystemExit) as stopped:
+        main(
+            ["cluster", "update", "--to", case["version"], "--profile", str(profile)]
+            + ["--checkout", _read_under_latin1(case["location"])]
+        )
+    sys.stdout.flush()
+    sys.stderr.flush()
+    assert stopped.value.code == 1, "the made-up folder is not a checkout"
+    assert out.getvalue().split(b"\n")[2:4] == [b"Command:", case["update"].encode("utf-8")]
+    script = f"{VECTORS['precheck_script']} sh {case['precheck_args']}"
+    assert checks == [["sh", "-c", script.encode("utf-8")]]
+    assert f"The folder {case['location']} is not".encode() in err.getvalue()
+
+
+def test_under_a_latin1_locale_the_cli_runs_the_bytes_it_printed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout, env = _checkout(tmp_path)
+    python, log = _fake_python(tmp_path)
+    profile = _profile(tmp_path, python)
+    _git_home(monkeypatch, env)
+    command = update_target([str(python), "-m", "coperceive"], str(checkout), "9.9.9").command
+    with monkeypatch.context() as latin1:
+        out, _ = _latin1_streams(latin1)
+        latin1.setattr(os, "fsencode", _latin1_fsencode)
+        main(
+            ["cluster", "update", "--to", "9.9.9", "--profile", str(profile), "--run"]
+            + ["--checkout", _read_under_latin1(str(checkout))]
+        )
+        sys.stdout.flush()
+        lines = out.getvalue().split(b"\n")
+    assert lines[0] == f"Checkout: {checkout}".encode()
+    assert lines[3:6] == [b"Command:", command.encode(), b"Running the command above."]
+    assert lines[-2] == f"coperceive in {checkout} now reports 9.9.9.".encode()
+    assert _git(env, "-C", str(checkout), "describe", "--exact-match", "--tags", "HEAD") == (
+        "v9.9.9"
+    )
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        f"-m pip install -e {checkout}",
+        "-m coperceive --version",
+    ]
+
+
+def _non_utf8_locale(env: dict[str, str]) -> dict[str, str] | None:
+    """``env`` for a child Python whose file-name or stdout encoding is not UTF-8: an
+    ISO-8859-1 locale where the machine has one, else the C locale, both with UTF-8 mode
+    and locale coercion off and no PYTHONIOENCODING. None when every one still gives
+    UTF-8 (as on macOS, whose file-name encoding is always UTF-8 and stdout too)."""
+    dropped = {"LANG", "LANGUAGE", "PYTHONIOENCODING", "PYTHONUTF8", "PYTHONCOERCECLOCALE"}
+    base = {k: v for k, v in env.items() if k not in dropped and not k.startswith("LC_")}
+    probe = "import sys; print(sys.getfilesystemencoding(), sys.stdout.encoding)"
+    for name in ("en_US.ISO-8859-1", "C"):
+        child = {**base, "LANG": name, "LC_ALL": name, "PYTHONUTF8": "0"}
+        child["PYTHONCOERCECLOCALE"] = "0"
+        found = subprocess.run(
+            [sys.executable, "-c", probe],
+            env=child,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        names = found.stdout.split()
+        if len(names) == 2 and any(codecs.lookup(n).name != "utf-8" for n in names):
+            return child
+    return None
+
+
+def test_under_a_non_utf8_locale_the_cli_prints_and_runs_the_utf8_command(
+    tmp_path: Path,
+) -> None:
+    checkout, env = _checkout(tmp_path)
+    python, log = _fake_python(tmp_path)
+    profile = _profile(tmp_path, python)
+    child = _non_utf8_locale(env)
+    if child is None:
+        pytest.skip(
+            "Every locale tried gives Python UTF-8 for file names and stdout on this "
+            "machine, so there is no non-UTF-8 locale to run the CLI under."
+        )
+    argv = [os.fsencode(sys.executable), b"-m", b"coperceive", b"cluster", b"update"]
+    argv += [b"--to", b"9.9.9", b"--checkout", os.fsencode(checkout)]
+    argv += [b"--profile", os.fsencode(profile)]
+    command = update_target([str(python), "-m", "coperceive"], str(checkout), "9.9.9").command
+    printed = subprocess.run(
+        argv, env=child, cwd=REPO, capture_output=True, timeout=120, check=False
+    )
+    assert printed.returncode == 0, printed.stderr.decode("utf-8", "replace")
+    assert printed.stdout.split(b"\n")[3:5] == [b"Command:", command.encode()]
+    assert not log.exists()
+    ran = subprocess.run(
+        [*argv, b"--run"], env=child, cwd=REPO, capture_output=True, timeout=120, check=False
+    )
+    assert ran.returncode == 0, ran.stderr.decode("utf-8", "replace")
+    lines = ran.stdout.split(b"\n")
+    assert lines[3:6] == [b"Command:", command.encode(), b"Running the command above."]
+    assert lines[-2] == f"coperceive in {checkout} now reports 9.9.9.".encode()
+    assert _git(env, "-C", str(checkout), "describe", "--exact-match", "--tags", "HEAD") == (
+        "v9.9.9"
+    )
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        f"-m pip install -e {checkout}",
+        "-m coperceive --version",
+    ]

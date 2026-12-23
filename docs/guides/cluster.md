@@ -98,7 +98,7 @@ python -m coperceive cluster update --to 0.2.0 --checkout /home/<you>/coperceive
 python -m coperceive cluster update --to 0.2.0 --checkout /home/<you>/coperceive-app --run
 ```
 
-`--to` is the app's version, without the `v` of the tag (`0.2.0`, not `v0.2.0`). `--checkout` defaults to the folder of the coperceive that runs the command. `--profile <file>` takes a server profile JSON and uses its Python, as the app does; without it, the Python that runs the command installs the checkout. With `--run`, Ctrl+C or the 10-minute limit stops the command together with the git or pip it started; the folder may then be half-updated, as in the app. The command exists in coperceive 0.2.0 and later, so a copy older than that is updated with the app or the copied command.
+`--to` is the app's version, without the `v` of the tag (`0.2.0`, not `v0.2.0`). `--checkout` defaults to the folder of the coperceive that runs the command. `--profile <file>` takes a server profile JSON and uses its Python, as the app does; without it, the Python that runs the command installs the checkout. With `--run`, Ctrl+C or the 10-minute limit stops the command together with the git or pip it started; the folder may then be half-updated, as in the app. The command exists in coperceive 0.2.0 and later, so a copy older than that is updated with the app or the copied command. The command is printed and run as UTF-8 text, as the app shows it, also on a cluster whose locale is not UTF-8; a folder or Python whose name is not UTF-8 is refused with what to do.
 
 ## More detail
 
