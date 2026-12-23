@@ -71,7 +71,7 @@ def test_the_job_start_is_recorded_before_any_other_step() -> None:
     assert "- name: Record the job start time" in first
     assert "SMOKE_JOB_STARTED_UTC=" in first
     assert "$env:GITHUB_ENV" in first
-    assert job.index("SMOKE_JOB_STARTED_UTC=") < job.index("actions/checkout@v4")
+    assert job.index("SMOKE_JOB_STARTED_UTC=") < job.index("actions/checkout@")
 
 
 def test_no_limit_that_existed_before_was_changed() -> None:
@@ -87,7 +87,8 @@ def test_no_limit_that_existed_before_was_changed() -> None:
     assert "Wait-SmokeChild -Process $uninstallerProc -TimeoutSeconds 120)" in smoke_step
 
     smoke = SMOKE.read_text(encoding="utf-8")
-    assert re.findall(r"-TimeoutSec (\d+)", smoke) == ["10"] * 14
+    # 14 pre-existing -TimeoutSec 10 HTTP calls + 1 CSP violation probe (G13).
+    assert re.findall(r"-TimeoutSec (\d+)", smoke) == ["10"] * 15
     assert "$timeout = 90\n" in smoke
     for loop_head, _, _ in POLLS:
         assert loop_head in smoke, loop_head
@@ -434,15 +435,25 @@ def test_the_self_test_runs_first_and_covers_the_watchdog() -> None:
 
 def test_the_evidence_still_leaves_through_the_two_upload_steps() -> None:
     job = _windows_job()
+    scan_ev = _step(job, "Stage and scan Windows smoke evidence")
+    assert "        if: always()\n" in scan_ev
     evidence = _step(job, "Upload Windows smoke evidence")
-    assert "        if: always()\n" in evidence
+    assert (
+        "        if: always() && steps.scan_windows_smoke_evidence.outcome == 'success'\n"
+        in evidence
+    )
     assert "          name: desktop-windows-smoke-evidence\n" in evidence
-    assert "          path: ${{ runner.temp }}/windows-smoke-evidence\n" in evidence
+    assert (
+        "          path: ${{ runner.temp }}/evidence/desktop-windows-smoke-evidence\n" in evidence
+    )
+    scan_shots = _step(job, "Stage and scan Windows screenshots")
+    assert "        if: always()\n" in scan_shots
     shots = _step(job, "Upload Windows screenshots")
-    assert "        if: always()\n" in shots
-    assert "          path: ${{ runner.temp }}/e2e-shots/*.png\n" in shots
+    assert "        if: always() && steps.scan_windows_screenshots.outcome == 'success'\n" in shots
+    assert "          path: ${{ runner.temp }}/evidence/desktop-windows-screenshots\n" in shots
     assert job.index(f"- name: {SMOKE_STEP}") < job.index("- name: Upload Windows smoke evidence")
-    assert job.count("if: always()") == 2
+    # 2 stage+scan steps + 2 scan-gated upload steps.
+    assert job.count("if: always()") == 4
 
     helpers = HELPERS.read_text(encoding="utf-8")
     watchdog = WATCHDOG.read_text(encoding="utf-8")

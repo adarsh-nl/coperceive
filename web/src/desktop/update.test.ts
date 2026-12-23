@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import test from "node:test";
 import assert from "node:assert";
-import { compareVersions, parseUpdateManifest } from "./updateManifest.ts";
+import {
+  compareVersions,
+  isAllowedNotesUrl,
+  parseSafeNoteSegments,
+  parseUpdateManifest,
+} from "./updateManifest.ts";
 
 test("version compare treats a higher numeric tuple as newer", () => {
   assert.ok(compareVersions("0.1.0", "0.2.0") > 0);
@@ -162,4 +167,60 @@ test("unsupported platform response stays quiet in background and shows plain me
     errorMessage: null,
     clearUpdate: true,
   });
+});
+
+test("release notes rendering blocks raw HTML and non-repo links while allowing repo links", async () => {
+  const React = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { JSDOM } = await import("jsdom");
+
+  const hostile = [
+    '<script>window.__xss=1</script>',
+    '<img src="x" onerror="window.__xss=2">',
+    "[bad](javascript:alert(1))",
+    "[external](https://evil.example/phish)",
+    "[v0.1.4 notes](https://github.com/adarsh-nl/coperceive/releases/tag/v0.1.4)",
+    "Bare: https://github.com/adarsh-nl/coperceive/pull/310.",
+  ].join("\n");
+
+  assert.strictEqual(isAllowedNotesUrl("javascript:alert(1)"), false);
+  assert.strictEqual(isAllowedNotesUrl("https://evil.example/coperceive"), false);
+  assert.strictEqual(
+    isAllowedNotesUrl("https://github.com/adarsh-nl/coperceive/releases/tag/v0.1.4"),
+    true,
+  );
+
+  const segments = parseSafeNoteSegments(hostile);
+  const html = renderToStaticMarkup(
+    React.createElement(
+      "div",
+      null,
+      segments.map((seg, idx) =>
+        seg.kind === "link"
+          ? React.createElement(
+              "a",
+              { key: idx, href: seg.href, target: "_blank", rel: "noopener noreferrer" },
+              seg.label,
+            )
+          : React.createElement("span", { key: idx }, seg.text),
+      ),
+    ),
+  );
+
+  const dom = new JSDOM(html);
+  const doc = dom.window.document;
+  assert.strictEqual(doc.querySelectorAll("script").length, 0, "no active <script> element");
+  assert.strictEqual(doc.querySelectorAll("img").length, 0, "no active <img> element");
+  const links = Array.from(doc.querySelectorAll("a"));
+  assert.strictEqual(links.length, 2, "only the two repo links should render as <a>");
+  assert.strictEqual(
+    links[0].getAttribute("href"),
+    "https://github.com/adarsh-nl/coperceive/releases/tag/v0.1.4",
+  );
+  assert.strictEqual(links[0].getAttribute("target"), "_blank");
+  assert.strictEqual(links[0].getAttribute("rel"), "noopener noreferrer");
+  assert.strictEqual(
+    links[1].getAttribute("href"),
+    "https://github.com/adarsh-nl/coperceive/pull/310",
+  );
 });

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+﻿# SPDX-License-Identifier: Apache-2.0
 # Windows Desktop smoke test: launches app binary,
 # starts local sidecar with synthetic scene fixture, and queries /api/scenes health endpoint.
 
@@ -294,7 +294,7 @@ Write-Host "Navigating to Dataset View and capturing screenshot..."
 $null = Invoke-RestMethod -Uri "http://127.0.0.1:$ctrlPort/show-library" -Method Post -Headers $ctrlHeaders -Body "{}" -TimeoutSec 10
 $evalBody = @{
     window = "main"
-    script = "window.location.hash = '#/connect?tab=hpc'; true;"
+    script = "(() => { window.location.hash = '#/connect?tab=hpc'; return true; })()"
 } | ConvertTo-Json
 $null = Invoke-RestMethod -Uri "http://127.0.0.1:$ctrlPort/eval" -Method Post -Headers $ctrlHeaders -Body $evalBody -TimeoutSec 10
 
@@ -548,6 +548,35 @@ if (-not $compareOk) {
 }
 Write-Host "Verified predictions/evaluation view: $lastCompareState"
 Capture-ScreenShot "demo_viewer.png"
+
+Write-Host "Checking CSP violations on main window..."
+$cspBody = @{
+    window = "main"
+    script = "Array.isArray(window.__COPERCEIVE_CSP_VIOLATIONS__) ? window.__COPERCEIVE_CSP_VIOLATIONS__ : null"
+} | ConvertTo-Json
+$cspResp = Invoke-RestMethod -Uri "http://127.0.0.1:$demoCtrlPort/eval" -Method Post -Headers $demoHeaders -Body $cspBody -TimeoutSec 10
+if ($null -eq $cspResp.result -or -not ($cspResp.result -is [System.Array])) {
+    Stop-AppTree $demoAppProc.Id
+    Write-Error "CSP violation recorder missing on main window: $($cspResp | ConvertTo-Json -Compress)"
+    exit 27
+}
+if ($cspResp.result.Count -ne 0) {
+    Stop-AppTree $demoAppProc.Id
+    Write-Error "Expected 0 CSP violations on main window, got $($cspResp.result.Count): $($cspResp | ConvertTo-Json -Compress)"
+    exit 27
+}
+Write-Host "CSP_CHECK: os=windows window=main violations=0"
+
+Write-Host "Hard-killing demo app process (G10 no-orphans check)..."
+$orphanScript = Join-Path $PSScriptRoot "check_windows_no_orphans.py"
+$orphanCmd = "python " + (ConvertTo-SmokeLiteral $orphanScript) + " " + $demoAppProc.Id
+$orphanCheck = Invoke-SmokeBounded -Name "G10 no-orphans check" -ScriptText $orphanCmd -TimeoutSeconds 20
+if ($orphanCheck.TimedOut -or $orphanCheck.ExitCode -ne 0) {
+    Stop-AppTree $demoAppProc.Id
+    Write-Error "G10 no-orphans check failed: $($orphanCheck.Output) $($orphanCheck.Problem)"
+    exit 28
+}
+Write-Host $orphanCheck.Output
 
 Stop-AppTree $demoAppProc.Id
 Assert-SmokeBoundsHeld "after the demo"
