@@ -94,7 +94,7 @@ test("a sample the source did not cover, or the agent was not recorded at, says 
   const sparse = body();
   const car = sparse.agents[1]!;
   car.boxes = { note: null, bytes: [92, null, null], boxes: [2, null, null], missing: [null, "not_covered", "not_recorded"] };
-  assert.equal(payloadCell(car, "boxes", 1, "run").missing, "the run has no output at this sample");
+  assert.equal(payloadCell(car, "boxes", 1, "run").missing, "the run has no single boxes of any agent at this sample");
   assert.equal(payloadCell(car, "boxes", 1, "annotations").missing, "no agent has an annotation at this sample");
   assert.equal(payloadCell(car, "boxes", 2, "run").missing, "not recorded at this sample");
   assert.equal(payloadCell(car, "boxes", 0, "run").missing, null);

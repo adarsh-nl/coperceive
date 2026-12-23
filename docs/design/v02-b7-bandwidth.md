@@ -54,17 +54,20 @@ A value that cannot be measured is `null` with a reason, never 0:
 | An agent has no sweep in the scene, or no `single` box in the run, or no annotation | that payload of that agent: not measured |
 | No sweep of the agent at a sample | "no sweep at this sample" |
 | Neither a pose nor a box of the agent at a sample | `not_recorded` |
-| A pose and no box, and the source covered the sample | 0 bytes (measured) |
-| A pose and no box, and nothing shows the source covered it | `not_covered` |
+| A pose and no box, and the source has a box of some agent there (for a run, `single`) | 0 bytes (measured) |
+| A pose and no box, and the source has no box of any agent there (for a run, no `single`) | `not_covered` |
 
 A run has two writers. `coperceive model run` asks the model for every sample where one of
 its agents has a pose and lists each finished scene in `run.json` `provenance.completed_scenes`;
-`coperceive predictions import` takes any subset of frames (keyframes only, say), and
-`validate_boxes` only asks that a box sits at a pose time. So a sample is covered when the
-run lists the scene as completed, or has a row of any agent and source at that time. For
-annotations, covered means some agent has an annotation at that time: a dataset that labels
-only some pose times then shows missing, not 0, at the others, and so does a sample where no
-agent sees any object (a missing value is the safe error). An agent with no `single` row
+`coperceive predictions import` takes any subset of frames (keyframes only, say), from any
+source, and `validate_boxes` only asks that a box sits at a pose time. An imported run can
+therefore hold `fused` rows at every sample and `single` rows at keyframes only. A sample is covered
+by a run only where it has a `single` row of some agent at that time: a `fused` row says
+nothing about what the agents sent, and `completed_scenes` is not per-agent output, so
+neither makes a measured 0. For annotations, covered means some agent has an annotation at
+that time. A dataset that labels only some pose times, or a run with per-agent rows at some
+samples only, then shows missing, not 0, at the others, and so does a sample where no agent
+detected or annotated anything (a missing value is the safe error). An agent with no `single` row
 anywhere cannot be told apart from one the run did not cover, so it is "not measured". A
 point index whose `nbytes` is not `count × 16` is refused (HTTP 422), as the store refuses it.
 

@@ -268,12 +268,12 @@ def test_run_boxes_count_the_single_output_only(root: Path, tmp_path: Path) -> N
         if box.source == "single"
     ]
     car = _agent(body, "car-a")["boxes"]
-    # 100 000 us has a fused row, so the run looked at it; 200 000 us has no row at all.
+    # 100 000 us has a fused row only, which says nothing about what an agent sent.
     assert car == {
         "note": None,
-        "bytes": [_packed(rows), 0, None],
-        "boxes": [2, 0, None],
-        "missing": [None, None, NOT_COVERED],
+        "bytes": [_packed(rows), None, None],
+        "boxes": [2, None, None],
+        "missing": [None, NOT_COVERED, NOT_COVERED],
     }
     rsu = _agent(body, "rsu-b")["boxes"]
     assert rsu["bytes"] == [None, None, None] and rsu["boxes"] == [None, None, None]
@@ -316,11 +316,55 @@ def test_an_imported_run_with_some_samples_is_missing_at_the_others(
     assert _agent(body, "rsu-b")["boxes"]["missing"] == [None, NOT_COVERED, NOT_RECORDED]
 
 
-def test_a_run_that_finished_the_scene_counts_every_posed_sample_without_a_box(
+def test_an_imported_run_with_fused_rows_everywhere_counts_only_its_single_samples(
     root: Path, tmp_path: Path
 ) -> None:
-    """``model run`` lists the scene in provenance.completed_scenes: it asked the model for
-    every sample where a requested agent has a pose, so a pose without a box is 0 bytes."""
+    """An imported run with fused rows at every sample and single rows at keyframes only
+    (0 and 200 000 us): between the keyframes the per-agent boxes are missing, not 0, even
+    though the run has fused rows there. At a keyframe an agent with a pose and no single box
+    of its own, while another agent has one, is a measured 0."""
+    predictions = tmp_path / "predictions"
+    meta = RunMeta(
+        run_id="keyframes-fused",
+        model="fixture",
+        score_note="made up",
+        categories=("car",),
+        sources=(("single", "own sensors"), ("fused", "after receiving")),
+        created_utc="2026-12-22T00:00:00Z",
+    )
+    rows = [_prediction("car-a", "fused", t, "car", 0.7) for t in TIMES]
+    rows += [_prediction("rsu-b", "fused", t, "car", 0.7) for t in (0, 100_000)]
+    rows += [
+        _prediction("car-a", "single", 0, "car", 0.6),
+        _prediction("car-a", "single", 200_000, "car", 0.6),
+        _prediction("drone-c", "single", 0, "car", 0.6),
+    ]
+    write_run(predictions, "keyframes-fused", meta, rows)
+    body: dict[str, Any] = measure_payloads(
+        root / SCENE, SCENE, predictions_root=predictions, run_id="keyframes-fused"
+    )
+    one = struct.calcsize(RECORD)
+    assert _agent(body, "car-a")["boxes"] == {
+        "note": None,
+        "bytes": [one, None, one],
+        "boxes": [1, None, 1],
+        "missing": [None, NOT_COVERED, None],
+    }
+    assert _agent(body, "drone-c")["boxes"] == {
+        "note": None,
+        "bytes": [one, None, 0],
+        "boxes": [1, None, 0],
+        "missing": [None, NOT_RECORDED, None],
+    }
+    rsu = _agent(body, "rsu-b")["boxes"]  # fused rows only: not measured
+    assert rsu["bytes"] == [None] * 3 and "has no single boxes for this agent" in rsu["note"]
+
+
+def test_a_run_that_finished_the_scene_is_still_missing_where_it_has_no_single_row(
+    root: Path, tmp_path: Path
+) -> None:
+    """A run whose provenance lists the scene as completed counts a sample only where it has
+    a single row of some agent: the record that it finished is not per-agent output."""
     predictions = tmp_path / "predictions"
     meta = RunMeta(
         run_id="finished",
@@ -337,9 +381,9 @@ def test_a_run_that_finished_the_scene_counts_every_posed_sample_without_a_box(
     )
     assert _agent(body, "car-a")["boxes"] == {
         "note": None,
-        "bytes": [struct.calcsize(RECORD), 0, 0],
-        "boxes": [1, 0, 0],
-        "missing": [None, None, None],
+        "bytes": [struct.calcsize(RECORD), None, None],
+        "boxes": [1, None, None],
+        "missing": [None, NOT_COVERED, NOT_COVERED],
     }
     other = replace(meta, provenance={"status": "complete", "completed_scenes": ["another"]})
     write_run(predictions, "finished", other, (), force=True)  # run.json only

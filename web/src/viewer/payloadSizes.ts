@@ -81,7 +81,7 @@ export type BoxesFrom = PayloadSizes["boxes_from"]["kind"];
 
 /** Why a box size is missing at one sample, in words (the agent's column is measured). */
 function gapText(gap: PayloadGap | null | undefined, from: BoxesFrom): string {
-  if (gap === "not_covered") return from === "run" ? "the run has no output at this sample" : "no agent has an annotation at this sample";
+  if (gap === "not_covered") return from === "run" ? "the run has no single boxes of any agent at this sample" : "no agent has an annotation at this sample";
   return "not recorded at this sample";
 }
 

@@ -7,7 +7,7 @@ raw points as the store keeps them (16 bytes a point, the ``nbytes`` of
 :data:`BOX_RECORD` (a run's ``single`` output, or the scene's annotations without a run).
 A value that cannot be measured is ``None`` with the agent's ``note`` or the sample's
 ``missing`` code saying why; nothing is filled in. A sample counts as 0 boxes only when the
-source is known to have covered it (:func:`measure_payloads`). Nothing here writes;
+source holds boxes of some agent there (:func:`measure_payloads`). Nothing here writes;
 ``coperceive.app.server`` maps :class:`PayloadError` to an HTTP status.
 """
 
@@ -19,7 +19,6 @@ from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
 
 import pyarrow.parquet as pq
 
@@ -65,9 +64,8 @@ NO_ANNOTATIONS = "This agent has no boxes in the scene's annotations."
 NOT_RECORDED = "not_recorded"
 """``missing`` code: the agent has neither a pose nor a box at the sample."""
 NOT_COVERED = "not_covered"
-"""``missing`` code: the agent has a pose and no box, and the source shows no sign of having
-looked at that sample (no box of any agent there, and for a run no record that it finished
-the scene)."""
+"""``missing`` code: the agent has a pose and no box, and the source holds no box of any agent
+at that sample (for a run, no ``single`` box: its other outputs do not count)."""
 
 
 class PayloadError(CoperceiveError):
@@ -131,12 +129,12 @@ def measure_payloads(
     ``scene_dir``). With ``run_id`` the boxes are the run's ``single`` output under
     ``predictions_root``; without it, the scene's annotations.
 
-    An agent with a pose and no box at a sample sends 0 bytes only when the source covered
-    that sample: some agent has a box (any source, for a run) at that time, or the run's
-    ``run.json`` provenance lists the scene in ``completed_scenes`` (``model run`` writes it
-    and asks the model for every sample where a requested agent has a pose). Otherwise the
-    value is missing with the code :data:`NOT_COVERED`: an imported run or a dataset may hold
-    boxes for some samples only."""
+    An agent with a pose and no box at a sample sends 0 bytes only where the source holds
+    boxes of some agent at that time: an annotation, or for a run a ``single`` row (a
+    ``fused`` row says nothing about what the agents sent, and a record that the run finished
+    the scene does not stand in for per-agent rows). Otherwise the value is missing with the
+    code :data:`NOT_COVERED`: an imported run or a dataset may hold boxes for some samples
+    only, or per-agent boxes at keyframes only."""
     check_ids(scene_id, run_id)
     try:
         scene = read_scene(scene_dir, points=False)
@@ -161,9 +159,8 @@ def measure_payloads(
     else:
         if predictions_root is None:
             raise PayloadError("no predictions root", status=404)
-        boxes, owners, classes, covered = _run_boxes(predictions_root, run_id, scene_id)
-        if covered is None:
-            covered = set(times)
+        boxes, owners, classes = _run_boxes(predictions_root, run_id, scene_id)
+        covered = {time_us for _, time_us in owners}
         boxes_from = {"kind": "run", "run_id": run_id, "source": SENT_SOURCE}
         absent = {
             agent: (
@@ -303,10 +300,8 @@ def _boxes_column(
 
 def _run_boxes(
     root: Path, run_id: str, scene_id: str
-) -> tuple[list[BoxValues], list[tuple[str, int]], list[str], set[int] | None]:
-    """The run's ``single`` boxes of the scene, their (agent, time), the class list, and the
-    times the run covered: those of every row (any agent, any source), or None (every
-    sample) when its provenance lists the scene as completed."""
+) -> tuple[list[BoxValues], list[tuple[str, int]], list[str]]:
+    """The run's ``single`` boxes of the scene, their (agent, time) and the class list."""
     try:
         scene_output_dir(root, run_id, scene_id)  # refused when it leaves the predictions root
     except PredictionError as error:
@@ -328,7 +323,4 @@ def _run_boxes(
         for row in rows
     ]
     classes = sorted({*meta.categories, *(box.category for box in boxes)})
-    completed = None if meta.provenance is None else meta.provenance.get("completed_scenes")
-    finished = isinstance(completed, list) and scene_id in cast(list[object], completed)
-    covered = None if finished else {row.time_us for row in every}
-    return boxes, [(row.agent_id, row.time_us) for row in rows], classes, covered
+    return boxes, [(row.agent_id, row.time_us) for row in rows], classes

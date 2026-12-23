@@ -3555,8 +3555,8 @@ def test_a_place_asked_for_while_the_next_scene_loads_opens_paused_on_its_sample
 # "What agents send". The expected sizes come from the fixture itself: a stored sweep takes
 # 16 bytes a point, a box one 46-byte record (cx cy cz l w h qw qx qy qz score as float32,
 # then a uint16 class index), and the boxes of a run are its "single" output. A pose without
-# a box is 0 bytes only at a time the run has some row (its run.json records no finished
-# scenes), and missing otherwise.
+# a box is 0 bytes only at a time the run has a single row of some agent, and missing
+# otherwise.
 PAYLOAD_RECORD = struct.calcsize("<11fH")
 PAYLOAD_COLUMNS = "scene_id,sample,time_us,agent_id,kind,bytes,items,sweeps,boxes_from,note"
 
@@ -3610,7 +3610,7 @@ def test_what_agents_send_opens_on_request_reads_out_each_sample_and_exports_its
     agents = {row["agent_id"]: row for row in body["agents"]}
     stored = {(cloud.agent_id, cloud.time_us): len(cloud.xyz_i_f32) for cloud in full.point_clouds}
     _, boxes = synthetic_predictions(full)
-    covered = {box.time_us for box in boxes}
+    covered = {box.time_us for box in boxes if box.source == "single"}
     singles: dict[tuple[str, int], int] = {}
     for box in boxes:
         if box.source == "single":

@@ -15,7 +15,7 @@ In cooperative perception each agent shares something with the others: its raw l
 - **Raw points** are the agent's sweeps at that sample as the scene store keeps them: 16 bytes a point (x, y, z, intensity as float32). They are read from the scene's point index, so the point data does not have to be on this machine.
 - **Boxes** are 46 bytes a box (position, size, rotation, score, class). With a run, only the run's `single` output counts: what each agent found on its own.
 - These are sizes of stated layouts, not of a transmission: no compression, no message headers, no link. Feature maps of intermediate fusion are not measured.
-- A missing value is shown as missing, with the reason, and never as zero. An agent with a pose and no box at a sample is 0 bytes only when the source covered that sample: some agent has a box there (for a run, in any of its outputs), or the run was made by `coperceive model run` and finished the scene. A run from `coperceive predictions import` that holds some samples only is missing at the others.
+- A missing value is shown as missing, with the reason, and never as zero. An agent with a pose and no box at a sample is 0 bytes only when the source has boxes of some agent at that sample: an annotation, or for a run a `single` box. A run's `fused` boxes there, or a record that the run finished the scene, do not count. So a run from `coperceive predictions import` that holds per-agent boxes at some samples only (keyframes, say) is missing at the others, and so is a sample where no agent detected anything.
 - A hollow mark under a column means some agent has no value at that sample.
 
 ## When something is missing
@@ -24,5 +24,5 @@ In cooperative perception each agent shares something with the others: its raw l
 | --- | --- | --- |
 | Raw points "not measured" for every agent | The scene has no point index. | Prepare the scene again with its lidar data. |
 | Boxes "not measured" for one agent, with a run | The run has no `single` boxes for that agent; fused output is not what an agent sends. | Choose another run of the scene that writes per-agent output. Annotations are counted only for a scene without prediction runs. |
-| "the run has no output at this sample" | The run holds no box of any agent at that sample and does not record that it finished the scene. | Count it with a run that covers every sample, for example one made with `coperceive model run`. |
+| "the run has no single boxes of any agent at this sample" | The run holds no `single` box of any agent at that sample (it may hold `fused` boxes there). | Count it with a run that writes per-agent boxes at every sample you want measured. |
 | "Could not measure what the agents send" | The scene's tables cannot be read, or its point index is damaged. | Prepare the scene again, then choose **Hide** and **Show**. |

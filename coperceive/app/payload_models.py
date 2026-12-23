@@ -41,7 +41,8 @@ class PayloadBoxes(BaseModel):
     bytes: list[int | None]
     boxes: list[int | None]
     # Why a sample is missing when the agent's note is null: no pose and no box there
-    # (not_recorded), or a pose but nothing shows the source covered it (not_covered).
+    # (not_recorded), or a pose but the source holds no box of any agent there (not_covered;
+    # for a run, no single box).
     missing: list[Literal["not_recorded", "not_covered"] | None]
 
 
