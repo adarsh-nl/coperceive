@@ -231,6 +231,12 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
         "port=<n>, before the first request is answered. With --port 0 the system picks "
         "a free port and this file is how the caller learns it. The directory must exist.",
     )
+    serve.add_argument(
+        "--exit-on-stdin-eof",
+        action="store_true",
+        default=False,
+        help=argparse.SUPPRESS,
+    )
     serve.add_argument("--root", required=True, help="Directory the server is allowed to touch.")
     serve.add_argument(
         "--token",
@@ -698,6 +704,34 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
         "document last in a 'result' line (for the desktop app).",
     )
     index_parser.set_defaults(func=_dataset_index)
+
+    stats_parser = dataset_sub.add_parser(
+        "stats",
+        help="Write the statistics of a folder of prepared scenes as JSON.",
+        description="Counts and distributions of the prepared scenes under ROOT: scenes, "
+        "samples, agents, classes, box sizes, object range, timing, pose steps and how well "
+        "agents agree on shared tracks. Reads the scene tables only, never point data. Time "
+        "grows with the number of boxes and, in each scene, with the square of the poses per "
+        "agent times the square of the number of agents; memory grows with the number of "
+        "boxes and poses. The document describes the scenes it read, which may be a small "
+        "sample of a dataset, and holds no path, user or host name.",
+    )
+    stats_parser.add_argument(
+        "root", metavar="ROOT", help="A folder of scene folders, or one scene folder."
+    )
+    stats_parser.add_argument(
+        "--out",
+        default=None,
+        help="Where to write the document. Default: ROOT/.coperceive-index/dataset-stats.json. "
+        "Needed when ROOT is one scene folder or cannot be written to.",
+    )
+    stats_parser.add_argument(
+        "--label",
+        default=None,
+        help="The name of these scenes in the document. Default: the adapter name the scenes "
+        "record.",
+    )
+    stats_parser.set_defaults(func=_dataset_stats)
 
     job_parser = dataset_sub.add_parser("download", help="Download and convert dataset preset.")
     job_parser.add_argument("dataset", help="Dataset ID (e.g. griffin).")
@@ -1248,6 +1282,40 @@ def _dataset_index(args: argparse.Namespace) -> None:
         print(json.dumps(result, indent=2))
 
 
+def _dataset_stats(args: argparse.Namespace) -> None:
+    import time
+
+    from coperceive.dataset_stats.compute import dataset_stats, stats_target
+    from coperceive.dataset_stats.spec import DatasetStatsError, dump_stats, write_text
+
+    root = Path(args.root)
+    started = time.perf_counter()
+    try:
+        out = stats_target(root, None if args.out is None else Path(args.out))
+        document = dataset_stats(root, label=args.label)
+        write_text(out, dump_stats(document))
+    except DatasetStatsError as exc:
+        print(f"coperceive dataset stats: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    totals = cast(dict[str, int], document["totals"])
+    unreadable = cast(list[dict[str, str]], document["unreadable"])
+    print(f"wrote {out}")
+    print(
+        f"scenes {totals['scenes']} samples {totals['samples']} agents {totals['agents']} "
+        f"boxes {totals['boxes']} unreadable {len(unreadable)} "
+        f"in {time.perf_counter() - started:.1f} s"
+    )
+    if unreadable:
+        names = ", ".join(f"{row['folder']} ({row['error']})" for row in unreadable)
+        print(
+            f"coperceive dataset stats: could not read {len(unreadable)} of "
+            f"{len(unreadable) + totals['scenes']} scene folders, so the statistics leave "
+            f"them out: {names}. Run `coperceive validate {root}` to see each error, or "
+            "prepare those scenes again.",
+            file=sys.stderr,
+        )
+
+
 def _dataset_catalog(_args: argparse.Namespace) -> None:
     import json
 
@@ -1537,6 +1605,31 @@ def _serve(args: argparse.Namespace) -> None:
         print(root_error, file=sys.stderr)
         raise SystemExit(2)
     import importlib
+
+    if getattr(args, "exit_on_stdin_eof", False):
+        import os as _os
+        import signal as _signal
+        import threading as _threading
+
+        def _watch_parent_stdin() -> None:
+            try:
+                while True:
+                    chunk = sys.stdin.buffer.read(1)
+                    if not chunk:
+                        break
+            except Exception:
+                pass
+            try:
+                _os.kill(_os.getpid(), _signal.SIGTERM)
+            except Exception:
+                pass
+            _threading.Timer(1.0, _os._exit, args=(0,)).start()
+
+        _threading.Thread(
+            target=_watch_parent_stdin,
+            name="parent-stdin-watchdog",
+            daemon=True,
+        ).start()
 
     module = importlib.import_module("coperceive.app.serve")
     run = module.run  # type: ignore[attr-defined]

@@ -21,6 +21,7 @@ from typing import cast
 
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation import contribution as agent_contribution
+from coperceive.evaluation.box_comparison import build_box_comparison, write_box_comparison
 from coperceive.evaluation.breakdown import (
     BREAKDOWNS,
     build_compare,
@@ -243,6 +244,18 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         "--visibility-bins",
         default=None,
         help="Ascending visibility-fraction edges inside (0, 1). Default: 0.2,0.6.",
+    )
+    compare.add_argument(
+        "--box-comparison",
+        nargs=2,
+        default=None,
+        metavar=("SCENE", "PATH"),
+        help=(
+            "With exactly two runs: also write the box-by-box comparison of one scene "
+            "(schema docs/spec/box-comparison.schema.json) to PATH. It reads the stored "
+            "outcomes and never opens the scene; the bins are --distance-bins and "
+            "--visibility-bins."
+        ),
     )
     compare.set_defaults(func=compare_command)
 
@@ -693,6 +706,20 @@ def _compare(args: argparse.Namespace) -> None:
     run_ids = [str(run_id) for run_id in cast(list[object], args.runs)]
     if len(run_ids) < 2 or len(run_ids) > 4:
         raise PredictionError("eval compare takes 2, 3 or 4 runs")
+    boxes = cast(list[str], args.box_comparison) if args.box_comparison else None
+    if boxes is not None and len(run_ids) != 2:
+        raise PredictionError(
+            "--box-comparison compares exactly two runs; name two runs or drop the flag"
+        )
+    if (
+        boxes is not None
+        and isinstance(args.json, str)
+        and Path(boxes[1]).resolve() == Path(args.json).resolve()
+    ):
+        raise PredictionError(
+            "--box-comparison PATH and --json name the same file, so one document would "
+            "replace the other; give two different paths"
+        )
     root = _scenes_root(args)
     predictions = _existing_predictions_root(args)
     loaded = [(run_id, _evaluated_rows(root, predictions, run_id)) for run_id in run_ids]
@@ -718,6 +745,20 @@ def _compare(args: argparse.Namespace) -> None:
                 f"({protocol_label(first_rows)} vs {protocol_label(rows)}), so their numbers "
                 "cannot be compared; run `coperceive eval run` again with one config"
             )
+    # Built before anything is printed, so a scene it cannot compare stops the command
+    # here; written last, so stdout and compare.json are the same with and without it.
+    box_document = (
+        build_box_comparison(
+            predictions,
+            boxes[0],
+            run_ids[0],
+            run_ids[1],
+            distance_edges=_distance_edges(args),
+            visibility_edges=_visibility_edges(args),
+        )
+        if boxes is not None
+        else None
+    )
     warnings: list[dict[str, object]] = []
     for run_id, rows in loaded[1:]:
         difference = config_note(loaded[0][0], loaded[0][1], run_id, rows)
@@ -744,6 +785,10 @@ def _compare(args: argparse.Namespace) -> None:
             destination = Path(args.json)
             write_compare(destination, document)
             print(f"wrote {destination}", file=sys.stderr)
+    if boxes is not None and box_document is not None:
+        box_destination = Path(boxes[1])
+        write_box_comparison(box_destination, box_document)
+        print(f"wrote {box_destination}", file=sys.stderr)
 
 
 def failures_command(args: argparse.Namespace) -> None:
@@ -975,6 +1020,14 @@ def _edges(
     return edges
 
 
+def _distance_edges(args: argparse.Namespace) -> tuple[float, ...]:
+    return _edges(args.distance_bins, DEFAULT_DISTANCE_EDGES, "distance-bins", upper=None)
+
+
+def _visibility_edges(args: argparse.Namespace) -> tuple[float, ...]:
+    return _edges(args.visibility_bins, DEFAULT_VISIBILITY_EDGES, "visibility-bins", upper=1.0)
+
+
 def _compare_document(
     args: argparse.Namespace,
     root: Path,
@@ -984,10 +1037,8 @@ def _compare_document(
     breakdowns: Sequence[str],
     warnings: Sequence[dict[str, object]],
 ) -> dict[str, object]:
-    distance_edges = _edges(args.distance_bins, DEFAULT_DISTANCE_EDGES, "distance-bins", upper=None)
-    visibility_edges = _edges(
-        args.visibility_bins, DEFAULT_VISIBILITY_EDGES, "visibility-bins", upper=1.0
-    )
+    distance_edges = _distance_edges(args)
+    visibility_edges = _visibility_edges(args)
     runs: list[tuple[str, tuple[OutcomeRecord, ...]]] = []
     origins: list[str] = []
     for run_id, _rows in loaded:

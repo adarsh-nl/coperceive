@@ -4,6 +4,7 @@ import { sameEvalProtocol } from "../desktop/runPlan";
 import { PANEL_DEFINITIONS } from "../desktop/panelStates";
 import { COOPERATIVE_VIEWS, STATUS_CHIPS, STATUS_STYLES, STATUS_WORDS, type StatusChip } from "./predictionLayer";
 import { noiseLabel } from "./noiseLabel";
+import { perturbationSummary } from "./perturbationSummary";
 import { outputKey, type CooperativeCounts, type CooperativeView, type RunInfo, type RunTag } from "./predictionTypes";
 
 const COOPERATIVE_WORDS: Record<CooperativeView, string> = {
@@ -65,15 +66,6 @@ export function LineSample({ chip, tag = "A" }: { chip: StatusChip; tag?: RunTag
   );
 }
 
-function perturbationSummary(run: RunInfo | null): string {
-  const spec = run?.run.provenance?.perturbation;
-  if (!spec) return "";
-  return Object.entries(spec)
-    .filter(([, value]) => value !== null && value !== undefined)
-    .map(([key, value]) => `${key}=${String(value)}`)
-    .join(", ");
-}
-
 function Chip({
   on,
   label,
@@ -123,7 +115,7 @@ export default function PredictionsBlock({
   // comparable ones and says plainly why the others are missing.
   const comparable = others.filter((item) => sameEvalProtocol(run?.config, item.config));
   const incompatible = others.filter((item) => !sameEvalProtocol(run?.config, item.config));
-  // What the checkpoint was trained with, beside an evaluation that applied no noise.
+  // What the checkpoint was trained with, beside what the evaluation applied: no noise, or the run's fault spec.
   const noise = noiseLabel(run);
   const compareRun = run?.evaluated ? comparable.find((item) => item.run_id === compareId) ?? null : null;
   const compareNoise = noiseLabel(compareRun);

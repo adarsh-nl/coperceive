@@ -1,6 +1,6 @@
 # Perturbations
 
-A run can delay, drop, or jitter the messages of every agent except the ego, and it can keep only the first N agents. The ego is the first agent in scene order among the agents the run includes. When no list is passed, that is the first agent in the scene, the same reference agent the dataset index uses. Ground truth is not modified. Scoring stays coperceive's own match against the scene annotations.
+A run can delay, drop, or jitter the messages of every agent except the ego, and it can keep only the first N agents. The ego is the first agent in scene order among the agents the run includes. When no list is passed, that is the first agent in the scene, the same reference agent the dataset index uses. A model whose manifest states an ego rule of its own replaces that default, so that the run and the model always mean the same agent ([Models and faults](#models-and-faults)). Ground truth is not modified. Scoring stays coperceive's own match against the scene annotations.
 
 Version 2 of the spec adds faults for named agents: a fixed pose offset, a time offset, sensor dropout, a LiDAR calibration offset and drift, and leaving the agent out (`drop`). They are described under [Per-agent faults](#per-agent-faults-version-2). A spec that does not use them is a version 1 spec and is read, written and hashed exactly as before.
 
@@ -18,7 +18,7 @@ In that object a key that is left out is off, and `format` and `format_version` 
 
 `coperceive model perturb-inputs --scenes DIR --scene ID --perturb SPEC --out DIR` writes the same inputs for a script that is not a plugin. `perturbation.json` is the spec. `frames.json` lists, per ego pose time, which agents are present, whether their message arrived, the pose time the message was taken from, and the pose that was sent. `ground_truth` in that file is a copy of the scene annotations.
 
-The same object is stored in `run.json` `provenance.perturbation`, in `<run>/perturbation.json`, and under `<run>/perturbed/<scene>/`. The predictions panel shows it for the selected run; for a spec with per-agent faults see [Limits](#limits).
+The same object is stored in `run.json` `provenance.perturbation`, in `<run>/perturbation.json`, and under `<run>/perturbed/<scene>/`. The predictions panel shows it for the selected run in one line: the flat fields as `key=value`, then the faults of each named agent in words, for example `seed=7; agent car-2: pose offset (x 0.5 m, yaw 10°), lidar dropout 50%`.
 
 ## Order
 
@@ -64,7 +64,7 @@ Frames follow the scene format and [ADR 0012](../adr/0012-left-handed-sources.md
 
 Rules:
 
-- **The ego is never faulted.** The ego is the run's ego as defined at the top of this page: the first agent in scene order among the agents the run includes. `ego_agent_id` in `frames.json` records it per scene. A block that names it is an error.
+- **The ego is never faulted.** The ego is the run's ego as defined at the top of this page: the model's own ego where its manifest states a rule, otherwise the first agent in scene order among the agents the run includes. `ego_agent_id` in `frames.json` records it per scene. A block that names it is an error.
 - **Ids must exist.** An agent id that is not in a scene of the run, a sensor id that the agent does not have, and a `lidar_calibration` entry for a sensor that is not a LiDAR are errors. The message names the id and lists the ones the scene has. The whole run is checked before it starts: `coperceive model run` reads every scene it is about to run and refuses the spec before a model starts or anything is written, and with `--slurm` before a job script is written. Agent ids differ between scenes in some datasets, so a spec with an `agents` block is for the scenes that contain those agents; select them with `--scene-ids`.
 - **Zero is off.** A value of zero is the same as leaving the field out, and it is recorded that way. A block with nothing left is dropped, and a spec with no block left is a version 1 spec.
 - **Steps 1 to 5 run first, exactly as they would without the block.** Adding a per-agent fault never changes which agents drop out, which messages are lost, or what noise is drawn.
@@ -138,13 +138,26 @@ Agent and sensor ids are free text, so the version 2 text can contain spaces, qu
 
 ### Limits
 
-- A fault changes a model's output only when the model reads the poses and sensor data of the frame it is sent. The Griffin models read the staged raw files themselves and are not affected by a spec; coperceive does not refuse such a run.
+- A fault changes a model's output only when the model reads the poses and sensor data of the frame it is sent. A model that reads raw files itself is refused ([Models and faults](#models-and-faults)).
+- The refusal is all or nothing. A model that declares that it reads only some inputs of a frame (for example poses but no points) is accepted with any spec, and a fault on an input it does not read has no effect on it.
 - Calibration faults are for LiDAR sweeps. Camera extrinsics are sent once per scene and are not faulted.
 - A time offset selects recorded samples. It cannot express a shift smaller than the agent's sample spacing.
 - A robustness sweep varies the eight version 1 fields only.
-- The predictions panel's one-line summary of a run's spec is made for the eight version 1 fields. For a spec with per-agent faults it does not show the content of `agents` in a readable form; read `perturbation.json` in the run folder.
-- The ego rule above is coperceive's. A model plugin can have its own rule for the agent it treats as the ego. The OpenCOOD plugin uses the first vehicle (or its `ego_agent` option), so on a scene whose first agent is a roadside unit the run's ego is the roadside unit while the model's ego is that vehicle. A block that names that vehicle is then accepted and changes the inputs of the model's own ego. Check `ego_agent_id` in `frames.json` before reading results from such a scene.
+- A run made with a 0.1 release on a scene whose first agent is a roadside unit, with an OpenCOOD model, applied its spec around the roadside unit: the model's own ego vehicle was perturbed. `ego_agent_id` in that run's `frames.json` shows it. Run it again to get the faults on the cooperating agents.
+- A run that needs another model's output first (`depends_on`) starts that model without the fault spec.
 - `coperceive eval failures --latency-run` accepts a run as a latency run only when its spec sets `latency_frames` or `latency_ms`. A run that is delayed only by a per-agent `time_offset_ms` is not accepted.
+
+## Models and faults
+
+The parent applies every fault to the frame it sends, so a fault reaches a model only through what the model reads from its frames. A plugin's manifest says what that is, with the key `inputs.frame_inputs` ([model plugin spec](model-plugin.md#frame-inputs-and-faults)):
+
+- **A model that reads frame inputs** (the OpenCOOD models read the poses and the LiDAR sweeps) runs with a spec. It is also told what was applied: the ego the faults were applied around, and for every frame how old each agent's data is.
+- **A model that reads raw files itself** (the Griffin models answer from the staged raw files) is refused. `coperceive model run --perturb`, with or without `--slurm`, and `coperceive robustness sweep` stop before a scene is read, a model is started or a job script is written. The message names the model and says what to do: run it without a perturbation (no `--perturb`, no robustness sweep), or choose a model that reads frame inputs. `coperceive model inspect <plugin>` shows `frame_inputs` for every model.
+- **A model whose manifest does not say** runs as it did before, and the command prints one line on stderr that starts with `warning:` and names the missing key. Whether the spec changed anything is then for you to check.
+
+**One ego.** A manifest can also state the model's ego rule (`inputs.ego`). The OpenCOOD models use the agent named by `--option ego_agent`, else the first vehicle of the run in scene order. A run with a spec uses that same rule, per scene, so on a scene whose first agent is a roadside unit the ego is the first vehicle and the roadside unit is a cooperating agent that can be delayed, dropped, jittered or named in `agents`. The run is refused before it starts when a scene has no ego for the model (no vehicle among the run's agents, or an `ego_agent` that is not one of them); the message names the scene. The plugin checks the same thing from its side and refuses a scene whose ego differs from the one it is told.
+
+**In an OpenCOOD run** the faulted poses and sweeps go through the plugin's usual conversion to OpenCOOD's left-handed frame, where a scene `+y` offset is `-y` and a `+yaw` offset is `-yaw`. Each agent's applied delay is passed to OpenCOOD's own per-agent delay input in whole steps of 100 ms, and the run records `eval_noise: "coperceive-fault-spec"` in place of `"none"`. [The OpenCOOD model page](../models/opencood.md#with-a-fault-spec) has the details and what is not emulated.
 
 ## What published work measures
 
