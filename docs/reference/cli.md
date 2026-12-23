@@ -792,7 +792,8 @@ options:
   --force
   --perturb PERTURB  Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7,
                         or one JSON object (needed for per-agent faults; see the Perturbations
-                        page of the docs).
+                        page of the docs). Refused for a model whose manifest says that it reads
+                        nothing from the frames.
   --staging-seconds STAGING_SECONDS
                         The rsync wall time the Slurm job measured; recorded as timings.staging_s.
   --slurm  Emit the sbatch for this run under <out>/.slurm/ and print it; run
