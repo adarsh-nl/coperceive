@@ -26,7 +26,7 @@ SRC = REPO / "src-tauri" / "src"
 PLATFORM = SRC / "platform"
 MARKER = "spawn-guard: allowed ("
 
-SPAWN = re.compile(r"\b(Command::new|create_command)\s*\(\s*(.*?)\s*\)", re.DOTALL)
+SPAWN = re.compile(r"\b(Command::new|create_command|console_command)\s*\(\s*(.*?)\s*\)", re.DOTALL)
 PYTHON_NAME = re.compile(r"py", re.IGNORECASE)
 
 
@@ -85,6 +85,8 @@ def test_the_guard_catches_each_kind_of_direct_spawn() -> None:
     assert violations_in("let c = crate::platform::create_command(py);", "a.rs")
     assert violations_in("let c = tokio::process::Command::new(interp);", "a.rs")
     assert violations_in("let c = crate::platform::create_command(interp.to_str()?);", "a.rs")
+    assert violations_in("let c = crate::platform::console_command(py);", "a.rs")
+    assert violations_in('let c = crate::platform::console_command("python3");', "a.rs")
 
 
 def test_the_guard_allows_literals_markers_and_comments() -> None:

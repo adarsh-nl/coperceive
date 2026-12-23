@@ -6,7 +6,8 @@ import, no torch. The worker reads the point files and passes rows in; the engin
 result into numpy arrays and model inputs. The dict shape follows OpenCOOD's dataset
 ``retrieve_base_data`` output, which is the input of its own inference pipeline:
 
-``OrderedDict[cav_id -> {ego, time_delay, lidar_np, params}]`` where ``params`` carries
+``OrderedDict[cav_id -> {ego, time_delay, lidar_np, params}]`` where ``time_delay`` is 0
+unless the caller names a delay for that agent (a run with a fault spec), and ``params`` carries
 ``lidar_pose`` (``[x, y, z, roll, yaw, pitch]`` degrees, CARLA convention), ``ego_speed``,
 ``transformation_matrix`` (this CAV to the ego frame), ``spatial_correction_matrix``,
 ``gt_transformation_matrix``, and ``vehicles`` (ground truth, never sent: always ``{}``).
@@ -24,6 +25,7 @@ vehicle and infrastructure agents so a roadside unit's sweep is part of the fusi
 from __future__ import annotations
 
 import struct
+from typing import Callable, Sequence, cast
 
 from opencood_convert import (
     ConvertError,
@@ -62,14 +64,16 @@ def _sensor_extrinsic(sensors: object, agent_id: str, sensor_id: str) -> list[fl
     """``(qw, qx, qy, qz, tx, ty, tz)`` of the swept sensor's ``body_from_sensor``."""
     if not isinstance(sensors, (list, tuple)):
         raise ConvertError("configure.sensors must be a list")
-    for sensor in sensors:
-        if not isinstance(sensor, dict):
+    for item in cast("Sequence[object]", sensors):
+        if not isinstance(item, dict):
             raise ConvertError("configure.sensors: every sensor must be an object")
+        sensor = cast("dict[str, object]", item)
         if sensor.get("agent_id") == agent_id and sensor.get("sensor_id") == sensor_id:
-            extrinsic = sensor.get("body_from_sensor")
-            if not isinstance(extrinsic, dict):
+            body = sensor.get("body_from_sensor")
+            if not isinstance(body, dict):
                 raise ConvertError(f"{agent_id}/{sensor_id}: body_from_sensor is missing")
-            values = []
+            extrinsic = cast("dict[str, object]", body)
+            values: list[float] = []
             for key in _POSE_KEYS:
                 value = extrinsic.get(key)
                 if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -154,13 +158,17 @@ def build_base_data(
     com_range: float,
     max_cav: int,
     preferred_ego: str | None = None,
-    point_reader=read_points,
+    point_reader: Callable[[str, int, str], list[list[float]]] = read_points,
+    time_delays: dict[str, float] | None = None,
 ) -> dict[str, object] | None:
     """OpenCOOD base data for one frame, or ``None`` when the ego has nothing to see.
 
     ``points_by_agent`` maps an agent id to ``(path, sensor_id, count, layout)`` from the
-    protocol's ``frame.points``. Returns an insertion-ordered dict (ego first) whose CAV
-    dicts hold plain Python lists; the engine converts them to numpy.
+    protocol's ``frame.points``. ``time_delays`` maps an agent id to the ``time_delay`` its
+    CAV is given (``opencood_faults.frame_time_delays``, for a run with a fault spec); an
+    agent it does not name gets 0, and so does the ego whatever it says. Returns an
+    insertion-ordered dict (ego first) whose CAV dicts hold plain Python lists; the engine
+    converts them to numpy.
     """
     if max_cav < 1:
         raise ConvertError(f"max_cav must be at least 1, got {max_cav}")
@@ -186,6 +194,7 @@ def build_base_data(
     member_ids = [ego_id] + [agent_id for _, _, agent_id in candidates][: max_cav - 1]
     member_ids = member_ids[:max_cav]
     ids = cav_ids(member_ids, agent_types, ego_id)
+    delays = time_delays or {}
     data: dict[str, object] = {}
     for agent_id in member_ids:
         path, sensor_id, count, layout = points_by_agent[agent_id]
@@ -195,7 +204,7 @@ def build_base_data(
         pose = carla_pose_from_schema(poses[agent_id], f"pose of {agent_id}")
         data[ids[agent_id]] = {
             "ego": agent_id == ego_id,
-            "time_delay": 0.0,
+            "time_delay": 0.0 if agent_id == ego_id else float(delays.get(agent_id, 0.0)),
             "lidar_np": points_to_carla(body_rows, f"sweep of {agent_id}"),
             "params": {
                 "lidar_pose": pose,

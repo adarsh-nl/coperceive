@@ -77,7 +77,7 @@ fn now_unix() -> u64 {
 }
 
 fn os_version() -> String {
-    std::process::Command::new("sw_vers")
+    crate::platform::console_command("sw_vers")
         .arg("-productVersion")
         .output()
         .ok()

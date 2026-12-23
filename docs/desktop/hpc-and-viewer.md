@@ -16,15 +16,16 @@ The app starts a small local server whenever it shows data: a local folder, the 
 ```text
 coperceive-local-<app process id>-<16 hex digits>/
     token-<id>.txt    the session's token; keep it private
+    owner-<id>.txt    the owning app's pid and process creation time
     serve-<id>.log    the server's log (start-up messages and one line per request)
     port-<id>.txt     one line, port=<n>: the port the server listens on
 ```
 
 - `<id>` is the folder's 16 hex digits. No file name contains the port any more; read it from `port-<id>.txt`.
 - Only your account can use the folder (mode `0700` on macOS and Linux, an access list with your account alone on Windows).
-- The folder is removed when the server stops: when you open another dataset, close the window or quit.
+- The folder is removed when the server stops: when you open another dataset, close the window or quit. Leftovers from an app that was killed are removed the next time the app starts.
 - After a start that failed, the log is kept in that folder. One of the app's three ways of starting a server also copies it to the app's log folder, so look in both places. The copy is named `serve-<id>.log` (`~/Library/Logs/Coperceive` on macOS, `~/.local/state/coperceive` on Linux, `%LOCALAPPDATA%\Coperceive\logs` on Windows).
-- Until v0.1.2 the folder was `coperceive-local-<app process id>` with `token-<port>.txt` and `serve-<port>.log`. A script that looked for those names needs the new ones.
+- Until v0.1.2 the folder was `coperceive-local-<app process id>` with `token-<port>.txt` and `serve-<port>.log`. A script that looked for those names needs the new ones, and any leftover v0.1.2 folders can be deleted by hand.
 - The server now picks its own free port when it starts ([ADR 0023](../adr/0023-local-server-binds-its-own-port.md)), so the app can no longer lose the port to another program.
 
 ### Windows: "the local server does not start" after the folder could not be made private
@@ -39,6 +40,19 @@ On Windows the app sets the folder's access list with `icacls`, a program that i
 | `the sidecar folder: File has loose permissions allowing …` | The folder is still open to Everyone, Users or Authenticated Users. | The same as above: use a temp folder inside your own profile. |
 
 These steps come from reading the code. They have not been tried on a Windows machine with such a set-up.
+
+## Shared links (`coperceive://`)
+
+The desktop app is the program the system starts for `coperceive://open?…` links ([Share a place with a link](../guides/links.md)). What that adds to the app, and what it does not:
+
+- **Registration** comes with the installers: the macOS bundle declares the scheme, the Windows installer registers it for your account, the Linux `.deb` names it in its desktop entry, whose `Exec` line ends in `%u` so that the desktop hands the link over. The app does not register anything while it runs. An AppImage that is only downloaded and run is not registered.
+- **Who reads a link.** The desktop shell reads it, strictly, and hands the main window only the result: the place of a link that was read, or the fact that a link was refused. The main window looks the scene up in the library. No window is given a command of the link plugin, and the viewer window, a page of the local server, cannot ask for links at all. The plugin also sends each link as an event of its own; no page of the app listens for it, and the viewer window is not allowed to.
+- **What a link changes.** Nothing by itself while a scene is open, or the main window is busy, on another page than the Library or has a dialog open: the main window then shows an **Open scene** button. Opening the scene, by that button or at once when nothing is open, is a click in the Library in every respect: the running local session stops, the viewer window is replaced, and the folder is saved as the last one opened.
+- **At start.** A link that starts the app decides what opens: "Reopen last session" is skipped for that start.
+- **While running.** macOS hands the link to the running app. Windows and Linux start a second copy of the app with the link; that copy handles it in its own windows.
+- **Log.** A refused link leaves one line in `desktop.log`, with a word for the reason and never the link.
+
+These points come from reading the code, the link plugin and the bundler. They have not been tried on a Windows or a Linux desktop, and not yet on a Mac.
 
 ## HPC model evaluation
 

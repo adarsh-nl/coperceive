@@ -83,3 +83,24 @@ test("a trained_with_noise that is not an object gives no label", () => {
   assert.equal(noiseLabel(runWith([{ eval_noise: "none", trained_with_noise: { async: true } }])), null);
   assert.equal(noiseLabel(runWith("none")), null);
 });
+
+test("a run that applied a fault spec keeps the training-noise tag, with its own lead", () => {
+  const faulted = (trained: unknown): RunInfo =>
+    runWith({
+      eval_noise: "coperceive-fault-spec",
+      trained_with_noise: trained,
+      perturbation: { seed: 7, pose_noise_xy: 0.2 },
+    });
+  assert.equal(
+    noiseLabel(faulted({ async: true, loc_err: true })),
+    "fault spec applied (trained with delay + location noise)",
+  );
+  assert.equal(noiseLabel(faulted({ async: true, loc_err: false })), "fault spec applied (trained with delay)");
+  assert.equal(noiseLabel(faulted({ loc_err: true })), "fault spec applied (trained with location noise)");
+  // A checkpoint trained without noise gets no line: the Perturbation line already shows the spec.
+  assert.equal(noiseLabel(faulted({ async: false, loc_err: false })), null);
+  assert.equal(noiseLabel(faulted(null)), null);
+  // Only the exact format name counts, and a faulted run is never called noise-free.
+  assert.equal(noiseLabel(runWith({ eval_noise: "fault-spec", trained_with_noise: { async: true } })), null);
+  assert.notEqual(noiseLabel(faulted({ async: true })), DELAY);
+});

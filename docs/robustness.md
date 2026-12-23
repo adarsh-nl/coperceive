@@ -251,5 +251,9 @@ is already complete, so the sweep only evaluates and writes `sweep.json`.
   available in `aggregates`.
 - A sweep varies the seven axes above. The per-agent faults of version 2 of the
   [perturbation spec](spec/perturbations.md#per-agent-faults-version-2) are not sweep axes.
+- A sweep of a model that reads raw files itself (the Griffin models) is refused before the
+  first cell, because a perturbation of the frames cannot reach it. A plugin whose manifest
+  does not say what it reads gets one `warning:` line
+  ([Models and faults](spec/perturbations.md#models-and-faults)).
 - The per-cell run id is stable but opaque; the mapping from a cell to its run is in
   `sweep.json` (`cells[].run_id`), not the other way round.

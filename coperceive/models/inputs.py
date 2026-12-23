@@ -12,14 +12,14 @@ from __future__ import annotations
 
 import fnmatch
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from coperceive.adapters.paths import PathError, confine
 from coperceive.errors import CoperceiveError, TimeQueryError
 from coperceive.model import Modality, PointCloud, Scene, Sensor
-from coperceive.models.protocol import Frame, ImageInput, PointsInput
+from coperceive.models.protocol import Frame, FrameFaults, ImageInput, PointsInput
 from coperceive.models.spec import ModelSpec
 from coperceive.robustness.apply import (
     AgentDecision,
@@ -193,6 +193,7 @@ def build_frame(
     raw_root: Path | None,
     perturbation: PerturbationSpec | None = None,
     ego_agent_id: str | None = None,
+    report_faults: bool = False,
 ) -> tuple[Frame, tuple[InputFile, ...]]:
     """One ``frame`` message and the files it referenced.
 
@@ -200,6 +201,8 @@ def build_frame(
     the others' positions); images and sweeps are the requested agents' selected sensors.
     ``perturbation`` replaces non-ego poses and sensor times, leaves out the sensors its
     per-agent faults drop and applies its LiDAR calibration faults to the written sweeps.
+    ``report_faults`` adds the ``faults`` object to a perturbed frame: the spec's version
+    and, for every agent whose pose is sent, how old the sample is that was sent for it.
     Ground truth is not read.
     """
     decisions = _decisions(scene, time_us, agent_ids, perturbation, ego_agent_id)
@@ -284,6 +287,7 @@ def build_frame(
         poses=poses,
         images=tuple(images),
         points=tuple(points),
+        faults=_frame_faults(perturbation, poses, time_us, decisions) if report_faults else None,
     )
     unique = {f.relative: f for f in files}
     return frame, tuple(unique[k] for k in sorted(unique))
@@ -304,6 +308,27 @@ def _decisions(
     except (KeyError, TimeQueryError):
         return None
     return {item.agent_id: item for item in decide(scene, time_us, perturbation, ego)}
+
+
+def _frame_faults(
+    perturbation: PerturbationSpec | None,
+    poses: Mapping[str, object],
+    time_us: int,
+    decisions: dict[str, AgentDecision] | None,
+) -> FrameFaults | None:
+    """The applied delay of every agent in ``poses``: frame time minus the sample time sent.
+
+    A frame that was built without decisions (the ego has no pose at this time) carries
+    current samples only, so every delay is 0.
+    """
+    if perturbation is None:
+        return None
+    delays: dict[str, int] = {}
+    for agent_id in poses:
+        decision = None if decisions is None else decisions.get(agent_id)
+        source = time_us if decision is None else decision.source_time_us
+        delays[agent_id] = time_us - (time_us if source is None else source)
+    return FrameFaults(format_version=perturbation.version, delay_us=delays)
 
 
 def _sensor_time(

@@ -21,8 +21,15 @@ export type RunMeta = {
   sources: Record<string, string>;
   notes?: string;
   provenance?: {
-    perturbation?: Record<string, string | number | boolean | null> | null;
-    /** What the evaluation applied: "none" for a plugin that sends every frame noise-free. Absent: not reported. */
+    /**
+     * The fault spec the run applied. Version 1: eight flat fields. Version 2 adds `format`,
+     * `format_version` and `agents`, an object of per-agent faults (see perturbationSummary).
+     */
+    perturbation?: Record<string, unknown> | null;
+    /**
+     * What the evaluation applied: "none" for a plugin that sends every frame noise-free,
+     * "coperceive-fault-spec" for a run whose frames carry its `perturbation`. Absent: not reported.
+     */
     eval_noise?: string | null;
     /**
      * The checkpoint's own `wild_setting` (allow-listed keys only), recorded, never applied.

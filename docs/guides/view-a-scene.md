@@ -17,6 +17,8 @@ Open one schema 1 scene in the app or in the local page. The screenshot is the s
 
 In the desktop app, open the scene from the library after **Open the demo** or **Open Folder**.
 
+To point someone else, or yourself tomorrow, at the sample you are looking at, use **Export → Copy link**: see [Share a place with a link](links.md).
+
 ## Colours and the chase view
 
 Both changed in v0.1.3.
