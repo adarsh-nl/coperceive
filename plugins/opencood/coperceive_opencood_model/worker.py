@@ -7,7 +7,9 @@ checkpoint archive (hashed here and again by the parent) and the OpenCOOD/torch 
 first ``configure`` extracts the archive into the work directory, reads the checkpoint's own
 ``config.yaml`` and loads the model through the seam in ``engine``; every later ``frame`` is
 built from the protocol's poses and lidar sweeps (``batch``), run through OpenCOOD's own
-inference pipeline, and converted back to schema 1 world boxes (``convert``).
+inference pipeline, and converted back to schema 1 world boxes (``convert``). When the
+parent applies a fault spec, ``faults`` checks that both sides mean the same ego, passes
+each CAV's applied delay on and makes the run report the faults as its evaluation noise.
 
 The models this worker serves are the keys of the manifest beside it: it has no list of its
 own, so registering a model is a manifest entry and nothing else. That manifest is the file
@@ -40,6 +42,7 @@ import opencood_batch as batch
 import opencood_checkpoint as checkpoint
 import opencood_convert as convert
 import opencood_engine as engine
+import opencood_faults as faults
 import opencood_features as features
 
 PROTOCOL = 1
@@ -209,6 +212,8 @@ class Worker:
         self.agents: list[dict[str, str]] = []
         self.sensors: object = []
         self.ego: str | None = None
+        # configure.faults of the current scene: set only when the parent applied a fault spec.
+        self.faults: dict[str, Any] | None = None
         self.engine: engine.OpenCOODEngine | None = None
         self.scene_id: str | None = None
         self.source = "fused"
@@ -293,11 +298,16 @@ class Worker:
         if not self.agents:
             _error(None, "unsupported", "this scene has no agents to fuse")
             return
+        self.ego = None  # a scene refused for its ego or its faults answers no frame
         try:
-            self.ego = _choose_ego(self.agents, str(_option(message, "ego_agent", "") or ""))
+            ego = _choose_ego(self.agents, str(_option(message, "ego_agent", "") or ""))
+            # A fault spec is applied around one ego: the parent's must be this one.
+            self.faults = faults.run_faults(message)
+            faults.check_ego(self.faults, ego)
         except ValueError as exc:
             _error(None, "unsupported", str(exc))
             return
+        self.ego = ego
         sensors: object = message.get("sensors")
         listed = cast("list[object]", sensors) if isinstance(sensors, list) else []
         if not any((_mapping(sensor) or {}).get("modality") == "lidar" for sensor in listed):
@@ -337,9 +347,10 @@ class Worker:
         configured: dict[str, Any] = {
             "type": "configured",
             "scene_id": message.get("scene_id"),
-            # Frames go out with time_delay 0 and an identity spatial correction: no noise is
-            # applied at evaluation. What the checkpoint was trained with is only recorded.
-            "eval_noise": "none",
+            # Without a fault spec, frames go out with time_delay 0 and an identity spatial
+            # correction: "none". With one, the frames carry the parent's faults and the run
+            # says so. What the checkpoint was trained with is only recorded, never applied.
+            "eval_noise": faults.eval_noise(self.faults),
             "trained_with_noise": getattr(self.engine, "trained_with_noise", None),
         }
         timings: dict[str, float] = {}
@@ -407,6 +418,8 @@ class Worker:
             shutil.rmtree(destination, ignore_errors=True)
         self._pending_conversion_s = time.monotonic() - started
         description = self.engine.describe()
+        if "eval_noise" in description:  # the run's, which a fault spec changes
+            description["eval_noise"] = faults.eval_noise(self.faults)
         _log("loaded: " + ", ".join(f"{key}={value}" for key, value in description.items()))
 
     # -- frames --------------------------------------------------------------------------
@@ -464,8 +477,7 @@ class Worker:
             members.append(owners[path])
             return batch.read_points(path, count, layout)
 
-        # point_reader is an unannotated test seam in opencood_batch, so pyright sees it unknown.
-        base_data = batch.build_base_data(  # pyright: ignore[reportUnknownMemberType]
+        base_data = batch.build_base_data(
             agents=self.agents,
             sensors=self.sensors,
             poses=poses,
@@ -474,6 +486,8 @@ class Worker:
             max_cav=self.engine.max_cav,
             preferred_ego=self.ego,
             point_reader=reader,
+            # Each agent's applied delay in OpenCOOD's unit; empty without a fault spec.
+            time_delays=faults.frame_time_delays(message, self.ego),
         )
         if base_data is None:
             return []

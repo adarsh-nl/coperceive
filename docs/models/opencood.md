@@ -84,7 +84,8 @@ the other five).
   options, the archive's MD5 and `provenance.trained_with_noise`; it does **not** record
   the loaded model's name, so a run under the wrong key shows in `plugin.log` only.
 - **Noise.** Every model is evaluated noise-free (`eval_noise: none`,
-  [How the input is built](#how-the-input-is-built)). The manifest's `trained_with_noise`
+  [How the input is built](#how-the-input-is-built)), unless you ask for a fault spec with
+  `--perturb` ([With a fault spec](#with-a-fault-spec)). The manifest's `trained_with_noise`
   repeats the two switches the design note records (`async`, `loc_err`), or `null` where the
   config has no `wild_setting` block; a run's `run.json` records every allow-listed key of
   the checkpoint it loaded, and that record is the one to trust.
@@ -392,7 +393,8 @@ Per frame:
   batch (CAV id `0`) and gets the fused rows; a frame where the ego has no pose or sweep
   yields no boxes rather than boxes attributed to another agent. `--agents` restricts which
   CAVs are sent and can therefore change the default ego; do not pass a subset when
-  reproducing a fused result.
+  reproducing a fused result. The manifest states this rule (`inputs.ego`), and a run with
+  a fault spec leaves exactly this agent untouched.
 - **CAV selection:** the ego plus every CAV within the checkpoint environment's
   `COM_RANGE` (70 m in OpenCOOD `main`), nearest first, infrastructure last, at most the
   checkpoint config's `max_cav` CAVs (`5` in the CoBEVT config).
@@ -406,7 +408,7 @@ priors: `ego_speed = 0.0`, `time_delay = 0.0` and an identity
 `spatial_correction_matrix` (schema 1 stores no speeds or asynchronous delays). Camera
 images are not used at all (the first model is LiDAR-only).
 
-**Evaluation is noise-free.** A checkpoint config's top-level `wild_setting` block (OpenCOOD's
+**Evaluation is noise-free unless you ask for a fault spec.** A checkpoint config's top-level `wild_setting` block (OpenCOOD's
 asynchronous-delay and localisation-noise settings) is read **only to record what the
 checkpoint was trained with**; it is **never applied**. Every frame is sent with
 `time_delay = 0` and the identity `spatial_correction_matrix`, whatever `wild_setting` says,
@@ -421,9 +423,71 @@ unknown**, not "off": the plugin does not fill in upstream defaults. The worker 
 `eval_noise: "none"` and `trained_with_noise` on every `configured` message, and both end up
 in `run.json` `provenance` (see [Evaluate](#evaluate)); the viewer labels a run whose
 checkpoint reports `async: true` and/or `loc_err: true`, for example "noise-free (trained
-with delay + location noise)", and shows no label otherwise. Models that would *need* those
+with delay + location noise)", or "fault spec applied (trained with delay + location
+noise)" for a run [with a fault spec](#with-a-fault-spec), and shows no label otherwise. Models that would *need* those
 priors to be non-trivial (V2X-ViT/Where2comm style) are **not tested**: they run with the
 priors fixed as above.
+
+### With a fault spec
+
+`coperceive model run opencood ... --perturb SPEC` applies coperceive's own fault spec
+([Perturbations](../spec/perturbations.md)) to what the worker is sent. It is not OpenCOOD's
+`wild_setting`, it is never switched on by a checkpoint, and its numbers are not comparable
+with a paper's noisy-setting numbers.
+
+- **What is faulted.** The manifest declares that the worker reads the poses and the LiDAR
+  sweeps of every frame (`inputs.frame_inputs: [poses, points]`). The parent changes exactly
+  those before a frame is sent: a pose is moved or turned, an agent's pose and sweep come
+  from an earlier sample, an agent or its sweep is left out, the points of a sweep are
+  displaced. The worker builds its per-CAV batch from the frame as always, so nothing in
+  OpenCOOD is modified and no OpenCOOD code is copied.
+- **One ego.** The fault spec never touches the ego, and the ego is the one of the
+  [rule above](#how-the-input-is-built): `--option ego_agent`, else the first vehicle. On a
+  V2XSet scene whose first agent is the roadside unit, the ego is still the first vehicle,
+  and the roadside unit is faulted like every other cooperating agent. The parent tells the
+  worker which agent it left untouched; if the worker would use another one, it refuses
+  the scene with a message that names both agents. A scene without a vehicle among the
+  run's agents is refused before the run starts.
+- **Signs.** A faulted pose goes through the same conversion as a clean one, so a scene
+  `+y` offset arrives as `-y` and a `+yaw` offset as `-yaw` in OpenCOOD's left-handed
+  `[x, y, z, roll, yaw, pitch]`. Worked example: a CAV at scene `(10, 5, 0)` with yaw 0 gets
+  `pose_offset_y: 2` (two metres to the left) and `pose_offset_yaw: 10` (counter-clockwise
+  seen from above). The frame carries the scene pose `(10, 7, 0)` with yaw 10°, and
+  OpenCOOD receives `[10, -7, 0, 0, -10, 0]`. With the ego at the origin, a point one metre
+  ahead of that CAV lands at OpenCOOD-ego `(10.9848, -7.1736, 0)`, the mirror image of the
+  scene point `(10.9848, 7.1736, 0)`. A yaw offset turns the pose about the scene's
+  vertical axis, also when the stored pose is tilted: a CAV stored with yaw 30° and pitch
+  20° that gets `pose_offset_yaw: 10` is sent with yaw 40°, pitch 20° and no roll, which
+  OpenCOOD receives as `[10, -5, 0, 0, -40, -20]`, and a point one metre ahead of it lands
+  at OpenCOOD-ego `(10.7198, -5.6040, -0.3420)`. Tests pin both examples through the
+  worker's own conversion functions.
+- **Delay.** For a delayed agent (`latency_frames`, `latency_ms`, a per-agent
+  `time_offset_ms`) the frame carries the earlier pose and sweep, and it says how old they
+  are. The worker passes that on as the CAV's `time_delay`, the per-agent delay input of
+  OpenCOOD's data pipeline, which counts whole data frames of 100 ms: 100 ms is 1, 250 ms
+  is 2, and a remainder below one step is dropped. The ego's is always 0. The unit was read
+  in an OpenCOOD installation at the commit the zoo design note names
+  (`docs/design/opencood-zoo.md` in the repository); whether your checkout uses the same
+  unit is yours to check.
+- **What is not emulated.** The `spatial_correction_matrix` stays the identity and the
+  geometry is always "delayed agent to current ego". A model whose forward pass reads the
+  delay or the correction (V2X-ViT style), or whose config asks for delayed-ego geometry,
+  therefore sees coperceive's latency fault, not the asynchronous setting it was trained
+  with; such models are still **not tested** here. The faulted pose is also what the
+  worker sends as the CAV's own pose, so OpenCOOD's range filter sees the faulted position.
+- **What the run records.** `run.json` `provenance.eval_noise` is `"coperceive-fault-spec"`
+  in place of `"none"`, next to `trained_with_noise` (unchanged) and `perturbation` (the
+  spec). The value is the name of the fault spec format for both versions of the spec; a
+  version 1 spec is recorded as its eight flat fields, without a `format` key of its own.
+  A spec that switches nothing on (the neutral cell of a robustness sweep, or a spec with
+  only a seed) is still a fault spec: its run records the same value, not `"none"`.
+  The predictions panel shows the spec in one line. A faulted run is never labelled
+  "noise-free": for a checkpoint trained with noise the line under the run menu reads
+  "fault spec applied (trained with delay + location noise)", and for a checkpoint trained
+  without noise there is no such line. `plugin.log` says
+  `eval_noise=coperceive-fault-spec` on its `loaded:` line. A later run into the same run
+  folder that is answered from the cache keeps `eval_noise` only when it has the same
+  fault spec as the run that recorded it.
 
 Prediction boxes come back as upstream ego-frame corners. The config's `postprocess.order`
 reorders only the 7-vector form (`hwl` = `[h, w, l]`); the corner form is order-independent
@@ -523,7 +587,8 @@ coperceive eval report opencood-cobevt --root /path/to/staged-scenes \
 The run is a normal predictions run: categories/sources/score note are in `run.json`,
 `provenance` records the plugin, model, manifest hash, checkpoint archive digest and hashed
 file record, environment and timings, plus `eval_noise` (`"none"`: every frame was sent
-noise-free) and `trained_with_noise` (the checkpoint's allow-listed `wild_setting` values,
+noise-free; `"coperceive-fault-spec"`: the run applied a fault spec, recorded beside it as
+`perturbation`) and `trained_with_noise` (the checkpoint's allow-listed `wild_setting` values,
 or `null` when its config has none), as described under
 [How the input is built](#how-the-input-is-built). Predicted category `vehicle` matches the ground-truth
 category the OPV2V/V2XSet adapters write.
@@ -803,5 +868,15 @@ Checked by this repository's tests:
   refuses. They use a stand-in model with the hook interface and need no torch; three tests
   use torch itself and, like the plugin's other torch tests, run where it is installed (the
   CI `test` jobs).
+- `tests/test_opencood_faults.py`, `tests/test_fault_plugin_boundary.py` and
+  `tests/test_fault_boundary_runs.py`: a fault spec across the plugin boundary. The
+  manifest's `frame_inputs` and `ego` declarations; the ego the parent leaves untouched on
+  a scene that lists the roadside unit first, that the manifest's rule and the worker's own
+  choice name the same agent for every way of choosing the run's agents, and the worker's
+  refusal of a different one; the delay of each CAV in whole 100 ms steps, by agent whatever
+  the order of the batch, with none for the ego and none in a run without faults;
+  `eval_noise` of a faulted run; the sign of a `+y` and a `+yaw` offset and the order of
+  rotations through `carla_pose_from_schema` and `x1_to_x2`, with the worked examples
+  above; and one faulted `model run` against `tests/fake_opencood`.
 - **Not checked here** (the [unverified list](#what-is-unverified-until-the-cluster-run)):
   the real OpenCOOD run, the real archive, the real numeric boxes and AP.

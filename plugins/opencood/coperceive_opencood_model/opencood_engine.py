@@ -41,13 +41,16 @@ with ``trust_checkpoint_pickle=true`` and its use is logged.
 
 Priors sent with every frame are the CoBEVT/V2XSet-era defaults, because schema 1 stores no
 speeds or asynchronous delays: ``ego_speed = 0.0``, ``time_delay = 0.0`` and an identity
-``spatial_correction_matrix``. Evaluation is therefore noise-free. The checkpoint config's
+``spatial_correction_matrix``. Evaluation is therefore noise-free, unless the run applies a
+fault spec: the parent then sends faulted poses and sweeps, and the worker sets each CAV's
+``time_delay`` to the delay the parent reports (``opencood_faults``); the correction stays
+the identity. The checkpoint config's
 top-level ``wild_setting`` block (OpenCOOD's asynchronous-delay and localisation-noise
 settings) is read **only to record what the checkpoint was trained with**
 (``trained_with_noise``, reported in ``configured`` and kept in the run's provenance); it is
 never applied. The dataset's own ``__init__`` may copy the block into attributes, but upstream
 uses them only in ``retrieve_base_data`` (delay and localisation noise), which is overridden,
-and every frame is sent with ``time_delay`` 0 and an identity spatial correction. Keys absent
+so the block itself never delays or moves anything. Keys absent
 from the recorded block mean unknown, not "off". Models whose forward pass itself consumes delay or
 spatial correction (V2X-ViT/Where2comm style) are still not tested.
 

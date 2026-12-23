@@ -86,6 +86,32 @@ Each entry of `models`:
 | `raw_agent_roots` | map str → str | no | `{}` | Agent type or agent id → the `{agent_root}` directory under the raw root (Griffin: `{vehicle: vehicle-side, drone: drone-side}`; the Griffin agent ids are `vehicle` and `drone`, `coperceive/adapters/builtin/griffin.yaml`). Required when a template uses `{agent_root}`. |
 | `raw_clock` | map | no | null | `{scale_us: int, offset_us: int}`; `{frame} = (time_us - offset_us) / scale_us`, which must be exact. Required when a template uses `{frame}`. |
 | `other_runs` | bool | no | `false` | The model needs the artefacts named in `depends_on`. |
+| `frame_inputs` | list str | no | not declared | What the model reads from a `frame` message: a list out of `poses`, `points` and `images`. An empty list means the model reads raw files itself and nothing from the frame. See [Frame inputs and faults](#frame-inputs-and-faults). |
+| `ego` | map | no | null | The model's ego rule, `{option: <name>, first_of_type: <agent type>}`; at least one of the two keys. See [Frame inputs and faults](#frame-inputs-and-faults). |
+
+#### Frame inputs and faults
+
+A fault spec ([Perturbations](perturbations.md)) is applied by the parent to the frames it sends: it changes poses, which sample an agent's data comes from, which sensors are left out and the points of a sweep. Two manifest keys say whether that reaches a model and which agent it must leave alone.
+
+`frame_inputs` states what the model reads from a frame.
+
+- **A non-empty list** (the OpenCOOD plugin: `[poses, points]`): a fault reaches the model. For a run with a fault spec the parent adds a `faults` object to `configure` and to every `frame` (§Protocol). A run without one sends exactly the messages it sent before the key existed.
+- **An empty list** (the Griffin plugin): the model reads raw files itself, so a fault would change nothing and the run would record a fault over clean detections. `model run --perturb`, `model run --perturb --slurm` and `robustness sweep` refuse such a model before a scene is read, a child is started or a job script is written. The message names the model and says to run it without a perturbation (no `--perturb`, no robustness sweep) or to choose a model that reads frame inputs.
+- **No key**: the manifest does not say. The run goes on as it did before the key existed, with one line on stderr that starts with `warning:` and names `inputs.frame_inputs`. The child is sent no `faults` object, so a child that rejects keys it does not know is not broken.
+- **The key without a value** (`frame_inputs:` and nothing after it) is an error that names the key: an empty value could mean "nothing" or "not declared", so write `[]` for a model that reads nothing from its frames, or leave the key out.
+
+The check is all or nothing: it does not compare the kinds of fault in a spec with the list. A model that declares only `[poses]` is accepted with a spec that drops or moves a LiDAR sweep, and that part of the spec then has no effect on it.
+
+`ego` states which agent the model treats as the ego, so that the parent never faults that agent.
+
+- `option` names one of the model's options of type `str`. When its effective value is not empty, that agent id is the ego.
+- Otherwise the ego is the first agent of type `first_of_type` among the run's agents of the scene, in scene order. `first_of_type` must be one of `inputs.agents` when that list is given.
+- A rule with `option` alone has no type to fall back on: when the option's value is empty, the ego is the first agent of the run in scene order, as without the key.
+- Without the key, the ego of a fault spec is the first agent of the run in scene order, as it was before the key existed.
+
+The OpenCOOD plugin declares `ego: {option: ego_agent, first_of_type: vehicle}`. For a run with a fault spec the parent works the ego out for every scene before anything starts. It refuses the run, naming the scene and its agents, when the option names an agent that is not one of the run's agents there, or when the scene has no agent of the type. The chosen agent is sent as `configure.faults.ego_agent_id`, and a child that would pick another agent must answer `error` with code `unsupported`.
+
+A manifest that uses either key cannot be loaded by a coperceive version that does not know it, because an unknown key is an error. `spec_version` stays `1`: both keys are optional.
 
 #### Outputs
 
@@ -125,7 +151,7 @@ Optional. It states, for people and for a model chooser, what the model is, so t
 | `dataset` | str | `[a-z0-9_-]+`. The dataset the checkpoint was trained on, named as its built-in adapter is where Coperceive has one (`opv2v`, `v2xset`), so that models and prepared scenes can be matched. |
 | `fusion` | str | `early`, `late` or `intermediate`: where the model combines its agents. |
 | `method` | str | `[a-z0-9_-]+`. The fusion method or model name as the model's own codebase spells it (the OpenCOOD plugin uses the checkpoint config's `model.core_method`, for example `point_pillar_cobevt`). |
-| `eval_noise` | str | `[a-z0-9_-]+`. The noise the plugin applies to its inputs when it evaluates, as its child reports it in `configured.eval_noise` (§Protocol); `none` for noise-free evaluation. |
+| `eval_noise` | str | `[a-z0-9_-]+`. The noise the plugin applies to its inputs when it evaluates, as its child reports it in `configured.eval_noise` (§Protocol) for a run without a fault spec; `none` for noise-free evaluation. |
 | `trained_with_noise` | map or null | What the checkpoint says it was trained with, in the shape of `configured.trained_with_noise`: a flat map of booleans, finite numbers and strings, or `null` when the checkpoint's config states nothing. The key must be written, `null` included. A key left out of the map means "not stated", not "off". |
 
 The model's modalities are not repeated in the block: they are `inputs.modalities`.
@@ -218,11 +244,13 @@ Every message has `type` (str) and `protocol` (int, `1`).
 
 `samples` is the full ordered list of times the parent will request, so a `sequence` model can plan. `raw_root` and `artifacts` are present only when the model declares them. Ground truth is never sent.
 
-One more optional key asks the child to capture something beside its boxes. `"capture": {"features": {"max_bytes": 268435456}}` asks for feature maps and gives the bytes still free in the run's budget ([feature capture](feature-capture.md)). The key is absent unless the run was started with `--capture-features`, and a child that does not know it ignores it.
+One more optional key, `faults`, is present only when the run applies a fault spec and the model declares a non-empty `inputs.frame_inputs`: `"faults": {"format_version": 2, "ego_agent_id": "vehicle"}`. `format_version` is the version of the fault spec (1 or 2). `ego_agent_id` is the agent the parent leaves untouched in this scene (§Frame inputs and faults). A child that treats another agent as its ego must answer `error` with code `unsupported` and say which agent it would use, because the faults would otherwise change its own ego. The spec itself is not sent: the frames already carry its effect.
+
+Another optional key asks the child to capture something beside its boxes. `"capture": {"features": {"max_bytes": 268435456}}` asks for feature maps and gives the bytes still free in the run's budget ([feature capture](feature-capture.md)). The key is absent unless the run was started with `--capture-features`. A child that does not know it and ignores keys it does not know, as both plugins in this repository do, answers as before; a child that rejects keys it does not know refuses the scene, which only a run with that option can cause.
 
 **`configured`** (child): `{"type": "configured", "protocol": 1, "scene_id": "Town03-000"}`, with an optional `timings` map of non-negative seconds the child measured while setting up, e.g. `"timings": {"conversion_s": 98.0, "inference_s": 587.0}`. `conversion_s` is one-off work before the first frame and `inference_s` the model's own time over the whole scene set; a child that sets up scene by scene reports them on the `configured` of the scene that did the work (the parent sums what it receives). A child that measures nothing omits the key (the maintainer, 2026-10-19).
 
-Two more optional keys describe evaluation noise, e.g. `"eval_noise": "none", "trained_with_noise": {"async": true, "async_mode": "sim", "loc_err": true, "xyz_std": 0.2, "ryp_std": 0.2}`. `eval_noise` is a string naming the noise the child applied to its inputs (`"none"`: frames were evaluated noise-free). `trained_with_noise` is `null` or a flat object whose values are booleans, numbers or strings: what the checkpoint says it was trained with (the OpenCOOD plugin copies its config's allow-listed `wild_setting` keys; a key the checkpoint does not carry is absent and means unknown). An **absent** key and **`null`** differ: absent means the child does not report it; `null` means the child reports that the checkpoint states nothing. Any other type for either key is rejected as `bad_message`. A child that reports them sends them on every `configured`; the parent keeps the latest values for the run (§Provenance). The protocol version stays 1.
+Two more optional keys describe evaluation noise, e.g. `"eval_noise": "none", "trained_with_noise": {"async": true, "async_mode": "sim", "loc_err": true, "xyz_std": 0.2, "ryp_std": 0.2}`. `eval_noise` is a string naming the noise in the inputs the child evaluated (`"none"`: frames were evaluated noise-free). A child that was sent `configure.faults` reports the fault spec's format name, `"coperceive-fault-spec"`, in place of `"none"`: the frames it evaluates carry the parent's faults, and the spec itself is in `provenance.perturbation`. `trained_with_noise` is `null` or a flat object whose values are booleans, numbers or strings: what the checkpoint says it was trained with (the OpenCOOD plugin copies its config's allow-listed `wild_setting` keys; a key the checkpoint does not carry is absent and means unknown). An **absent** key and **`null`** differ: absent means the child does not report it; `null` means the child reports that the checkpoint states nothing. Any other type for either key is rejected as `bad_message`. A child that reports them sends them on every `configured`; the parent keeps the latest values for the run (§Provenance). The protocol version stays 1.
 
 A child that was asked to capture answers with a `capture` key, e.g. `"capture": {"features": {"state": "on", "reason": ""}}`. `state` is `on`; `unavailable` (this model cannot be captured, and `reason` says why); `budget` (the byte budget is used up); or `failed`. A `configured` without the key after a request means the plugin does not support capture. Every state but `on` ends capture for the run: the parent stops asking, and the run goes on.
 
@@ -236,6 +264,14 @@ A child that was asked to capture answers with a `capture` key, e.g. `"capture":
 ```
 
 `id` increases by one per frame within a run. `poses` has every agent that has a pose at `time_us` (world from body). `images` lists the sensors of §Inputs that have a recorded file; `points` lists lidar sweeps the parent extracted from the scene's `points.bin` into `inputs/<id>/`. Missing files are omitted, not invented.
+
+A frame of a run with a fault spec, sent to a model that declares a non-empty `inputs.frame_inputs`, has one more key:
+
+```json
+"faults": {"format_version": 2, "agents": {"vehicle": {"delay_us": 0}, "uav": {"delay_us": 200000}}}
+```
+
+`agents` has one entry for every agent in `poses`. `delay_us` is the frame's `time_us` minus the time of the sample whose pose and sensor data were sent for that agent, in microseconds: 0 for the ego and for an agent that is not delayed, and never negative. The poses, images and points of the frame already are the faulted ones; the object only tells the child how old each agent's data is, for a model that takes the delay as an input. An agent that the fault spec removed from the frame has no pose and no entry. No other frame has the key, and such a frame is byte for byte what it was before the key existed.
 
 **`result`** (child):
 
@@ -325,8 +361,9 @@ The parent creates `{work_dir}` and gives it to the child in `configure.work_dir
 | `timings` | map | Measured by this invocation: `staging_s`, the rsync wall time the Slurm job measured and passed as `--staging-seconds` (the parent owns staging; 0 outside a Slurm job); `conversion_s` and `inference_s`, as the child reported them in `configured` (absent when it reported none); `per_sample_s`, **inference only**: `inference_s` over the frames the child answered (a child that reports nothing gets the whole wall time over its frames, and the emitter ignores such a run); `wall_s`. The Slurm emitter of the next run of the same plugin and model reads `staging_s + conversion_s + per_sample_s × samples` from the newest run that has `inference_s`, in place of the manifest's estimates, and never the whole worker time over the samples (the maintainer, 2026-10-19). |
 | `dependencies` | map | `{<model>: {<artifact>: <path>}}` for every `depends_on` entry that was used; `{}` otherwise. |
 | `slurm_job_id` | str or null | `$SLURM_JOB_ID` when set. |
-| `eval_noise` | str | Only when the child reported `eval_noise` in `configured`: the latest value it reported. Absent otherwise. |
-| `trained_with_noise` | object or null | Only when the child reported `trained_with_noise` in `configured`: the latest value it reported, `null` included. Absent otherwise; never filled in for a child that did not report it. A rerun served entirely from the cache keeps both keys from the stored `provenance` when the stored checkpoint digest still verifies. |
+| `eval_noise` | str | Only when the child reported `eval_noise` in `configured`: the latest value it reported (`"none"`, or `"coperceive-fault-spec"` from a child that was told the run applies a fault spec). Absent otherwise. |
+| `perturbation` | object | Only for a run with a fault spec: the recorded spec ([Perturbations](perturbations.md)). |
+| `trained_with_noise` | object or null | Only when the child reported `trained_with_noise` in `configured`: the latest value it reported, `null` included. Absent otherwise; never filled in for a child that did not report it. A rerun served entirely from the cache keeps both keys from the stored `provenance` when the stored checkpoint digest still verifies; `eval_noise` is kept only when the stored run also recorded the same `perturbation` as this one (both none, or equal objects), because it describes the frames of a run and not the checkpoint. Otherwise `eval_noise` is absent. |
 | `plugin_python` | str | Only when the run was given `--plugin-python`: that interpreter path, exactly as given. Absent otherwise; the interpreter then came from the manifest's `environment`. |
 | `feature_capture` | object | Only for a run that asked for feature capture, or whose folder still holds a scene listed by an earlier invocation that did: `status` (`complete`, `partial` or `unavailable`), `reason`, the byte budget, the bytes and frames stored, and one entry per scene with its index, size, SHA-256, `status` and `reason` ([feature capture](feature-capture.md)). It covers the whole run folder, not one invocation. Absent otherwise. It never changes the run's own `status`. |
 

@@ -1,0 +1,273 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://coperceive.dev/spec/box-comparison.schema.json",
+  "title": "coperceive box comparison",
+  "description": "Version 1 comparison of two evaluated runs on one scene, box by box. Run a is the first run named and run b the second. Statuses are the stored ones of each run's own evaluation at its operating point; nothing is matched again. Every key is always present; an absent value is null.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format", "format_version", "scene_id", "runs", "thresholds", "protocol", "notes",
+    "distance_source", "distance_edges_m", "visibility_edges", "outputs", "outputs_only_in"
+  ],
+  "properties": {
+    "format": {"type": "string", "const": "coperceive-box-comparison"},
+    "format_version": {"type": "integer", "const": 1},
+    "scene_id": {"type": "string", "minLength": 1},
+    "runs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["a", "b"],
+      "properties": {"a": {"$ref": "#/$defs/run"}, "b": {"$ref": "#/$defs/run"}}
+    },
+    "thresholds": {
+      "description": "The threshold list both evaluations share, in config order.",
+      "type": "array",
+      "items": {"type": "number"}
+    },
+    "protocol": {
+      "description": "How both runs were scored: the protocol object of compare.json (docs/eval-spec.md A.12).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "legacy", "criterion", "iou", "ranking_scope", "gt_scope", "comm_range_m"],
+      "properties": {
+        "label": {"type": "string"},
+        "legacy": {"type": "boolean"},
+        "criterion": {"type": "string", "enum": ["iou_bev", "centre"]},
+        "iou": {"type": ["string", "null"], "enum": ["bev", null]},
+        "ranking_scope": {"type": "string", "enum": ["per_frame", "pooled"]},
+        "gt_scope": {"type": "string", "enum": ["connected_union", "ego_only"]},
+        "comm_range_m": {"type": ["number", "null"]}
+      }
+    },
+    "notes": {
+      "description": "Lines a reader must see with the numbers, in this order: for a run that stopped early, the '<run>: partial: N of M scenes' line of eval compare; a note that names every config key on which the two evaluations differ; a warning when they record different evaluation presets; a note when only one of the two runs has outcomes.json, because the distance split is then lopsided.",
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "distance_source": {
+      "description": "outcomes: both runs had outcomes.json. unavailable: at least one was read from the match table alone, which records no distance.",
+      "type": "string",
+      "enum": ["outcomes", "unavailable"]
+    },
+    "distance_edges_m": {"type": "array", "items": {"type": "number", "minimum": 0}},
+    "visibility_edges": {"type": "array", "items": {"type": "number"}},
+    "outputs": {
+      "description": "One entry per (agent_id, source) both runs have, sorted by agent_id, then source.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/output"}
+    },
+    "outputs_only_in": {
+      "description": "Outputs one run has and the other lacks. They are named here and not compared.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["a", "b"],
+      "properties": {
+        "a": {"type": "array", "items": {"$ref": "#/$defs/outputRef"}},
+        "b": {"type": "array", "items": {"$ref": "#/$defs/outputRef"}}
+      }
+    }
+  },
+  "$defs": {
+    "count": {"type": "integer", "minimum": 0},
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "preset", "display_threshold", "score_threshold", "records"],
+      "properties": {
+        "run_id": {"type": "string", "minLength": 1},
+        "preset": {
+          "description": "The evaluation preset the scene's metrics.json records, or null.",
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["id", "sha256"],
+          "properties": {"id": {"type": "string"}, "sha256": {"type": "string"}}
+        },
+        "display_threshold": {"type": ["number", "null"]},
+        "score_threshold": {"type": ["number", "null"]},
+        "records": {
+          "description": "Where this run's statuses were read: outcomes.json, or the match table alone.",
+          "type": "string",
+          "enum": ["outcomes", "matches"]
+        }
+      }
+    },
+    "outputRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent_id", "source"],
+      "properties": {"agent_id": {"type": "string"}, "source": {"type": "string"}}
+    },
+    "differences": {
+      "description": "Ground-truth boxes per difference class. both: tp in a and in b. only_a: tp in a, miss in b. only_b: miss in a, tp in b. neither: miss in both. excluded: ignored in, or absent from, at least one run.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["both", "only_a", "only_b", "neither", "excluded"],
+      "properties": {
+        "both": {"$ref": "#/$defs/count"},
+        "only_a": {"$ref": "#/$defs/count"},
+        "only_b": {"$ref": "#/$defs/count"},
+        "neither": {"$ref": "#/$defs/count"},
+        "excluded": {"$ref": "#/$defs/count"}
+      }
+    },
+    "runCounts": {
+      "description": "One run's operating-point counts. tp, miss and ignored_gt count ground-truth boxes; fp, ignored_predictions and below_threshold count predictions. A true positive is counted once, as tp.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tp", "fp", "miss", "ignored_gt", "ignored_predictions", "below_threshold"],
+      "properties": {
+        "tp": {"$ref": "#/$defs/count"},
+        "fp": {"$ref": "#/$defs/count"},
+        "miss": {"$ref": "#/$defs/count"},
+        "ignored_gt": {"$ref": "#/$defs/count"},
+        "ignored_predictions": {"$ref": "#/$defs/count"},
+        "below_threshold": {"$ref": "#/$defs/count"}
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["differences", "a", "b"],
+      "properties": {
+        "differences": {"$ref": "#/$defs/differences"},
+        "a": {"$ref": "#/$defs/runCounts"},
+        "b": {"$ref": "#/$defs/runCounts"}
+      }
+    },
+    "gtStatus": {
+      "description": "tp, miss and ignored are the statuses of matches.parquet. absent: this run's evaluation of the scene holds no such ground-truth row.",
+      "type": "string",
+      "enum": ["tp", "miss", "ignored", "absent"]
+    },
+    "groundTruth": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key", "row", "track_id", "category", "distance_m", "distance_bin",
+        "visibility", "occlusion", "a", "b", "difference"
+      ],
+      "properties": {
+        "key": {"description": "gt:<scene_id>:<agent_id>:<time_us>:<annotation row>, the same in every run.", "type": "string"},
+        "row": {"description": "The annotation row, as in matches.parquet.", "$ref": "#/$defs/count"},
+        "track_id": {"type": ["string", "null"]},
+        "category": {"type": "string"},
+        "distance_m": {"type": ["number", "null"]},
+        "distance_bin": {"type": "string"},
+        "visibility": {"type": ["number", "null"]},
+        "occlusion": {"type": "string"},
+        "a": {"$ref": "#/$defs/gtStatus"},
+        "b": {"$ref": "#/$defs/gtStatus"},
+        "difference": {"type": "string", "enum": ["both", "only_a", "only_b", "neither", "excluded"]}
+      }
+    },
+    "prediction": {
+      "description": "A true or false positive of one run. Ignored predictions and those under the score threshold are counted in the frame's counts and not listed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["row", "category", "score", "status", "gt_row"],
+      "properties": {
+        "row": {"description": "The boxes.parquet row of that run.", "$ref": "#/$defs/count"},
+        "category": {"type": "string"},
+        "score": {"type": ["number", "null"]},
+        "status": {"type": "string", "enum": ["tp", "fp"]},
+        "gt_row": {"description": "The ground-truth row a tp was paired with; null for an fp.", "type": ["integer", "null"]}
+      }
+    },
+    "frame": {
+      "description": "One output at one time. A time with no ground truth and no prediction in either run has no entry.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["time_us", "ground_truth", "predictions", "counts"],
+      "properties": {
+        "time_us": {"type": "integer"},
+        "ground_truth": {"type": "array", "items": {"$ref": "#/$defs/groundTruth"}},
+        "predictions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["a", "b"],
+          "properties": {
+            "a": {"type": "array", "items": {"$ref": "#/$defs/prediction"}},
+            "b": {"type": "array", "items": {"$ref": "#/$defs/prediction"}}
+          }
+        },
+        "counts": {"$ref": "#/$defs/counts"}
+      }
+    },
+    "apClass": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ap", "n_objects", "note"],
+      "properties": {
+        "ap": {"type": ["number", "null"]},
+        "n_objects": {"$ref": "#/$defs/count"},
+        "note": {"type": ["string", "null"]}
+      }
+    },
+    "apCell": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mean", "n_objects", "note", "by_class"],
+      "properties": {
+        "mean": {"type": ["number", "null"]},
+        "n_objects": {"$ref": "#/$defs/count"},
+        "note": {"type": ["string", "null"]},
+        "by_class": {"type": "object", "additionalProperties": {"$ref": "#/$defs/apClass"}}
+      }
+    },
+    "binRun": {
+      "description": "One run's AP in the bin, per threshold key, exactly as eval compare --by computes it. A bin with no ground truth has note \"no objects\" and a null AP, never 0.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["n_objects", "ap"],
+      "properties": {
+        "n_objects": {"$ref": "#/$defs/count"},
+        "ap": {"type": "object", "additionalProperties": {"$ref": "#/$defs/apCell"}}
+      }
+    },
+    "delta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mean", "by_class"],
+      "properties": {
+        "mean": {"type": ["number", "null"]},
+        "by_class": {"type": "object", "additionalProperties": {"type": ["number", "null"]}}
+      }
+    },
+    "bin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bin", "runs", "delta_b_minus_a", "differences"],
+      "properties": {
+        "bin": {"type": "string"},
+        "runs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["a", "b"],
+          "properties": {"a": {"$ref": "#/$defs/binRun"}, "b": {"$ref": "#/$defs/binRun"}}
+        },
+        "delta_b_minus_a": {"type": "object", "additionalProperties": {"$ref": "#/$defs/delta"}},
+        "differences": {"$ref": "#/$defs/differences"}
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent_id", "source", "frames", "totals", "breakdowns"],
+      "properties": {
+        "agent_id": {"type": "string"},
+        "source": {"type": "string"},
+        "frames": {"description": "Sorted by time_us.", "type": "array", "items": {"$ref": "#/$defs/frame"}},
+        "totals": {"description": "The sums of the frames' counts.", "$ref": "#/$defs/counts"},
+        "breakdowns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["distance", "occlusion"],
+          "properties": {
+            "distance": {"type": "array", "items": {"$ref": "#/$defs/bin"}},
+            "occlusion": {"type": "array", "items": {"$ref": "#/$defs/bin"}}
+          }
+        }
+      }
+    }
+  }
+}

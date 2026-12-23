@@ -45,6 +45,7 @@ from coperceive.models.capture import (
     discard_scene,
     is_feature_name,
 )
+from coperceive.models.faults import FaultRefused, check_fault_target, fault_ego
 from coperceive.models.inputs import InputFile, build_frame, remove_inputs, sensor_json
 from coperceive.models.protocol import (
     AgentRef,
@@ -54,6 +55,7 @@ from coperceive.models.protocol import (
     Message,
     Progress,
     Result,
+    RunFaults,
     to_prediction_box,
 )
 from coperceive.models.runner import (
@@ -336,25 +338,36 @@ def _check_fault_agents(
     spec: ModelSpec,
     options: RunOptions,
     run_dir: Path,
+    effective: Mapping[str, object],
 ) -> None:
-    """Refuse a per-agent fault block that a scene of this run cannot honour.
+    """Refuse a fault spec that a scene of this run cannot honour.
 
     Called before anything is written or started, for every selected scene that will run,
-    so a wrong agent or sensor id never leaves a run with some scenes done. The scenes are
-    read without their sweeps.
+    so a wrong agent or sensor id, or a scene without an ego for the model, never leaves a
+    run with some scenes done. The scenes are read without their sweeps. A spec without
+    per-agent faults on a model without an ego rule cannot be refused, so nothing is read.
     """
     perturbation = options.perturbation
-    if perturbation is None or not perturbation.agents:
+    if perturbation is None or (not perturbation.agents and spec.inputs.ego is None):
         return
     for scene_id in selected:
         if (run_dir / scene_id / BOXES_FILE).is_file() and not options.force:
             continue
         scene = read_scene(directories[scene_id], points=False)
         agent_ids = select_agents(scene, spec, options.agent_ids)
-        if agent_ids or scene.agents:
-            # The ego rule of the run itself: the first selected agent, else the scene's first.
-            ego = agent_ids[0] if agent_ids else scene.agents[0].agent_id
+        # The one ego rule of a faulted run (coperceive.models.faults.fault_ego).
+        ego = _fault_ego(scene, spec, agent_ids, effective)
+        if ego is not None:
             check_agents(scene, perturbation, ego)
+
+
+def _fault_ego(
+    scene: Scene, spec: ModelSpec, agent_ids: Sequence[str], effective: Mapping[str, object]
+) -> str | None:
+    try:
+        return fault_ego(scene, spec, agent_ids, effective)
+    except FaultRefused as exc:
+        raise BatchError(str(exc)) from None
 
 
 def select_agents(
@@ -480,6 +493,13 @@ def run_batch(
             "capture uses in the work directory. Run it without --capture-features, or rename "
             "the artefact in the plugin's manifest."
         )
+    if options.perturbation is not None:
+        try:
+            # Before anything is written or any child starts. The warning for a manifest
+            # that does not declare its frame inputs is the caller's to print, once.
+            check_fault_target(manifest, spec)
+        except FaultRefused as exc:
+            raise BatchError(str(exc)) from None
     effective = check_options(spec, options.options)
     declared_checkpoint = require_checkpoint(spec, effective)
     source = _source(spec, options.source)
@@ -527,7 +547,7 @@ def run_batch(
         if scene_id not in directories:
             raise BatchError(f"no scene directory {scene_id!r} under {scenes_root}")
 
-    _check_fault_agents(directories, selected, spec, options, out_root / run_id)
+    _check_fault_agents(directories, selected, spec, options, out_root / run_id, effective)
     if options.perturbation is not None:
         _write_perturbation(out_root / run_id, options.perturbation)
         _write_perturbation(work_dir / "inputs", options.perturbation)
@@ -551,7 +571,7 @@ def run_batch(
     noise: dict[str, object] = {}
     if cache is not None and options.cache:
         checkpoint, environment = _verified_environment(stored)
-        noise = _restored_noise(stored, checkpoint)
+        noise = _restored_noise(stored, checkpoint, options.perturbation)
     git_commit: str | None = None
     next_frame_id = 1
     device = "cuda:0" if env.get("CUDA_VISIBLE_DEVICES") else "cpu"
@@ -615,12 +635,15 @@ def run_batch(
                 discard_scene(out_root / run_id, scene_id)
             scene = read_scene(directories[scene_id])
             agent_ids = select_agents(scene, spec, options.agent_ids)
+            ego: str | None = None
+            if options.perturbation is not None:
+                ego = _fault_ego(scene, spec, agent_ids, effective)
             if options.perturbation is not None and agent_ids:
                 export_perturbed_inputs(
                     scene,
                     options.perturbation,
                     out_root / run_id / "perturbed" / scene_id,
-                    ego_agent_id=agent_ids[0],
+                    ego_agent_id=ego,
                 )
             hit = lookup(scene)
             if hit is None and child is None:
@@ -687,6 +710,7 @@ def run_batch(
                     artifacts=dependencies,
                     out=run,
                     capture=features,
+                    fault_ego_id=ego,
                 )
             except _SceneFailed as exc:
                 if features is not None:
@@ -955,10 +979,18 @@ def _verified_environment(
 
 
 def _restored_noise(
-    provenance: Mapping[str, object] | None, checkpoint: CheckpointInfo | None
+    provenance: Mapping[str, object] | None,
+    checkpoint: CheckpointInfo | None,
+    perturbation: PerturbationSpec | None,
 ) -> dict[str, object]:
     """``eval_noise`` and ``trained_with_noise`` from the stored run, only while the
-    checkpoint on disk still hashes to the digest that run recorded; never invented."""
+    checkpoint on disk still hashes to the digest that run recorded; never invented.
+
+    ``eval_noise`` describes the frames of a run, so it is kept only when the stored run
+    recorded the same fault spec as this one (both none, or equal objects): a clean run
+    never inherits the report of a faulted one, nor the other way round.
+    ``trained_with_noise`` belongs to the checkpoint alone.
+    """
     if provenance is None or checkpoint is None:
         return {}
     previous = provenance.get("checkpoint")
@@ -968,7 +1000,8 @@ def _restored_noise(
         return {}
     out: dict[str, object] = {}
     eval_noise = provenance.get("eval_noise")
-    if isinstance(eval_noise, str):
+    recorded = None if perturbation is None else perturbation.to_json()
+    if isinstance(eval_noise, str) and provenance.get("perturbation") == recorded:
         out["eval_noise"] = eval_noise
     if "trained_with_noise" in provenance:
         trained = provenance["trained_with_noise"]
@@ -1051,10 +1084,17 @@ def _run_scene(
     artifacts: Mapping[str, Mapping[str, str]],
     out: _SceneRun,
     capture: FeatureStore | None = None,
+    fault_ego_id: str | None = None,
 ) -> None:
     by_id = {agent.agent_id: agent for agent in scene.agents}
     requested = set(agent_ids)
     samples = pose_times(scene)
+    perturbation = options.perturbation
+    # The child is told about the faults only when its manifest declares frame inputs, so
+    # a child that rejects keys it does not know never sees a new one.
+    run_faults: RunFaults | None = None
+    if perturbation is not None and fault_ego_id is not None and spec.inputs.frame_inputs:
+        run_faults = RunFaults(format_version=perturbation.version, ego_agent_id=fault_ego_id)
     configure = Configure(
         model=spec.key,
         scene_id=scene.scene_id,
@@ -1069,6 +1109,7 @@ def _run_scene(
         sensors=tuple(sensor_json(s) for s in scene.sensors if s.agent_id in requested),
         samples=tuple(samples),
         capture=capture.request() if capture is not None else None,
+        faults=run_faults,
     )
     if capture is not None:
         capture.begin_scene(scene.scene_id)
@@ -1100,8 +1141,9 @@ def _run_scene(
             work_dir=work_dir,
             media_roots=options.media_roots,
             raw_root=options.raw_root,
-            perturbation=options.perturbation,
-            ego_agent_id=agent_ids[0] if agent_ids else None,
+            perturbation=perturbation,
+            ego_agent_id=fault_ego_id or (agent_ids[0] if agent_ids else None),
+            report_faults=run_faults is not None,
         )
         if not any(agent in frame.poses for agent in requested):
             remove_inputs(work_dir, frame_id)

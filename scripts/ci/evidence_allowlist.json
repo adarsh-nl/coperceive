@@ -1,0 +1,45 @@
+{
+  "max_file_bytes": 52428800,
+  "allowed_extensions": [
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".mp4",
+    ".webm",
+    ".json",
+    ".txt",
+    ".log",
+    ".table",
+    ".stdout",
+    ".stderr",
+    ".csv",
+    ".md"
+  ],
+  "denied_filename_globs": [
+    "*token*",
+    "*.key",
+    "*.pem",
+    "*.sig",
+    "*.p12",
+    "*.pfx",
+    "id_rsa*",
+    "id_ed25519*",
+    "*secret*",
+    "*credential*",
+    "*session*",
+    "*marker*.txt",
+    "ctrl_info*",
+    "ctrl*.txt",
+    "state*.json",
+    "servers*.json",
+    "profiles*.json",
+    ".env*"
+  ],
+  "build_artifact_upload_allowlist": [
+    "coperceive-desktop-linux-deb",
+    "coperceive-desktop-linux-appimage",
+    "coperceive-desktop-windows-x86_64",
+    "coperceive-desktop-macos-arm64"
+  ]
+}

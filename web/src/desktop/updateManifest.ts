@@ -52,3 +52,65 @@ export function parseUpdateManifest(
       : undefined;
   return { version, notes, url, signature };
 }
+
+export type SafeNoteSegment =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "link"; readonly label: string; readonly href: string };
+
+const ALLOWED_NOTES_URL_PREFIX = "https://github.com/adarsh-nl/coperceive/";
+
+/** Only allow https://github.com/adarsh-nl/coperceive/... URLs in release notes (G19 R2). */
+export function isAllowedNotesUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return (
+      parsed.protocol === "https:" &&
+      parsed.hostname === "github.com" &&
+      parsed.href.startsWith(ALLOWED_NOTES_URL_PREFIX)
+    );
+  } catch {
+    return false;
+  }
+}
+
+const NOTE_LINK_PATTERN = /\[([^\]]+)\]\(([^)\s]+)\)|(https:\/\/github\.com\/adarsh-nl\/coperceive\/[^\s)]+)/g;
+
+/**
+ * Split release-notes text into inert plain-text spans and verified
+ * `https://github.com/adarsh-nl/coperceive/...` links. Never interprets HTML
+ * and leaves `javascript:`, `data:`, or external URLs as inert plain text.
+ */
+export function parseSafeNoteSegments(notes: string): SafeNoteSegment[] {
+  const segments: SafeNoteSegment[] = [];
+  let cursor = 0;
+  for (const match of notes.matchAll(NOTE_LINK_PATTERN)) {
+    const index = match.index ?? 0;
+    if (index > cursor) {
+      segments.push({ kind: "text", text: notes.slice(cursor, index) });
+    }
+    const mdLabel = match[1];
+    const mdHref = match[2];
+    const bareHref = match[3];
+    if (mdLabel !== undefined && mdHref !== undefined) {
+      if (isAllowedNotesUrl(mdHref)) {
+        segments.push({ kind: "link", label: mdLabel, href: mdHref });
+      } else {
+        segments.push({ kind: "text", text: match[0] });
+      }
+    } else if (bareHref !== undefined) {
+      const trimmed = bareHref.replace(/[.,;:!?]+$/, "");
+      const trailing = bareHref.slice(trimmed.length);
+      if (isAllowedNotesUrl(trimmed)) {
+        segments.push({ kind: "link", label: trimmed, href: trimmed });
+        if (trailing) segments.push({ kind: "text", text: trailing });
+      } else {
+        segments.push({ kind: "text", text: match[0] });
+      }
+    }
+    cursor = index + match[0].length;
+  }
+  if (cursor < notes.length) {
+    segments.push({ kind: "text", text: notes.slice(cursor) });
+  }
+  return segments;
+}
