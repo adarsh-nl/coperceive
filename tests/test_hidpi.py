@@ -63,10 +63,22 @@ def test_app_icons_contain_all_os_hidpi_sizes() -> None:
         assert required_chunk in chunks, f"icon.icns missing Retina chunk {required_chunk}"
 
 
+def _bundle_dir() -> Path | None:
+    """``COPERCEIVE_WEB_DIST`` when set (and it must hold a build), else the packaged page."""
+    wanted = os.environ.get("COPERCEIVE_WEB_DIST")
+    if wanted:
+        chosen = Path(wanted).expanduser()
+        if not (chosen / "index.html").is_file():
+            pytest.fail(f"COPERCEIVE_WEB_DIST={wanted} has no index.html")
+        return chosen
+    return STATIC_DIR if (STATIC_DIR / "index.html").is_file() else None
+
+
 def test_viewer_renders_crisp_at_dpr_2_synthetic_scene(tmp_path: Path) -> None:
     """Launch viewer on synthetic scene at DPR 2 and verify 2x canvas buffer + 2x PNG screenshot."""
     required = os.environ.get("COPERCEIVE_E2E_REQUIRED") == "1"
-    if not (STATIC_DIR / "index.html").is_file():
+    bundle_dir = _bundle_dir()
+    if bundle_dir is None:
         if required:
             pytest.fail(f"Web bundle not built at {STATIC_DIR}")
         pytest.skip("Web bundle not built")
@@ -94,7 +106,7 @@ def test_viewer_renders_crisp_at_dpr_2_synthetic_scene(tmp_path: Path) -> None:
             "--root",
             str(FIXTURE_ROOT),
             "--static",
-            str(STATIC_DIR),
+            str(bundle_dir),
             "--port",
             "0",
             "--port-file",
