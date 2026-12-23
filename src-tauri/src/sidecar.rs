@@ -47,6 +47,7 @@ pub fn register_process_exit_cleaner() {
 #[derive(Debug)]
 pub struct SidecarSession {
     child: Child,
+    _job_guard: Option<crate::platform::SidecarJobGuard>,
     /// The port of the socket the server holds, as the server reported it. `None` until
     /// `wait_until_healthy` has read the report: the app never picks the port.
     port: Option<u16>,
@@ -156,11 +157,20 @@ impl SidecarSession {
             cmd.arg("--allow-origin").arg(origin);
         }
         cmd.args(extra_args);
+        crate::platform::configure_sidecar_parent_death(&mut cmd);
 
         let child = cmd
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(err_file))
             .spawn()?;
+
+        let job_guard = match crate::platform::attach_sidecar_to_job(&child) {
+            Ok(guard) => Some(guard),
+            Err(err) => {
+                eprintln!("[sidecar] warning: failed to attach job object: {err}");
+                None
+            }
+        };
 
         register_process_exit_cleaner();
         let pid = child.id() as i32;
@@ -168,6 +178,7 @@ impl SidecarSession {
 
         Ok(Self {
             child,
+            _job_guard: job_guard,
             port: None,
             token,
             token_path,

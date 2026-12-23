@@ -89,6 +89,24 @@ pub fn resume_process(pid: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// No-op on macOS: parent-death teardown is enforced by the piped stdin EOF watchdog.
+#[derive(Debug)]
+pub struct SidecarJobGuard;
+
+/// Configures the sidecar `Command` on macOS to watch stdin for EOF.
+///
+/// The desktop app keeps the write end of `child.stdin` open inside `SidecarSession`.
+/// If the app exits, crashes, or is hard-killed (`SIGKILL`), the kernel closes the pipe
+/// immediately, the sidecar's watchdog thread reads EOF, and the sidecar exits cleanly.
+pub fn configure_sidecar_parent_death(cmd: &mut std::process::Command) {
+    cmd.arg("--exit-on-stdin-eof");
+    cmd.stdin(std::process::Stdio::piped());
+}
+
+pub fn attach_sidecar_to_job(_child: &std::process::Child) -> std::io::Result<SidecarJobGuard> {
+    Ok(SidecarJobGuard)
+}
+
 pub fn get_log_dir() -> PathBuf {
     if let Some(home) = std::env::var_os("HOME") {
         PathBuf::from(home).join("Library/Logs/Coperceive")
