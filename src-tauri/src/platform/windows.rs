@@ -342,6 +342,26 @@ pub fn protect_file_current_user(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Restricts directory ACLs to the current user only with inheritance enabled (`(OI)(CI)(F)`),
+/// so freshly created temporary files inside the directory inherit the current-user-only ACL
+/// automatically and preserve it across atomic `fs::rename`.
+pub fn protect_dir_current_user(dir: &Path) -> Result<(), String> {
+    let username = std::env::var("USERNAME").unwrap_or_else(|_| "%USERNAME%".to_string());
+    let grant = format!("{username}:(OI)(CI)(F)");
+    let output = icacls_command()
+        .arg(dir)
+        .arg("/inheritance:r")
+        .arg("/grant:r")
+        .arg(&grant)
+        .output()
+        .map_err(|e| format!("Failed to run icacls: {e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("icacls failed: {err}"));
+    }
+    Ok(())
+}
+
 /// Verifies that the file ACLs do not grant read access to Everyone or Authenticated Users.
 pub fn verify_file_current_user(path: &Path) -> Result<(), String> {
     let output = icacls_command()

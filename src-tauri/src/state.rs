@@ -7,7 +7,11 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 #[cfg(unix)]
@@ -1023,11 +1027,515 @@ pub fn validate_dataset_root(path: &Path) -> Result<(), String> {
     ))
 }
 
-/// Loads persistent application state from the default state path.
+/// Coalescing window for fire-and-forget state writes (at most 1 write per 500 ms).
+pub const COALESCE_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Maximum time an error-returning command waits for a checked state save.
+pub const CHECKED_SAVE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Maximum time a quit path waits for the final synchronous state flush.
+pub const EXIT_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+static DEFAULT_WRITER: OnceLock<StateWriter> = OnceLock::new();
+
+fn default_writer() -> &'static StateWriter {
+    DEFAULT_WRITER.get_or_init(|| StateWriter::new(get_state_file_path(), COALESCE_INTERVAL))
+}
+
+/// Removes stale `state.json.tmp.*` files left behind by a prior crash between
+/// temporary write and atomic rename. Never follows symlinks or removes directories.
+pub fn cleanup_stale_temp_files(state_path: &Path) -> usize {
+    let Some(parent) = state_path.parent() else {
+        return 0;
+    };
+    let Some(file_name) = state_path.file_name().and_then(|n| n.to_str()) else {
+        return 0;
+    };
+    let prefix = format!("{file_name}.tmp.");
+    let Ok(entries) = fs::read_dir(parent) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with(&prefix) {
+            continue;
+        }
+        let path = entry.path();
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_file() && fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    if removed > 0 {
+        eprintln!("[state] cleaned up {removed} stale temporary state file(s)");
+    }
+    removed
+}
+
+fn write_state_atomic_inner(
+    state: &AppPersistentState,
+    path: &Path,
+    dir_acl_verified: &AtomicBool,
+    icacls_calls: &AtomicUsize,
+    crash_before_rename: Option<&AtomicBool>,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.exists() {
+            fs::create_dir_all(parent).map_err(|e| {
+                format!("Failed to create state directory {}: {}", parent.display(), e)
+            })?;
+            #[cfg(unix)]
+            {
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            if !dir_acl_verified.load(Ordering::Acquire) {
+                icacls_calls.fetch_add(1, Ordering::Relaxed);
+                match crate::platform::protect_dir_current_user(parent) {
+                    Ok(()) => {
+                        dir_acl_verified.store(true, Ordering::Release);
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "[state] warning: failed to protect state directory {}: {err}",
+                            parent.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = icacls_calls;
+
+    let serialized = serde_json::to_string_pretty(state)
+        .map_err(|e| format!("Failed to serialize application state: {}", e))?;
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("state.json");
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+
+    {
+        let mut opts = fs::OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+
+        let mut file = opts.open(&tmp_path).map_err(|e| {
+            format!(
+                "Failed to open temporary state file {}: {}",
+                tmp_path.display(),
+                e
+            )
+        })?;
+
+        #[cfg(unix)]
+        {
+            let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+        }
+
+        if let Err(e) = file
+            .write_all(serialized.as_bytes())
+            .and_then(|()| file.flush())
+            .and_then(|()| file.sync_all())
+        {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed to write temporary state file: {e}"));
+        }
+    }
+
+    if let Some(flag) = crash_before_rename {
+        if flag.load(Ordering::SeqCst) {
+            return Err("simulated crash before rename".to_string());
+        }
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Failed to rename state file {} -> {}: {}",
+            tmp_path.display(),
+            path.display(),
+            e
+        ));
+    }
+
+    Ok(())
+}
+
+struct WriterInner {
+    cached: Option<AppPersistentState>,
+    pending: Option<AppPersistentState>,
+    first_pending_at: Option<Instant>,
+    waiters: Vec<mpsc::SyncSender<Result<(), String>>>,
+    immediate: bool,
+    wait_for_new_request: bool,
+    shutdown: bool,
+}
+
+/// Single background state writer that coalesces fire-and-forget writes,
+/// serializes full-state snapshots, performs atomic temp-file + rename writes,
+/// and flushes synchronously on quit within a bounded timeout.
+pub struct StateWriter {
+    path: PathBuf,
+    inner: Arc<(Mutex<WriterInner>, Condvar)>,
+    write_count: Arc<AtomicUsize>,
+    icacls_calls: Arc<AtomicUsize>,
+    crash_before_rename: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StateWriter {
+    pub fn new(path: PathBuf, coalesce_interval: Duration) -> Self {
+        let _ = cleanup_stale_temp_files(&path);
+        let inner = Arc::new((
+            Mutex::new(WriterInner {
+                cached: None,
+                pending: None,
+                first_pending_at: None,
+                waiters: Vec::new(),
+                immediate: false,
+                wait_for_new_request: false,
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        let write_count = Arc::new(AtomicUsize::new(0));
+        let icacls_calls = Arc::new(AtomicUsize::new(0));
+        let crash_before_rename = Arc::new(AtomicBool::new(false));
+
+        let inner_bg = Arc::clone(&inner);
+        let path_bg = path.clone();
+        let write_count_bg = Arc::clone(&write_count);
+        let icacls_bg = Arc::clone(&icacls_calls);
+        let crash_bg = Arc::clone(&crash_before_rename);
+
+        let worker = std::thread::Builder::new()
+            .name("state-writer".to_string())
+            .spawn(move || {
+                let mut last_write: Option<Instant> = None;
+                let dir_acl_verified = AtomicBool::new(false);
+                loop {
+                    let (snapshot, waiters) = {
+                        let (lock, cvar) = &*inner_bg;
+                        let mut guard = match lock.lock() {
+                            Ok(g) => g,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                        loop {
+                            if guard.shutdown && guard.pending.is_none() {
+                                for tx in guard.waiters.drain(..) {
+                                    let _ = tx.try_send(Ok(()));
+                                }
+                                return;
+                            }
+                            if guard.pending.is_none() {
+                                for tx in guard.waiters.drain(..) {
+                                    let _ = tx.try_send(Ok(()));
+                                }
+                                guard = match cvar.wait(guard) {
+                                    Ok(g) => g,
+                                    Err(poisoned) => poisoned.into_inner(),
+                                };
+                                continue;
+                            }
+                            if guard.wait_for_new_request && !guard.immediate && !guard.shutdown {
+                                guard = match cvar.wait(guard) {
+                                    Ok(g) => g,
+                                    Err(poisoned) => poisoned.into_inner(),
+                                };
+                                continue;
+                            }
+                            if !guard.immediate && !guard.shutdown {
+                                let now = Instant::now();
+                                let mut wait_for = Duration::ZERO;
+                                if let Some(first) = guard.first_pending_at {
+                                    let target = first + coalesce_interval;
+                                    if target > now {
+                                        wait_for = wait_for.max(target - now);
+                                    }
+                                }
+                                if let Some(prev) = last_write {
+                                    let target = prev + coalesce_interval;
+                                    if target > now {
+                                        wait_for = wait_for.max(target - now);
+                                    }
+                                }
+                                if !wait_for.is_zero() {
+                                    let (g, _) = match cvar.wait_timeout(guard, wait_for) {
+                                        Ok(res) => res,
+                                        Err(poisoned) => poisoned.into_inner(),
+                                    };
+                                    guard = g;
+                                    continue;
+                                }
+                            }
+                            let snap = guard.pending.take().expect("pending checked above");
+                            guard.first_pending_at = None;
+                            let ws: Vec<_> = guard.waiters.drain(..).collect();
+                            guard.immediate = false;
+                            guard.wait_for_new_request = false;
+                            break (snap, ws);
+                        }
+                    };
+
+                    let res = write_state_atomic_inner(
+                        &snapshot,
+                        &path_bg,
+                        &dir_acl_verified,
+                        &icacls_bg,
+                        Some(&crash_bg),
+                    );
+                    last_write = Some(Instant::now());
+                    match &res {
+                        Ok(()) => {
+                            write_count_bg.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(err) => {
+                            eprintln!("[state] save failed: {err}");
+                            let (lock, _) = &*inner_bg;
+                            let mut guard = match lock.lock() {
+                                Ok(g) => g,
+                                Err(poisoned) => poisoned.into_inner(),
+                            };
+                            if guard.pending.is_none() {
+                                guard.pending = Some(snapshot);
+                                guard.first_pending_at = Some(Instant::now());
+                                guard.wait_for_new_request = true;
+                            }
+                        }
+                    }
+                    for tx in waiters {
+                        let _ = tx.try_send(res.clone());
+                    }
+                }
+            })
+            .expect("spawn state-writer thread");
+
+        Self {
+            path,
+            inner,
+            write_count,
+            icacls_calls,
+            crash_before_rename,
+            worker: Some(worker),
+        }
+    }
+
+    /// Returns the newest in-memory full state snapshot, loading from disk on first access.
+    pub fn current_snapshot(&self) -> AppPersistentState {
+        let (lock, _) = &*self.inner;
+        let mut guard = match lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(ref cached) = guard.cached {
+            return cached.clone();
+        }
+        let loaded = load_state_from_path(&self.path);
+        guard.cached = Some(loaded.clone());
+        loaded
+    }
+
+    /// Enqueues a full-state snapshot for coalesced fire-and-forget writing.
+    pub fn request_save(&self, state: AppPersistentState) {
+        let (lock, cvar) = &*self.inner;
+        let mut guard = match lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.cached = Some(state.clone());
+        if guard.pending.is_none() {
+            guard.first_pending_at = Some(Instant::now());
+        }
+        guard.pending = Some(state);
+        guard.wait_for_new_request = false;
+        cvar.notify_one();
+    }
+
+    /// Applies `f` to the canonical in-memory state under lock and enqueues the
+    /// full updated snapshot for coalesced fire-and-forget writing.
+    pub fn mutate_and_save<F, R>(&self, f: F) -> R
+    where
+        F: FnOnce(&mut AppPersistentState) -> R,
+    {
+        let (lock, cvar) = &*self.inner;
+        let mut guard = match lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.cached.is_none() {
+            guard.cached = Some(load_state_from_path(&self.path));
+        }
+        let state = guard.cached.as_mut().expect("cached initialized");
+        let out = f(state);
+        let snapshot = state.clone();
+        if guard.pending.is_none() {
+            guard.first_pending_at = Some(Instant::now());
+        }
+        guard.pending = Some(snapshot);
+        guard.wait_for_new_request = false;
+        cvar.notify_one();
+        out
+    }
+
+    /// Enqueues `state`, wakes the writer immediately, and waits up to `timeout`
+    /// for the write result. Must not be called synchronously on the UI event loop.
+    pub fn save_state_checked(
+        &self,
+        state: AppPersistentState,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        {
+            let (lock, cvar) = &*self.inner;
+            let mut guard = match lock.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.cached = Some(state.clone());
+            if guard.pending.is_none() {
+                guard.first_pending_at = Some(Instant::now());
+            }
+            guard.pending = Some(state);
+            guard.immediate = true;
+            guard.wait_for_new_request = false;
+            guard.waiters.push(tx);
+            cvar.notify_one();
+        }
+        match rx.recv_timeout(timeout) {
+            Ok(res) => res,
+            Err(_) => Err(format!(
+                "Timed out waiting {} ms for state save",
+                timeout.as_millis()
+            )),
+        }
+    }
+
+    /// Applies `f` to a draft copy of the canonical state; if `f` returns `Ok(val)`,
+    /// commits the updated full snapshot, triggers an immediate write, and waits up to `timeout`.
+    pub fn mutate_and_save_checked<F, R>(&self, f: F, timeout: Duration) -> Result<R, String>
+    where
+        F: FnOnce(&mut AppPersistentState) -> Result<R, String>,
+    {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let result_val = {
+            let (lock, cvar) = &*self.inner;
+            let mut guard = match lock.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if guard.cached.is_none() {
+                guard.cached = Some(load_state_from_path(&self.path));
+            }
+            let mut draft = guard.cached.as_ref().expect("cached initialized").clone();
+            let val = f(&mut draft)?;
+            guard.cached = Some(draft.clone());
+            if guard.pending.is_none() {
+                guard.first_pending_at = Some(Instant::now());
+            }
+            guard.pending = Some(draft);
+            guard.immediate = true;
+            guard.wait_for_new_request = false;
+            guard.waiters.push(tx);
+            cvar.notify_one();
+            val
+        };
+        match rx.recv_timeout(timeout) {
+            Ok(Ok(())) => Ok(result_val),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(format!(
+                "Timed out waiting {} ms for state save",
+                timeout.as_millis()
+            )),
+        }
+    }
+
+    /// Flushes any pending state synchronously on exit, bounded by `timeout`.
+    pub fn flush_on_exit(&self, timeout: Duration) -> Result<(), String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        {
+            let (lock, cvar) = &*self.inner;
+            let mut guard = match lock.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if guard.pending.is_none() {
+                return Ok(());
+            }
+            guard.immediate = true;
+            guard.wait_for_new_request = false;
+            guard.waiters.push(tx);
+            cvar.notify_one();
+        }
+        match rx.recv_timeout(timeout) {
+            Ok(res) => res,
+            Err(_) => {
+                let msg = format!(
+                    "flush on exit timed out after {} ms",
+                    timeout.as_millis()
+                );
+                eprintln!("[state] {msg}");
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn write_count(&self) -> usize {
+        self.write_count.load(Ordering::Relaxed)
+    }
+
+    pub fn icacls_call_count(&self) -> usize {
+        self.icacls_calls.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub fn set_crash_before_rename(&self, crash: bool) {
+        self.crash_before_rename.store(crash, Ordering::SeqCst);
+    }
+}
+
+impl Drop for StateWriter {
+    fn drop(&mut self) {
+        {
+            let (lock, cvar) = &*self.inner;
+            let mut guard = match lock.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.shutdown = true;
+            guard.immediate = true;
+            cvar.notify_one();
+        }
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Loads persistent application state from the default state path (returning the
+/// latest in-memory snapshot if the background writer has already cached one).
 ///
 /// If the file does not exist or contains invalid/corrupt JSON, falls back to
 /// `AppPersistentState::default()` safely without crashing.
 pub fn load_state() -> AppPersistentState {
+    if let Some(writer) = DEFAULT_WRITER.get() {
+        return writer.current_snapshot();
+    }
     let path = get_state_file_path();
     load_state_from_path(&path)
 }
@@ -1064,60 +1572,39 @@ pub fn load_state_from_path(path: &Path) -> AppPersistentState {
     }
 }
 
-/// Saves persistent state to the default state path.
-///
-/// Ensures the parent directory has 0700 permissions and the state file has 0600 permissions.
-pub fn save_state(state: &AppPersistentState) -> Result<(), String> {
-    let path = get_state_file_path();
-    save_state_to_path(state, &path)
+/// Enqueues a fire-and-forget mutation on the canonical in-memory state and schedules
+/// a coalesced background write (at most 1 write per 500 ms). Never blocks on disk I/O.
+pub fn mutate_state<F, R>(f: F) -> R
+where
+    F: FnOnce(&mut AppPersistentState) -> R,
+{
+    default_writer().mutate_and_save(f)
 }
 
-/// Saves persistent state to a specified path with strict permissions (dir 0700, file 0600).
+/// Applies `f` to the canonical state and waits up to [`CHECKED_SAVE_TIMEOUT`] (2 s)
+/// for the background writer to persist it. Call from an `async` command via `spawn_blocking`.
+pub fn mutate_state_checked<F, R>(f: F) -> Result<R, String>
+where
+    F: FnOnce(&mut AppPersistentState) -> Result<R, String>,
+{
+    default_writer().mutate_and_save_checked(f, CHECKED_SAVE_TIMEOUT)
+}
+
+/// Flushes any pending state synchronously on app exit, bounded by `timeout`.
+pub fn flush_on_exit(timeout: Duration) {
+    if let Some(writer) = DEFAULT_WRITER.get() {
+        let _ = writer.flush_on_exit(timeout);
+    }
+}
+
+/// Saves persistent state atomically to a specified path with strict permissions
+/// (dir 0700, file 0600 on Unix; current-user directory ACL on Windows).
+/// Used by unit tests and custom-path test controllers; app code must use
+/// [`mutate_state`] / [`mutate_state_checked`] instead.
 pub fn save_state_to_path(state: &AppPersistentState, path: &Path) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        if !parent.exists() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create state directory {}: {}", parent.display(), e))?;
-
-            #[cfg(unix)]
-            {
-                let perms = fs::Permissions::from_mode(0o700);
-                let _ = fs::set_permissions(parent, perms);
-            }
-        }
-    }
-
-    let serialized = serde_json::to_string_pretty(state)
-        .map_err(|e| format!("Failed to serialize application state: {}", e))?;
-
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(|e| format!("Failed to open state file {}: {}", path.display(), e))?;
-
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-
-        file.write_all(serialized.as_bytes())
-            .map_err(|e| format!("Failed to write state file: {}", e))?;
-    }
-
-    #[cfg(not(unix))]
-    {
-        fs::write(path, serialized)
-            .map_err(|e| format!("Failed to write state file {}: {}", path.display(), e))?;
-        #[cfg(target_os = "windows")]
-        {
-            let _ = crate::platform::protect_file_current_user(path);
-        }
-    }
-
-    Ok(())
+    let acl_verified = AtomicBool::new(false);
+    let icacls_calls = AtomicUsize::new(0);
+    write_state_atomic_inner(state, path, &acl_verified, &icacls_calls, None)
 }
 
 #[cfg(test)]
@@ -2177,5 +2664,284 @@ pub mod tests {
         let reordered = vec!["/data/scene_b".to_string(), "/data/scene_a".to_string()];
         assert!(super::recent_roots_changed(&initial, &reordered));
         assert!(super::recent_roots_changed(&[], &initial));
+    }
+}
+
+#[cfg(test)]
+mod f2_coalesced_state_writer_tests {
+    use super::*;
+
+    fn unique_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "coperceive-f2-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn r1_no_direct_synchronous_state_saves_in_main() {
+        let main_src = include_str!("main.rs");
+        assert!(
+            !main_src.contains("state::save_state("),
+            "main.rs must not call synchronous state::save_state"
+        );
+        assert!(
+            !main_src.contains("state::save_state_to_path("),
+            "main.rs must not call synchronous state::save_state_to_path"
+        );
+        let checked_occurrences: Vec<_> = main_src.match_indices("state::mutate_state_checked").collect();
+        assert_eq!(
+            checked_occurrences.len(),
+            1,
+            "state::mutate_state_checked must only be called inside mutate_state_checked_async"
+        );
+        assert!(
+            main_src.contains("async fn mutate_state_checked_async")
+                && main_src.contains("spawn_blocking(move || state::mutate_state_checked(f))"),
+            "mutate_state_checked_async must run on spawn_blocking"
+        );
+        let flush_occurrences: Vec<_> = main_src.match_indices("state::flush_on_exit(").collect();
+        assert!(
+            flush_occurrences.len() >= 3,
+            "all 3 quit paths must call state::flush_on_exit, found {}",
+            flush_occurrences.len()
+        );
+    }
+
+    #[test]
+    fn t1_seventy_requests_in_1s_coalesce_to_at_most_3_writes() {
+        let dir = unique_test_dir("t1");
+        let state_path = dir.join("state.json");
+        let writer = StateWriter::new(state_path.clone(), COALESCE_INTERVAL);
+
+        let start = Instant::now();
+        for i in 1..=70u64 {
+            let mut s = AppPersistentState::default();
+            s.last_scene_id = Some(format!("scene-{i}"));
+            writer.request_save(s);
+            if i < 70 {
+                let target = Duration::from_millis(i * 980 / 70);
+                if let Some(remaining) = target.checked_sub(start.elapsed()) {
+                    std::thread::sleep(remaining);
+                }
+            }
+        }
+        // Flush any remaining pending write after the 1 s burst.
+        writer.flush_on_exit(Duration::from_secs(2)).expect("flush");
+        let writes = writer.write_count();
+        assert!(
+            writes <= 3,
+            "70 requests over ~1 s should produce <= 3 disk writes, got {writes}"
+        );
+        assert!(writes >= 1, "at least 1 disk write must have occurred");
+
+        let loaded = load_state_from_path(&state_path);
+        assert_eq!(loaded.last_scene_id.as_deref(), Some("scene-70"));
+
+        #[cfg(target_os = "windows")]
+        {
+            assert!(
+                writer.icacls_call_count() <= 1,
+                "icacls must run at most once per app start in T1, got {}",
+                writer.icacls_call_count()
+            );
+            crate::platform::verify_file_current_user(&state_path)
+                .expect("Windows state.json ACL must restrict to current user");
+        }
+
+        drop(writer);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t2_flush_on_exit_within_100ms_persists_state() {
+        let dir = unique_test_dir("t2");
+        let state_path = dir.join("state.json");
+        let writer = StateWriter::new(state_path.clone(), COALESCE_INTERVAL);
+
+        let mut s = AppPersistentState::default();
+        s.last_scene_id = Some("before-quit".to_string());
+        writer.request_save(s);
+        std::thread::sleep(Duration::from_millis(30));
+        writer.flush_on_exit(Duration::from_secs(2)).expect("flush on exit");
+
+        let loaded = load_state_from_path(&state_path);
+        assert_eq!(loaded.last_scene_id.as_deref(), Some("before-quit"));
+
+        drop(writer);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t3_readonly_or_unwritable_dir_logs_without_loop_and_recovers() {
+        let dir = unique_test_dir("t3");
+        fs::create_dir_all(&dir).expect("create dir");
+        let state_path = dir.join("state.json");
+        let writer = StateWriter::new(state_path.clone(), Duration::from_millis(40));
+
+        #[cfg(unix)]
+        {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).expect("chmod 0500");
+        }
+        #[cfg(not(unix))]
+        {
+            // On Windows, a directory at the target path causes atomic rename to fail.
+            fs::create_dir_all(&state_path).expect("blocking dir at state_path");
+        }
+
+        let mut s1 = AppPersistentState::default();
+        s1.last_scene_id = Some("during-readonly".to_string());
+        let err = writer.save_state_checked(s1, Duration::from_secs(2));
+        assert!(err.is_err(), "write to unwritable target must return Err");
+        assert_eq!(writer.write_count(), 0);
+
+        // Wait briefly to confirm no background retry spin-loop occurs.
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(writer.write_count(), 0);
+
+        // Restore writability and send the next request.
+        #[cfg(unix)]
+        {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+        }
+        #[cfg(not(unix))]
+        {
+            fs::remove_dir_all(&state_path).expect("remove blocking dir");
+        }
+
+        let mut s2 = AppPersistentState::default();
+        s2.last_scene_id = Some("after-recovery".to_string());
+        writer
+            .save_state_checked(s2, Duration::from_secs(2))
+            .expect("write after recovery must succeed");
+
+        let loaded = load_state_from_path(&state_path);
+        assert_eq!(loaded.last_scene_id.as_deref(), Some("after-recovery"));
+
+        drop(writer);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t4_crash_before_rename_leaves_old_file_intact_and_cleans_stale_tmp() {
+        let dir = unique_test_dir("t4");
+        let state_path = dir.join("state.json");
+        let writer = StateWriter::new(state_path.clone(), Duration::from_millis(40));
+
+        let mut s1 = AppPersistentState::default();
+        s1.last_scene_id = Some("intact-v1".to_string());
+        writer
+            .save_state_checked(s1, Duration::from_secs(2))
+            .expect("initial save");
+
+        writer.set_crash_before_rename(true);
+        let mut s2 = AppPersistentState::default();
+        s2.last_scene_id = Some("crashed-v2".to_string());
+        let res = writer.save_state_checked(s2, Duration::from_secs(2));
+        assert!(res.is_err(), "simulated crash must fail before rename");
+
+        // Old state.json must be completely intact.
+        let loaded = load_state_from_path(&state_path);
+        assert_eq!(loaded.last_scene_id.as_deref(), Some("intact-v1"));
+
+        // Startup cleanup must find and remove exactly 1 stale temp file.
+        assert_eq!(cleanup_stale_temp_files(&state_path), 1);
+        assert_eq!(cleanup_stale_temp_files(&state_path), 0);
+
+        writer.set_crash_before_rename(false);
+        let mut s3 = AppPersistentState::default();
+        s3.last_scene_id = Some("recovered-v3".to_string());
+        writer
+            .save_state_checked(s3, Duration::from_secs(2))
+            .expect("save after crash seam disabled");
+        assert_eq!(
+            load_state_from_path(&state_path).last_scene_id.as_deref(),
+            Some("recovered-v3")
+        );
+
+        drop(writer);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t5_permissions_and_acl_preserved_across_multiple_coalesced_writes() {
+        let dir = unique_test_dir("t5");
+        let state_path = dir.join("state.json");
+        let writer = StateWriter::new(state_path.clone(), Duration::from_millis(40));
+
+        // Perform at least two separate coalesced writes (PM condition 2).
+        let mut s1 = AppPersistentState::default();
+        s1.last_scene_id = Some("write-1".to_string());
+        writer.request_save(s1);
+        std::thread::sleep(Duration::from_millis(120));
+
+        let mut s2 = AppPersistentState::default();
+        s2.last_scene_id = Some("write-2".to_string());
+        writer.request_save(s2);
+        writer.flush_on_exit(Duration::from_secs(2)).expect("flush");
+
+        assert!(
+            writer.write_count() >= 2,
+            "expected at least 2 distinct writes, got {}",
+            writer.write_count()
+        );
+        assert_eq!(
+            load_state_from_path(&state_path).last_scene_id.as_deref(),
+            Some("write-2")
+        );
+
+        #[cfg(unix)]
+        {
+            let dir_mode = fs::metadata(&dir).expect("dir meta").permissions().mode() & 0o777;
+            let file_mode = fs::metadata(&state_path)
+                .expect("file meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700, "state dir must be 0700, got {:o}", dir_mode);
+            assert_eq!(file_mode, 0o600, "state file must be 0600, got {:o}", file_mode);
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            crate::platform::verify_file_current_user(&state_path)
+                .expect("state.json ACL after >=2 coalesced writes must restrict to current user");
+            assert!(
+                writer.icacls_call_count() <= 1,
+                "icacls must run at most once across multiple writes, got {}",
+                writer.icacls_call_count()
+            );
+        }
+
+        drop(writer);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_field_mutations_never_clobber_each_other() {
+        let dir = unique_test_dir("merge");
+        let state_path = dir.join("state.json");
+        let writer = StateWriter::new(state_path.clone(), COALESCE_INTERVAL);
+
+        writer.mutate_and_save(|s| {
+            s.last_scene_id = Some("scene-A".to_string());
+        });
+        writer.mutate_and_save(|s| {
+            s.theme_override = Some("dark".to_string());
+        });
+        writer.flush_on_exit(Duration::from_secs(2)).expect("flush");
+
+        let loaded = load_state_from_path(&state_path);
+        assert_eq!(loaded.last_scene_id.as_deref(), Some("scene-A"));
+        assert_eq!(loaded.theme_override.as_deref(), Some("dark"));
+
+        drop(writer);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
