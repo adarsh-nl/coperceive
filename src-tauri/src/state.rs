@@ -2720,12 +2720,16 @@ mod f2_coalesced_state_writer_tests {
         let state_path = dir.join("state.json");
         let writer = StateWriter::new(state_path.clone(), COALESCE_INTERVAL);
 
-        for i in 1..=70 {
+        let start = Instant::now();
+        for i in 1..=70u64 {
             let mut s = AppPersistentState::default();
             s.last_scene_id = Some(format!("scene-{i}"));
             writer.request_save(s);
             if i < 70 {
-                std::thread::sleep(Duration::from_millis(14));
+                let target = Duration::from_millis(i * 980 / 70);
+                if let Some(remaining) = target.checked_sub(start.elapsed()) {
+                    std::thread::sleep(remaining);
+                }
             }
         }
         // Flush any remaining pending write after the 1 s burst.
