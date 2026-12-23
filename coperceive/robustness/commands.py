@@ -17,6 +17,7 @@ from coperceive.evaluation.config import ConfigError, load_config
 from coperceive.evaluation.presets import reference_line
 from coperceive.models.batch import BatchError
 from coperceive.models.cache import CacheError
+from coperceive.models.faults import check_fault_target
 from coperceive.models.registry import RegistryError, resolve_manifest
 from coperceive.models.runner import PLUGIN_PYTHON_FLAG, check_plugin_python
 from coperceive.models.slurm import (
@@ -27,7 +28,7 @@ from coperceive.models.slurm import (
     validate_partition,
     validate_scratch_template,
 )
-from coperceive.models.spec import ModelSpecError
+from coperceive.models.spec import ModelSpecError, select_model
 from coperceive.robustness.array import array_status
 from coperceive.robustness.sweep import (
     DEFAULT_ARRAY_LIMIT,
@@ -289,6 +290,11 @@ def _sweep(args: argparse.Namespace) -> None:
         slurm=None,
         plugin_python=_plugin_python(args),
     )
+    # Every cell is a perturbed run: a model that reads nothing from its frames is refused
+    # before the first cell, and a manifest that does not say gets one warning.
+    warning = check_fault_target(manifest, select_model(manifest, options.model))
+    if warning is not None:
+        print(f"warning: {warning}", file=sys.stderr)
     if args.slurm:
         options = _with_slurm(options, args)
         if args.slurm_array:

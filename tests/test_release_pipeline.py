@@ -245,7 +245,7 @@ def test_a_published_release_and_only_that_dispatches_a_pages_rebuild() -> None:
     # Only this job may dispatch workflows, and it holds nothing else.
     assert [line.strip() for line in workflow.splitlines()].count("actions: write") == 1
     assert "permissions:\n      actions: write\n    steps:" in rebuild
-    assert "permissions:" not in publish.split("steps:", 1)[0]
+    assert "permissions:\n      contents: write" in publish.split("steps:", 1)[0]
     assert 'gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"' in rebuild
     assert "GH_TOKEN: ${{ github.token }}" in rebuild
     # pages.yml deploys on a dispatch.
@@ -265,20 +265,20 @@ def test_the_release_builds_run_install_and_smoke_checks_on_all_three_oses() -> 
     # v0.1.3 is Apple Silicon only (ADR 0022): no Intel DMG, no Rosetta smoke.
     assert "arch -x86_64" not in macos
     assert "x86_64-apple-darwin" not in macos
-    assert macos.index("smoke_test.sh") < macos.index("actions/upload-artifact@v4")
+    assert macos.index("smoke_test.sh") < macos.index("actions/upload-artifact@")
 
     windows = workflow[workflow.index("  build-windows:") : workflow.index("  build-linux:")]
     assert 'ArgumentList "/S" -Wait' in windows
     assert "scripts/desktop/smoke_test_windows.ps1" in windows
     assert "uninstall" in windows.lower()
-    assert windows.index("smoke_test_windows.ps1") < windows.index("actions/upload-artifact@v4")
+    assert windows.index("smoke_test_windows.ps1") < windows.index("actions/upload-artifact@")
 
     linux = workflow[workflow.index("  build-linux:") : workflow.index("  publish-release:")]
     assert "apt-get install -y" in linux
     assert "xvfb-run" in linux
     assert "scripts/desktop/smoke_test_linux.sh" in linux
     assert "dpkg -r" in linux
-    assert linux.index("smoke_test_linux.sh") < linux.index("actions/upload-artifact@v4")
+    assert linux.index("smoke_test_linux.sh") < linux.index("actions/upload-artifact@")
 
 
 def _appimage_smoke_order(job: str) -> None:
@@ -288,7 +288,7 @@ def _appimage_smoke_order(job: str) -> None:
     assert "*.AppImage" in body
     assert 'smoke_test_linux.sh "${APPIMAGE_ABS}"' in body
     assert "xvfb-run" in body
-    assert job.index("dpkg -r") < step < job.index("actions/upload-artifact@v4")
+    assert job.index("dpkg -r") < step < job.index("actions/upload-artifact@")
 
 
 def test_the_release_and_ci_linux_jobs_smoke_test_the_appimage() -> None:

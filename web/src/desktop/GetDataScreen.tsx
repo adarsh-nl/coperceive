@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useFocusTrap } from "./components/useFocusTrap";
 import type { CatalogDataset, DryRunResult, DatasetProgressEvent } from "./types";
 import PanelState from "./PanelState";
 import { dryRunFailureText } from "./dryRun";
@@ -436,6 +437,11 @@ export default function GetDataScreen({
     },
   ];
 
+  const presetDialogRef = useRef<HTMLDivElement>(null);
+  const logDialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(presetDialogRef, Boolean(selectedDataset) && !showLogModal);
+  useFocusTrap(logDialogRef, showLogModal, () => setShowLogModal(false));
+
   return (
     <div style={{ display: "flex", flexDirection: "column", minHeight: "calc(100vh - 52px)", fontSize: "13px" }}>
       <PageLayout
@@ -694,8 +700,10 @@ export default function GetDataScreen({
       {/* Preset Dry-run & Progress Modal */}
       {selectedDataset && (
         <div
+          ref={presetDialogRef}
           role="dialog"
           aria-modal="true"
+          aria-label={`Download ${selectedDataset.name}`}
           style={{
             position: "fixed",
             inset: 0,
@@ -1035,8 +1043,10 @@ export default function GetDataScreen({
       {/* Log Modal */}
       {showLogModal && (
         <div
+          ref={logDialogRef}
           role="dialog"
           aria-modal="true"
+          aria-label="Download logs"
           style={{
             position: "fixed",
             inset: 0,

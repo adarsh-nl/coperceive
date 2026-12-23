@@ -35,6 +35,7 @@ from coperceive.errors import CoperceiveError
 from coperceive.evaluation.predictions import list_runs, read_run_meta
 from coperceive.model import Scene
 from coperceive.models.batch import EXIT_EVAL, RunOptions, select_agents
+from coperceive.models.faults import FaultRefused, check_fault_target, fault_ego
 from coperceive.models.inputs import raw_files, selected_sensors
 from coperceive.models.jobspec import JOB_SPEC_SUFFIX, plan_job_spec, write_job_spec
 from coperceive.models.spec import (
@@ -864,7 +865,13 @@ def plan_sbatch(
     # Validate every option before anything is written: an unknown option, a bad value or a
     # required option with no value (a manifest option with no default) is refused here,
     # naming the option, instead of on the compute node after the job was submitted.
-    check_options(spec, options.options)
+    effective = check_options(spec, options.options)
+    if options.perturbation is not None:
+        try:
+            # A fault that cannot reach the model is refused here, not on the compute node.
+            check_fault_target(manifest, spec)
+        except FaultRefused as error:
+            raise SlurmError(str(error)) from None
     _check_header_values(manifest, spec, run_id, python)
     validate_logs_dir(logs_dir)
     samples = sum(len(pose_times(scene)) for scene in scenes.values())
@@ -880,14 +887,16 @@ def plan_sbatch(
         member_agents = {
             sid: select_agents(scene, member, requested) for sid, scene in scenes.items()
         }
-        if member is spec and options.perturbation is not None and options.perturbation.agents:
-            # A per-agent fault block that a scene cannot honour (the ego, an agent or a
-            # sensor the scene lacks) is refused here too, not on the compute node. The ego
-            # is the run's own: the first selected agent, else the scene's first agent.
+        if member is spec and options.perturbation is not None:
+            # A fault spec that a scene cannot honour (no ego for the model, a block for the
+            # ego, an agent or a sensor the scene lacks) is refused here too, not on the
+            # compute node. The ego is the run's own (coperceive.models.faults.fault_ego).
             for sid, scene in scenes.items():
-                chosen = member_agents[sid]
-                if chosen or scene.agents:
-                    ego = chosen[0] if chosen else scene.agents[0].agent_id
+                try:
+                    ego = fault_ego(scene, spec, member_agents[sid], effective)
+                except FaultRefused as error:
+                    raise SlurmError(str(error)) from None
+                if ego is not None:
                     check_agents(scene, options.perturbation, ego)
         scene_files_m, raw_m = staged_files(
             scenes_root, scenes, member, raw_root=options.raw_root, agent_ids=member_agents

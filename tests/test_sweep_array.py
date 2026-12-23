@@ -1507,11 +1507,15 @@ def test_the_scoring_run_refuses_while_a_submission_is_open(
     assert _code(argv) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err.startswith(
+    # The fake plugin's manifest does not say what its model reads from a frame, so every
+    # sweep first prints that one warning line; the refusal follows it.
+    warning, error = captured.err.split("\n", 1)
+    assert warning.startswith("warning: the manifest of model fake default does not say what")
+    assert error.startswith(
         "Nothing was scored. A submission of the job array of run id 'job' was started and "
         "did not finish"
     )
-    assert str(marker) in captured.err and "squeue" in captured.err
+    assert str(marker) in error and "squeue" in error
     assert sorted(path.name for path in (root / "out").iterdir()) == [".slurm"]  # no run
     assert scheduler.calls() == []
     # Nothing was queued after all: the user deletes the marker, and the sweep scores.

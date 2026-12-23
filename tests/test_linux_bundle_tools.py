@@ -878,7 +878,7 @@ def test_the_linux_jobs_build_with_pinned_tools_and_verify_the_appimage(
     # Fetch before the build; verify right after it, before anything uses the image.
     assert fetch_at < build_at < verify_at < use_at
     assert verify_at < job.index("Run Linux Smoke Test on the AppImage")
-    assert verify_at < job.index("actions/upload-artifact@v4")
+    assert verify_at < job.index("actions/upload-artifact@")
     for body in (fetch, build_step, verify):
         assert "continue-on-error" not in body
         assert "retry" not in body.lower()

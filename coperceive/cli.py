@@ -12,9 +12,12 @@ import warnings
 import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from coperceive.model import SCHEMA_VERSION
+
+if TYPE_CHECKING:
+    from coperceive.bundle import BundleExportRequest
 
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
@@ -185,6 +188,7 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
     bundle_export.add_argument(
         "--marker", action="append", default=[], help="Extra identifier to scrub."
     )
+    _add_capsule_arguments(bundle_export)
     bundle_export.set_defaults(func=_bundle_export)
     bundle_preview = bundle_commands.add_parser("preview", help="Print the export review as JSON.")
     bundle_preview.add_argument("run_id")
@@ -197,6 +201,7 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
     bundle_preview.add_argument("--sensor-max-bytes", type=int, default=None)
     bundle_preview.add_argument("--include-full-predictions", action="store_true")
     bundle_preview.add_argument("--marker", action="append", default=[])
+    _add_capsule_arguments(bundle_preview)
     bundle_preview.set_defaults(func=_bundle_preview)
     bundle_open = bundle_commands.add_parser("open", help="Verify and open a .cpbundle read-only.")
     bundle_open.add_argument("file")
@@ -230,6 +235,12 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
         help="Write the port the server listens on to this file, as the one line "
         "port=<n>, before the first request is answered. With --port 0 the system picks "
         "a free port and this file is how the caller learns it. The directory must exist.",
+    )
+    serve.add_argument(
+        "--exit-on-stdin-eof",
+        action="store_true",
+        default=False,
+        help=argparse.SUPPRESS,
     )
     serve.add_argument("--root", required=True, help="Directory the server is allowed to touch.")
     serve.add_argument(
@@ -699,6 +710,60 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
     )
     index_parser.set_defaults(func=_dataset_index)
 
+    stats_parser = dataset_sub.add_parser(
+        "stats",
+        help="Write the statistics of a folder of prepared scenes as JSON.",
+        description="Counts and distributions of the prepared scenes under ROOT: scenes, "
+        "samples, agents, classes, box sizes, object range, timing, pose steps and how well "
+        "agents agree on shared tracks. Reads the scene tables only, never point data. Time "
+        "grows with the number of boxes and, in each scene, with the square of the poses per "
+        "agent times the square of the number of agents; memory grows with the number of "
+        "boxes and poses. The document describes the scenes it read, which may be a small "
+        "sample of a dataset, and holds no path, user or host name.",
+    )
+    stats_parser.add_argument(
+        "root", metavar="ROOT", help="A folder of scene folders, or one scene folder."
+    )
+    stats_parser.add_argument(
+        "--out",
+        default=None,
+        help="Where to write the document. Default: ROOT/.coperceive-index/dataset-stats.json. "
+        "Needed when ROOT is one scene folder or cannot be written to.",
+    )
+    stats_parser.add_argument(
+        "--label",
+        default=None,
+        help="The name of these scenes in the document and in reports. Default: the adapter "
+        "name the scenes record.",
+    )
+    stats_parser.set_defaults(func=_dataset_stats)
+
+    diff_parser = dataset_sub.add_parser(
+        "diff",
+        help="Compare statistics documents: tables and bin-by-bin differences.",
+        description="Compare two or more documents written by `dataset stats`: side-by-side "
+        "tables and bin-by-bin differences as JSON, and one self-contained HTML report (no "
+        "script, nothing loaded from elsewhere). Pass --html, --json or both. It compares "
+        "the scenes the documents were computed from, which may be a small sample of each "
+        "dataset. Every document is checked first; one of another format version, or "
+        "computed with other timing limits than the first, is refused. Reads only the "
+        "documents, never a scene.",
+    )
+    diff_parser.add_argument(
+        "stats",
+        nargs="+",
+        metavar="STATS",
+        help="A statistics file, or a folder of scenes `dataset stats` was run on without "
+        "--out. Give two or more; the first is the reference.",
+    )
+    diff_parser.add_argument(
+        "--html", default=None, metavar="FILE", help="Write the HTML report to FILE."
+    )
+    diff_parser.add_argument(
+        "--json", default=None, metavar="FILE", help="Write the comparison as JSON to FILE."
+    )
+    diff_parser.set_defaults(func=_dataset_diff)
+
     job_parser = dataset_sub.add_parser("download", help="Download and convert dataset preset.")
     job_parser.add_argument("dataset", help="Dataset ID (e.g. griffin).")
     job_parser.add_argument("preset", help="Preset ID (e.g. dev, one-scene, full).")
@@ -725,28 +790,52 @@ def main(argv: list[str] | None = None) -> None:
     func(args)
 
 
-def _bundle_export(args: argparse.Namespace) -> None:
-    from coperceive.bundle import BundleExportRequest, export_bundle
+def _add_capsule_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--capsule",
+        action="store_true",
+        help="Embed the run's capsule (repro card version 2) as repro/card.json, with the "
+        "bytes coperceive repro export --capsule writes. Needs the job spec beside the run's "
+        "job script under PREDICTIONS/.slurm.",
+    )
+    parser.add_argument(
+        "--checkpoint",
+        default=None,
+        help="With --capsule: a copy of the checkpoint the run loaded, when it is not at the "
+        "path the run recorded. Its md5 must equal the one the run recorded.",
+    )
+
+
+def _bundle_request(args: argparse.Namespace, out: Path) -> BundleExportRequest:
+    from coperceive.bundle import BundleExportRequest
     from coperceive.bundle.sensor import SENSOR_MAX_BYTES
 
+    if args.checkpoint and not args.capsule:
+        raise ValueError("--checkpoint is used with --capsule.")
+    return BundleExportRequest(
+        run_id=args.run_id,
+        scenes_root=Path(args.root),
+        predictions_root=Path(args.predictions),
+        out=out,
+        title=args.title,
+        frames=args.frames,
+        dataset_id=args.dataset_id,
+        include_sensor_data=args.include_sensor_data,
+        sensor_max_bytes=(
+            SENSOR_MAX_BYTES if args.sensor_max_bytes is None else args.sensor_max_bytes
+        ),
+        include_full_predictions=args.include_full_predictions,
+        extra_markers=tuple(args.marker),
+        capsule=args.capsule,
+        checkpoint=None if args.checkpoint is None else Path(args.checkpoint),
+    )
+
+
+def _bundle_export(args: argparse.Namespace) -> None:
+    from coperceive.bundle import export_bundle
+
     try:
-        path = export_bundle(
-            BundleExportRequest(
-                run_id=args.run_id,
-                scenes_root=Path(args.root),
-                predictions_root=Path(args.predictions),
-                out=Path(args.out),
-                title=args.title,
-                frames=args.frames,
-                dataset_id=args.dataset_id,
-                include_sensor_data=args.include_sensor_data,
-                sensor_max_bytes=(
-                    SENSOR_MAX_BYTES if args.sensor_max_bytes is None else args.sensor_max_bytes
-                ),
-                include_full_predictions=args.include_full_predictions,
-                extra_markers=tuple(args.marker),
-            )
-        )
+        path = export_bundle(_bundle_request(args, Path(args.out)))
     except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(2) from exc
@@ -762,27 +851,10 @@ def _print_omitted_links(manifest: dict[str, object]) -> None:
 
 
 def _bundle_preview(args: argparse.Namespace) -> None:
-    from coperceive.bundle import BundleExportRequest, preview_bundle
-    from coperceive.bundle.sensor import SENSOR_MAX_BYTES
+    from coperceive.bundle import preview_bundle
 
     try:
-        manifest = preview_bundle(
-            BundleExportRequest(
-                run_id=args.run_id,
-                scenes_root=Path(args.root),
-                predictions_root=Path(args.predictions),
-                out=Path(".coperceive-preview.cpbundle"),
-                title=args.title,
-                frames=args.frames,
-                dataset_id=args.dataset_id,
-                include_sensor_data=args.include_sensor_data,
-                sensor_max_bytes=(
-                    SENSOR_MAX_BYTES if args.sensor_max_bytes is None else args.sensor_max_bytes
-                ),
-                include_full_predictions=args.include_full_predictions,
-                extra_markers=tuple(args.marker),
-            )
-        )
+        manifest = preview_bundle(_bundle_request(args, Path(".coperceive-preview.cpbundle")))
     except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(2) from exc
@@ -1248,6 +1320,90 @@ def _dataset_index(args: argparse.Namespace) -> None:
         print(json.dumps(result, indent=2))
 
 
+def _dataset_stats(args: argparse.Namespace) -> None:
+    import time
+
+    from coperceive.dataset_stats.compute import dataset_stats, stats_target
+    from coperceive.dataset_stats.spec import DatasetStatsError, dump_stats, write_text
+
+    root = Path(args.root)
+    started = time.perf_counter()
+    try:
+        out = stats_target(root, None if args.out is None else Path(args.out))
+        document = dataset_stats(root, label=args.label)
+        write_text(out, dump_stats(document))
+    except DatasetStatsError as exc:
+        print(f"coperceive dataset stats: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    totals = cast(dict[str, int], document["totals"])
+    unreadable = cast(list[dict[str, str]], document["unreadable"])
+    print(f"wrote {out}")
+    print(
+        f"scenes {totals['scenes']} samples {totals['samples']} agents {totals['agents']} "
+        f"boxes {totals['boxes']} unreadable {len(unreadable)} "
+        f"in {time.perf_counter() - started:.1f} s"
+    )
+    if unreadable:
+        names = ", ".join(f"{row['folder']} ({row['error']})" for row in unreadable)
+        print(
+            f"coperceive dataset stats: could not read {len(unreadable)} of "
+            f"{len(unreadable) + totals['scenes']} scene folders, so the statistics leave "
+            f"them out: {names}. Run `coperceive validate {root}` to see each error, or "
+            "prepare those scenes again.",
+            file=sys.stderr,
+        )
+
+
+def _dataset_diff(args: argparse.Namespace) -> None:
+    from coperceive.dataset_stats.compare import compare_stats, dump_diff, load_stats, stats_file
+    from coperceive.dataset_stats.report import render_html
+    from coperceive.dataset_stats.spec import DatasetStatsError, write_text
+
+    if args.html is None and args.json is None:
+        print(
+            "coperceive dataset diff: nothing to write. Pass --html FILE, --json FILE or both.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    outputs = [Path(path) for path in (args.html, args.json) if path is not None]
+    inputs = [stats_file(Path(path)) for path in args.stats]
+    if any(
+        _same_file(output, other)
+        for index, output in enumerate(outputs)
+        for other in [*inputs, *outputs[index + 1 :]]
+    ):
+        print(
+            "coperceive dataset diff: an output would replace a statistics file being compared "
+            "or the other output. Pass --html and --json files of their own.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    try:
+        diff = compare_stats([load_stats(Path(path)) for path in args.stats])
+        if args.json is not None:
+            write_text(Path(args.json), dump_diff(diff))
+            print(f"wrote {args.json}")
+        if args.html is not None:
+            write_text(Path(args.html), render_html(diff))
+            print(f"wrote {args.html}")
+    except DatasetStatsError as exc:
+        print(f"coperceive dataset diff: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    differing = cast(list[str], diff["differing"])
+    print(f"datasets {len(args.stats)} differing parts {len(differing)}")
+
+
+def _same_file(first: Path, second: Path) -> bool:
+    """One file by its resolved path or, when both exist, by the file system: this also
+    finds a hard link, and a name in other letter case where the file system ignores case."""
+    if first.resolve() == second.resolve():
+        return True
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
+
+
 def _dataset_catalog(_args: argparse.Namespace) -> None:
     import json
 
@@ -1537,6 +1693,31 @@ def _serve(args: argparse.Namespace) -> None:
         print(root_error, file=sys.stderr)
         raise SystemExit(2)
     import importlib
+
+    if getattr(args, "exit_on_stdin_eof", False):
+        import os as _os
+        import signal as _signal
+        import threading as _threading
+
+        def _watch_parent_stdin() -> None:
+            try:
+                while True:
+                    chunk = sys.stdin.buffer.read(1)
+                    if not chunk:
+                        break
+            except Exception:
+                pass
+            try:
+                _os.kill(_os.getpid(), _signal.SIGTERM)
+            except Exception:
+                pass
+            _threading.Timer(1.0, _os._exit, args=(0,)).start()
+
+        _threading.Thread(
+            target=_watch_parent_stdin,
+            name="parent-stdin-watchdog",
+            daemon=True,
+        ).start()
 
     module = importlib.import_module("coperceive.app.serve")
     run = module.run  # type: ignore[attr-defined]
