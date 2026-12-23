@@ -31,6 +31,13 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
+      - name: Verify CHANGELOG release notes for tag
+        if: github.ref_type == 'tag'
+        run: |
+          python3 scripts/desktop/extract_release_notes.py \
+            --changelog CHANGELOG.md \
+            --tag "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" > /dev/null
       - run: python -m venv .venv
       - name: Constraints from uv.lock
         run: |
@@ -191,6 +198,13 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
+      - name: Verify CHANGELOG release notes for tag
+        if: github.ref_type == 'tag'
+        run: |
+          python3 scripts/desktop/extract_release_notes.py \
+            --changelog CHANGELOG.md \
+            --tag "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" > /dev/null
       - name: Constraints from uv.lock
         shell: bash
         run: |
@@ -345,6 +359,13 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
+      - name: Verify CHANGELOG release notes for tag
+        if: github.ref_type == 'tag'
+        run: |
+          python3 scripts/desktop/extract_release_notes.py \
+            --changelog CHANGELOG.md \
+            --tag "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" > /dev/null
       - name: Constraints from uv.lock
         run: |
           pip install uv
@@ -502,14 +523,18 @@ jobs:
       - name: Write latest.json for the updater
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
+          NOTES_ARGS=()
           if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
             TAG_NAME="v$(python3 -c "import tomllib; f = open('pyproject.toml', 'rb'); print(tomllib.load(f)['project']['version'])")"
+            echo "Notice: non-tag run (${GITHUB_REF_TYPE:-unknown}); omitting --notes and falling back to default release notes."
+          else
+            echo "Extracting release notes from CHANGELOG.md for ${TAG_NAME}..."
+            RELEASE_NOTES="$(python3 scripts/desktop/extract_release_notes.py \
+              --changelog CHANGELOG.md \
+              --tag "${TAG_NAME}" \
+              --repo "${GITHUB_REPOSITORY}")"
+            NOTES_ARGS=(--notes "${RELEASE_NOTES}")
           fi
-          echo "Extracting release notes from CHANGELOG.md for ${TAG_NAME}..."
-          RELEASE_NOTES="$(python3 scripts/desktop/extract_release_notes.py \
-            --changelog CHANGELOG.md \
-            --tag "${TAG_NAME}" \
-            --repo "${GITHUB_REPOSITORY}")"
           echo "Writing latest.json for release tag ${TAG_NAME}..."
           python3 scripts/desktop/write_latest_json.py \
             --conf src-tauri/tauri.conf.json \
@@ -517,7 +542,7 @@ jobs:
             --assets release-assets \
             --repo "${GITHUB_REPOSITORY}" \
             --out release-assets/latest.json \
-            --notes "${RELEASE_NOTES}" \
+            "${NOTES_ARGS[@]}" \
             --require-all
           cat release-assets/latest.json
       - name: Install minisign and verify updater signatures

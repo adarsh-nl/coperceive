@@ -154,3 +154,21 @@ def test_latest_json_structure_unchanged_except_notes(tmp_path: Path) -> None:
     for key in m_default:
         if key not in ("notes", "pub_date"):
             assert m_default[key] == m_notes[key], f"mismatch on key {key}"
+
+
+def test_release_workflow_tag_gate_and_non_tag_fallback() -> None:
+    """release.yml checks CHANGELOG early on tag runs and falls back on non-tag runs."""
+    wf = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    checks_idx = wf.index("  checks:\n")
+    build_idx = wf.index("  build-macos:\n")
+    publish_idx = wf.index("  publish-release:\n")
+
+    checks_block = wf[checks_idx:build_idx]
+    assert "if: github.ref_type == 'tag'" in checks_block
+    assert "scripts/desktop/extract_release_notes.py" in checks_block
+
+    publish_block = wf[publish_idx:]
+    assert 'if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then' in publish_block
+    assert "omitting --notes" in publish_block
+    assert "scripts/desktop/extract_release_notes.py" in publish_block
+    assert '"${NOTES_ARGS[@]}"' in publish_block
