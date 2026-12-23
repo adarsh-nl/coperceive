@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Desktop entry of the Linux package. The %u on the Exec line is the field code that makes
+# the desktop pass a coperceive:// link to the app it starts (docs/guides/links.md).
+[Desktop Entry]
+Type=Application
+Name={{name}}
+{{#if comment}}
+Comment={{comment}}
+{{/if}}
+Exec={{exec}} %u
+Icon={{icon}}
+Terminal=false
+Categories={{categories}}
+StartupWMClass={{exec}}
+{{#if mime_type}}
+MimeType={{mime_type}}
+{{/if}}
