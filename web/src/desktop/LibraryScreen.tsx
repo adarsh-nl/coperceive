@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useFocusTrap } from "./components/useFocusTrap";
 import type { LibrarySceneInfo, StorageStats } from "./types";
 import PanelState from "./PanelState";
 import { PANEL_DEFINITIONS } from "./panelStates";
@@ -755,6 +756,17 @@ export default function LibraryScreen({
   const prepared = clusterProgress;
   const install = selected ? mapInstall[selected.path] : undefined;
 
+  const firstRunDialogRef = useRef<HTMLDivElement>(null);
+  const settingsDialogRef = useRef<HTMLDivElement>(null);
+  const deleteDialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(firstRunDialogRef, showFirstRunModal, () => setShowFirstRunModal(false));
+  useFocusTrap(settingsDialogRef, showSettingsModal, () => {
+    if (!movingStorage) setShowSettingsModal(false);
+  });
+  useFocusTrap(deleteDialogRef, Boolean(deleteConfirmScene), () => {
+    setDeleteConfirmScene(null);
+  });
+
   return (
     <div style={{ display: "flex", flexDirection: "column", minHeight: "calc(100vh - 52px)", fontSize: "13px" }}>
       <PageLayout
@@ -990,8 +1002,10 @@ export default function LibraryScreen({
       {/* First Run Storage Location Modal */}
       {showFirstRunModal && (
         <div
+          ref={firstRunDialogRef}
           role="dialog"
           aria-modal="true"
+          aria-label="Choose library location"
           style={{
             position: "fixed",
             inset: 0,
@@ -1070,8 +1084,10 @@ export default function LibraryScreen({
       {/* Settings / Change Storage Location Modal */}
       {showSettingsModal && (
         <div
+          ref={settingsDialogRef}
           role="dialog"
           aria-modal="true"
+          aria-label="Change library location"
           style={{
             position: "fixed",
             inset: 0,
@@ -1165,8 +1181,10 @@ export default function LibraryScreen({
       {/* Delete Scene Confirm Modal */}
       {deleteConfirmScene && (
         <div
+          ref={deleteDialogRef}
           role="dialog"
           aria-modal="true"
+          aria-label="Delete scene"
           style={{
             position: "fixed",
             inset: 0,

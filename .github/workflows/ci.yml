@@ -281,7 +281,7 @@ jobs:
         working-directory: web
       - run: npx vite build --mode test --outDir /tmp/web-dist --emptyOutDir
         working-directory: web
-      - run: pytest tests/test_viewer_browser.py tests/test_bundle_browser.py tests/test_viewer_slow_points.py tests/test_check_staged_scenes.py -q -rs
+      - run: pytest tests/test_viewer_browser.py tests/test_bundle_browser.py tests/test_viewer_slow_points.py tests/test_check_staged_scenes.py tests/test_desktop_a11y.py -q -rs
         env:
           COPERCEIVE_WEB_DIST: /tmp/web-dist
           COPERCEIVE_E2E_SHOTS: /tmp/e2e-shots
@@ -343,7 +343,7 @@ jobs:
       - run: npm run build
         working-directory: site
       - name: E2E and A11y tests
-        run: pytest tests/test_landing_page.py -v
+        run: pytest tests/test_landing_page.py tests/test_site_quality_gates.py -v
         env:
           COPERCEIVE_E2E_REQUIRED: "1"
           COPERCEIVE_E2E_SHOTS: /tmp/landing-artifacts
@@ -351,6 +351,10 @@ jobs:
         run: |
           mkdir -p /tmp/landing-artifacts
           python scripts/site/measure_and_record.py
+        env:
+          COPERCEIVE_ARTIFACT_DIR: /tmp/landing-artifacts
+      - name: Lighthouse quality gates
+        run: python scripts/site/run_lighthouse.py --enforce-gates site/dist
         env:
           COPERCEIVE_ARTIFACT_DIR: /tmp/landing-artifacts
       - name: Stage and scan landing page media

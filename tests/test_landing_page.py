@@ -586,5 +586,7 @@ def test_site_csp_zero_violations_and_download_button(site_server: str) -> None:
             assert csp_console == [], (
                 f"Console CSP errors on {suffix or 'index.html'}: {csp_console}"
             )
+            if suffix == "tour.html":
+                assert _axe_serious(page) == [], "axe serious/critical violations on tour.html"
             page.close()
         browser.close()
