@@ -33,3 +33,14 @@ Three things are missing for fault studies: naming one agent, faults that are fi
 - A version 2 object has nested values. Readers that assumed a flat object of scalars (the predictions panel's one-line summary, the latency check of `eval failures`, the sweep schema) see version 2 only when a user asks for a per-agent fault, and are updated in the parts that follow.
 - A fault reaches a model only if its plugin reads the frame. The plugin protocol does not yet say which plugins do. The follow-up to this ADR adds that declaration, the applied delay per agent in the frame, and one ego rule shared by the parent and the plugin; this ADR is extended, not replaced, when that lands.
 - Agent ids differ between scenes in some datasets, so a per-agent spec is tied to the scenes that have those agents.
+
+## Addendum: the plugin contract
+
+The follow-up named above extends this ADR with four decisions.
+
+8. **A manifest says what a model reads from a frame** (`inputs.frame_inputs`: a list out of `poses`, `points`, `images`). A fault on a model that declares an empty list is refused before anything starts, because the run would record a fault over clean detections. A manifest without the key keeps running with a warning: `--perturb` was accepted for every plugin before, and refusing an undeclared manifest would break plugins that do read their frames.
+9. **One ego rule.** A manifest can state its model's ego rule (`inputs.ego`). The parent applies that rule to pick the agent it never faults and tells the child its choice; a child that would use another agent refuses the scene. Without the key the ego is the first agent of the run, as before.
+10. **The child is told what was applied, not what to apply.** `configure.faults` carries the spec's version and the ego, `frame.faults` the applied delay of every agent in the frame. Both are sent only for a faulted run of a model that declares frame inputs; every other message is byte for byte what it was. The spec is not sent, so decision 4 holds: no plugin applies a fault.
+11. **A faulted run says so in the noise record.** A child that was told about faults reports `eval_noise: "coperceive-fault-spec"` in place of `"none"`. The keys of the noise record do not change.
+
+Rejected: sending the whole spec to the child (it invites a second application, and a Python 3.7 plugin would have to parse it); deriving the ego in the parent from the child's `configured` answer (the parent would learn it after the first frame was planned, and a mismatch could not be refused up front); refusing a manifest that does not declare its frame inputs (see decision 8).

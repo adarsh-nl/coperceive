@@ -6,7 +6,66 @@ export interface RecordedUiError {
   stack?: string;
 }
 
+export interface RecordedCspViolation {
+  violatedDirective: string;
+  effectiveDirective: string;
+  blockedURI: string;
+  sourceFile: string;
+  lineNumber: number;
+  columnNumber: number;
+  disposition: string;
+}
+
 const MAX_CONSOLE_ERRORS = 50;
+const MAX_CSP_VIOLATIONS = 50;
+
+export function stripQueryAndFragment(uri: string): string {
+  const q = uri.indexOf("?");
+  const h = uri.indexOf("#");
+  let cut = uri.length;
+  if (q !== -1 && q < cut) cut = q;
+  if (h !== -1 && h < cut) cut = h;
+  return uri.slice(0, cut);
+}
+
+let cspRecorderInstalled = false;
+
+export function installCspViolationRecorder(): () => void {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return () => {};
+  }
+  const host = window as unknown as { __COPERCEIVE_CSP_VIOLATIONS__?: RecordedCspViolation[] };
+  if (!Array.isArray(host.__COPERCEIVE_CSP_VIOLATIONS__)) {
+    host.__COPERCEIVE_CSP_VIOLATIONS__ = [];
+  }
+  if (cspRecorderInstalled) {
+    return () => {};
+  }
+  cspRecorderInstalled = true;
+  const onViolation = (event: Event) => {
+    const e = event as SecurityPolicyViolationEvent;
+    if (!Array.isArray(host.__COPERCEIVE_CSP_VIOLATIONS__)) {
+      host.__COPERCEIVE_CSP_VIOLATIONS__ = [];
+    }
+    host.__COPERCEIVE_CSP_VIOLATIONS__.push({
+      violatedDirective: String(e.violatedDirective || ""),
+      effectiveDirective: String(e.effectiveDirective || ""),
+      blockedURI: stripQueryAndFragment(String(e.blockedURI || "")),
+      sourceFile: stripQueryAndFragment(String(e.sourceFile || "")),
+      lineNumber: typeof e.lineNumber === "number" ? e.lineNumber : 0,
+      columnNumber: typeof e.columnNumber === "number" ? e.columnNumber : 0,
+      disposition: String(e.disposition || ""),
+    });
+    if (host.__COPERCEIVE_CSP_VIOLATIONS__.length > MAX_CSP_VIOLATIONS) {
+      host.__COPERCEIVE_CSP_VIOLATIONS__.shift();
+    }
+  };
+  document.addEventListener("securitypolicyviolation", onViolation);
+  return () => {
+    document.removeEventListener("securitypolicyviolation", onViolation);
+    cspRecorderInstalled = false;
+  };
+}
 
 function appendConsoleError(args: unknown[]): void {
   const formatted = args

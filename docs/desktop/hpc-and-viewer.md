@@ -16,15 +16,16 @@ The app starts a small local server whenever it shows data: a local folder, the 
 ```text
 coperceive-local-<app process id>-<16 hex digits>/
     token-<id>.txt    the session's token; keep it private
+    owner-<id>.txt    the owning app's pid and process creation time
     serve-<id>.log    the server's log (start-up messages and one line per request)
     port-<id>.txt     one line, port=<n>: the port the server listens on
 ```
 
 - `<id>` is the folder's 16 hex digits. No file name contains the port any more; read it from `port-<id>.txt`.
 - Only your account can use the folder (mode `0700` on macOS and Linux, an access list with your account alone on Windows).
-- The folder is removed when the server stops: when you open another dataset, close the window or quit.
+- The folder is removed when the server stops: when you open another dataset, close the window or quit. Leftovers from an app that was killed are removed the next time the app starts.
 - After a start that failed, the log is kept in that folder. One of the app's three ways of starting a server also copies it to the app's log folder, so look in both places. The copy is named `serve-<id>.log` (`~/Library/Logs/Coperceive` on macOS, `~/.local/state/coperceive` on Linux, `%LOCALAPPDATA%\Coperceive\logs` on Windows).
-- Until v0.1.2 the folder was `coperceive-local-<app process id>` with `token-<port>.txt` and `serve-<port>.log`. A script that looked for those names needs the new ones.
+- Until v0.1.2 the folder was `coperceive-local-<app process id>` with `token-<port>.txt` and `serve-<port>.log`. A script that looked for those names needs the new ones, and any leftover v0.1.2 folders can be deleted by hand.
 - The server now picks its own free port when it starts ([ADR 0023](../adr/0023-local-server-binds-its-own-port.md)), so the app can no longer lose the port to another program.
 
 ### Windows: "the local server does not start" after the folder could not be made private

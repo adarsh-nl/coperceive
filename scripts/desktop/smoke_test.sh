@@ -116,9 +116,64 @@ fi
 # Headless smoke test: launch serve with token-file and verify loopback authentication
 echo ""
 echo "--- Headless Sidecar Smoke Test ---"
-TMPDIR=$(mktemp -d /tmp/coperceive-desktop-smoke-XXXXXX)
+SMOKE_TMPDIR=""
+SERVE_PID=""
+APP_PID=""
+SYM_PID=""
+SMOKE_PASSED=0
+
+# Ensure processes are killed on script exit
+cleanup_serve() {
+    if [ -n "${SERVE_PID:-}" ] && kill -0 "${SERVE_PID}" 2>/dev/null; then
+        echo "Terminating sidecar PID ${SERVE_PID}..."
+        kill "${SERVE_PID}" 2>/dev/null || true
+        wait "${SERVE_PID}" 2>/dev/null || true
+    fi
+}
+
+preserve_safe_tmp_logs() {
+    if [ -z "${COPERCEIVE_PRESERVE_LOGS_DIR:-}" ] || [ "${SMOKE_PASSED}" -eq 1 ] || [ -z "${SMOKE_TMPDIR:-}" ]; then
+        return 0
+    fi
+    local dest="${COPERCEIVE_PRESERVE_LOGS_DIR}/tmp"
+    mkdir -p "${dest}" || return 0
+    local redact='s/Bearer [A-Za-z0-9._-]+/Bearer [REDACTED]/g; s/([Tt]oken[^A-Za-z0-9]*)[:=][[:space:]]*[^[:space:]"]+/\1=[REDACTED]/g'
+    local f
+    for f in "${SMOKE_TMPDIR}/app_stdout.log" "${SMOKE_TMPDIR}/app_stderr.log" "${SMOKE_TMPDIR}/serve.log" "${SMOKE_TMPDIR}/demo_stdout.log" "${SMOKE_TMPDIR}/demo_stderr.log" "${SMOKE_TMPDIR}/prod_stdout.log" "${SMOKE_TMPDIR}/prod_stderr.log"; do
+        if [ -f "$f" ]; then
+            sed -E "$redact" "$f" > "${dest}/$(basename "$f")" 2>/dev/null || true
+        fi
+    done
+    while IFS= read -r slog; do
+        [ -n "$slog" ] || continue
+        sed -E "$redact" "$slog" > "${dest}/$(basename "$(dirname "$slog")")_$(basename "$slog")" 2>/dev/null || true
+    done < <(find "${SMOKE_TMPDIR}" -name 'serve-*.log' -type f 2>/dev/null || true)
+}
+
+cleanup_all() {
+    local exit_status=$?
+    set +e
+    if [ -n "${APP_PID:-}" ] && kill -0 "${APP_PID}" 2>/dev/null; then
+        echo "Terminating app process PID ${APP_PID}..."
+        kill -9 "${APP_PID}" 2>/dev/null || true
+        wait "${APP_PID}" 2>/dev/null || true
+    fi
+    if [ -n "${SYM_PID:-}" ] && kill -0 "${SYM_PID}" 2>/dev/null; then
+        kill -9 "${SYM_PID}" 2>/dev/null || true
+        wait "${SYM_PID}" 2>/dev/null || true
+    fi
+    cleanup_serve || true
+    preserve_safe_tmp_logs || true
+    if [ -n "${SMOKE_TMPDIR:-}" ] && [ -d "${SMOKE_TMPDIR}" ]; then
+        rm -rf "${SMOKE_TMPDIR}" || true
+    fi
+    exit "${exit_status}"
+}
+
+SMOKE_TMPDIR="$(mktemp -d /tmp/coperceive-desktop-smoke-XXXXXX)"
+TMPDIR="${SMOKE_TMPDIR}"
 export TMPDIR
-trap 'rm -rf "${TMPDIR}"' EXIT
+trap cleanup_all EXIT
 
 TOKEN="smoke-test-secret-token-abcdef123456"
 TOKEN_FILE="${TMPDIR}/token.txt"
@@ -169,48 +224,6 @@ echo "Launching coperceive serve on a port of its own choice with token-file ${T
 SERVE_PID=$!
 
 echo "Sidecar PID: ${SERVE_PID}"
-
-SMOKE_PASSED=0
-
-# Ensure processes are killed on script exit
-cleanup_serve() {
-    if [ -n "${SERVE_PID:-}" ] && kill -0 "${SERVE_PID}" 2>/dev/null; then
-        echo "Terminating sidecar PID ${SERVE_PID}..."
-        kill "${SERVE_PID}" 2>/dev/null || true
-        wait "${SERVE_PID}" 2>/dev/null || true
-    fi
-}
-
-preserve_safe_tmp_logs() {
-    if [ -z "${COPERCEIVE_PRESERVE_LOGS_DIR:-}" ] || [ "${SMOKE_PASSED}" -eq 1 ]; then
-        return
-    fi
-    local dest="${COPERCEIVE_PRESERVE_LOGS_DIR}/tmp"
-    mkdir -p "${dest}"
-    local redact='s/Bearer [A-Za-z0-9._-]+/Bearer [REDACTED]/g; s/([Tt]oken[^A-Za-z0-9]*)[:=][[:space:]]*[^[:space:]"]+/\1=[REDACTED]/g'
-    local f
-    for f in "${TMPDIR}/app_stdout.log" "${TMPDIR}/app_stderr.log" "${TMPDIR}/serve.log" "${TMPDIR}/demo_stdout.log" "${TMPDIR}/demo_stderr.log" "${TMPDIR}/prod_stdout.log" "${TMPDIR}/prod_stderr.log"; do
-        if [ -f "$f" ]; then
-            sed -E "$redact" "$f" > "${dest}/$(basename "$f")" 2>/dev/null || true
-        fi
-    done
-    while IFS= read -r slog; do
-        [ -n "$slog" ] || continue
-        sed -E "$redact" "$slog" > "${dest}/$(basename "$(dirname "$slog")")_$(basename "$slog")" 2>/dev/null || true
-    done < <(find "${TMPDIR}" -name 'serve-*.log' -type f 2>/dev/null || true)
-}
-
-cleanup_all() {
-    if [ -n "${APP_PID:-}" ] && kill -0 "${APP_PID}" 2>/dev/null; then
-        echo "Terminating app process PID ${APP_PID}..."
-        kill -9 "${APP_PID}" 2>/dev/null || true
-        wait "${APP_PID}" 2>/dev/null || true
-    fi
-    cleanup_serve
-    preserve_safe_tmp_logs
-    rm -rf "${TMPDIR}"
-}
-trap cleanup_all EXIT
 
 # Wait for the server's port report, then for /api/health: one budget of 30 s
 # (60 checks 0.5 s apart) covers both, as it covered the start before.
@@ -1016,12 +1029,70 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "- **Comparison**: \`${LAST_COMPARE_STATE}\`" >> "${GITHUB_STEP_SUMMARY}"
 fi
 
-echo "Terminating demo app process..."
-kill -TERM "${APP_PID}" 2>/dev/null || true
-sleep 1
-if kill -0 "${APP_PID}" 2>/dev/null; then
-    kill -9 "${APP_PID}" 2>/dev/null || true
-fi
+echo "Hard-killing demo app process (G10 no-orphans check)..."
+python3 - "${APP_PID}" <<'PY' || exit 28
+import os
+import signal
+import subprocess
+import sys
+import time
+
+app_pid = int(sys.argv[1])
+
+def list_procs():
+    out = subprocess.check_output(
+        ["ps", "-eo", "pid=,ppid=,lstart=,args="], text=True
+    )
+    procs = {}
+    for line in out.splitlines():
+        parts = line.strip().split(None, 7)
+        if len(parts) < 8:
+            continue
+        pid, ppid = int(parts[0]), int(parts[1])
+        lstart = " ".join(parts[2:7])
+        args = parts[7]
+        procs[pid] = (ppid, lstart, args)
+    return procs
+
+def descendants(procs, root):
+    children = {}
+    for pid, (ppid, _, _) in procs.items():
+        children.setdefault(ppid, []).append(pid)
+    seen, stack = [], [root]
+    while stack:
+        cur = stack.pop()
+        for ch in children.get(cur, ()):
+            seen.append(ch)
+            stack.append(ch)
+    return seen
+
+procs = list_procs()
+sidecars = [
+    (pid, procs[pid][1])
+    for pid in descendants(procs, app_pid)
+    if "python" in procs[pid][2].lower() and "coperceive" in procs[pid][2].lower()
+]
+if not sidecars:
+    print(f"Error: no Python sidecar descendant found under app pid {app_pid}", file=sys.stderr)
+    sys.exit(1)
+
+os.kill(app_pid, signal.SIGKILL)
+deadline = time.monotonic() + 5.0
+while time.monotonic() < deadline:
+    cur = list_procs()
+    alive = [
+        pid for pid, lstart in sidecars
+        if pid in cur and cur[pid][1] == lstart
+    ]
+    if not alive:
+        pids_str = ",".join(str(p) for p, _ in sidecars)
+        print(f"NO_ORPHANS_VERIFIED: os=macos app_pid={app_pid} sidecars={pids_str} gone_within_5s=true")
+        sys.exit(0)
+    time.sleep(0.1)
+
+print(f"Error: sidecar orphan(s) survived >5s after SIGKILL of app {app_pid}: {alive}", file=sys.stderr)
+sys.exit(1)
+PY
 wait "${APP_PID}" 2>/dev/null || true
 APP_PID=""
 SMOKE_PASSED=1

@@ -22,6 +22,10 @@ models:
       agents: [vehicle]
       sensors: [front, back, left, right]
       frames: sequence
+      # The worker answers from the staged raw files and reads no pose, image or sweep
+      # from a frame message, so a fault spec (--perturb) cannot reach these models and
+      # coperceive refuses one. The same holds for the three models below.
+      frame_inputs: []
       raw: &vehicle_raw
         - "vehicle-side/scene_infos.json"
         - "drone-side/scene_infos.json"
@@ -74,6 +78,7 @@ models:
       agents: [uav]
       sensors: [front, back, left, right, bottom]
       frames: sequence
+      frame_inputs: []
       raw:
         - "vehicle-side/scene_infos.json"
         - "drone-side/scene_infos.json"
@@ -127,6 +132,7 @@ models:
       agents: [vehicle]
       sensors: [front, back, left, right]
       frames: sequence
+      frame_inputs: []
       raw: *vehicle_raw
       raw_agent_roots: {vehicle: vehicle-side, drone: drone-side}
       raw_clock: {scale_us: 100000, offset_us: 0}
@@ -162,6 +168,7 @@ models:
       agents: [vehicle]
       sensors: [front, back, left, right]
       frames: sequence
+      frame_inputs: []
       raw:
         - "vehicle-side/scene_infos.json"
         - "drone-side/scene_infos.json"

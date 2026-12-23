@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { useFocusTrap } from "./components/useFocusTrap";
 import { CarlaMapsSettings } from "./CarlaMapsSettings";
 import { ClusterDatasetSettings } from "./ClusterDatasetSettings";
 import { JobNotificationSetting } from "./JobNotificationSetting";
@@ -67,7 +68,7 @@ function SettingsGroup({
           <Button
             variant="ghost"
             size="sm"
-            aria-label={`Reset ${title} settings to defaults`}
+            aria-label={`Reset to defaults (${title})`}
             onClick={onReset}
             style={{ height: "22px", padding: "0 6px", fontSize: "11.5px" }}
           >
@@ -531,20 +532,14 @@ export interface SettingsModalProps {
 }
 
 export function SettingsModal({ open, onClose }: SettingsModalProps) {
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && open) {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, open, onClose);
 
   if (!open) return null;
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label="Settings"
