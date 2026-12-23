@@ -41,6 +41,7 @@ import { MEASURE_HINT_ID, MeasurePanel, MeasureStageNote } from "./MeasurePanel"
 import { createMeasureLayer, type MeasureLayer } from "./measureLayer";
 import { pickScene } from "./scenePick";
 import { MEASURE_IDLE, useMeasure, type MeasureHandlers } from "./useMeasure";
+import PayloadPanel from "./PayloadPanel";
 import PoseInspector from "./PoseInspector";
 import { Inspector, Radar, SceneCard } from "./SidePanel";
 import {
@@ -5935,6 +5936,17 @@ export default function Viewer({
                 index={Math.min(frameIndex, last)}
                 log={poseLog}
                 cache={cacheRef}
+                token={effectiveToken}
+                onIndex={(index) => {
+                  releaseStall();
+                  setPlaying(false);
+                  setFrameIndex(index);
+                }}
+              />
+              <PayloadPanel
+                summary={summary && summary.scene_id === sceneId ? summary : null}
+                index={Math.min(frameIndex, last)}
+                run={runs === null ? undefined : (run?.run_id ?? null)}
                 token={effectiveToken}
                 onIndex={(index) => {
                   releaseStall();

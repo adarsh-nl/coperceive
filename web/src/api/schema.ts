@@ -237,6 +237,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/scenes/{scene_id}/payload-sizes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Payload Sizes
+         * @description What each agent would send per sample: its raw points as stored and its boxes.
+         *
+         *     Boxes are the run's own-sensor (``single``) output with ``run_id``, else the scene's
+         *     annotations. Only the tables are read (``point_index.parquet``, never ``points.bin``).
+         */
+        get: operations["scene_payload_sizes_api_scenes__scene_id__payload_sizes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scenes/{scene_id}/image": {
         parameters: {
             query?: never;
@@ -769,6 +792,84 @@ export interface components {
             /** Sensor Id */
             sensor_id?: string | null;
         };
+        /** PayloadAgent */
+        PayloadAgent: {
+            /** Agent Id */
+            agent_id: string;
+            /** Agent Type */
+            agent_type: string;
+            /** Display Name */
+            display_name: string | null;
+            raw_points: components["schemas"]["PayloadPoints"];
+            boxes: components["schemas"]["PayloadBoxes"];
+        };
+        /** PayloadBoxes */
+        PayloadBoxes: {
+            /** Note */
+            note: string | null;
+            /** Bytes */
+            bytes: (number | null)[];
+            /** Boxes */
+            boxes: (number | null)[];
+            /** Missing */
+            missing: (("not_recorded" | "not_covered") | null)[];
+        };
+        /** PayloadBoxesFrom */
+        PayloadBoxesFrom: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "run" | "annotations";
+            /** Run Id */
+            run_id: string | null;
+            /** Source */
+            source: string | null;
+        };
+        /** PayloadPoints */
+        PayloadPoints: {
+            /** Note */
+            note: string | null;
+            /** Bytes */
+            bytes: (number | null)[];
+            /** Points */
+            points: (number | null)[];
+            /** Sweeps */
+            sweeps: (number | null)[];
+        };
+        /** PayloadSerialisation */
+        PayloadSerialisation: {
+            /** Bytes Per Item */
+            bytes_per_item: number;
+            /** Text */
+            text: string;
+        };
+        /** PayloadSerialisations */
+        PayloadSerialisations: {
+            raw_points: components["schemas"]["PayloadSerialisation"];
+            boxes: components["schemas"]["PayloadSerialisation"];
+        };
+        /** PayloadSizes */
+        PayloadSizes: {
+            /**
+             * Format
+             * @constant
+             */
+            format: "coperceive-payload-sizes";
+            /**
+             * Format Version
+             * @constant
+             */
+            format_version: 1;
+            /** Scene Id */
+            scene_id: string;
+            /** Times Us */
+            times_us: number[];
+            boxes_from: components["schemas"]["PayloadBoxesFrom"];
+            serialisations: components["schemas"]["PayloadSerialisations"];
+            /** Agents */
+            agents: components["schemas"]["PayloadAgent"][];
+        };
         /** PlotRequest */
         PlotRequest: {
             /** Time Us */
@@ -1287,6 +1388,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BoxComparison"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_payload_sizes_api_scenes__scene_id__payload_sizes_get: {
+        parameters: {
+            query?: {
+                run_id?: string | null;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayloadSizes"];
                 };
             };
             /** @description Validation Error */

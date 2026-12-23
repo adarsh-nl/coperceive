@@ -13,3 +13,4 @@ Short task pages. Each one links to the longer note that already lived in the re
 - [Search scenes](search-scenes.md)
 - [Annotation patches](annotation-patches.md)
 - [Dataset statistics](compare-datasets.md)
+- [What agents send](what-agents-send.md)

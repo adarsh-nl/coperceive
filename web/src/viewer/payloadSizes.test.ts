@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: Apache-2.0
+/** "What agents send": the body guard, stacking, read-out, table and CSV. Every number is made up. */
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  CSV_COLUMNS,
+  csvField,
+  csvFileName,
+  formatBytes,
+  gapPath,
+  indexAtRatio,
+  isPayloadSizes,
+  largestTotal,
+  markInk,
+  patternFor,
+  payloadCell,
+  payloadCsv,
+  payloadOrder,
+  readout,
+  sampleTotal,
+  stackPaths,
+  tableRows,
+  type PayloadSizes,
+} from "./payloadSizes.ts";
+
+function body(): PayloadSizes {
+  return {
+    format: "coperceive-payload-sizes",
+    format_version: 1,
+    scene_id: "scene-1",
+    times_us: [0, 100_000, 200_000],
+    boxes_from: { kind: "run", run_id: "det", source: "single" },
+    serialisations: {
+      raw_points: { bytes_per_item: 16, text: "points text" },
+      boxes: { bytes_per_item: 46, text: "boxes text" },
+    },
+    agents: [
+      {
+        agent_id: "rsu",
+        agent_type: "infrastructure",
+        display_name: "RSU 1",
+        raw_points: { note: null, bytes: [16, null, 32], points: [1, null, 2], sweeps: [1, null, 1] },
+        boxes: { note: "Run det has no single boxes for this agent.", bytes: [null, null, null], boxes: [null, null, null], missing: [null, null, null] },
+      },
+      {
+        agent_id: "car",
+        agent_type: "vehicle",
+        display_name: "Vehicle 1",
+        raw_points: { note: null, bytes: [48, 32_000, 0], points: [3, 2000, 0], sweeps: [2, 1, 1] },
+        boxes: { note: null, bytes: [92, 0, 46], boxes: [2, 0, 1], missing: [null, null, null] },
+      },
+    ],
+  };
+}
+
+const NAMES = new Map([
+  ["car", "Vehicle 1"],
+  ["rsu", "RSU 1"],
+]);
+
+test("the guard takes a complete body and refuses a list of the wrong length or a negative count", () => {
+  assert.equal(isPayloadSizes(body()), true);
+  const short = body();
+  short.agents[0]!.raw_points.bytes = [16, null];
+  assert.equal(isPayloadSizes(short), false);
+  const negative = body();
+  negative.agents[1]!.boxes.boxes = [2, -1, 1];
+  assert.equal(isPayloadSizes(negative), false);
+  const gaps = body();
+  gaps.agents[1]!.boxes.missing = [null, null];
+  assert.equal(isPayloadSizes(gaps), false);
+  Object.assign(gaps.agents[1]!.boxes, { missing: [null, "zero", null] });
+  assert.equal(isPayloadSizes(gaps), false);
+  assert.equal(isPayloadSizes({ ...body(), format_version: 2 }), false);
+  assert.equal(isPayloadSizes(null), false);
+});
+
+test("agents stack in palette-slot order: vehicles before infrastructure", () => {
+  assert.deepEqual(
+    payloadOrder(body()).map((agent) => agent.agent_id),
+    ["car", "rsu"],
+  );
+});
+
+test("a cell says why a value is missing, and a measured zero is not missing", () => {
+  const [car, rsu] = payloadOrder(body());
+  assert.deepEqual(payloadCell(rsu!, "raw_points", 1, "run"), { bytes: null, items: null, sweeps: null, missing: "no sweep at this sample" });
+  assert.equal(payloadCell(rsu!, "boxes", 0, "run").missing, "not measured: run det has no single boxes for this agent");
+  assert.deepEqual(payloadCell(car!, "boxes", 1, "run"), { bytes: 0, items: 0, sweeps: null, missing: null });
+  assert.deepEqual(payloadCell(car!, "raw_points", 0, "run"), { bytes: 48, items: 3, sweeps: 2, missing: null });
+});
+
+test("a sample the source did not cover, or the agent was not recorded at, says so", () => {
+  const sparse = body();
+  const car = sparse.agents[1]!;
+  car.boxes = { note: null, bytes: [92, null, null], boxes: [2, null, null], missing: [null, "not_covered", "not_recorded"] };
+  assert.equal(payloadCell(car, "boxes", 1, "run").missing, "the run has no output at this sample");
+  assert.equal(payloadCell(car, "boxes", 1, "annotations").missing, "no agent has an annotation at this sample");
+  assert.equal(payloadCell(car, "boxes", 2, "run").missing, "not recorded at this sample");
+  assert.equal(payloadCell(car, "boxes", 0, "run").missing, null);
+  assert.deepEqual(sampleTotal(sparse, "boxes", 1), { bytes: 0, measured: 0, missing: 2 });
+});
+
+test("totals sum the measured agents only and count the others", () => {
+  assert.deepEqual(sampleTotal(body(), "raw_points", 1), { bytes: 32_000, measured: 1, missing: 1 });
+  assert.deepEqual(sampleTotal(body(), "boxes", 0), { bytes: 92, measured: 1, missing: 1 });
+  assert.equal(largestTotal(body(), "raw_points"), 32_000);
+});
+
+test("bars stack from the bottom, scale to the largest total and skip missing and zero values", () => {
+  const order = payloadOrder(body());
+  const paths = stackPaths(body(), "raw_points", order, 300, 100);
+  // Columns of 100 units, bars of 80 centred; the largest total (32,000 bytes) is the full height.
+  assert.deepEqual(paths, [
+    { agentId: "car", d: "M10.00 99.85h80.00v0.15h-80.00ZM110.00 0.00h80.00v100.00h-80.00Z" },
+    { agentId: "rsu", d: "M10.00 99.80h80.00v0.05h-80.00ZM210.00 99.90h80.00v0.10h-80.00Z" },
+  ]);
+  const empty = stackPaths({ ...body(), times_us: [] }, "boxes", order, 300, 100);
+  assert.deepEqual(empty, [
+    { agentId: "car", d: "" },
+    { agentId: "rsu", d: "" },
+  ]);
+});
+
+test("a hollow mark sits under every sample where a measured agent has no value", () => {
+  // Raw points: rsu has no sweep at sample 2; the car is measured everywhere.
+  assert.equal(gapPath(body(), "raw_points", 300, 5), "M110.00 0.50h80.00v4.00h-80.00Z");
+  // Boxes: rsu is not measured anywhere (its note is in the legend), the car everywhere.
+  assert.equal(gapPath(body(), "boxes", 300, 5), "");
+  const sparse = body();
+  sparse.agents[1]!.boxes = { note: null, bytes: [null, 0, null], boxes: [null, 0, null], missing: ["not_covered", null, "not_recorded"] };
+  assert.equal(gapPath(sparse, "boxes", 300, 5), "M10.00 0.50h80.00v4.00h-80.00ZM210.00 0.50h80.00v4.00h-80.00Z");
+  // A column of zeros draws no bar and no mark; a column with nothing measured draws a mark.
+  assert.equal(stackPaths(sparse, "boxes", payloadOrder(sparse), 300, 100)[0]?.d, "");
+  assert.equal(gapPath({ ...body(), times_us: [] }, "raw_points", 300, 5), "");
+});
+
+test("a pointer position picks the sample whose column it is in", () => {
+  assert.equal(indexAtRatio(0, 3), 0);
+  assert.equal(indexAtRatio(0.34, 3), 1);
+  assert.equal(indexAtRatio(0.999, 3), 2);
+  assert.equal(indexAtRatio(1.5, 3), 2);
+  assert.equal(indexAtRatio(-1, 3), 0);
+  assert.equal(indexAtRatio(0.5, 0), 0);
+});
+
+test("bytes read exactly, with decimal units from 10,000 on", () => {
+  assert.equal(formatBytes(1), "1 byte");
+  assert.equal(formatBytes(9_999), "9,999 bytes");
+  assert.equal(formatBytes(32_000), "32,000 bytes (32.0 kB)");
+  assert.equal(formatBytes(1_234_567), "1,234,567 bytes (1.2 MB)");
+  assert.equal(formatBytes(2_500_000_000), "2,500,000,000 bytes (2.5 GB)");
+});
+
+test("the read-out names every agent with its value or the reason, then the total", () => {
+  assert.equal(
+    readout(body(), "raw_points", 1, NAMES),
+    "Raw points at 0.1 s, sample 2 of 3. Vehicle 1: 32,000 bytes (32.0 kB), 2,000 points in 1 sweep. " +
+      "RSU 1: no sweep at this sample. Total of 1 measured agent: 32,000 bytes (32.0 kB).",
+  );
+  assert.equal(
+    readout(body(), "boxes", 0, NAMES),
+    "Boxes at 0.0 s, sample 1 of 3. Vehicle 1: 92 bytes, 2 boxes. " +
+      "RSU 1: not measured: run det has no single boxes for this agent. Total of 1 measured agent: 92 bytes.",
+  );
+  const none = body();
+  for (const agent of none.agents) {
+    agent.raw_points.bytes[1] = null;
+  }
+  assert.match(readout(none, "raw_points", 1, NAMES), /Nothing is measured at this sample\.$/);
+});
+
+test("the table has one row per sample and a dash where nothing is measured", () => {
+  const rows = tableRows(body(), "raw_points", payloadOrder(body()));
+  assert.deepEqual(rows[1], { sample: 2, time: "0.1 s", cells: ["32,000 (2,000 points in 1 sweep)", "—"], total: "32,000 (1 of 2 agents)" });
+  assert.deepEqual(tableRows(body(), "boxes", payloadOrder(body()))[1]?.cells, ["0 (0 boxes)", "—"]);
+  // A total over every agent says nothing more; a sample with nothing measured is a dash.
+  const full = body(); // the RSU (agents[0]) has no sweep at sample 2: give it one
+  full.agents[0]!.raw_points.bytes[1] = 16;
+  full.agents[0]!.raw_points.points[1] = 1;
+  full.agents[0]!.raw_points.sweeps[1] = 1;
+  assert.equal(tableRows(full, "raw_points", payloadOrder(full))[1]?.total, "32,016");
+  for (const agent of full.agents) agent.raw_points.bytes[1] = null;
+  assert.equal(tableRows(full, "raw_points", payloadOrder(full))[1]?.total, "—");
+});
+
+test("the CSV has the documented columns, both kinds, and empty cells for what is missing", () => {
+  const lines = payloadCsv(body()).split("\r\n");
+  assert.equal(lines[0], CSV_COLUMNS.join(","));
+  assert.equal(lines[0], "scene_id,sample,time_us,agent_id,kind,bytes,items,sweeps,boxes_from,note");
+  assert.equal(lines.length, 1 + 3 * 2 * 2 + 1); // header, samples x kinds x agents, final line end
+  assert.equal(lines[1], "scene-1,1,0,car,raw_points,48,3,2,,");
+  assert.equal(lines[2], "scene-1,1,0,rsu,raw_points,16,1,1,,");
+  assert.equal(lines[3], "scene-1,1,0,car,boxes,92,2,,run:det,");
+  assert.equal(lines[4], "scene-1,1,0,rsu,boxes,,,,run:det,not measured: run det has no single boxes for this agent");
+  assert.equal(lines[6], "scene-1,2,100000,rsu,raw_points,,,,,no sweep at this sample");
+  assert.equal(lines.at(-1), "");
+});
+
+test("a CSV field is quoted when it must be and never starts a formula", () => {
+  assert.equal(csvField(null), "");
+  assert.equal(csvField(12), "12");
+  assert.equal(csvField('a "b", c'), '"a ""b"", c"');
+  assert.equal(csvField("line\nbreak"), '"line\nbreak"');
+  assert.equal(csvField("=SUM(A1)"), "'=SUM(A1)");
+  assert.equal(csvField("+1"), "'+1");
+  assert.equal(csvField("@x"), "'@x");
+  assert.equal(csvField("-1"), "-1");
+  assert.equal(csvField("-2.5"), "-2.5");
+  assert.equal(csvField("-cmd"), "'-cmd");
+  assert.equal(csvFileName("Town 03/../x"), "Town_03_.._x-payload-sizes.csv");
+});
+
+test("patterns cycle with the slot and their marks contrast with the colour", () => {
+  assert.deepEqual(
+    [0, 1, 2, 3, 4, 5, 6, 7, 8].map(patternFor),
+    ["solid", "stripes", "dots", "grid", "crosshatch", "backslash", "lines", "rings", "solid"],
+  );
+  assert.equal(markInk("#F0E442"), "#000000");
+  assert.equal(markInk("#0072B2"), "#ffffff");
+  assert.equal(markInk("#000000"), "#ffffff");
+  assert.equal(markInk("#1a1a1a"), "#ffffff");
+});
