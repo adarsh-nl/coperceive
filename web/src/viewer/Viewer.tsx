@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import BundleBanner from "./BundleBanner";
+import { capDevicePixelRatio } from "./dpr";
 import { downloadTownMap, onTownMapProgress, isTauriEnvironment } from "../desktop/local";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -173,6 +174,7 @@ import {
   type PlaceNote,
   type ViewLocation,
 } from "./viewLocation";
+import { LINK_COPIED, copyViewLink, linkHint } from "./copyLink";
 import {
   agentRole,
   boxesInView,
@@ -2695,7 +2697,7 @@ export default function Viewer({
       recordShownTimes(shownTimes, points.visible);
       const width = canvas.clientWidth || 1;
       const height = canvas.clientHeight || 1;
-      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      const ratio = capDevicePixelRatio(window.devicePixelRatio);
       if (width !== sizedWidth || height !== sizedHeight || ratio !== sizedRatio) {
         renderer.setPixelRatio(ratio);
         renderer.setSize(width, height, false);
@@ -3944,16 +3946,18 @@ export default function Viewer({
   // it again. Written 400 ms after the last change, and after a place was asked for, by
   // replacing the history entry: scrubbing adds no entries. While playing the hash names no
   // time, so it changes only with the scene or the run and never names a sample left behind.
-  const shownPlace =
+  const placeShown: ViewLocation | null =
     poster || !summary || summary.scene_id !== sceneId
       ? null
-      : formatViewLocation({
+      : {
           scene: summary.scene_id,
-          timeUs: playing ? undefined : summary.times_us[frameIndex],
+          timeUs: summary.times_us[frameIndex],
           predictions: run?.run_id,
           output: run?.evaluated && activeOutput ? outputKey(activeOutput.agent_id, activeOutput.source) : undefined,
           compare: activeCompare || undefined,
-        });
+        };
+  const shownPlace =
+    placeShown === null ? null : formatViewLocation(playing ? { ...placeShown, timeUs: undefined } : placeShown);
   useEffect(() => {
     if (shownPlace === null) return;
     const timer = window.setTimeout(() => {
@@ -3961,6 +3965,12 @@ export default function Viewer({
     }, 400);
     return () => window.clearTimeout(timer);
   }, [shownPlace, placeRev]);
+  // "Copy link" in the Export dialog: the shared link (viewLink.ts) of the place shown, with
+  // the sample on screen also while playing. What happened is said beside the button.
+  const [linkNote, setLinkNote] = useState<string | null>(null);
+  const copyLink = () => {
+    void copyViewLink(placeShown).then((result) => setLinkNote(result.copied ? LINK_COPIED : result.note));
+  };
   const evalSeries =
     liveSeries?.series && activeOutput && summary
       ? alignSeries(liveSeries.series, activeOutput.agent_id, activeOutput.source, summary.times_us)
@@ -6102,9 +6112,20 @@ export default function Viewer({
       </div>
       <ExportDialog
         open={exportOpen}
-        onClose={() => setExportOpen(false)}
+        onClose={() => {
+          setExportOpen(false);
+          setLinkNote(null);
+        }}
         detail={run?.evaluated ? `The bird's-eye figure also draws prediction run ${run.run_id}.` : undefined}
       >
+        <div className="plot-bar link-bar">
+          <button type="button" className="ghost copy-link" onClick={copyLink} disabled={placeShown === null}>
+            Copy link
+          </button>
+          <span className="muted link-note" role="status" style={{ flex: "1 1 240px", overflowWrap: "anywhere" }}>
+            {linkNote ?? linkHint(placeShown)}
+          </span>
+        </div>
         <div className="export-bar">
           <Menu
             id="export-source"

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { JobsIndicator } from "./JobsIndicator";
+import { ViewLinkNotice } from "./ViewLinkNotice";
 import { useEffect, useState } from "react";
 import {
   LocalExecutionTarget,
@@ -880,6 +881,12 @@ export default function ConnectScreen({ onConnected }: ConnectScreenProps) {
               </div>
             )}
             <JobsIndicator onOpenWorkspace={() => setActiveTab("remote")} />
+            {/* A shared link (coperceive://open?…) opens its library scene as a click in the Library does. */}
+            <ViewLinkNotice
+              onOpenScene={(scenePath, location) => void handleConnectLocal(scenePath, false, location)}
+              working={busy || generatingDemo || importing}
+              occupied={settingsOpen || importOpen || activeTab !== "library"}
+            />
             <PublishedActions page={pageKey} />
           </div>
         </header>

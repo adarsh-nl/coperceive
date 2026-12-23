@@ -94,6 +94,10 @@ class IntermediateFusionDataset:
         self.train = train
         train_params = params.get("train_params") if isinstance(params, dict) else None
         self.max_cav = int((train_params or {}).get("max_cav", 7))
+        # A test whose run applies a delay fault states, in its checkpoint config, the
+        # time_delay every non-ego CAV must then arrive with. Without the key it is 0.
+        expected = params.get("fake_non_ego_time_delay", 0.0) if isinstance(params, dict) else 0.0
+        self.non_ego_time_delay = float(expected)
 
     def __getitem__(self, idx):  # noqa: ANN001, ANN201
         base_data = self.retrieve_base_data(idx)
@@ -113,9 +117,13 @@ class IntermediateFusionDataset:
             correction = cav["params"]["spatial_correction_matrix"]
             _ = correction @ np.eye(4)  # ndarray @ ndarray; a Python list has no matmul
             # The plugin evaluates noise-free whatever the config's wild_setting says
-            # (docs/models/opencood.md): fail loudly if delay or a pose correction ever arrives.
-            if cav.get("time_delay", 0.0) != 0.0:
-                raise AssertionError(f"CAV {cav_id} sent with time_delay {cav['time_delay']}")
+            # (docs/models/opencood.md): fail loudly if a delay the test did not state, a
+            # delay of the ego or a pose correction ever arrives.
+            delay = 0.0 if cav.get("ego") else self.non_ego_time_delay
+            if cav.get("time_delay", 0.0) != delay:
+                raise AssertionError(
+                    f"CAV {cav_id} sent with time_delay {cav['time_delay']}, expected {delay}"
+                )
             if not np.array_equal(correction, np.eye(4)):
                 raise AssertionError(f"CAV {cav_id} sent with a non-identity spatial correction")
             processed[cav_id] = {

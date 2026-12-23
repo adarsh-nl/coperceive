@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { createBackdropScene, crossfadeWeights } from "./scene";
 import { drawBevScene } from "./drawBev";
+import { capDevicePixelRatio } from "../../viewer/dpr";
 
 interface ConnectBackdropProps {
   hasRecent?: boolean;
@@ -40,7 +41,7 @@ export default function ConnectBackdrop({ hasRecent = false }: ConnectBackdropPr
     let blurTimer: ReturnType<typeof setTimeout> | null = null;
 
     const renderStatic = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = capDevicePixelRatio(window.devicePixelRatio);
       const w = window.innerWidth;
       const h = window.innerHeight;
       if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
@@ -54,7 +55,7 @@ export default function ConnectBackdrop({ hasRecent = false }: ConnectBackdropPr
     };
 
     const renderFrame = (now: number) => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = capDevicePixelRatio(window.devicePixelRatio);
       const w = window.innerWidth;
       const h = window.innerHeight;
       if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
