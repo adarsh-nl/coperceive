@@ -8,7 +8,6 @@ import http.server
 import json
 import os
 import shutil
-import socket
 import statistics
 import sys
 import threading
@@ -17,12 +16,6 @@ from pathlib import Path
 
 DIST_DIR = Path(__file__).resolve().parents[2] / "site" / "dist"
 ARTIFACT_DIR = Path(os.environ.get("COPERCEIVE_ARTIFACT_DIR", "/tmp/landing-artifacts"))
-
-
-def find_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -40,9 +33,10 @@ def main() -> None:
     root.mkdir()
     (root / "coperceive").symlink_to(DIST_DIR, target_is_directory=True)
 
-    port = find_free_port()
     handler = functools.partial(QuietHandler, directory=str(root))
-    httpd = http.server.HTTPServer(("127.0.0.1", port), handler)
+    # Bind port 0 directly so no other process can take the port in between (L1/G16).
+    httpd = http.server.HTTPServer(("127.0.0.1", 0), handler)
+    port = int(httpd.server_address[1])
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base_url = f"http://127.0.0.1:{port}/coperceive/"
     time.sleep(0.3)

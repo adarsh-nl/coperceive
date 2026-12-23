@@ -46,6 +46,18 @@ Every parameter is optional, and the order does not matter. Values are percent-e
 
 The viewer keeps its address current. While it is paused, the address names the scene, the sample time, the run, the output and the compared run, written 0.4 s after the last change. While it plays, the address names no time, so it never points at a sample that is no longer shown. The address is rewritten in place: stepping and scrubbing add nothing to the browser's Back history, and reloading the page opens the same place again. Following a link, or choosing an entry of a list that opens the viewer, adds one history entry, so Back returns to the place before. The preview on the landing page ignores the address.
 
+## Sharing a view
+
+**Export → Copy link** puts a link to the place shown on the clipboard:
+
+```text
+coperceive://open?scene=Town03-000&time_us=200000&predictions=run-a&output=vehicle%7Cfused&compare=run-b
+```
+
+Its query is the address above, written by the same code: the scene, the sample time, and the run, the output and the compared run when one is selected. Unlike the address it always names the scene and, while the viewer plays, the sample on screen. The button is the first under the Export dialog's title, after **Close**, reached with Tab and pressed with Enter or Space. The line beside it then reads **Link copied.** When the clipboard refuses, or the place has no link (no scene is shown yet, a scene id a link does not take, or names too long for the 512 characters of a link), that line says so, with the link to copy by hand where there is one.
+
+Opening such a link starts the desktop app, or brings it to the front, and opens that scene from the library at that place; when a scene is already open, or the main window is busy, on another page than the Library or has a dialog open, the app asks first with an **Open scene** button. The app takes a link only in the exact form **Copy link** writes and refuses anything else as a whole, with a notice in its main window; it says so too when the scene is not in the library. A link carries no data and cannot name a file, a server or a command. How the system hands a link to the app comes from reading the link plugin and the bundler and has not been tried on a Mac, a Windows or a Linux desktop yet. [Share a place with a link](guides/links.md) has the steps, the notices, the rules and how to check that links work on each system. The viewpoint, the colour mode and the selected camera are not part of a link yet.
+
 ## Streaming buffer
 
 The viewer requests samples until the playback buffer in Settings → Viewer → **Streaming buffer** is filled ahead (1, 3 or 5 s of playback, default 3 s; at 2× it buffers 3 s of playback = 6 s of recorded time). It uses the scene's own `times_us` gaps, so a 5 Hz scene needs half the samples of a 10 Hz one. The fetches are priority-ordered: the sample on screen first (its point clouds, then its frame document), then the point clouds of the samples ahead in order, then the remaining frame documents. Camera images stay with the camera strip and the split pane: they request only the thumbnails and the one large image on screen, and prefetching every camera of every sample is exactly the bandwidth mistake the strip already fixed. Requests are deduplicated, and a seek or a scene change aborts the requests whose samples the new position no longer wants (per-request, not only on a scene change). The old fixed four-frame horizon is gone for the stream; prediction-run prefetching keeps its own small horizon.

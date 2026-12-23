@@ -11,10 +11,13 @@
 //! - `check.json`: a [`StoredCheck`], which holds the findings document of the CLI's
 //!   `result` line unchanged, the manifest's modification time and the valid flag.
 //!
-//! The same call writes that valid flag into the validation cache of `state.json`, so the
-//! Library's flag and the kept report come from one run. [`read`] returns a kept check
-//! only while the manifest is unchanged and the cache holds the same answer. A run that
-//! was stopped or failed keeps nothing, and leaves an earlier kept check as it was.
+//! The same call writes the scene's record into the validation cache of `state.json`
+//! (the valid flag, and the frame count and pose time range the Library shows, read from
+//! `report.json`), through the caller's [`SaveState`]: in the app, the coalesced state
+//! writer ([`save_app_state`]). So the Library's flag and the kept report come from one
+//! run. [`read`] returns a kept check only while the manifest is unchanged and the cache
+//! holds the same answer. A run that was stopped or failed keeps nothing, and leaves an
+//! earlier kept check as it was.
 
 use std::collections::HashMap;
 use std::fs;
@@ -30,7 +33,7 @@ use sha1::{Digest, Sha1};
 use crate::library::manifest_mtime_ms;
 use crate::slurm_adapter::progress_event;
 use crate::ssh::{run_command_streaming, seconds_text, StreamError, StreamLimits};
-use crate::state::{self, ValidationRecord};
+use crate::state::{self, AppPersistentState, ValidationRecord};
 
 pub const STORED_SCHEMA: &str = "coperceive-scene-check-1";
 
@@ -75,6 +78,22 @@ pub struct Checked {
     pub stderr: String,
 }
 
+/// How [`check`] saves the scene's cache record: apply one change to the app's state and
+/// return when it is written (or could not be).
+pub type SaveState<'a> = &'a dyn Fn(&mut dyn FnMut(&mut AppPersistentState)) -> Result<(), String>;
+
+/// The app's [`SaveState`]: its one coalesced state writer, which every other save of
+/// `state.json` also goes through, so no save overwrites the record with an older copy of
+/// the state. It waits (at most `state::CHECKED_SAVE_TIMEOUT`) for the write, so it is
+/// called off the UI thread only, as the Library's background validation, `check_scene`
+/// and `validate_scene` call [`check`].
+pub fn save_app_state(change: &mut dyn FnMut(&mut AppPersistentState)) -> Result<(), String> {
+    state::mutate_state_checked(|persistent| {
+        change(persistent);
+        Ok(())
+    })
+}
+
 /// Where kept checks live: `scene-checks` beside `state.json`.
 pub fn default_store() -> PathBuf {
     crate::platform::get_state_file_path().with_file_name(STORE_DIR)
@@ -111,7 +130,7 @@ pub fn read(
 /// Numbers the working folders of this process's runs.
 static RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Held while a finished run's report folder and its flag in `state.json` are written, so
+/// Held while a finished run's report folder and its record in `state.json` are written, so
 /// two checks of one scene that end together each leave a matching pair.
 static KEEP: Mutex<()> = Mutex::new(());
 
@@ -134,7 +153,7 @@ pub fn check(
     python: &Path,
     scene_path: &str,
     store: &Path,
-    state_file: &Path,
+    save_state: SaveState<'_>,
     limits: StreamLimits,
     cancel: &AtomicBool,
     on_event: &mut dyn FnMut(&Value),
@@ -166,7 +185,7 @@ pub fn check(
     );
     let work = WorkDir(store.join(format!(".run-{run}")));
     // When this is the first thing the app writes, the data folder itself is made
-    // private too, as `state::save_state_to_path` makes it.
+    // private too, as the state writer makes it.
     if let Some(data) = store.parent().filter(|data| !data.exists()) {
         create_private_dir(data)?;
     }
@@ -235,27 +254,36 @@ pub fn check(
     // Folders change places by rename only, so the scene's folder always holds the three
     // files of one run: the earlier kept check moves aside, the new one moves in, and the
     // earlier one is deleted when `aside` drops. If the new one cannot be moved in, or its
-    // flag cannot be written, the earlier check is put back.
+    // record cannot be written, the earlier check is put back.
     let entry = store.join(store_key(scene_path));
     let aside = WorkDir(store.join(format!(".old-{run}")));
     let had_earlier = fs::rename(&entry, &aside.0).is_ok();
     let mut kept = fs::rename(&work.0, &entry).map_err(save_error);
     if kept.is_ok() {
-        let mut persistent = state::load_state_from_path(state_file);
-        persistent
-            .validation_cache
-            .get_or_insert_with(HashMap::new)
-            .insert(
-                scene_path.to_string(),
-                ValidationRecord {
-                    valid: stored.valid,
-                    manifest_mtime_ms: mtime,
-                    frames,
-                    time_range_us,
-                },
-            );
-        kept = state::save_state_to_path(&persistent, state_file).map_err(save_error);
+        let record = ValidationRecord {
+            valid: stored.valid,
+            manifest_mtime_ms: mtime,
+            frames,
+            time_range_us,
+        };
+        let mut earlier: Option<Option<ValidationRecord>> = None;
+        kept = save_state(&mut |saved: &mut AppPersistentState| {
+            let cache = saved.validation_cache.get_or_insert_with(HashMap::new);
+            earlier = Some(cache.insert(scene_path.to_string(), record.clone()));
+        })
+        .map_err(save_error);
         if kept.is_err() {
+            // The state writer keeps a change in memory when the disk refuses it, so the
+            // earlier record goes back there too: the app's state then matches the folder.
+            if let Some(earlier) = earlier {
+                let _ = save_state(&mut |saved: &mut AppPersistentState| {
+                    let cache = saved.validation_cache.get_or_insert_with(HashMap::new);
+                    match earlier.clone() {
+                        Some(record) => cache.insert(scene_path.to_string(), record),
+                        None => cache.remove(scene_path),
+                    };
+                });
+            }
             let _ = fs::rename(&entry, &work.0);
         }
     }
@@ -352,7 +380,9 @@ fn document_is_valid(document: &Value) -> bool {
         && count("hard_failure_count", 1) == 0
 }
 
-/// The most samples any agent has and the pose time range (µs) of the report's one scene.
+/// The most samples any agent has and the pose time range (µs) of the report's one scene:
+/// the `frames` and `time_range_us` of its cache record, from which the Library shows the
+/// scene's sample count and duration (`library::validated_timing`).
 fn report_timing(report: &Value) -> (Option<usize>, Option<(i64, i64)>) {
     let scene = report.pointer("/scenes/0");
     let frames = scene
@@ -460,6 +490,20 @@ echo '# report' > "$markdown"
         store: PathBuf,
         state_file: PathBuf,
         python: PathBuf,
+        /// The test's own state writer of `state_file`, as the app has its one writer.
+        writer: state::StateWriter,
+    }
+
+    impl Drop for Fixture {
+        /// A writer whose write keeps failing never finishes dropping (it writes again
+        /// until the write succeeds), so a test that fails while `state.json` is a folder
+        /// (test 20) would hang instead of failing. The folder goes first: this runs
+        /// before the fields, the writer included, are dropped.
+        fn drop(&mut self) {
+            if self.state_file.is_dir() {
+                let _ = fs::remove_dir_all(&self.state_file);
+            }
+        }
     }
 
     /// The lines `tests/test_validate_findings.py` holds the real CLI to.
@@ -488,10 +532,12 @@ echo '# report' > "$markdown"
         let python = root.join("fake-python");
         crate::test_seams::write_executable_atomically(&python, &format!("{FAKE_HEAD}{body}"))
             .expect("fake python");
+        let state_file = root.join("data").join("state.json");
         Fixture {
             scene: scene.to_string_lossy().into_owned(),
             store: root.join("data").join(STORE_DIR),
-            state_file: root.join("data").join("state.json"),
+            writer: state::StateWriter::new(state_file.clone(), state::COALESCE_INTERVAL),
+            state_file,
             python,
             root,
         }
@@ -512,14 +558,43 @@ echo '# report' > "$markdown"
                 python,
                 scene,
                 store,
-                state_file,
                 ..
             } = self;
-            check(python, scene, store, state_file, limits, cancel, on_event)
+            check(
+                python,
+                scene,
+                store,
+                &|change| self.save(change),
+                limits,
+                cancel,
+                on_event,
+            )
         }
 
+        /// Saves through the fixture's writer and waits, as `save_app_state` does with the
+        /// app's.
+        fn save(&self, change: &mut dyn FnMut(&mut AppPersistentState)) -> Result<(), String> {
+            self.writer.mutate_and_save_checked(
+                |persistent| {
+                    change(persistent);
+                    Ok(())
+                },
+                state::CHECKED_SAVE_TIMEOUT,
+            )
+        }
+
+        /// The validation cache in `state.json` on disk.
         fn cache(&self) -> HashMap<String, ValidationRecord> {
             state::load_state_from_path(&self.state_file)
+                .validation_cache
+                .unwrap_or_default()
+        }
+
+        /// The validation cache in the writer's state, which is what the app reads
+        /// (`state::load_state`).
+        fn memory(&self) -> HashMap<String, ValidationRecord> {
+            self.writer
+                .current_snapshot()
                 .validation_cache
                 .unwrap_or_default()
         }
@@ -633,6 +708,7 @@ echo '# report' > "$markdown"
                 time_range_us: Some((0, 200_000)),
             })
         );
+        assert_eq!(fixture.memory(), cache);
         assert_eq!(
             read(&fixture.store, &fixture.scene, &cache),
             Some(checked.stored)
@@ -849,7 +925,8 @@ exec sleep 600
         let fixture = fixture("unsaved", FAKE_GOOD);
         set_manifest_time(&fixture.scene, 1_000_000);
         let first = fixture.check(&mut |_| {}).expect("checked").stored;
-        // state.json becomes a folder, so the flag of the next run cannot be written.
+        let first_record = fixture.cache().remove(&fixture.scene).expect("record 1");
+        // state.json becomes a folder, so the record of the next run cannot be written.
         fs::remove_file(&fixture.state_file).expect("remove state.json");
         fs::create_dir(&fixture.state_file).expect("a folder in its place");
         set_manifest_time(&fixture.scene, 2_000_000);
@@ -865,6 +942,60 @@ exec sleep 600
             serde_json::from_str(&fs::read_to_string(entry.join("check.json")).expect("check"))
                 .expect("a stored check");
         assert_eq!(on_disk, first);
+
+        // The writer kept the refused change in memory; the first run's record is back
+        // there, and it is what reaches the disk once state.json can be written again.
+        assert_eq!(fixture.memory().get(&fixture.scene), Some(&first_record));
+        fs::remove_dir(&fixture.state_file).expect("remove the folder");
+        fixture
+            .writer
+            .flush_on_exit(state::CHECKED_SAVE_TIMEOUT)
+            .expect("the state is written");
+        assert_eq!(fixture.cache().get(&fixture.scene), Some(&first_record));
+        assert_eq!(
+            read(&fixture.store, &fixture.scene, &fixture.cache()),
+            None,
+            "the first run's check is for the old manifest time"
+        );
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    #[test]
+    fn the_record_goes_through_the_apps_state_writer_with_the_librarys_timing() {
+        // The app has its state in memory before any check, as it has once it runs.
+        let fixture = fixture("writer", FAKE_GOOD);
+        fixture
+            .save(&mut |persistent| persistent.last_scene_id = Some("earlier".to_string()))
+            .expect("an earlier save");
+        let stored = fixture.check(&mut |_| {}).expect("checked").stored;
+        let expected = ValidationRecord {
+            valid: true,
+            manifest_mtime_ms: stored.manifest_mtime_ms,
+            frames: Some(3),
+            time_range_us: Some((0, 200_000)),
+        };
+
+        // The record is in what the app reads, and the writer's next save of something
+        // else keeps it beside the earlier state (a write of the file past the writer
+        // would be overwritten by that save).
+        assert_eq!(fixture.memory().get(&fixture.scene), Some(&expected));
+        fixture
+            .save(&mut |persistent| persistent.auto_download_updates = false)
+            .expect("a later save");
+        let on_disk = state::load_state_from_path(&fixture.state_file);
+        assert_eq!(on_disk.last_scene_id.as_deref(), Some("earlier"));
+        let cache = on_disk.validation_cache.unwrap_or_default();
+        assert_eq!(cache.get(&fixture.scene), Some(&expected));
+
+        // The Library's sample count, duration and rate of the scene come from it: three
+        // samples over 0.2 s are 0.1 s apart, so 0.3 s at 10 Hz.
+        let (samples, duration_s, rate_hz) =
+            crate::library::validated_timing(Path::new(&fixture.scene), &cache);
+        assert_eq!(samples, Some(3));
+        let duration_s = duration_s.expect("a duration");
+        let rate_hz = rate_hz.expect("a rate");
+        assert!((duration_s - 0.3).abs() < 1e-9, "{duration_s}");
+        assert!((rate_hz - 10.0).abs() < 1e-9, "{rate_hz}");
         let _ = fs::remove_dir_all(&fixture.root);
     }
 
@@ -905,7 +1036,7 @@ exec sleep 600
                 &fixture.python,
                 scene,
                 store,
-                &fixture.state_file,
+                &|change| fixture.save(change),
                 WALL,
                 &cancel,
                 &mut |_| {},

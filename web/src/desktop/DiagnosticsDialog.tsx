@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useFocusTrap } from "./components/useFocusTrap";
 import {
   buildDiagnosticsReport,
   copyDiagnosticsText,
@@ -49,9 +50,13 @@ export function DiagnosticsDialog({
     window.open(url, "_blank", "noopener,noreferrer");
   };
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, true, onClose);
+
   return (
     <div className="diagnostics-backdrop" role="presentation" onClick={onClose}>
       <div
+        ref={dialogRef}
         className="diagnostics-dialog"
         role="dialog"
         aria-modal="true"
