@@ -3582,6 +3582,13 @@ def test_the_library_search_box_builds_the_index_and_opens_a_hit_at_its_time(
     search without an index builds nothing and says so, Build index builds it and runs the
     search again, and Enter on the hit opens that scene in the viewer at the first matching
     sample."""
+    # The box's accessibility check is part of this test: without axe-core the test says so
+    # (and fails where the browser tests are required) instead of passing without the check.
+    axe_file = (
+        Path(__file__).resolve().parents[1] / "web" / "node_modules" / "axe-core" / "axe.min.js"
+    )
+    if not axe_file.is_file():
+        _unavailable(f"no axe-core at {axe_file}: run npm ci in web/")
     page = browser.new_page(viewport={"width": 1400, "height": 900}, color_scheme="dark")
     session = _Session(page, search_viewer_url)
     query = "sample.boxes[car] >= 1 and sample.time >= 2s"
@@ -3635,20 +3642,18 @@ def test_the_library_search_box_builds_the_index_and_opens_a_hit_at_its_time(
         assert focused["name"] == "c-scene-hit", focused
         assert focused["outline"] != "none" and focused["width"] != "0px", focused
 
-        axe_path = Path(__file__).resolve().parents[1] / "web" / "node_modules" / "axe-core"
-        if (axe_path / "axe.min.js").exists():
-            page.evaluate((axe_path / "axe.min.js").read_text(encoding="utf-8"))
-            results = page.evaluate(
-                """axe.run(document.querySelector('.c-scene-search'), {
-                    runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']}
-                })"""
-            )
-            serious = [
-                item
-                for item in results.get("violations", [])
-                if item.get("impact") in ("serious", "critical")
-            ]
-            assert serious == [], f"search box axe violations in the dark theme: {serious}"
+        page.evaluate(axe_file.read_text(encoding="utf-8"))
+        results = page.evaluate(
+            """axe.run(document.querySelector('.c-scene-search'), {
+                runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']}
+            })"""
+        )
+        serious = [
+            item
+            for item in results.get("violations", [])
+            if item.get("impact") in ("serious", "critical")
+        ]
+        assert serious == [], f"search box axe violations in the dark theme: {serious}"
 
         page.keyboard.press("Enter")
         session.wait_status(f"{SCENE_BARE} at 2000000 µs")

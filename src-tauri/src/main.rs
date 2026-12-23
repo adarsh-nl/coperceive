@@ -2283,13 +2283,17 @@ async fn list_carla_maps(app: tauri::AppHandle) -> Result<serde_json::Value, Str
 
 /// One answer for the Library's search box: the state of the scene index of the library
 /// folder, one step of building it, or a search. It is what `coperceive scenes app` prints,
-/// the same document the local server's scene-search routes return.
+/// the same document the local server's scene-search routes return. Only the main window,
+/// which shows the Library, may call it, and one answer is waited for at most
+/// `SCENE_SEARCH_TIME_LIMIT` (the command is then stopped).
 #[tauri::command]
 async fn library_scene_search(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     request: String,
     query: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    coperceive_desktop::library::scene_search_caller(window.label())?;
     tauri::async_runtime::spawn_blocking(move || {
         let persistent = state::load_state();
         let library_root = persistent
@@ -2301,16 +2305,11 @@ async fn library_scene_search(
             query.as_deref(),
         )?;
         let python = resolve_python_binary(&app);
-        let output = platform::python_command(&python)
-            .args(&args)
-            .output()
-            .map_err(|error| {
-                format!("Scene search could not start ({error}). Restart the app and try again.")
-            })?;
-        coperceive_desktop::library::scene_search_answer(
-            output.status.success(),
-            &output.stdout,
-            &output.stderr,
+        let mut command = platform::python_command(&python);
+        command.args(&args);
+        coperceive_desktop::library::scene_search_run(
+            &mut command,
+            coperceive_desktop::library::SCENE_SEARCH_TIME_LIMIT,
         )
     })
     .await

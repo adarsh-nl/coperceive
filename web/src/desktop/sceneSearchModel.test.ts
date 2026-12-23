@@ -264,12 +264,18 @@ test("in the desktop app an answer comes from the library_scene_search command",
   } finally {
     delete (dom.window as unknown as Json).__TAURI_INTERNALS__;
   }
-  // The Rust command takes exactly these two arguments and is registered with the app.
+  // The Rust command takes exactly these two arguments from the page (the shell adds the app
+  // and the calling window, whose label it checks) and is registered with the app.
   const rust = source("src-tauri/src/main.rs");
   const command = /#\[tauri::command\]\s*async fn library_scene_search\(([^)]*)\)/.exec(rust);
   assert.ok(command, "library_scene_search is a plain #[tauri::command]");
   const parameters = command[1].split(",").map((item) => item.trim()).filter(Boolean);
-  assert.deepEqual(parameters, ["app: tauri::AppHandle", "request: String", "query: Option<String>"]);
+  assert.deepEqual(parameters, [
+    "app: tauri::AppHandle",
+    "window: tauri::WebviewWindow",
+    "request: String",
+    "query: Option<String>",
+  ]);
   assert.match(rust, /generate_handler!\[[^\]]*\blibrary_scene_search,/);
 });
 
