@@ -49,6 +49,7 @@ from coperceive.repro.experiment import (
 )
 from coperceive.repro.export import check_card
 from coperceive.repro.schema import ReproError
+from coperceive.repro.summary import build_summary
 from coperceive.store import write_scene
 
 from tests.cooperative import cooperative_scene
@@ -617,27 +618,21 @@ def test_version_1_cards_are_checked_as_before() -> None:
 
 
 def _summary_capsule(root: Path, scenes: int = 1) -> Capsule:
-    """The fixture capsule with the counts of a run that coperceive scored in ``root``."""
+    """The fixture capsule with the summary of a run that coperceive scored in ``root``:
+    counts, ratios and AP values as ``eval report`` pools them."""
     predictions = root / "predictions"
     rows = collect(root, predictions, RUN_ID)
     thresholds = cast(Sequence[float], rows[0].values["thresholds"])
     document = capsule()
-    template = document["results"]["summary"]["rows"][0]
-    written: list[Capsule] = []
-    for output in [*outputs_of(rows), None]:
-        chosen = [row for row in rows if output is None or row.output == output]
+    summary = cast(Capsule, build_summary(predictions, RUN_ID))
+    for output, row in zip([*outputs_of(rows), None], summary["rows"], strict=True):
+        chosen = [item for item in rows if output is None or item.output == output]
         counts = aggregate(chosen, thresholds)
-        agent, source = (None, None) if output is None else output
-        written.append(
-            {
-                **template,
-                "agent_id": agent,
-                "source": source,
-                **{name: counts[name] for name in ("gt", "predictions", "tp", "fp", "miss")},
-            }
-        )
-    document["results"]["summary"]["rows"] = written
-    document["results"]["summary"]["scenes_evaluated"] = scenes
+        assert {name: row[name] for name in ("gt", "predictions", "tp", "fp", "miss")} == {
+            name: counts[name] for name in ("gt", "predictions", "tp", "fp", "miss")
+        }
+    document["results"]["summary"] = summary
+    assert summary["scenes_evaluated"] == scenes
     return _restamp(document)
 
 

@@ -57,6 +57,27 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help="Scheduler GPU request, such as a GRES string.",
     )
     export.add_argument("--memory", default=None, help="Scheduler memory the job requested.")
+    export.add_argument(
+        "--capsule",
+        action="store_true",
+        help="Write a capsule (repro card version 2) instead: the run, the job spec planning "
+        "wrote beside its job script, fingerprints of its boxes, scenes listing and "
+        "checkpoint, and its pooled scores. Needs --root; the scheduler request comes from "
+        "the job spec. Nothing is written when the capsule fails its own check.",
+    )
+    export.add_argument(
+        "--job-spec",
+        default=None,
+        help="With --capsule: the job spec, when it is not PREDICTIONS/.slurm/RUN_ID.job.json. "
+        "The scenes listing is read from beside it.",
+    )
+    export.add_argument(
+        "--checkpoint",
+        default=None,
+        help="With --capsule: a copy of the checkpoint file the run loaded, when it is not at "
+        "the path the run recorded (a cluster job loads a copy in its scratch folder). Its md5 "
+        "must equal the one the run recorded.",
+    )
     export.set_defaults(func=_guard(_export))
 
     check = commands.add_parser(
@@ -72,7 +93,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     check.add_argument(
         "--predictions",
         default=None,
-        help="Predictions root. Compares embedded scores with each scene's metrics.json.",
+        help="Predictions root. Compares embedded scores with each scene's metrics.json, or a "
+        "capsule's pooled summary with the scores built again from the run folder.",
     )
     check.add_argument(
         "--run-id",
@@ -105,7 +127,41 @@ def _export(args: argparse.Namespace) -> None:
         raise ReproError("Pass --out to write the card, or --stdout to print it.")
     if args.predictions and not args.root and not args.profile:
         raise ReproError("--predictions is used with --root.")
-    card = export_card(
+    if args.capsule:
+        card = _capsule(args)
+    elif args.job_spec or args.checkpoint:
+        raise ReproError("--job-spec and --checkpoint are used with --capsule.")
+    else:
+        card = _card(args)
+    _write(args, card)
+
+
+def _capsule(args: argparse.Namespace) -> dict[str, object]:
+    from coperceive.repro.capsule_export import CapsuleRequest, export_capsule
+
+    if args.profile or not args.root:
+        raise ReproError(
+            "--capsule reads a finished run on this machine: pass --root (and --predictions "
+            "when the runs live elsewhere) instead of --profile."
+        )
+    if args.time_limit or args.gpus or args.memory:
+        raise ReproError(
+            "--capsule takes the scheduler request from the job spec: leave out --time-limit, "
+            "--gpus and --memory."
+        )
+    return export_capsule(
+        CapsuleRequest(
+            run_id=str(args.run_id),
+            scenes_root=Path(str(args.root)),
+            predictions_root=None if args.predictions is None else Path(str(args.predictions)),
+            job_spec=None if args.job_spec is None else Path(str(args.job_spec)),
+            checkpoint=None if args.checkpoint is None else Path(str(args.checkpoint)),
+        )
+    )
+
+
+def _card(args: argparse.Namespace) -> dict[str, object]:
+    return export_card(
         ExportRequest(
             run_id=str(args.run_id),
             scenes_root=None if args.root is None else Path(str(args.root)),
@@ -116,6 +172,9 @@ def _export(args: argparse.Namespace) -> None:
             memory=None if args.memory is None else str(args.memory),
         )
     )
+
+
+def _write(args: argparse.Namespace, card: dict[str, object]) -> None:
     if args.out:
         dest = Path(str(args.out))
         write_card(card, dest)

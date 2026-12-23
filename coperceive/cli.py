@@ -12,9 +12,12 @@ import warnings
 import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from coperceive.model import SCHEMA_VERSION
+
+if TYPE_CHECKING:
+    from coperceive.bundle import BundleExportRequest
 
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
@@ -185,6 +188,7 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
     bundle_export.add_argument(
         "--marker", action="append", default=[], help="Extra identifier to scrub."
     )
+    _add_capsule_arguments(bundle_export)
     bundle_export.set_defaults(func=_bundle_export)
     bundle_preview = bundle_commands.add_parser("preview", help="Print the export review as JSON.")
     bundle_preview.add_argument("run_id")
@@ -197,6 +201,7 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
     bundle_preview.add_argument("--sensor-max-bytes", type=int, default=None)
     bundle_preview.add_argument("--include-full-predictions", action="store_true")
     bundle_preview.add_argument("--marker", action="append", default=[])
+    _add_capsule_arguments(bundle_preview)
     bundle_preview.set_defaults(func=_bundle_preview)
     bundle_open = bundle_commands.add_parser("open", help="Verify and open a .cpbundle read-only.")
     bundle_open.add_argument("file")
@@ -785,28 +790,52 @@ def main(argv: list[str] | None = None) -> None:
     func(args)
 
 
-def _bundle_export(args: argparse.Namespace) -> None:
-    from coperceive.bundle import BundleExportRequest, export_bundle
+def _add_capsule_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--capsule",
+        action="store_true",
+        help="Embed the run's capsule (repro card version 2) as repro/card.json, with the "
+        "bytes coperceive repro export --capsule writes. Needs the job spec beside the run's "
+        "job script under PREDICTIONS/.slurm.",
+    )
+    parser.add_argument(
+        "--checkpoint",
+        default=None,
+        help="With --capsule: a copy of the checkpoint the run loaded, when it is not at the "
+        "path the run recorded. Its md5 must equal the one the run recorded.",
+    )
+
+
+def _bundle_request(args: argparse.Namespace, out: Path) -> BundleExportRequest:
+    from coperceive.bundle import BundleExportRequest
     from coperceive.bundle.sensor import SENSOR_MAX_BYTES
 
+    if args.checkpoint and not args.capsule:
+        raise ValueError("--checkpoint is used with --capsule.")
+    return BundleExportRequest(
+        run_id=args.run_id,
+        scenes_root=Path(args.root),
+        predictions_root=Path(args.predictions),
+        out=out,
+        title=args.title,
+        frames=args.frames,
+        dataset_id=args.dataset_id,
+        include_sensor_data=args.include_sensor_data,
+        sensor_max_bytes=(
+            SENSOR_MAX_BYTES if args.sensor_max_bytes is None else args.sensor_max_bytes
+        ),
+        include_full_predictions=args.include_full_predictions,
+        extra_markers=tuple(args.marker),
+        capsule=args.capsule,
+        checkpoint=None if args.checkpoint is None else Path(args.checkpoint),
+    )
+
+
+def _bundle_export(args: argparse.Namespace) -> None:
+    from coperceive.bundle import export_bundle
+
     try:
-        path = export_bundle(
-            BundleExportRequest(
-                run_id=args.run_id,
-                scenes_root=Path(args.root),
-                predictions_root=Path(args.predictions),
-                out=Path(args.out),
-                title=args.title,
-                frames=args.frames,
-                dataset_id=args.dataset_id,
-                include_sensor_data=args.include_sensor_data,
-                sensor_max_bytes=(
-                    SENSOR_MAX_BYTES if args.sensor_max_bytes is None else args.sensor_max_bytes
-                ),
-                include_full_predictions=args.include_full_predictions,
-                extra_markers=tuple(args.marker),
-            )
-        )
+        path = export_bundle(_bundle_request(args, Path(args.out)))
     except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(2) from exc
@@ -822,27 +851,10 @@ def _print_omitted_links(manifest: dict[str, object]) -> None:
 
 
 def _bundle_preview(args: argparse.Namespace) -> None:
-    from coperceive.bundle import BundleExportRequest, preview_bundle
-    from coperceive.bundle.sensor import SENSOR_MAX_BYTES
+    from coperceive.bundle import preview_bundle
 
     try:
-        manifest = preview_bundle(
-            BundleExportRequest(
-                run_id=args.run_id,
-                scenes_root=Path(args.root),
-                predictions_root=Path(args.predictions),
-                out=Path(".coperceive-preview.cpbundle"),
-                title=args.title,
-                frames=args.frames,
-                dataset_id=args.dataset_id,
-                include_sensor_data=args.include_sensor_data,
-                sensor_max_bytes=(
-                    SENSOR_MAX_BYTES if args.sensor_max_bytes is None else args.sensor_max_bytes
-                ),
-                include_full_predictions=args.include_full_predictions,
-                extra_markers=tuple(args.marker),
-            )
-        )
+        manifest = preview_bundle(_bundle_request(args, Path(".coperceive-preview.cpbundle")))
     except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(2) from exc
