@@ -1094,12 +1094,6 @@ fn write_state_atomic_inner(
             {
                 let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
             }
-        } else {
-            #[cfg(unix)]
-            if !dir_acl_verified.load(Ordering::Acquire) {
-                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-                dir_acl_verified.store(true, Ordering::Release);
-            }
         }
 
         #[cfg(target_os = "windows")]
