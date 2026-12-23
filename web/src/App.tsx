@@ -192,9 +192,18 @@ export default function App() {
     let cancelled = false;
     void (async () => {
       const { listen } = await import("@tauri-apps/api/event");
-      const stop = await listen("navigate-library", () => {
+      const stopLibrary = await listen("navigate-library", () => {
         window.location.hash = "#/connect";
       });
+      // A shared link is taken by the Library shell (ViewLinkNotice in ConnectScreen), which
+      // is not on screen while this window shows its own viewer.
+      const stopLink = await listen("view-link", () => {
+        window.location.hash = "#/connect";
+      });
+      const stop = () => {
+        stopLibrary();
+        stopLink();
+      };
       if (cancelled) stop();
       else unlisten = stop;
     })();

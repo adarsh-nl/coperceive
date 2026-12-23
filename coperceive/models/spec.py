@@ -26,6 +26,8 @@ PLACEHOLDERS = frozenset({"python", "plugin_dir", "work_dir", "model"})
 RAW_PLACEHOLDERS = frozenset({"scene", "agent", "agent_root", "sensor", "time_us", "frame"})
 MODALITIES = ("camera", "lidar", "radar")
 AGENT_TYPES = ("vehicle", "uav", "infrastructure", "other")
+# `inputs.frame_inputs`: what a model can read from a `frame` message (spec §Inputs).
+FRAME_INPUT_KINDS = ("poses", "points", "images")
 OPTION_TYPES = ("str", "int", "float", "bool")
 # `zoo.fusion`: where a cooperative model combines its agents (spec §Zoo entry).
 FUSION_KINDS = ("early", "late", "intermediate")
@@ -83,6 +85,18 @@ class Environment:
 
 
 @dataclass(frozen=True)
+class EgoRule:
+    """How a model picks the agent it treats as the ego (spec §Inputs, ``ego``).
+
+    ``option`` names a ``str`` option whose non-empty value is the ego's agent id;
+    otherwise the ego is the first agent of type ``first_of_type`` among the run's agents.
+    """
+
+    option: str | None
+    first_of_type: str | None
+
+
+@dataclass(frozen=True)
 class Inputs:
     modalities: tuple[str, ...]
     agents: tuple[str, ...] | None  # None means any
@@ -92,6 +106,11 @@ class Inputs:
     raw_agent_roots: Mapping[str, str]
     raw_clock: tuple[int, int] | None  # (scale_us, offset_us)
     other_runs: bool
+    # What the model reads from a `frame` message, out of FRAME_INPUT_KINDS. Empty: it
+    # reads raw files itself, so a perturbation of the frame cannot reach it. None: the
+    # manifest does not say.
+    frame_inputs: tuple[str, ...] | None = None
+    ego: EgoRule | None = None
 
 
 @dataclass(frozen=True)
@@ -644,7 +663,7 @@ def _model(key: str, node: _Node) -> ModelSpec:
         key=key,
         description=node.opt_str("description"),
         checkpoint_md5=node.opt_str("checkpoint_md5"),
-        inputs=_inputs(node.sub("inputs")),
+        inputs=_inputs(node.sub("inputs"), options, key),
         outputs=_outputs(node.sub("outputs")),
         resources=_resources(node.sub("resources")),
         depends_on=_depends_on(node),
@@ -710,7 +729,7 @@ def _noise_record(path: str, value: object) -> dict[str, object] | None:
     return out
 
 
-def _inputs(node: _Node | None) -> Inputs:
+def _inputs(node: _Node | None, options: Mapping[str, OptionSpec], model_key: str) -> Inputs:
     assert node is not None
     modalities = node.strs("modalities")
     for modality in modalities:
@@ -760,9 +779,68 @@ def _inputs(node: _Node | None) -> Inputs:
         raw_agent_roots=roots,
         raw_clock=clock,
         other_runs=node.bool("other_runs", False),
+        frame_inputs=_frame_inputs(node),
+        ego=_ego_rule(node.sub("ego", optional=True), agents, options, model_key),
     )
     node.done()
     return inputs
+
+
+def _frame_inputs(node: _Node) -> tuple[str, ...] | None:
+    """``inputs.frame_inputs``: None when the key is absent, so that an empty list (the
+    model reads nothing from the frame) stays a statement of its own."""
+    if "frame_inputs" in node.payload and node.payload["frame_inputs"] is None:
+        # An empty value would otherwise read as "not declared" and only warn.
+        raise ModelSpecError(
+            f"{node.at('frame_inputs')}: expected a list, got an empty value; write [] for "
+            "a model that reads nothing from its frames, or leave the key out"
+        )
+    if not node.has("frame_inputs"):
+        node.seen.add("frame_inputs")
+        return None
+    kinds = node.strs("frame_inputs")
+    for kind in kinds:
+        if kind not in FRAME_INPUT_KINDS:
+            raise ModelSpecError(
+                f"{node.at('frame_inputs')}: expected a list out of "
+                f"{', '.join(FRAME_INPUT_KINDS)} (or [] for a model that reads raw files "
+                f"itself), got {kind!r}"
+            )
+    if len(set(kinds)) != len(kinds):
+        raise ModelSpecError(f"{node.at('frame_inputs')}: an entry is listed twice")
+    return kinds
+
+
+def _ego_rule(
+    node: _Node | None,
+    agents: tuple[str, ...] | None,
+    options: Mapping[str, OptionSpec],
+    model_key: str,
+) -> EgoRule | None:
+    if node is None:
+        return None
+    option = node.opt_str("option")
+    kind = node.opt_str("first_of_type", AGENT_TYPES)
+    node.done()
+    if option is None and kind is None:
+        raise ModelSpecError(f"{node.path}: give option, first_of_type or both")
+    if option is not None:
+        declared = options.get(option)
+        if declared is None:
+            raise ModelSpecError(
+                f"{node.at('option')}: model {model_key} declares no option {option!r}"
+            )
+        if declared.type != "str":
+            raise ModelSpecError(
+                f"{node.at('option')}: option {option!r} names an agent id, so its type "
+                f"must be str, not {declared.type}"
+            )
+    if kind is not None and agents is not None and kind not in agents:
+        raise ModelSpecError(
+            f"{node.at('first_of_type')}: {kind!r} is not one of inputs.agents "
+            f"({', '.join(agents)}), so no agent of a run could be the ego"
+        )
+    return EgoRule(option=option, first_of_type=kind)
 
 
 def _outputs(node: _Node | None) -> Outputs:
@@ -1004,6 +1082,7 @@ def _argv(node: _Node, key: str) -> tuple[str, ...]:
 
 __all__ = [
     "AGENT_TYPES",
+    "FRAME_INPUT_KINDS",
     "FUSION_KINDS",
     "GROUP",
     "MODALITIES",
@@ -1014,6 +1093,7 @@ __all__ = [
     "CheckpointSpec",
     "Commands",
     "Dependency",
+    "EgoRule",
     "Environment",
     "Inputs",
     "Licence",

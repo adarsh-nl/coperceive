@@ -29,6 +29,7 @@ from coperceive.repro.schema import (
     validate_card,
 )
 from coperceive.repro.scrub import file_name, leaks, relativise, scrub_card
+from coperceive.repro.summary import summary_problems
 
 _HEX64 = re.compile(r"^[a-f0-9]{64}$")
 _HEX40 = re.compile(r"^[a-f0-9]{40}$")
@@ -37,7 +38,6 @@ _MODULE = re.compile(r"^[A-Za-z0-9_./+][A-Za-z0-9_./+-]{0,127}$")
 _READ_LIMIT = 8_000_000
 _PIPELINE_LABEL = "Pipeline report. Not the coperceive score."
 _ROLES = frozenset({"checkpoint", "test_data", "config", "output", "other"})
-_SUMMARY_COUNTS = ("gt", "predictions", "tp", "fp", "miss")
 
 
 @dataclass(frozen=True)
@@ -267,7 +267,13 @@ def render_markdown(card: Mapping[str, object]) -> str:
     metrics = card.get("metrics")
     if isinstance(metrics, dict):
         scenes_obj = metrics.get("by_scene")
-        scene_count = len(scenes_obj) if isinstance(scenes_obj, dict) else 0
+        # A capsule with a summary leaves by_scene out; its summary counts the scored scenes.
+        summary = _object(_object(card.get("results")).get("summary"))
+        scored = summary.get("scenes_evaluated")
+        if isinstance(scenes_obj, dict):
+            scene_count = len(scenes_obj)
+        else:
+            scene_count = scored if type(scored) is int else 0
         lines.append(
             f"Authoritative scores from coperceive eval run, {scene_count} scene"
             f"{'' if scene_count == 1 else 's'}."
@@ -291,10 +297,15 @@ def render_markdown(card: Mapping[str, object]) -> str:
     return "\n".join(lines)
 
 
+def card_text(card: Mapping[str, object]) -> str:
+    """The text ``write_card`` writes: indented JSON with sorted keys and a final line feed.
+    The same card always gives the same text, so a capsule exported twice is the same file."""
+    return json.dumps(card, indent=2, sort_keys=True, allow_nan=False) + "\n"
+
+
 def write_card(card: Mapping[str, object], dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(card, indent=2, sort_keys=True, allow_nan=False) + "\n"
-    dest.write_text(text, encoding="utf-8")
+    dest.write_text(card_text(card), encoding="utf-8")
 
 
 def sha256_file(path: Path) -> str:
@@ -385,61 +396,11 @@ def _check_metrics(
 
 
 def _check_summary(summary: Mapping[str, object], predictions: Path, run_id: str) -> list[str]:
-    """A capsule that left ``by_scene`` out: compare what its summary counts with the scenes'
-    ``metrics.json`` files. Each row's ``gt``, ``predictions``, ``tp``, ``fp`` and ``miss``
-    must be the sums over the scenes, ``scenes_evaluated`` the number of scored scenes, and
-    there must be one row for each output the scenes score and one for all of them pooled.
-    The AP values are not computed again here."""
-    sums: dict[tuple[str | None, str | None], dict[str, int]] = {}
-    scenes = 0
-    run_dir = predictions / run_id
-    for child in sorted(run_dir.iterdir()) if run_dir.is_dir() else []:
-        if not (child / "metrics.json").is_file():
-            continue
-        try:
-            outputs = read_metrics(child).get("outputs")
-        except CoperceiveError as exc:
-            return [str(exc)]
-        scenes += 1
-        for item in cast(list[object], outputs) if isinstance(outputs, list) else []:
-            output = _object(item)
-            totals = _object(output.get("totals"))
-            for key in ((str(output.get("agent_id")), str(output.get("source"))), (None, None)):
-                counts = sums.setdefault(key, dict.fromkeys(_SUMMARY_COUNTS, 0))
-                for name in _SUMMARY_COUNTS:
-                    value = totals.get(name)
-                    counts[name] += value if type(value) is int else 0
-    if summary.get("scenes_evaluated") != scenes:
-        return [
-            f"results.summary says {summary.get('scenes_evaluated')} scenes were scored, but "
-            f"{scenes} scenes under {run_dir} have a metrics.json. Check the capsule against "
-            "the run it was exported from, or export it again."
-        ]
-    rows = summary.get("rows")
-    missing = set(sums)
-    for item in cast(list[object], rows) if isinstance(rows, list) else []:
-        row = _object(item)
-        agent, source = row.get("agent_id"), row.get("source")
-        label = "all outputs" if agent is None and source is None else f"{agent} {source}"
-        key = (None if agent is None else str(agent), None if source is None else str(source))
-        found = sums.get(key)
-        missing.discard(key)
-        for name in _SUMMARY_COUNTS:
-            if found is None or row.get(name) != found[name]:
-                return [
-                    f"results.summary counts for {label} do not match the scenes' "
-                    f"metrics.json files under {run_dir} ({name} differs). The run was "
-                    "scored again after the capsule was written, or this is another run; "
-                    "export the capsule again."
-                ]
-    if missing:
-        labels = sorted("all outputs" if a is None else f"{a} {b}" for a, b in missing)
-        return [
-            f"results.summary has no row for {', '.join(labels)}, which the scenes' "
-            f"metrics.json files under {run_dir} score. A summary lists every output and "
-            "all of them pooled; export the capsule again."
-        ]
-    return []
+    """A capsule that left ``by_scene`` out: build its summary again from the run folder and
+    compare (:func:`coperceive.repro.summary.summary_problems`). ``scenes_evaluated`` must be
+    the number of scored scenes; the counts must be equal, the ratios and AP values equal
+    within ``AP_TOLERANCE``; and there is one row for each output and one pooled."""
+    return summary_problems(summary, predictions, run_id)
 
 
 def _local_scenes(

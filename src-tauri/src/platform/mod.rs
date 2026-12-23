@@ -5,6 +5,19 @@ use std::path::{Path, PathBuf};
 
 use crate::remote_static::{default_resource_dir_for_exe, OsLayout};
 
+/// Result of querying when a process started, used to distinguish a live owner
+/// from an exited process or a reused pid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProcessStart {
+    /// The process exists and its platform-specific start identifier is known.
+    Started(String),
+    /// The OS positively confirmed no process with this pid exists.
+    NoSuchProcess,
+    /// Could not determine (permission denied, unreadable `/proc`, or other error).
+    /// Callers must never treat `Unknown` as gone.
+    Unknown,
+}
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -86,6 +99,18 @@ pub fn resolve_bundled_python_for_layout(
     None
 }
 
+/// Builds a `Command` that runs without creating a visible console window on Windows
+/// (`CONSOLE_CHILD_CREATION_FLAGS = CREATE_NO_WINDOW`).
+///
+/// Every non-test, Windows-reachable process spawn in `src-tauri/src` must go through
+/// this helper (or `python_command` / `create_command`, which delegate to it).
+pub fn console_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    // spawn-guard: allowed (central Windows no-console-window Command constructor)
+    let mut cmd = std::process::Command::new(program);
+    hide_console_window(&mut cmd);
+    cmd
+}
+
 /// Builds a `Command` for invoking Python with `PYTHONSAFEPATH=1` so the
 /// process's working directory cannot shadow the bundled `coperceive` package
 /// (for example when launched from a source checkout whose web bundle is unbuilt),
@@ -95,11 +120,10 @@ pub fn resolve_bundled_python_for_layout(
 /// On Windows the child is also created with [`CONSOLE_CHILD_CREATION_FLAGS`], so no console
 /// window appears for it.
 pub fn python_command(python_bin: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
-    let mut cmd = std::process::Command::new(python_bin);
+    let mut cmd = console_command(python_bin);
     cmd.env("PYTHONSAFEPATH", "1");
     cmd.env_remove("PYTHONHOME");
     cmd.env_remove("PYTHONPATH");
-    hide_console_window(&mut cmd);
     cmd
 }
 
@@ -123,10 +147,15 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// `DETACHED_PROCESS`, so neither may be added here.
 pub const CONSOLE_CHILD_CREATION_FLAGS: u32 = CREATE_NO_WINDOW;
 
+#[cfg(all(test, windows))]
+static LAST_CONSOLE_FLAGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 #[cfg(windows)]
 fn hide_console_window(cmd: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;
     cmd.creation_flags(CONSOLE_CHILD_CREATION_FLAGS);
+    #[cfg(test)]
+    LAST_CONSOLE_FLAGS.store(CONSOLE_CHILD_CREATION_FLAGS, std::sync::atomic::Ordering::SeqCst);
 }
 
 #[cfg(not(windows))]
@@ -349,11 +378,17 @@ mod tests {
         }
         // A Windows checkout may have CRLF line endings.
         let source = include_str!("mod.rs").replace("\r\n", "\n");
-        let (code, _tests) = source.split_once("#[cfg(test)]").expect("a tests module");
+        let (code, _tests) = source
+            .split_once("#[cfg(test)]\nmod tests")
+            .expect("a tests module");
 
         assert!(
-            body_of(code, "pub fn python_command(").contains("hide_console_window(&mut cmd);"),
-            "python_command must apply the Windows creation flags"
+            body_of(code, "pub fn console_command(").contains("hide_console_window(&mut cmd);"),
+            "console_command must apply the Windows creation flags"
+        );
+        assert!(
+            body_of(code, "pub fn python_command(").contains("console_command(python_bin)"),
+            "python_command must delegate to console_command"
         );
         let windows_helper = "#[cfg(windows)]\nfn hide_console_window(cmd: &mut std::process::Command) {";
         assert!(
@@ -364,19 +399,19 @@ mod tests {
         // windows.rs is compiled on Windows only, so its use of the helper is checked here.
         let windows = include_str!("windows.rs").replace("\r\n", "\n");
         assert_eq!(
-            windows.matches("Command::new(\"icacls\")").count(),
+            windows.matches("console_command(\"icacls\")").count(),
             1,
             "icacls must be started in one place only"
         );
         assert!(
             body_of(&windows, "fn icacls_command() -> std::process::Command {")
-                .contains("super::hide_console_window(&mut cmd);"),
+                .contains("super::console_command(\"icacls\")"),
             "icacls must be created without a console window"
         );
         assert_eq!(
             windows.matches("icacls_command()").count(),
-            3,
-            "expected the definition of icacls_command and its two uses (protect and verify)"
+            4,
+            "expected the definition of icacls_command and its three uses (protect_file, protect_dir, verify)"
         );
         assert_eq!(
             code.matches(".creation_flags(").count(),
@@ -472,6 +507,274 @@ mod tests {
 
             let _ = fs::remove_dir_all(&root);
             break;
+        }
+    }
+
+    /// Scans Rust source text outside `#[cfg(test)] mod ... { ... }` blocks and
+    /// returns violations for:
+    /// 1. Any `Command::new(` (sync or `tokio::process::Command::new`) without a
+    ///    preceding `// spawn-guard: allowed (...)` comment.
+    /// 2. Any non-comment reference to `CREATE_NEW_CONSOLE` or `DETACHED_PROCESS`.
+    ///
+    /// Test skipping is deliberately strict: only a `#[cfg(test)]` or
+    /// `#[cfg(all(test, ...))]` attribute directly followed by `mod <name> {`
+    /// enters a skipped block, which ends when its matching `}` closes. A
+    /// `#[cfg(test)]` *function* outside a test module is NOT skipped.
+    fn scan_windows_console_guard(source: &str, file_label: &str) -> Vec<String> {
+        const MARKER: &str = "spawn-guard: allowed (";
+        let lines: Vec<&str> = source.lines().collect();
+        let mut violations = Vec::new();
+        let mut saw_cfg_test_attr = false;
+        let mut in_test_mod = false;
+        let mut test_mod_depth: i32 = 0;
+
+        for (idx, raw_line) in lines.iter().enumerate() {
+            let line_no = idx + 1;
+            let trimmed = raw_line.trim();
+            // Strip line comments for code-token inspection.
+            let code_part = match raw_line.find("//") {
+                Some(pos) => &raw_line[..pos],
+                None => raw_line,
+            };
+            let code_trimmed = code_part.trim();
+
+            if in_test_mod {
+                for ch in code_part.chars() {
+                    if ch == '{' {
+                        test_mod_depth += 1;
+                    } else if ch == '}' {
+                        test_mod_depth -= 1;
+                        if test_mod_depth <= 0 {
+                            in_test_mod = false;
+                            test_mod_depth = 0;
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if trimmed.starts_with("#[cfg(")
+                && (trimmed.contains("cfg(test)")
+                    || trimmed.contains("all(test,")
+                    || trimmed.contains(", test)"))
+            {
+                saw_cfg_test_attr = true;
+                continue;
+            }
+
+            if saw_cfg_test_attr {
+                if code_trimmed.is_empty() || trimmed.starts_with("#[") {
+                    continue;
+                }
+                let is_mod = code_trimmed.starts_with("mod ")
+                    || code_trimmed.starts_with("pub mod ")
+                    || code_trimmed.starts_with("pub(crate) mod ");
+                saw_cfg_test_attr = false;
+                if is_mod && code_part.contains('{') {
+                    in_test_mod = true;
+                    test_mod_depth = 0;
+                    for ch in code_part.chars() {
+                        if ch == '{' {
+                            test_mod_depth += 1;
+                        } else if ch == '}' {
+                            test_mod_depth -= 1;
+                        }
+                    }
+                    if test_mod_depth <= 0 {
+                        in_test_mod = false;
+                        test_mod_depth = 0;
+                    }
+                    continue;
+                }
+            }
+
+            if code_trimmed.is_empty() {
+                continue;
+            }
+
+            for forbidden in ["CREATE_NEW_CONSOLE", "DETACHED_PROCESS"] {
+                if code_part.contains(forbidden) {
+                    violations.push(format!(
+                        "{file_label}:{line_no}: forbidden console flag {forbidden}"
+                    ));
+                }
+            }
+
+            if code_part.contains("Command::new(") {
+                let prev_nonempty = lines[..idx]
+                    .iter()
+                    .rev()
+                    .map(|l| l.trim())
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("");
+                let opted_out = prev_nonempty.starts_with("//") && prev_nonempty.contains(MARKER);
+                if !opted_out {
+                    violations.push(format!(
+                        "{file_label}:{line_no}: direct Command::new outside platform::console_command"
+                    ));
+                }
+            }
+        }
+        violations
+    }
+
+    fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    collect_rs_files(&p, out);
+                } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(p);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn windows_console_command_guard_checks_all_rust_sources() {
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        collect_rs_files(&src_dir, &mut files);
+        files.sort();
+        assert!(!files.is_empty(), "expected Rust sources in {}", src_dir.display());
+
+        // Explicit Unix-only allow-list (matches tests/test_bundled_python_spawns.py).
+        let unix_only_allowlist = [
+            "platform/linux.rs",
+            "platform/macos.rs",
+        ];
+
+        let mut all_violations = Vec::new();
+        for path in files {
+            let rel = path
+                .strip_prefix(&src_dir)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if unix_only_allowlist.contains(&rel.as_str()) {
+                continue;
+            }
+            let text = fs::read_to_string(&path).expect("read rust source");
+            all_violations.extend(scan_windows_console_guard(&text, &rel));
+        }
+
+        assert!(
+            all_violations.is_empty(),
+            "Found non-test Command::new or forbidden console flags outside platform::console_command:\n{}",
+            all_violations.join("\n")
+        );
+    }
+
+    #[test]
+    fn windows_console_command_guard_self_checks() {
+        // 1. Planted direct Command::new is caught.
+        let v1 = scan_windows_console_guard(
+            "fn run() { let _ = std::process::Command::new(\"cmd\"); }\n",
+            "sample.rs",
+        );
+        assert_eq!(v1.len(), 1, "expected planted Command::new to be caught: {v1:?}");
+
+        // 2. Planted tokio::process::Command::new is caught.
+        let v2 = scan_windows_console_guard(
+            "async fn run() { let _ = tokio::process::Command::new(\"ssh\"); }\n",
+            "sample.rs",
+        );
+        assert_eq!(v2.len(), 1, "expected planted tokio Command::new to be caught: {v2:?}");
+
+        // 3. Command::new placed after a #[cfg(test)] *function* outside a test module is STILL caught.
+        let v3 = scan_windows_console_guard(
+            "#[cfg(test)]\nfn helper_only() {}\nfn prod() { let _ = Command::new(\"cmd\"); }\n",
+            "sample.rs",
+        );
+        assert_eq!(
+            v3.len(),
+            1,
+            "Command::new after a #[cfg(test)] function must still be caught: {v3:?}"
+        );
+
+        // 4. Command::new inside a #[cfg(test)] mod { ... } is skipped, while one after it is caught.
+        let v4 = scan_windows_console_guard(
+            "#[cfg(test)]\nmod tests {\n  fn t() { let _ = Command::new(\"cmd\"); }\n}\nfn after() { let _ = Command::new(\"cmd\"); }\n",
+            "sample.rs",
+        );
+        assert_eq!(v4.len(), 1, "expected only post-module Command::new: {v4:?}");
+        assert!(v4[0].contains(":5:"), "expected line 5 violation, got {v4:?}");
+
+        // 5. Forbidden console flags are caught in code but ignored in comments.
+        let v5 = scan_windows_console_guard(
+            "// CREATE_NEW_CONSOLE comment is fine\nconst F: u32 = CREATE_NEW_CONSOLE | DETACHED_PROCESS;\n",
+            "sample.rs",
+        );
+        assert_eq!(v5.len(), 2, "expected both forbidden flags caught: {v5:?}");
+
+        // 6. Opt-out marker matches tests/test_bundled_python_spawns.py.
+        let v6 = scan_windows_console_guard(
+            "// spawn-guard: allowed (test helper)\nlet _ = Command::new(\"cmd\");\n",
+            "sample.rs",
+        );
+        assert!(v6.is_empty(), "opt-out marker should allow spawn: {v6:?}");
+    }
+
+    #[test]
+    fn converted_sites_use_console_command() {
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for (rel, expected) in [
+            ("platform/windows.rs", "super::console_command("),
+            ("diagnostics.rs", "crate::platform::console_command(\"sw_vers\")"),
+            ("main.rs", "coperceive_desktop::platform::console_command(\"sw_vers\")"),
+            ("main.rs", "coperceive_desktop::platform::console_command(\"/bin/sh\")"),
+            ("main.rs", "coperceive_desktop::platform::console_command(\"open\")"),
+        ] {
+            let text = fs::read_to_string(src_dir.join(rel)).expect("read converted file");
+            assert!(
+                text.contains(expected),
+                "expected {rel} to call {expected}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_console_command_sets_no_window_flag_and_preserves_clip_and_ssh_io() {
+        use std::sync::atomic::Ordering;
+
+        // Verify the hidden-window flag itself is applied by console_command and create_command.
+        LAST_CONSOLE_FLAGS.store(0, Ordering::SeqCst);
+        let _ = console_command("clip");
+        assert_eq!(
+            LAST_CONSOLE_FLAGS.load(Ordering::SeqCst),
+            CONSOLE_CHILD_CREATION_FLAGS,
+            "console_command must apply CREATE_NO_WINDOW"
+        );
+        assert_eq!(CONSOLE_CHILD_CREATION_FLAGS, CREATE_NO_WINDOW);
+        assert_eq!(CONSOLE_CHILD_CREATION_FLAGS & 0x0000_0010, 0, "CREATE_NEW_CONSOLE must not be set");
+        assert_eq!(CONSOLE_CHILD_CREATION_FLAGS & 0x0000_0008, 0, "DETACHED_PROCESS must not be set");
+
+        LAST_CONSOLE_FLAGS.store(0, Ordering::SeqCst);
+        let _ = create_command("ssh");
+        assert_eq!(
+            LAST_CONSOLE_FLAGS.load(Ordering::SeqCst),
+            CONSOLE_CHILD_CREATION_FLAGS,
+            "create_command must apply CREATE_NO_WINDOW"
+        );
+
+        // T3a: clip round-trip via copy_to_clipboard succeeds with piped stdin.
+        assert!(
+            copy_to_clipboard("coperceive-f1-clip-probe"),
+            "copy_to_clipboard via console_command(\"clip\") must succeed on Windows"
+        );
+
+        // T3b: ssh -V via console_command produces identical stdout/stderr/status as bare Command::new.
+        if let Ok(bare) = std::process::Command::new("ssh").arg("-V").output() {
+            let wrapped = console_command("ssh")
+                .arg("-V")
+                .output()
+                .expect("run ssh -V via console_command");
+            assert_eq!(wrapped.status.code(), bare.status.code());
+            assert_eq!(wrapped.stdout, bare.stdout);
+            assert_eq!(wrapped.stderr, bare.stderr);
         }
     }
 }

@@ -24,6 +24,7 @@ public documentation only:
 from __future__ import annotations
 
 import math
+from typing import Any, Sequence, cast
 
 Vec3 = tuple  # no runtime alias: the worker may run on Python 3.7
 DEG = math.pi / 180.0
@@ -43,16 +44,14 @@ def _matmul(a: list[list[float]], b: list[list[float]]) -> list[list[float]]:
     ]
 
 
-def _matvec(matrix: list[list[float]], vector: tuple[float, float, float]) -> tuple:
+def _matvec(
+    matrix: list[list[float]], vector: tuple[float, float, float]
+) -> tuple[float, float, float]:
     return (
         matrix[0][0] * vector[0] + matrix[0][1] * vector[1] + matrix[0][2] * vector[2],
         matrix[1][0] * vector[0] + matrix[1][1] * vector[1] + matrix[1][2] * vector[2],
         matrix[2][0] * vector[0] + matrix[2][1] * vector[1] + matrix[2][2] * vector[2],
     )
-
-
-def _identity4() -> list[list[float]]:
-    return [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
 
 
 def rotation_matrix(qw: float, qx: float, qy: float, qz: float) -> list[list[float]]:
@@ -104,7 +103,9 @@ def quaternion_multiply(a: list[float], b: list[float]) -> list[float]:
     ]
 
 
-def quaternion_rotate(q: list[float], point: tuple[float, float, float]) -> tuple:
+def quaternion_rotate(
+    q: list[float], point: tuple[float, float, float]
+) -> tuple[float, float, float]:
     """``q * (0, point) * q^-1``; ``q`` is normalised first."""
     norm = math.sqrt(sum(value * value for value in q))
     if not math.isfinite(norm) or norm == 0.0:
@@ -123,6 +124,11 @@ def quaternion_rotate(q: list[float], point: tuple[float, float, float]) -> tupl
     )
 
 
+def _listed(value: object) -> Sequence[Any] | None:
+    """``value`` when it is a list or a tuple, else None. The items stay unchecked."""
+    return cast("Sequence[Any]", value) if isinstance(value, (list, tuple)) else None
+
+
 def _unit(values: list[float], where: str) -> list[float]:
     norm = math.sqrt(sum(value * value for value in values))
     if not math.isfinite(norm) or norm == 0.0:
@@ -130,13 +136,16 @@ def _unit(values: list[float], where: str) -> list[float]:
     return [value / norm for value in values]
 
 
-def _pose_quat_translation(pose: object, where: str) -> tuple[list[float], tuple]:
+def _pose_quat_translation(
+    pose: object, where: str
+) -> tuple[list[float], tuple[float, float, float]]:
     """``(qw, qx, qy, qz)`` and ``(tx, ty, tz)`` from the protocol's pose object."""
     if not isinstance(pose, dict):
         raise ConvertError(f"{where}: expected a pose object")
-    values = []
+    fields = cast("dict[str, object]", pose)
+    values: list[float] = []
     for key in ("qw", "qx", "qy", "qz", "tx", "ty", "tz"):
-        value = pose.get(key)
+        value = fields.get(key)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ConvertError(f"{where}: {key} must be a number")
         number = float(value)
@@ -218,11 +227,13 @@ def x1_to_x2(pose1: list[float], pose2: list[float]) -> list[list[float]]:
 
 def points_to_carla(points: object, where: str = "points") -> list[list[float]]:
     """``[x, y, z, intensity]`` rows from the schema sensor frame to OpenCOOD's CARLA frame."""
-    if not isinstance(points, (list, tuple)):
+    rows = _listed(points)
+    if rows is None:
         raise ConvertError(f"{where}: expected a list of [x, y, z, intensity] rows")
     out: list[list[float]] = []
-    for index, row in enumerate(points):
-        if not isinstance(row, (list, tuple)) or len(row) != 4:
+    for index, item in enumerate(rows):
+        row = _listed(item)
+        if row is None or len(row) != 4:
             raise ConvertError(f"{where}[{index}]: expected [x, y, z, intensity]")
         x, y, z, intensity = (float(value) for value in row)
         out.append([x, -y, z, intensity])
@@ -297,7 +308,7 @@ def center_from_corners(corners: object) -> tuple[list[float], list[float], floa
         sum(row[1] for row in rows) / 8.0,
         sum(row[2] for row in rows) / 8.0,
     ]
-    edges = []
+    edges: list[float] = []
     for first, second in ((0, 3), (1, 0), (4, 0)):  # template x, y then z axis
         dx = rows[first][0] - rows[second][0]
         dy = rows[first][1] - rows[second][1]
@@ -312,11 +323,13 @@ def center_from_corners(corners: object) -> tuple[list[float], list[float], floa
 
 
 def _corner_rows(corners: object) -> list[tuple[float, float, float]]:
-    if not isinstance(corners, (list, tuple)) or len(corners) != 8:
+    listed = _listed(corners)
+    if listed is None or len(listed) != 8:
         raise ConvertError("a corner box is a list of eight [x, y, z] rows")
     rows: list[tuple[float, float, float]] = []
-    for index, row in enumerate(corners):
-        if not isinstance(row, (list, tuple)) or len(row) != 3:
+    for index, item in enumerate(listed):
+        row = _listed(item)
+        if row is None or len(row) != 3:
             raise ConvertError(f"corner {index}: expected [x, y, z]")
         rows.append((float(row[0]), float(row[1]), float(row[2])))
     return rows
@@ -332,9 +345,10 @@ def _center7(center7: object, order: str) -> tuple[list[float], list[float], flo
     This converts it to the protocol's degrees. (The corner path needs no conversion: it is
     geometry.) See ``opencood/data_utils/post_processor/voxel_postprocessor.py``.
     """
-    if not isinstance(center7, (list, tuple)) or len(center7) != 7:
+    listed = _listed(center7)
+    if listed is None or len(listed) != 7:
         raise ConvertError("a centre box is [x, y, z, d0, d1, d2, yaw]")
-    values = [float(value) for value in center7]
+    values = [float(value) for value in listed]
     return values[:3], _centre_size_lwh(values, order), math.degrees(values[6])
 
 
@@ -349,10 +363,11 @@ def boxes_from_opencood(
     converted to degrees here; corners are pure geometry. The score list, when given, matches
     ``boxes``.
     """
-    if not isinstance(boxes, (list, tuple)) or len(boxes) == 0:
+    listed = _listed(boxes)
+    if listed is None or len(listed) == 0:
         return []
-    first = boxes[0]
-    if not isinstance(first, (list, tuple)):
+    first = _listed(listed[0])
+    if first is None:
         raise ConvertError("each box must be a list or tuple")
     if len(first) == 8:
         kind = "corners"
@@ -360,17 +375,16 @@ def boxes_from_opencood(
         kind = "centres"
     else:
         raise ConvertError(f"each box has 7 (centre) or 8 (corners) values, got {len(first)}")
-    if scores is None:
-        scores = [None] * len(boxes)
-    if not isinstance(scores, (list, tuple)) or len(scores) != len(boxes):
+    given = [None] * len(listed) if scores is None else _listed(scores)
+    if given is None or len(given) != len(listed):
         raise ConvertError("scores must match the boxes")
     out: list[dict[str, object]] = []
-    for index, box in enumerate(boxes):
+    for index, box in enumerate(listed):
         if kind == "corners":
             center, size, heading = center_from_corners(box)
         else:
             center, size, heading = _center7(box, order)
-        score = scores[index]
+        score = given[index]
         if score is None:
             out.append({"kind": kind, "center": center, "size_lwh": size, "heading": heading})
         else:

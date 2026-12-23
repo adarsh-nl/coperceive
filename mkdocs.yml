@@ -80,7 +80,9 @@ nav:
       - Train a model: guides/train-a-model.md
       - Result bundles: guides/bundles.md
       - Search scenes: guides/search-scenes.md
+      - Share a place with a link: guides/links.md
       - Annotation patches: guides/annotation-patches.md
+      - Compare datasets: guides/compare-datasets.md
       - Longer notes:
           - Viewer: viewer.md
           - Validate: validate.md
@@ -110,6 +112,7 @@ nav:
       - Add a dataset: datasets/add-a-dataset.md
       - Contributing: notes/contributing.md
       - Rust checks on a headless Linux host: contributing/hpc-dev.md
+      - CI evidence and secret scanning: contributing/ci-evidence.md
       - Design decisions: notes/decisions.md
       - "OpenCOOD's AP, read by room A": notes/opencood-ap-behaviour.md
       - Security review: security/review-2026-11.md
