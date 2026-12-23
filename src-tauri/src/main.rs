@@ -4799,6 +4799,33 @@ fn checked_view_query(query: Option<String>) -> Option<String> {
 /// Five values of at most 255 characters each, percent-encoded, fit well inside this.
 const VIEW_QUERY_MAX_BYTES: usize = 16 * 1024;
 
+/// A click on a job notification brings the main window forward on the HPC workspace
+/// and hands the page the identifier of that notification; the page holds what it
+/// opens. The handler is registered once at start-up, because the plugin reports clicks
+/// only for notifications shown while a handler exists. The identifier is addressed to
+/// the main window's label, so a listener another window registered for itself does not
+/// match it.
+fn register_job_notification_clicks(app: &tauri::AppHandle) {
+    use coperceive_desktop::job_notifications::{clicked_notification, CLICKED_EVENT};
+    use tauri::Emitter;
+    use tauri_plugin_notification::NotificationExt;
+
+    let handle = app.clone();
+    let _ = app.notification().on_action(move |performed| {
+        let shown = performed
+            .notification()
+            .map(|notification| notification.id());
+        let Some(id) = clicked_notification(performed.action_id(), shown) else {
+            return;
+        };
+        if let Some(main) = handle.get_webview_window("main") {
+            present_main_window(&main);
+            let _ = main.emit("navigate-hpc-workspace", ());
+            let _ = main.emit_to("main", CLICKED_EVENT, id);
+        }
+    });
+}
+
 fn urlencoding_component(value: &str) -> String {
     value
         .bytes()
@@ -4951,6 +4978,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(build_viewer_bridge_plugin())
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
@@ -5102,6 +5130,7 @@ fn main() {
             use tauri::Manager;
             let state = app.state::<Arc<AppState>>().inner().clone();
             let handle = app.handle().clone();
+            register_job_notification_clicks(&handle);
 
             // Test-only seam for the CI packaged-app HPC check: run the real
             // "Test connection" code against a committed fake-ssh profile and

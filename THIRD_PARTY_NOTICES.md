@@ -55,6 +55,7 @@ The browser build bundles the direct `web/` dependencies. Their `package.json` l
 | @radix-ui/react-label | MIT |
 | openapi-fetch | MIT |
 | three | MIT |
+| @tauri-apps/plugin-notification | MIT OR Apache-2.0 |
 | @fontsource-variable/geist, @fontsource-variable/geist-mono | OFL-1.1 |
 | @fontsource/ibm-plex-sans, @fontsource/ibm-plex-mono | OFL-1.1 |
 

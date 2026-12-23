@@ -58,6 +58,7 @@ import {
   writeCachedIndex,
 } from "../indexCache";
 import { SettingRow } from "../SettingRow";
+import { observeJob } from "../jobNotifications";
 import { datasetJobs, publishDatasetJobs, setViewerOpen, subscribeDatasetJobs } from "../jobsStore";
 import { getPersistentState } from "../local";
 import { isJobActive } from "../runPlan";
@@ -600,12 +601,25 @@ export default function DatasetView({
       if (submittedRef.current.length > 0) {
         const followed = await Promise.all(
           submittedRef.current.map(async (job) => {
+            // Settings → "Notify me when a cluster job finishes": the state held so far,
+            // then the one just read; the notifier announces the job's end once.
+            const announced = {
+              profileId: profile.id,
+              jobId: job.jobId,
+              name: `Preparation of ${datasetLabel} (job ${job.jobId})`,
+              failureSummary: "Check the job log on the cluster, then prepare again.",
+              open: () => {
+                window.dispatchEvent(new CustomEvent("coperceive-open-dataset", { detail: { profile, dataset } }));
+              },
+            };
+            observeJob(announced, job.state);
             try {
               const watched = await datasetPrepareJobStatus(profile.id, {
                 plan_id: job.planId,
                 job_id: job.jobId,
                 job_name: job.jobName,
               });
+              observeJob(announced, String(watched.state));
               return { ...job, state: String(watched.state), reason: watched.queue_reason ?? null };
             } catch {
               return job;
