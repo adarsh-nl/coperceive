@@ -19,7 +19,7 @@ const React = await import("react");
 const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { ErrorBoundary } = await import("./ErrorBoundary.tsx");
-const { installGlobalErrorRecorders } = await import("./globalErrors.ts");
+const { installGlobalErrorRecorders, installCspViolationRecorder, stripQueryAndFragment } = await import("./globalErrors.ts");
 const { _setDiagnosticsInvokeForTesting } = await import("./local.ts");
 
 function child(throws: boolean) {
@@ -100,4 +100,54 @@ test("unhandledrejection is recorded and the panel still works", async () => {
   assert.ok(Array.isArray(consoleErrors));
   assert.ok(consoleErrors.some((entry) => entry.includes("console diagnostic probe 42")));
   uninstall();
+});
+
+test("CSP violation recorder strips query/fragment and caps at 50 entries", () => {
+  assert.equal(stripQueryAndFragment("http://127.0.0.1:9000/a?token=secret#frag"), "http://127.0.0.1:9000/a");
+  assert.equal(stripQueryAndFragment("inline"), "inline");
+
+  const win = dom.window as unknown as {
+    __COPERCEIVE_CSP_VIOLATIONS__?: Array<{
+      violatedDirective: string;
+      effectiveDirective: string;
+      blockedURI: string;
+      sourceFile: string;
+    }>;
+  };
+  win.__COPERCEIVE_CSP_VIOLATIONS__ = [];
+  const uninstall = installCspViolationRecorder();
+  try {
+    for (let i = 0; i < 55; i += 1) {
+      const ev = new dom.window.Event("securitypolicyviolation") as Event & {
+        violatedDirective?: string;
+        effectiveDirective?: string;
+        blockedURI?: string;
+        sourceFile?: string;
+        lineNumber?: number;
+        columnNumber?: number;
+        disposition?: string;
+      };
+      ev.violatedDirective = "script-src";
+      ev.effectiveDirective = "script-src";
+      ev.blockedURI = `https://evil.example/script-${i}.js?token=topsecret#hash`;
+      ev.sourceFile = `tauri://localhost/assets/index.js?v=${i}`;
+      ev.lineNumber = i;
+      ev.columnNumber = 1;
+      ev.disposition = "enforce";
+      dom.window.document.dispatchEvent(ev);
+    }
+    const recorded = win.__COPERCEIVE_CSP_VIOLATIONS__;
+    assert.ok(Array.isArray(recorded));
+    assert.equal(recorded.length, 50);
+    assert.equal(recorded[0].blockedURI, "https://evil.example/script-5.js");
+    assert.equal(recorded[49].blockedURI, "https://evil.example/script-54.js");
+    assert.equal(recorded[49].sourceFile, "tauri://localhost/assets/index.js");
+    for (const entry of recorded) {
+      assert.ok(!entry.blockedURI.includes("topsecret"));
+      assert.ok(!entry.blockedURI.includes("?"));
+      assert.ok(!entry.blockedURI.includes("#"));
+    }
+  } finally {
+    uninstall();
+  }
 });

@@ -7,7 +7,7 @@ Every histogram has fixed bin edges (``MEASURES``), so two documents can be
 compared bin by bin. A bin holds ``edges[i] <= value < edges[i + 1]``, so a value
 on an edge is in the bin that starts there; ``below`` counts the values under the
 first edge and ``above`` the values at or over the last edge. This module reads no
-scene and imports no table reader, so checking a document stays light.
+scene and imports no table reader, so checking and comparing documents stays light.
 """
 
 from __future__ import annotations
@@ -72,6 +72,7 @@ class Measure:
     """One distribution in the document. ``whole`` values are whole numbers (counts)."""
 
     name: str
+    title: str
     unit: str
     edges: tuple[float, ...]
     definition: str
@@ -86,6 +87,7 @@ _SMALL_ERROR_EDGES = (0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5)
 MEASURES: tuple[Measure, ...] = (
     Measure(
         "agents_per_scene",
+        "Agents per scene",
         "agents",
         _COUNT_EDGES,
         "Agents in one scene. One value per scene.",
@@ -95,6 +97,7 @@ MEASURES: tuple[Measure, ...] = (
     ),
     Measure(
         "agents_per_sample",
+        "Agents per sample",
         "agents",
         _COUNT_EDGES,
         "Agents that have a pose at exactly the time of one sample. One value per sample.",
@@ -104,6 +107,7 @@ MEASURES: tuple[Measure, ...] = (
     ),
     Measure(
         "boxes_per_agent_sample",
+        "Boxes per agent and time",
         "boxes",
         (0, 1, 2, 5, 10, 20, 50, 100, 200),
         "Boxes one agent has at one of its times: each of its pose times (0 when it has no "
@@ -114,6 +118,7 @@ MEASURES: tuple[Measure, ...] = (
     ),
     Measure(
         "object_range_m",
+        "Object range",
         "m",
         (0, 10, 20, 30, 40, 50, 60, 70, 80, 100, 120, 150, 200),
         "Distance in the world x-y plane from the annotating agent to the centre of one of "
@@ -124,6 +129,7 @@ MEASURES: tuple[Measure, ...] = (
     ),
     Measure(
         "box_length_m",
+        "Box length",
         "m",
         (0, 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20),
         "Length of one box of this class. One value per box.",
@@ -132,6 +138,7 @@ MEASURES: tuple[Measure, ...] = (
     ),
     Measure(
         "box_width_m",
+        "Box width",
         "m",
         (0, 0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 3, 4),
         "Width of one box of this class. One value per box.",
@@ -140,6 +147,7 @@ MEASURES: tuple[Measure, ...] = (
     ),
     Measure(
         "box_height_m",
+        "Box height",
         "m",
         (0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5),
         "Height of one box of this class. One value per box.",
@@ -148,6 +156,7 @@ MEASURES: tuple[Measure, ...] = (
     ),
     Measure(
         "pose_interval_ms",
+        "Time between poses",
         "ms",
         (0, 20, 40, 60, 80, 100, 120, 150, 200, 300, 500, 1000),
         "Time between two consecutive poses of one agent.",
@@ -156,6 +165,7 @@ MEASURES: tuple[Measure, ...] = (
     ),
     Measure(
         "nominal_rate_hz",
+        "Nominal rate",
         "Hz",
         (0, 1, 2, 5, 8, 12, 16, 25, 35, 50, 100),
         "One million divided by the most common pose interval of one agent in "
@@ -166,6 +176,7 @@ MEASURES: tuple[Measure, ...] = (
     ),
     Measure(
         "cross_agent_time_difference_ms",
+        "Time to the nearest pose of another agent",
         "ms",
         (0, 1, 5, 10, 20, 50, 100, 200, 500, 1000),
         "For every pose of a scene's reference agent (its first vehicle with poses, else "
@@ -176,6 +187,7 @@ MEASURES: tuple[Measure, ...] = (
     ),
     Measure(
         "pose_step_speed_m_s",
+        "Speed between poses",
         "m/s",
         (0, 0.5, 1, 2, 5, 10, 15, 20, 30, 40, 60),
         "Distance between two consecutive poses of one agent divided by the time between them.",
@@ -184,6 +196,7 @@ MEASURES: tuple[Measure, ...] = (
     ),
     Measure(
         "shared_track_centre_error_m",
+        "Centre error on shared tracks",
         "m",
         _SMALL_ERROR_EDGES,
         "Distance between the world centres of two agents' boxes of one shared track at "
@@ -193,6 +206,7 @@ MEASURES: tuple[Measure, ...] = (
     ),
     Measure(
         "shared_track_yaw_error_deg",
+        "Yaw error on shared tracks",
         "deg",
         (0, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 45, 90, 180),
         "Absolute difference in world yaw, 0 to 180 degrees, between two agents' boxes of "
@@ -202,6 +216,7 @@ MEASURES: tuple[Measure, ...] = (
     ),
     Measure(
         "shared_track_size_error_m",
+        "Size error on shared tracks",
         "m",
         _SMALL_ERROR_EDGES,
         "Largest absolute difference among the length, width and height of two agents' "

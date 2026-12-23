@@ -1,9 +1,9 @@
 # B9: dataset differences report
 
-Design note for v0.2 item B9, against `release/v0.2.0` at `11c31a0`, in the same pull
-request as the first part. The item lands in three parts (see Parts); this note covers
-all three and says which part builds what. User documentation:
-[Dataset statistics](../guides/compare-datasets.md).
+Design note for v0.2 item B9. Written against `release/v0.2.0` at `11c31a0` with the
+first part, and brought up to date with the second part against `b492a0c`. The item lands
+in three parts (see Parts); this note covers all three and says which part builds what.
+User documentation: [Compare datasets](../guides/compare-datasets.md).
 
 ## Why
 
@@ -68,12 +68,14 @@ Definitions that are choices of this part:
   are named `shared_track_…` and `pose_step_…`, and their definitions say so.
 
 **Comparison** (part b9a2; `coperceive-dataset-diff` version 1): N statistics documents,
-the first is the reference. Every input is checked first (schema, bin edges, sums, the
-complete set of measure rows) and documents computed with other limits are refused. For
+the first is the reference. Every input is checked first (format version, schema, bin
+edges, sums, the complete set of measure rows) and a document computed with other timing
+limits than the first is refused, naming each limit and both values. For
 every count table and measure: per dataset the counts, the share per bin, the share minus
 the reference's, and a distance (half the sum of the absolute share differences: 0 the
-same shape, 1 no overlap). `differing` names what is not the same in all datasets. It has
-no schema file of its own; the guide describes it and the tests pin it.
+same shape, 1 no overlap). `differing` names what is not the same in all datasets (for a
+measure: counts, summary, status, reason or the number left out). It has no schema file
+of its own; the guide lists its fields and the tests pin them.
 
 **Report** (part b9a2): one HTML file rendered from the comparison alone. Inline CSS and
 inline SVG drawn by a small function of our own (matplotlib is an optional extra and its
@@ -81,7 +83,10 @@ output is not byte-stable across versions). No script, no address, nothing fetch
 string from the data is escaped; that is the control, and a content security policy in
 the page (own inline style, nothing else) stands behind it. Each dataset has its own
 labelled row of bars and every number is in a table, so colour carries nothing alone;
-light and dark follow `prefers-color-scheme`. It starts by saying that it compares the
+every column of numbers is headed with its dataset's label and every value of a
+distribution with its unit; light and dark follow `prefers-color-scheme`. An output that
+would replace one of the compared files, or the other output, is refused before anything
+is read. It starts by saying that it compares the
 scenes it was given. Its ranking lists distances first, then what only one dataset has
 values for.
 
@@ -101,9 +106,9 @@ host; scenes in order of their ids; fixed key order.
   rule and a confirmation dialog).
 - **One renderer.** Python writes the HTML (part b9a2) and the app view (part b9b) shows
   the same file, which is also the export. This holds only while the file needs no script.
-- **The scenes' tables are read directly.** The scene index of the scene-search item is
-  not merged yet and holds per-sample facts, not per-box values. A later part may build
-  the statistics from that index if it grows the needed columns.
+- **The scenes' tables are read directly.** The scene index of the scene-search item
+  holds per-sample facts, not per-box values. A later part may build the statistics from
+  that index if it grows the needed columns.
 - **Cost before features.** The agreement helper is called once per sample time on a
   scene cut down to that time's boxes of shared tracks. It pairs shared ids first and in
   box order, so the shared-track pairs are the ones it finds on the whole scene (tests
@@ -122,12 +127,13 @@ The item was planned as two parts. The statistics, the comparison and the report
 came to well over the size a pull request may have, so the first part was split by files
 at the place where the comparison begins to read statistics documents.
 
-- **b9a (statistics):** `coperceive/dataset_stats/` (`spec`: the format and its checker;
-  `compute`: reads the scenes), `coperceive dataset stats`, the schema, the validate
-  helpers made public, the guide, tests.
-- **b9a2 (comparison and HTML report), after b9a:** `compare` and `report` in the same
-  package, `coperceive dataset diff`, the comparison sections of the guide, tests.
-- **b9b (app view), after b9a2:** a list of the statistics it has, the report in a
+| Part | What | State |
+| --- | --- | --- |
+| b9a (statistics) | `coperceive/dataset_stats/` (`spec`: the format and its checker; `compute`: reads the scenes), `coperceive dataset stats`, the schema, the validate helpers made public, the guide, tests | done |
+| b9a2 (comparison and HTML report) | `compare` and `report` in the same package, the plain title of each measure in `spec`, `coperceive dataset diff`, the comparison sections of the guide, tests | done (with the second update of this note) |
+| b9b (app view) | see below | later, after b9a2 |
+
+- **b9b (app view):** a list of the statistics it has, the report in a
   sandboxed frame without script permission, an export button, browser tests. Whether it
   runs the CLI through a desktop command or a server route is decided there.
 

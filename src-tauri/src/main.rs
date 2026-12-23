@@ -75,6 +75,9 @@ pub struct AppState {
     /// The profiles with "Update on the cluster…" running; a second update of
     /// the same server is refused until it ends (`cluster_update_run`).
     pub cluster_updates: coperceive_desktop::cluster_update::RunningUpdates,
+    /// The shared link (`coperceive://open?…`) the main window has not taken yet; see
+    /// `receive_view_links`.
+    pub view_link: coperceive_desktop::view_link::Pending,
 }
 
 impl Default for AppState {
@@ -103,6 +106,7 @@ impl Default for AppState {
             no_progress_profiles: Mutex::new(std::collections::HashSet::new()),
             cluster_versions: coperceive_desktop::cluster_datasets::VersionCache::default(),
             cluster_updates: coperceive_desktop::cluster_update::RunningUpdates::default(),
+            view_link: coperceive_desktop::view_link::Pending::default(),
         }
     }
 }
@@ -690,9 +694,10 @@ fn open_viewer_window(
             let _ = viewer_window.maximize();
         }
         if persistent.window_state.as_ref() != Some(ws) {
-            let mut updated_persistent = persistent.clone();
-            updated_persistent.window_state = Some(ws.clone());
-            let _ = state::save_state(&updated_persistent);
+            let ws_clone = ws.clone();
+            state::mutate_state(|p| {
+                p.window_state = Some(ws_clone);
+            });
         }
     } else {
         let scale = viewer_window.scale_factor().unwrap_or(1.0).max(0.1);
@@ -722,9 +727,9 @@ fn open_viewer_window(
             monitor: mon_name,
             scale_factor: Some(scale),
         };
-        let mut updated_persistent = persistent.clone();
-        updated_persistent.window_state = Some(initial_ws);
-        let _ = state::save_state(&updated_persistent);
+        state::mutate_state(|p| {
+            p.window_state = Some(initial_ws);
+        });
     }
 
     if let Some(main_window) = app.get_webview_window("main") {
@@ -836,18 +841,19 @@ async fn switch_data_root(
     // Update state.json with new root and prepend to recent_roots. A shared
     // bundle is not a library root and must not appear in Recent.
     if opened_bundle.is_none() {
-        let mut persistent = state::load_state();
-        let previous_recent = persistent.recent_roots.clone();
-        persistent.last_data_root = Some(new_path_str.clone());
-        persistent.last_scene_id = None;
-        persistent.last_sample_index = None;
-        persistent.last_timestamp_us = None;
-        persistent._legacy_timestamp_ns = None;
-        persistent.agent_visibility = None;
-        state::add_recent_root(&mut persistent, &new_path_str);
-        let _ = state::save_state(&persistent);
+        let (previous_recent, updated_recent) = state::mutate_state(|persistent| {
+            let previous_recent = persistent.recent_roots.clone();
+            persistent.last_data_root = Some(new_path_str.clone());
+            persistent.last_scene_id = None;
+            persistent.last_sample_index = None;
+            persistent.last_timestamp_us = None;
+            persistent._legacy_timestamp_ns = None;
+            persistent.agent_visibility = None;
+            state::add_recent_root(persistent, &new_path_str);
+            (previous_recent, persistent.recent_roots.clone())
+        });
 
-        schedule_app_menu_refresh(app, &previous_recent, &persistent.recent_roots);
+        schedule_app_menu_refresh(app, &previous_recent, &updated_recent);
     }
 
     // Update window title and notify viewer
@@ -900,7 +906,7 @@ pub async fn trigger_open_dataset_dialog(app: &tauri::AppHandle, state: &AppStat
 fn copy_diagnostics_to_clipboard(app: &tauri::AppHandle, state: &AppState) {
     let version = coperceive_desktop::updater::app_version(&app.package_info().version);
     let commit = option_env!("GIT_COMMIT").unwrap_or("580691a");
-    let macos_ver = std::process::Command::new("sw_vers")
+    let macos_ver = coperceive_desktop::platform::console_command("sw_vers")
         .arg("-productVersion")
         .output()
         .ok()
@@ -1282,11 +1288,23 @@ fn run_updater_install(
     }
 }
 
+/// Runs a checked state mutation + bounded save off the UI event-loop thread.
+async fn mutate_state_checked_async<F, R>(f: F) -> Result<R, String>
+where
+    F: FnOnce(&mut state::AppPersistentState) -> Result<R, String> + Send + 'static,
+    R: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || state::mutate_state_checked(f))
+        .await
+        .map_err(|e| format!("State save task failed: {e}"))?
+}
+
 #[tauri::command]
-fn update_persistent_state(patch: serde_json::Value) -> Result<(), String> {
-    let mut persistent = state::load_state();
-    state::apply_state_patch(&mut persistent, &patch, state::StatePatchScope::Full)?;
-    state::save_state(&persistent)
+async fn update_persistent_state(patch: serde_json::Value) -> Result<(), String> {
+    mutate_state_checked_async(move |persistent| {
+        state::apply_state_patch(persistent, &patch, state::StatePatchScope::Full)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1449,14 +1467,15 @@ mod viewer_bridge {
     }
 
     #[tauri::command]
-    pub fn viewer_update_preferences(
+    pub async fn viewer_update_preferences(
         window: tauri::WebviewWindow,
         patch: serde_json::Value,
     ) -> Result<(), String> {
         ensure_viewer_window(&window)?;
-        let mut persistent = state::load_state();
-        state::apply_state_patch(&mut persistent, &patch, state::StatePatchScope::ViewerOnly)?;
-        state::save_state(&persistent)
+        super::mutate_state_checked_async(move |persistent| {
+            state::apply_state_patch(persistent, &patch, state::StatePatchScope::ViewerOnly)
+        })
+        .await
     }
 
     #[tauri::command]
@@ -1550,8 +1569,21 @@ fn start_desktop_controller(app_handle: tauri::AppHandle, app_state: Arc<AppStat
             let _ = w.close();
         }
     }));
+    let handle_viewer_state = app_handle.clone();
+    let state_viewer_state = app_state.clone();
+    cfg.viewer_state = Some(Arc::new(move || {
+        use tauri::Manager;
+        let viewer_open = handle_viewer_state.get_webview_window("viewer").is_some();
+        let server_running = match state_viewer_state.sidecar.try_lock() {
+            Ok(guard) => guard.is_some(),
+            // Lock held while sidecar is starting or stopping.
+            Err(_) => true,
+        };
+        (viewer_open, server_running)
+    }));
     let handle_quit = app_handle.clone();
     cfg.app_quitter = Some(Arc::new(move || {
+        state::flush_on_exit(state::EXIT_FLUSH_TIMEOUT);
         handle_quit.exit(0);
     }));
 
@@ -2001,20 +2033,21 @@ async fn start_local_session_inner(
 
     // Persist new root to state.json and update recent_roots
     {
-        let mut persistent = state::load_state();
-        let previous_recent = persistent.recent_roots.clone();
-        if !is_restore || persistent.last_data_root.as_deref() != Some(data_root.as_str()) {
-            persistent.last_scene_id = None;
-            persistent.last_sample_index = None;
-            persistent.last_timestamp_us = None;
-            persistent._legacy_timestamp_ns = None;
-            persistent.agent_visibility = None;
-        }
-        persistent.last_data_root = Some(data_root.clone());
-        state::add_recent_root(&mut persistent, &data_root);
-        let _ = state::save_state(&persistent);
+        let (previous_recent, updated_recent) = state::mutate_state(|persistent| {
+            let previous_recent = persistent.recent_roots.clone();
+            if !is_restore || persistent.last_data_root.as_deref() != Some(data_root.as_str()) {
+                persistent.last_scene_id = None;
+                persistent.last_sample_index = None;
+                persistent.last_timestamp_us = None;
+                persistent._legacy_timestamp_ns = None;
+                persistent.agent_visibility = None;
+            }
+            persistent.last_data_root = Some(data_root.clone());
+            state::add_recent_root(persistent, &data_root);
+            (previous_recent, persistent.recent_roots.clone())
+        });
 
-        schedule_app_menu_refresh(app, &previous_recent, &persistent.recent_roots);
+        schedule_app_menu_refresh(app, &previous_recent, &updated_recent);
     }
 
     let ctrl_port = state.ctrl_port.lock().ok().and_then(|p| *p).unwrap_or(0);
@@ -2083,16 +2116,16 @@ async fn start_local(
     view_query: Option<String>,
 ) -> Result<SessionPayload, String> {
     if start_fresh.unwrap_or(false) {
-        let mut persistent = state::load_state();
-        persistent.last_scene_id = None;
-        persistent.last_sample_index = None;
-        persistent.last_timestamp_us = None;
-        persistent.agent_visibility = None;
-        persistent.layer_toggles = Some(state::LayerToggles::default());
-        persistent.selected_camera = None;
-        persistent.split_view = None;
-        persistent.panel_collapse = Some(state::PanelCollapseState::default());
-        let _ = state::save_state(&persistent);
+        state::mutate_state(|persistent| {
+            persistent.last_scene_id = None;
+            persistent.last_sample_index = None;
+            persistent.last_timestamp_us = None;
+            persistent.agent_visibility = None;
+            persistent.layer_toggles = Some(state::LayerToggles::default());
+            persistent.selected_camera = None;
+            persistent.split_view = None;
+            persistent.panel_collapse = Some(state::PanelCollapseState::default());
+        });
     }
     let view_query = checked_view_query(view_query);
     start_local_session(&app, state.inner(), data_root, view_query.as_deref()).await
@@ -2237,24 +2270,35 @@ fn get_storage_info() -> Result<coperceive_desktop::library::StorageStats, Strin
 }
 
 #[tauri::command]
-fn set_library_root(new_root: String) -> Result<coperceive_desktop::library::StorageStats, String> {
-    let mut p = state::load_state();
-    p.library_root = Some(new_root.clone());
-    let _ = state::save_state(&p);
+async fn set_library_root(
+    new_root: String,
+) -> Result<coperceive_desktop::library::StorageStats, String> {
+    let new_root_clone = new_root.clone();
+    mutate_state_checked_async(move |p| {
+        p.library_root = Some(new_root_clone);
+        Ok(())
+    })
+    .await?;
     Ok(coperceive_desktop::library::get_storage_stats(Path::new(&new_root), true))
 }
 
 #[tauri::command]
-fn move_library_root(new_root: String) -> Result<coperceive_desktop::library::StorageStats, String> {
-    let mut p = state::load_state();
+async fn move_library_root(
+    new_root: String,
+) -> Result<coperceive_desktop::library::StorageStats, String> {
+    let p = state::load_state();
     let old_root = p
         .library_root
         .clone()
         .unwrap_or_else(|| state::default_library_root().to_string_lossy().into_owned());
     coperceive_desktop::library::move_library_scenes(Path::new(&old_root), Path::new(&new_root))
         .map_err(|e| format!("Failed to move library: {e}"))?;
-    p.library_root = Some(new_root.clone());
-    let _ = state::save_state(&p);
+    let new_root_clone = new_root.clone();
+    mutate_state_checked_async(move |p| {
+        p.library_root = Some(new_root_clone);
+        Ok(())
+    })
+    .await?;
     Ok(coperceive_desktop::library::get_storage_stats(Path::new(&new_root), true))
 }
 
@@ -2590,10 +2634,12 @@ fn cancel_demo_scene() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn dismiss_welcome_card() -> Result<(), String> {
-    let mut p = state::load_state();
-    p.welcome_card_dismissed = true;
-    state::save_state(&p)
+async fn dismiss_welcome_card() -> Result<(), String> {
+    mutate_state_checked_async(|p| {
+        p.welcome_card_dismissed = true;
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2671,18 +2717,20 @@ fn start_dataset_job(
         .library_root
         .unwrap_or_else(|| state::default_library_root().to_string_lossy().into_owned());
     if !fake_job {
-        let mut persistent = state::load_state();
-        persistent.pending_download = Some(state::PendingDownload {
-            dataset_id: dataset_id.clone(),
-            preset_id: preset_id.clone(),
+        let dataset_id_clone = dataset_id.clone();
+        let preset_id_clone = preset_id.clone();
+        state::mutate_state(|persistent| {
+            persistent.pending_download = Some(state::PendingDownload {
+                dataset_id: dataset_id_clone,
+                preset_id: preset_id_clone,
+            });
         });
-        let _ = state::save_state(&persistent);
     }
     let mut command = if fake_job {
         // Test-only: the e2e pauses, resumes and cancels a real child process,
         // but that child emits NDJSON locally instead of downloading Griffin.
         // Inert unless COPERCEIVE_TEST_FAKE_DATASET_JOB is set in test mode.
-        let mut command = Command::new("/bin/sh");
+        let mut command = coperceive_desktop::platform::console_command("/bin/sh");
         command
             .arg("-c")
             .arg(coperceive_desktop::test_seams::FAKE_DATASET_JOB_SCRIPT);
@@ -2727,9 +2775,9 @@ fn start_dataset_job(
                     let payload = serde_json::from_str::<serde_json::Value>(&line)
                         .unwrap_or_else(|_| serde_json::json!({"event": "log", "line": line}));
                     if payload.get("event").and_then(|value| value.as_str()) == Some("complete") {
-                        let mut persistent = state::load_state();
-                        persistent.pending_download = None;
-                        let _ = state::save_state(&persistent);
+                        state::mutate_state(|persistent| {
+                            persistent.pending_download = None;
+                        });
                     }
                     let _ = app_out.emit("dataset-progress", payload);
                 }
@@ -2810,10 +2858,12 @@ fn dataset_catalog(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-fn set_auto_download_updates(enabled: bool) -> Result<(), String> {
-    let mut persistent = state::load_state();
-    persistent.auto_download_updates = enabled;
-    state::save_state(&persistent)
+async fn set_auto_download_updates(enabled: bool) -> Result<(), String> {
+    mutate_state_checked_async(move |persistent| {
+        persistent.auto_download_updates = enabled;
+        Ok(())
+    })
+    .await
 }
 
 fn run_scene_validation(
@@ -2898,22 +2948,21 @@ fn remember_scene_validation(scene_path: &str, valid: bool, timing: SceneTiming)
     let Some(mtime) = coperceive_desktop::library::manifest_mtime_ms(Path::new(scene_path)) else {
         return;
     };
-    let mut persistent = state::load_state();
-    let cache = persistent
-        .validation_cache
-        .get_or_insert_with(std::collections::HashMap::new);
-    cache.insert(
-        scene_path.to_string(),
-        state::ValidationRecord {
-            valid,
-            manifest_mtime_ms: mtime,
-            frames: timing.frames,
-            time_range_us: timing.time_range_us,
-        },
-    );
-    if let Err(err) = state::save_state(&persistent) {
-        eprintln!("[validation] could not save the validation cache: {err}");
-    }
+    let scene_key = scene_path.to_string();
+    state::mutate_state(|persistent| {
+        let cache = persistent
+            .validation_cache
+            .get_or_insert_with(std::collections::HashMap::new);
+        cache.insert(
+            scene_key,
+            state::ValidationRecord {
+                valid,
+                manifest_mtime_ms: mtime,
+                frames: timing.frames,
+                time_range_us: timing.time_range_us,
+            },
+        );
+    });
 }
 
 /// Validate a scene in the background and remember the answer in `state.json`.
@@ -4145,21 +4194,26 @@ fn set_viewer_dataset_scenes(state: tauri::State<'_, Arc<AppState>>, dataset: se
 /// Remember the cluster dataset open in the HPC workspace (or forget it on
 /// Close), so the workspace reopens it after a restart.
 #[tauri::command]
-fn remember_cluster_dataset(profile_id: String, dataset: Option<serde_json::Value>) -> Result<(), String> {
-    let mut persistent = state::load_state();
-    match dataset {
-        Some(dataset) => {
-            persistent.last_cluster_datasets.insert(profile_id.clone(), dataset);
-            persistent.last_cluster_profile = Some(profile_id);
-        }
-        None => {
-            persistent.last_cluster_datasets.remove(&profile_id);
-            if persistent.last_cluster_profile.as_deref() == Some(profile_id.as_str()) {
-                persistent.last_cluster_profile = None;
+async fn remember_cluster_dataset(
+    profile_id: String,
+    dataset: Option<serde_json::Value>,
+) -> Result<(), String> {
+    mutate_state_checked_async(move |persistent| {
+        match dataset {
+            Some(dataset) => {
+                persistent.last_cluster_datasets.insert(profile_id.clone(), dataset);
+                persistent.last_cluster_profile = Some(profile_id);
+            }
+            None => {
+                persistent.last_cluster_datasets.remove(&profile_id);
+                if persistent.last_cluster_profile.as_deref() == Some(profile_id.as_str()) {
+                    persistent.last_cluster_profile = None;
+                }
             }
         }
-    }
-    state::save_state(&persistent)
+        Ok(())
+    })
+    .await
 }
 
 /// The dataset last open in the HPC workspace: `{ profile_id, dataset }`, or null.
@@ -4188,11 +4242,16 @@ fn get_plugin_python_setting(profile_id: String) -> Option<String> {
 /// Sets (or, with `path: null` or an empty path, clears) a server's default plugin
 /// interpreter. Plans already saved keep the interpreter they record.
 #[tauri::command]
-fn set_plugin_python_setting(profile_id: String, path: Option<String>) -> Result<Option<String>, String> {
-    let mut persistent = state::load_state();
-    persistent.set_plugin_python(&profile_id, path.as_deref())?;
-    state::save_state(&persistent).map_err(|error| format!("Could not save the setting: {error}"))?;
-    Ok(persistent.plugin_python(&profile_id))
+async fn set_plugin_python_setting(
+    profile_id: String,
+    path: Option<String>,
+) -> Result<Option<String>, String> {
+    mutate_state_checked_async(move |persistent| {
+        persistent.set_plugin_python(&profile_id, path.as_deref())?;
+        Ok(persistent.plugin_python(&profile_id))
+    })
+    .await
+    .map_err(|error| format!("Could not save the setting: {error}"))
 }
 
 /// Settings → Cluster datasets → "Camera images when preparing".
@@ -4204,14 +4263,16 @@ fn get_camera_images_setting(profile_id: Option<String>) -> state::CameraImagesS
 /// Changes only what the next prepare preview starts with; prepared scenes keep
 /// their mode. `mode: null` clears the per-profile (or app-wide) choice.
 #[tauri::command]
-fn set_camera_images_setting(
+async fn set_camera_images_setting(
     profile_id: Option<String>,
     mode: Option<String>,
 ) -> Result<state::CameraImagesSetting, String> {
-    let mut persistent = state::load_state();
-    persistent.set_camera_images(profile_id.as_deref(), mode.as_deref())?;
-    state::save_state(&persistent).map_err(|error| format!("Could not save the setting: {error}"))?;
-    Ok(persistent.camera_images(profile_id.as_deref()))
+    mutate_state_checked_async(move |persistent| {
+        persistent.set_camera_images(profile_id.as_deref(), mode.as_deref())?;
+        Ok(persistent.camera_images(profile_id.as_deref()))
+    })
+    .await
+    .map_err(|error| format!("Could not save the setting: {error}"))
 }
 
 /// Disk used by camera previews in a profile's cache; `remove` deletes only the
@@ -4268,12 +4329,21 @@ fn directory_bytes(dir: &Path) -> u64 {
 /// Settings → Cluster datasets → "Viewing cache": its cap, what it uses, and
 /// `clear` to empty it (sweeps and images only; they are fetched again).
 #[tauri::command]
-fn remote_view_cache(cap_bytes: Option<u64>, clear: Option<bool>) -> Result<serde_json::Value, String> {
-    let mut persistent = state::load_state();
-    if let Some(cap) = cap_bytes {
-        persistent.remote_view_cache_bytes = cap.max(state::MIN_REMOTE_VIEW_CACHE_BYTES);
-        state::save_state(&persistent).map_err(|error| format!("Could not save the setting: {error}"))?;
-    }
+async fn remote_view_cache(
+    cap_bytes: Option<u64>,
+    clear: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let cap_bytes_effective = if let Some(cap) = cap_bytes {
+        let clamped = cap.max(state::MIN_REMOTE_VIEW_CACHE_BYTES);
+        mutate_state_checked_async(move |persistent| {
+            persistent.remote_view_cache_bytes = clamped;
+            Ok(persistent.remote_view_cache_bytes)
+        })
+        .await
+        .map_err(|error| format!("Could not save the setting: {error}"))?
+    } else {
+        state::load_state().remote_view_cache_bytes
+    };
     let blocks = remote_view_cache_dir().join("blocks");
     if clear.unwrap_or(false) {
         if let Ok(entries) = fs::read_dir(&blocks) {
@@ -4283,7 +4353,7 @@ fn remote_view_cache(cap_bytes: Option<u64>, clear: Option<bool>) -> Result<serd
         }
     }
     Ok(serde_json::json!({
-        "cap_bytes": persistent.remote_view_cache_bytes,
+        "cap_bytes": cap_bytes_effective,
         "used_bytes": directory_bytes(&blocks),
     }))
 }
@@ -4315,13 +4385,14 @@ async fn dataset_open(
     let ctrl_port = state.ctrl_port.lock().ok().and_then(|p| *p).unwrap_or(0);
     let query = scene_id.as_deref().map(|scene| format!("scene={}", urlencoding_component(scene)));
     {
-        let mut persistent = state::load_state();
-        persistent.last_scene_id = scene_id.clone();
-        persistent.last_sample_index = None;
-        persistent.last_timestamp_us = None;
-        persistent._legacy_timestamp_ns = None;
-        persistent.agent_visibility = None;
-        let _ = state::save_state(&persistent);
+        let scene_clone = scene_id.clone();
+        state::mutate_state(|persistent| {
+            persistent.last_scene_id = scene_clone;
+            persistent.last_sample_index = None;
+            persistent.last_timestamp_us = None;
+            persistent._legacy_timestamp_ns = None;
+            persistent.agent_visibility = None;
+        });
     }
     let mut session = ensure_stream_session(&app, state.inner(), &profile_id, &entry, &cache, &raw_root)?;
     if session.started.is_some()
@@ -4650,18 +4721,22 @@ fn run_dataset_flow_probe(
                     arg_text(&args, "profileId")?,
                 ))
                 .map_err(|error| error.to_string()),
-                "set_plugin_python_setting" => set_plugin_python_setting(
-                    arg_text(&args, "profileId")?,
-                    optional_text(&args, "path"),
+                "set_plugin_python_setting" => tauri::async_runtime::block_on(
+                    set_plugin_python_setting(
+                        arg_text(&args, "profileId")?,
+                        optional_text(&args, "path"),
+                    ),
                 )
                 .and_then(|value| serde_json::to_value(value).map_err(|error| error.to_string())),
                 "get_camera_images_setting" => serde_json::to_value(get_camera_images_setting(
                     optional_text(&args, "profileId"),
                 ))
                 .map_err(|error| error.to_string()),
-                "set_camera_images_setting" => set_camera_images_setting(
-                    optional_text(&args, "profileId"),
-                    optional_text(&args, "mode"),
+                "set_camera_images_setting" => tauri::async_runtime::block_on(
+                    set_camera_images_setting(
+                        optional_text(&args, "profileId"),
+                        optional_text(&args, "mode"),
+                    ),
                 )
                 .and_then(|value| serde_json::to_value(value).map_err(|error| error.to_string())),
                 "dataset_previews" => tauri::async_runtime::block_on(dataset_previews(
@@ -4740,6 +4815,58 @@ fn show_scene_in_viewer(app: &tauri::AppHandle, state: &AppState, origin: &str, 
         let _ = main.hide();
     }
     true
+}
+
+/// One hand-over of shared links from the operating system (`coperceive://open?…`): at
+/// start as the program's argument (Windows, Linux), while running as an open-URL event
+/// (macOS). `view_link::receive` reads the text, and only its result goes on: the query of
+/// the place, or the bare fact that a link was refused, with a line for the log that holds
+/// the reason and never the link. The result waits in `AppState::view_link` until the main
+/// window takes it (`take_view_link`), which looks the scene up in the library. Nothing
+/// else happens here: no state file is touched and no session started or stopped.
+fn receive_view_links(app: &tauri::AppHandle, urls: &[&str]) {
+    use tauri::{Emitter, Manager};
+    let (delivery, refusal) = coperceive_desktop::view_link::receive(urls);
+    if let Some(line) = refusal {
+        eprintln!("{line}");
+        let log_dir = platform::get_log_dir();
+        let _ = fs::create_dir_all(&log_dir);
+        let log_file = log_dir.join("desktop.log");
+        if let Ok(mut file) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_file)
+        {
+            use std::io::Write;
+            let _ = writeln!(file, "{line}");
+        }
+    }
+    app.state::<Arc<AppState>>().view_link.put(delivery);
+    // The main window shows what happens next, also while the viewer is in front. No
+    // waiting here: on macOS this runs on the main thread.
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.unminimize();
+        let _ = main.show();
+        let _ = main.set_focus();
+        let _ = app.emit_to("main", "view-link", ());
+    }
+}
+
+/// The shared link that waits for the main window, once, with whether a viewer window is
+/// open now (the window then asks before it opens another scene over it). Called when the
+/// window starts and on every `view-link` event. An app command: only the app's own page
+/// can call it, the viewer window (a page of the local server) cannot.
+#[tauri::command]
+fn take_view_link(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Option<coperceive_desktop::view_link::Taken> {
+    use tauri::Manager;
+    let delivery = state.view_link.take()?;
+    Some(coperceive_desktop::view_link::Taken {
+        delivery,
+        scene_open: app.get_webview_window("viewer").is_some(),
+    })
 }
 
 /// The place a new viewer window opens at (`time_us=…&predictions=…`), as the web side's
@@ -4875,6 +5002,18 @@ fn main() {
     let startup_crash = coperceive_desktop::diagnostics::start_run().map(|record| {
         serde_json::to_value(record).unwrap_or_default()
     });
+    // L2: clean up leftover per-sidecar folders from killed app instances on a
+    // background thread so startup latency is unaffected and I/O errors never panic.
+    let _ = std::thread::Builder::new()
+        .name("sidecar-cleanup".to_string())
+        .spawn(|| {
+            for outcome in coperceive_desktop::sidecar::remove_leftover_dirs(
+                &std::env::temp_dir(),
+                &coperceive_desktop::platform::process_start,
+            ) {
+                eprintln!("{}", outcome.line);
+            }
+        });
     // Test-only forced crash: the real hook writes the real crash file, and the
     // running marker is left behind so the next launch shows the notice.
     if coperceive_desktop::test_seams::test_env_active()
@@ -4897,6 +5036,7 @@ fn main() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(build_viewer_bridge_plugin())
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
@@ -4907,6 +5047,7 @@ fn main() {
             pick_data_root,
             start_local,
             stop_local,
+            take_view_link,
             import_from_folder,
             cancel_import,
             get_storage_info,
@@ -5598,6 +5739,24 @@ fn main() {
                 }
             }
 
+            // Shared links. The plugin has read the program's argument by now (Windows and
+            // Linux start the app with the link); macOS sends an event, also for the link
+            // that started the app. Both end in `receive_view_links`.
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let links = app.deep_link();
+                if let Ok(Some(urls)) = links.get_current() {
+                    let texts: Vec<&str> = urls.iter().map(|url| url.as_str()).collect();
+                    receive_view_links(&handle, &texts);
+                }
+                let link_handle = handle.clone();
+                links.on_open_url(move |event| {
+                    let urls = event.urls();
+                    let texts: Vec<&str> = urls.iter().map(|url| url.as_str()).collect();
+                    receive_view_links(&link_handle, &texts);
+                });
+            }
+
             let persistent = state::load_state();
 
             // 2. Set native application menu
@@ -5618,9 +5777,11 @@ fn main() {
             let env_auto_root = std::env::var("COPERCEIVE_AUTOCONNECT_ROOT")
                 .or_else(|_| std::env::var("COPERCEIVE_DESKTOP_AUTOCONNECT_ROOT"))
                 .ok();
+            // A shared link decides what opens: the last session is not reopened over it,
+            // and the Library stays in front for what the link's scene needs.
             let (auto_root, from_saved_state) = match env_auto_root {
                 Some(root) => (Some(root), false),
-                None if persistent.reopen_last_session => {
+                None if persistent.reopen_last_session && !state.view_link.arrived() => {
                     (persistent.last_data_root.clone(), true)
                 }
                 None => (None, false),
@@ -5638,12 +5799,12 @@ fn main() {
                         "[auto-connect] the last scene is gone from {}; opening the Library",
                         root_path.display()
                     );
-                    let mut cleared = state::load_state();
-                    cleared.last_scene_id = None;
-                    cleared.last_sample_index = None;
-                    cleared.last_timestamp_us = None;
-                    cleared._legacy_timestamp_ns = None;
-                    let _ = state::save_state(&cleared);
+                    state::mutate_state(|cleared| {
+                        cleared.last_scene_id = None;
+                        cleared.last_sample_index = None;
+                        cleared.last_timestamp_us = None;
+                        cleared._legacy_timestamp_ns = None;
+                    });
                     if let Some(main) = app.get_webview_window("main") {
                         let _ = main.show();
                     }
@@ -5661,6 +5822,11 @@ fn main() {
                     );
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_millis(300));
+                        // macOS hands the link that started the app over after setup.
+                        if from_saved_state && st.view_link.arrived() {
+                            set_auto_connect_state(&h, &st, "idle", serde_json::json!({}));
+                            return;
+                        }
                         tauri::async_runtime::block_on(async move {
                             match start_local_session_inner(&h, &st, root_str, true, None).await {
                                 Ok(payload) => {
@@ -5869,7 +6035,7 @@ fn main() {
                     if let Some(home) = std::env::var_os("HOME") {
                         let log_dir = PathBuf::from(home).join("Library").join("Logs").join("Coperceive");
                         let _ = std::fs::create_dir_all(&log_dir);
-                        let _ = std::process::Command::new("open").arg(&log_dir).spawn();
+                        let _ = coperceive_desktop::platform::console_command("open").arg(&log_dir).spawn();
                     }
                 }
                 "help_share_diagnostics" => {
@@ -5890,17 +6056,17 @@ fn main() {
                     copy_diagnostics_to_clipboard(app, &state_for_menu);
                 }
                 "help_docs" => {
-                    let _ = std::process::Command::new("open")
+                    let _ = coperceive_desktop::platform::console_command("open")
                         .arg("https://github.com/adarsh-nl/coperceive#readme")
                         .spawn();
                 }
                 "help_repo" => {
-                    let _ = std::process::Command::new("open")
+                    let _ = coperceive_desktop::platform::console_command("open")
                         .arg("https://github.com/adarsh-nl/coperceive")
                         .spawn();
                 }
                 "help_issue" => {
-                    let _ = std::process::Command::new("open")
+                    let _ = coperceive_desktop::platform::console_command("open")
                         .arg("https://github.com/adarsh-nl/coperceive/issues")
                         .spawn();
                 }
@@ -5927,26 +6093,26 @@ fn main() {
                         let mon_name = mon.as_ref().and_then(|m| m.name().cloned());
                         let is_max = window.is_maximized().unwrap_or(false);
 
-                        let mut persistent = state::load_state();
-                        let ws = persistent.window_state.get_or_insert_with(|| state::WindowState {
-                            width: logical_size.width,
-                            height: logical_size.height,
-                            x: 0.0,
-                            y: 0.0,
-                            is_maximized: is_max,
-                            monitor: mon_name.clone(),
-                            scale_factor: Some(scale),
+                        state::mutate_state(|persistent| {
+                            let ws = persistent.window_state.get_or_insert_with(|| state::WindowState {
+                                width: logical_size.width,
+                                height: logical_size.height,
+                                x: 0.0,
+                                y: 0.0,
+                                is_maximized: is_max,
+                                monitor: mon_name.clone(),
+                                scale_factor: Some(scale),
+                            });
+                            if !is_max {
+                                ws.width = logical_size.width;
+                                ws.height = logical_size.height;
+                            }
+                            ws.is_maximized = is_max;
+                            if mon_name.is_some() {
+                                ws.monitor = mon_name;
+                            }
+                            ws.scale_factor = Some(scale);
                         });
-                        if !is_max {
-                            ws.width = logical_size.width;
-                            ws.height = logical_size.height;
-                        }
-                        ws.is_maximized = is_max;
-                        if mon_name.is_some() {
-                            ws.monitor = mon_name;
-                        }
-                        ws.scale_factor = Some(scale);
-                        let _ = state::save_state(&persistent);
                     }
                 }
                 tauri::WindowEvent::Moved(pos) => {
@@ -5957,26 +6123,26 @@ fn main() {
                         let mon_name = mon.as_ref().and_then(|m| m.name().cloned());
                         let is_max = window.is_maximized().unwrap_or(false);
 
-                        let mut persistent = state::load_state();
-                        let ws = persistent.window_state.get_or_insert_with(|| state::WindowState {
-                            width: 1400.0,
-                            height: 900.0,
-                            x: logical_pos.x,
-                            y: logical_pos.y,
-                            is_maximized: is_max,
-                            monitor: mon_name.clone(),
-                            scale_factor: Some(scale),
+                        state::mutate_state(|persistent| {
+                            let ws = persistent.window_state.get_or_insert_with(|| state::WindowState {
+                                width: 1400.0,
+                                height: 900.0,
+                                x: logical_pos.x,
+                                y: logical_pos.y,
+                                is_maximized: is_max,
+                                monitor: mon_name.clone(),
+                                scale_factor: Some(scale),
+                            });
+                            if !is_max {
+                                ws.x = logical_pos.x;
+                                ws.y = logical_pos.y;
+                            }
+                            ws.is_maximized = is_max;
+                            if mon_name.is_some() {
+                                ws.monitor = mon_name;
+                            }
+                            ws.scale_factor = Some(scale);
                         });
-                        if !is_max {
-                            ws.x = logical_pos.x;
-                            ws.y = logical_pos.y;
-                        }
-                        ws.is_maximized = is_max;
-                        if mon_name.is_some() {
-                            ws.monitor = mon_name;
-                        }
-                        ws.scale_factor = Some(scale);
-                        let _ = state::save_state(&persistent);
                     }
                 }
                 tauri::WindowEvent::ScaleFactorChanged { scale_factor, new_inner_size, .. } => {
@@ -5987,18 +6153,18 @@ fn main() {
                         let mon_name = mon.as_ref().and_then(|m| m.name().cloned());
                         let is_max = window.is_maximized().unwrap_or(false);
 
-                        let mut persistent = state::load_state();
-                        if let Some(ref mut ws) = persistent.window_state {
-                            if !is_max {
-                                ws.width = logical_size.width;
-                                ws.height = logical_size.height;
+                        state::mutate_state(|persistent| {
+                            if let Some(ref mut ws) = persistent.window_state {
+                                if !is_max {
+                                    ws.width = logical_size.width;
+                                    ws.height = logical_size.height;
+                                }
+                                ws.scale_factor = Some(scale);
+                                if mon_name.is_some() {
+                                    ws.monitor = mon_name;
+                                }
                             }
-                            ws.scale_factor = Some(scale);
-                            if mon_name.is_some() {
-                                ws.monitor = mon_name;
-                            }
-                            let _ = state::save_state(&persistent);
-                        }
+                        });
                     }
                 }
                 tauri::WindowEvent::CloseRequested { .. } => {
@@ -6008,6 +6174,11 @@ fn main() {
                         if state_for_window.replacing_viewer.load(Ordering::SeqCst) {
                             let _ = window.destroy();
                         } else {
+                            if let Some(delay) =
+                                coperceive_desktop::test_seams::viewer_close_delay()
+                            {
+                                std::thread::sleep(delay);
+                            }
                             if let Ok(mut lock) = state_for_window.sidecar.lock() {
                                 if let Some(mut s) = lock.take() {
                                     let _ = s.stop();
@@ -6016,6 +6187,7 @@ fn main() {
                             let _ = window.destroy();
                         }
                     } else if label == "main" {
+                        state::flush_on_exit(state::EXIT_FLUSH_TIMEOUT);
                         if let Ok(mut lock) = state_for_window.sidecar.lock() {
                             if let Some(mut s) = lock.take() {
                                 let _ = s.stop();
@@ -6079,6 +6251,7 @@ fn main() {
     app.run(move |_app_handle, event| {
         match event {
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
+                state::flush_on_exit(state::EXIT_FLUSH_TIMEOUT);
                 coperceive_desktop::diagnostics::clean_exit();
                 if let Ok(mut lock) = state_for_exit.sidecar.lock() {
                     if let Some(mut s) = lock.take() {

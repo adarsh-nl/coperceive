@@ -111,6 +111,8 @@ coperceive model run <plugin> --plugin-python /path/to/envs/<your-env>/bin/pytho
 - A dependency the run starts (`depends_on`) is the same plugin and uses the same interpreter.
 - **In the desktop app:** New evaluation has an optional **Plugin interpreter** field for a built-in model. It starts from the server's default (Settings → Model runs → Plugin interpreter for built-in models), and each run can change or clear it. The app refuses a path that does not start with `/` (`--plugin-python: give a full path`) or that contains a line break, before a plan is saved or a job is submitted. The plan records the path, and the job's `model run` line ends with `--plugin-python <path>`, shell-quoted exactly as the CLI's. Empty means the manifest's `environment`, and the line is unchanged.
 - **`inputs`** declares `modalities` (`camera`, `lidar`, `radar`), `agents` (agent types or `any`), `sensors` (glob patterns), `frames` (`single` or stateful `sequence`), and optional `raw` path templates (with `{scene}`, `{agent}`, `{agent_root}`, `{sensor}`, `{time_us}`, `{frame}` plus `raw_agent_roots` and `raw_clock`). Every path sent to the child is resolved through `confine` against `--scenes`, `--raw-root` or `--media-root`.
+    - **`frame_inputs`** says what your worker reads from each `frame` message: a list out of `poses`, `points` and `images`. Write it. `--perturb` changes exactly these inputs, so the list decides whether a fault can reach your model: with a non-empty list the run goes ahead and your worker is told what was applied; with `frame_inputs: []` (a worker that reads raw files itself) a run with `--perturb` is refused; without the key the run goes ahead and prints a warning that names the key.
+    - **`ego`** states which agent your model treats as the ego, for example `ego: {option: ego_agent, first_of_type: vehicle}`: the agent id in that option when it is set, else the first agent of that type. A fault spec never touches the ego, and with this key the run leaves your model's ego alone. Without it the ego is the first agent of the run. Both keys are specified in [Frame inputs and faults](spec/model-plugin.md#frame-inputs-and-faults).
 - **`outputs`** sets `categories`, `score_note`, `sources`, `agent` (`request` or a fixed agent type such as `vehicle` for fused outputs), `artifacts`, `transient_artifacts`, and `deterministic`.
 - **`resources`** sets `gpu`, `cpus`, `memory_gb`, `seconds_per_sample`, `staging_seconds`, `conversion_seconds`, `frame_timeout_s`, `run_timeout_s`, `grace_s`, `slurm_constraint` and `max_inflight`.
 - **`commands.batch`** is an argv template using only `{python}`, `{plugin_dir}`, `{work_dir}` and `{model}`, executed with `shell=False`.
@@ -120,9 +122,9 @@ coperceive model run <plugin> --plugin-python /path/to/envs/<your-env>/bin/pytho
 The parent and child communicate over `stdin` and `stdout` with UTF-8 newline-delimited JSON (`protocol: 1`, max 16 MiB per line). `stderr` is written to `<work_dir>/plugin.log`, and every protocol line goes to `<work_dir>/parent.log` after secret redaction.
 
 1. **`hello` (child → parent, first line):** reports `plugin`, `version`, `models`, `capabilities` (`live`, `cancel`, `max_inflight`), `git_commit`, and `environment`. `environment.checkpoint_md5` (32 lowercase hex chars) is mandatory; when `environment.checkpoint_path` is given, the parent hashes the file on disk itself and rejects any mismatch as a protocol violation. Models without weights hash their own worker source file.
-2. **`configure` (parent → child, once per scene):** sends `model`, `scene_id`, `agents`, `source`, validated `options`, `work_dir`, `scene_dir`, optional `raw_root` and `artifacts` (`{model: {artifact: path}}`), `device`, calibrated `sensors`, and the ordered `samples` list (`time_us`). Ground truth is never sent.
+2. **`configure` (parent → child, once per scene):** sends `model`, `scene_id`, `agents`, `source`, validated `options`, `work_dir`, `scene_dir`, optional `raw_root` and `artifacts` (`{model: {artifact: path}}`), `device`, calibrated `sensors`, and the ordered `samples` list (`time_us`). Ground truth is never sent. A run with `--perturb` adds `faults` (the spec's version and the ego it was applied around) for a model that declares frame inputs.
 3. **`configured` (child → parent):** confirms setup for `scene_id` and may attach `timings` (`{"conversion_s": ..., "inference_s": ...}`). The child may emit `progress` messages before `configured` while a dataset-level toolkit initializes.
-4. **`frame` (parent → child, in increasing `time_us`):** sends `id`, `scene_id`, `time_us`, `poses` of all agents present at that timestamp, confined camera `images`, and lidar `points` extracted into `<work_dir>/inputs/<id>/` as little-endian float32 `x, y, z, intensity` (`xyzi_f32le`, removed once the frame is answered).
+4. **`frame` (parent → child, in increasing `time_us`):** sends `id`, `scene_id`, `time_us`, `poses` of all agents present at that timestamp, confined camera `images`, and lidar `points` extracted into `<work_dir>/inputs/<id>/` as little-endian float32 `x, y, z, intensity` (`xyzi_f32le`, removed once the frame is answered). In a run with `--perturb`, a model that declares frame inputs also gets `faults`: how old each agent's data is, in microseconds.
 5. **`result` (child → parent):** returns `id`, `boxes` (`agent_id`, `source`, `category`, `score`, `track_id`, `center`, `size_lwh`, `quaternion`, `frame` in `{body, world}`), and any finished `artifacts`. Every box is validated with `PredictionBox` and `validate_boxes`, and boxes for an unrequested agent fail the scene as a protocol violation.
 6. **`bye` (parent → child):** closes the session; the parent waits `grace_s`, then sends `SIGTERM` and `SIGKILL` to the child's process group if needed.
 
@@ -137,6 +139,8 @@ Completed scenes are cached under the run directory at:
 ```
 
 Before sending `configure` for a scene, `model run` checks the cache. On a rerun, the parent never trusts the old `run.json` digest alone: it checks `provenance.checkpoint` (`path`, `size`, `mtime_ns`, `md5`) against the file on disk, re-computing the MD5 whenever the file's size or mtime changed. When `manifest_sha256` and effective `options` match and all cached rows validate, `boxes.parquet` is written directly from the cache without starting the child process (`cache_hits` increments in `provenance`). `--no-cache` disables reading and writing the cache.
+
+`manifest_sha256` is the hash of the manifest file's bytes, so any change to a manifest has two effects on the runs made before it, and an upgrade of coperceive that changes a shipped manifest is such a change. `model run` into a run folder that was written with the earlier manifest stops with `was written with manifest_sha256 ...`, and the cached scenes of that folder no longer match. Use a new `--run-id` and keep the old run as it is, or pass `--force` to write into the old folder; either way the scenes are computed again. The manifests of the Griffin and OpenCOOD plugins both changed when they gained `inputs.frame_inputs` (see `inputs` above).
 
 ### Transient artefacts (`outputs.transient_artifacts`)
 
@@ -207,6 +211,8 @@ The Griffin plugin (`coperceive-griffin-model`) wraps the four released Griffin-
 | `early-fusion` | `vehicle · fused` | 4 vehicle + 5 drone | `ccf39651d3e4381ec06e4d0709821949` | none (`--early_fusion` tables) |
 
 Each model also accepts `--option det_json=<path>` and `--option nusc_root=<dir>` to index an existing `results_nusc_det.json` without a GPU, which is what `coperceive model check` and login-node verification use.
+
+The Griffin models answer from the staged raw files and read nothing from the frames they are sent (`inputs.frame_inputs: []` in the manifest). A perturbation cannot reach them, so `coperceive model run griffin ... --perturb` and a robustness sweep of a Griffin model are refused before anything starts ([Perturbations](spec/perturbations.md#models-and-faults)).
 
 Every Griffin model declares the required parameter `ckpt_root`: the root folder of the released 25m checkpoints (the folder that holds `griffin_50scenes_25m/`). It has **no default**, because the released checkpoints live wherever your cluster keeps them. Pass it as `--option ckpt_root=<dir>`; without it `model run`/`model check` stop with a message naming `ckpt_root` before writing a script or starting a run. The worker receives it as `--ckpt-root`.
 
@@ -310,7 +316,10 @@ coperceive model run opencood \
   `--option checkpoint=…` to the staged copy; the shared path is not read by the compute node.
 - Fused rows are attributed to the first vehicle in the scene's agent order (`outputs.agent:
   vehicle`), `source: fused`, category `vehicle`; a frame whose ego has no lidar gives no
-  boxes. Options: `checkpoint` (required), `checkpoint_config`/`checkpoint_weights` (when the
+  boxes. A run with `--perturb` leaves that same ego untouched, passes each agent's delay to
+  OpenCOOD and records `eval_noise: coperceive-fault-spec`
+  ([With a fault spec](models/opencood.md#with-a-fault-spec)).
+  Options: `checkpoint` (required), `checkpoint_config`/`checkpoint_weights` (when the
   archive is ambiguous; a registered model whose archive holds two models sets them by
   default), `score_threshold`, `device`.
 - Fusion is limited to the checkpoint environment's `COM_RANGE` and the checkpoint config's
@@ -324,6 +333,8 @@ coperceive model run opencood \
 ## Perturbations
 
 `coperceive model run ... --perturb latency_frames=2,pose_noise_xy=0.2,seed=7` delays, drops, or jitters every agent except the ego before the frame is sent. Ground truth is unchanged. The spec is stored in `provenance.perturbation` and in `perturbation.json`. The definitions and the order are in [Perturbations](spec/perturbations.md). Faults for one named agent (a fixed pose offset, a time offset, sensor dropout, a LiDAR calibration offset and drift) are written as a JSON object with an `agents` block; that page defines them. `coperceive model perturb-inputs` writes the same inputs for a script that is not a plugin.
+
+A perturbation reaches a model through the frames it is sent. A model whose manifest says that it reads raw files itself (the Griffin models) is refused with `--perturb`; a model whose manifest does not say runs with a warning; and the ego that is left untouched is the model's own where its manifest states the rule (the OpenCOOD models: `--option ego_agent`, else the first vehicle). See [Models and faults](spec/perturbations.md#models-and-faults).
 
 ## Live mode (designed, deferred)
 

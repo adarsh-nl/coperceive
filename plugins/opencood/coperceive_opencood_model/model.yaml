@@ -59,7 +59,8 @@ models:
       dataset: v2xset
       fusion: intermediate
       method: point_pillar_cobevt
-      # The plugin sends every frame without delay or location noise (worker `eval_noise`).
+      # The plugin sends every frame without delay or location noise (worker `eval_noise`),
+      # unless the run itself applies a fault spec; such a run reports that instead.
       eval_noise: "none"
       # The checkpoint's config has a wild_setting block with both switches off.
       trained_with_noise: {async: false, loc_err: false}
@@ -69,6 +70,12 @@ models:
       # attributed to the ego vehicle (outputs.agent below). See docs/models/opencood.md.
       agents: [vehicle, infrastructure]
       frames: single
+      # What the worker reads from every frame message: the poses and the lidar sweeps. A
+      # fault spec (--perturb) changes exactly these, so it reaches the model.
+      frame_inputs: [poses, points]
+      # The worker's ego: --option ego_agent when it is set, else the first vehicle of the
+      # run. The parent leaves that same agent untouched when it applies a fault spec.
+      ego: {option: ego_agent, first_of_type: vehicle}
     outputs:
       categories: &categories [vehicle] # the OPV2V/V2XSet releases annotate vehicles only
       score_note: &score_note >-

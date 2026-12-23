@@ -1664,6 +1664,17 @@ def test_cluster_update_dialog_in_the_dataset_view(visual_browser: Browser, app_
 
         page.keyboard.press("Escape")
         dialog.wait_for(state="detached", timeout=5000)
+        # The dialog goes at once; the cancel reaches the page's recorder only after the
+        # wrapper's lazy import of the Tauri module resolves, which can be after the dialog
+        # has gone. Wait for the cancel of the check's request (or fail after 5 s).
+        page.wait_for_function(
+            "() => { const calls = window.__updateCalls;"
+            " const check = calls.find((call) => call.command === 'cluster_update_check');"
+            " return check !== undefined && calls.some((call) =>"
+            " call.command === 'cancel_cluster_command'"
+            " && call.args.requestId === check.args.requestId); }",
+            timeout=5000,
+        )
         calls: list[dict[str, Any]] = page.evaluate("() => window.__updateCalls")
         names = [call["command"] for call in calls]
         assert "cluster_update_run" not in names, "Esc runs nothing"
