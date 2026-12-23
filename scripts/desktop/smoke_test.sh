@@ -36,6 +36,26 @@ fi
 APP_BUNDLE="$(cd "${APP_BUNDLE}" && pwd -P)"
 echo "App bundle: ${APP_BUNDLE}"
 
+# Shared links: macOS starts this app for coperceive:// links only when the bundle's
+# Info.plist declares the scheme (docs/guides/links.md). Every built bundle has an
+# Info.plist and every Mac has plutil; the stand-in bundles of the script's own tests
+# (tests/test_script_port_reports.py) have neither, and there is nothing to check in them.
+INFO_PLIST="${APP_BUNDLE}/Contents/Info.plist"
+if [ -f "${INFO_PLIST}" ] && [ -x /usr/bin/plutil ]; then
+    URL_TYPES="$(/usr/bin/plutil -extract CFBundleURLTypes json -o - "${INFO_PLIST}" 2>/dev/null || true)"
+    case "${URL_TYPES}" in
+        *'"coperceive"'*)
+            echo "Info.plist declares the coperceive:// URL scheme"
+            ;;
+        *)
+            echo "Error: Info.plist does not declare the coperceive:// URL scheme (CFBundleURLTypes: ${URL_TYPES:-none})" >&2
+            exit 3
+            ;;
+    esac
+else
+    echo "No Info.plist or no plutil: the coperceive:// URL scheme was not checked"
+fi
+
 # Find bundled python inside the packaged .app bundle only
 PYTHON_BIN=""
 for candidate in \

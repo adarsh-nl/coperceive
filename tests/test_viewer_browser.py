@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import socket
 import struct
 import threading
@@ -3662,6 +3663,121 @@ def test_the_library_search_box_builds_the_index_and_opens_a_hit_at_its_time(
             lambda: _hash(page).startswith(f"#/viewer?scene={SCENE_BARE}&time_us=2000000"),
             "the address to name the scene and the time of the hit",
         )
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+LINK_PREFIX = "coperceive://open?"
+LINK_HINT = "A coperceive:// link opens the desktop app at this scene, sample and run."
+
+
+def _open_export(page: Page) -> None:
+    page.click(".top-actions button:has-text('Export')")
+    page.wait_for_selector(".dialog .link-bar", timeout=5000)
+
+
+def _link_note(page: Page) -> str:
+    return page.locator(".dialog .link-note").inner_text().strip()
+
+
+def test_copy_link_puts_the_link_of_the_place_shown_on_the_clipboard(
+    browser: Browser, noise_viewer_url: str
+) -> None:
+    """The Export dialog's "Copy link" writes the shared link of the place shown: the scene,
+    the sample on screen, the run, its output and the compared run. It is the next stop of
+    the Tab key after the dialog's Close button and is pressed with Enter, says "Link
+    copied." in words, and the link's query is the viewer's own address of that place."""
+    context = browser.new_context(
+        viewport={"width": 1400, "height": 900},
+        permissions=["clipboard-read", "clipboard-write"],
+    )
+    page = context.new_page()
+    session = _Session(page, noise_viewer_url)
+    place = (
+        f"scene={SCENE_FULL}&time_us=200000&predictions={NOISE_RUN}"
+        "&output=vehicle%7Cfused&compare=synthetic"
+    )
+    try:
+        page.goto(f"{noise_viewer_url}/#/viewer?{place}", wait_until="networkidle")
+        session.wait_status(f"{SCENE_FULL} at 200000 µs")
+        session.wait_for(lambda: _hash(page) == f"#/viewer?{place}", "the address of the place")
+        _open_export(page)
+        button = page.locator(".dialog button.copy-link")
+        assert button.count() == 1
+        assert button.inner_text().strip() == "Copy link"
+        assert button.get_attribute("type") == "button"
+        assert button.is_enabled()
+        note = page.locator(".dialog .link-note")
+        assert note.get_attribute("role") == "status"
+        assert _link_note(page) == LINK_HINT
+
+        # Tab order inside the dialog: Close in its head, then Copy link, the first button
+        # under the title.
+        page.locator(".dialog").get_by_role("button", name="Close", exact=True).focus()
+        page.keyboard.press("Tab")
+        focused = cast(str, page.evaluate("() => document.activeElement?.className ?? ''"))
+        assert "copy-link" in focused.split(), focused
+        page.keyboard.press("Enter")
+        session.wait_for(lambda: _link_note(page) == "Link copied.", "the words Link copied.")
+        copied = cast(str, page.evaluate("() => navigator.clipboard.readText()"))
+        assert copied == f"{LINK_PREFIX}{place}"
+
+        # Closing the dialog forgets the note: the next visit starts with the hint.
+        page.keyboard.press("Escape")
+        session.wait_for(lambda: page.locator(".dialog").count() == 0, "the dialog to close")
+
+        # While it plays the address names no time; the link still names the sample on screen.
+        _set_hash(page, f"scene={SCENE_BARE}&time_us=0")
+        session.wait_status(f"{SCENE_BARE} at 0 µs")
+        if page.locator("button[aria-label=Loop][aria-pressed=true]").count() == 0:
+            page.locator("button[aria-label=Loop]").click()
+        page.evaluate("() => navigator.clipboard.writeText('')")
+        page.locator("button[aria-label=Play]").click()
+        bare = f"#/viewer?scene={SCENE_BARE}"
+        session.wait_for(
+            lambda: _hash(page).startswith(bare) and "time_us" not in _hash(page),
+            "the address without a time while playing",
+        )
+        _open_export(page)
+        assert _link_note(page) == LINK_HINT
+        button.click()
+        session.wait_for(lambda: _link_note(page) == "Link copied.", "the second copy")
+        playing = cast(str, page.evaluate("() => navigator.clipboard.readText()"))
+        wanted = rf"coperceive://open\?scene={SCENE_BARE}&time_us=[0-9]+(&[A-Za-z0-9._~%&=-]+)?"
+        assert re.fullmatch(wanted, playing), playing
+        assert "time_us" not in _hash(page)
+        assert page.locator("button[aria-label=Pause]").count() == 1, "still playing"
+        assert session.errors == [], session.errors
+    finally:
+        context.close()
+
+
+def test_copy_link_shows_the_link_when_the_clipboard_refuses(
+    browser: Browser, viewer_url: str
+) -> None:
+    """A clipboard that refuses is said in words beside the button, with the link to select
+    and copy by hand; nothing claims a copy."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, viewer_url)
+    page.add_init_script(
+        """(() => {
+            const refuse = { writeText: () => Promise.reject(new Error("refused")) };
+            Object.defineProperty(navigator, "clipboard", { value: refuse, configurable: true });
+            document.execCommand = () => false;
+        })();"""
+    )
+    try:
+        session.open()
+        session.wait_for(lambda: f"scene={SCENE_FULL}" in _hash(page), "the address of the scene")
+        _open_export(page)
+        page.locator(".dialog button.copy-link").click()
+        session.wait_for(lambda: _link_note(page) != LINK_HINT, "the note to change")
+        text = _link_note(page)
+        assert text.startswith("The link couldn't be put on the clipboard."), text
+        assert "Select it here and copy it yourself:" in text, text
+        assert f"{LINK_PREFIX}scene={SCENE_FULL}&time_us=" in text, text
+        assert "Link copied" not in text
         assert session.errors == [], session.errors
     finally:
         page.close()

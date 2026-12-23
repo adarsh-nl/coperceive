@@ -514,6 +514,64 @@
         }
       }
     },
+    "/api/scenes/{scene_id}/predictions/{run_id}/box-comparison": {
+      "get": {
+        "summary": "Scene Box Comparison",
+        "description": "Two evaluated runs on one scene, box by box: run_id is side a, compare is side b.",
+        "operationId": "scene_box_comparison_api_scenes__scene_id__predictions__run_id__box_comparison_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Compare"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoxComparison"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/scenes/{scene_id}/image": {
       "get": {
         "summary": "Scene Image",
@@ -1079,6 +1137,821 @@
   },
   "components": {
     "schemas": {
+      "BoxComparison": {
+        "properties": {
+          "format": {
+            "type": "string",
+            "const": "coperceive-box-comparison",
+            "title": "Format"
+          },
+          "format_version": {
+            "type": "integer",
+            "const": 1,
+            "title": "Format Version"
+          },
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "runs": {
+            "$ref": "#/components/schemas/BoxComparisonRuns"
+          },
+          "thresholds": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Thresholds"
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/BoxComparisonProtocol"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "distance_source": {
+            "type": "string",
+            "enum": [
+              "outcomes",
+              "unavailable"
+            ],
+            "title": "Distance Source"
+          },
+          "distance_edges_m": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Distance Edges M"
+          },
+          "visibility_edges": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Visibility Edges"
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/BoxComparisonOutput"
+            },
+            "type": "array",
+            "title": "Outputs"
+          },
+          "outputs_only_in": {
+            "$ref": "#/components/schemas/BoxComparisonOnlyIn"
+          }
+        },
+        "type": "object",
+        "required": [
+          "format",
+          "format_version",
+          "scene_id",
+          "runs",
+          "thresholds",
+          "protocol",
+          "notes",
+          "distance_source",
+          "distance_edges_m",
+          "visibility_edges",
+          "outputs",
+          "outputs_only_in"
+        ],
+        "title": "BoxComparison"
+      },
+      "BoxComparisonAp": {
+        "properties": {
+          "mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean"
+          },
+          "n_objects": {
+            "type": "integer",
+            "title": "N Objects"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "by_class": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BoxComparisonClassAp"
+            },
+            "type": "object",
+            "title": "By Class"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mean",
+          "n_objects",
+          "note",
+          "by_class"
+        ],
+        "title": "BoxComparisonAp"
+      },
+      "BoxComparisonBin": {
+        "properties": {
+          "bin": {
+            "type": "string",
+            "title": "Bin"
+          },
+          "runs": {
+            "$ref": "#/components/schemas/BoxComparisonBinRuns"
+          },
+          "delta_b_minus_a": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BoxComparisonDelta"
+            },
+            "type": "object",
+            "title": "Delta B Minus A"
+          },
+          "differences": {
+            "$ref": "#/components/schemas/BoxComparisonDifferences"
+          }
+        },
+        "type": "object",
+        "required": [
+          "bin",
+          "runs",
+          "delta_b_minus_a",
+          "differences"
+        ],
+        "title": "BoxComparisonBin"
+      },
+      "BoxComparisonBinRun": {
+        "properties": {
+          "n_objects": {
+            "type": "integer",
+            "title": "N Objects"
+          },
+          "ap": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BoxComparisonAp"
+            },
+            "type": "object",
+            "title": "Ap"
+          }
+        },
+        "type": "object",
+        "required": [
+          "n_objects",
+          "ap"
+        ],
+        "title": "BoxComparisonBinRun"
+      },
+      "BoxComparisonBinRuns": {
+        "properties": {
+          "a": {
+            "$ref": "#/components/schemas/BoxComparisonBinRun"
+          },
+          "b": {
+            "$ref": "#/components/schemas/BoxComparisonBinRun"
+          }
+        },
+        "type": "object",
+        "required": [
+          "a",
+          "b"
+        ],
+        "title": "BoxComparisonBinRuns"
+      },
+      "BoxComparisonBreakdowns": {
+        "properties": {
+          "distance": {
+            "items": {
+              "$ref": "#/components/schemas/BoxComparisonBin"
+            },
+            "type": "array",
+            "title": "Distance"
+          },
+          "occlusion": {
+            "items": {
+              "$ref": "#/components/schemas/BoxComparisonBin"
+            },
+            "type": "array",
+            "title": "Occlusion"
+          }
+        },
+        "type": "object",
+        "required": [
+          "distance",
+          "occlusion"
+        ],
+        "title": "BoxComparisonBreakdowns"
+      },
+      "BoxComparisonClassAp": {
+        "properties": {
+          "ap": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ap"
+          },
+          "n_objects": {
+            "type": "integer",
+            "title": "N Objects"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ap",
+          "n_objects",
+          "note"
+        ],
+        "title": "BoxComparisonClassAp"
+      },
+      "BoxComparisonCounts": {
+        "properties": {
+          "differences": {
+            "$ref": "#/components/schemas/BoxComparisonDifferences"
+          },
+          "a": {
+            "$ref": "#/components/schemas/BoxComparisonRunCounts"
+          },
+          "b": {
+            "$ref": "#/components/schemas/BoxComparisonRunCounts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "differences",
+          "a",
+          "b"
+        ],
+        "title": "BoxComparisonCounts"
+      },
+      "BoxComparisonDelta": {
+        "properties": {
+          "mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean"
+          },
+          "by_class": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "By Class"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mean",
+          "by_class"
+        ],
+        "title": "BoxComparisonDelta"
+      },
+      "BoxComparisonDifferences": {
+        "properties": {
+          "both": {
+            "type": "integer",
+            "title": "Both"
+          },
+          "only_a": {
+            "type": "integer",
+            "title": "Only A"
+          },
+          "only_b": {
+            "type": "integer",
+            "title": "Only B"
+          },
+          "neither": {
+            "type": "integer",
+            "title": "Neither"
+          },
+          "excluded": {
+            "type": "integer",
+            "title": "Excluded"
+          }
+        },
+        "type": "object",
+        "required": [
+          "both",
+          "only_a",
+          "only_b",
+          "neither",
+          "excluded"
+        ],
+        "title": "BoxComparisonDifferences"
+      },
+      "BoxComparisonFrame": {
+        "properties": {
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "ground_truth": {
+            "items": {
+              "$ref": "#/components/schemas/BoxComparisonGroundTruth"
+            },
+            "type": "array",
+            "title": "Ground Truth"
+          },
+          "predictions": {
+            "$ref": "#/components/schemas/BoxComparisonPredictions"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/BoxComparisonCounts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "time_us",
+          "ground_truth",
+          "predictions",
+          "counts"
+        ],
+        "title": "BoxComparisonFrame"
+      },
+      "BoxComparisonGroundTruth": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "row": {
+            "type": "integer",
+            "title": "Row"
+          },
+          "track_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track Id"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "distance_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distance M"
+          },
+          "distance_bin": {
+            "type": "string",
+            "title": "Distance Bin"
+          },
+          "visibility": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visibility"
+          },
+          "occlusion": {
+            "type": "string",
+            "title": "Occlusion"
+          },
+          "a": {
+            "type": "string",
+            "enum": [
+              "tp",
+              "miss",
+              "ignored",
+              "absent"
+            ],
+            "title": "A"
+          },
+          "b": {
+            "type": "string",
+            "enum": [
+              "tp",
+              "miss",
+              "ignored",
+              "absent"
+            ],
+            "title": "B"
+          },
+          "difference": {
+            "type": "string",
+            "enum": [
+              "both",
+              "only_a",
+              "only_b",
+              "neither",
+              "excluded"
+            ],
+            "title": "Difference"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "row",
+          "track_id",
+          "category",
+          "distance_m",
+          "distance_bin",
+          "visibility",
+          "occlusion",
+          "a",
+          "b",
+          "difference"
+        ],
+        "title": "BoxComparisonGroundTruth"
+      },
+      "BoxComparisonOnlyIn": {
+        "properties": {
+          "a": {
+            "items": {
+              "$ref": "#/components/schemas/BoxComparisonOutputRef"
+            },
+            "type": "array",
+            "title": "A"
+          },
+          "b": {
+            "items": {
+              "$ref": "#/components/schemas/BoxComparisonOutputRef"
+            },
+            "type": "array",
+            "title": "B"
+          }
+        },
+        "type": "object",
+        "required": [
+          "a",
+          "b"
+        ],
+        "title": "BoxComparisonOnlyIn"
+      },
+      "BoxComparisonOutput": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/BoxComparisonFrame"
+            },
+            "type": "array",
+            "title": "Frames"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/BoxComparisonCounts"
+          },
+          "breakdowns": {
+            "$ref": "#/components/schemas/BoxComparisonBreakdowns"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id",
+          "source",
+          "frames",
+          "totals",
+          "breakdowns"
+        ],
+        "title": "BoxComparisonOutput"
+      },
+      "BoxComparisonOutputRef": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id",
+          "source"
+        ],
+        "title": "BoxComparisonOutputRef"
+      },
+      "BoxComparisonPrediction": {
+        "properties": {
+          "row": {
+            "type": "integer",
+            "title": "Row"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "tp",
+              "fp"
+            ],
+            "title": "Status"
+          },
+          "gt_row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gt Row"
+          }
+        },
+        "type": "object",
+        "required": [
+          "row",
+          "category",
+          "score",
+          "status",
+          "gt_row"
+        ],
+        "title": "BoxComparisonPrediction"
+      },
+      "BoxComparisonPredictions": {
+        "properties": {
+          "a": {
+            "items": {
+              "$ref": "#/components/schemas/BoxComparisonPrediction"
+            },
+            "type": "array",
+            "title": "A"
+          },
+          "b": {
+            "items": {
+              "$ref": "#/components/schemas/BoxComparisonPrediction"
+            },
+            "type": "array",
+            "title": "B"
+          }
+        },
+        "type": "object",
+        "required": [
+          "a",
+          "b"
+        ],
+        "title": "BoxComparisonPredictions"
+      },
+      "BoxComparisonPreset": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "sha256"
+        ],
+        "title": "BoxComparisonPreset"
+      },
+      "BoxComparisonProtocol": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "legacy": {
+            "type": "boolean",
+            "title": "Legacy"
+          },
+          "criterion": {
+            "type": "string",
+            "title": "Criterion"
+          },
+          "iou": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Iou"
+          },
+          "ranking_scope": {
+            "type": "string",
+            "title": "Ranking Scope"
+          },
+          "gt_scope": {
+            "type": "string",
+            "title": "Gt Scope"
+          },
+          "comm_range_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comm Range M"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "legacy",
+          "criterion",
+          "iou",
+          "ranking_scope",
+          "gt_scope",
+          "comm_range_m"
+        ],
+        "title": "BoxComparisonProtocol"
+      },
+      "BoxComparisonRun": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoxComparisonPreset"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "display_threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Threshold"
+          },
+          "score_threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Threshold"
+          },
+          "records": {
+            "type": "string",
+            "enum": [
+              "outcomes",
+              "matches"
+            ],
+            "title": "Records"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "preset",
+          "display_threshold",
+          "score_threshold",
+          "records"
+        ],
+        "title": "BoxComparisonRun"
+      },
+      "BoxComparisonRunCounts": {
+        "properties": {
+          "tp": {
+            "type": "integer",
+            "title": "Tp"
+          },
+          "fp": {
+            "type": "integer",
+            "title": "Fp"
+          },
+          "miss": {
+            "type": "integer",
+            "title": "Miss"
+          },
+          "ignored_gt": {
+            "type": "integer",
+            "title": "Ignored Gt"
+          },
+          "ignored_predictions": {
+            "type": "integer",
+            "title": "Ignored Predictions"
+          },
+          "below_threshold": {
+            "type": "integer",
+            "title": "Below Threshold"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tp",
+          "fp",
+          "miss",
+          "ignored_gt",
+          "ignored_predictions",
+          "below_threshold"
+        ],
+        "title": "BoxComparisonRunCounts"
+      },
+      "BoxComparisonRuns": {
+        "properties": {
+          "a": {
+            "$ref": "#/components/schemas/BoxComparisonRun"
+          },
+          "b": {
+            "$ref": "#/components/schemas/BoxComparisonRun"
+          }
+        },
+        "type": "object",
+        "required": [
+          "a",
+          "b"
+        ],
+        "title": "BoxComparisonRuns"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {

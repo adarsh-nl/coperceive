@@ -694,6 +694,33 @@ export async function askSceneSearch(
   return (await res.json()) as SceneSearchAnswer;
 }
 
+/**
+ * What the desktop shell hands over for a shared link (`coperceive://open?…`): the query of
+ * the place a link names, or the bare fact that a link was refused.
+ */
+export type ViewLinkDelivery = { kind: "open"; query: string } | { kind: "refused" };
+
+/** A delivery as the shell hands it over, with whether a viewer window is open at that moment. */
+export type ViewLinkTaken = { delivery: ViewLinkDelivery; scene_open: boolean };
+
+/** The shared link that waits in the desktop shell, once; null when none does. */
+export async function takeViewLink(): Promise<ViewLinkTaken | null> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return (await invoke<ViewLinkTaken | null>("take_view_link")) ?? null;
+  }
+  return null;
+}
+
+/** Calls back when a shared link arrives while the app runs: it then waits for `takeViewLink`. */
+export async function onViewLink(callback: () => void): Promise<() => void> {
+  if (isTauriEnvironment()) {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen("view-link", () => callback());
+  }
+  return () => {};
+}
+
 /** Reads the small import-time preview for a library card (null when absent). */
 export async function libraryThumbnail(scenePath: string): Promise<number[] | null> {
   if (isTauriEnvironment()) {
