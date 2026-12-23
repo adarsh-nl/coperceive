@@ -1660,9 +1660,9 @@ form.stack, .stack { display: flex; flex-direction: column; gap: 8px; }
   line-height: 16px;
 }
 .c-chip.is-off {
-  border-color: var(--line);
-  color: var(--text-subtle);
-  opacity: 0.6;
+  border-color: var(--line-elevated);
+  border-style: dashed;
+  color: var(--text-secondary);
 }
 .c-mono {
   font-family: "Geist Mono", ui-monospace, monospace;
@@ -3388,8 +3388,8 @@ main > .tab-panel:not([hidden]) {
   padding: 1rem 1.1rem;
   border: 1px solid var(--border, #2d3748);
   border-radius: 10px;
-  background: var(--surface, #151b26);
-  color: inherit;
+  background: var(--panel, var(--surface, #151b26));
+  color: var(--text, inherit);
 }
 .error-panel h1 { font-size: 1.05rem; margin: 0 0 0.35rem; }
 .diagnostics-note { display: grid; gap: 0.3rem; font-size: 0.8rem; }

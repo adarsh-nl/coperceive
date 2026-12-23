@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { capDevicePixelRatio } from "../viewer/dpr";
 
 export function useReducedMotion(): boolean {
   const [reduce, setReduce] = useState(false);
@@ -190,7 +191,7 @@ export function DotGlobe() {
     const draw = () => {
       const width = canvas.clientWidth || 1;
       const height = canvas.clientHeight || 1;
-      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      const ratio = capDevicePixelRatio(window.devicePixelRatio);
       canvas.width = Math.round(width * ratio);
       canvas.height = Math.round(height * ratio);
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -249,7 +250,7 @@ export function Particles() {
     const draw = () => {
       const width = canvas.clientWidth || 1;
       const height = canvas.clientHeight || 1;
-      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      const ratio = capDevicePixelRatio(window.devicePixelRatio);
       canvas.width = Math.round(width * ratio);
       canvas.height = Math.round(height * ratio);
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);

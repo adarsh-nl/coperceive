@@ -334,7 +334,7 @@ capture_screenshot "viewer"
 
 echo "Navigating to Dataset View and capturing screenshot..."
 curl -s -f -X POST -H "Authorization: Bearer ${CTRL_SECRET}" -H "Content-Type: application/json" -d "{}" "http://127.0.0.1:${CTRL_PORT}/show-library" >/dev/null
-curl -s -f -X POST -H "Authorization: Bearer ${CTRL_SECRET}" -H "Content-Type: application/json" -d "{\"window\":\"main\",\"script\":\"window.location.hash='#/connect?tab=hpc'; true;\"}" "http://127.0.0.1:${CTRL_PORT}/eval" >/dev/null
+curl -s -f -X POST -H "Authorization: Bearer ${CTRL_SECRET}" -H "Content-Type: application/json" -d "{\"window\":\"main\",\"script\":\"(() => { window.location.hash='#/connect?tab=hpc'; return true; })()\"}" "http://127.0.0.1:${CTRL_PORT}/eval" >/dev/null
 HPC_READY=0
 for i in {1..30}; do
     RESP=$(curl -s -X POST -H "Authorization: Bearer ${CTRL_SECRET}" -H "Content-Type: application/json" -d '{"window":"main","script":"Boolean(window.location.hash.includes(\"hpc\"))"}' "http://127.0.0.1:${CTRL_PORT}/eval" || true)
@@ -559,6 +559,19 @@ python3 "${ROOT_DIR}/scripts/desktop/playback_metrics.py" poll \
     --polls 25 \
     --interval 0.2 || exit 26
 
+echo "Checking CSP violations on main window..."
+CSP_RESP=$(curl -s -f -X POST \
+    -H "Authorization: Bearer ${DEMO_CTRL_SECRET}" \
+    -H "Content-Type: application/json" \
+    -d '{"window":"main","script":"Array.isArray(window.__COPERCEIVE_CSP_VIOLATIONS__) ? window.__COPERCEIVE_CSP_VIOLATIONS__ : null"}' \
+    "http://127.0.0.1:${DEMO_CTRL_PORT}/eval")
+CSP_COUNT=$(python3 -c 'import json, sys; d = json.loads(sys.argv[1]); v = d.get("result"); assert isinstance(v, list), f"missing recorder: {d}"; print(len(v))' "${CSP_RESP}")
+if [ "${CSP_COUNT}" -ne 0 ]; then
+    echo "Error: Expected 0 CSP violations on main window, got ${CSP_COUNT}: ${CSP_RESP}" >&2
+    exit 27
+fi
+echo "CSP_CHECK: os=linux window=main violations=0"
+
 DEMO_OUTCOME_LINE=$(grep "COPERCEIVE_DEMO_OUTCOME:" "${DEMO_STDOUT}" | tail -n 1 || echo "")
 if [ -z "${DEMO_OUTCOME_LINE}" ]; then
     echo "Error: COPERCEIVE_DEMO_OUTCOME log line not found in app stdout!" >&2
@@ -663,13 +676,102 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "- **Comparison**: \`${LAST_COMPARE_STATE}\`" >> "${GITHUB_STEP_SUMMARY}"
 fi
 
+echo "Hard-killing demo app process (G10 no-orphans check)..."
+python3 - "${APP_PID}" <<'PY' || exit 28
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+root_pid = int(sys.argv[1])
+
+def read_proc_stat(pid: int):
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    rparen = raw.rfind(")")
+    if rparen < 0:
+        return None
+    comm = raw[raw.find("(") + 1 : rparen]
+    fields = raw[rparen + 2 :].split()
+    if len(fields) < 20:
+        return None
+    ppid = int(fields[1])
+    starttime = fields[19]
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+    except OSError:
+        cmdline = ""
+    return ppid, starttime, comm, cmdline
+
+def scan_proc():
+    procs = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        info = read_proc_stat(pid)
+        if info is not None:
+            procs[pid] = info
+    return procs
+
+def descendants(procs, root):
+    children = {}
+    for pid, (ppid, _, _, _) in procs.items():
+        children.setdefault(ppid, []).append(pid)
+    seen, stack = [], [root]
+    while stack:
+        cur = stack.pop()
+        for ch in children.get(cur, ()):
+            seen.append(ch)
+            stack.append(ch)
+    return seen
+
+procs = scan_proc()
+desc = descendants(procs, root_pid)
+# In AppImage mode root_pid is the FUSE runtime and coperceive-desktop is its child.
+app_targets = [root_pid] + [p for p in desc if procs[p][2] == "coperceive-desktop"]
+sidecars = [
+    (pid, procs[pid][1])
+    for pid in desc
+    if procs[pid][2].startswith("python") and "coperceive" in procs[pid][3]
+]
+if not sidecars:
+    print(f"Error: no Python sidecar descendant found under app pid {root_pid}", file=sys.stderr)
+    sys.exit(1)
+
+for pid in app_targets:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+deadline = time.monotonic() + 5.0
+alive = []
+while time.monotonic() < deadline:
+    alive = []
+    for pid, starttime in sidecars:
+        info = read_proc_stat(pid)
+        if info is not None and info[1] == starttime:
+            alive.append(pid)
+    if not alive:
+        pids_str = ",".join(str(p) for p, _ in sidecars)
+        print(f"NO_ORPHANS_VERIFIED: os=linux app_pid={root_pid} sidecars={pids_str} gone_within_5s=true")
+        sys.exit(0)
+    time.sleep(0.1)
+
+print(f"Error: sidecar orphan(s) survived >5s after SIGKILL of app {root_pid}: {alive}", file=sys.stderr)
+sys.exit(1)
+PY
+wait "${APP_PID}" 2>/dev/null || true
+APP_PID=""
+
 if [ "${APPIMAGE_MODE}" -eq 1 ]; then
     # ssh is the product's cluster path, and a user's ProxyCommand may start a system Python.
     # Run the app's real "Test connection" code (test seam, committed fake ssh, no network)
     # through a wrapper that records the environment ssh is started with.
-    kill -TERM "${APP_PID}" 2>/dev/null || true
-    wait "${APP_PID}" 2>/dev/null || true
-    APP_PID=""
     echo "--- AppImage: ssh child environment (real Test connection code, fake ssh) ---"
     FAKE_SSH="${ROOT_DIR}/src-tauri/tests/fixtures/hpc/fake_ssh.sh"
     HPC_FIXTURE="${ROOT_DIR}/src-tauri/tests/fixtures/hpc/cluster-a.json"

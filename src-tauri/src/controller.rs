@@ -44,6 +44,10 @@ pub struct ControllerConfig {
     /// the window the request names (`"window": "main"`).
     pub eval_dispatcher: Option<EvalDispatcher>,
     pub window_closer: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    /// Reports `(viewer_open, server_running)` so tests can wait for the
+    /// viewer window to close and its sidecar server to stop instead of
+    /// sleeping a fixed duration (test mode only).
+    pub viewer_state: Option<Arc<dyn Fn() -> (bool, bool) + Send + Sync>>,
     /// Triggers a clean app exit (test mode only).
     pub app_quitter: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Shows and focuses the main window on its Library; returns whether it is visible.
@@ -75,6 +79,7 @@ impl ControllerConfig {
             eval_counter: Arc::new(Mutex::new(0)),
             eval_dispatcher: None,
             window_closer: None,
+            viewer_state: None,
             app_quitter: None,
             library_shower: None,
             export_picker: None,
@@ -172,6 +177,50 @@ fn read_request_body<R: Read, W: Write>(
     }
 
     Ok(Some(body))
+}
+
+/// Builds the async IIFE sent to `WebviewWindow::eval` for `POST /eval`.
+///
+/// Because the desktop CSP omits `'unsafe-eval'`, the wrapper cannot call JS
+/// `eval()`. Instead it interpolates `script` directly as an expression inside
+/// `res = await (<script>);`. Therefore, `/eval` scripts MUST be a single
+/// JavaScript expression (wrap multi-statement scripts in an IIFE such as
+/// `(() => { ... })()`).
+///
+/// Security: interpolating raw script text is acceptable only because `/eval`
+/// is a test-mode-only endpoint behind the loopback bearer secret that already
+/// executes arbitrary test JS in the target webview.
+pub fn build_eval_wrapper(script: &str, ctrl_port: u16, auth_secret: &str, req_id: u64) -> String {
+    let escaped_secret = auth_secret.replace('\\', "\\\\").replace('"', "\\\"");
+    let expr = if script.trim().is_empty() {
+        "undefined"
+    } else {
+        script
+    };
+    format!(
+        r#"(async function() {{
+                    let res = null;
+                    let err = null;
+                    try {{
+                        res = await (
+{expr}
+                        );
+                    }} catch(e) {{
+                        err = String(e);
+                    }}
+                    try {{
+                        fetch("http://127.0.0.1:{ctrl_port}/eval-result", {{
+                            method: "POST",
+                            keepalive: true,
+                            headers: {{
+                                "Authorization": "Bearer {escaped_secret}",
+                                "Content-Type": "application/json"
+                            }},
+                            body: JSON.stringify({{ req_id: {req_id}, result: res, error: err }})
+                        }}).catch(function(){{}});
+                    }} catch(_) {{}}
+                }})();"#
+    )
 }
 
 /// Clamps a client-provided eval timeout (in seconds) to the allowed range [1, 60].
@@ -331,6 +380,27 @@ pub fn handle_client<R: Read, W: Write, F: Fn() + Send + 'static>(
         return Ok(());
     }
 
+    if method == "GET" && path == "/viewer-state" {
+        if let Some(ref state_fn) = config.viewer_state {
+            let (viewer_open, server_running) = state_fn();
+            let payload = serde_json::to_vec(&serde_json::json!({
+                "viewer_open": viewer_open,
+                "server_running": server_running,
+            }))
+            .unwrap_or_else(|_| b"{}".to_vec());
+            write_json_response(writer, 200, "OK", cors_origin.as_deref(), &payload)?;
+        } else {
+            write_json_response(
+                writer,
+                501,
+                "Not Implemented",
+                cors_origin.as_deref(),
+                b"{\"status\":\"error\",\"error\":\"No viewer state provider registered\"}",
+            )?;
+        }
+        return Ok(());
+    }
+
     if method == "POST" && path == "/quit" {
         write_json_response(writer, 200, "OK", cors_origin.as_deref(), b"{\"quitting\":true}")?;
         let _ = writer.flush();
@@ -447,31 +517,7 @@ pub fn handle_client<R: Read, W: Write, F: Fn() + Send + 'static>(
             let (tx, rx) = std::sync::mpsc::channel();
             config.eval_callbacks.lock().unwrap().insert(req_id, tx);
 
-            let escaped_secret = config.auth_secret.replace('\\', "\\\\").replace('"', "\\\"");
-            let script_json = serde_json::to_string(script).unwrap_or_else(|_| "\"\"".into());
-            let wrapper = format!(
-                r#"(async function() {{
-                    let res = null;
-                    let err = null;
-                    try {{
-                        res = await eval({});
-                    }} catch(e) {{
-                        err = String(e);
-                    }}
-                    try {{
-                        fetch("http://127.0.0.1:{}/eval-result", {{
-                            method: "POST",
-                            keepalive: true,
-                            headers: {{
-                                "Authorization": "Bearer {}",
-                                "Content-Type": "application/json"
-                            }},
-                            body: JSON.stringify({{ req_id: {}, result: res, error: err }})
-                        }}).catch(function(){{}});
-                    }} catch(_) {{}}
-                }})();"#,
-                script_json, config.ctrl_port, escaped_secret, req_id
-            );
+            let wrapper = build_eval_wrapper(script, config.ctrl_port, &config.auth_secret, req_id);
 
             if let Err(dispatch_err) = dispatcher(wrapper, target) {
                 config.eval_callbacks.lock().unwrap().remove(&req_id);
@@ -490,7 +536,16 @@ pub fn handle_client<R: Read, W: Write, F: Fn() + Send + 'static>(
                 }
                 Err(_) => {
                     config.eval_callbacks.lock().unwrap().remove(&req_id);
-                    write_json_response(writer, 504, "Gateway Timeout", cors_origin.as_deref(), b"{\"status\":\"error\",\"error\":\"Evaluation timed out\"}")?;
+                    let err_msg = format!(
+                        "no result within {} s — /eval scripts must be a single JavaScript expression (wrap statements in an IIFE)",
+                        timeout_secs
+                    );
+                    let err_payload = serde_json::to_vec(&serde_json::json!({
+                        "status": "error",
+                        "error": err_msg
+                    }))
+                    .unwrap_or_else(|_| b"{}".to_vec());
+                    write_json_response(writer, 504, "Gateway Timeout", cors_origin.as_deref(), &err_payload)?;
                 }
             }
             return Ok(());
@@ -508,18 +563,17 @@ pub fn handle_client<R: Read, W: Write, F: Fn() + Send + 'static>(
 
         // Parse JSON and apply updates to state.json
         if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body) {
-            let mut persistent = match &config.state_path {
-                Some(p) => state::load_state_from_path(p),
-                None => state::load_state(),
-            };
-            if state::apply_state_patch(&mut persistent, &val, state::StatePatchScope::Full).is_ok() {
-                match &config.state_path {
-                    Some(p) => {
+            match &config.state_path {
+                Some(p) => {
+                    let mut persistent = state::load_state_from_path(p);
+                    if state::apply_state_patch(&mut persistent, &val, state::StatePatchScope::Full).is_ok() {
                         let _ = state::save_state_to_path(&persistent, p);
                     }
-                    None => {
-                        let _ = state::save_state(&persistent);
-                    }
+                }
+                None => {
+                    state::mutate_state(|persistent| {
+                        let _ = state::apply_state_patch(persistent, &val, state::StatePatchScope::Full);
+                    });
                 }
             }
         }
@@ -1367,6 +1421,52 @@ pub mod tests {
     }
 
     #[test]
+    fn test_build_eval_wrapper_avoids_js_eval() {
+        let wrapper = build_eval_wrapper("1 + 2", 51234, "sec\"ret", 7);
+        assert!(
+            !wrapper.contains("eval("),
+            "wrapper must not call JS eval() so it works without 'unsafe-eval': {wrapper}"
+        );
+        assert!(wrapper.contains("res = await (\n1 + 2\n"), "wrapper should interpolate expression");
+        assert!(wrapper.contains("http://127.0.0.1:51234/eval-result"));
+        assert!(wrapper.contains("Bearer sec\\\"ret"));
+        assert!(wrapper.contains("req_id: 7"));
+
+        let empty_wrapper = build_eval_wrapper("   ", 51234, "tok", 8);
+        assert!(empty_wrapper.contains("res = await (\nundefined\n"));
+    }
+
+    #[test]
+    fn test_eval_timeout_returns_expression_hint() {
+        let mut config = make_test_config();
+        // Dispatcher succeeds but never posts /eval-result, forcing a timeout.
+        config.eval_dispatcher = Some(Arc::new(move |_script: String, _window: Option<String>| Ok(())));
+
+        let eval_payload = r#"{"script":"if (true) { 1; }","timeout":1}"#;
+        let req = format!(
+            "POST /eval HTTP/1.1\r\n\
+             Host: 127.0.0.1:51234\r\n\
+             Origin: http://127.0.0.1:8000\r\n\
+             Authorization: Bearer secret-token-test-123\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{}",
+            eval_payload.len(),
+            eval_payload
+        );
+
+        let mut reader = Cursor::new(req.into_bytes());
+        let mut writer = Vec::new();
+        handle_client(&mut reader, &mut writer, &config, &|| {}).unwrap();
+        let resp = String::from_utf8(writer).unwrap();
+
+        assert!(resp.starts_with("HTTP/1.1 504 Gateway Timeout"), "Expected 504, got: {resp}");
+        assert!(
+            resp.contains("no result within 1 s — /eval scripts must be a single JavaScript expression (wrap statements in an IIFE)"),
+            "Expected expression hint in 504 response, got: {resp}"
+        );
+    }
+
+    #[test]
     fn test_eval_timeout_clamping() {
         // Default when missing or null
         assert_eq!(parse_eval_timeout(&serde_json::json!({})), 10);
@@ -1982,5 +2082,83 @@ pub mod tests {
         );
         server.join().unwrap();
         drop(client);
+    }
+
+    #[test]
+    fn test_viewer_state_reports_open_and_closed_transitions() {
+        let _port_guard = crate::test_seams::PORT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let viewer_open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let server_running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+
+        let v_clone = viewer_open.clone();
+        let s_clone = server_running.clone();
+        let (addr, done_rx, server) = serve_one_loopback_connection(move |config| {
+            config.viewer_state = Some(Arc::new(move || {
+                (
+                    v_clone.load(std::sync::atomic::Ordering::SeqCst),
+                    s_clone.load(std::sync::atomic::Ordering::SeqCst),
+                )
+            }));
+        });
+
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let req = format!(
+            "GET /viewer-state HTTP/1.1\r\n\
+             Host: 127.0.0.1:{}\r\n\
+             Authorization: Bearer secret-token-test-123\r\n\r\n",
+            addr.port()
+        );
+        client.write_all(req.as_bytes()).unwrap();
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).unwrap();
+        let text = String::from_utf8_lossy(&reply).into_owned();
+        assert!(text.starts_with("HTTP/1.1 200 OK"), "got {text:?}");
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        let parsed: serde_json::Value = serde_json::from_str(body).expect("json body");
+        assert_eq!(parsed["viewer_open"], true);
+        assert_eq!(parsed["server_running"], true);
+        drop(client);
+        done_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        server.join().unwrap();
+
+        viewer_open.store(false, std::sync::atomic::Ordering::SeqCst);
+        server_running.store(false, std::sync::atomic::Ordering::SeqCst);
+        let v_clone2 = viewer_open.clone();
+        let s_clone2 = server_running.clone();
+        let (addr2, done_rx2, server2) = serve_one_loopback_connection(move |config| {
+            config.viewer_state = Some(Arc::new(move || {
+                (
+                    v_clone2.load(std::sync::atomic::Ordering::SeqCst),
+                    s_clone2.load(std::sync::atomic::Ordering::SeqCst),
+                )
+            }));
+        });
+        let mut client2 = TcpStream::connect(addr2).unwrap();
+        client2
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let req2 = format!(
+            "GET /viewer-state HTTP/1.1\r\n\
+             Host: 127.0.0.1:{}\r\n\
+             Authorization: Bearer secret-token-test-123\r\n\r\n",
+            addr2.port()
+        );
+        client2.write_all(req2.as_bytes()).unwrap();
+        let mut reply2 = Vec::new();
+        client2.read_to_end(&mut reply2).unwrap();
+        let text2 = String::from_utf8_lossy(&reply2).into_owned();
+        assert!(text2.starts_with("HTTP/1.1 200 OK"), "got {text2:?}");
+        let body2 = text2.split("\r\n\r\n").nth(1).unwrap_or("");
+        let parsed2: serde_json::Value = serde_json::from_str(body2).expect("json body");
+        assert_eq!(parsed2["viewer_open"], false);
+        assert_eq!(parsed2["server_running"], false);
+        drop(client2);
+        done_rx2.recv_timeout(Duration::from_secs(10)).unwrap();
+        server2.join().unwrap();
     }
 }
