@@ -35,7 +35,6 @@ _COMMAND_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("coperceive.robustness.commands", ("robustness",)),
     ("coperceive.search.commands", ("scenes",)),
     ("coperceive.disagreement", ("disagreement",)),
-    ("coperceive.cluster_update", ("cluster",)),
 )
 _ALL_MODULES = tuple(module for module, _names in _COMMAND_MODULES)
 
@@ -1387,10 +1386,10 @@ def _os_path_text(path: Path) -> str:
     Python decodes ``__file__`` with the locale's encoding, so under an ISO-8859-1 locale
     the UTF-8 folder ``home ü`` arrives as ``home Ã¼``, a folder that does not exist, and
     the app's update command would name it. The path's bytes (:func:`os.fsencode`) decoded
-    as UTF-8 give the name back, as ``coperceive cluster update`` reads its own values. A
-    byte that is not UTF-8 is reported as U+FFFD, as the app reads any other output that is
-    not UTF-8: the lone surrogate escape ``json.dumps`` would otherwise write for it makes
-    the app's JSON reader drop the whole ``capabilities`` document.
+    as UTF-8 give the name back. A byte that is not UTF-8 is reported as U+FFFD, as the app
+    reads any other output that is not UTF-8: the lone surrogate escape ``json.dumps`` would
+    otherwise write for it makes the app's JSON reader drop the whole ``capabilities``
+    document.
     """
     return os.fsencode(str(path)).decode("utf-8", "replace")
 

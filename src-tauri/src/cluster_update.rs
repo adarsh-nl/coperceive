@@ -11,9 +11,9 @@
 //! to do, and nothing runs. Nothing is stashed, reset or removed, nothing uses
 //! `sudo`, and the profile is not changed.
 //!
-//! The CLI's `coperceive cluster update` (`coperceive/cluster_update.py`) builds
-//! the same two commands and reads the check the same way;
-//! `tests/fixtures/cluster_update/vectors.json` holds both to the same text.
+//! `tests/fixtures/cluster_update/vectors.json` holds the two commands, the
+//! refusals and the reading of the check to fixed text, for the app/CLI parity
+//! of ADR 0018.
 
 use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
@@ -78,7 +78,7 @@ pub struct UpdateTarget {
 /// `update` command, refused unless the copy is an older, unversioned or
 /// unreadable git checkout with a full path, run as `<python> -m coperceive`
 /// with a Python that does not start with `-`. The last three refusals are
-/// worded as in the CLI.
+/// the shared vectors' messages.
 pub fn update_target(
     profile: &ServerProfile,
     status: &ClusterVersionStatus,
