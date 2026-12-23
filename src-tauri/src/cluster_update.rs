@@ -1202,6 +1202,208 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn the_real_check_script_reads_a_real_checkout_and_changes_nothing() {
+        use crate::cluster_update::PrecheckOutcome::*;
+        use std::path::Path;
+        use std::process::Command;
+
+        /// Runs each command as `/bin/sh -c <command>` on this machine, as the
+        /// cluster's login shell runs the command ssh hands it, under
+        /// `/usr/bin/env` with the test's own git settings.
+        struct LocalShell {
+            env: Vec<String>,
+            calls: Mutex<Vec<String>>,
+        }
+        impl RemoteRunner for LocalShell {
+            fn run(
+                &self,
+                remote_cmd: &str,
+                _timeout: Duration,
+                _stdin: Option<&str>,
+            ) -> Result<CommandResult, String> {
+                panic!("only the check runs here, not {remote_cmd}")
+            }
+            fn run_streaming(
+                &self,
+                remote_cmd: &str,
+                limits: StreamLimits,
+                cancel: &AtomicBool,
+                on_line: &mut dyn FnMut(&str) -> bool,
+            ) -> Result<CommandResult, StreamError> {
+                self.calls.lock().unwrap().push(remote_cmd.to_string());
+                let mut args = self.env.clone();
+                args.extend(["/bin/sh", "-c", remote_cmd].map(str::to_string));
+                crate::ssh::run_local_streaming("/usr/bin/env", &args, limits, cancel, on_line)
+            }
+        }
+        /// Removes the test's folder when the test ends, passed or failed.
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        if Command::new("git").arg("--version").output().is_err() {
+            eprintln!("skipped: git is not installed, so no real checkout can be made");
+            return;
+        }
+        let name = format!("coperceive-update-check-{}", std::process::id());
+        let root = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let _cleanup = Cleanup(root.clone());
+        let write = |file: &Path, text: &str| std::fs::write(file, text).expect("write");
+        let path = |p: &Path| p.to_str().expect("UTF-8 path").to_string();
+        // git reads no configuration of the user's: HOME, XDG_CONFIG_HOME and
+        // the global file are the test's own, the system file is skipped.
+        let config = root.join("gitconfig");
+        write(&config, "");
+        let env: Vec<(&str, String)> = vec![
+            ("HOME", path(&root)),
+            ("XDG_CONFIG_HOME", path(&root)),
+            ("GIT_CONFIG_GLOBAL", path(&config)),
+            ("GIT_CONFIG_NOSYSTEM", "1".to_string()),
+            ("GIT_AUTHOR_NAME", "Test".to_string()),
+            ("GIT_AUTHOR_EMAIL", "test@example.invalid".to_string()),
+            ("GIT_COMMITTER_NAME", "Test".to_string()),
+            ("GIT_COMMITTER_EMAIL", "test@example.invalid".to_string()),
+        ];
+        // Under a git hook, variables such as GIT_DIR and GIT_INDEX_FILE would
+        // point the git commands below at the repository being committed, so
+        // none of this process's GIT_ variables is passed on.
+        let inherited: Vec<String> = std::env::vars_os()
+            .filter_map(|(key, _)| key.into_string().ok())
+            .filter(|key| key.starts_with("GIT_"))
+            .collect();
+        let git = |dir: &str, words: &str, paths: &[&str]| {
+            let mut command = Command::new("git");
+            for key in &inherited {
+                command.env_remove(key);
+            }
+            let out = command
+                .arg("-C")
+                .arg(dir)
+                .args(words.split(' '))
+                .args(paths)
+                .envs(env.clone())
+                .output()
+                .expect("git runs");
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "git {words}: {error}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+
+        // An origin with the tags v9.9.8 and v9.9.9, and a checkout of it at
+        // v9.9.8 in a folder whose name has a leading -, a space, quotes, $,
+        // backticks and non-ASCII letters.
+        let base = path(&root);
+        git(&base, "init -q source", &[]);
+        let source = path(&root.join("source"));
+        let version_file = root.join("source").join("VERSION");
+        for version in ["9.9.8", "9.9.9"] {
+            write(&version_file, &format!("{version}\n"));
+            git(&source, "add VERSION", &[]);
+            git(&source, &format!("commit -q -m {version}"), &[]);
+            git(&source, &format!("tag v{version}"), &[]);
+        }
+        git(&base, "clone -q --bare source origin.git", &[]);
+        let parent = root.join("home ü");
+        std::fs::create_dir(&parent).expect("parent folder");
+        let checkout = parent.join("-x it's \"q\" $HOME `id` données");
+        let (dir, outer) = (path(&checkout), path(&parent));
+        git(&base, "clone -q origin.git", &[&dir]);
+        git(&dir, "checkout -q v9.9.8", &[]);
+        let head = git(&dir, "rev-parse HEAD", &[]);
+        let at_tag = format!("at tag v9.9.8 ({})", &head[..7]);
+
+        let mut pairs: Vec<String> = Vec::new();
+        for key in &inherited {
+            pairs.extend(["-u".to_string(), key.clone()]);
+        }
+        pairs.extend(env.iter().map(|(k, v)| format!("{k}={v}")));
+        let shell = LocalShell {
+            env: pairs,
+            calls: Mutex::new(Vec::new()),
+        };
+        let profile = profile();
+        // The app's own check of `location` for the release `version`: the
+        // command sent is precheck_command's text, read by read_precheck, and
+        // HEAD is where it was.
+        let check = |location: &str, version: &str, want: (PrecheckOutcome, &str, &str)| {
+            let before = git(&dir, "rev-parse HEAD", &[]);
+            let status = checkout_status(&profile, location, version);
+            let cancel = AtomicBool::new(false);
+            let found = check_update(&shell, &profile, &status, &cancel);
+            let found = found.expect("the check runs");
+            let sent = shell.calls.lock().unwrap().pop();
+            let command = precheck_command(location, &target_ref(version));
+            assert_eq!(sent, Some(command));
+            assert_eq!(found.outcome, want.0, "{location} {version}");
+            assert_eq!(found.message, want.1, "{location} {version}");
+            assert_eq!(found.current, want.2, "{location} {version}");
+            let after = git(&dir, "rev-parse HEAD", &[]);
+            assert_eq!(after, before, "the check moved HEAD");
+        };
+        let folder = shell_quote(&dir);
+
+        check(&dir, "9.9.9", (Ready, "", &at_tag));
+        let missing = format!(
+            "Release v9.9.10 is not published in the origin repository of {dir} yet, so there is \
+             nothing to update to. Try again once it is published."
+        );
+        check(&dir, "9.9.10", (TagMissing, &missing, &at_tag));
+
+        let changes = format!(
+            "The checkout {dir} has 1 changed or untracked file, so nothing was run. The update \
+             never stashes, resets or removes anything: commit, move or remove the changes \
+             yourself (git -C {folder} status lists them), then try again."
+        );
+        let notes = checkout.join("notes.txt");
+        write(&notes, "mine\n");
+        check(&dir, "9.9.9", (Changes, &changes, &at_tag));
+        assert!(notes.exists(), "the check removed the file");
+        std::fs::remove_file(&notes).expect("remove");
+        write(&checkout.join("VERSION"), "edited\n");
+        check(&dir, "9.9.9", (Changes, &changes, &at_tag));
+        git(&dir, "checkout -q -- VERSION", &[]);
+
+        git(&dir, "commit -q --allow-empty -m local", &[]);
+        let local = git(&dir, "rev-parse HEAD", &[]);
+        let untagged = format!(
+            "The checkout {dir} is at a commit with no branch or tag, so the update would leave \
+             that commit behind. Check out a branch or a release tag there, then try again."
+        );
+        let at_commit = format!("at commit {}", &local[..7]);
+        check(&dir, "9.9.9", (UnknownCommit, &untagged, &at_commit));
+        git(&dir, "checkout -q v9.9.8", &[]);
+
+        let gone = path(&root.join("gone.git"));
+        git(&dir, "remote set-url origin", &[&gone]);
+        let unreachable = format!(
+            "The cluster could not reach the origin repository of {dir} to look for v9.9.9, so \
+             nothing was run. Check that git -C {folder} ls-remote origin works on the cluster, \
+             then try again."
+        );
+        check(&dir, "9.9.9", (RemoteUnreachable, &unreachable, &at_tag));
+        git(&dir, "remote remove origin", &[]);
+        let no_origin = format!(
+            "The checkout {dir} has no remote called origin, so the release cannot be fetched. \
+             Add the project's repository as origin there, then try again."
+        );
+        check(&dir, "9.9.9", (NoOrigin, &no_origin, &at_tag));
+
+        let not_checkout = format!(
+            "The folder {outer} is not a git checkout, so it cannot be updated from here. Update \
+             that copy by hand."
+        );
+        check(&outer, "9.9.9", (NotACheckout, &not_checkout, ""));
+        assert_eq!(git(&dir, "rev-parse HEAD", &[]), head);
+        assert_eq!(git(&dir, "status --porcelain", &[]), "");
+    }
+
+    #[test]
     fn the_limits_are_ten_minutes_with_a_three_minute_silence() {
         assert_eq!(UPDATE_LIMITS.total, Duration::from_secs(600));
         assert_eq!(UPDATE_LIMITS.idle, Duration::from_secs(180));
