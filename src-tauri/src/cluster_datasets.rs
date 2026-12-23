@@ -1796,6 +1796,39 @@ mod tests {
     }
 
     #[test]
+    fn a_non_ascii_checkout_folder_in_capabilities_is_read_as_written() {
+        // `capabilities` reports the folder's own bytes as UTF-8 text, written by Python's
+        // json.dumps with `\u` escapes; a byte that is not UTF-8 is reported as U+FFFD.
+        const REST: &str =
+            r#""editable": true, "git": {"commit": "89abcdef", "ref": "main"}, "direct_url": null"#;
+        let probe = |location: &str| {
+            let install = format!(r#"{{"location": "{location}", {REST}}}"#);
+            parse_probe(&profile(), APP, &with_install(&install))
+        };
+        let status = probe(r"/home/u/home \u00fc/coperceive").status;
+        assert_eq!(status.install.kind, InstallKind::GitCheckout);
+        assert_eq!(
+            status.install.location.as_deref(),
+            Some("/home/u/home ü/coperceive")
+        );
+        let dir = "'/home/u/home ü/coperceive'";
+        let update = format!(
+            "git -C {dir} fetch --tags origin && git -C {dir} checkout v0.1.3 && \
+             /home/u/venv/bin/python -m pip install -e {dir}"
+        );
+        assert_eq!(status.update, update);
+        let marked = probe(r"/home/u/caf\ufffd");
+        assert!(marked.answered);
+        assert_eq!(
+            marked.status.install.location.as_deref(),
+            Some("/home/u/caf\u{fffd}")
+        );
+        // The lone surrogate escape json.dumps writes for such a byte when it is not marked:
+        // the whole document is unreadable, so the probe has no answer at all.
+        assert!(!probe(r"/home/u/caf\udcfc").answered);
+    }
+
+    #[test]
     fn the_probe_reads_install_facts_only_when_capabilities_lacks_them() {
         let script = capability_probe_command(&profile());
         assert!(script.starts_with("sh -c '# coperceive-check:capabilities\n"), "{script}");

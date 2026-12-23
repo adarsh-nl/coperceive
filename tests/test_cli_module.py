@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from importlib import metadata
 from pathlib import Path
 
@@ -172,3 +173,76 @@ def test_capabilities_reports_where_this_copy_is_installed(
     # The same directory as the app's older-build probe prints (abspath, not realpath).
     package = os.path.dirname(os.path.abspath(coperceive.__file__))
     assert install["location"] == os.path.dirname(package)
+
+
+# The folder is reported as its own bytes decoded as UTF-8, as the app reads it and as
+# `coperceive cluster update` reads its own folder, whatever the locale: on a cluster whose
+# locale is ISO-8859-1, Python names the UTF-8 folder "home ü" as "home Ã¼".
+
+
+def _latin1_fsencode(value: str | bytes) -> bytes:
+    """``os.fsencode`` as it is under an ISO-8859-1 locale."""
+    return value if isinstance(value, bytes) else value.encode("latin-1", "surrogateescape")
+
+
+def _utf8_fsencode(value: str | bytes) -> bytes:
+    """``os.fsencode`` as it is under a UTF-8 locale."""
+    return value if isinstance(value, bytes) else value.encode("utf-8", "surrogateescape")
+
+
+def _capabilities_printed(monkeypatch: pytest.MonkeyPatch, location: str) -> str:
+    """The ``capabilities`` line of a copy whose package folder Python names ``location``."""
+    import contextlib
+    import io
+
+    def missing(_name: str) -> object:
+        raise metadata.PackageNotFoundError("coperceive")
+
+    monkeypatch.setattr(metadata, "distribution", missing)
+    monkeypatch.setattr(cli, "_package_location", lambda: Path(location))
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        cli.main(["capabilities"])
+    return out.getvalue()
+
+
+def test_capabilities_reports_a_utf8_folder_by_its_bytes_under_a_latin1_locale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from coperceive.cluster_update import os_text
+
+    folder = "/home/u/home ü/coperceive"
+    named = folder.encode("utf-8").decode("latin-1")
+    assert named == "/home/u/home Ã¼/coperceive"
+    monkeypatch.setattr(os, "fsencode", _latin1_fsencode)
+    printed = _capabilities_printed(monkeypatch, named)
+    assert printed.isascii()
+    assert '"location": "/home/u/home \\u00fc/coperceive"' in printed
+    location = json.loads(printed)["install"]["location"]
+    assert location == folder
+    # The rule `cluster update` reads its checkout folder by, so both name one folder.
+    assert location == os_text(named, "The checkout folder", "Rename it.")
+
+
+@pytest.mark.parametrize(
+    ("fsencode", "named"),
+    [
+        # Byte 0xfc after "caf": Python names it with a surrogate escape under UTF-8 ...
+        (_utf8_fsencode, "/home/u/caf\udcfc"),
+        # ... and as the letter ü under ISO-8859-1.
+        (_latin1_fsencode, "/home/u/caf\u00fc"),
+    ],
+    ids=["utf-8", "iso-8859-1"],
+)
+def test_capabilities_marks_a_byte_that_is_not_utf8_so_the_app_can_read_it(
+    monkeypatch: pytest.MonkeyPatch, fsencode: Callable[[str | bytes], bytes], named: str
+) -> None:
+    import json
+
+    monkeypatch.setattr(os, "fsencode", fsencode)
+    printed = _capabilities_printed(monkeypatch, named)
+    # No lone surrogate escape: the app's JSON reader refuses the whole document for one.
+    assert "\\ud" not in printed
+    assert json.loads(printed)["install"]["location"] == "/home/u/caf\ufffd"
