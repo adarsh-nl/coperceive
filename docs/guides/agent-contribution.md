@@ -19,7 +19,7 @@ Run the model without `--perturb` and evaluate it, for example with `coperceive 
 coperceive eval contribution plan clean --root SCENES --predictions PREDICTIONS
 ```
 
-For each evaluated scene the plan names the ego, which is kept, and the agents that are left out in turn. The ego is the first agent the run includes, the rule `model run` uses for a fault spec. A scene whose fused boxes belong to another agent than that ego (the model chose an ego of its own) is not planned, and the plan says so.
+For each evaluated scene the plan names the ego, which is kept, and the agents that are left out in turn. The ego is the one `model run` keeps for a fault spec, worked out with the clean run's options: the model's own ego when its manifest states an ego rule (the OpenCOOD models use the agent `--option ego_agent` names, else the first vehicle), otherwise the first agent the run includes. A scene whose fused boxes belong to another agent than that ego (the model chose an ego of its own) is not planned, and the plan says so.
 
 Then it prints one `coperceive model run` command per agent id, quoted for a POSIX shell and with every value written as `--flag=value` (so an id or a path that starts with `-` stays a value), with:
 
@@ -31,7 +31,7 @@ Then it prints one `coperceive model run` command per agent id, quoted for a POS
 
 For a model that declares its checkpoint option (every OpenCOOD zoo entry does), the commands pass the checkpoint path the clean run recorded while that path is a file with the recorded MD5. A clean run made with `--slurm` recorded the path of the copy staged into its job's scratch, not the file it was given: the plan then leaves that option out of the commands and prints a note, as it does when the file at the recorded path has changed. Give the checkpoint file with `--checkpoint PATH`; its MD5 must be the one `run.json` records, and the plan refuses another file.
 
-If the clean run was scored with a config file, pass the same file with `--eval-config PATH`: the plan refuses scoring that would differ from the clean run's. The plan also refuses a clean run made with a fault spec, a run without model provenance, and a manifest that is not the one the run used.
+If the clean run was scored with a config file, pass the same file with `--eval-config PATH`: the plan refuses scoring that would differ from the clean run's. The plan also refuses a clean run made with a fault spec, a run without model provenance, a manifest that is not the one the run used, and a scene that has no ego under the model's ego rule (see Limits).
 
 `run.json` does not record `--media-root` and `--raw-root`. For a model that reads camera images or raw files the plan prints a note: add the options the clean run had to every command. An image that cannot be found is left out of the frame, so a run without the clean run's media roots would see other inputs.
 
@@ -99,7 +99,7 @@ Format `coperceive-contribution`, version 1; schema [contribution.schema.json](.
 
 ## Limits
 
-- The ego the plan keeps is the run's ego for a fault spec: the first agent the run includes. A model with an ego rule of its own (the OpenCOOD models use the first vehicle) can disagree on a scene whose first agent is a roadside unit; the plan then leaves that scene out.
+- The ego the plan keeps is the run's ego for a fault spec: the model's own ego where its manifest states an ego rule, otherwise the first agent the run includes. On a scene whose first agent is a roadside unit an OpenCOOD model's ego is the first vehicle, and the roadside unit is left out in turn. When a scene has no ego under the model's rule (no vehicle, or an `ego_agent` option that names an agent the scene does not have), the plan stops with the same message `model run` gives. A model whose manifest states no ego rule but that picks another ego can still disagree; the plan then leaves that scene out.
 - One model run per agent id. Each reads only the scenes of that agent.
 - A clean run made with `--agents` is not supported and not detected: the list is not recorded, so the plan would leave out agents the clean run never had, and the result would be meaningless.
 - A leave-one-out run made with other `--media-root` or `--raw-root` options than the clean run is not detected either (they are not recorded).

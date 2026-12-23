@@ -171,7 +171,8 @@ def plan_runs(
     options, checkpoint_notes = _checkpoint_option(clean_run, spec, provenance, checkpoint)
     rows = _evaluated(root, predictions, clean_run)
     preset_id, protocol = _scoring(clean_run, rows, provenance, eval_config)
-    scenes = tuple(_plan_scenes(_read_scenes(root, rows), rows, spec).values())
+    recorded = _recorded_options(spec, provenance)
+    scenes = tuple(_plan_scenes(_read_scenes(root, rows), rows, spec, recorded).values())
     by_agent: dict[str, list[str]] = {}
     for scene in scenes:
         if "," in scene.scene_id:
@@ -437,16 +438,36 @@ def _read_scenes(root: Path, rows: Sequence[Row]) -> dict[str, Scene]:
     return {scene_id: read_scene(directories[scene_id], points=False) for scene_id in scene_ids}
 
 
+def _recorded_options(spec: ModelSpec, provenance: Mapping[str, object]) -> dict[str, object]:
+    """The clean run's options as `model run` used them: the manifest's defaults, replaced
+    by the values its run.json records."""
+    defaults = {name: option.default for name, option in spec.options.items()}
+    recorded = provenance.get("options")
+    values = cast(dict[str, object], recorded) if isinstance(recorded, dict) else {}
+    return {**defaults, **values}
+
+
 def _plan_scenes(
-    scenes: Mapping[str, Scene], rows: Sequence[Row], spec: ModelSpec
+    scenes: Mapping[str, Scene],
+    rows: Sequence[Row],
+    spec: ModelSpec,
+    options: Mapping[str, object],
 ) -> dict[str, PlannedScene]:
+    """Each scene's ego and agents. ``options`` are the clean run's recorded options."""
     from coperceive.models.batch import select_agents
+    from coperceive.models.faults import FaultRefused, fault_ego
 
     planned: dict[str, PlannedScene] = {}
     for scene_id, scene in scenes.items():
         agents = select_agents(scene, spec, None)
-        # The ego rule `model run` applies to a fault spec: the first agent the run includes.
-        ego = agents[0] if agents else None
+        # The one ego rule of a faulted run, as `model run` applies it: the manifest's
+        # inputs.ego rule read with the clean run's options, else the first agent the run
+        # includes. So each planned run keeps the model's own ego. A scene the model takes
+        # no agent of has nothing to plan and no ego, as before.
+        try:
+            ego = fault_ego(scene, spec, agents, options) if agents else None
+        except FaultRefused as error:
+            raise ContributionError(str(error)) from None
         here = [row for row in rows if row.scene_id == scene_id and row.source == SOURCE_FUSED]
         fused = sorted({row.agent_id for row in here if _has_boxes(row)})
         model_ego = fused[0] if fused and ego not in fused else None
@@ -510,7 +531,7 @@ def contribution_report(
     listed = cast(list[object], config.get("thresholds") or [])
     thresholds = tuple(float(cast(float, t)) for t in listed)
     scenes = _read_scenes(root, rows)
-    planned = _plan_scenes(scenes, rows, spec)
+    planned = _plan_scenes(scenes, rows, spec, _recorded_options(spec, clean_provenance))
     option = None if spec.checkpoint is None else spec.checkpoint.option
     clean = _Set(clean_run, rows, thresholds, scenes, planned, moved_m, option)
     agents: list[dict[str, object]] = []
@@ -693,8 +714,8 @@ def _agent(
         if recorded != ego:
             raise ContributionError(
                 f"run {run_id!r} kept agent {recorded!r} as the ego of scene {scene_id!r}, but "
-                f"the plan keeps {ego!r} (the first agent the run includes); {_REMAKE}, "
-                "without --agents"
+                f"the plan keeps {ego!r} (the ego rule of `model run` for a fault spec); "
+                f"{_REMAKE}, without --agents"
             )
         # The agent's own outputs are not compared: it still has boxes in frames where the
         # run's ego has no pose, which `model run` sends unchanged.

@@ -68,6 +68,7 @@ from coperceive.store import write_scene
 
 from tests.cooperative import cooperative_scene
 from tests.fake_model_plugin import MANIFEST as FAKE
+from tests.fault_boundary import SCENE_ID, fake_manifest, rsu_first_scene
 
 ROOT = Path(__file__).parents[1]
 SCHEMA = json.loads((ROOT / "docs/spec/contribution.schema.json").read_text(encoding="utf-8"))
@@ -827,6 +828,62 @@ def test_the_plan_drops_exactly_one_agent_per_run_never_the_ego_and_its_commands
             for item in outputs:
                 assert item["ego_result"] is (item["agent_id"] == scene["ego"])
     assert (tmp_path / "contribution.csv").read_text(encoding="utf-8") == csv_text(document)
+    capsys.readouterr()
+
+
+EGO_RULE = {"option": "ego_agent", "first_of_type": "vehicle"}
+
+
+def test_the_plan_keeps_the_models_own_ego_on_a_scene_that_lists_a_roadside_unit_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The model's manifest states its ego rule (inputs.ego: the agent --option ego_agent
+    # names, else the first vehicle), as the OpenCOOD models do. The scene lists its roadside
+    # unit first, so the first agent the run includes is not the model's ego: the plan keeps
+    # the first vehicle, car-a, and leaves the roadside unit out in turn like car-b.
+    manifest = fake_manifest(tmp_path, {"frame_inputs": ["poses", "points"], "ego": EGO_RULE})
+    root = tmp_path / "scenes"
+    predictions = _fake_clean(root, rsu_first_scene(), manifest=manifest)
+    plan = plan_runs(root, predictions, "clean", manifest_file=manifest)
+    assert [(s.scene_id, s.ego, s.dropped) for s in plan.scenes] == [
+        (SCENE_ID, "car-a", ("rsu", "car-b")),
+    ]
+    assert [(run.agent_id, run.scene_ids) for run in plan.runs] == [
+        ("car-b", (SCENE_ID,)),
+        ("rsu", (SCENE_ID,)),
+    ]
+    line = f"# scene '{SCENE_ID}': ego 'car-a' kept; left out in turn: 'rsu', 'car-b'"
+    assert line in render_plan(plan)
+    # The printed commands run, and each run kept car-a as the ego.
+    for run in plan.runs:
+        main(shlex.split(shlex.join(run.command))[1:])
+        path = predictions / run.run_id / "perturbed" / SCENE_ID / "frames.json"
+        frames = json.loads(path.read_text(encoding="utf-8"))
+        assert frames["ego_agent_id"] == "car-a"
+        for frame in frames["frames"]:
+            present = {item["agent_id"]: item["present"] for item in frame["agents"]}
+            assert present == {name: name != run.agent_id for name in ("rsu", "car-a", "car-b")}
+    monkeypatch.chdir(tmp_path)
+    main(list(plan.report[1:]))
+    document = json.loads((tmp_path / "contribution.json").read_text(encoding="utf-8"))
+    assert check_document(document) == []
+    agents = _agents(document)
+    assert sorted(agents) == ["car-b", "rsu"]
+    for agent in agents.values():
+        assert agent["scenes_not_run"] == []
+        assert [_d(scene)["ego"] for scene in _l(agent["scenes"])] == ["car-a"]
+
+    # The rule reads the clean run's recorded options: an ego named by --option is kept.
+    argv = ["model", "run", "--manifest", str(manifest), "--scenes", str(root)]
+    argv += ["--out", str(predictions), "--evaluate"]
+    main([*argv, "--run-id", "pinned", "--option", "ego_agent=car-b"])
+    pinned = plan_runs(root, predictions, "pinned", manifest_file=manifest)
+    assert [(s.ego, s.dropped) for s in pinned.scenes] == [("car-b", ("rsu", "car-a"))]
+    assert all("--option=ego_agent=car-b" in run.command for run in pinned.runs)
+    # The rule's refusal, in its own words: the option names an agent the scene does not have.
+    main([*argv, "--run-id", "named", "--option", "ego_agent=truck"])
+    with pytest.raises(ContributionError, match="--option ego_agent=truck names the ego, but"):
+        plan_runs(root, predictions, "named", manifest_file=manifest)
     capsys.readouterr()
 
 
