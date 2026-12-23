@@ -37,6 +37,7 @@ from coperceive.store import write_scene
 
 from tests.cooperative import cooperative_scene
 from tests.fake_model_plugin import MANIFEST as FAKE
+from tests.fault_boundary import fake_manifest
 from tests.test_repro_capsule import capsule
 
 FAKE_CHECKPOINT = FAKE.with_name("model-checkpoint.yaml")
@@ -511,6 +512,29 @@ def test_a_preset_and_a_protocol_that_disagree_are_refused_as_model_run_refuses_
     assert code == typed_code == 1
     assert error == typed_error and PRESET.id in error
     assert not (site.out / ".slurm").exists()
+
+
+def test_a_fault_the_model_cannot_receive_is_refused_as_model_run_refuses_it(
+    site: Site, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A model that reads nothing from its frames: the same refusal as model run's, nothing
+    written; a manifest that does not say gets model run's warning and the same job."""
+    raw = fake_manifest(site.root, {"frame_inputs": []})
+    path = _write(site, _experiment(fault={"seed": 3, "latency_frames": 1}, seeds={"fault": 3}))
+    code, error = _outcome(_plan_argv(site, path, manifest=raw), capsys)
+    assert not (site.out / ".slurm").exists()
+    model_argv = _model_run_argv(site, "--perturb", "latency_frames=1,seed=3", manifest=raw)
+    typed_code, typed_error = _outcome(model_argv, capsys)
+    assert code == typed_code == 1
+    assert error == typed_error and "inputs.frame_inputs is empty" in error
+    assert not (site.out / ".slurm").exists()
+
+    main(_plan_argv(site, path))
+    warned = capsys.readouterr().err
+    from_experiment = _files(site)
+    main(_model_run_argv(site, "--perturb", "latency_frames=1,seed=3"))
+    assert capsys.readouterr().err == warned and "Add inputs.frame_inputs" in warned
+    assert _files(site) == from_experiment
 
 
 def test_a_bound_checkpoint_that_is_not_the_experiments_is_refused(

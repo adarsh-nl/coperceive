@@ -167,7 +167,9 @@ Written on `2a31511`, which contains A1a, A1b, A2a, A3a, A3b, A3c and A6a, and m
   `loaded_model`; the OpenCOOD worker sends the model its checkpoint's config names (the
   value of its `loaded:` log line); `run.json` records it as `provenance.loaded_model`; the
   capsule's `run` block gains a required `loaded_model` (label or null, both schema copies);
-  fetch writes it and warns when it is not the key's `zoo.method`.
+  fetch writes it and warns when it is not the key's `zoo.method`; `repro export --capsule`
+  copies it from `provenance.loaded_model` when it fits a label, else `null`, listed in
+  `unknown`.
 - **The app has no experiment screen yet.** Its builder (a3e) maps an experiment to its
   plan request; the app-side parity cases for experiments come with it. The CLI renderer
   stays the reference (ADR 0021).

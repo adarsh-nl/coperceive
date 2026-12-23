@@ -34,6 +34,7 @@ from coperceive.models.batch import (
 )
 from coperceive.models.cache import CacheError, prune
 from coperceive.models.check import check_plugin, render_check
+from coperceive.models.faults import FaultRefused, check_fault_target
 from coperceive.models.inputs import InputError
 from coperceive.models.registry import (
     PluginInfo,
@@ -79,6 +80,7 @@ _USER_ERRORS = (
     ModelSpecError,
     RegistryError,
     BatchError,
+    FaultRefused,
     PredictionError,
     PerturbationError,
     InputError,
@@ -203,7 +205,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         default=None,
         help=(
             "Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7, or one "
-            "JSON object (needed for per-agent faults; see the Perturbations page of the docs)."
+            "JSON object (needed for per-agent faults; see the Perturbations page of the docs). "
+            "Refused for a model whose manifest says that it reads nothing from the frames."
         ),
     )
     run.add_argument(
@@ -595,12 +598,19 @@ def _run(args: argparse.Namespace) -> None:
 
 def prepare_run(args: argparse.Namespace) -> tuple[Manifest, RunOptions]:
     """What ``model run`` checks before it runs or plans anything: the run id, the
-    manifest, ``--plugin-python``, the options and the evaluation flags."""
+    manifest, ``--plugin-python``, the options, the evaluation flags and whether a fault
+    spec can reach the model."""
     args.run_id = _check_run_id(str(args.run_id))
     manifest = _manifest(args)
     _plugin_python(args)
     options = _run_options(args)
     _check_evaluate(options)
+    if options.perturbation is not None:
+        # A fault that cannot reach the model is refused before a scene is read, a child
+        # is started or a script is written; a manifest that does not say gets one warning.
+        warning = check_fault_target(manifest, select_model(manifest, options.model))
+        if warning is not None:
+            print(f"warning: {warning}", file=sys.stderr)
     return manifest, options
 
 

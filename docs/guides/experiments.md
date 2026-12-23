@@ -78,6 +78,8 @@ A different `model.manifest_sha256` or `plugin_version` is a `note:` line, not a
 
 A file that does not fit the format is refused with every problem it has, one per line, so one run shows all there is to fix.
 
+A fault spec (`fault`) is checked as `model run --perturb` checks it, with the same message: a model whose manifest says it reads nothing from its frames (`inputs.frame_inputs` is an empty list) is refused before anything is written, because the faults could not reach it (set `fault` and `seeds.fault` to `null`, or choose another model); a manifest that does not say gets one `warning:` line and the job is planned.
+
 An evaluation preset (`eval.preset`) becomes `model run --eval-preset <id>`: the job scores under it and the result records it. A preset this coperceive does not have is refused, and so is one whose `sha256` is not this coperceive's for the same id (its rules changed since the experiment was written): the message names both hashes. `coperceive eval presets list` prints the ids and hashes this coperceive has. A preset and an `eval.protocol` that say different things are refused as `model run` refuses them. Config overrides cannot be honoured by a job of this version and are refused rather than dropped (set `config.overrides` to `[]`).
 
 ## Submit

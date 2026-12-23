@@ -31,6 +31,11 @@ The plugin contract itself is [`docs/spec/model-plugin.md`](../../docs/spec/mode
 - `opencood_engine.py` — the thin OpenCOOD seam: loads the checkpoint's own config and weights and
   runs OpenCOOD's own dataset/preprocessing model-forward/postprocessing calls. OpenCOOD is
   imported from the user's environment at runtime; no OpenCOOD code is vendored.
+- `opencood_faults.py` — what the worker does when a run applies a fault spec (`--perturb`):
+  it checks that the parent left the worker's own ego untouched, passes each agent's applied
+  delay to OpenCOOD's per-CAV `time_delay` in whole 100 ms steps, and reports the run's
+  evaluation noise as the fault spec. The faults themselves are applied by coperceive
+  before a frame is sent.
 
 ## Runtime dependency and licence
 

@@ -86,7 +86,8 @@ options:
 ```text
 usage: coperceive bundle export [-h] --root ROOT --predictions PREDICTIONS -o OUT [--title TITLE]
        [--frames FRAMES] [--dataset-id DATASET_ID] [--include-sensor-data] [--sensor-max-bytes
-       SENSOR_MAX_BYTES] [--include-full-predictions] [--marker MARKER] run_id
+       SENSOR_MAX_BYTES] [--include-full-predictions] [--marker MARKER] [--capsule] [--checkpoint
+       CHECKPOINT] run_id
 
 positional arguments:
   run_id
@@ -110,6 +111,12 @@ options:
                         Uncompressed sensor-data cap in bytes (default 50 MiB).
   --include-full-predictions
   --marker MARKER  Extra identifier to scrub.
+  --capsule  Embed the run's capsule (repro card version 2) as repro/card.json, with
+                        the bytes coperceive repro export --capsule writes. Needs the job spec
+                        beside the run's job script under PREDICTIONS/.slurm.
+  --checkpoint CHECKPOINT
+                        With --capsule: a copy of the checkpoint the run loaded, when it is not at
+                        the path the run recorded. Its md5 must equal the one the run recorded.
 ```
 
 ## `coperceive bundle preview`
@@ -117,7 +124,8 @@ options:
 ```text
 usage: coperceive bundle preview [-h] --root ROOT --predictions PREDICTIONS [--title TITLE]
        [--frames FRAMES] [--dataset-id DATASET_ID] [--include-sensor-data] [--sensor-max-bytes
-       SENSOR_MAX_BYTES] [--include-full-predictions] [--marker MARKER] run_id
+       SENSOR_MAX_BYTES] [--include-full-predictions] [--marker MARKER] [--capsule] [--checkpoint
+       CHECKPOINT] run_id
 
 positional arguments:
   run_id
@@ -133,6 +141,12 @@ options:
   --sensor-max-bytes SENSOR_MAX_BYTES
   --include-full-predictions
   --marker MARKER
+  --capsule  Embed the run's capsule (repro card version 2) as repro/card.json, with
+                        the bytes coperceive repro export --capsule writes. Needs the job spec
+                        beside the run's job script under PREDICTIONS/.slurm.
+  --checkpoint CHECKPOINT
+                        With --capsule: a copy of the checkpoint the run loaded, when it is not at
+                        the path the run recorded. Its md5 must equal the one the run recorded.
 ```
 
 ## `coperceive bundle open`
@@ -793,7 +807,8 @@ options:
   --force
   --perturb PERTURB  Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7,
                         or one JSON object (needed for per-agent faults; see the Perturbations
-                        page of the docs).
+                        page of the docs). Refused for a model whose manifest says that it reads
+                        nothing from the frames.
   --staging-seconds STAGING_SECONDS
                         The rsync wall time the Slurm job measured; recorded as timings.staging_s.
   --slurm  Emit the sbatch for this run under <out>/.slurm/ and print it; run
@@ -1187,7 +1202,7 @@ options:
 ```text
 usage: coperceive repro export [-h] [--out OUT] [--stdout] [--root ROOT] [--predictions PREDICTIONS]
        [--profile PROFILE] [--markdown MARKDOWN] [--time-limit TIME_LIMIT] [--gpus GPUS] [--memory
-       MEMORY] run_id
+       MEMORY] [--capsule] [--job-spec JOB_SPEC] [--checkpoint CHECKPOINT] run_id
 
 positional arguments:
   run_id                Predictions run id, or the saved plan id.
@@ -1205,6 +1220,18 @@ options:
                         Scheduler time the job requested.
   --gpus GPUS  Scheduler GPU request, such as a GRES string.
   --memory MEMORY  Scheduler memory the job requested.
+  --capsule  Write a capsule (repro card version 2) instead: the run, the job spec
+                        planning wrote beside its job script, fingerprints of its boxes, scenes
+                        listing and checkpoint, and its pooled scores. Needs --root; the scheduler
+                        request comes from the job spec. Nothing is written when the capsule fails
+                        its own check.
+  --job-spec JOB_SPEC  With --capsule: the job spec, when it is not
+                        PREDICTIONS/.slurm/RUN_ID.job.json. The scenes listing is read from beside
+                        it.
+  --checkpoint CHECKPOINT
+                        With --capsule: a copy of the checkpoint file the run loaded, when it is
+                        not at the path the run recorded (a cluster job loads a copy in its
+                        scratch folder). Its md5 must equal the one the run recorded.
 ```
 
 ## `coperceive repro check`
@@ -1220,7 +1247,9 @@ options:
   -h, --help  show this help message and exit
   --run-dir RUN_DIR  Run directory. Recomputes the sha256 of predictions.jsonl.
   --predictions PREDICTIONS
-                        Predictions root. Compares embedded scores with each scene's metrics.json.
+                        Predictions root. Compares embedded scores with each scene's metrics.json,
+                        or a capsule's pooled summary with the scores built again from the run
+                        folder.
   --run-id RUN_ID  Run id under --predictions. Required when --predictions is set.
 ```
 
@@ -1630,10 +1659,10 @@ options:
 
 ```text
 usage: coperceive dataset [-h]
-       {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,download} ...
+       {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,download} ...
 
 positional arguments:
-  {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,download}
+  {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,download}
     catalog             Print dataset catalog as JSON.
     dry-run             Dry run dataset preset download.
     prepare             Prepare selected scenes into the cluster cache (CPU-only).
@@ -1644,6 +1673,7 @@ positional arguments:
     detect              Identify a raw cluster dataset's built-in adapter and split.
     index               List every scene of a raw cluster dataset (metadata only).
     stats               Write the statistics of a folder of prepared scenes as JSON.
+    diff                Compare statistics documents: tables and bin-by-bin differences.
     download            Download and convert dataset preset.
 
 options:
@@ -1780,8 +1810,30 @@ options:
   -h, --help  show this help message and exit
   --out OUT  Where to write the document. Default: ROOT/.coperceive-index/dataset-stats.json.
                  Needed when ROOT is one scene folder or cannot be written to.
-  --label LABEL  The name of these scenes in the document. Default: the adapter name the scenes
-                 record.
+  --label LABEL  The name of these scenes in the document and in reports. Default: the adapter
+                 name the scenes record.
+```
+
+## `coperceive dataset diff`
+
+```text
+usage: coperceive dataset diff [-h] [--html FILE] [--json FILE] STATS [STATS ...]
+
+Compare two or more documents written by `dataset stats`: side-by-side tables and bin-by-bin
+differences as JSON, and one self-contained HTML report (no script, nothing loaded from
+elsewhere). Pass --html, --json or both. It compares the scenes the documents were computed from,
+which may be a small sample of each dataset. Every document is checked first; one of another
+format version, or computed with other timing limits than the first, is refused. Reads only the
+documents, never a scene.
+
+positional arguments:
+  STATS        A statistics file, or a folder of scenes `dataset stats` was run on without --out.
+               Give two or more; the first is the reference.
+
+options:
+  -h, --help  show this help message and exit
+  --html FILE  Write the HTML report to FILE.
+  --json FILE  Write the comparison as JSON to FILE.
 ```
 
 ## `coperceive dataset download`

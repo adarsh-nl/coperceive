@@ -1,0 +1,542 @@
+# SPDX-License-Identifier: Apache-2.0
+"""``coperceive repro export --capsule``: a capsule (repro card version 2) of a finished run.
+
+A capsule is made from these files and nothing else: the run folder
+(``<predictions>/<run_id>``: ``run.json``, and for each scene ``boxes.parquet``,
+``metrics.json`` and ``matches.parquet``), the job spec that planning wrote beside the job
+script (``<predictions>/.slurm/<run_id>.job.json``) with the scenes listing beside it, the
+checkpoint file the run loaded, and what the version 1 exporter reads for the version 1
+fields (the scenes folder's ``dataset.json`` and the small files of the run folder, such as
+``environment.json``). The version 1 fields come from the version 1 exporter;
+the ``experiment`` and ``run`` blocks are filled from ``run.json`` through an allow list, so
+no field the format does not name is ever copied (``run.json`` also holds the compute
+node's name and absolute paths). The finished document passes the card check and the leak
+scan before anything is written, and the same files and the same coperceive always give
+the same document (the capsule records the exporter's version and commit).
+
+Files are fingerprinted by streaming them in chunks of 1 MiB, each with an upper bound on
+its size. No scene file is opened: the scenes are fingerprinted by the listing of the files
+the job staged, which planning wrote, never by their bytes.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import cast
+
+from coperceive.errors import CoperceiveError
+from coperceive.evaluation.evaluate import METRICS_FILE, read_metrics
+from coperceive.evaluation.predictions import RunMeta, read_run_meta
+from coperceive.evaluation.predictions import predictions_root as default_predictions_root
+from coperceive.evaluation.report import LEGACY_LABEL, config_protocol_label
+from coperceive.repro.capsule import canonical_json, card_id, experiment_id, scene_ids_sha256
+from coperceive.repro.experiment import JobSpec
+from coperceive.repro.export import ExportRequest, check_card, export_card
+from coperceive.repro.schema import CAPSULE_VERSION, ReproError, fits
+from coperceive.repro.summary import build_summary
+
+#: The largest file each fingerprint reads. A larger file is refused, never read in part.
+BOXES_LIMIT = 2 << 30
+CHECKPOINT_LIMIT = 64 << 30
+LISTING_LIMIT = 64 << 20
+JOB_SPEC_LIMIT = 1 << 20
+SLURM_FOLDER = ".slurm"
+_CHUNK = 1 << 20
+_UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_HEX32 = re.compile(r"[a-f0-9]{32}")
+_HEX40 = re.compile(r"[a-f0-9]{40}")
+_HEX64 = re.compile(r"[a-f0-9]{64}")
+_JOB_ID = re.compile(r"[0-9]{1,18}")
+_TIMINGS = ("staging_s", "conversion_s", "inference_s", "per_sample_s", "wall_s")
+_STATUSES = ("complete", "partial", "failed")
+_NO_SPEC = (
+    "A capsule needs the job spec that coperceive model run --slurm writes beside the job "
+    "script. Pass --job-spec if it lies elsewhere. A run without one (a run on this machine, "
+    "or one planned before job specs existed) can be exported as a version 1 card: leave "
+    "out --capsule."
+)
+
+
+@dataclass(frozen=True)
+class CapsuleRequest:
+    """What ``repro export --capsule`` was given. ``job_spec`` defaults to the file beside
+    the job script; ``checkpoint`` to the path the run recorded."""
+
+    run_id: str
+    scenes_root: Path
+    predictions_root: Path | None = None
+    job_spec: Path | None = None
+    checkpoint: Path | None = None
+
+
+@dataclass(frozen=True)
+class FileDigest:
+    sha256: str
+    md5: str
+    size: int
+
+
+def digest_file(path: Path, limit: int, what: str, remedy: str) -> FileDigest:
+    """The sha256 and md5 of one regular file, read in chunks of 1 MiB.
+
+    A missing file, a folder, or a file over ``limit`` bytes is a ``ReproError`` that says
+    what was looked for and ``remedy``; nothing more than ``limit`` bytes is ever read.
+    """
+    if not path.exists():
+        raise ReproError(f"{what} is not at {path}. {remedy}")
+    if not path.is_file():
+        raise ReproError(f"{what} at {path} is not a regular file. {remedy}")
+    sha256 = hashlib.sha256()
+    md5 = hashlib.md5(usedforsecurity=False)
+    size = 0
+    try:
+        with path.open("rb") as handle:
+            if os.fstat(handle.fileno()).st_size > limit:
+                raise ReproError(f"{what} at {path} is over {limit} bytes. {remedy}")
+            while chunk := handle.read(_CHUNK):
+                size += len(chunk)
+                if size > limit:
+                    raise ReproError(f"{what} at {path} grew past {limit} bytes. {remedy}")
+                sha256.update(chunk)
+                md5.update(chunk)
+    except FileNotFoundError:
+        raise ReproError(f"{what} is not at {path}. {remedy}") from None
+    except OSError as error:
+        raise ReproError(f"{what} at {path} cannot be read ({error.strerror}). {remedy}") from None
+    return FileDigest(sha256=sha256.hexdigest(), md5=md5.hexdigest(), size=size)
+
+
+def box_digests(run_dir: Path) -> list[dict[str, object]]:
+    """``run.outputs.boxes``: for each scene folder of the run that has a ``boxes.parquet``,
+    in name order, the file's sha256 and its row count (read from the file's footer).
+
+    A scene with no detection has no boxes file and is left out. A scored scene whose
+    ``metrics.json`` counts predictions but whose boxes file is gone is refused: the capsule
+    would state scores for boxes it does not fingerprint."""
+    import pyarrow.parquet as pq
+
+    found: list[dict[str, object]] = []
+    for child in sorted(run_dir.iterdir(), key=lambda path: path.name):
+        path = child / "boxes.parquet"
+        if not child.is_dir():
+            continue
+        if not path.is_file():
+            _no_boxes(child, path)
+            continue
+        what = f"The boxes of scene {child.name}"
+        digest = digest_file(path, BOXES_LIMIT, what, "Run the model again for that scene.")
+        try:
+            rows = pq.read_metadata(path).num_rows
+        except Exception as error:  # pyarrow's error types are not in the stubs
+            raise ReproError(f"{what} at {path} cannot be read as Parquet ({error}).") from None
+        found.append({"scene_id": child.name, "sha256": digest.sha256, "rows": rows})
+    return found
+
+
+def _no_boxes(scene_dir: Path, path: Path) -> None:
+    """Refuse a scene folder without a boxes file whose ``metrics.json`` counts predictions."""
+    if not (scene_dir / METRICS_FILE).is_file():
+        return
+    try:
+        outputs = read_metrics(scene_dir).get("outputs")
+    except CoperceiveError as error:
+        raise ReproError(f"{error}. Score the run again with coperceive eval run.") from None
+    counted = 0
+    for item in cast(list[object], outputs) if isinstance(outputs, list) else []:
+        output = cast(dict[str, object], item) if isinstance(item, dict) else {}
+        totals = output.get("totals")
+        if isinstance(totals, dict):
+            value = cast(dict[str, object], totals).get("predictions")
+            counted += value if type(value) is int else 0
+    if counted > 0:
+        raise ReproError(
+            f"The boxes of scene {scene_dir.name} are not at {path}, but its {METRICS_FILE} "
+            f"counts {counted} predictions, so the capsule would state scores for boxes it "
+            "cannot fingerprint. Copy the scene's boxes.parquet back into the run folder, or "
+            "run the model again for that scene and score the run again."
+        )
+
+
+def export_capsule(request: CapsuleRequest) -> dict[str, object]:
+    """The capsule of ``request``'s run. Raises ``ReproError`` before anything is written
+    when an input is missing or the finished document fails the card check."""
+    store = default_predictions_root(request.scenes_root, request.predictions_root)
+    if store is None:
+        raise ReproError(
+            f"No predictions root under {request.scenes_root} (no predictions/<run>/run.json). "
+            "Pass --predictions if the runs live elsewhere."
+        )
+    try:
+        meta = read_run_meta(store, request.run_id)
+    except CoperceiveError as error:
+        raise ReproError(str(error)) from None
+    run_dir = store / meta.run_id
+    provenance = dict(meta.provenance or {})
+    if not provenance:
+        raise ReproError(
+            f"run.json of {meta.run_id} has no provenance, so the run was not made by "
+            "coperceive model run and has no job to describe. " + _NO_SPEC
+        )
+    spec_path = request.job_spec or store / SLURM_FOLDER / f"{meta.run_id}.job.json"
+    job = _job(spec_path, meta.run_id, provenance)
+    scored = _scored_metrics(run_dir)
+    unknown: list[str] = []
+    checkpoint = _checkpoint(provenance, request.checkpoint, unknown)
+    listing = _listing(spec_path.parent, meta.run_id, "scenes.txt")
+    _fill_bindings(job, checkpoint, listing, spec_path.parent, meta.run_id)
+    slurm = cast(dict[str, object], job["slurm"])
+    card = export_card(
+        ExportRequest(
+            run_id=meta.run_id,
+            scenes_root=request.scenes_root,
+            predictions_root=store,
+            created_utc=_created(meta, provenance, scored),
+            time_limit=cast(str, slurm["time"]),
+            gpus=cast("str | None", slurm["gres"]),
+            memory=f"{slurm['mem_gb']}G",
+        )
+    )
+    summary = build_summary(store, meta.run_id)
+    fault = provenance.get("perturbation")
+    fault = cast(dict[str, object], fault) if isinstance(fault, dict) else None
+    scene_ids = cast("list[str] | None", cast(dict[str, object], card["split"])["scene_ids"])
+    version_field = "experiment.model.plugin_version"
+    experiment: dict[str, object] = {
+        "dataset": {**cast(dict[str, object], card["dataset"]), "adapter": None},
+        "split": {
+            "name": cast(dict[str, object], card["split"])["name"],
+            "scene_count": None if scene_ids is None else len(scene_ids),
+            "scene_ids": scene_ids,
+            "scene_ids_sha256": None if scene_ids is None else scene_ids_sha256(scene_ids),
+            "listing_sha256": listing,
+        },
+        "model": {
+            "plugin": provenance.get("plugin"),
+            "plugin_version": _fitting(
+                provenance.get("plugin_version"), "label", unknown, version_field
+            ),
+            "key": provenance.get("model"),
+            "manifest_sha256": provenance.get("manifest_sha256"),
+            "code": None,
+        },
+        "checkpoint": checkpoint,
+        "config": {"base_sha256": None, "overrides": []},
+        "eval": _eval(scored),
+        "fault": fault,
+        "seeds": {"fault": _seed(fault), "model": None},
+    }
+    unknown.extend(
+        [
+            "experiment.dataset.adapter",
+            "experiment.config.base_sha256",
+            "experiment.seeds.model",
+            "run.code.coperceive_commit",
+        ]
+    )
+    experiment = {"id": experiment_id(experiment), **experiment}
+    known = {"resources.time", "resources.memory"}
+    known |= {f"checkpoint.{key}" for key, value in checkpoint.items() if value is not None}
+    if slurm["gres"] is not None:
+        known.add("resources.gpus")
+    previous = [
+        item
+        for item in cast(list[str], card["unknown"])
+        if item not in known and item.split(".")[0] != "perturbation"
+    ]
+    capsule: dict[str, object] = {
+        **card,
+        "schema_version": CAPSULE_VERSION,
+        "checkpoint": dict(checkpoint),
+        "metrics": card["metrics"] if summary is None else _scores_without_scenes(),
+        "perturbation": fault,
+        "experiment": experiment,
+        "run": _run(meta.run_id, provenance, box_digests(run_dir), unknown),
+        "job": job,
+        "results": {"summary": summary},
+    }
+    capsule["unknown"] = sorted({*previous, *unknown})
+    capsule["id"] = card_id(capsule)
+    problems = check_card(capsule)
+    if problems:
+        more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
+        raise ReproError(
+            f"The capsule was not written: {problems[0]}{more}. A capsule holds no path, host "
+            "or account name and must agree with its run. Change the value named here in the "
+            "run or in its job spec and export again, or leave out --capsule to export a "
+            "version 1 card, which leaves such values out."
+        )
+    return capsule
+
+
+def _job(path: Path, run_id: str, provenance: Mapping[str, object]) -> dict[str, object]:
+    """The job spec at ``path`` as the ``job`` block, after the schema and two checks that
+    tie it to the run: the same model and the same plugin manifest."""
+    if not path.is_file():
+        raise ReproError(f"No job spec for run {run_id} at {path}. {_NO_SPEC}")
+    if path.stat().st_size > JOB_SPEC_LIMIT:
+        raise ReproError(f"The job spec at {path} is over {JOB_SPEC_LIMIT} bytes. {_NO_SPEC}")
+    try:
+        loaded: object = json.loads(path.read_text(encoding="utf-8"))
+        job = JobSpec.from_json(loaded).to_json()
+    except (OSError, ValueError, ReproError) as error:
+        raise ReproError(
+            f"The job spec at {path} cannot be used ({error}). Plan the job again with "
+            "coperceive model run --slurm instead of editing the file."
+        ) from None
+    if job["model"] != provenance.get("model"):
+        raise ReproError(
+            f"The job spec at {path} plans model {job['model']}, but run {run_id} ran "
+            f"{provenance.get('model')}: it belongs to another plan. Pass --job-spec with the "
+            "job spec of this run."
+        )
+    bindings = cast(list[dict[str, object]], job["bindings"])
+    manifest = next((item for item in bindings if item["name"] == "manifest"), None)
+    recorded = provenance.get("manifest_sha256")
+    if manifest is not None and manifest["sha256"] not in (None, recorded):
+        raise ReproError(
+            f"The plugin manifest changed between planning and the run: the job spec at {path} "
+            f"hashed it as {manifest['sha256']}, run.json as {recorded}. A rerun of that job "
+            "would not run what this run ran, so no capsule is written."
+        )
+    return job
+
+
+def _checkpoint(
+    provenance: Mapping[str, object], override: Path | None, unknown: list[str]
+) -> dict[str, object]:
+    """The checkpoint block, from the bytes of the file the run loaded. The md5 and the size
+    the run recorded must be the file's, which shows the hashed bytes are the ones it loaded."""
+    record = provenance.get("checkpoint")
+    if not isinstance(record, dict):
+        if override is not None:
+            raise ReproError(
+                "run.json records no checkpoint for this run, so --checkpoint has nothing to "
+                "be compared with. Leave it out."
+            )
+        unknown.extend(f"checkpoint.{key}" for key in ("file_name", "sha256", "md5"))
+        return {"file_name": None, "sha256": None, "md5": None, "size_bytes": None}
+    recorded = cast(dict[str, object], record)
+    md5, size, where = recorded.get("md5"), recorded.get("size"), recorded.get("path")
+    if not isinstance(md5, str) or not _HEX32.fullmatch(md5) or not isinstance(where, str):
+        raise ReproError(
+            "run.json records the checkpoint without a path and an md5, so its bytes cannot be "
+            "shown to be the ones the run loaded. Run the model again with this coperceive."
+        )
+    remedy = (
+        "Pass --checkpoint with a copy of the file the run loaded (its md5 is "
+        f"{md5}). A job on a cluster loads its copy in the job's scratch folder, which is gone "
+        "after the job, so pass the file the job copied there."
+    )
+    path = override or Path(where)
+    digest = digest_file(path, CHECKPOINT_LIMIT, "The checkpoint the run loaded", remedy)
+    if digest.md5 != md5 or (type(size) is int and size != digest.size):
+        raise ReproError(
+            f"The checkpoint at {path} has md5 {digest.md5} and {digest.size} bytes, but the run "
+            f"recorded md5 {md5} and {size} bytes: it is not the file the run loaded. {remedy}"
+        )
+    name = Path(where).name
+    if not fits(name, "name"):
+        name = None
+        unknown.append("checkpoint.file_name")
+    return {"file_name": name, "sha256": digest.sha256, "md5": md5, "size_bytes": digest.size}
+
+
+def _listing(folder: Path, run_id: str, suffix: str) -> str:
+    """The sha256 of the listing of staged files that planning wrote beside the job script."""
+    path = folder / f"{run_id}.{suffix}"
+    remedy = (
+        "It is written beside the job script together with the job spec; copy the two "
+        "together and export again."
+    )
+    what = "The listing of the files the job staged"
+    return digest_file(path, LISTING_LIMIT, what, remedy).sha256
+
+
+def _fill_bindings(
+    job: dict[str, object],
+    checkpoint: Mapping[str, object],
+    listing: str,
+    folder: Path,
+    run_id: str,
+) -> None:
+    """Planning leaves the hash of the large inputs out. The capsule fills it from the run:
+    the scenes (and the raw files) by their listing, the staged checkpoint by its bytes."""
+    bindings = cast(list[dict[str, object]], job["bindings"])
+    named = {str(item["name"]): item for item in bindings}
+    if "scenes" in named:
+        named["scenes"]["sha256"] = listing
+    if "raw" in named and (folder / f"{run_id}.raw.txt").is_file():
+        named["raw"]["sha256"] = _listing(folder, run_id, "raw.txt")
+    staged = [
+        item
+        for item in bindings
+        if str(item["name"]).startswith("option-")
+        and item["kind"] == "file"
+        and item["file_name"] is not None
+        and item["file_name"] == checkpoint["file_name"]
+    ]
+    if len(staged) == 1:
+        staged[0]["sha256"] = checkpoint["sha256"]
+
+
+def _scored_metrics(run_dir: Path) -> list[dict[str, object]]:
+    """The ``metrics.json`` of every scored scene of the run, in scene name order."""
+    found: list[dict[str, object]] = []
+    for child in sorted(run_dir.iterdir(), key=lambda path: path.name):
+        if (child / METRICS_FILE).is_file():
+            try:
+                found.append(read_metrics(child))
+            except CoperceiveError as error:
+                remedy = "Score the run again with coperceive eval run."
+                raise ReproError(f"{error}. {remedy}") from None
+    return found
+
+
+def _created(
+    meta: RunMeta, provenance: Mapping[str, object], scored: list[dict[str, object]]
+) -> str:
+    """When the newest input of the capsule was written: the latest of the run's own times
+    and the scenes' scoring times. Two exports of one run therefore give the same file."""
+    times = [meta.created_utc, provenance.get("ended_utc")]
+    times.extend(metrics.get("created_utc") for metrics in scored)
+    written = [item for item in times if isinstance(item, str) and _UTC.fullmatch(item)]
+    if not written:
+        raise ReproError(
+            "Neither run.json nor a metrics.json of the run records when it was written "
+            "(as 2026-01-02T03:04:05Z), so the capsule has no time of its own. Run the model "
+            "again with this coperceive."
+        )
+    return max(written)
+
+
+def _eval(scored: list[dict[str, object]]) -> dict[str, object]:
+    """``experiment.eval``: the preset, the protocol and the config hash the scenes record."""
+    if not scored:
+        return {"preset": None, "protocol": None, "config_sha256": None}
+    presets = {canonical_json(metrics.get("preset")) for metrics in scored}
+    configs = {canonical_json(metrics.get("config")) for metrics in scored}
+    if len(presets) > 1 or len(configs) > 1:
+        raise ReproError(
+            "The scenes of the run were not all scored with one evaluation config and preset, "
+            "so the run is not one experiment. Score the run again over every scene with "
+            "coperceive eval run."
+        )
+    preset = scored[0].get("preset")
+    config = scored[0].get("config")
+    mapping = cast(dict[str, object], config) if isinstance(config, dict) else None
+    return {
+        "preset": preset if isinstance(preset, dict) else None,
+        "protocol": "legacy" if config_protocol_label(mapping) == LEGACY_LABEL else "default",
+        "config_sha256": hashlib.sha256(configs.pop().encode("utf-8")).hexdigest(),
+    }
+
+
+def _seed(fault: Mapping[str, object] | None) -> int | None:
+    seed = None if fault is None else fault.get("seed")
+    return seed if type(seed) is int else None
+
+
+def _scores_without_scenes() -> dict[str, object]:
+    """``metrics`` of a capsule with a summary: the per-scene files are left out."""
+    return {"source": "coperceive eval run", "authoritative": True}
+
+
+def _run(
+    run_id: str,
+    provenance: Mapping[str, object],
+    boxes: list[dict[str, object]],
+    unknown: list[str],
+) -> dict[str, object]:
+    """The ``run`` block, field by field from ``run.json``. A value that does not fit its
+    field is left out as ``null`` and listed in ``unknown``; nothing else is copied."""
+    status = provenance.get("status")
+    if status not in _STATUSES:
+        raise ReproError(
+            f"run.json records the status {status!r}, not one of {', '.join(_STATUSES)}. Run "
+            "the model again with this coperceive."
+        )
+    job_id = provenance.get("slurm_job_id")
+    job_id = job_id if isinstance(job_id, str) and _JOB_ID.fullmatch(job_id) else None
+    timings = provenance.get("timings")
+    timings = cast(dict[str, object], timings) if isinstance(timings, dict) else {}
+    completed = provenance.get("completed_scenes")
+    commit = provenance.get("git_commit")
+    return {
+        "run_id": run_id,
+        "status": status,
+        "started_utc": _fitting(provenance.get("started_utc"), "utc", unknown, "run.started_utc"),
+        "ended_utc": _fitting(provenance.get("ended_utc"), "utc", unknown, "run.ended_utc"),
+        "scheduler": {
+            "kind": "local" if job_id is None else "slurm",
+            "job_id": job_id,
+            "array_task_id": None,
+        },
+        "hardware": {"gpu": _fitting(provenance.get("gpu"), "label", unknown, "run.hardware.gpu")},
+        "code": {
+            "coperceive_commit": None,
+            "plugin_commit": commit
+            if isinstance(commit, str) and _HEX40.fullmatch(commit)
+            else None,
+        },
+        "counts": {
+            "scenes": len(cast(list[object], completed)) if isinstance(completed, list) else None,
+            "frames_run": _count(provenance.get("frames_run")),
+            "cache_hits": _count(provenance.get("cache_hits")),
+            "boxes_written": _count(provenance.get("boxes_written")),
+        },
+        "timings": {name: _seconds(timings.get(name)) for name in _TIMINGS},
+        "outputs": {"boxes": boxes},
+        "eval_noise": _fitting(provenance.get("eval_noise"), "label", unknown, "run.eval_noise"),
+        "trained_with_noise": _noise_rows(provenance, unknown),
+        # The model the plugin says it loaded from the checkpoint: a model key is only a
+        # label, so this is where a run under the wrong key shows.
+        "loaded_model": _fitting(
+            provenance.get("loaded_model"), "label", unknown, "run.loaded_model"
+        ),
+    }
+
+
+def _noise_rows(provenance: Mapping[str, object], unknown: list[str]) -> list[object] | None:
+    """``trained_with_noise`` as ``{name, value}`` rows, in the order the plugin reported."""
+    if "trained_with_noise" not in provenance:
+        unknown.append("run.trained_with_noise")
+        return None
+    reported = provenance["trained_with_noise"]
+    if reported is None:
+        return None
+    pairs = cast(dict[object, object], reported).items() if isinstance(reported, dict) else ()
+    rows = [{"name": key, "value": value} for key, value in pairs]
+    if not isinstance(reported, dict) or not all(fits(row, "row") for row in rows):
+        unknown.append("run.trained_with_noise")
+        return None
+    return cast(list[object], rows)
+
+
+def _fitting(value: object, kind: str, unknown: list[str], field: str) -> object:
+    """``value`` when it is text that fits the format's rule ``kind``, else ``None``, listed in
+    ``unknown`` under ``field``. ``utc`` is the time format of the card."""
+    if kind == "utc":
+        fitting = isinstance(value, str) and _UTC.fullmatch(value) is not None
+    else:
+        fitting = isinstance(value, str) and fits(value, kind)
+    if fitting:
+        return value
+    unknown.append(field)
+    return None
+
+
+def _count(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _seconds(value: object) -> float | int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if math.isfinite(value) and value >= 0 else None

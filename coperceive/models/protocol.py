@@ -70,6 +70,30 @@ class AgentRef:
 
 
 @dataclass(frozen=True)
+class RunFaults:
+    """``configure.faults``: present only when the run applies a fault spec to its frames.
+
+    ``format_version`` is the version of the spec (1 or 2). ``ego_agent_id`` is the agent
+    the parent never faults; a child with an ego of its own must refuse a different one.
+    """
+
+    format_version: int
+    ego_agent_id: str
+
+
+@dataclass(frozen=True)
+class FrameFaults:
+    """``frame.faults``: what the fault spec did to the agents whose pose the frame carries.
+
+    ``delay_us`` maps an agent id to the frame time minus the time of the sample that was
+    sent for it, in microseconds: 0 for the ego and for an agent that is not delayed.
+    """
+
+    format_version: int
+    delay_us: Mapping[str, int]
+
+
+@dataclass(frozen=True)
 class Configure:
     model: str
     scene_id: str
@@ -83,6 +107,8 @@ class Configure:
     device: str
     sensors: tuple[SensorJson, ...]
     samples: tuple[int, ...]
+    # Sent only to a model that declares frame inputs, and only for a faulted run.
+    faults: RunFaults | None = None
 
 
 @dataclass(frozen=True)
@@ -129,6 +155,8 @@ class Frame:
     poses: Mapping[str, PoseJson]
     images: tuple[ImageInput, ...]
     points: tuple[PointsInput, ...]
+    # Sent only to a model that declares frame inputs, and only for a faulted run.
+    faults: FrameFaults | None = None
 
 
 @dataclass(frozen=True)
@@ -237,6 +265,11 @@ def _fields(message: Message) -> dict[str, object]:
             out["raw_root"] = message.raw_root
         if message.artifacts:
             out["artifacts"] = {k: dict(v) for k, v in message.artifacts.items()}
+        if message.faults is not None:
+            out["faults"] = {
+                "format_version": message.faults.format_version,
+                "ego_agent_id": message.faults.ego_agent_id,
+            }
         return out
     if isinstance(message, Configured):
         out_c: dict[str, object] = {"scene_id": message.scene_id}
@@ -251,7 +284,7 @@ def _fields(message: Message) -> dict[str, object]:
             out_c["loaded_model"] = message.loaded_model
         return out_c
     if isinstance(message, Frame):
-        return {
+        out_f: dict[str, object] = {
             "id": message.id,
             "scene_id": message.scene_id,
             "time_us": message.time_us,
@@ -271,6 +304,15 @@ def _fields(message: Message) -> dict[str, object]:
                 for p in message.points
             ],
         }
+        if message.faults is not None:  # a frame without faults is encoded as it always was
+            out_f["faults"] = {
+                "format_version": message.faults.format_version,
+                "agents": {
+                    agent_id: {"delay_us": delay}
+                    for agent_id, delay in message.faults.delay_us.items()
+                },
+            }
+        return out_f
     if isinstance(message, Result):
         return {
             "id": message.id,
@@ -495,7 +537,39 @@ def _configure(node: _Obj) -> Configure:
         device=node.str("device"),
         sensors=tuple(dict(sensor.payload) for sensor in node.objs("sensors")),
         samples=node.ints("samples"),
+        faults=_run_faults(node.obj("faults", optional=True)),
     )
+
+
+def _fault_version(node: _Obj) -> int:
+    version = node.int("format_version")
+    if version < 1:
+        raise ProtocolError(f"{node.at('format_version')}: expected 1 or more")
+    return version
+
+
+def _run_faults(node: _Obj | None) -> RunFaults | None:
+    if node is None:
+        return None
+    ego = node.str("ego_agent_id")
+    if ego == "":
+        raise ProtocolError(f"{node.at('ego_agent_id')}: expected an agent id")
+    return RunFaults(format_version=_fault_version(node), ego_agent_id=ego)
+
+
+def _frame_faults(node: _Obj | None) -> FrameFaults | None:
+    if node is None:
+        return None
+    agents = node.obj("agents")
+    assert agents is not None
+    delays: dict[str, int] = {}
+    for agent_id in agents.payload:
+        entry = agents.obj(agent_id)
+        assert entry is not None
+        delays[agent_id] = entry.int("delay_us")
+        if delays[agent_id] < 0:
+            raise ProtocolError(f"{entry.at('delay_us')}: expected 0 or more microseconds")
+    return FrameFaults(format_version=_fault_version(node), delay_us=delays)
 
 
 def _configured(node: _Obj) -> Configured:
@@ -574,6 +648,7 @@ def _frame(node: _Obj) -> Frame:
         poses=poses,
         images=images,
         points=tuple(points),
+        faults=_frame_faults(node.obj("faults", optional=True)),
     )
 
 
@@ -697,6 +772,7 @@ __all__ = [
     "Configured",
     "Error",
     "Frame",
+    "FrameFaults",
     "Hello",
     "ImageInput",
     "LineReader",
@@ -706,6 +782,7 @@ __all__ = [
     "Progress",
     "ProtocolError",
     "Result",
+    "RunFaults",
     "decode",
     "encode",
     "rows_to_boxes",

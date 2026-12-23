@@ -4,6 +4,12 @@
 
 Drives the built desktop app (macOS .app or Linux binary) via the loopback
 controller (/eval, /state, /close-window, /quit) and runtime-gated test seams.
+
+Note on /eval: because the desktop CSP omits 'unsafe-eval', the controller's
+build_eval_wrapper interpolates scripts as a single JavaScript expression
+inside `await (<script>)`. Every script passed to `/eval` (via `eval_js` or
+`eval_retry`) must be a single JavaScript expression — wrap multi-statement
+scripts in an IIFE such as `(() => { ... })()`.
 """
 
 from __future__ import annotations
@@ -291,6 +297,45 @@ class ControllerClient:
             self._post_json("/close-window", {}, timeout_s=5.0)
         except Exception:
             pass
+
+    def get_viewer_state(self, timeout_s: float = 5.0) -> tuple[bool, bool]:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/viewer-state",
+            headers={"Authorization": f"Bearer {self.secret}"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            parsed: object = json.loads(resp.read().decode("utf-8"))
+        data = _as_dict(parsed)
+        return bool(data.get("viewer_open")), bool(data.get("server_running"))
+
+    def wait_for_viewer_closed(
+        self,
+        timeout_s: float = 10.0,
+        interval_s: float = 0.1,
+    ) -> None:
+        """Poll GET /viewer-state until the viewer window is closed and its server stopped."""
+        deadline = time.monotonic() + timeout_s
+        viewer_open: bool | None = None
+        server_running: bool | None = None
+        last_err: Exception | None = None
+        while time.monotonic() < deadline:
+            try:
+                viewer_open, server_running = self.get_viewer_state(timeout_s=5.0)
+                last_err = None
+                if not viewer_open and not server_running:
+                    return
+            except Exception as exc:
+                last_err = exc
+            time.sleep(interval_s)
+        detail = (
+            f"viewer_open={viewer_open}, server_running={server_running}"
+            if last_err is None
+            else f"last_error={type(last_err).__name__}: {last_err}"
+        )
+        raise RuntimeError(
+            f"Timed out after {timeout_s:.1f}s waiting for viewer window to close "
+            f"and sidecar server to stop ({detail})"
+        )
 
     def quit_app(self) -> bool:
         try:
@@ -1298,9 +1343,9 @@ def run_playback_requirement_c(ctrl: ControllerClient) -> None:
         print(f"E2E_NOTE step=2-stop-playback {type(exc).__name__}: {exc}", flush=True)
     try:
         ctrl.eval_js(
-            "if (window.__RECORD_INTERVAL__) { "
+            "(() => { if (window.__RECORD_INTERVAL__) { "
             "clearInterval(window.__RECORD_INTERVAL__); "
-            "window.__RECORD_INTERVAL__ = null; }",
+            "window.__RECORD_INTERVAL__ = null; } })()",
             timeout=15,
         )
     except Exception as exc:
@@ -2501,7 +2546,7 @@ def step_5_close_viewer(ctx: E2EContext) -> None:
     assert ctx.current_ctrl is not None and ctx.proc is not None
     ctx.adapter.pre_close_viewer_gesture()
     ctx.current_ctrl.close_viewer_window()
-    time.sleep(2.0)
+    ctx.current_ctrl.wait_for_viewer_closed()
     if ctx.proc.poll() is not None:
         print("Error: Closing viewer window killed the application process!", file=sys.stderr)
         raise SystemExit(14)
@@ -2927,6 +2972,23 @@ def step_5d_update_banner(ctx: E2EContext) -> None:
         print("Error: Install quit the app", file=sys.stderr)
         raise SystemExit(17)
 
+    csp_violations = ctrl.eval_js(
+        "Array.isArray(window.__COPERCEIVE_CSP_VIOLATIONS__) "
+        "? window.__COPERCEIVE_CSP_VIOLATIONS__ : null",
+        timeout=15,
+        window="main",
+    )
+    assert isinstance(csp_violations, list), (
+        "Expected CSP violation recorder array on main window after step 5d, "
+        f"got {csp_violations!r}"
+    )
+    csp_list = cast(list[object], csp_violations)
+    assert len(csp_list) == 0, (
+        f"Expected 0 CSP violations on main window after update-banner/What's-new step, "
+        f"got {len(csp_list)}: {csp_list!r}"
+    )
+    print(f"CSP_CHECK: os={ctx.adapter.os_name} window=main after=step_5d violations=0", flush=True)
+
 
 def step_5e_download_pause_resume_cancel(ctx: E2EContext) -> None:
     print("", flush=True)
@@ -2934,7 +2996,7 @@ def step_5e_download_pause_resume_cancel(ctx: E2EContext) -> None:
     ctrl = ctx.current_ctrl
     assert ctrl is not None
     ctrl.close_viewer_window()
-    time.sleep(1.5)
+    ctrl.wait_for_viewer_closed()
 
     def body_text() -> str:
         return str(ctrl.eval_js("document.body.innerText", timeout=15) or "")
@@ -3213,14 +3275,27 @@ def step_5f_move_library(ctx: E2EContext) -> None:
         flush=True,
     )
 
-    ctx.launch("move", failure_exit_code=20)
+    # Exercise a slow viewer close (2000 ms > the old 1.5 s fixed sleep) so
+    # CI proves wait_for_viewer_closed() waits for viewer + sidecar teardown
+    # instead of racing /eval against the closing viewer window (L4).
+    ctx.launch(
+        "move",
+        env_overrides={"COPERCEIVE_TEST_VIEWER_CLOSE_DELAY_MS": "2000"},
+        failure_exit_code=20,
+    )
     assert ctx.current_ctrl is not None
     ctrl = ctx.current_ctrl
-    time.sleep(1.0)
     ctrl.close_viewer_window()
-    time.sleep(1.5)
+    ctrl.wait_for_viewer_closed()
 
     ctx.mock_dialog_file.write_text(f"{lib_b}\n", encoding="utf-8")
+    ctrl.wait_for(
+        "Library tab on Connect window",
+        "!!Array.from(document.querySelectorAll('nav button'))"
+        ".find((item) => (item.textContent || '').trim() === 'Library')",
+        seconds=15.0,
+        window="main",
+    )
     ctrl.click_button("Library")
     ctrl.wait_for(
         "Library screen with the seeded temp library",
@@ -3303,7 +3378,7 @@ def step_5f_move_library(ctx: E2EContext) -> None:
     info = ctx.launch("settle", failure_exit_code=22)
     assert info is not None and ctx.current_ctrl is not None
     ctx.current_ctrl.close_viewer_window()
-    time.sleep(1.5)
+    ctx.current_ctrl.wait_for_viewer_closed()
     print(
         f"Step 5f settle: relaunched from the restored state.json without COPERCEIVE_UPDATE_URL; "
         f"/eval port={info.ctrl_port}.",
@@ -3319,7 +3394,7 @@ def step_5g_library_validation_cache(ctx: E2EContext) -> None:
     ctrl = ctx.current_ctrl
     assert ctrl is not None
     ctrl.close_viewer_window()
-    time.sleep(1.5)
+    ctrl.wait_for_viewer_closed()
 
     deadline = time.monotonic() + 20.0
     while time.monotonic() < deadline:
