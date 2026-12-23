@@ -328,7 +328,7 @@ jobs:
       - run: npm run build
         working-directory: site
       - name: E2E and A11y tests
-        run: pytest tests/test_landing_page.py -v
+        run: pytest tests/test_landing_page.py tests/test_site_quality_gates.py -v
         env:
           COPERCEIVE_E2E_REQUIRED: "1"
           COPERCEIVE_E2E_SHOTS: /tmp/landing-artifacts
@@ -336,6 +336,10 @@ jobs:
         run: |
           mkdir -p /tmp/landing-artifacts
           python scripts/site/measure_and_record.py
+        env:
+          COPERCEIVE_ARTIFACT_DIR: /tmp/landing-artifacts
+      - name: Lighthouse quality gates
+        run: python scripts/site/run_lighthouse.py --enforce-gates site/dist
         env:
           COPERCEIVE_ARTIFACT_DIR: /tmp/landing-artifacts
       - name: Stage and scan landing page media
