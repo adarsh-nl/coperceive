@@ -19,6 +19,25 @@ fi
 
 echo "Using coperceive-desktop binary: ${APP_EXE}"
 
+# Shared links: for an installed package, the desktop starts this app for coperceive://
+# links only when its desktop entry names the scheme, and hands the link over only when the
+# entry's Exec line has the %u or %U field code (docs/guides/links.md). A binary from the
+# build folder and an AppImage have no installed entry, so there is nothing to check.
+case "${APP_EXE}" in
+    /usr/bin/*)
+        ENTRY="$(grep -ls "x-scheme-handler/coperceive" /usr/share/applications/*.desktop | head -n 1 || true)"
+        if [ -z "${ENTRY}" ]; then
+            echo "Error: no desktop entry in /usr/share/applications handles x-scheme-handler/coperceive" >&2
+            exit 3
+        fi
+        if ! grep -Eq '^Exec=.*%[uU]( |$)' "${ENTRY}"; then
+            echo "Error: ${ENTRY} names coperceive:// links but its Exec line passes no link (no %u or %U): $(grep '^Exec=' "${ENTRY}" || true)" >&2
+            exit 3
+        fi
+        echo "${ENTRY} handles coperceive:// links and passes them to the app"
+        ;;
+esac
+
 # AppImage mode: launch the .AppImage itself, as a user does. Its runtime mounts the image
 # and runs AppRun, whose linuxdeploy wrapper (AppRun.wrapped) exports PYTHONHOME/PYTHONPATH;
 # the bundled Python is the one inside the image, never an installed package's.

@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Evaluation view data for the in-app viewer (``docs/spec/predictions.md`` §HTTP).
 
-The three bodies the page fetches — the runs of a scene, the match rows at one
-sample and the per-sample series — built from ``run.json``, ``matches.parquet``
-and ``metrics.json`` under a predictions root. This module does not import a
-web framework; ``coperceive.app.server`` maps :class:`EvalViewError` to an HTTP
-status. Every directory goes through the confine check of
+Four bodies. Three are the ones the page fetches — the runs of a scene, the match
+rows at one sample and the per-sample series — built from ``run.json``,
+``matches.parquet`` and ``metrics.json`` under a predictions root. The fourth is
+the box comparison of two runs on a scene, built from their stored outcomes by
+:mod:`coperceive.evaluation.box_comparison`; the page does not fetch it yet.
+This module does not import a web framework; ``coperceive.app.server`` maps
+:class:`EvalViewError` to an HTTP status. Every directory goes through the confine check of
 :func:`coperceive.evaluation.evaluate.scene_output_dir` after the ``run_id`` and
 ``scene_id`` pass the scene-id rule, and every file a reader opens is resolved
 under it (:func:`coperceive.evaluation.evaluate.scene_file`). A ``run_id`` or
@@ -24,6 +26,7 @@ from pathlib import Path
 from typing import cast
 
 from coperceive.errors import CoperceiveError
+from coperceive.evaluation.box_comparison import build_box_comparison
 from coperceive.evaluation.evaluate import (
     MATCHES_FILE,
     METRICS_FILE,
@@ -124,6 +127,18 @@ def series(root: Path, run_id: str, scene_id: str, *, compare: str | None) -> di
     body = _series(root, run_id, scene_id)
     body["compare"] = _series(root, compare, scene_id) if compare is not None else None
     return body
+
+
+def box_comparison(root: Path, scene_id: str, run_id: str, compare: str) -> dict[str, object]:
+    """The ``/box-comparison`` body: ``run_id`` (side ``a``) against ``compare`` (side ``b``).
+
+    Both ids pass the name rule and both runs must have evaluated the scene (400 and 404,
+    as for the frame rows) before the document is built from their stored outcomes. Two
+    runs ``eval compare`` would refuse are refused with its sentence, as a 400.
+    """
+    _evaluated_dir(root, run_id, scene_id)
+    _evaluated_dir(root, compare, scene_id)
+    return build_box_comparison(root, scene_id, run_id, compare)
 
 
 # --- cache ------------------------------------------------------------------------
