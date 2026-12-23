@@ -13,4 +13,4 @@ Short task pages. Each one links to the longer note that already lived in the re
 - [Search scenes](search-scenes.md)
 - [Share a place with a link](links.md)
 - [Annotation patches](annotation-patches.md)
-- [Dataset statistics](compare-datasets.md)
+- [Compare datasets](compare-datasets.md)

@@ -1509,10 +1509,10 @@ options:
 
 ```text
 usage: coperceive dataset [-h]
-       {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,download} ...
+       {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,download} ...
 
 positional arguments:
-  {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,download}
+  {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,download}
     catalog             Print dataset catalog as JSON.
     dry-run             Dry run dataset preset download.
     prepare             Prepare selected scenes into the cluster cache (CPU-only).
@@ -1523,6 +1523,7 @@ positional arguments:
     detect              Identify a raw cluster dataset's built-in adapter and split.
     index               List every scene of a raw cluster dataset (metadata only).
     stats               Write the statistics of a folder of prepared scenes as JSON.
+    diff                Compare statistics documents: tables and bin-by-bin differences.
     download            Download and convert dataset preset.
 
 options:
@@ -1659,8 +1660,30 @@ options:
   -h, --help  show this help message and exit
   --out OUT  Where to write the document. Default: ROOT/.coperceive-index/dataset-stats.json.
                  Needed when ROOT is one scene folder or cannot be written to.
-  --label LABEL  The name of these scenes in the document. Default: the adapter name the scenes
-                 record.
+  --label LABEL  The name of these scenes in the document and in reports. Default: the adapter
+                 name the scenes record.
+```
+
+## `coperceive dataset diff`
+
+```text
+usage: coperceive dataset diff [-h] [--html FILE] [--json FILE] STATS [STATS ...]
+
+Compare two or more documents written by `dataset stats`: side-by-side tables and bin-by-bin
+differences as JSON, and one self-contained HTML report (no script, nothing loaded from
+elsewhere). Pass --html, --json or both. It compares the scenes the documents were computed from,
+which may be a small sample of each dataset. Every document is checked first; one of another
+format version, or computed with other timing limits than the first, is refused. Reads only the
+documents, never a scene.
+
+positional arguments:
+  STATS        A statistics file, or a folder of scenes `dataset stats` was run on without --out.
+               Give two or more; the first is the reference.
+
+options:
+  -h, --help  show this help message and exit
+  --html FILE  Write the HTML report to FILE.
+  --json FILE  Write the comparison as JSON to FILE.
 ```
 
 ## `coperceive dataset download`
