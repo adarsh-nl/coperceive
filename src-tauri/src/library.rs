@@ -989,7 +989,7 @@ mod tests {
 
     #[test]
     fn scene_search_run_says_so_when_the_command_cannot_start() {
-        let mut command = std::process::Command::new("/nonexistent/coperceive-no-such-program");
+        let mut command = crate::platform::console_command("/nonexistent/coperceive-no-such-program");
         let limit = std::time::Duration::from_secs(10);
         let error = scene_search_run(&mut command, limit).unwrap_err();
         assert!(
@@ -1010,7 +1010,7 @@ mod tests {
         let pid_file = dir.join("pid");
         // A stand-in for a command that hangs: it writes its process id, then sleeps as that
         // same process for ten minutes.
-        let mut command = std::process::Command::new("/bin/sh");
+        let mut command = crate::platform::console_command("/bin/sh");
         command
             .args(["-c", "echo $$ > \"$1\"; exec sleep 600", "sh"])
             .arg(&pid_file);
@@ -1049,7 +1049,7 @@ mod tests {
     #[cfg(unix)]
     fn run_with_time_limit_returns_what_an_ended_command_printed() {
         // 4 MiB of output, far past a pipe's buffer, then a message and a failing exit.
-        let mut command = std::process::Command::new("/bin/sh");
+        let mut command = crate::platform::console_command("/bin/sh");
         command.args([
             "-c",
             "head -c 4194304 /dev/zero; printf 'broken\\n' >&2; exit 3",
@@ -1060,7 +1060,7 @@ mod tests {
         assert_eq!(output.stdout.len(), 4 * 1024 * 1024);
         assert_eq!(output.stderr, b"broken\n");
 
-        let mut command = std::process::Command::new("/bin/sh");
+        let mut command = crate::platform::console_command("/bin/sh");
         command.args(["-c", "printf '%s' '{\"index\": {\"state\": \"missing\"}}'"]);
         let answer = scene_search_run(&mut command, limit).unwrap();
         assert_eq!(answer["index"]["state"], "missing");
