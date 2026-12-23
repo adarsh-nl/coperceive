@@ -192,8 +192,7 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
         "--exit-on-stdin-eof",
         action="store_true",
         default=False,
-        help="Exit the server as soon as stdin reaches EOF (used by the desktop app so the "
-        "sidecar terminates if the parent app crashes or is hard-killed).",
+        help=argparse.SUPPRESS,
     )
     serve.add_argument("--root", required=True, help="Directory the server is allowed to touch.")
     serve.add_argument(

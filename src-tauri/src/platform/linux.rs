@@ -105,27 +105,20 @@ pub fn resume_process(pid: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// No-op on Linux: parent-death teardown is enforced by `PR_SET_PDEATHSIG`.
+/// No-op on Linux: parent-death teardown is enforced by the process-lifetime stdin pipe EOF watchdog.
 #[derive(Debug)]
 pub struct SidecarJobGuard;
 
-/// Configures the sidecar `Command` so Linux delivers `SIGTERM` to the child
-/// immediately if the parent desktop process dies for any reason (including `SIGKILL`).
-/// Also checks `getppid() != parent_pid` right after `prctl` to close the fork-to-prctl race.
+/// Configures the sidecar `Command` on Linux to watch stdin for EOF.
+///
+/// Linux's `PR_SET_PDEATHSIG` fires when the *spawning thread* exits, which kills the
+/// sidecar prematurely when spawned from a short-lived Tokio/worker thread. Holding
+/// `child.stdin` open inside `SidecarSession` is strictly process-lifetime: the kernel
+/// closes the pipe write end only when the entire desktop process exits (including
+/// `SIGKILL`) or `SidecarSession` is dropped, causing the sidecar watchdog to exit within < 1 s.
 pub fn configure_sidecar_parent_death(cmd: &mut std::process::Command) {
-    use std::os::unix::process::CommandExt;
-    let parent_pid = unsafe { libc::getpid() };
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::getppid() != parent_pid {
-                libc::_exit(0);
-            }
-            Ok(())
-        });
-    }
+    cmd.arg("--exit-on-stdin-eof");
+    cmd.stdin(std::process::Stdio::piped());
 }
 
 pub fn attach_sidecar_to_job(_child: &std::process::Child) -> std::io::Result<SidecarJobGuard> {
@@ -303,9 +296,16 @@ mod process_start_tests {
 
     #[test]
     fn configure_sidecar_parent_death_spawns_and_exits_cleanly() {
-        let mut cmd = std::process::Command::new("/bin/true");
+        let mut cmd = std::process::Command::new("/bin/echo");
         configure_sidecar_parent_death(&mut cmd);
-        let status = cmd.status().expect("spawn /bin/true with PR_SET_PDEATHSIG");
-        assert!(status.success(), "child with PR_SET_PDEATHSIG failed: {status}");
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.contains(&"--exit-on-stdin-eof".to_string()));
+        let mut child = cmd
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn /bin/echo with piped stdin");
+        drop(child.stdin.take());
+        let status = child.wait().expect("wait for child");
+        assert!(status.success(), "child failed: {status}");
     }
 }
