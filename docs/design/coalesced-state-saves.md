@@ -37,20 +37,21 @@ PR #284 showed the desktop event loop blocking on `state::save_state` during win
 ## Design
 
 1. **Single `StateWriter` off the event loop (`src-tauri/src/state.rs`):**
-   - Dedicated background thread `state-writer` fed by a shared `Mutex<WriterState>` + `Condvar`.
-   - `request_save(state)` (fire-and-forget): stores `pending = Some(state)` and notifies the worker. Never blocks the event loop.
-   - Worker coalesces writes to at most one write per **500 ms** (`COALESCE_INTERVAL`), always writing the latest `pending` snapshot.
-   - `save_state_checked(state, timeout)` (for error-returning Tauri commands): attaches a one-shot `mpsc::SyncSender<Result<(), String>>`, wakes the worker for immediate flush, and waits up to 2 s off-event-loop.
-   - `flush_on_exit(timeout)` (called on every quit path): wakes the worker for an immediate flush and waits up to **2 s**; logs `[state] flush on exit timed out after 2s` if the timeout expires.
-   - Failed writes (e.g. read-only directory) are logged to `stderr` (`[state] save failed: ...`), never panic or spin-loop, and the next request retries normally.
-2. **Atomic write (`write_state_atomic`):**
-   - Write serialized JSON to a sibling temporary file in the same directory (`state.json.tmp.<pid>.<seq>`), `flush()` + `sync_all()`, then `fs::rename(&tmp, path)`.
-   - A test seam (`#[cfg(test)]` crash-before-rename hook) verifies that a crash between temp write and rename leaves the existing `state.json` intact (T4).
+   - Dedicated background thread `state-writer` fed by a shared `Mutex<WriterInner>` + `Condvar`.
+   - `mutate_state(f)` (fire-and-forget): mutates the canonical in-memory `AppPersistentState` under lock, clones the full updated snapshot into `pending` (so concurrent callers modifying different fields can never clobber each other), and notifies the worker. Never blocks the event loop.
+   - Worker coalesces writes to at most one write per **500 ms** (`COALESCE_INTERVAL`), always writing the latest full `pending` snapshot.
+   - `mutate_state_checked_async(f)` (for all 8 error-returning `#[tauri::command]` handlers, all converted to `async fn`): runs `state::mutate_state_checked(f)` inside `tauri::async_runtime::spawn_blocking`, waking the worker for an immediate write and waiting up to 2 s off the UI event loop.
+   - `flush_on_exit(timeout)` (called on all 3 quit paths): wakes the worker for an immediate flush and waits up to **2 s**; logs `[state] flush on exit timed out after ...` if the timeout expires.
+   - Failed writes or rename failures (e.g. read-only directory or Windows antivirus sharing violation) are logged to `stderr` (`[state] save failed: ...`), keep the pending snapshot for the next request/flush, and never panic or spin-loop.
+2. **Atomic write (`write_state_atomic_inner`) and stale temp cleanup:**
+   - Write serialized JSON to a sibling temporary file in the same directory (`state.json.tmp.<pid>.<seq>`), `flush()` + `sync_all()`, close the handle, then `fs::rename(&tmp, path)`. This also eliminates the torn-write risk from #328 (a second app instance per link on Windows and Linux).
+   - `cleanup_stale_temp_files` runs on `StateWriter` startup, removing leftover `state.json.tmp.*` regular files (never following symlinks).
+   - A test seam (`#[cfg(test)]` `set_crash_before_rename`) verifies that a crash between temp write and rename leaves the existing `state.json` intact and leaves 1 stale temp file that `cleanup_stale_temp_files` removes (T4).
 3. **Permissions at creation, not on every write:**
    - **Unix:** parent dir `0700`, temp file created with `OpenOptionsExt::mode(0o600)`.
-   - **Windows:** apply `platform::protect_file_current_user` once at first creation (or when `verify_file_current_user` reports incorrect ACL), tracking a per-writer `acl_verified: AtomicBool` so `icacls` runs at most once per app start during coalesced writes (T5). On Windows CI, T5 verifies `verify_file_current_user(path)` after atomic rename; if Windows `rename` drops the protected ACL, we will fall back to per-save `icacls` on Windows only and record the decision.
+   - **Windows:** apply `platform::protect_dir_current_user` (`icacls <dir> /inheritance:r /grant:r "<user>:(OI)(CI)(F)"`) once per app start on the state directory, so every fresh temp file created inside it inherits the current-user-only ACL and preserves it across `fs::rename` with zero per-write `icacls` calls. T5 verifies `verify_file_current_user(&state_path)` after ≥ 2 coalesced writes and asserts `icacls` ran at most once.
 4. **R1 enforcement:**
-   - Rename raw synchronous disk write to `save_state_to_path_sync` (internal/test-only); `main.rs` and `controller.rs` call only `StateWriter` (`request_save` / `save_state_checked`). A source-level guard test asserts zero direct `save_state_to_path_sync` calls in `main.rs` (especially inside `on_window_event`).
+   - Removed synchronous `state::save_state`; `main.rs` and `controller.rs` use `mutate_state` / `mutate_state_checked_async`. Rust guard test `r1_no_direct_synchronous_state_saves_in_main` asserts zero direct synchronous saves in `main.rs`, asserts `mutate_state_checked` is called only inside `mutate_state_checked_async` (`spawn_blocking`), and asserts all 3 quit paths call `flush_on_exit`.
 5. **R4 (unreadable state file on start):** `load_state_from_path` is unchanged — corrupt/unreadable state files log a warning and fall back to `AppPersistentState::default()`.
 
 ## Tests (T1–T6)

@@ -686,9 +686,10 @@ fn open_viewer_window(
             let _ = viewer_window.maximize();
         }
         if persistent.window_state.as_ref() != Some(ws) {
-            let mut updated_persistent = persistent.clone();
-            updated_persistent.window_state = Some(ws.clone());
-            let _ = state::save_state(&updated_persistent);
+            let ws_clone = ws.clone();
+            state::mutate_state(|p| {
+                p.window_state = Some(ws_clone);
+            });
         }
     } else {
         let scale = viewer_window.scale_factor().unwrap_or(1.0).max(0.1);
@@ -718,9 +719,9 @@ fn open_viewer_window(
             monitor: mon_name,
             scale_factor: Some(scale),
         };
-        let mut updated_persistent = persistent.clone();
-        updated_persistent.window_state = Some(initial_ws);
-        let _ = state::save_state(&updated_persistent);
+        state::mutate_state(|p| {
+            p.window_state = Some(initial_ws);
+        });
     }
 
     if let Some(main_window) = app.get_webview_window("main") {
@@ -832,18 +833,19 @@ async fn switch_data_root(
     // Update state.json with new root and prepend to recent_roots. A shared
     // bundle is not a library root and must not appear in Recent.
     if opened_bundle.is_none() {
-        let mut persistent = state::load_state();
-        let previous_recent = persistent.recent_roots.clone();
-        persistent.last_data_root = Some(new_path_str.clone());
-        persistent.last_scene_id = None;
-        persistent.last_sample_index = None;
-        persistent.last_timestamp_us = None;
-        persistent._legacy_timestamp_ns = None;
-        persistent.agent_visibility = None;
-        state::add_recent_root(&mut persistent, &new_path_str);
-        let _ = state::save_state(&persistent);
+        let (previous_recent, updated_recent) = state::mutate_state(|persistent| {
+            let previous_recent = persistent.recent_roots.clone();
+            persistent.last_data_root = Some(new_path_str.clone());
+            persistent.last_scene_id = None;
+            persistent.last_sample_index = None;
+            persistent.last_timestamp_us = None;
+            persistent._legacy_timestamp_ns = None;
+            persistent.agent_visibility = None;
+            state::add_recent_root(persistent, &new_path_str);
+            (previous_recent, persistent.recent_roots.clone())
+        });
 
-        schedule_app_menu_refresh(app, &previous_recent, &persistent.recent_roots);
+        schedule_app_menu_refresh(app, &previous_recent, &updated_recent);
     }
 
     // Update window title and notify viewer
@@ -1278,11 +1280,23 @@ fn run_updater_install(
     }
 }
 
+/// Runs a checked state mutation + bounded save off the UI event-loop thread.
+async fn mutate_state_checked_async<F, R>(f: F) -> Result<R, String>
+where
+    F: FnOnce(&mut state::AppPersistentState) -> Result<R, String> + Send + 'static,
+    R: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || state::mutate_state_checked(f))
+        .await
+        .map_err(|e| format!("State save task failed: {e}"))?
+}
+
 #[tauri::command]
-fn update_persistent_state(patch: serde_json::Value) -> Result<(), String> {
-    let mut persistent = state::load_state();
-    state::apply_state_patch(&mut persistent, &patch, state::StatePatchScope::Full)?;
-    state::save_state(&persistent)
+async fn update_persistent_state(patch: serde_json::Value) -> Result<(), String> {
+    mutate_state_checked_async(move |persistent| {
+        state::apply_state_patch(persistent, &patch, state::StatePatchScope::Full)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1445,14 +1459,15 @@ mod viewer_bridge {
     }
 
     #[tauri::command]
-    pub fn viewer_update_preferences(
+    pub async fn viewer_update_preferences(
         window: tauri::WebviewWindow,
         patch: serde_json::Value,
     ) -> Result<(), String> {
         ensure_viewer_window(&window)?;
-        let mut persistent = state::load_state();
-        state::apply_state_patch(&mut persistent, &patch, state::StatePatchScope::ViewerOnly)?;
-        state::save_state(&persistent)
+        super::mutate_state_checked_async(move |persistent| {
+            state::apply_state_patch(persistent, &patch, state::StatePatchScope::ViewerOnly)
+        })
+        .await
     }
 
     #[tauri::command]
@@ -1560,6 +1575,7 @@ fn start_desktop_controller(app_handle: tauri::AppHandle, app_state: Arc<AppStat
     }));
     let handle_quit = app_handle.clone();
     cfg.app_quitter = Some(Arc::new(move || {
+        state::flush_on_exit(state::EXIT_FLUSH_TIMEOUT);
         handle_quit.exit(0);
     }));
 
@@ -2007,20 +2023,21 @@ async fn start_local_session_inner(
 
     // Persist new root to state.json and update recent_roots
     {
-        let mut persistent = state::load_state();
-        let previous_recent = persistent.recent_roots.clone();
-        if !is_restore || persistent.last_data_root.as_deref() != Some(data_root.as_str()) {
-            persistent.last_scene_id = None;
-            persistent.last_sample_index = None;
-            persistent.last_timestamp_us = None;
-            persistent._legacy_timestamp_ns = None;
-            persistent.agent_visibility = None;
-        }
-        persistent.last_data_root = Some(data_root.clone());
-        state::add_recent_root(&mut persistent, &data_root);
-        let _ = state::save_state(&persistent);
+        let (previous_recent, updated_recent) = state::mutate_state(|persistent| {
+            let previous_recent = persistent.recent_roots.clone();
+            if !is_restore || persistent.last_data_root.as_deref() != Some(data_root.as_str()) {
+                persistent.last_scene_id = None;
+                persistent.last_sample_index = None;
+                persistent.last_timestamp_us = None;
+                persistent._legacy_timestamp_ns = None;
+                persistent.agent_visibility = None;
+            }
+            persistent.last_data_root = Some(data_root.clone());
+            state::add_recent_root(persistent, &data_root);
+            (previous_recent, persistent.recent_roots.clone())
+        });
 
-        schedule_app_menu_refresh(app, &previous_recent, &persistent.recent_roots);
+        schedule_app_menu_refresh(app, &previous_recent, &updated_recent);
     }
 
     let ctrl_port = state.ctrl_port.lock().ok().and_then(|p| *p).unwrap_or(0);
@@ -2086,16 +2103,16 @@ async fn start_local(
     start_fresh: Option<bool>,
 ) -> Result<SessionPayload, String> {
     if start_fresh.unwrap_or(false) {
-        let mut persistent = state::load_state();
-        persistent.last_scene_id = None;
-        persistent.last_sample_index = None;
-        persistent.last_timestamp_us = None;
-        persistent.agent_visibility = None;
-        persistent.layer_toggles = Some(state::LayerToggles::default());
-        persistent.selected_camera = None;
-        persistent.split_view = None;
-        persistent.panel_collapse = Some(state::PanelCollapseState::default());
-        let _ = state::save_state(&persistent);
+        state::mutate_state(|persistent| {
+            persistent.last_scene_id = None;
+            persistent.last_sample_index = None;
+            persistent.last_timestamp_us = None;
+            persistent.agent_visibility = None;
+            persistent.layer_toggles = Some(state::LayerToggles::default());
+            persistent.selected_camera = None;
+            persistent.split_view = None;
+            persistent.panel_collapse = Some(state::PanelCollapseState::default());
+        });
     }
     start_local_session(&app, state.inner(), data_root).await
 }
@@ -2240,23 +2257,26 @@ fn get_storage_info() -> Result<coperceive_desktop::library::StorageStats, Strin
 
 #[tauri::command]
 fn set_library_root(new_root: String) -> Result<coperceive_desktop::library::StorageStats, String> {
-    let mut p = state::load_state();
-    p.library_root = Some(new_root.clone());
-    let _ = state::save_state(&p);
+    let new_root_clone = new_root.clone();
+    state::mutate_state(|p| {
+        p.library_root = Some(new_root_clone);
+    });
     Ok(coperceive_desktop::library::get_storage_stats(Path::new(&new_root), true))
 }
 
 #[tauri::command]
 fn move_library_root(new_root: String) -> Result<coperceive_desktop::library::StorageStats, String> {
-    let mut p = state::load_state();
+    let p = state::load_state();
     let old_root = p
         .library_root
         .clone()
         .unwrap_or_else(|| state::default_library_root().to_string_lossy().into_owned());
     coperceive_desktop::library::move_library_scenes(Path::new(&old_root), Path::new(&new_root))
         .map_err(|e| format!("Failed to move library: {e}"))?;
-    p.library_root = Some(new_root.clone());
-    let _ = state::save_state(&p);
+    let new_root_clone = new_root.clone();
+    state::mutate_state(|p| {
+        p.library_root = Some(new_root_clone);
+    });
     Ok(coperceive_desktop::library::get_storage_stats(Path::new(&new_root), true))
 }
 
@@ -2592,10 +2612,12 @@ fn cancel_demo_scene() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn dismiss_welcome_card() -> Result<(), String> {
-    let mut p = state::load_state();
-    p.welcome_card_dismissed = true;
-    state::save_state(&p)
+async fn dismiss_welcome_card() -> Result<(), String> {
+    mutate_state_checked_async(|p| {
+        p.welcome_card_dismissed = true;
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2673,12 +2695,14 @@ fn start_dataset_job(
         .library_root
         .unwrap_or_else(|| state::default_library_root().to_string_lossy().into_owned());
     if !fake_job {
-        let mut persistent = state::load_state();
-        persistent.pending_download = Some(state::PendingDownload {
-            dataset_id: dataset_id.clone(),
-            preset_id: preset_id.clone(),
+        let dataset_id_clone = dataset_id.clone();
+        let preset_id_clone = preset_id.clone();
+        state::mutate_state(|persistent| {
+            persistent.pending_download = Some(state::PendingDownload {
+                dataset_id: dataset_id_clone,
+                preset_id: preset_id_clone,
+            });
         });
-        let _ = state::save_state(&persistent);
     }
     let mut command = if fake_job {
         // Test-only: the e2e pauses, resumes and cancels a real child process,
@@ -2729,9 +2753,9 @@ fn start_dataset_job(
                     let payload = serde_json::from_str::<serde_json::Value>(&line)
                         .unwrap_or_else(|_| serde_json::json!({"event": "log", "line": line}));
                     if payload.get("event").and_then(|value| value.as_str()) == Some("complete") {
-                        let mut persistent = state::load_state();
-                        persistent.pending_download = None;
-                        let _ = state::save_state(&persistent);
+                        state::mutate_state(|persistent| {
+                            persistent.pending_download = None;
+                        });
                     }
                     let _ = app_out.emit("dataset-progress", payload);
                 }
@@ -2812,10 +2836,12 @@ fn dataset_catalog(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-fn set_auto_download_updates(enabled: bool) -> Result<(), String> {
-    let mut persistent = state::load_state();
-    persistent.auto_download_updates = enabled;
-    state::save_state(&persistent)
+async fn set_auto_download_updates(enabled: bool) -> Result<(), String> {
+    mutate_state_checked_async(move |persistent| {
+        persistent.auto_download_updates = enabled;
+        Ok(())
+    })
+    .await
 }
 
 fn run_scene_validation(
@@ -2900,22 +2926,21 @@ fn remember_scene_validation(scene_path: &str, valid: bool, timing: SceneTiming)
     let Some(mtime) = coperceive_desktop::library::manifest_mtime_ms(Path::new(scene_path)) else {
         return;
     };
-    let mut persistent = state::load_state();
-    let cache = persistent
-        .validation_cache
-        .get_or_insert_with(std::collections::HashMap::new);
-    cache.insert(
-        scene_path.to_string(),
-        state::ValidationRecord {
-            valid,
-            manifest_mtime_ms: mtime,
-            frames: timing.frames,
-            time_range_us: timing.time_range_us,
-        },
-    );
-    if let Err(err) = state::save_state(&persistent) {
-        eprintln!("[validation] could not save the validation cache: {err}");
-    }
+    let scene_key = scene_path.to_string();
+    state::mutate_state(|persistent| {
+        let cache = persistent
+            .validation_cache
+            .get_or_insert_with(std::collections::HashMap::new);
+        cache.insert(
+            scene_key,
+            state::ValidationRecord {
+                valid,
+                manifest_mtime_ms: mtime,
+                frames: timing.frames,
+                time_range_us: timing.time_range_us,
+            },
+        );
+    });
 }
 
 /// Validate a scene in the background and remember the answer in `state.json`.
@@ -4065,21 +4090,26 @@ fn set_viewer_dataset_scenes(state: tauri::State<'_, Arc<AppState>>, dataset: se
 /// Remember the cluster dataset open in the HPC workspace (or forget it on
 /// Close), so the workspace reopens it after a restart.
 #[tauri::command]
-fn remember_cluster_dataset(profile_id: String, dataset: Option<serde_json::Value>) -> Result<(), String> {
-    let mut persistent = state::load_state();
-    match dataset {
-        Some(dataset) => {
-            persistent.last_cluster_datasets.insert(profile_id.clone(), dataset);
-            persistent.last_cluster_profile = Some(profile_id);
-        }
-        None => {
-            persistent.last_cluster_datasets.remove(&profile_id);
-            if persistent.last_cluster_profile.as_deref() == Some(profile_id.as_str()) {
-                persistent.last_cluster_profile = None;
+async fn remember_cluster_dataset(
+    profile_id: String,
+    dataset: Option<serde_json::Value>,
+) -> Result<(), String> {
+    mutate_state_checked_async(move |persistent| {
+        match dataset {
+            Some(dataset) => {
+                persistent.last_cluster_datasets.insert(profile_id.clone(), dataset);
+                persistent.last_cluster_profile = Some(profile_id);
+            }
+            None => {
+                persistent.last_cluster_datasets.remove(&profile_id);
+                if persistent.last_cluster_profile.as_deref() == Some(profile_id.as_str()) {
+                    persistent.last_cluster_profile = None;
+                }
             }
         }
-    }
-    state::save_state(&persistent)
+        Ok(())
+    })
+    .await
 }
 
 /// The dataset last open in the HPC workspace: `{ profile_id, dataset }`, or null.
@@ -4108,11 +4138,16 @@ fn get_plugin_python_setting(profile_id: String) -> Option<String> {
 /// Sets (or, with `path: null` or an empty path, clears) a server's default plugin
 /// interpreter. Plans already saved keep the interpreter they record.
 #[tauri::command]
-fn set_plugin_python_setting(profile_id: String, path: Option<String>) -> Result<Option<String>, String> {
-    let mut persistent = state::load_state();
-    persistent.set_plugin_python(&profile_id, path.as_deref())?;
-    state::save_state(&persistent).map_err(|error| format!("Could not save the setting: {error}"))?;
-    Ok(persistent.plugin_python(&profile_id))
+async fn set_plugin_python_setting(
+    profile_id: String,
+    path: Option<String>,
+) -> Result<Option<String>, String> {
+    mutate_state_checked_async(move |persistent| {
+        persistent.set_plugin_python(&profile_id, path.as_deref())?;
+        Ok(persistent.plugin_python(&profile_id))
+    })
+    .await
+    .map_err(|error| format!("Could not save the setting: {error}"))
 }
 
 /// Settings → Cluster datasets → "Camera images when preparing".
@@ -4124,14 +4159,16 @@ fn get_camera_images_setting(profile_id: Option<String>) -> state::CameraImagesS
 /// Changes only what the next prepare preview starts with; prepared scenes keep
 /// their mode. `mode: null` clears the per-profile (or app-wide) choice.
 #[tauri::command]
-fn set_camera_images_setting(
+async fn set_camera_images_setting(
     profile_id: Option<String>,
     mode: Option<String>,
 ) -> Result<state::CameraImagesSetting, String> {
-    let mut persistent = state::load_state();
-    persistent.set_camera_images(profile_id.as_deref(), mode.as_deref())?;
-    state::save_state(&persistent).map_err(|error| format!("Could not save the setting: {error}"))?;
-    Ok(persistent.camera_images(profile_id.as_deref()))
+    mutate_state_checked_async(move |persistent| {
+        persistent.set_camera_images(profile_id.as_deref(), mode.as_deref())?;
+        Ok(persistent.camera_images(profile_id.as_deref()))
+    })
+    .await
+    .map_err(|error| format!("Could not save the setting: {error}"))
 }
 
 /// Disk used by camera previews in a profile's cache; `remove` deletes only the
@@ -4188,12 +4225,21 @@ fn directory_bytes(dir: &Path) -> u64 {
 /// Settings → Cluster datasets → "Viewing cache": its cap, what it uses, and
 /// `clear` to empty it (sweeps and images only; they are fetched again).
 #[tauri::command]
-fn remote_view_cache(cap_bytes: Option<u64>, clear: Option<bool>) -> Result<serde_json::Value, String> {
-    let mut persistent = state::load_state();
-    if let Some(cap) = cap_bytes {
-        persistent.remote_view_cache_bytes = cap.max(state::MIN_REMOTE_VIEW_CACHE_BYTES);
-        state::save_state(&persistent).map_err(|error| format!("Could not save the setting: {error}"))?;
-    }
+async fn remote_view_cache(
+    cap_bytes: Option<u64>,
+    clear: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let cap_bytes_effective = if let Some(cap) = cap_bytes {
+        let clamped = cap.max(state::MIN_REMOTE_VIEW_CACHE_BYTES);
+        mutate_state_checked_async(move |persistent| {
+            persistent.remote_view_cache_bytes = clamped;
+            Ok(persistent.remote_view_cache_bytes)
+        })
+        .await
+        .map_err(|error| format!("Could not save the setting: {error}"))?
+    } else {
+        state::load_state().remote_view_cache_bytes
+    };
     let blocks = remote_view_cache_dir().join("blocks");
     if clear.unwrap_or(false) {
         if let Ok(entries) = fs::read_dir(&blocks) {
@@ -4203,7 +4249,7 @@ fn remote_view_cache(cap_bytes: Option<u64>, clear: Option<bool>) -> Result<serd
         }
     }
     Ok(serde_json::json!({
-        "cap_bytes": persistent.remote_view_cache_bytes,
+        "cap_bytes": cap_bytes_effective,
         "used_bytes": directory_bytes(&blocks),
     }))
 }
@@ -4235,13 +4281,14 @@ async fn dataset_open(
     let ctrl_port = state.ctrl_port.lock().ok().and_then(|p| *p).unwrap_or(0);
     let query = scene_id.as_deref().map(|scene| format!("scene={}", urlencoding_component(scene)));
     {
-        let mut persistent = state::load_state();
-        persistent.last_scene_id = scene_id.clone();
-        persistent.last_sample_index = None;
-        persistent.last_timestamp_us = None;
-        persistent._legacy_timestamp_ns = None;
-        persistent.agent_visibility = None;
-        let _ = state::save_state(&persistent);
+        let scene_clone = scene_id.clone();
+        state::mutate_state(|persistent| {
+            persistent.last_scene_id = scene_clone;
+            persistent.last_sample_index = None;
+            persistent.last_timestamp_us = None;
+            persistent._legacy_timestamp_ns = None;
+            persistent.agent_visibility = None;
+        });
     }
     let mut session = ensure_stream_session(&app, state.inner(), &profile_id, &entry, &cache, &raw_root)?;
     if session.started.is_some()
@@ -4570,18 +4617,22 @@ fn run_dataset_flow_probe(
                     arg_text(&args, "profileId")?,
                 ))
                 .map_err(|error| error.to_string()),
-                "set_plugin_python_setting" => set_plugin_python_setting(
-                    arg_text(&args, "profileId")?,
-                    optional_text(&args, "path"),
+                "set_plugin_python_setting" => tauri::async_runtime::block_on(
+                    set_plugin_python_setting(
+                        arg_text(&args, "profileId")?,
+                        optional_text(&args, "path"),
+                    ),
                 )
                 .and_then(|value| serde_json::to_value(value).map_err(|error| error.to_string())),
                 "get_camera_images_setting" => serde_json::to_value(get_camera_images_setting(
                     optional_text(&args, "profileId"),
                 ))
                 .map_err(|error| error.to_string()),
-                "set_camera_images_setting" => set_camera_images_setting(
-                    optional_text(&args, "profileId"),
-                    optional_text(&args, "mode"),
+                "set_camera_images_setting" => tauri::async_runtime::block_on(
+                    set_camera_images_setting(
+                        optional_text(&args, "profileId"),
+                        optional_text(&args, "mode"),
+                    ),
                 )
                 .and_then(|value| serde_json::to_value(value).map_err(|error| error.to_string())),
                 "dataset_previews" => tauri::async_runtime::block_on(dataset_previews(
@@ -5552,12 +5603,12 @@ fn main() {
                         "[auto-connect] the last scene is gone from {}; opening the Library",
                         root_path.display()
                     );
-                    let mut cleared = state::load_state();
-                    cleared.last_scene_id = None;
-                    cleared.last_sample_index = None;
-                    cleared.last_timestamp_us = None;
-                    cleared._legacy_timestamp_ns = None;
-                    let _ = state::save_state(&cleared);
+                    state::mutate_state(|cleared| {
+                        cleared.last_scene_id = None;
+                        cleared.last_sample_index = None;
+                        cleared.last_timestamp_us = None;
+                        cleared._legacy_timestamp_ns = None;
+                    });
                     if let Some(main) = app.get_webview_window("main") {
                         let _ = main.show();
                     }
@@ -5841,26 +5892,26 @@ fn main() {
                         let mon_name = mon.as_ref().and_then(|m| m.name().cloned());
                         let is_max = window.is_maximized().unwrap_or(false);
 
-                        let mut persistent = state::load_state();
-                        let ws = persistent.window_state.get_or_insert_with(|| state::WindowState {
-                            width: logical_size.width,
-                            height: logical_size.height,
-                            x: 0.0,
-                            y: 0.0,
-                            is_maximized: is_max,
-                            monitor: mon_name.clone(),
-                            scale_factor: Some(scale),
+                        state::mutate_state(|persistent| {
+                            let ws = persistent.window_state.get_or_insert_with(|| state::WindowState {
+                                width: logical_size.width,
+                                height: logical_size.height,
+                                x: 0.0,
+                                y: 0.0,
+                                is_maximized: is_max,
+                                monitor: mon_name.clone(),
+                                scale_factor: Some(scale),
+                            });
+                            if !is_max {
+                                ws.width = logical_size.width;
+                                ws.height = logical_size.height;
+                            }
+                            ws.is_maximized = is_max;
+                            if mon_name.is_some() {
+                                ws.monitor = mon_name;
+                            }
+                            ws.scale_factor = Some(scale);
                         });
-                        if !is_max {
-                            ws.width = logical_size.width;
-                            ws.height = logical_size.height;
-                        }
-                        ws.is_maximized = is_max;
-                        if mon_name.is_some() {
-                            ws.monitor = mon_name;
-                        }
-                        ws.scale_factor = Some(scale);
-                        let _ = state::save_state(&persistent);
                     }
                 }
                 tauri::WindowEvent::Moved(pos) => {
@@ -5871,26 +5922,26 @@ fn main() {
                         let mon_name = mon.as_ref().and_then(|m| m.name().cloned());
                         let is_max = window.is_maximized().unwrap_or(false);
 
-                        let mut persistent = state::load_state();
-                        let ws = persistent.window_state.get_or_insert_with(|| state::WindowState {
-                            width: 1400.0,
-                            height: 900.0,
-                            x: logical_pos.x,
-                            y: logical_pos.y,
-                            is_maximized: is_max,
-                            monitor: mon_name.clone(),
-                            scale_factor: Some(scale),
+                        state::mutate_state(|persistent| {
+                            let ws = persistent.window_state.get_or_insert_with(|| state::WindowState {
+                                width: 1400.0,
+                                height: 900.0,
+                                x: logical_pos.x,
+                                y: logical_pos.y,
+                                is_maximized: is_max,
+                                monitor: mon_name.clone(),
+                                scale_factor: Some(scale),
+                            });
+                            if !is_max {
+                                ws.x = logical_pos.x;
+                                ws.y = logical_pos.y;
+                            }
+                            ws.is_maximized = is_max;
+                            if mon_name.is_some() {
+                                ws.monitor = mon_name;
+                            }
+                            ws.scale_factor = Some(scale);
                         });
-                        if !is_max {
-                            ws.x = logical_pos.x;
-                            ws.y = logical_pos.y;
-                        }
-                        ws.is_maximized = is_max;
-                        if mon_name.is_some() {
-                            ws.monitor = mon_name;
-                        }
-                        ws.scale_factor = Some(scale);
-                        let _ = state::save_state(&persistent);
                     }
                 }
                 tauri::WindowEvent::ScaleFactorChanged { scale_factor, new_inner_size, .. } => {
@@ -5901,18 +5952,18 @@ fn main() {
                         let mon_name = mon.as_ref().and_then(|m| m.name().cloned());
                         let is_max = window.is_maximized().unwrap_or(false);
 
-                        let mut persistent = state::load_state();
-                        if let Some(ref mut ws) = persistent.window_state {
-                            if !is_max {
-                                ws.width = logical_size.width;
-                                ws.height = logical_size.height;
+                        state::mutate_state(|persistent| {
+                            if let Some(ref mut ws) = persistent.window_state {
+                                if !is_max {
+                                    ws.width = logical_size.width;
+                                    ws.height = logical_size.height;
+                                }
+                                ws.scale_factor = Some(scale);
+                                if mon_name.is_some() {
+                                    ws.monitor = mon_name;
+                                }
                             }
-                            ws.scale_factor = Some(scale);
-                            if mon_name.is_some() {
-                                ws.monitor = mon_name;
-                            }
-                            let _ = state::save_state(&persistent);
-                        }
+                        });
                     }
                 }
                 tauri::WindowEvent::CloseRequested { .. } => {
@@ -5935,6 +5986,7 @@ fn main() {
                             let _ = window.destroy();
                         }
                     } else if label == "main" {
+                        state::flush_on_exit(state::EXIT_FLUSH_TIMEOUT);
                         if let Ok(mut lock) = state_for_window.sidecar.lock() {
                             if let Some(mut s) = lock.take() {
                                 let _ = s.stop();
@@ -5998,6 +6050,7 @@ fn main() {
     app.run(move |_app_handle, event| {
         match event {
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
+                state::flush_on_exit(state::EXIT_FLUSH_TIMEOUT);
                 coperceive_desktop::diagnostics::clean_exit();
                 if let Ok(mut lock) = state_for_exit.sidecar.lock() {
                     if let Some(mut s) = lock.take() {

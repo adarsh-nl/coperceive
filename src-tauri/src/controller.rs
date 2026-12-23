@@ -563,18 +563,17 @@ pub fn handle_client<R: Read, W: Write, F: Fn() + Send + 'static>(
 
         // Parse JSON and apply updates to state.json
         if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body) {
-            let mut persistent = match &config.state_path {
-                Some(p) => state::load_state_from_path(p),
-                None => state::load_state(),
-            };
-            if state::apply_state_patch(&mut persistent, &val, state::StatePatchScope::Full).is_ok() {
-                match &config.state_path {
-                    Some(p) => {
+            match &config.state_path {
+                Some(p) => {
+                    let mut persistent = state::load_state_from_path(p);
+                    if state::apply_state_patch(&mut persistent, &val, state::StatePatchScope::Full).is_ok() {
                         let _ = state::save_state_to_path(&persistent, p);
                     }
-                    None => {
-                        let _ = state::save_state(&persistent);
-                    }
+                }
+                None => {
+                    state::mutate_state(|persistent| {
+                        let _ = state::apply_state_patch(persistent, &val, state::StatePatchScope::Full);
+                    });
                 }
             }
         }
