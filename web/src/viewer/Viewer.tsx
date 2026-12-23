@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import BundleBanner from "./BundleBanner";
+import { capDevicePixelRatio } from "./dpr";
 import { downloadTownMap, onTownMapProgress, isTauriEnvironment } from "../desktop/local";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -2560,7 +2561,7 @@ export default function Viewer({
       recordShownTimes(shownTimes, points.visible);
       const width = canvas.clientWidth || 1;
       const height = canvas.clientHeight || 1;
-      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      const ratio = capDevicePixelRatio(window.devicePixelRatio);
       if (width !== sizedWidth || height !== sizedHeight || ratio !== sizedRatio) {
         renderer.setPixelRatio(ratio);
         renderer.setSize(width, height, false);
