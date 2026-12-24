@@ -1326,12 +1326,14 @@ options:
 ## `coperceive scenes`
 
 ```text
-usage: coperceive scenes [-h] {index,search} ...
+usage: coperceive scenes [-h] {index,search,app} ...
 
 positional arguments:
-  {index,search}
-    index         Build or update the scene index that a search reads. Point data is not read.
-    search        List the scenes, and the samples in them, that match a query.
+  {index,search,app}
+    index             Build or update the scene index that a search reads. Point data is not read.
+    search            List the scenes, and the samples in them, that match a query.
+    app               Print one answer for the search box of the app's Library as JSON (for the
+                      desktop app). To search yourself, use `scenes index` and `scenes search`.
 
 options:
   -h, --help  show this help message and exit
@@ -1369,6 +1371,23 @@ options:
                 inside a scene folder.
   --no-check  Do not compare the index with the scene folders before searching.
   --json  Print the result as JSON.
+```
+
+## `coperceive scenes app`
+
+```text
+usage: coperceive scenes app [-h] [--query QUERY] root REQUEST
+
+positional arguments:
+  root           Folder that holds the scene folders, directly or one folder below.
+  REQUEST        state: say whether the index is missing or out of date, and change nothing.
+                 build: index new and changed scenes for about 10 seconds, write the index and say
+                 whether there is more to do. search: answer --query from the index as it is; a
+                 search never builds the index.
+
+options:
+  -h, --help  show this help message and exit
+  --query QUERY  The query of a search request.
 ```
 
 ## `coperceive disagreement`

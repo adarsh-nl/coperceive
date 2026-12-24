@@ -3979,16 +3979,55 @@ def step_6_quit_and_verify_no_orphans(ctx: E2EContext) -> None:
     print("==========================================================", flush=True)
 
 
+def probe_windows_after_failure(ctx: E2EContext) -> None:
+    """Asks each window of the running app once, after a failed step, whether its page answers.
+
+    Diagnostics only: the run has already failed and nothing here changes its result. An answer
+    from the main window now, after a step's evaluation in it got none, tells a page that was
+    late from one that stopped answering; the viewer's answer tells a stuck main window from a
+    stuck app.
+    """
+    ctrl = ctx.current_ctrl
+    if ctrl is None or ctx.proc is None or ctx.proc.poll() is not None:
+        return
+    for window in ("main", "viewer"):
+        started = time.monotonic()
+        try:
+            answer = ctrl.eval_js(
+                "document.readyState + ' ' + location.origin + location.pathname + ' buttons='"
+                " + document.querySelectorAll('button').length",
+                timeout=3,
+                window=window,
+            )
+            outcome = f"answered {answer!r}"
+        except Exception as exc:
+            outcome = f"{type(exc).__name__}: {exc}"
+        print(
+            f"E2E_PROBE window={window} after {time.monotonic() - started:.1f} s: {outcome}",
+            flush=True,
+        )
+
+
 def cleanup_context(ctx: E2EContext, exit_status: int) -> None:
     print(f"Cleaning up test harness (exit status: {exit_status})...", flush=True)
     ctx.adapter.restore_appearance()
     if exit_status != 0:
-        for label, path in (
+        probe_windows_after_failure(ctx)
+        dumps: list[tuple[str, Path]] = [
             ("App STDOUT on failure", ctx.tmp_dir / "app_stdout.log"),
             ("App STDERR on failure", ctx.tmp_dir / "app_stderr.log"),
             ("Relaunch STDOUT", ctx.tmp_dir / "relaunch_stdout.log"),
             ("Relaunch STDERR", ctx.tmp_dir / "relaunch_stderr.log"),
+        ]
+        # The launch that was running when the step failed: only its own output says whether
+        # it opened a viewer, and when.
+        for label, current in (
+            ("Current launch STDOUT", ctx.current_stdout_log),
+            ("Current launch STDERR", ctx.current_stderr_log),
         ):
+            if current is not None and all(current != known for _, known in dumps):
+                dumps.append((f"{label} ({current.name})", current))
+        for label, path in dumps:
             if path.is_file():
                 print(f"=== {label} ===", flush=True)
                 print(path.read_text(encoding="utf-8", errors="replace"), flush=True)

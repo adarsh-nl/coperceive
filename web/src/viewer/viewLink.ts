@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Shared links: `coperceive://open?scene=…&time_us=…&predictions=…&output=…&compare=…`.
+ * Shared links: `coperceive://open?scene=…&time_us=…&predictions=…&output=…&compare=…`,
+ * then `&viewpoint=…&color_by=…&camera=…` for what the place is shown in.
  *
  * A link names a place in the viewer for the desktop app on another screen or another day.
  * Its query is the viewer's own place query (viewLocation.ts), written by the same
  * function, and it is read back by the same parser: a link is taken only when it is,
  * character for character, what `buildViewLink` writes for the place it names. So a link
- * has the five keys in their fixed order, each at most once, a scene, upper-case
- * percent-encoding, and nothing else; every other text is refused as a whole.
+ * has the eight keys in their fixed order, each at most once, a scene, a camera only with
+ * the Camera viewpoint, upper-case percent-encoding, and nothing else; every other text is
+ * refused as a whole.
  *
  * The desktop shell reads links with the same rules (src-tauri/src/view_link.rs).
  * tests/fixtures/view_location/links.json holds both to the same accepted and refused links.

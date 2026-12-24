@@ -323,9 +323,10 @@ commands:
 # Training (`coperceive model train opencood`, docs/models/opencood.md "Train"). The entry
 # starts the training module of the user's own OpenCOOD installation in a run folder it
 # prepares; nothing of OpenCOOD is in this plugin. What the block says about that module
-# (the checkpoint file name, the eight data-loader workers) was read from
-# an installation at the commit the zoo design note pins and has not been run from this
-# repository: docs/design/v02-a4-training-runs.md lists each name.
+# was read from an installation at the commit the zoo design note pins. One short cluster
+# run (whose installation's commit was not recorded) confirmed the checkpoint file name;
+# the eight data-loader workers were not visible in its log, so the CPU request rests on
+# reading alone. docs/design/v02-a4-training-runs.md lists each name and what ran.
 train:
   command:
     [

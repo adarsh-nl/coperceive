@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Shared links: `coperceive://open?scene=…&time_us=…&predictions=…&output=…&compare=…`.
+//! Shared links: `coperceive://open?scene=…&time_us=…&predictions=…&output=…&compare=…`,
+//! then `&viewpoint=…&color_by=…&camera=…` for what the viewer shows the place in.
 //!
 //! A link is text from another program, handed over by the operating system. It names a
 //! place in the viewer (docs/viewer.md, "Link to a place") and nothing else: no file, no
 //! server, no command. This module reads it; it has no side effects and never panics.
 //!
-//! A link is read only in the one form the viewer's "Copy link" writes: the five keys in
+//! A link is read only in the one form the viewer's "Copy link" writes: the eight keys in
 //! their fixed order, each at most once, every value percent-encoded in upper case with
 //! only `A-Z a-z 0-9 - _ . ~` left as they are. Everything else is refused as a whole, so a
 //! link that is read names exactly one place and its query can be handed on unchanged.
@@ -32,9 +33,25 @@ pub const MAX_TIME_US: u64 = 9_007_199_254_740_991;
 /// the viewer counts them).
 const MAX_ID_UNITS: usize = 255;
 /// The keys of a link, in the order they must appear.
-const KEYS: [&str; 5] = ["scene", "time_us", "predictions", "output", "compare"];
+const KEYS: [&str; 8] = [
+    "scene",
+    "time_us",
+    "predictions",
+    "output",
+    "compare",
+    "viewpoint",
+    "color_by",
+    "camera",
+];
+/// Where `viewpoint` is in [`KEYS`]: a camera is named only for the Camera viewpoint.
+const VIEWPOINT_AT: usize = 5;
+/// The viewer's viewpoints (`VIEWPOINT_IDS` in `web/src/viewer/viewLocation.ts`).
+pub const VIEWPOINTS: [&str; 5] = ["orbit", "bird", "chase", "drone", "camera"];
+/// What the viewer's "Colour by" can colour boxes by (`COLOR_BY_VALUES` there).
+pub const COLOR_BY: [&str; 3] = ["agent", "class", "seen"];
 
-/// The place a link names. Only `scene` is always there.
+/// The place a link names. Only `scene` is always there; `camera` only with the Camera
+/// viewpoint.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ViewLink {
     pub scene: String,
@@ -42,6 +59,12 @@ pub struct ViewLink {
     pub predictions: Option<String>,
     pub output: Option<String>,
     pub compare: Option<String>,
+    /// One of [`VIEWPOINTS`].
+    pub viewpoint: Option<String>,
+    /// One of [`COLOR_BY`].
+    pub color_by: Option<String>,
+    /// The camera of the Camera viewpoint, `agent_id/sensor_id`.
+    pub camera: Option<String>,
 }
 
 /// Why a link was not read. The word of [`Refusal::code`] goes to the log, never the link.
@@ -60,7 +83,8 @@ pub enum Refusal {
     RepeatedKey,
     /// Keys in another order than the fixed one.
     KeyOrder,
-    /// A value that is empty, wrongly encoded or against the rule for its key.
+    /// A value that is empty, wrongly encoded or against the rule for its key, or a camera
+    /// without the Camera viewpoint.
     Value,
     NoScene,
     /// The operating system handed over no link, or several at once.
@@ -102,7 +126,7 @@ pub fn parse(text: &str) -> Result<ViewLink, Refusal> {
     if !query.bytes().all(in_query) {
         return Err(Refusal::Characters);
     }
-    let mut values: [Option<String>; 5] = Default::default();
+    let mut values: [Option<String>; 8] = Default::default();
     let mut time_us = None;
     let mut next = 0;
     for part in query.split('&') {
@@ -118,6 +142,7 @@ pub fn parse(text: &str) -> Result<ViewLink, Refusal> {
             return Err(Refusal::KeyOrder);
         }
         next = at + 1;
+        let camera_view = values[VIEWPOINT_AT].as_deref() == Some("camera");
         let text = match KEYS[at] {
             "time_us" => {
                 time_us = time(value);
@@ -125,18 +150,24 @@ pub fn parse(text: &str) -> Result<ViewLink, Refusal> {
             }
             "scene" => decoded(value).filter(|id| is_scene_id(id)),
             "output" => decoded(value).filter(|key| is_output_key(key)),
+            "viewpoint" => decoded(value).filter(|word| VIEWPOINTS.contains(&word.as_str())),
+            "color_by" => decoded(value).filter(|word| COLOR_BY.contains(&word.as_str())),
+            "camera" => decoded(value).filter(|key| camera_view && is_camera_key(key)),
             _ => decoded(value).filter(|id| is_run_id(id)),
         }
         .ok_or(Refusal::Value)?;
         values[at] = Some(text);
     }
-    let [scene, _, predictions, output, compare] = values;
+    let [scene, _, predictions, output, compare, viewpoint, color_by, camera] = values;
     Ok(ViewLink {
         scene: scene.ok_or(Refusal::NoScene)?,
         time_us,
         predictions,
         output,
         compare,
+        viewpoint,
+        color_by,
+        camera,
     })
 }
 
@@ -152,6 +183,9 @@ impl ViewLink {
             ("predictions", &self.predictions),
             ("output", &self.output),
             ("compare", &self.compare),
+            ("viewpoint", &self.viewpoint),
+            ("color_by", &self.color_by),
+            ("camera", &self.camera),
         ];
         for (key, value) in rest {
             if let Some(value) = value {
@@ -244,6 +278,16 @@ fn is_output_key(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+/// `isCameraKey` of the viewer: `agent_id/sensor_id`, as `cameraKey` builds it, with both
+/// parts there.
+fn is_camera_key(value: &str) -> bool {
+    value
+        .find('/')
+        .is_some_and(|slash| slash > 0 && slash + 1 < value.len())
+        && units(value) <= 2 * MAX_ID_UNITS + 1
+        && !value.chars().any(char::is_control)
+}
+
 /// What the main window gets for one hand-over of the operating system.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -252,6 +296,25 @@ pub enum Delivery {
     Open { query: String },
     /// A link that was not read. Why is in the log only.
     Refused,
+}
+
+impl Delivery {
+    /// The payload of the `view-link` event: the kind of delivery that waits, and nothing
+    /// else. The main window's top level brings its Library forward only for `open`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Delivery::Open { .. } => "open",
+            Delivery::Refused => "refused",
+        }
+    }
+
+    /// Whether the main window is shown, unminimised and focused for this delivery: only for
+    /// a link that was read, whose scene the window then opens or asks about. A refused link
+    /// is said in the window as it is, so text another program sent takes the focus from
+    /// nothing.
+    pub fn brings_main_window_forward(&self) -> bool {
+        matches!(self, Delivery::Open { .. })
+    }
 }
 
 /// Read what the operating system handed over in one go: exactly one link, or nothing is

@@ -53,6 +53,10 @@ from coperceive.models.spec import (
 LOG_FILE = "train.log"  # the training's own output, in the run folder
 EXIT_CHILD = 3  # the training process ended with a non-zero code
 EXIT_STOPPED = 4  # this command was interrupted (Ctrl-C, or the scheduler's TERM)
+# The job script's TERM trap. A trapped signal reaches bash while it waits for model train;
+# bash runs the trap only after that command has ended and keeps its exit status, so the
+# job ends with model train's 4 (a trap, unlike an ignored signal, is not inherited).
+STOP_TRAP = "trap 'echo \"stop requested: waiting for model train to end\" >&2' TERM"
 TIME_SOURCE = "--slurm-time (training has no estimate, so the limit is the one you gave)"
 _RUN_ID = re.compile(r"[A-Za-z0-9._-]+")
 _TIME = re.compile(r"(?:[0-9]{1,3}-)?[0-9]{1,3}:[0-5][0-9]:[0-5][0-9]")
@@ -418,6 +422,10 @@ def plan_train_sbatch(
         "",
         *staging,
         "# The exit status is kept: 3 means the training process failed, 4 that it was stopped.",
+        "# At the time limit the scheduler sends TERM to this shell as well as to model train.",
+        "# The trap keeps the shell waiting until model train has stopped the training and",
+        "# ended with 4; without it the shell would end first, with the scheduler's status.",
+        STOP_TRAP,
         "set +e",
         " ".join(command),
         "RC=$?",
@@ -460,6 +468,7 @@ __all__ = [
     "EXIT_CHILD",
     "EXIT_STOPPED",
     "LOG_FILE",
+    "STOP_TRAP",
     "TrainError",
     "TrainReport",
     "TrainRequest",

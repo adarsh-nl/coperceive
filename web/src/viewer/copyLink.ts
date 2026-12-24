@@ -11,7 +11,8 @@ import { buildViewLink } from "./viewLink";
 import { cleanViewLocation, type ViewLocation } from "./viewLocation";
 import { copyWebglDiagnostics as copyText } from "./webglDiagnostics";
 
-export const LINK_HINT = "A coperceive:// link opens the desktop app at this scene, sample and run.";
+export const LINK_HINT =
+  "A coperceive:// link opens the desktop app at this scene, sample and run, in this viewpoint and box colouring.";
 
 export const LINK_COPIED = "Link copied.";
 
@@ -29,7 +30,7 @@ export const SCENE_NOT_LINKABLE =
   `backslash, no leading dot, no two dots in a row, no control characters, not ending in .partial). ${INSTEAD}`;
 
 export const LINK_TOO_LONG =
-  "This place has no link: the names of its scene and runs are too long for one (a link holds at most 512 " +
+  "This place has no link: the names of its scene, runs and camera are too long for one (a link holds at most 512 " +
   `characters). ${INSTEAD}`;
 
 export function linkNotCopied(link: string): string {
