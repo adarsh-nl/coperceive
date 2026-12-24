@@ -8,6 +8,7 @@ import http.server
 import importlib.util
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -596,10 +597,31 @@ def test_site_csp_zero_violations_and_download_button(site_server: str) -> None:
         browser.close()
 
 
-# Chrome's console text for a load blocked through DevTools. Lighthouse 13's
-# errors-in-console audit leaves out, by default, only lines that contain it.
+# Lighthouse 13's errors-in-console audit leaves out, by default, only lines that contain
+# this text, meant for loads blocked through DevTools. The test reads that default from
+# the installed Lighthouse, and fails if the block logs any browser error without it.
 DEVTOOLS_BLOCKED_TEXT = "ERR_BLOCKED_BY_CLIENT.Inspector"
+# Playwright's Request.failure for Chromium is the DevTools event's errorText, or its
+# blockedReason when errorText is empty. A load blocked through Network.setBlockedURLs
+# has blockedReason "inspector" and, in the pinned Playwright and Chromium, no errorText.
+DEVTOOLS_BLOCKED_REASON = "inspector"
 SYNTHETIC_CONSOLE_ERROR = "synthetic error for the gate test"
+ERRORS_IN_CONSOLE_AUDIT = (
+    ROOT / "site" / "node_modules" / "lighthouse" / "core" / "audits" / "errors-in-console.js"
+)
+
+
+def _lighthouse_default_ignored_patterns() -> list[str]:
+    """The texts the installed Lighthouse's errors-in-console audit leaves out by default."""
+    if not ERRORS_IN_CONSOLE_AUDIT.is_file():
+        pytest.fail(
+            f"Lighthouse's errors-in-console audit is not at {ERRORS_IN_CONSOLE_AUDIT}. "
+            "Run npm ci in site/."
+        )
+    source = ERRORS_IN_CONSOLE_AUDIT.read_text(encoding="utf-8")
+    match = re.search(r"ignoredPatterns:\s*\[([^\]]*)\]", source)
+    assert match is not None, f"no default ignoredPatterns list in {ERRORS_IN_CONSOLE_AUDIT}"
+    return re.findall(r"'([^']*)'", match.group(1))
 
 
 def _lighthouse_script() -> Any:
@@ -619,6 +641,8 @@ def test_release_request_blocked_as_lighthouse_blocks_it_logs_no_counted_error(
     browser error left once the blocked-load line is set aside, while any other error is."""
     lighthouse = _lighthouse_script()
     assert lighthouse.LATEST_RELEASE_URL == LATEST_RELEASE_URL
+    # The test sets aside exactly what the gate's Lighthouse leaves out, and nothing more.
+    assert _lighthouse_default_ignored_patterns() == [DEVTOOLS_BLOCKED_TEXT]
     errors: list[str] = []
     failed: list[tuple[str, str]] = []
     answered: list[str] = []
@@ -674,9 +698,13 @@ def test_release_request_blocked_as_lighthouse_blocks_it_logs_no_counted_error(
         assert answered == [], f"GitHub's API answered during the run: {answered}"
         release_failures = [why for url, why in failed if url == LATEST_RELEASE_URL]
         assert len(release_failures) == 1, f"release request not blocked once: {failed}"
-        assert "ERR_BLOCKED_BY_CLIENT" in release_failures[0]
+        # Blocked through DevTools, not failed for another reason (a network error would
+        # give an errorText such as net::ERR_NAME_NOT_RESOLVED, a policy block "csp").
+        assert release_failures == [DEVTOOLS_BLOCKED_REASON], f"not a DevTools block: {failed}"
+        # Lighthouse's errors-in-console drops a line when it contains an ignored pattern
+        # (a substring match), so the same filter leaves what the audit would count.
         counted = [text for text in errors if DEVTOOLS_BLOCKED_TEXT not in text]
-        assert counted == [], f"browser errors Lighthouse would count: {counted}"
+        assert counted == [], f"browser errors Lighthouse would count: {counted} (all: {errors})"
 
         with page.expect_console_message(_is_synthetic):
             page.evaluate("(text) => console.error(text)", SYNTHETIC_CONSOLE_ERROR)
