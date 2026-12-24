@@ -3076,6 +3076,163 @@ pub fn read_builtin_plugins(
     Ok(listing.plugins)
 }
 
+/// `coperceive eval presets list --json`: the built-in evaluation presets of the cluster's
+/// coperceive, which New evaluation offers (and only those), so that no id the cluster does
+/// not know reaches a job. The command goes in as `sh`'s positional parameters (`"$@"`), as
+/// the model list check passes it.
+fn eval_presets_script(profile: &ServerProfile) -> String {
+    format!(
+        "sh -c '# coperceive-check:eval-presets\n\"$@\" eval presets list --json' sh {}",
+        quoted_command(&profile.environment.coperceive_command)
+    )
+}
+
+/// What argparse prints when this coperceive has no `eval presets` command (before v0.2).
+const ARGPARSE_HAS_NO_PRESETS: &str = "invalid choice: 'presets'";
+
+/// `LIST_FORMAT` of `coperceive/evaluation/presets.py`, version 1.
+pub const EVAL_PRESET_LIST_FORMAT: &str = "coperceive-eval-preset-list";
+
+pub const EVAL_PRESETS_TOO_OLD: &str = "No evaluation preset can be chosen: the cluster's \
+     coperceive is too old to list them (it has no `coperceive eval presets list --json`), so \
+     the run is scored under the AP protocol alone. To choose one, update coperceive on the \
+     cluster (the profile's coperceive command) to v0.2 or later, then open New evaluation again.";
+
+/// One built-in evaluation preset as the chooser shows it. `ranking_scope` and `gt_scope`
+/// are the preset's locked protocol keys: the job passes `--protocol legacy` for a legacy
+/// run, and `eval run` refuses a preset whose keys say otherwise.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EvalPresetChoice {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub sha256: String,
+    /// The outside protocol the preset approximates, or None for Coperceive's own rules.
+    pub approximates: Option<String>,
+    pub ranking_scope: String,
+    pub gt_scope: String,
+}
+
+/// The chooser's choices: the cluster's presets, or none and the reason (`unavailable`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EvalPresetChoices {
+    pub presets: Vec<EvalPresetChoice>,
+    pub unavailable: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct EvalPresetListing {
+    format: String,
+    format_version: u32,
+    presets: Vec<ListedPreset>,
+}
+
+#[derive(Deserialize)]
+struct ListedPreset {
+    id: String,
+    title: String,
+    #[serde(default)]
+    summary: String,
+    sha256: String,
+    #[serde(default)]
+    approximates: Option<String>,
+    config: ListedPresetConfig,
+}
+
+#[derive(Deserialize)]
+struct ListedPresetConfig {
+    ranking_scope: String,
+    gt_scope: String,
+}
+
+/// The evaluation presets the cluster's coperceive lists (read-only, bounded). An older
+/// coperceive without `eval presets` is not an error: no preset can be chosen, and
+/// `unavailable` says why. Anything else that is not the version-1 list is an error, and
+/// an id that is not a preset id or a hash that is not a SHA-256 refuses the whole list.
+pub fn read_eval_presets(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+) -> Result<EvalPresetChoices, String> {
+    let result = runner
+        .run(&eval_presets_script(profile), READ_TIMEOUT, None)
+        .map_err(|error| {
+            format!("Could not list the evaluation presets on the cluster: {error}")
+        })?;
+    if !result.success {
+        if result.stderr.contains(ARGPARSE_HAS_NO_PRESETS) {
+            return Ok(EvalPresetChoices {
+                presets: Vec::new(),
+                unavailable: Some(EVAL_PRESETS_TOO_OLD.to_string()),
+            });
+        }
+        // The last line is where the shell, argparse and a traceback put the error; the
+        // message stays one line, as the app shows the first line of an error.
+        let detail = result
+            .stderr
+            .lines()
+            .map(str::trim)
+            .rfind(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches('.'))
+            .unwrap_or("");
+        return Err(if detail.is_empty() {
+            "Could not list the evaluation presets on the cluster: the command failed without \
+             printing a message. Check the profile's coperceive command, then open New \
+             evaluation again."
+                .to_string()
+        } else {
+            format!(
+                "Could not list the evaluation presets on the cluster: {detail}. Check the \
+                 profile's coperceive command, then open New evaluation again."
+            )
+        });
+    }
+    let listing: EvalPresetListing = serde_json::from_str(&result.stdout).map_err(|error| {
+        format!(
+            "The cluster's `coperceive eval presets list --json` did not answer with the \
+             evaluation preset list ({error}). Check the profile's coperceive command."
+        )
+    })?;
+    if listing.format != EVAL_PRESET_LIST_FORMAT || listing.format_version != 1 {
+        return Err(format!(
+            "The cluster's evaluation preset list has format {} {}, which this app does not \
+             read. Update the app or the cluster's coperceive so they match.",
+            listing.format, listing.format_version
+        ));
+    }
+    let mut presets = Vec::with_capacity(listing.presets.len());
+    for preset in listing.presets {
+        // requested_eval_preset reads "" as "no preset", which is not an id the list may name.
+        let is_id = !preset.id.is_empty()
+            && requested_eval_preset(&preset.id, true).is_ok_and(|id| id == preset.id);
+        let is_hash = preset.sha256.len() == 64
+            && preset
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !is_id || !is_hash {
+            return Err(format!(
+                "The cluster's evaluation preset list names {:?} with hash {:?}, which is not a \
+                 preset id and a SHA-256. Update the app or the cluster's coperceive so they \
+                 match.",
+                preset.id, preset.sha256
+            ));
+        }
+        presets.push(EvalPresetChoice {
+            id: preset.id,
+            title: preset.title,
+            summary: preset.summary,
+            sha256: preset.sha256,
+            approximates: preset.approximates,
+            ranking_scope: preset.config.ranking_scope,
+            gt_scope: preset.config.gt_scope,
+        });
+    }
+    Ok(EvalPresetChoices {
+        presets,
+        unavailable: None,
+    })
+}
+
 fn is_plugin_name(name: &str) -> bool {
     name.chars()
         .next()
@@ -4931,6 +5088,232 @@ mod tests {
         )
         .expect_err("too old");
         assert_eq!(error, MODEL_LIST_TOO_OLD);
+    }
+
+    const PRESET_HASH_ONE: &str =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const PRESET_HASH_TWO: &str =
+        "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    fn eval_preset_list(id: &str, hash: &str) -> String {
+        format!(
+            r#"{{
+  "format": "coperceive-eval-preset-list",
+  "format_version": 1,
+  "presets": [
+    {{"id": "{id}", "title": "Own rules", "summary": "The first set.", "sha256": "{hash}",
+     "approximates": null, "config_sha256": "ab12", "requirements": {{}}, "sources": {{}},
+     "deviations": [], "config": {{"criterion": "iou_bev", "ranking_scope": "per_frame",
+     "gt_scope": "connected_union", "comm_range_m": 70.0}}}},
+    {{"id": "preset-older-v2", "title": "Older rules", "summary": "", "sha256": "{PRESET_HASH_TWO}",
+     "approximates": "Another toolkit's protocol", "deviations": ["One difference."],
+     "config": {{"ranking_scope": "pooled", "gt_scope": "ego_only"}}}}
+  ]
+}}"#
+        )
+    }
+
+    #[test]
+    fn the_eval_presets_come_from_the_clusters_json_list() {
+        let listing = eval_preset_list("preset-one-v1", PRESET_HASH_ONE);
+        let runner = FakeRunner::default().with("coperceive-check:eval-presets", &listing);
+        let choices = read_eval_presets(&runner, &entry().profile).expect("read");
+        assert_eq!(choices.unavailable, None);
+        assert_eq!(
+            choices.presets,
+            [
+                EvalPresetChoice {
+                    id: "preset-one-v1".to_string(),
+                    title: "Own rules".to_string(),
+                    summary: "The first set.".to_string(),
+                    sha256: PRESET_HASH_ONE.to_string(),
+                    approximates: None,
+                    ranking_scope: "per_frame".to_string(),
+                    gt_scope: "connected_union".to_string(),
+                },
+                EvalPresetChoice {
+                    id: "preset-older-v2".to_string(),
+                    title: "Older rules".to_string(),
+                    summary: String::new(),
+                    sha256: PRESET_HASH_TWO.to_string(),
+                    approximates: Some("Another toolkit's protocol".to_string()),
+                    ranking_scope: "pooled".to_string(),
+                    gt_scope: "ego_only".to_string(),
+                },
+            ]
+        );
+        let calls = runner.calls();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(
+            calls[0].0.starts_with(
+                "sh -c '# coperceive-check:eval-presets\n\"$@\" eval presets list --json' sh "
+            ),
+            "{calls:?}"
+        );
+        assert!(calls[0].1.is_none(), "nothing is sent on stdin");
+        drop(calls);
+
+        // Anything but the version-1 list, or one id or hash that could not be a preset's,
+        // refuses the whole list: nothing else may reach a job's scoring line.
+        for (bad, why) in [
+            (
+                listing.replace("coperceive-eval-preset-list", "coperceive-model-list"),
+                "format",
+            ),
+            (
+                listing.replace("\"format_version\": 1", "\"format_version\": 2"),
+                "format",
+            ),
+            ("evaluation presets: 7\n".to_string(), "did not answer"),
+            (
+                eval_preset_list("Preset One v1", PRESET_HASH_ONE),
+                "not a preset id",
+            ),
+            (
+                eval_preset_list("preset-one-v1 --strict", PRESET_HASH_ONE),
+                "not a preset id",
+            ),
+            (eval_preset_list("", PRESET_HASH_ONE), "not a preset id"),
+            (eval_preset_list("preset-one-v1", "abc"), "not a preset id"),
+            (
+                eval_preset_list("preset-one-v1", &PRESET_HASH_ONE.to_uppercase()),
+                "SHA-256",
+            ),
+        ] {
+            let runner = FakeRunner::default().with("coperceive-check:eval-presets", &bad);
+            let error = read_eval_presets(&runner, &entry().profile).expect_err(&bad);
+            assert!(error.contains(why), "{why}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_coperceive_without_eval_presets_offers_none_and_says_why() {
+        struct Fails(&'static str);
+        impl RemoteRunner for Fails {
+            fn run(
+                &self,
+                _cmd: &str,
+                _t: Duration,
+                _stdin: Option<&str>,
+            ) -> Result<CommandResult, String> {
+                Ok(CommandResult {
+                    success: false,
+                    stdout: String::new(),
+                    stderr: self.0.to_string(),
+                })
+            }
+        }
+        let old = "usage: coperceive eval [-h] {run,report,compare} ...\ncoperceive eval: error: \
+                   argument eval_command: invalid choice: 'presets' (choose from 'run', 'report', \
+                   'compare')\n";
+        let choices =
+            read_eval_presets(&Fails(old), &entry().profile).expect("too old is no error");
+        assert!(choices.presets.is_empty());
+        assert_eq!(choices.unavailable.as_deref(), Some(EVAL_PRESETS_TOO_OLD));
+        assert!(EVAL_PRESETS_TOO_OLD.contains("scored under the AP protocol alone"));
+        assert!(EVAL_PRESETS_TOO_OLD.contains("update coperceive on the cluster"));
+        // Any other failure is an error with the cluster's own words, never "too old".
+        for other in [
+            "sh: 1: /home/u/my env/bin/coperceive: not found\n",
+            "coperceive: error: unrecognized arguments: --json\n",
+        ] {
+            let error = read_eval_presets(&Fails(other), &entry().profile).expect_err(other);
+            assert!(error.contains(other.trim()), "{error}");
+            assert!(
+                error.contains("Check the profile's coperceive command"),
+                "{error}"
+            );
+        }
+        // One line, ending in the error the program printed last; and a failure that printed
+        // nothing says so instead of leaving an empty gap.
+        let traceback = "Traceback (most recent call last):\n  File \"x\", line 1\n\
+                         ModuleNotFoundError: No module named 'coperceive'\n";
+        assert_eq!(
+            read_eval_presets(&Fails(traceback), &entry().profile).expect_err("traceback"),
+            "Could not list the evaluation presets on the cluster: ModuleNotFoundError: No \
+             module named 'coperceive'. Check the profile's coperceive command, then open New \
+             evaluation again."
+        );
+        assert_eq!(
+            read_eval_presets(&Fails(" \n"), &entry().profile).expect_err("silent"),
+            "Could not list the evaluation presets on the cluster: the command failed without \
+             printing a message. Check the profile's coperceive command, then open New \
+             evaluation again."
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_eval_presets_check_passes_every_word_of_the_coperceive_command_unchanged() {
+        // Spaces, both quotes, `$`, a backtick command, a leading `-` and non-ASCII, in the
+        // folder of the program and in its words: each reaches it as one argument, as typed,
+        // and none of it runs.
+        let root = std::env::temp_dir().join(format!("cp-eval-presets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root
+            .join("my env's \"$HOME\" `touch pwned` -x über")
+            .join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let listing = eval_preset_list("preset-one-v1", PRESET_HASH_ONE);
+        let fake = |name: &str, too_old: bool| {
+            let program = bin.join(name);
+            let answer = if too_old {
+                "echo \"usage: coperceive eval [-h] {run,report,compare} ...\" >&2\n\
+                 echo \"coperceive eval: error: argument eval_command: invalid choice: 'presets' \
+                 (choose from 'run', 'report', 'compare')\" >&2\nexit 2\n"
+                    .to_string()
+            } else {
+                String::from("cat <<'EOF'\n") + &listing + "\nEOF\n"
+            };
+            let script =
+                String::from("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"${0%/*}/argv.txt\"\n") + &answer;
+            crate::test_seams::write_executable_atomically(&program, &script).expect("write fake");
+            program.to_string_lossy().to_string()
+        };
+        let words = [
+            "-X",
+            "with space",
+            "it's \"quoted\"",
+            "$HOME",
+            "`touch pwned`",
+            "naïve-ü",
+        ];
+        let runner = LocalShell { cwd: root.clone() };
+        let mut profile = entry().profile;
+        profile.environment.coperceive_command = std::iter::once(fake("coperceive", false))
+            .chain(words.iter().map(|word| word.to_string()))
+            .collect();
+        let choices =
+            read_eval_presets(&runner, &profile).expect("eval presets list --json under sh");
+        assert_eq!(
+            choices
+                .presets
+                .iter()
+                .map(|preset| preset.id.as_str())
+                .collect::<Vec<_>>(),
+            ["preset-one-v1", "preset-older-v2"]
+        );
+        let argv = std::fs::read_to_string(bin.join("argv.txt")).expect("the fake's argv");
+        let expected: Vec<&str> = words
+            .iter()
+            .copied()
+            .chain(["eval", "presets", "list", "--json"])
+            .collect();
+        assert_eq!(argv.lines().collect::<Vec<_>>(), expected);
+
+        profile.environment.coperceive_command[0] = fake("coperceive-old", true);
+        let choices = read_eval_presets(&runner, &profile).expect("too old under sh");
+        assert_eq!(choices.unavailable.as_deref(), Some(EVAL_PRESETS_TOO_OLD));
+        assert!(
+            !root.join("pwned").exists(),
+            "a word of the command ran as a command"
+        );
+        assert!(
+            !bin.join("pwned").exists(),
+            "a word of the command ran as a command"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

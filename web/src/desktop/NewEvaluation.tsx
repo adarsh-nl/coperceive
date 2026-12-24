@@ -13,7 +13,9 @@ import IdentifierInput from "./IdentifierInput";
 import JobWatch from "./JobWatch";
 import {
   buildRunPlan,
+  EVAL_PRESETS_OUTSIDE_DESKTOP,
   getPluginPythonSetting,
+  listEvalPresets,
   listPipelineOptions,
   listServerProfiles,
   previewSubmission,
@@ -45,6 +47,11 @@ import {
   EVAL_PROTOCOL_CHOICES,
   DEFAULT_EVAL_PROTOCOL,
   evalProtocolLabel,
+  chosenEvalPreset,
+  evalPresetFitsProtocol,
+  evalPresetLabel,
+  evalPresetOptionLabel,
+  type EvalPresetChoices,
   type EvalProtocol,
   pluginPythonLabel,
   pluginPythonProblem,
@@ -188,6 +195,13 @@ export default function NewEvaluation() {
   const [evalProtocol, setEvalProtocol] = useState<EvalProtocol>(DEFAULT_EVAL_PROTOCOL);
   // "Score the run after it finishes": on by default for a built-in model.
   const [evaluate, setEvaluate] = useState(true);
+  // The cluster's evaluation presets (null while they load) and the one chosen ("" = none).
+  const [evalPresets, setEvalPresets] = useState<EvalPresetChoices | null>(null);
+  const [evalPresetError, setEvalPresetError] = useState("");
+  const [evalPreset, setEvalPreset] = useState("");
+  // The server whose model list is shown, and the server whose presets were read.
+  const [catalogFor, setCatalogFor] = useState("");
+  const presetsFor = useRef("");
   // The plugin's interpreter (--plugin-python); starts from the server's default
   // (Settings → Model runs), empty = the manifest's environment.
   const [pluginPython, setPluginPython] = useState("");
@@ -220,6 +234,16 @@ export default function NewEvaluation() {
   const needsCkptRoot = pipelineNeedsCkptRoot(selectedPipeline, model);
   const needsRawRoot = pipelineNeedsRawRoot(selectedPipeline, model);
   const needsSplit = pipelineNeedsSplit(selectedPipeline);
+  const builtinSelected = selectedPipeline?.source === "builtin";
+  // Only presets the cluster listed, and only those the AP protocol allows, can be chosen;
+  // what the request sends is the same rule (chosenEvalPreset), so nothing else is sent.
+  const fittingPresets = (evalPresets?.presets ?? []).filter((preset) =>
+    evalPresetFitsProtocol(preset, evalProtocol),
+  );
+  const sentPreset = chosenEvalPreset(evalPreset, evalPresets?.presets ?? [], {
+    scored: builtinSelected && evaluate,
+    protocol: evalProtocol,
+  });
   const seeded = useRef(false);
   const stepArguments = (selectedPipeline?.spec.arguments ?? []).filter(
     (argument) => argument.role !== "checkpoint" && argument.role !== "test_data",
@@ -258,6 +282,7 @@ export default function NewEvaluation() {
           pipelines?: PipelineEntry[];
           plan?: RunPlan;
           preview?: SubmissionPreview;
+          evalPresets?: EvalPresetChoices;
         }>
       ).detail;
       if (!detail?.profiles) return;
@@ -266,6 +291,11 @@ export default function NewEvaluation() {
       setProfileId(detail.profiles[0]?.id ?? "");
       setPipelines(detail.pipelines ?? []);
       setError("");
+      // A seeded screen reads nothing from a cluster: its presets are settled at once, the
+      // seed's own or none (as outside the desktop app), never "Reading…".
+      setEvalPresets(detail.evalPresets ?? EVAL_PRESETS_OUTSIDE_DESKTOP);
+      setEvalPresetError("");
+      setEvalPreset("");
       if (detail.pipelines?.[0]) selectPipeline(detail.pipelines[0]);
       if (detail.plan) setPlan(detail.plan);
       if (detail.preview) setSubmitPreview(detail.preview);
@@ -301,6 +331,7 @@ export default function NewEvaluation() {
       try {
         const installed = await listPipelineOptions(profileId);
         setPipelines(installed);
+        setCatalogFor(profileId);
         if (installed.length > 0) selectPipeline(installed[0]);
       } catch (e) {
         setError(errorText(e));
@@ -310,6 +341,28 @@ export default function NewEvaluation() {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profileId]);
+
+  // The presets are read once each time a server is chosen, the first time one of its
+  // built-in models is chosen (a custom pipeline is never scored by the job). Going back
+  // from a custom pipeline keeps the list and the choice; only a server change (to another
+  // server, or back to the first) reads that server's list again and clears the choice.
+  // catalogFor holds the reads back until the new server's model list is in, so a server
+  // change reads once, never with the previous server's model still selected.
+  useEffect(() => {
+    if (!profileId || !builtinSelected || catalogFor !== profileId || seeded.current) return;
+    if (presetsFor.current === profileId) return;
+    presetsFor.current = profileId;
+    setEvalPresets(null);
+    setEvalPresetError("");
+    setEvalPreset("");
+    void listEvalPresets(profileId)
+      .then((choices) => {
+        if (presetsFor.current === profileId) setEvalPresets(choices);
+      })
+      .catch((e) => {
+        if (presetsFor.current === profileId) setEvalPresetError(errorText(e));
+      });
+  }, [profileId, builtinSelected, catalogFor]);
 
   const selectPipeline = (entry: PipelineEntry) => {
     setPipelineId(entry.id);
@@ -496,6 +549,8 @@ export default function NewEvaluation() {
         media_root: selectedPipeline.source === "builtin" ? mediaRoot.trim() : "",
         ckpt_root: selectedPipeline.source === "builtin" && needsCkptRoot ? ckptRoot.trim() : "",
         eval_protocol: evalProtocol,
+        // Only an id the cluster listed, and only when the job scores the run; never "".
+        ...(sentPreset ? { eval_preset: sentPreset } : {}),
         // Exactly as typed (the job passes it as given); blank = the manifest's environment.
         plugin_python: selectedPipeline.source === "builtin" && pluginPython.trim() ? pluginPython : "",
         environment_override: overrideEnv ? environment : null,
@@ -589,6 +644,8 @@ export default function NewEvaluation() {
                     <dd>{evalProtocolLabel(evalProtocol)}</dd>
                     <dt>Scoring</dt>
                     <dd>{evaluate ? "In the same job, after the run (eval run)" : "Not scored in the job"}</dd>
+                    <dt>Evaluation preset</dt>
+                    <dd className={sentPreset ? "c-mono" : undefined}>{evaluate ? evalPresetLabel(sentPreset) : "—"}</dd>
                     <dt>Plugin interpreter</dt>
                     <dd className={pluginPython.trim() ? "c-mono" : undefined}>
                       {pluginPythonLabel(pluginPython)}
@@ -797,6 +854,48 @@ export default function NewEvaluation() {
                           </label>
                           <span className="c-step-note">
                             The job runs eval run on the run under the AP protocol above, as coperceive model run --evaluate does, and writes metrics.json per scene and evaluation.json. If scoring fails after the model finished, the job exits 5.
+                          </span>
+                        </div>
+                        <div style={field}>
+                          {evalPresets && evalPresets.presets.length > 0 ? (
+                            <>
+                              <label style={labelStyle} htmlFor="plan-eval-preset">
+                                Evaluation preset (optional)
+                              </label>
+                              <select
+                                id="plan-eval-preset"
+                                className="c-select"
+                                value={sentPreset}
+                                disabled={!evaluate}
+                                aria-describedby="plan-eval-preset-note"
+                                onChange={(event) => setEvalPreset(event.target.value)}
+                              >
+                                <option value="">None: score under the AP protocol alone</option>
+                                {fittingPresets.map((preset) => (
+                                  <option key={preset.id} value={preset.id}>
+                                    {evalPresetOptionLabel(preset)}
+                                  </option>
+                                ))}
+                              </select>
+                            </>
+                          ) : (
+                            // No control until a list is in, so a heading, not a label.
+                            <span style={labelStyle}>Evaluation preset (optional)</span>
+                          )}
+                          <span className="c-step-note" id="plan-eval-preset-note">
+                            {evalPresetError
+                              ? `${evalPresetError} No preset can be chosen until they are read.`
+                              : !evalPresets
+                                ? "Reading the evaluation presets of the cluster's coperceive…"
+                                : evalPresets.unavailable
+                                  ? evalPresets.unavailable
+                                  : evalPresets.presets.length === 0
+                                    ? "The cluster's coperceive lists no evaluation presets, so the run is scored under the AP protocol alone."
+                                    : !evaluate
+                                      ? "A preset applies only when the job scores the run: turn on Score the run after it finishes."
+                                      : fittingPresets.length < evalPresets.presets.length
+                                        ? "Locks every scoring rule and is recorded with the result. Presets whose rules contradict the Legacy protocol are not offered."
+                                        : "Locks every scoring rule and is recorded with the result (coperceive eval presets show <id> on the cluster shows what one locks)."}
                           </span>
                         </div>
                         <div style={field}>
@@ -1288,6 +1387,7 @@ export default function NewEvaluation() {
                         planId={plan.id}
                         initialOutcome={submitOutcome}
                         evalProtocol={plan.eval_protocol}
+                        evalPreset={plan.eval_preset}
                         builtin={plan.pipeline.source === "builtin"}
                         evaluate={plan.evaluate ?? false}
                       />

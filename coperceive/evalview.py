@@ -45,6 +45,7 @@ from coperceive.evaluation.predictions import (
     list_runs,
     read_run_meta,
 )
+from coperceive.evaluation.report import preset_reference
 from coperceive.se3 import SE3
 from coperceive.viewdata import box_lines
 
@@ -76,7 +77,14 @@ _cache: dict[tuple[str, str, int], _CacheEntry] = {}
 
 
 def runs_for_scene(root: Path, scene_id: str) -> dict[str, object]:
-    """The ``/predictions`` body: every run with ``<scene_id>/boxes.parquet`` under ``root``."""
+    """The ``/predictions`` body: every run with ``<scene_id>/boxes.parquet`` under ``root``.
+
+    ``preset`` is the evaluation preset this scene's ``metrics.json`` records beside its
+    config (``{"id", "sha256"}``), or ``None`` when the scene was scored without one, before
+    presets existed, or not at all. It is read as ``eval compare`` reads it
+    (:func:`coperceive.evaluation.report.preset_reference`), so the viewer's compare warning
+    and ``eval compare``'s speak of the same presets.
+    """
     _check(scene_id=scene_id)
     runs: list[dict[str, object]] = []
     for run_id in list_runs(root):
@@ -89,10 +97,14 @@ def runs_for_scene(root: Path, scene_id: str) -> dict[str, object]:
         meta = read_run_meta(root, run_id)
         evaluated = (directory / METRICS_FILE).is_file()
         config: object = None
+        preset: dict[str, str] | None = None
         outputs: list[dict[str, object]] = []
         if evaluated:
             metrics = read_metrics(directory)
             config = metrics.get("config")
+            reference = preset_reference(metrics.get("preset"))
+            if reference is not None:
+                preset = {"id": reference[0], "sha256": reference[1]}
             outputs = [
                 {key: output.get(key) for key in RUN_OUTPUT_KEYS} for output in _outputs(metrics)
             ]
@@ -102,6 +114,7 @@ def runs_for_scene(root: Path, scene_id: str) -> dict[str, object]:
                 "run": meta.to_json(),
                 "evaluated": evaluated,
                 "config": config,
+                "preset": preset,
                 "outputs": outputs,
             }
         )
