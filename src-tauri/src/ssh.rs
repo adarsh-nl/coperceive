@@ -639,17 +639,32 @@ fn stream_local(
     // spawn-guard: allowed (the ssh binary, not the bundled interpreter)
     let mut command = crate::platform::create_command(bin);
     command.args(args);
-    run_command_streaming(command, limits, cancel, on_line)
+    stream_command(command, limits, cancel, stderr_lines, on_line)
 }
 
 /// [`run_local_streaming`] for a command the caller built, with the same
 /// limits, cancel flag and line handler. The local scene check runs the bundled
-/// Python this way (its command comes from `platform::python_command`).
+/// Python this way (its command comes from `platform::python_command`). Only
+/// stdout lines reach `on_line`, as in [`run_local_streaming`].
 pub fn run_command_streaming(
-    mut command: std::process::Command,
+    command: std::process::Command,
     limits: StreamLimits,
     cancel: &AtomicBool,
     on_line: &mut dyn FnMut(&str) -> bool,
+) -> Result<CommandResult, StreamError> {
+    stream_command(command, limits, cancel, false, &mut |pipe, line| {
+        pipe == Pipe::Stdout && on_line(line)
+    })
+}
+
+/// The streaming loop behind every function above: `stderr_lines` says whether
+/// stderr lines reach `on_line` too, each with its pipe.
+fn stream_command(
+    mut command: std::process::Command,
+    limits: StreamLimits,
+    cancel: &AtomicBool,
+    stderr_lines: bool,
+    on_line: &mut dyn FnMut(Pipe, &str) -> bool,
 ) -> Result<CommandResult, StreamError> {
     if cancel.load(Ordering::SeqCst) {
         return Err(StreamError::Cancelled);
@@ -1095,6 +1110,32 @@ mod tests {
             &cancel,
         );
         let result = result.expect("ran");
+        assert!(!result.success);
+        assert_eq!(lines, ["one", "three"]);
+        assert_eq!(result.stdout, "one\nthree");
+        assert_eq!(result.stderr.trim(), "two");
+    }
+
+    /// A command the caller built goes through the same loop as
+    /// [`run_local_streaming`]: only stdout lines reach the handler, and the
+    /// result keeps stderr whole.
+    #[test]
+    #[cfg(unix)]
+    fn streaming_a_built_command_hands_over_stdout_lines_only() {
+        let cancel = AtomicBool::new(false);
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", "echo one; echo two >&2; printf 'three'; exit 3"]);
+        let mut lines = Vec::new();
+        let result = run_command_streaming(
+            command,
+            StreamLimits::wall(Duration::from_secs(10)),
+            &cancel,
+            &mut |line| {
+                lines.push(line.to_string());
+                true
+            },
+        )
+        .expect("ran");
         assert!(!result.success);
         assert_eq!(lines, ["one", "three"]);
         assert_eq!(result.stdout, "one\nthree");
