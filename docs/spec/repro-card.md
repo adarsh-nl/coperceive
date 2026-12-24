@@ -89,11 +89,13 @@ When a run records a perturbation spec, the card carries it on `perturbation`. T
 
 No token, password, key, cookie, or other credential. No environment-variable dump. No username, no hostname, no absolute path, no `~` path. `coperceive repro export` drops secret-shaped keys, replaces token-shaped values with `null`, and rewrites or drops paths before it writes the file. `coperceive repro check` fails if any of those remain.
 
+A path also counts when it starts inside a value, as in `checkpoint=/data/lab/a.pth`, `root=~/weights`, `note="/srv/lab/x"`, `a=/x,b=/y`, `(/x)`, `file:///x`, `C:\x` or `\\server\share\x`. A path starts only at the start of the value or right after `=`, `:`, white space, a quote, a comma or an opening bracket (`(`, `[`, `{`); there a `/`, a `~/`, a `~name/`, a drive letter with `:\` or `:/`, or `\\name\` starts one. Such a value is dropped (`null`, listed in `unknown`) and the check reports it. A `/` after any other character starts no path (`km/h`, `1/2`, `v1.2/x`, `data_/x`, `(a+b)/2`, `50%/50%`, `[redacted]/x`, `<path>/x`), and neither does a `/` that white space, a quote or the end of the value follows (`a / b`). A `/` after white space does start one, so `IoU 0.5 /0.7` is dropped too. A URL with a scheme other than `file` (`https://host/o/r.git`) is not a filesystem path: its host name is redacted as before and the rest is kept. A URL runs from its scheme to the next white space, quote or comma, so a path after one of those is still found (`url=https://host/x,root=/data/lab` is dropped). This is a limit of the rule: a path inside the URL itself, in its parameters or its query, is not looked for, so `url=https://host/x;root=/data/lab`, `url=https://host/x?root=/data/lab` and `url=https://host/x?a=1&root=/data/lab` are kept, with only a host name redacted. That includes a home folder of another account in that place, with its account name; the account name and home folder of the machine that exports are still found anywhere in a value. The bundle exporter's stricter text rules do rewrite such a path, so in a bundle a version 1 card loses it and a capsule that holds one is refused, naming the field (see [A capsule in a bundle](#a-capsule-in-a-bundle)). The values `repro export` keeps always pass the check.
+
 ## Version 2: the capsule
 
 A capsule is a repro card with `schema_version` 2. It keeps every version 1 field and adds four blocks: `experiment` (what was asked for), `run` (what happened), `job` (the cluster job, written so the same job script can be made again) and `results` (the pooled scores). It holds no data and no weights. The contract is [`repro-card-v2.schema.json`](repro-card-v2.schema.json). It is strict: a key the schema does not name is refused.
 
-`coperceive repro export` still writes version 1. What is written today is the `job` block: `coperceive model run --slurm` writes it beside the job script as a job spec (see [The job spec file](#the-job-spec-file)). `coperceive repro check` and opening a bundle check a version 2 card against the version 2 schema, and then check the rules the schema cannot state (see [What the check adds to the schema](#what-the-check-adds-to-the-schema)). The four blocks can also be checked alone, for example a job spec saved beside a job script (`validate_experiment`, `validate_run`, `validate_job` and `validate_results` in `coperceive/repro/schema.py`). Checked alone, a job spec must be the job object: `null` is accepted only as the `job` of a card.
+`coperceive repro export` writes version 1 unless it is given `--capsule`; with it, it writes a capsule of a finished run (see [Exporting a capsule](#exporting-a-capsule)). The `job` block is written first, at planning time: `coperceive model run --slurm` writes it beside the job script as a job spec (see [The job spec file](#the-job-spec-file)). `coperceive repro check` and opening a bundle check a version 2 card against the version 2 schema, and then check the rules the schema cannot state (see [What the check adds to the schema](#what-the-check-adds-to-the-schema)). The four blocks can also be checked alone, for example a job spec saved beside a job script (`validate_experiment`, `validate_run`, `validate_job` and `validate_results` in `coperceive/repro/schema.py`). Checked alone, a job spec must be the job object: `null` is accepted only as the `job` of a card.
 
 ### Version 1 fields in a capsule
 
@@ -122,7 +124,7 @@ A version 1 `id` identifies one export; a version 2 `id` identifies the content.
 | `dataset` | `id` and `version` of the dataset, the sha256 of its `dataset.json` (`manifest_sha256`) and the `adapter` that read it. |
 | `split` | `name`, the number of scenes (`scene_count`), the scene ids or `null`, `scene_ids_sha256` (the sha256 of the sorted scene ids as UTF-8 text, one per line, each followed by a line feed; half of a surrogate pair, which a JSON file can hold although it is not text, is hashed as the three bytes the same encoding rule gives for it), and `listing_sha256` (a hash of the scenes folder's file listing, when one was recorded). A capsule can leave `scene_ids` out and keep the two hashes, for a dataset whose scene names should not be shared. |
 | `model` | The plugin (`plugin`, `plugin_version`), the model `key`, the sha256 of the plugin manifest, and `code`: where the model's code came from, or `null`. |
-| `model.code` | `{forge, owner, name, commit}`. `forge` is a short name such as `github`, never a host name. `owner` and `name` are letters, digits, `_` and `-`; a repository whose owner or name has a dot or a slash cannot be written here and stays `null`. `commit` is 40 hex digits. No URL is stored. |
+| `model.code` | `{forge, owner, name, commit}`. `forge` is a short name such as `github`, never a host name. `owner` and `name` are letters, digits, `_` and `-`; a repository whose owner or name has a dot or a slash cannot be written here and stays `null`. `commit` is 40 hex digits. No URL is stored. `package` is optional: for a codebase registered with `coperceive model clone`, the top-level Python package it is imported as (letters, digits and `_`, no dot). A capsule written without it keeps its JSON and its ids. |
 | `checkpoint` | `file_name`, `sha256`, `md5`, `size_bytes`, all four required. Never a path. |
 | `config` | `base_sha256` of the model's base config, and `overrides` in the order they are applied. Each override is `{path, value}`: `path` is the list of keys from the top of the config (`["model", "args", "max_cav"]`), `value` is a scalar or a list. |
 | `eval` | `preset` (`{id, sha256}` or `null`), `protocol` (`default`, `legacy` or `null`) and the `config_sha256` the scoring recorded. |
@@ -248,9 +250,41 @@ The schema checks one field at a time. `coperceive repro check` and opening a bu
 - `metrics.by_scene` is left out only when `results.summary` is present.
 - `experiment.id` and `id` are the ids their content gives.
 
-A message of this check tells the user to export the capsule again. `coperceive repro export` does not write version 2 yet, so today a capsule comes from whatever tool assembled it, and "export again" means that this tool writes it again from the run.
+A message of this check tells the user to export the capsule again, with `coperceive repro export --capsule` from the run folder.
 
 These rules are checked only on a capsule the schema accepts. The functions are `capsule_problems`, `experiment_id` and `card_id` in `coperceive/repro/capsule.py`. The dataclasses in `coperceive/repro/experiment.py` (`Experiment`, `RunRecord`, `JobSpec`) read and write the three blocks: `from_json` and `to_json` ask the schema, so a block they hand out is one the schema accepts.
+
+### Exporting a capsule
+
+`coperceive repro export <run_id> --capsule --root <scenes> --out capsule.json` writes the capsule of a finished `coperceive model run`. It reads these files and nothing else:
+
+- the run folder `<predictions>/<run_id>`: `run.json`, and for each scene `boxes.parquet`, `metrics.json` and `matches.parquet`;
+- the job spec beside the job script, `<predictions>/.slurm/<run_id>.job.json` (`--job-spec` names another file), and the scenes listing beside it, `<run_id>.scenes.txt` (and `<run_id>.raw.txt` when the job staged raw files);
+- the checkpoint the run loaded, at the path `run.json` records, or the copy `--checkpoint` names;
+- for the version 1 fields, what `repro export` reads without `--capsule`: the scenes folder's `dataset.json` and the run folder's small files (such as `environment.json`).
+
+A run without a job spec is refused, with what to do: plan it with `coperceive model run --slurm`, name the file with `--job-spec`, or export a version 1 card without `--capsule`. So is a job spec of another model, or one whose plugin manifest hash is not the one the run recorded. `--capsule` reads a run on this machine, so it takes `--root` (and `--predictions`), not `--profile`. The scheduler request comes from the job spec, so `--time-limit`, `--gpus` and `--memory` are refused with it.
+
+**Fingerprints.** Each file is read in chunks of 1 MiB, with an upper bound on its size; a larger file is refused, never read in part. No scene file is opened.
+
+| Field | What is hashed | Bound |
+| --- | --- | --- |
+| `run.outputs.boxes` | For each scene folder of the run that has a `boxes.parquet`, in name order: the sha256 of that file and its row count, read from the file's footer. A scene with no detection has no such file and is left out; a scored scene whose `metrics.json` counts predictions but whose `boxes.parquet` is gone is refused. | 2 GiB per file |
+| `experiment.split.listing_sha256` and the `sha256` of the `scenes` binding | The sha256 of `<run_id>.scenes.txt`: the scene files the job staged, relative to the scenes folder, one per line. Its first segment is the scene id. The files themselves are not read. | 64 MiB |
+| the `sha256` of the `raw` binding | The sha256 of `<run_id>.raw.txt`, when the job staged raw files. | 64 MiB |
+| `experiment.checkpoint`, `checkpoint`, and the `sha256` of the staged checkpoint's `option-<name>` binding | The sha256, md5 and size of the checkpoint file. The md5 and the size must be the ones `run.json` recorded when the run loaded it, which shows the hashed bytes are those bytes; otherwise the export is refused. `file_name` is the last segment of the path the run recorded. | 64 GiB |
+
+A job on a cluster loads its checkpoint from a copy in its scratch folder, which is gone after the job. Pass `--checkpoint` with the file the job copied there; the message says which md5 it must have.
+
+**The blocks.** The version 1 fields are what `repro export` writes without `--capsule`, with `resources` taken from the job spec (`gres`, `time`, and `mem_gb` as `<n>G`). `metrics` leaves `by_scene` out when a summary is written. `perturbation` and `experiment.fault` are both the run's `provenance.perturbation`, as recorded: a value the scrubber would drop there is not dropped but refused, because a rerun reads it. `experiment` and `run` are filled field by field from `run.json` through an allow list; a field the format does not name is never copied, so the compute node's name, the checkpoint's path and the option values in `run.json` stay out. A value that does not fit its field is `null` and listed in `unknown`. These are `null` because a run does not record them: `experiment.dataset.adapter`, `experiment.config.base_sha256` (no overrides are recorded yet, so `overrides` is empty), `experiment.seeds.model` and `run.code.coperceive_commit`. `run.scheduler.array_task_id` is `null`: a model run is not a task of a job array. `run.code.plugin_commit` is the commit the plugin reported. `experiment.eval` is the preset and the hash of the evaluation config the scenes' `metrics.json` files record, and the protocol they were scored under; scenes scored with different configs or presets are refused. `job` is the job spec, with the hashes above filled in. `results.summary` is built from the run folder with the code of `coperceive eval report`.
+
+**The same run gives the same file.** `created_utc` is the newest time among the run's `created_utc`, its `provenance.ended_utc` and the scenes' `metrics.json` `created_utc`, not the time of the export; the ids come from the content; the file is indented JSON with sorted keys and a final line feed. Two exports of one run with the same coperceive are byte-identical. Another version or commit of coperceive gives another file, because the capsule records the exporter's `coperceive.version` and `coperceive.git_commit`, and the id hashes them.
+
+**Nothing is written before the check.** The finished document goes through the whole card check (schema, the leak scan, and the rules above) before the file is opened. A refusal names the field (for example `$.run.hardware.gpu contains a runtime identifier`) and says what to do.
+
+### A capsule in a bundle
+
+`coperceive bundle export ... --capsule` puts the run's capsule at `repro/card.json`, with the same bytes `repro export --capsule` writes. The bundle exporter scrubs every other text file in place with its own, stricter text rules and the extra `--marker` values. It does not rewrite the capsule: its ids are hashes of its content, so a rewritten capsule would fail its check when the bundle is opened. It applies the same scrub to the capsule as a check instead, and refuses the bundle, naming the field, when the scrub would change anything. Without `--capsule` the bundle carries a version 1 card as before.
 
 ## Commands
 
@@ -258,8 +292,11 @@ These rules are checked only on a capsule the schema accepts. The functions are 
 coperceive repro export <run_id> --out card.json --root <scenes>
 coperceive repro export <plan_id> --out card.json --profile <profile.json>
 coperceive repro export <run_id> --out card.json --markdown card.md
+coperceive repro export <run_id> --capsule --root <scenes> --out capsule.json
+coperceive repro export <run_id> --capsule --root <scenes> --checkpoint <copy of the checkpoint> --out capsule.json
 coperceive repro check card.json
 coperceive repro check card.json --run-dir <run directory>
+coperceive repro check capsule.json --predictions <scenes>/predictions --run-id <run_id>
 ```
 
 `--root` is a local scenes directory whose predictions root holds the run (`--predictions` overrides it), the same pair `coperceive eval run` uses. `--profile` is a server profile JSON. The plan is `<results_root>/plans/<id>.json` and the run output is `<results_root>/runs/<id>/`. A profile's `results_root` may be a directory on this machine (a copy, or a test fixture); nothing in the card is specific to one cluster.
@@ -268,7 +305,15 @@ coperceive repro check card.json --run-dir <run directory>
 
 `coperceive repro check` validates the schema (version 1 or 2), checks that `metrics.authoritative` is true and `pipeline_report.authoritative` is false, and scans for secrets and absolute paths. For a version 2 card it also applies the rules under [What the check adds to the schema](#what-the-check-adds-to-the-schema). With `--run-dir`, it also recomputes the sha256 of `predictions.jsonl` in that directory and fails when the file no longer matches `predictions_sha256`.
 
-With `--predictions` and `--run-id`, the embedded scores are compared with each scene's `metrics.json`. A capsule that left `by_scene` out has nothing per scene to compare, so its summary is compared instead: `scenes_evaluated` must be the number of scored scenes in the run folder, each row's `gt`, `predictions`, `tp`, `fp` and `miss` must be the sums over those scenes, and there must be a row for every output the scenes score and one for all outputs pooled. The AP values of a summary are not computed again by this check.
+With `--predictions` and `--run-id`, the embedded scores are compared with each scene's `metrics.json`. A capsule that left `by_scene` out has nothing per scene to compare, so its summary is built again from the run folder, the way the exporter built it, and compared:
+
+- `scenes_evaluated` must be the number of scored scenes in the run folder: each scene folder with a `metrics.json`, also one whose `metrics.json` lists no output (the exporter counts the same way);
+- `criterion`, `ranking_scope`, `gt_scope` and `run_status` must be what the scenes' `metrics.json` files record;
+- there is exactly one row for every output the scenes score and one for all outputs pooled; a row for an output the run does not score, and a row given twice, are refused and named;
+- the counts (`gt`, `predictions`, `tp`, `fp`, `miss`, `recovered`, `lost_by_fusion`) must be equal;
+- `precision`, `recall`, and at each threshold `map_all`, `map_model` and every class's `ap` must be equal within 1e-9, and `null` only matches `null`. The thresholds and the classes must be the same, in the same order.
+
+Why 1e-9: these values are a deterministic function of the match files. The pooled walk visits the records in one documented order and the class mean adds with `math.fsum`, and a JSON number reads back as the float that was written, so the same files and the same coperceive give the same value exactly. On one GPU model, two runs of the same job wrote byte-identical box files (measured on one model and one GPU type; other GPU types are not measured). The tolerance only leaves room for another release of the scoring code that adds the same numbers in another order, which moves a value in its 16th digit. A real change of a match file moves an AP far more, and the report prints three decimals.
 
 `--time-limit`, `--gpus`, and `--memory` record scheduler resources the caller already knows (for example the time limit in Run history). They are plain strings. They are not read from the environment.
 

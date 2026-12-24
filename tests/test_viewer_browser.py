@@ -34,6 +34,7 @@ from coperceive.adapters.generic import GenericAdapter
 from coperceive.adapters.ingest import ingest
 from coperceive.adapters.naming import display_names
 from coperceive.app.server import create_app
+from coperceive.diagnostics import shared_objects
 from coperceive.evaluation.config import DEFAULT_CONFIG
 from coperceive.evaluation.evaluate import evaluate_run
 from coperceive.evaluation.predictions import write_run
@@ -57,6 +58,7 @@ from coperceive.se3 import SE3
 from coperceive.store import write_scene
 
 from tests.cooperative import cooperative_scene
+from tests.disagreement_fixture import disagreement_scene
 from tests.eval_fixture import synthetic_predictions
 from tests.test_hdmap import _straight  # pyright: ignore[reportPrivateUsage]
 
@@ -3550,6 +3552,212 @@ def test_a_place_asked_for_while_the_next_scene_loads_opens_paused_on_its_sample
         assert session.errors == [], session.errors
     finally:
         page.close()
+
+
+# ---- Agent disagreement ------------------------------------------------------------------
+
+SCENE_DISAGREE = "disagree-000"  # tests/disagreement_fixture.py: one record kind per sample
+SCENE_DISAGREE_OTHER = "disagree-001"  # two presence records at 0 us, nothing else
+
+
+def _disagree_scenes() -> tuple[Scene, Scene]:
+    first = disagreement_scene(SCENE_DISAGREE)
+    first = replace(first, agents=display_names(first.agents))
+    lone = replace(first.annotations[1], track_id="6", center=(-30.0, 0.0, 0.8))
+    annotations = (*first.annotations[:3], lone)
+    second = replace(
+        first,
+        scene_id=SCENE_DISAGREE_OTHER,
+        annotations=annotations,
+        objects=shared_objects(annotations),
+    )
+    return first, second
+
+
+@pytest.fixture(scope="module")
+def disagree_viewer_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    scenes = tmp_path_factory.mktemp("disagree") / "scenes"
+    for scene in _disagree_scenes():
+        write_scene(scene, scenes / scene.scene_id)
+        (scenes / scene.scene_id / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
+    app = create_app(root=scenes, token=None, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-disagree-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+@pytest.fixture
+def disagreeing(browser: Browser, disagree_viewer_url: str) -> Iterator[_Session]:
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    try:
+        session = _Session(page, disagree_viewer_url)
+        page.goto(f"{session.base}/#/viewer", wait_until="networkidle")
+        session.wait_status(f"{SCENE_DISAGREE} at 0 µs")
+        yield session
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def _disagree_rows(session: _Session) -> list[str]:
+    rows = session.page.locator("ol.disagree-list > li")
+    return [rows.nth(i).get_attribute("data-kind") or "" for i in range(rows.count())]
+
+
+def _disagree_marks(session: _Session) -> list[list[object]]:
+    """[kind, part, material type, dash size] of each drawn mark, while the group is shown."""
+    return cast(
+        list[list[object]],
+        session.page.evaluate(
+            """() => {
+                const group = window.__COPERCEIVE_STAGE__.disagreement;
+                if (!group.visible) return [];
+                return group.children.map((line) => [
+                    line.userData.kind, line.userData.part, line.material.type,
+                    line.material.dashSize ?? null, group.userData.key,
+                ]);
+            }"""
+        ),
+    )
+
+
+def _turn_disagreement_on(session: _Session) -> None:
+    toggle = session.page.get_by_role("switch", name="Show disagreement")
+    assert toggle.get_attribute("aria-checked") == "false"
+    assert not any("/disagreement" in url for url in session.requests), session.requests
+    toggle.focus()
+    session.page.keyboard.press("Enter")
+    assert toggle.get_attribute("aria-checked") == "true"
+
+
+def test_disagreement_is_off_until_asked_and_marks_each_kind_with_its_own_line(
+    disagreeing: _Session,
+) -> None:
+    """Off by default and nothing is asked of the server. On (from the keyboard), the
+    sample's records are listed and their boxes marked: a presence record with a dotted
+    outline and a dotted ring, a pose difference with a solid outline and a joining line, a
+    class difference with long dashes. Off again, the marks go."""
+    page = disagreeing.page
+    _turn_disagreement_on(disagreeing)
+    disagreeing.wait_for(lambda: _disagree_rows(disagreeing) == ["presence"], "the 0 µs records")
+    key = f"{SCENE_DISAGREE}|0"
+    disagreeing.wait_for(lambda: len(_disagree_marks(disagreeing)) == 2, "the presence marks")
+    assert _disagree_marks(disagreeing) == [
+        ["presence", "outline", "LineDashedMaterial", 0.1, key],
+        ["presence", "place", "LineDashedMaterial", 0.1, key],
+    ]
+    page.get_by_role("button", name="Next scored sample").focus()
+    page.keyboard.press("Enter")
+    disagreeing.wait_status(f"{SCENE_DISAGREE} at 100000 µs")
+    disagreeing.wait_for(
+        lambda: _disagree_rows(disagreeing) == ["geometry", "class"], "the 100 000 µs records"
+    )
+    key = f"{SCENE_DISAGREE}|100000"
+    disagreeing.wait_for(lambda: len(_disagree_marks(disagreeing)) == 3, "the pair marks")
+    assert _disagree_marks(disagreeing) == [
+        ["geometry", "outline", "LineBasicMaterial", None, key],
+        ["class", "outline", "LineDashedMaterial", 0.6, key],
+        ["geometry", "link", "LineBasicMaterial", None, key],
+    ]
+    legend = page.locator("ul[aria-label='Disagreement legend']").inner_text()
+    assert "solid outline on both boxes" in legend and "long dashes" in legend
+    assert "1 record in this scene pairs two boxes by a shared track id" in legend
+    page.get_by_role("switch", name="Show disagreement").click()
+    disagreeing.wait_for(lambda: _disagree_marks(disagreeing) == [], "the marks to go")
+    assert page.locator("ol.disagree-list").count() == 0
+    assert page.locator(".marker-disagree").count() == 0
+
+
+def test_disagreement_jumps_go_to_the_sample_and_scored_samples_are_on_the_timeline(
+    disagreeing: _Session,
+) -> None:
+    """The three scored samples are marked on the timeline. A row's jump and the
+    previous/next buttons go through the address like any link to a place: the playhead
+    moves, the address names the time, and Back returns to the sample before."""
+    page = disagreeing.page
+    _turn_disagreement_on(disagreeing)
+    disagreeing.wait_for(lambda: page.locator(".marker-disagree").count() == 3, "timeline marks")
+    titles = [page.locator(".marker-disagree").nth(i).get_attribute("title") for i in range(3)]
+    assert titles == [f"Agents disagree at sample {n}" for n in (2, 3, 4)]
+    assert page.get_by_role("button", name="Previous scored sample").is_disabled()
+    jump = page.locator("ol.disagree-list > li[data-kind=presence] button")
+    assert jump.count() == 1  # Vehicle 2 labels no time before 0 µs
+    label = jump.get_attribute("aria-label") or ""
+    # The visible text starts the accessible name, so saying it reaches the button.
+    assert label.startswith(f"{jump.inner_text()}: ") and label.endswith("label time after")
+    assert jump.inner_text() == "Go to 100000 µs"
+    disagreeing.wait_for(lambda: "time_us=0" in _hash(page), "the address to name 0 µs")
+    jump.click()
+    disagreeing.wait_status(f"{SCENE_DISAGREE} at 100000 µs")
+    disagreeing.wait_for(lambda: "time_us=100000" in _hash(page), "the address to name the time")
+    assert f"scene={SCENE_DISAGREE}" in _hash(page)
+    page.go_back()
+    disagreeing.wait_status(f"{SCENE_DISAGREE} at 0 µs")
+    page.get_by_role("button", name="Next scored sample").click()
+    disagreeing.wait_status(f"{SCENE_DISAGREE} at 100000 µs")
+    page.get_by_role("button", name="Next scored sample").click()
+    disagreeing.wait_status(f"{SCENE_DISAGREE} at 200000 µs")
+    disagreeing.wait_for(lambda: _disagree_rows(disagreeing) == ["geometry"], "the far pair")
+    far = page.locator("ol.disagree-list > li").first
+    assert far.get_attribute("data-far") == "true"
+    assert "they may be two objects" in far.inner_text()
+    disagreeing.wait_for(
+        lambda: [row[1] for row in _disagree_marks(disagreeing)] == ["outline", "far-link"],
+        "the far pair's marks",
+    )
+    page.get_by_role("button", name="Next scored sample").click()
+    disagreeing.wait_status(f"{SCENE_DISAGREE} at 250000 µs")
+    disagreeing.wait_for(lambda: _disagree_rows(disagreeing) == ["timing"], "the timing record")
+    assert page.get_by_role("button", name="Next scored sample").is_disabled()
+    assert _disagree_marks(disagreeing) == []  # a timing record has no box to mark
+    page.locator("ol.disagree-list > li[data-kind=timing] button").click()
+    disagreeing.wait_status(f"{SCENE_DISAGREE} at 200000 µs")
+
+
+def test_a_scene_switch_while_the_disagreement_answer_is_on_its_way_shows_the_new_scene(
+    disagreeing: _Session,
+) -> None:
+    """The answer for the scene being left arrives after another scene has opened: the list,
+    the marks and the timeline show the new scene's records only."""
+    page = disagreeing.page
+    _turn_disagreement_on(disagreeing)
+    disagreeing.wait_for(lambda: _disagree_rows(disagreeing) == ["presence"], "the first answer")
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:
+        held.append(route)
+
+    page.route(lambda url: f"/api/scenes/{SCENE_DISAGREE}/disagreement" in url, hold)
+    _set_hash(page, f"scene={SCENE_DISAGREE}&time_us=100000")
+    disagreeing.wait_status(f"{SCENE_DISAGREE} at 100000 µs")
+    disagreeing.wait_for(lambda: len(held) == 1, "the 100 000 µs answer to be held")
+    assert _disagree_rows(disagreeing) == []  # the 0 µs records are never shown at 100 000 µs
+    _set_hash(page, f"scene={SCENE_DISAGREE_OTHER}")
+    disagreeing.wait_status(f"{SCENE_DISAGREE_OTHER} at 0 µs")
+    disagreeing.wait_for(
+        lambda: _disagree_rows(disagreeing) == ["presence", "presence"], "the new scene's records"
+    )
+    try:
+        held[0].continue_()
+    except PlaywrightError:
+        pass  # the viewer cancelled the request when the scene changed
+    page.wait_for_timeout(500)
+    assert _disagree_rows(disagreeing) == ["presence", "presence"]
+    marks = _disagree_marks(disagreeing)
+    assert [row[1] for row in marks] == ["outline", "place"]
+    assert {row[4] for row in marks} == {f"{SCENE_DISAGREE_OTHER}|0"}
+    assert page.locator(".marker-disagree").count() == 0  # no scored sample in that scene
 
 
 @pytest.fixture

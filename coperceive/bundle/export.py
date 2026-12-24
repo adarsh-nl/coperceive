@@ -48,6 +48,7 @@ from coperceive.camera_images import RAW_LINK
 from coperceive.evaluation.evaluate import MATCHES_FILE
 from coperceive.evaluation.predictions import (
     BOXES_FILE,
+    RESERVED_SCENE_IDS,
     PredictionBox,
     read_boxes,
     read_run_meta,
@@ -55,7 +56,9 @@ from coperceive.evaluation.predictions import (
 )
 from coperceive.model import Scene
 from coperceive.plot import render_bev
-from coperceive.repro.export import ExportRequest, check_card, export_card
+from coperceive.repro.capsule_export import SLURM_FOLDER, CapsuleRequest, export_capsule
+from coperceive.repro.export import ExportRequest, card_text, check_card, export_card
+from coperceive.repro.schema import ReproError
 from coperceive.repro.scrub import scrub_json, scrub_text
 from coperceive.store import read_scene, write_scene
 
@@ -88,6 +91,12 @@ class BundleExportRequest:
     sensor_max_bytes: int = SENSOR_MAX_BYTES
     created_utc: str | None = None
     extra_markers: tuple[str, ...] = ()
+    #: Off by default. When true, ``repro/card.json`` is the run's capsule (repro card
+    #: version 2), with the same bytes ``coperceive repro export --capsule`` writes. It needs
+    #: the job spec beside the run's job script and the checkpoint the run loaded.
+    capsule: bool = False
+    #: With ``capsule``: a copy of that checkpoint when it is not at the path the run recorded.
+    checkpoint: Path | None = None
 
 
 @dataclass
@@ -346,7 +355,7 @@ class _Sources:
     def predictions_root(self) -> Path:
         return self.snapshot / "predictions"
 
-    def _take(self, tree: _Tree, relative: str) -> None:
+    def take(self, tree: _Tree, relative: str) -> None:
         key = f"{tree.label}/{relative}"
         if key not in self._copied:
             tree.copy(relative, self.snapshot / tree.label / relative)
@@ -355,7 +364,7 @@ class _Sources:
     def run(self, run_id: str) -> Path:
         self.predictions.walk(run_id)
         for relative in self.predictions.files_under(run_id):
-            self._take(self.predictions, relative)
+            self.take(self.predictions, relative)
         (self.predictions_root / run_id).mkdir(parents=True, exist_ok=True)
         return self.predictions_root / run_id
 
@@ -365,7 +374,7 @@ class _Sources:
             name = relative[len(scene_id) + 1 :]
             if "/" in name or (name == "points.bin" and not points):
                 continue
-            self._take(self.scenes, relative)
+            self.take(self.scenes, relative)
         directory = self.scenes_root / scene_id
         if not (directory / "manifest.json").is_file():
             raise BundleExportError(f"no scene {scene_id!r} under {self.scenes.root}")
@@ -678,12 +687,22 @@ def _write_frame(
 
 
 def _scrub_work(
-    work: Path, markers: tuple[str, ...], roots: tuple[tuple[str, str], ...] = ()
+    work: Path,
+    markers: tuple[str, ...],
+    roots: tuple[tuple[str, str], ...] = (),
+    *,
+    checked: frozenset[str] = frozenset(),
 ) -> tuple[int, list[dict[str, object]]]:
+    """Scrub every staged text file in place. A JSON file named in ``checked`` (relative to
+    ``work``) is scrubbed as a check instead: it keeps its bytes, and the export is refused
+    when the scrub would change anything in it."""
     redactions = 0
     details: list[dict[str, object]] = []
     for path in work.rglob("*"):
         if not path.is_file():
+            continue
+        if path.relative_to(work).as_posix() in checked:
+            _refuse_a_scrubbed_capsule(path, markers, roots)
             continue
         if path.suffix.lower() == ".json":
             try:
@@ -736,6 +755,43 @@ def _scrub_work(
     return redactions, details
 
 
+def _refuse_a_scrubbed_capsule(
+    path: Path, markers: tuple[str, ...], roots: tuple[tuple[str, str], ...]
+) -> None:
+    """A capsule passed the card check and the leak scan before it was staged, and its ids
+    are hashes of its content, so rewriting it would make it fail its check on open. The
+    bundle's own scrubber still applies, with the extra markers: as a check."""
+    document: object = json.loads(path.read_text(encoding="utf-8"))
+    field = _first_difference(document, scrub_json(document, markers, roots), "$")
+    if field is not None:
+        raise BundleExportError(
+            f"refusing to export: the capsule's {field} holds a value the bundle's scrubber "
+            "removes (a path, a host or account name, or an extra marker). Export the bundle "
+            "without --capsule, or change that value in the run and export again."
+        )
+
+
+def _first_difference(one: object, other: object, path: str) -> str | None:
+    """The JSON path of the first value that differs between two JSON documents."""
+    if isinstance(one, dict) and isinstance(other, dict):
+        mapping, changed = cast(dict[str, object], one), cast(dict[str, object], other)
+        for key in mapping:
+            if key not in changed:
+                return f"{path}.{key}"
+            found = _first_difference(mapping[key], changed[key], f"{path}.{key}")
+            if found is not None:
+                return found
+        return None if len(mapping) == len(changed) else path
+    if isinstance(one, list) and isinstance(other, list):
+        items, changed_items = cast(list[object], one), cast(list[object], other)
+        for index, (item, changed_item) in enumerate(zip(items, changed_items, strict=False)):
+            found = _first_difference(item, changed_item, f"{path}[{index}]")
+            if found is not None:
+                return found
+        return None if len(items) == len(changed_items) else path
+    return None if one == other and type(one) is type(other) else path
+
+
 def _write_matches(source: Path, destination: Path, times: set[int], shown: str) -> None:
     """The run's ``matches.parquet`` rows at the included frames only."""
     import pyarrow as pa
@@ -785,8 +841,10 @@ def _export(request: BundleExportRequest, sources: _Sources) -> Path:
     run_dir = sources.run(run_id)
     meta = read_run_meta(sources.predictions_root, run_id)
     box_rows: list[PredictionBox] = []
+    # A model run keeps its plugin cache in the run folder; that folder is not a scene.
     for scene_dir in sorted(p for p in run_dir.iterdir() if p.is_dir()):
-        box_rows.extend(read_boxes(sources.predictions_root, run_id, scene_dir.name))
+        if scene_dir.name not in RESERVED_SCENE_IDS:
+            box_rows.extend(read_boxes(sources.predictions_root, run_id, scene_dir.name))
     frames = _choose_frames(run_dir, request.frames, box_rows, request.scenes_root, run_id)
     if not frames:
         raise BundleExportError("no frames selected")
@@ -812,19 +870,24 @@ def _export(request: BundleExportRequest, sources: _Sources) -> Path:
         work = Path(raw_work)
         staging = _Staging()
         # repro card
-        card = export_card(
-            ExportRequest(
-                run_id=run_id,
-                scenes_root=sources.scenes_root,
-                predictions_root=sources.predictions_root,
-                created_utc=request.created_utc,
+        if request.capsule:
+            card = _capsule(request, sources)
+        else:
+            card = export_card(
+                ExportRequest(
+                    run_id=run_id,
+                    scenes_root=sources.scenes_root,
+                    predictions_root=sources.predictions_root,
+                    created_utc=request.created_utc,
+                )
             )
-        )
         problems = check_card(card)
         if problems:
             raise BundleExportError("repro card failed its own check: " + "; ".join(problems))
         (work / "repro").mkdir()
-        (work / "repro/card.json").write_text(json.dumps(card, indent=2) + "\n", encoding="utf-8")
+        # A capsule keeps the bytes `repro export --capsule` writes (its ids hash its content).
+        text = card_text(card) if request.capsule else json.dumps(card, indent=2) + "\n"
+        (work / "repro/card.json").write_text(text, encoding="utf-8")
         staging.files["repro/card.json"] = "repro-card"
         command = rerun_command(run_id)
         (work / "repro/rerun.txt").write_text(
@@ -912,7 +975,11 @@ def _export(request: BundleExportRequest, sources: _Sources) -> Path:
         # Every staged file is checked like a source file before the scrubber
         # rewrites it (a link here would be written through) and before hashing.
         _check_staged(work, staging)
-        staging.redactions, staging.redaction_details = _scrub_work(work, request.extra_markers)
+        staging.redactions, staging.redaction_details = _scrub_work(
+            work,
+            request.extra_markers,
+            checked=frozenset({"repro/card.json"}) if request.capsule else frozenset(),
+        )
         _check_staged(work, staging)
         # manifest over every file except itself
         contents: list[Content] = []
@@ -971,6 +1038,36 @@ def _export(request: BundleExportRequest, sources: _Sources) -> Path:
             for item in contents:
                 archive.write(work / item.path, item.path)
     return out
+
+
+def _capsule(request: BundleExportRequest, sources: _Sources) -> dict[str, object]:
+    """The run's capsule, from the checked snapshot. The job spec and the scenes listing
+    beside the run's job script are walked and copied into it first."""
+    run_id = request.run_id
+    needed = {".job.json": "No job spec", ".scenes.txt": "No listing of the staged scene files"}
+    for suffix in (".job.json", ".scenes.txt", ".raw.txt"):
+        relative = f"{SLURM_FOLDER}/{run_id}{suffix}"
+        if os.path.lexists(request.predictions_root / relative):
+            sources.predictions.walk(relative)
+            sources.take(sources.predictions, relative)
+        elif suffix in needed:
+            raise BundleExportError(
+                f"{needed[suffix]} for run {run_id}: {request.predictions_root / relative} is "
+                "missing. A capsule needs the job spec and the scenes listing that coperceive "
+                "model run --slurm writes beside the job script. Export the bundle without "
+                "--capsule, or copy those files there and export again."
+            )
+    try:
+        return export_capsule(
+            CapsuleRequest(
+                run_id=run_id,
+                scenes_root=sources.scenes_root,
+                predictions_root=sources.predictions_root,
+                checkpoint=request.checkpoint,
+            )
+        )
+    except ReproError as error:
+        raise BundleExportError(str(error)) from None
 
 
 def preview_bundle(request: BundleExportRequest) -> dict[str, object]:

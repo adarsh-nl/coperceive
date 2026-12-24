@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``coperceive model list|inspect|check|run`` and ``model cache prune`` (spec §CLI)."""
+"""``coperceive model list|inspect|check|run|clone`` and ``model cache prune`` (spec §CLI)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ import dataclasses
 import json
 import os
 import re
+import signal
+import subprocess
 import sys
 import traceback
 from collections.abc import Callable, Generator, Mapping
@@ -34,6 +36,7 @@ from coperceive.models.batch import (
 )
 from coperceive.models.cache import CacheError, prune
 from coperceive.models.check import check_plugin, render_check
+from coperceive.models.codebase import CLONE_SECONDS, CodeError, plan_clone
 from coperceive.models.faults import FaultRefused, check_fault_target
 from coperceive.models.inputs import InputError
 from coperceive.models.registry import (
@@ -85,8 +88,12 @@ _USER_ERRORS = (
     CacheError,
     SlurmError,
     PathError,
+    CodeError,
     OSError,
 )
+
+# The clone command's own limit: four git steps of at most CLONE_SECONDS each, plus the checks.
+CLONE_LIMIT = 4 * CLONE_SECONDS + 60
 
 
 def _add_plugin_python(parser: argparse.ArgumentParser) -> None:
@@ -284,6 +291,57 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     )
     perturb.add_argument("--ego", default=None, help="Ego agent id. Default: the first agent.")
     perturb.set_defaults(func=perturb_command)
+
+    clone = commands.add_parser(
+        "clone",
+        help="Register a model codebase by https address and full commit; print its clone command.",
+        description=(
+            "Checks the registration, then prints the exact command that clones that commit "
+            "into <results-root>/coperceive-models/<host>/<owner>/<repository>/<commit> and the "
+            "experiment's model.code record. Nothing runs without --run. The command runs only "
+            "git, mkdir, find, id and, where it exists, timeout, and no code from the "
+            "repository. git gets no prompts, no hooks, no submodules, no LFS download, https "
+            "only; the command then refuses a clone that another account could change, whose "
+            "HEAD is not the commit or whose files changed. Running a model from the clone "
+            "later runs that repository's code under your own account."
+        ),
+    )
+    clone.add_argument(
+        "--url",
+        required=True,
+        help="The repository's https address on github.com, without a user name or a token.",
+    )
+    clone.add_argument(
+        "--commit",
+        required=True,
+        help="The full 40-character commit id in lowercase hexadecimal; never a branch or tag.",
+    )
+    clone.add_argument(
+        "--package",
+        required=True,
+        help="The top-level Python package to import from the repository, for example opencood.",
+    )
+    clone.add_argument(
+        "--python",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Interpreter to run the model with (full path on the cluster). Checked and printed "
+            "only; it is not stored, and the run's own interpreter option sets it."
+        ),
+    )
+    clone.add_argument(
+        "--results-root",
+        required=True,
+        metavar="DIR",
+        help="The cluster profile's results folder (full path); the clone goes under it.",
+    )
+    clone.add_argument(
+        "--run",
+        action="store_true",
+        help=f"Run the printed command here and now (each git step at most {CLONE_SECONDS} s).",
+    )
+    clone.set_defaults(func=clone_command)
 
     cache = commands.add_parser("cache", help="The per-scene result cache of runs.")
     cache_commands = cache.add_subparsers(dest="cache_command", required=True)
@@ -824,6 +882,67 @@ def _perturb(args: argparse.Namespace) -> None:
     ego = str(args.ego) if isinstance(args.ego, str) else None
     export_perturbed_inputs(scene, spec, Path(args.out), ego_agent_id=ego)
     print(f"wrote {args.out}")
+
+
+def clone_command(args: argparse.Namespace) -> None:
+    _guarded(_clone, args)
+
+
+def _clone(args: argparse.Namespace) -> None:
+    plan = plan_clone(args.url, args.commit, args.package, args.python, args.results_root)
+    registration = plan.registration
+    code = json.dumps(dataclasses.asdict(registration.repository()), sort_keys=True)
+    print(f"repository: {registration.clone_url}")
+    print(f"commit: {registration.commit}")
+    print(f"package: {registration.package}")
+    interpreter = registration.python or "the plugin manifest's own"
+    print(f"interpreter: {interpreter}")
+    print(f"folder: {plan.target}")
+    print(f"experiment model.code: {code}")
+    print("command:")
+    print(plan.command)
+    if not args.run:
+        print(
+            "Nothing was run. Add --run to run this command on this machine. It runs only git, "
+            "mkdir, find, id and, where it exists, timeout, and no code from the repository; a "
+            "model run from the clone later does."
+        )
+        return
+    sys.stdout.flush()  # the command writes to the same terminal
+    returncode = _run_clone(plan.command)
+    if returncode != 0:
+        print(
+            f"The clone command stopped with exit code {returncode}; the line above says "
+            "why. Nothing from the repository was run.",
+            file=sys.stderr,
+        )
+        raise SystemExit(returncode)
+
+
+def _run_clone(command: str) -> int:
+    """Runs the command in its own process group, so that a time-out or Ctrl-C stops all of it."""
+    process = subprocess.Popen(["sh", "-c", command], start_new_session=True)
+    try:
+        return process.wait(timeout=CLONE_LIMIT)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt) as stopped:
+        _stop_group(process)
+        if isinstance(stopped, KeyboardInterrupt):
+            raise
+        raise CodeError(
+            f"The clone command did not finish within {CLONE_LIMIT} seconds, so coperceive "
+            "stopped it. Nothing from the repository was run; check the network of this "
+            "machine and run the command again."
+        ) from None
+
+
+def _stop_group(process: subprocess.Popen[bytes]) -> None:
+    """SIGTERM to the command's process group, then SIGKILL if it is still there 5 s later."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, sig)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+            return
 
 
 def prune_command(args: argparse.Namespace) -> None:

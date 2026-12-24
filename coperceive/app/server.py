@@ -17,14 +17,14 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
-from typing import Literal, cast
+from typing import Annotated, Literal, cast
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import Headers
 
 from coperceive.app import bundle_jobs
@@ -41,6 +41,7 @@ from coperceive.app.jobs import (
 from coperceive.app.lease import ViewerLease
 from coperceive.app.lease import renews as lease_renews
 from coperceive.camera_images import served_candidates
+from coperceive.disagreement import DisagreementError, DisagreementThresholds, SceneView
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.predictions import predictions_root
 from coperceive.evalview import (
@@ -547,6 +548,128 @@ class SceneSearchAnswer(BaseModel):
     error: SceneQueryError | None
 
 
+_LIMITS = DisagreementThresholds()
+
+
+class DisagreementLimits(BaseModel):
+    """The thresholds of ``coperceive disagreement``, with the same defaults."""
+
+    center_m: float = _LIMITS.center_m
+    yaw_deg: float = _LIMITS.yaw_deg
+    size_m: float = _LIMITS.size_m
+    timing_ms: float = _LIMITS.timing_ms
+    match_center_m: float = _LIMITS.match_center_m
+    match_size_fraction: float = _LIMITS.match_size_fraction
+
+
+class DisagreementQuery(DisagreementLimits):
+    """The route's query: a misspelt threshold is refused (422), as the command refuses an
+    unknown option, instead of being left out and answered with the default."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    time_us: int
+
+
+class _RecordHead(BaseModel):
+    time_us: int
+    agent_a: str
+    agent_b: str
+    score: float
+
+
+class _RecordBoxA(_RecordHead):
+    row_a: int
+    track_id_a: str | None
+    category_a: str
+    center_a: tuple[float, float, float]
+
+
+class PresenceRecord(_RecordBoxA):
+    kind: Literal["presence"]
+    listed_adjacent: Literal["both", "before", "after", "neither", "unknown"]
+    adjacent_time_us: tuple[int | None, int | None]
+    visibility_a: float | None
+
+
+class _RecordPair(_RecordBoxA):
+    match: Literal["shared_track", "same_id", "computed"]
+    row_b: int
+    track_id_b: str | None
+    category_b: str
+
+
+class GeometryRecord(_RecordPair):
+    kind: Literal["geometry"]
+    center_m: float
+    yaw_deg: float
+    size_m: tuple[float, float, float]
+    exceeded: list[Literal["center", "yaw", "length", "width", "height"]]
+
+
+class ClassRecord(_RecordPair):
+    kind: Literal["class"]
+
+
+class TimingRecord(_RecordHead):
+    kind: Literal["timing"]
+    other_time_us: int
+    gap_ms: float
+    agent_b_has_pose: bool
+
+
+class DisagreementEntry(BaseModel):
+    """One record as the report lists it, and where its boxes are in the frame document."""
+
+    record: Annotated[
+        PresenceRecord | GeometryRecord | ClassRecord | TimingRecord, Field(discriminator="kind")
+    ]
+    box_a: int | None
+    box_b: int | None
+    pair_gate_m: float | None
+
+
+class DisagreementScoreRule(BaseModel):
+    formula: str
+    unit: str
+    weights: dict[str, float]
+
+
+class DisagreementSeenBy(BaseModel):
+    available: bool
+    dataset: str
+    field: str
+
+
+class DisagreementSampleScore(BaseModel):
+    time_us: int
+    score: float
+
+
+class DisagreementSample(DisagreementSampleScore):
+    counts: dict[str, int]
+
+
+class DisagreementView(BaseModel):
+    scene_id: str
+    thresholds: DisagreementLimits
+    score_rule: DisagreementScoreRule
+    seen_by: DisagreementSeenBy
+    agents: list[str]
+    unlabelled_agents: list[str]
+    boxes_unplaced: int
+    score: float
+    counts: dict[str, int]
+    id_pairs_beyond_gate: int
+    samples: list[DisagreementSampleScore]
+    time_us: int
+    sample: DisagreementSample | None
+    records: list[DisagreementEntry]
+    records_total: int
+    records_omitted: int
+    max_records: int
+
+
 _EXPORT_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -619,6 +742,10 @@ def create_app(
         jobs_folder.database if jobs_folder is not None else root_path_obj / "jobs.sqlite"
     )
     app.state.scene_cache = _SceneCache()
+    # The disagreement of the cached scene under one set of thresholds (see _disagreement_view),
+    # and the lock that makes requests arriving during the first analysis wait for it.
+    app.state.disagreement = None
+    app.state.disagreement_lock = threading.Lock()
     # The recipient's own copy of a bundle's scene (sensor bytes only), read in place.
     app.state.bundle_local_cache = _SceneCache()
     app.state.maps = _maps_root(root_path_obj, maps)
@@ -785,6 +912,24 @@ def create_app(
         _scene_dir(app.state.root, scene_id)
         root = _predictions_root(app)
         return _eval_view(lambda: series(root, run_id, scene_id, compare=compare))
+
+    @app.get("/api/scenes/{scene_id}/disagreement", response_model=DisagreementView)
+    def scene_disagreement_view(
+        scene_id: str, query: Annotated[DisagreementQuery, Query()]
+    ) -> dict[str, object]:
+        """Where the agents' ground truth disagrees (``coperceive disagreement`` on this one
+        scene): the summary, every sample's score and the records at ``time_us``, at most
+        1000 of them with the scored ones first."""
+        try:
+            limits = DisagreementThresholds(**query.model_dump(exclude={"time_us"}))
+        except DisagreementError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        scene = _cached_scene(app, scene_id)
+        if app.state.remote is not None:
+            directory = _remote_call(lambda: app.state.remote.ensure(scene_id))
+        else:
+            directory = _bundle_local_scene(app, scene_id) or _scene_dir(app.state.root, scene_id)
+        return _disagreement_view(app, scene, adapter_name(directory), limits).at(query.time_us)
 
     @app.get(
         "/api/scenes/{scene_id}/predictions/{run_id}/box-comparison",
@@ -1490,6 +1635,32 @@ def _scene_search(app: FastAPI, request: str, query: str = "") -> dict[str, obje
     if lock.locked() and isinstance(index, dict):
         body["index"] = {**index, "state": "building"}
     return body
+
+
+def _disagreement_view(
+    app: FastAPI, scene: Scene, adapter: str | None, limits: DisagreementThresholds
+) -> SceneView:
+    """The analysis of the cached scene, computed once per scene, adapter and thresholds:
+    the viewer asks again at every sample. Keyed by the scene cache's path and file
+    signature (the times of manifest.json, COMPLETE.json and images.parquet), so it is
+    refreshed exactly when the scene cache reads the scene again, and no old scene is kept
+    alive. The routes run in a thread pool and playback asks at every sample, so the
+    analysis runs under a lock: a request that arrives while it runs waits and then reads
+    the stored answer instead of starting a second analysis."""
+    cache = app.state.scene_cache
+    # Path and signature first: the scene cache sets its scene before them, so if another
+    # request has loaded another scene since, the check below fails and nothing is stored
+    # under that scene's key.
+    path, signature = cache.path, cache.signature
+    key = (path, signature, adapter, limits) if cache.scene is scene else None
+    with app.state.disagreement_lock:
+        held = app.state.disagreement
+        if key is not None and isinstance(held, tuple) and held[0] == key:
+            return cast(SceneView, held[1])
+        view = SceneView.of(scene, limits, adapter)
+        if key is not None:
+            app.state.disagreement = (key, view)
+        return view
 
 
 def _predictions_root(app: FastAPI) -> Path:

@@ -514,6 +514,115 @@
         }
       }
     },
+    "/api/scenes/{scene_id}/disagreement": {
+      "get": {
+        "summary": "Scene Disagreement View",
+        "description": "Where the agents' ground truth disagrees (``coperceive disagreement`` on this one\nscene): the summary, every sample's score and the records at ``time_us``, at most\n1000 of them with the scored ones first.",
+        "operationId": "scene_disagreement_view_api_scenes__scene_id__disagreement_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "center_m",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "default": 1.0,
+              "title": "Center M"
+            }
+          },
+          {
+            "name": "yaw_deg",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "default": 15.0,
+              "title": "Yaw Deg"
+            }
+          },
+          {
+            "name": "size_m",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "default": 0.5,
+              "title": "Size M"
+            }
+          },
+          {
+            "name": "timing_ms",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "default": 0.0,
+              "title": "Timing Ms"
+            }
+          },
+          {
+            "name": "match_center_m",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "default": 2.0,
+              "title": "Match Center M"
+            }
+          },
+          {
+            "name": "match_size_fraction",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "default": 0.5,
+              "title": "Match Size Fraction"
+            }
+          },
+          {
+            "name": "time_us",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Time Us"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DisagreementView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/scenes/{scene_id}/predictions/{run_id}/box-comparison": {
       "get": {
         "summary": "Scene Box Comparison",
@@ -1952,6 +2061,574 @@
         ],
         "title": "BoxComparisonRuns"
       },
+      "ClassRecord": {
+        "properties": {
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "agent_a": {
+            "type": "string",
+            "title": "Agent A"
+          },
+          "agent_b": {
+            "type": "string",
+            "title": "Agent B"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "row_a": {
+            "type": "integer",
+            "title": "Row A"
+          },
+          "track_id_a": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track Id A"
+          },
+          "category_a": {
+            "type": "string",
+            "title": "Category A"
+          },
+          "center_a": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Center A"
+          },
+          "match": {
+            "type": "string",
+            "enum": [
+              "shared_track",
+              "same_id",
+              "computed"
+            ],
+            "title": "Match"
+          },
+          "row_b": {
+            "type": "integer",
+            "title": "Row B"
+          },
+          "track_id_b": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track Id B"
+          },
+          "category_b": {
+            "type": "string",
+            "title": "Category B"
+          },
+          "kind": {
+            "type": "string",
+            "const": "class",
+            "title": "Kind"
+          }
+        },
+        "type": "object",
+        "required": [
+          "time_us",
+          "agent_a",
+          "agent_b",
+          "score",
+          "row_a",
+          "track_id_a",
+          "category_a",
+          "center_a",
+          "match",
+          "row_b",
+          "track_id_b",
+          "category_b",
+          "kind"
+        ],
+        "title": "ClassRecord"
+      },
+      "DisagreementEntry": {
+        "properties": {
+          "record": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PresenceRecord"
+              },
+              {
+                "$ref": "#/components/schemas/GeometryRecord"
+              },
+              {
+                "$ref": "#/components/schemas/ClassRecord"
+              },
+              {
+                "$ref": "#/components/schemas/TimingRecord"
+              }
+            ],
+            "title": "Record",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "class": "#/components/schemas/ClassRecord",
+                "geometry": "#/components/schemas/GeometryRecord",
+                "presence": "#/components/schemas/PresenceRecord",
+                "timing": "#/components/schemas/TimingRecord"
+              }
+            }
+          },
+          "box_a": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Box A"
+          },
+          "box_b": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Box B"
+          },
+          "pair_gate_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pair Gate M"
+          }
+        },
+        "type": "object",
+        "required": [
+          "record",
+          "box_a",
+          "box_b",
+          "pair_gate_m"
+        ],
+        "title": "DisagreementEntry",
+        "description": "One record as the report lists it, and where its boxes are in the frame document."
+      },
+      "DisagreementLimits": {
+        "properties": {
+          "center_m": {
+            "type": "number",
+            "title": "Center M",
+            "default": 1.0
+          },
+          "yaw_deg": {
+            "type": "number",
+            "title": "Yaw Deg",
+            "default": 15.0
+          },
+          "size_m": {
+            "type": "number",
+            "title": "Size M",
+            "default": 0.5
+          },
+          "timing_ms": {
+            "type": "number",
+            "title": "Timing Ms",
+            "default": 0.0
+          },
+          "match_center_m": {
+            "type": "number",
+            "title": "Match Center M",
+            "default": 2.0
+          },
+          "match_size_fraction": {
+            "type": "number",
+            "title": "Match Size Fraction",
+            "default": 0.5
+          }
+        },
+        "type": "object",
+        "title": "DisagreementLimits",
+        "description": "The thresholds of ``coperceive disagreement``, with the same defaults."
+      },
+      "DisagreementSample": {
+        "properties": {
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "time_us",
+          "score",
+          "counts"
+        ],
+        "title": "DisagreementSample"
+      },
+      "DisagreementSampleScore": {
+        "properties": {
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          }
+        },
+        "type": "object",
+        "required": [
+          "time_us",
+          "score"
+        ],
+        "title": "DisagreementSampleScore"
+      },
+      "DisagreementScoreRule": {
+        "properties": {
+          "formula": {
+            "type": "string",
+            "title": "Formula"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "weights": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Weights"
+          }
+        },
+        "type": "object",
+        "required": [
+          "formula",
+          "unit",
+          "weights"
+        ],
+        "title": "DisagreementScoreRule"
+      },
+      "DisagreementSeenBy": {
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "field": {
+            "type": "string",
+            "title": "Field"
+          }
+        },
+        "type": "object",
+        "required": [
+          "available",
+          "dataset",
+          "field"
+        ],
+        "title": "DisagreementSeenBy"
+      },
+      "DisagreementView": {
+        "properties": {
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "thresholds": {
+            "$ref": "#/components/schemas/DisagreementLimits"
+          },
+          "score_rule": {
+            "$ref": "#/components/schemas/DisagreementScoreRule"
+          },
+          "seen_by": {
+            "$ref": "#/components/schemas/DisagreementSeenBy"
+          },
+          "agents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Agents"
+          },
+          "unlabelled_agents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unlabelled Agents"
+          },
+          "boxes_unplaced": {
+            "type": "integer",
+            "title": "Boxes Unplaced"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts"
+          },
+          "id_pairs_beyond_gate": {
+            "type": "integer",
+            "title": "Id Pairs Beyond Gate"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/DisagreementSampleScore"
+            },
+            "type": "array",
+            "title": "Samples"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "sample": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DisagreementSample"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/DisagreementEntry"
+            },
+            "type": "array",
+            "title": "Records"
+          },
+          "records_total": {
+            "type": "integer",
+            "title": "Records Total"
+          },
+          "records_omitted": {
+            "type": "integer",
+            "title": "Records Omitted"
+          },
+          "max_records": {
+            "type": "integer",
+            "title": "Max Records"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene_id",
+          "thresholds",
+          "score_rule",
+          "seen_by",
+          "agents",
+          "unlabelled_agents",
+          "boxes_unplaced",
+          "score",
+          "counts",
+          "id_pairs_beyond_gate",
+          "samples",
+          "time_us",
+          "sample",
+          "records",
+          "records_total",
+          "records_omitted",
+          "max_records"
+        ],
+        "title": "DisagreementView"
+      },
+      "GeometryRecord": {
+        "properties": {
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "agent_a": {
+            "type": "string",
+            "title": "Agent A"
+          },
+          "agent_b": {
+            "type": "string",
+            "title": "Agent B"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "row_a": {
+            "type": "integer",
+            "title": "Row A"
+          },
+          "track_id_a": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track Id A"
+          },
+          "category_a": {
+            "type": "string",
+            "title": "Category A"
+          },
+          "center_a": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Center A"
+          },
+          "match": {
+            "type": "string",
+            "enum": [
+              "shared_track",
+              "same_id",
+              "computed"
+            ],
+            "title": "Match"
+          },
+          "row_b": {
+            "type": "integer",
+            "title": "Row B"
+          },
+          "track_id_b": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track Id B"
+          },
+          "category_b": {
+            "type": "string",
+            "title": "Category B"
+          },
+          "kind": {
+            "type": "string",
+            "const": "geometry",
+            "title": "Kind"
+          },
+          "center_m": {
+            "type": "number",
+            "title": "Center M"
+          },
+          "yaw_deg": {
+            "type": "number",
+            "title": "Yaw Deg"
+          },
+          "size_m": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Size M"
+          },
+          "exceeded": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "center",
+                "yaw",
+                "length",
+                "width",
+                "height"
+              ]
+            },
+            "type": "array",
+            "title": "Exceeded"
+          }
+        },
+        "type": "object",
+        "required": [
+          "time_us",
+          "agent_a",
+          "agent_b",
+          "score",
+          "row_a",
+          "track_id_a",
+          "category_a",
+          "center_a",
+          "match",
+          "row_b",
+          "track_id_b",
+          "category_b",
+          "kind",
+          "center_m",
+          "yaw_deg",
+          "size_m",
+          "exceeded"
+        ],
+        "title": "GeometryRecord"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -2264,6 +2941,133 @@
         },
         "type": "object",
         "title": "PlotRequest"
+      },
+      "PresenceRecord": {
+        "properties": {
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "agent_a": {
+            "type": "string",
+            "title": "Agent A"
+          },
+          "agent_b": {
+            "type": "string",
+            "title": "Agent B"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "row_a": {
+            "type": "integer",
+            "title": "Row A"
+          },
+          "track_id_a": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track Id A"
+          },
+          "category_a": {
+            "type": "string",
+            "title": "Category A"
+          },
+          "center_a": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Center A"
+          },
+          "kind": {
+            "type": "string",
+            "const": "presence",
+            "title": "Kind"
+          },
+          "listed_adjacent": {
+            "type": "string",
+            "enum": [
+              "both",
+              "before",
+              "after",
+              "neither",
+              "unknown"
+            ],
+            "title": "Listed Adjacent"
+          },
+          "adjacent_time_us": {
+            "prefixItems": [
+              {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            ],
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Adjacent Time Us"
+          },
+          "visibility_a": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visibility A"
+          }
+        },
+        "type": "object",
+        "required": [
+          "time_us",
+          "agent_a",
+          "agent_b",
+          "score",
+          "row_a",
+          "track_id_a",
+          "category_a",
+          "center_a",
+          "kind",
+          "listed_adjacent",
+          "adjacent_time_us",
+          "visibility_a"
+        ],
+        "title": "PresenceRecord"
       },
       "SceneIndexBuild": {
         "properties": {
@@ -2700,6 +3504,55 @@
           "format"
         ],
         "title": "SequenceRequest"
+      },
+      "TimingRecord": {
+        "properties": {
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "agent_a": {
+            "type": "string",
+            "title": "Agent A"
+          },
+          "agent_b": {
+            "type": "string",
+            "title": "Agent B"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "kind": {
+            "type": "string",
+            "const": "timing",
+            "title": "Kind"
+          },
+          "other_time_us": {
+            "type": "integer",
+            "title": "Other Time Us"
+          },
+          "gap_ms": {
+            "type": "number",
+            "title": "Gap Ms"
+          },
+          "agent_b_has_pose": {
+            "type": "boolean",
+            "title": "Agent B Has Pose"
+          }
+        },
+        "type": "object",
+        "required": [
+          "time_us",
+          "agent_a",
+          "agent_b",
+          "score",
+          "kind",
+          "other_time_us",
+          "gap_ms",
+          "agent_b_has_pose"
+        ],
+        "title": "TimingRecord"
       },
       "ValidationError": {
         "properties": {
