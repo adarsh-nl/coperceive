@@ -335,6 +335,11 @@ class Worker:
         ) as exc:
             _error(None, "configure_failed", f"{type(exc).__name__}: {exc}")
             return
+        # The model the checkpoint's config names, the one plugin.log's "loaded:" line
+        # shows: a run records what it loaded, not only the key it was started under.
+        loaded_model = getattr(self.engine, "model_name", None)
+        if loaded_model == engine.MODEL_NAME_UNKNOWN:
+            loaded_model = None  # the config names no model: not known, not another model
         configured: dict[str, Any] = {
             "type": "configured",
             "scene_id": message.get("scene_id"),
@@ -343,6 +348,8 @@ class Worker:
             # says so. What the checkpoint was trained with is only recorded, never applied.
             "eval_noise": faults.eval_noise(self.faults),
             "trained_with_noise": getattr(self.engine, "trained_with_noise", None),
+            # null when the engine does not name it (the child does not know).
+            "loaded_model": loaded_model if isinstance(loaded_model, str) else None,
         }
         timings: dict[str, float] = {}
         if self._pending_conversion_s > 0.0:
