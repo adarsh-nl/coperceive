@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``coperceive repro export|check|capture-env``."""
+"""``coperceive repro export|check|capture-env|leaderboard``."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 from coperceive.repro.environment import capture_environment
 from coperceive.repro.export import (
@@ -110,6 +111,39 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     capture.add_argument("--out", required=True, help="Path of environment.json.")
     capture.set_defaults(func=_guard(_capture))
 
+    board = commands.add_parser(
+        "leaderboard",
+        help="Prepare and check capsules for the leaderboard, and write its board.json.",
+    )
+    steps = board.add_subparsers(dest="leaderboard_command", required=True)
+    board_prepare = steps.add_parser(
+        "prepare",
+        help="Write the leaderboard form of a capsule: no job, scheduler request, module, "
+        "path or job number of your site, and no scene names (their count and hash stay).",
+    )
+    board_prepare.add_argument("capsule", help="A capsule written by repro export --capsule.")
+    board_prepare.add_argument(
+        "--out",
+        required=True,
+        help="Where to write: a folder (made when missing) gets FOLDER/<id>.json; a name that "
+        "ends in .json is the file itself.",
+    )
+    board_prepare.set_defaults(func=_guard(_leaderboard_prepare))
+    board_check = steps.add_parser(
+        "check",
+        help="Check one leaderboard capsule, or a leaderboard folder: every file in its "
+        "capsules folder, and that its board.json is the one build writes.",
+    )
+    board_check.add_argument("path", help="A leaderboard capsule, or a leaderboard folder.")
+    board_check.set_defaults(func=_guard(_leaderboard_check))
+    board_build = steps.add_parser(
+        "build",
+        help="Check every capsule of a leaderboard folder and write FOLDER/board.json, which "
+        "the site build renders.",
+    )
+    board_build.add_argument("folder", help="The leaderboard folder (site/leaderboard).")
+    board_build.set_defaults(func=_guard(_leaderboard_build))
+
 
 def _guard(action: Callable[[argparse.Namespace], None]) -> Callable[[argparse.Namespace], None]:
     def run(args: argparse.Namespace) -> None:
@@ -206,6 +240,67 @@ def _check(args: argparse.Namespace) -> None:
         print(problems[0], file=sys.stderr)
         raise SystemExit(1)
     print(f"checked {path}")
+
+
+def _leaderboard_prepare(args: argparse.Namespace) -> None:
+    from coperceive.repro.leaderboard import prepare, read_capsule, write_capsule
+
+    capsule, _, problem = read_capsule(Path(str(args.capsule)))
+    if problem:
+        raise ReproError(f"{args.capsule}: {problem}")
+    dest = write_capsule(prepare(capsule), Path(str(args.out)))
+    print(f"wrote {dest}")
+
+
+def _leaderboard_check(args: argparse.Namespace) -> None:
+    from coperceive.repro.leaderboard import (
+        board_problems,
+        capsule_problems,
+        check_folder,
+        read_capsule,
+    )
+
+    path = Path(str(args.path))
+    if path.is_dir():
+        entries, problems = check_folder(path)
+        problems = problems or board_problems(path, entries)
+        done = f"checked {_count(len(entries), 'capsule')} in {path}; board.json is current"
+    else:
+        capsule, _, problem = read_capsule(path)
+        problems = [problem] if problem else capsule_problems(capsule)
+        problems = [f"{path}: {item}" for item in problems]
+        done = f"checked {path}: it may be listed"
+    _report(problems)
+    print(done)
+
+
+def _leaderboard_build(args: argparse.Namespace) -> None:
+    from coperceive.repro.leaderboard import BOARD_FILE, board_text, build_board, check_folder
+
+    folder = Path(str(args.folder))
+    if not folder.is_dir():
+        raise ReproError(
+            f"{folder} is not a folder. Pass the leaderboard folder (site/leaderboard)."
+        )
+    entries, problems = check_folder(folder)
+    _report(problems)
+    board = build_board(entries)
+    dest = folder / BOARD_FILE
+    dest.write_text(board_text(board), encoding="utf-8")
+    tables = len(cast(list[object], board["tables"]))
+    print(f"wrote {dest} ({_count(len(entries), 'capsule')} in {_count(tables, 'table')})")
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
+def _report(problems: list[str]) -> None:
+    """Every problem on its own line on stderr, then exit 1; nothing when there is none."""
+    if problems:
+        for problem in problems:
+            print(problem, file=sys.stderr)
+        raise SystemExit(1)
 
 
 def _capture(args: argparse.Namespace) -> None:

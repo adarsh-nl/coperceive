@@ -7,11 +7,13 @@ import functools
 import http.server
 import json
 import os
+import shutil
 import socket
+import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import NoReturn, cast
+from typing import Literal, NoReturn, cast
 
 import pytest
 
@@ -589,4 +591,123 @@ def test_site_csp_zero_violations_and_download_button(site_server: str) -> None:
             if suffix == "tour.html":
                 assert _axe_serious(page) == [], "axe serious/critical violations on tour.html"
             page.close()
+        browser.close()
+
+
+# The leaderboard page (site/vite-leaderboard.ts renders site/leaderboard/board.json).
+LEADERBOARD_BOARD = ROOT / "site" / "leaderboard" / "board.json"
+LEADERBOARD_RENDER = ROOT / "site" / "src" / "leaderboard" / "render.ts"
+
+
+def _leaderboard_checks(page: Page, url: str, tables: list[dict[str, object]]) -> None:
+    """What every leaderboard page must show, in light and in dark: no request but the page
+    itself, a caption naming the preset on every table, every value labelled in words."""
+    requested: list[str] = []
+    page.on("request", lambda req: requested.append(req.url))
+    schemes: tuple[Literal["light", "dark"], ...] = ("light", "dark")
+    for scheme in schemes:
+        page.emulate_media(color_scheme=scheme)
+        requested.clear()
+        page.goto(url, wait_until="networkidle")
+        others = [item for item in requested if item != url and not item.endswith("/favicon.ico")]
+        assert others == [], f"the leaderboard page requested {others}"
+        assert page.locator("h1").inner_text() == "Leaderboard"
+        assert page.locator("script").count() == 0
+        assert page.locator("table").count() == len(tables)
+        for index, table in enumerate(tables):
+            preset = cast(dict[str, object], table["preset"])
+            caption = page.locator("caption").nth(index).inner_text()
+            assert caption == f"Results scored under the evaluation preset {preset['id']} only"
+            rows = page.locator("table").nth(index).locator("tbody tr")
+            count = len(cast(list[object], table["rows"]))
+            assert rows.count() == count
+            assert rows.filter(has_text="Measured").count() == count
+        if not tables:
+            assert page.get_by_role("heading", name="No results yet").is_visible()
+        submit = page.get_by_role("link", name="How to submit a result")
+        assert submit.get_attribute("href") == "../docs/guides/leaderboard/"
+        assert _axe_serious(page) == [], f"axe serious/critical violations ({scheme})"
+
+
+def test_leaderboard_page_is_static_and_shows_the_committed_board(site_server: str) -> None:
+    page_file = DIST_DIR / "leaderboard" / "index.html"
+    assert page_file.is_file(), "the site build did not write leaderboard/index.html"
+    html = page_file.read_text(encoding="utf-8")
+    directives = _parse_meta_csp(html)
+    assert directives.get("default-src") == ["'none'"]
+    assert directives.get("style-src") == ["'unsafe-inline'"]
+    assert "script-src" not in directives and "connect-src" not in directives
+    assert "<script" not in html.lower()
+    board = json.loads(LEADERBOARD_BOARD.read_text(encoding="utf-8"))
+    with sync_playwright() as playwright:
+        browser = _launch(playwright)
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        _leaderboard_checks(page, f"{site_server}leaderboard/", board["tables"])
+        browser.close()
+
+
+def test_leaderboard_tables_rank_within_one_preset_and_label_every_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Synthetic capsules, checked and grouped by coperceive and rendered by the site's own
+    renderer, as the site build does."""
+    from coperceive.repro.leaderboard import board_text, build_board, check_folder
+
+    from tests.test_repro_leaderboard import pin_runtime_markers, submitted, write
+
+    node = shutil.which("node")
+    if node is None:
+        _unavailable("node is not installed; the site build needs it too")
+    if not AXE_PATH.is_file():
+        _unavailable(f"axe-core missing at {AXE_PATH}. Run npm ci in site/.")
+    pin_runtime_markers(monkeypatch)
+    for card in (
+        submitted(key="fusion-a", ap=0.61),
+        submitted(key="fusion-b", ap=0.71),
+        submitted("opencood-style-v1", key="fusion-c", ap=0.9),
+    ):
+        write(tmp_path, card)
+    entries, problems = check_folder(tmp_path)
+    assert problems == []
+    board = build_board(entries)
+    (tmp_path / "board.json").write_text(board_text(board), encoding="utf-8")
+    out = tmp_path / "page" / "index.html"
+    out.parent.mkdir()
+    source = json.dumps(str(tmp_path / "board.json"))
+    script = (
+        "import { readFileSync, writeFileSync } from 'node:fs';"
+        f"import {{ parseBoard, renderBoard }} from {json.dumps(LEADERBOARD_RENDER.as_uri())};"
+        f"const board = JSON.parse(readFileSync({source}, 'utf8'));"
+        f"writeFileSync({json.dumps(str(out))}, renderBoard(parseBoard(board)));"
+    )
+    rendered = subprocess.run(
+        [node, "--experimental-strip-types", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert rendered.returncode == 0, f"the site's renderer failed: {rendered.stderr}"
+    tables = cast(list[dict[str, object]], board["tables"])
+    assert [cast(dict[str, object], t["preset"])["id"] for t in tables] == [
+        "coperceive-default-v1",
+        "opencood-style-v1",
+    ]
+    with sync_playwright() as playwright:
+        browser = _launch(playwright)
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        _leaderboard_checks(page, out.as_uri(), tables)
+        first = page.locator("table").nth(0).locator("tbody tr")
+        assert first.nth(0).locator("td").nth(0).inner_text() == "1"
+        assert "fusion-b" in first.nth(0).inner_text()
+        assert "fusion-a" in first.nth(1).inner_text()
+        assert page.locator("table").nth(0).locator("thead th").all_inner_texts() == [
+            "Rank",
+            "Model",
+            "mAP at IoU 0.5",
+            "mAP at IoU 0.7",
+            "Value",
+            "Scenes scored",
+            "GPU",
+            "Capsule",
+        ]
         browser.close()

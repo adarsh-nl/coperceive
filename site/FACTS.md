@@ -71,3 +71,19 @@ Every file in `site/public/tour/` is captured by `scripts/site/tour/run_capture.
 
 - The recorded hero clip (`site/public/hero/clip.bin`), its poster and the `three` player. The files stay in the tree; this page does not load them.
 - The waitlist form. The design has none.
+
+## Leaderboard page (`leaderboard/`)
+
+Built by `site/vite-leaderboard.ts` from `site/leaderboard/board.json`, which `coperceive repro leaderboard build` writes from the capsules in `site/leaderboard/capsules/`. Every number in a table is copied from a capsule file, which the page links; the page computes none. Design: `docs/design/v02-b12-leaderboard.md`.
+
+| Claim on the page | Source |
+| --- | --- |
+| Each table ranks results of one dataset, on one set of scenes, scored under one evaluation preset. Results scored under different presets are never ranked together. | `build_board` in `coperceive/repro/leaderboard.py` keys a table by dataset id and version, scene count and scene-id hash, preset id and hash; `tests/test_repro_leaderboard.py` (`test_the_board_has_one_table_per_preset_and_never_ranks_two_presets_together`). |
+| Every value is measured: the pooled score that the result's capsule records, checked by `coperceive repro leaderboard check`. | `results.summary` of the capsule (`docs/spec/repro-card.md`, `results`); the check is `capsule_problems` and `check_folder`; the site build refuses a capsule file that is not on the board with the sha256 of its bytes (`capsuleFileProblems` in `site/src/leaderboard/render.ts`, called by `site/vite-leaderboard.ts`; tested in `site/src/leaderboard/render.test.ts`). |
+| No value on this page comes from a paper. | The board document has no field for a reported value (`docs/design/v02-b12-leaderboard.md`, section 6). |
+| Each capsule names the model, the checkpoint and the scenes by hash, and the code and environment of its run. | The `experiment`, `run`, `code` and `environment` blocks the leaderboard form keeps (`docs/guides/leaderboard.md`, What the leaderboard form leaves out). |
+| Ranked by the pooled mean AP over all classes at the preset's display threshold. | `_ranked_by` in `coperceive/repro/leaderboard.py` reads `map_all` of the pooled summary row at `display_threshold`. |
+| Column headers "mAP at IoU 0.5" (an IoU criterion) and "mAP within 2 m (centre)" (a centre distance in metres). | The preset's `criterion` (`iou_bev` or `centre`) and `thresholds` in `coperceive/evaluation/presets.yaml`; `docs/eval.md`, the eval config's `thresholds` ("IoU for iou_bev, metres for centre"); `atThreshold` in `site/src/leaderboard/render.ts`. |
+| No results yet. No result has been submitted yet. The project's own verified runs are not listed: the ones that have a capsule were made on a dataset whose data licence the project's dataset catalog records as unknown, so none of them was added as a first entry. | The licence: `coperceive/catalog/datasets.yaml` records the V2XSet licence as `unknown`. That the verified runs with a capsule are on V2XSet, and the decision to add none of them: `docs/design/v02-b12-leaderboard.md`, section 7. No result submitted: `site/leaderboard/capsules/` holds only its README, and the committed `board.json` has no table (`tests/test_repro_leaderboard.py`, `test_the_committed_board_is_current_and_every_committed_capsule_may_be_listed`). Shown only while the board has no table. |
+
+The page has no script and its policy loads nothing (`default-src 'none'`); `tests/test_landing_page.py` asserts both and that opening it requests nothing but the page. `site/src/leaderboard/render.ts` imports no module, so nothing of the landing page (such as its release lookup) reaches it.

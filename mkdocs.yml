@@ -83,6 +83,7 @@ nav:
       - Share a place with a link: guides/links.md
       - Annotation patches: guides/annotation-patches.md
       - Compare datasets: guides/compare-datasets.md
+      - Submit to the leaderboard: guides/leaderboard.md
       - Longer notes:
           - Viewer: viewer.md
           - Validate: validate.md
