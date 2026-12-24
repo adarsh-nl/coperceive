@@ -63,6 +63,33 @@ def test_probe_commands_load_no_numpy_or_pyarrow(argv: list[str]) -> None:
     assert not loaded & {"numpy", "pyarrow", "PIL", "yaml"}
 
 
+def _module_names_after(code: str) -> set[str]:
+    """Full module names loaded after running ``code`` in a fresh interpreter."""
+    probe = f"import sys\n{code}\nimport json\nprint(json.dumps(sorted(sys.modules)))\n"
+    out = subprocess.run(
+        [sys.executable, "-c", probe], check=True, capture_output=True, text=True, timeout=120
+    ).stdout
+    return set(json.loads(out.strip().splitlines()[-1]))
+
+
+def test_the_ros2_converter_is_imported_only_when_its_command_runs() -> None:
+    """Other commands never load it; its parser loads argparse code only, no reader."""
+    other = _module_names_after(
+        "from coperceive.cli import main\ntry:\n    main(['capabilities'])\n"
+        "except SystemExit:\n    pass"
+    )
+    assert not {name for name in other if name.startswith("coperceive.ros2")}
+    parsed = _module_names_after(
+        "from coperceive.cli import build_parser\n"
+        "build_parser('ros2').parse_args(\n"
+        "    ['ros2', 'convert', 'recording', '--config', 'topics.yaml', '--out', 'scene']\n"
+        ")"
+    )
+    assert "coperceive.ros2.commands" in parsed
+    heavy = {"coperceive.ros2.convert", "coperceive.ros2.bag", "coperceive.ros2.cdr"}
+    assert not parsed & (heavy | {"coperceive.ros2.config", "numpy", "pyarrow", "PIL", "yaml"})
+
+
 def test_the_package_still_exports_its_lazy_names() -> None:
     import coperceive
     from coperceive import read_scene, write_scene

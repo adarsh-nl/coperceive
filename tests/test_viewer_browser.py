@@ -16,6 +16,7 @@ Chromium can start on this machine, the module is skipped with the reason.
 from __future__ import annotations
 
 import base64
+import csv
 import json
 import os
 import re
@@ -26,7 +27,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import NoReturn, cast
+from typing import Any, NoReturn, cast
 
 import pytest
 import uvicorn
@@ -3549,6 +3550,253 @@ def test_a_place_asked_for_while_the_next_scene_loads_opens_paused_on_its_sample
         assert page.locator("button[aria-label=Play]").count() == 1
         assert session.slider("aria-valuenow") == 20
         assert f"{SCENE_BARE} at 2000000 µs" in session.status()
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+# "What agents send". The expected sizes come from the fixture itself: a stored sweep takes
+# 16 bytes a point, a box one 46-byte record (cx cy cz l w h qw qx qy qz score as float32,
+# then a uint16 class index), and the boxes of a run are its "single" output. A pose without
+# a box is 0 bytes only at a time the run has a single row of some agent, and missing
+# otherwise.
+PAYLOAD_RECORD = struct.calcsize("<11fH")
+PAYLOAD_COLUMNS = "scene_id,sample,time_us,agent_id,kind,bytes,items,sweeps,boxes_from,note"
+
+
+def _payload_body(session: _Session, scene_id: str, run_id: str | None) -> dict[str, Any]:
+    """The route's body, read outside the page's own state."""
+    query = "" if run_id is None else f"?run_id={run_id}"
+    found: object = session.page.evaluate(
+        "async (url) => (await fetch(url)).json()",
+        f"/api/scenes/{scene_id}/payload-sizes{query}",
+    )
+    assert isinstance(found, dict)
+    return cast(dict[str, Any], found)
+
+
+def _payload_cell(kind: str, size: int | None, count: int | None, sweeps: int | None) -> str:
+    """A table cell as the page writes it: bytes with what they count, or a dash."""
+    if size is None or count is None:
+        return "—"
+    if kind == "boxes":
+        return f"{size:,} ({count} {'box' if count == 1 else 'boxes'})"
+    swept = f"{sweeps} {'sweep' if sweeps == 1 else 'sweeps'}"
+    return f"{size:,} ({count} {'point' if count == 1 else 'points'} in {swept})"
+
+
+def test_what_agents_send_opens_on_request_reads_out_each_sample_and_exports_its_table(
+    session: _Session, shots: Path
+) -> None:
+    """The side panel's "What agents send" on the cooperative scene with its evaluated run.
+    Closed it asks for nothing. Open, the route's sizes equal the fixture's own (stored
+    sweeps, the run's single boxes); the chart is a slider whose text read-out names every
+    agent, an arrow key steps exactly one sample, the table holds the route's numbers and
+    the CSV export has the documented columns. Both themes pass the axe checks."""
+    page = session.page
+    full = _full_scene()
+    times = sorted({pose.time_us for agent in full.agents for pose in agent.poses})
+    card = page.locator(".payload-card")
+    card.scroll_into_view_if_needed()
+    assert not [url for url in session.requests if "/payload-sizes" in url], "closed: no request"
+    assert card.locator("[role=slider]").count() == 0
+
+    run = page.locator("#prediction-run")
+    session.wait_for(lambda: run.count() == 1, "the run list")
+    card.get_by_role("button", name="Show").click()
+    chart = card.locator("[role=slider]")
+    session.wait_for(lambda: chart.count() == 1, "the chart")
+    asked = [url for url in session.requests if "/payload-sizes" in url]
+    assert asked == [f"/api/scenes/{SCENE_FULL}/payload-sizes?run_id=synthetic"], asked
+
+    body = _payload_body(session, SCENE_FULL, "synthetic")
+    agents = {row["agent_id"]: row for row in body["agents"]}
+    stored = {(cloud.agent_id, cloud.time_us): len(cloud.xyz_i_f32) for cloud in full.point_clouds}
+    _, boxes = synthetic_predictions(full)
+    covered = {box.time_us for box in boxes if box.source == "single"}
+    singles: dict[tuple[str, int], int] = {}
+    for box in boxes:
+        if box.source == "single":
+            singles[(box.agent_id, box.time_us)] = singles.get((box.agent_id, box.time_us), 0) + 1
+    for agent in full.agents:
+        row = agents[agent.agent_id]
+        assert row["raw_points"]["bytes"] == [stored.get((agent.agent_id, t)) for t in times]
+        if agent.agent_id == "mast":  # no single output: missing, never zero
+            assert row["boxes"]["bytes"] == [None] * len(times)
+            continue
+        posed = {pose.time_us for pose in agent.poses}
+        expected = [
+            singles.get((agent.agent_id, t), 0) * PAYLOAD_RECORD
+            if t in posed and t in covered
+            else None
+            for t in times
+        ]
+        assert row["boxes"]["bytes"] == expected, agent.agent_id
+    assert None in agents["uav"]["boxes"]["bytes"], "a posed sample the run never covered"
+
+    # Keyboard: with the chart focused, one arrow key is one sample; End and Home jump.
+    chart.focus()
+    page.keyboard.press("End")
+    session.wait_for(lambda: session.slider("aria-valuenow") == len(times) - 1, "End")
+    page.keyboard.press("Home")
+    session.wait_for(lambda: session.slider("aria-valuenow") == 0, "Home")
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ArrowRight")
+    session.wait_for(lambda: session.slider("aria-valuenow") == 2, "two steps forward")
+    page.wait_for_timeout(250)
+    assert session.slider("aria-valuenow") == 2, "the window key handler did not step again"
+    lidar = times.index(100_000)
+    assert lidar == 2
+    no_sweep = "not measured: no lidar sweep of this agent is stored in the scene."
+    points_text = (
+        f"Raw points at 0.1 s, sample 3 of {len(times)}. Vehicle 1: 16 bytes, 1 point in 1 sweep. "
+        f"Drone 1: {no_sweep} RSU 1: {no_sweep} Total of 1 measured agent: 16 bytes."
+    )
+    session.wait_for(lambda: chart.get_attribute("aria-valuenow") == "2", "the chart to follow")
+    assert chart.get_attribute("aria-valuetext") == points_text
+    assert card.locator(".payload-readout").inner_text() == points_text
+    assert card.locator(".payload-scale").inner_text() == "Top of the chart: 16 bytes."
+    # The vehicle has one sweep: every other sample gets a hollow mark under its column.
+    gaps = card.locator(".payload-gaps path").get_attribute("d") or ""
+    assert gaps.count("M") == len(times) - 1, gaps
+    assert card.locator(".payload-gap-note").count() == 1
+    assert page.locator("button[aria-label=Play]").count() == 1  # seeking never plays
+
+    card.get_by_role("button", name="Boxes").click()
+    assert chart.get_attribute("aria-label") == "Boxes sent per sample"
+    assert card.locator(".payload-from").inner_text() == (
+        "Boxes from run synthetic: each agent's own detections (source single)."
+    )
+    text = chart.get_attribute("aria-valuetext") or ""
+    for agent_id, name in (("vehicle", "Vehicle 1"), ("uav", "Drone 1")):
+        count = singles[(agent_id, 100_000)]
+        assert f"{name}: {count * PAYLOAD_RECORD} bytes, {count} boxes." in text, text
+    assert "RSU 1: not measured: run synthetic has no single boxes for this agent" in text
+
+    card.get_by_role("button", name="Show table").click()
+    rows = card.locator(".payload-table tbody tr")
+    assert rows.count() == len(times)
+    order = ["vehicle", "uav", "mast"]  # palette-slot order: vehicle, drone, RSU
+    for index in range(len(times)):
+        cells = rows.nth(index).locator("td")
+        shown = [cells.nth(column + 1).inner_text() for column in range(len(order))]
+        wanted = [
+            _payload_cell(
+                "boxes",
+                agents[agent_id]["boxes"]["bytes"][index],
+                agents[agent_id]["boxes"]["boxes"][index],
+                None,
+            )
+            for agent_id in order
+        ]
+        assert shown == wanted, index
+    assert rows.nth(2).get_attribute("aria-current") == "true"
+    card.screenshot(path=str(shots / "what-agents-send.png"))
+
+    with page.expect_download() as download:
+        card.get_by_role("button", name="Export CSV").click()
+    assert download.value.suggested_filename == f"{SCENE_FULL}-payload-sizes.csv"
+    text = Path(download.value.path()).read_text(encoding="utf-8")
+    lines = list(csv.reader(text.splitlines()))
+    assert ",".join(lines[0]) == PAYLOAD_COLUMNS
+    assert len(lines) == 1 + len(times) * 2 * len(order)
+    for line in lines[1:]:
+        scene_id, sample, time_us, agent_id, kind, size, items = line[:7]
+        index = int(sample) - 1
+        assert scene_id == SCENE_FULL and int(time_us) == times[index]
+        value = agents[agent_id][kind]["bytes"][index]
+        assert size == ("" if value is None else str(value)), line
+        assert (items == "") == (value is None) and (line[9] == "") == (value is not None), line
+        assert line[8] == ("run:synthetic" if kind == "boxes" else ""), line
+
+    axe = Path(__file__).resolve().parents[1] / "web" / "node_modules" / "axe-core" / "axe.min.js"
+    if axe.exists():
+        page.evaluate(axe.read_text(encoding="utf-8"))
+        themes: list[str] = []
+        toggle = page.locator(
+            "button[aria-label='Use light theme'], button[aria-label='Use dark theme']"
+        )
+        for _ in range(2):
+            themes.append(cast(str, page.evaluate("document.documentElement.dataset.theme")))
+            found = cast(
+                list[dict[str, object]],
+                page.evaluate(
+                    """async () => {
+                        const values = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
+                        const card = document.querySelector('.payload-card');
+                        const found = await axe.run(card, {runOnly: {type: 'tag', values}});
+                        return found.violations.map((item) => ({id: item.id, impact: item.impact}));
+                    }"""
+                ),
+            )
+            serious = [item for item in found if item["impact"] in ("serious", "critical")]
+            assert serious == [], (themes[-1], serious)
+            toggle.first.click()
+            session.wait_for(
+                lambda: page.evaluate("document.documentElement.dataset.theme") != themes[-1],
+                "the other theme",
+            )
+        assert sorted(themes) == ["dark", "light"], themes
+
+
+def test_what_agents_send_follows_a_scene_switch_while_the_route_answers(
+    browser: Browser, viewer_url: str
+) -> None:
+    """The measurement of the scene being left is still being answered when another scene
+    is chosen. The section shows the new scene's numbers only: its own samples and agents,
+    and boxes from its annotations, since it has no run. Choosing the first scene again
+    measures it again, with its run."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, viewer_url)
+    try:
+        session.open()
+        held: list[Route] = []
+
+        def hold(route: Route) -> None:
+            held.append(route)
+
+        page.route(f"**/api/scenes/{SCENE_FULL}/payload-sizes*", hold)
+        session.wait_for(lambda: page.locator("#prediction-run").count() == 1, "the run list")
+        card = page.locator(".payload-card")
+        card.scroll_into_view_if_needed()
+        card.get_by_role("button", name="Show").click()
+        session.wait_for(lambda: len(held) == 1, "the measurement to be asked for")
+        assert card.locator(".payload-state").inner_text() == "Measuring what each agent sends…"
+
+        session.choose_scene(SCENE_BARE)
+        chart = card.locator("[role=slider]")
+        session.wait_for(lambda: chart.count() == 1, "the other scene's chart")
+        try:
+            held[0].continue_()  # the answer for the scene left behind, if it is still wanted
+        except PlaywrightError:
+            pass  # the page let that request go when the scene changed
+        page.wait_for_timeout(500)
+        text = chart.get_attribute("aria-valuetext") or ""
+        assert text.startswith(f"Raw points at 0.0 s, sample 1 of {BARE_SAMPLES}. "), text
+        assert "vehicle: not measured: no lidar sweep of this agent is stored in the scene." in text
+        assert "Vehicle 1" not in text and "RSU 1" not in text, text
+        assert card.locator(".payload-body").get_attribute("data-samples") == str(BARE_SAMPLES)
+        asked = [url for url in session.requests if "/payload-sizes" in url]
+        assert asked[-1] == f"/api/scenes/{SCENE_BARE}/payload-sizes", asked
+
+        card.get_by_role("button", name="Boxes").click()
+        assert card.locator(".payload-from").inner_text() == (
+            "Boxes from the scene's annotations: no prediction run is shown."
+        )
+        boxes = chart.get_attribute("aria-valuetext") or ""
+        assert f"vehicle: {PAYLOAD_RECORD} bytes, 1 box." in boxes, boxes
+
+        page.unroute(f"**/api/scenes/{SCENE_FULL}/payload-sizes*")
+        session.choose_scene(SCENE_FULL)
+        from_run = "Boxes from run synthetic: each agent's own detections (source single)."
+        session.wait_for(
+            lambda: (
+                card.locator(".payload-from").count() == 1
+                and card.locator(".payload-from").inner_text() == from_run
+            ),
+            "the first scene measured again with its run",
+        )
+        assert chart.get_attribute("aria-label") == "Boxes sent per sample"  # the choice stays
         assert session.errors == [], session.errors
     finally:
         page.close()
