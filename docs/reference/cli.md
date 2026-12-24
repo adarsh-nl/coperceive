@@ -30,7 +30,7 @@ positional arguments:
     predictions         Import model predictions beside schema 1 scenes (ADR 0010).
     eval                Evaluate and report prediction runs (ADR 0010).
     model               Model plugins: list, inspect, check, run (ADR 0011).
-    patches             Check annotation patches (edits to a scene's boxes).
+    patches             Start, check and apply annotation patches (edits to a scene's boxes).
     remote              Manage remote coperceive serve sessions on Slurm clusters.
     repro               Export or check a reproducibility card for a run, or plan a capsule's job
                         again.
@@ -1049,18 +1049,67 @@ options:
 ## `coperceive patches`
 
 ```text
-usage: coperceive patches [-h] {check} ...
+usage: coperceive patches [-h] {new,apply,check} ...
 
 An annotation patch is a JSON file of edits to the boxes of one scene. It is kept beside the
-scenes, in SCENES/annotation-patches/SCENE/. Checking a patch applies it in memory: nothing is
-written, and the scene and the raw dataset are never changed.
+scenes, in SCENES/annotation-patches/SCENE/. Checking a patch applies it in memory; applying it
+writes a corrected copy into a new folder. The scene and the raw dataset are never changed.
 
 positional arguments:
-  {check}
-    check     Check a patch file and, with --scenes, that it applies to its scene.
+  {new,apply,check}
+    new              Start an empty patch for a scene: one new file, never overwritten.
+    apply            Write a copy of a patch's scene with the patch applied, as a new prepared
+                     scene.
+    check            Check a patch file and, with --scenes, that it applies to its scene.
 
 options:
   -h, --help  show this help message and exit
+```
+
+## `coperceive patches new`
+
+```text
+usage: coperceive patches new [-h] --scenes SCENES [--patches DIR] scene_id patch_id
+
+Write an empty patch for the scene as it is now, to SCENES/annotation-
+patches/SCENE_ID/PATCH_ID.json, and print its path. The file is created only when no file of that
+name exists. Add entries to its log in an editor, then check it with `coperceive patches check`.
+
+positional arguments:
+  scene_id         The scene's id: the name of its directory in --scenes.
+  patch_id         The new patch's id and its file name without .json: 1 to 64 letters, digits,
+                   '.', '_' or '-', starting with a letter or digit.
+
+options:
+  -h, --help  show this help message and exit
+  --scenes SCENES  Directory of scene directories. The scene is the directory named by its scene
+                   id. The scene is only read; the patch is written to SCENES/annotation-
+                   patches/SCENE_ID/ unless --patches is given.
+  --patches DIR  Keep the patch in DIR/SCENE_ID/ instead of SCENES/annotation-patches/SCENE_ID/:
+                   for a scenes directory that is read-only or is a cache of a cluster's scenes (a
+                   patch kept in a cache is lost with it). DIR must lie outside every scene's
+                   directory and outside the raw dataset.
+```
+
+## `coperceive patches apply`
+
+```text
+usage: coperceive patches apply [-h] --scenes SCENES --out DIR patch
+
+Apply a patch to its scene and write the result into --out as a prepared scene: the scene's tables
+with the patched boxes, its points, and a COMPLETE.json that names the patch. Camera image paths
+are written as recorded; the image files are not copied. The scene and the patch are only read.
+
+positional arguments:
+  patch            Path to a patch file.
+
+options:
+  -h, --help  show this help message and exit
+  --scenes SCENES  Directory of scene directories. The scene is the directory named by its scene
+                   id. The scene is only read.
+  --out DIR  The directory to write the copy into: new or empty, and outside every scene's
+                   directory and outside the raw dataset. Name it after the scene id, inside a
+                   directory of its own, to open that directory as a scenes directory.
 ```
 
 ## `coperceive patches check`
