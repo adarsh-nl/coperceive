@@ -681,6 +681,62 @@
         }
       }
     },
+    "/api/scenes/{scene_id}/payload-sizes": {
+      "get": {
+        "summary": "Scene Payload Sizes",
+        "description": "What each agent would send per sample: its raw points as stored and its boxes.\n\nBoxes are the run's own-sensor (``single``) output with ``run_id``, else the scene's\nannotations. Only the tables are read (``point_index.parquet``, never ``points.bin``).",
+        "operationId": "scene_payload_sizes_api_scenes__scene_id__payload_sizes_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayloadSizes"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/scenes/{scene_id}/image": {
       "get": {
         "summary": "Scene Image",
@@ -2852,6 +2908,302 @@
           "time_us"
         ],
         "title": "PaperFrameIn"
+      },
+      "PayloadAgent": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "agent_type": {
+            "type": "string",
+            "title": "Agent Type"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "raw_points": {
+            "$ref": "#/components/schemas/PayloadPoints"
+          },
+          "boxes": {
+            "$ref": "#/components/schemas/PayloadBoxes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id",
+          "agent_type",
+          "display_name",
+          "raw_points",
+          "boxes"
+        ],
+        "title": "PayloadAgent"
+      },
+      "PayloadBoxes": {
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "bytes": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Bytes"
+          },
+          "boxes": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Boxes"
+          },
+          "missing": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "not_recorded",
+                    "not_covered"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Missing"
+          }
+        },
+        "type": "object",
+        "required": [
+          "note",
+          "bytes",
+          "boxes",
+          "missing"
+        ],
+        "title": "PayloadBoxes"
+      },
+      "PayloadBoxesFrom": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "run",
+              "annotations"
+            ],
+            "title": "Kind"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "run_id",
+          "source"
+        ],
+        "title": "PayloadBoxesFrom"
+      },
+      "PayloadPoints": {
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "bytes": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Bytes"
+          },
+          "points": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Points"
+          },
+          "sweeps": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Sweeps"
+          }
+        },
+        "type": "object",
+        "required": [
+          "note",
+          "bytes",
+          "points",
+          "sweeps"
+        ],
+        "title": "PayloadPoints"
+      },
+      "PayloadSerialisation": {
+        "properties": {
+          "bytes_per_item": {
+            "type": "integer",
+            "title": "Bytes Per Item"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "bytes_per_item",
+          "text"
+        ],
+        "title": "PayloadSerialisation"
+      },
+      "PayloadSerialisations": {
+        "properties": {
+          "raw_points": {
+            "$ref": "#/components/schemas/PayloadSerialisation"
+          },
+          "boxes": {
+            "$ref": "#/components/schemas/PayloadSerialisation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "raw_points",
+          "boxes"
+        ],
+        "title": "PayloadSerialisations"
+      },
+      "PayloadSizes": {
+        "properties": {
+          "format": {
+            "type": "string",
+            "const": "coperceive-payload-sizes",
+            "title": "Format"
+          },
+          "format_version": {
+            "type": "integer",
+            "const": 1,
+            "title": "Format Version"
+          },
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "times_us": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Times Us"
+          },
+          "boxes_from": {
+            "$ref": "#/components/schemas/PayloadBoxesFrom"
+          },
+          "serialisations": {
+            "$ref": "#/components/schemas/PayloadSerialisations"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/PayloadAgent"
+            },
+            "type": "array",
+            "title": "Agents"
+          }
+        },
+        "type": "object",
+        "required": [
+          "format",
+          "format_version",
+          "scene_id",
+          "times_us",
+          "boxes_from",
+          "serialisations",
+          "agents"
+        ],
+        "title": "PayloadSizes"
       },
       "PlotRequest": {
         "properties": {

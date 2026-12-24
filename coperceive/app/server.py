@@ -40,6 +40,7 @@ from coperceive.app.jobs import (
 )
 from coperceive.app.lease import ViewerLease
 from coperceive.app.lease import renews as lease_renews
+from coperceive.app.payload_models import PayloadSizes
 from coperceive.camera_images import served_candidates
 from coperceive.disagreement import DisagreementError, DisagreementThresholds, SceneView
 from coperceive.errors import CoperceiveError
@@ -64,6 +65,7 @@ from coperceive.paper_export import (
     repro_card_directory,
     resolve_dataset_id,
 )
+from coperceive.payload_sizes import PayloadError, check_ids, measure_payloads
 from coperceive.plot import (
     PlotError,
     PlotNotFound,
@@ -941,6 +943,23 @@ def create_app(
         root = _predictions_root(app)
         return _eval_view(lambda: box_comparison(root, scene_id, run_id, compare))
 
+    @app.get("/api/scenes/{scene_id}/payload-sizes", response_model=PayloadSizes)
+    def scene_payload_sizes(scene_id: str, run_id: str | None = None) -> dict[str, object]:
+        """What each agent would send per sample: its raw points as stored and its boxes.
+
+        Boxes are the run's own-sensor (``single``) output with ``run_id``, else the scene's
+        annotations. Only the tables are read (``point_index.parquet``, never ``points.bin``).
+        """
+        try:
+            check_ids(scene_id, run_id)  # before any path is built from either id
+            directory, points_dir = _payload_dirs(app, scene_id)
+            root = None if run_id is None else _predictions_root(app)
+            return measure_payloads(
+                directory, scene_id, points_dir=points_dir, predictions_root=root, run_id=run_id
+            )
+        except PayloadError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon() -> FileResponse:
         svg = static_dir / "favicon.svg"
@@ -1635,6 +1654,21 @@ def _scene_search(app: FastAPI, request: str, query: str = "") -> dict[str, obje
     if lock.locked() and isinstance(index, dict):
         body["index"] = {**index, "state": "building"}
     return body
+
+
+def _payload_dirs(app: FastAPI, scene_id: str) -> tuple[Path, Path]:
+    """The folder of the scene's tables, and the folder whose point index counts its sweeps
+    (a bundle that reads sensors from the recipient's own copy counts that copy's)."""
+    remote = app.state.remote
+    if remote is not None:
+        if _scene_id_refused(scene_id):
+            raise HTTPException(status_code=400, detail="bad scene id")
+        mirrored = _remote_call(lambda: remote.ensure(scene_id))
+        if mirrored is None:
+            raise HTTPException(status_code=404, detail="scene not found")
+        return Path(mirrored), Path(mirrored)
+    directory = _scene_dir(app.state.root, scene_id)
+    return directory, _bundle_local_scene(app, scene_id) or directory
 
 
 def _disagreement_view(
