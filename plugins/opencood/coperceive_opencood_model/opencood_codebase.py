@@ -26,7 +26,9 @@ after the clone is refused:
 git runs with the clone command's switches: no hooks, no file-system monitor, no askpass or
 credential helper, no configuration file of the system or the user, https as the only
 transport, and no optional lock (so the check writes nothing, not even git's index). It
-also never looks for a repository above the clone folder.
+also never looks for a repository above the clone folder; git's list of folders to stop at
+cannot name a folder with ':' in its path, so a clone in such a folder is refused before any
+git call.
 
 Then the folder goes on the import path right after the plugin's own folder (the plugin's
 modules still win; the clone wins over the environment), bytecode writing is switched off (a
@@ -208,6 +210,7 @@ def check_clone(
     if not stat.S_ISDIR(info.st_mode):
         raise CodebaseError(_changeable(code, folder, "is not a folder"))
     _owned_by_me_only(code, folder, info, me)
+    _git_ceiling(code)  # refused here, before the walk and before any git call
     _git_folder(code)
     _check_tree(code, me)
     head = _git(code, run, "rev-parse", "--verify", "HEAD").strip()
@@ -325,6 +328,27 @@ def _git_folder(code: Code) -> None:
         )
 
 
+def _git_ceiling(code: Code) -> str:
+    """The folder that holds the clone (links followed), as git's one ceiling folder.
+
+    ``GIT_CEILING_DIRECTORIES`` is a list split at ``os.pathsep`` with no way to escape it, so
+    a folder whose path holds that character cannot be named there: git would take its pieces
+    as other entries and could look for a repository between them and the clone. The clone
+    command accepts a results folder with ':' in its path, so such a clone is refused here.
+    """
+    ceiling = os.path.dirname(os.path.realpath(code.folder))
+    if os.pathsep in ceiling:
+        raise CodebaseError(
+            f"the code folder {code.folder} cannot be checked: the folder that holds it, "
+            f"{ceiling} (symbolic links followed), has {os.pathsep!r} in its path, and git "
+            f"cannot be told to stop looking for a repository at a folder with {os.pathsep!r} "
+            "in its path. Choose a results folder whose full path, after following symbolic "
+            f"links, has no {os.pathsep!r}, clone the codebase there with coperceive model "
+            "clone --run and pass the folder it prints; nothing was imported."
+        )
+    return ceiling
+
+
 def _owned_by_me_only(code: Code, path: str, info: os.stat_result, me: int) -> None:
     if info.st_uid != me:
         raise CodebaseError(_changeable(code, path, "is owned by another account"))
@@ -354,7 +378,7 @@ def _git(code: Code, run: Callable[..., Any], *args: str) -> str:
     environment = {key: value for key, value in os.environ.items() if key not in GIT_UNSET}
     environment.update(GIT_SET)
     # git never looks for a repository above the clone (an invalid .git would send it there).
-    environment["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(code.folder))
+    environment["GIT_CEILING_DIRECTORIES"] = _git_ceiling(code)
     argv = ["git", *GIT_SWITCHES, "-C", code.folder, *args]
     try:
         done = run(

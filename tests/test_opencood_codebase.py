@@ -468,6 +468,33 @@ def test_git_runs_without_the_users_git_set_up_hooks_or_locks(
         assert environment["GIT_CEILING_DIRECTORIES"] == os.path.realpath(folder.parent)
 
 
+@pytest.mark.parametrize("where", ["in the path", "behind a symbolic link"])
+def test_a_clone_in_a_folder_with_a_colon_is_refused_before_git_runs(
+    tmp_path: Path, package: str, where: str
+) -> None:
+    """git's ceiling list is split at ':', so it cannot name the folder that holds such a clone."""
+    real = tmp_path / "lab:results"
+    folder = real / "coperceive-models" / HOST / OWNER / NAME / OTHER_COMMIT
+    (folder / package).mkdir(parents=True)
+    (folder / package / "__init__.py").write_text("", encoding="utf-8")
+    (folder / ".git").mkdir()
+    _private(real / "coperceive-models")
+    if where == "behind a symbolic link":  # the path given has no ':'; the folder it reaches has
+        (tmp_path / "results").symlink_to(real, target_is_directory=True)
+        folder = tmp_path / "results" / folder.relative_to(real)
+        assert ":" not in str(folder.relative_to(tmp_path))
+    fake = _FakeGit(OTHER_COMMIT)
+    before = list(sys.path)
+    message = _refused(_code(folder, package), run=fake)
+    ceiling = os.path.realpath(folder.parent)
+    assert ":" in ceiling
+    assert f"the code folder {folder} cannot be checked" in message
+    assert f"{ceiling} (symbolic links followed), has ':' in its path" in message
+    assert "has no ':'" in message and "coperceive model clone --run" in message
+    assert fake.calls == []
+    _assert_nothing_imported(package, before)
+
+
 @pytest.mark.parametrize(
     ("fail", "code", "says"),
     [

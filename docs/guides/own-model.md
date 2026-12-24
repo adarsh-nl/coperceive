@@ -83,7 +83,7 @@ The package must have OpenCOOD's layout: `<package>.data_utils.datasets` (with `
 
 When the run loads the model, and before anything from the folder is imported, the plugin:
 
-1. checks the folder again as the clone command does, and a little more strictly: nothing from `coperceive-models` down can be changed by another account, none of `coperceive-models` and the three folders below it down to the clone folder is a symbolic link, the clone's `.git` is a real folder (not a file or a symbolic link that points to git data elsewhere), the folder is at the commit it is named after, and it holds exactly that commit's files (nothing changed, deleted, added or ignored);
+1. checks the folder again as the clone command does, and a little more strictly: nothing from `coperceive-models` down can be changed by another account, none of `coperceive-models` and the three folders below it down to the clone folder is a symbolic link, the clone's `.git` is a real folder (not a file or a symbolic link that points to git data elsewhere), the path of the folder that holds the clone has no `:` (after following symbolic links: git's list of folders where it stops looking for a repository cannot name such a folder), the folder is at the commit it is named after, and it holds exactly that commit's files (nothing changed, deleted, added or ignored);
 2. puts the folder on the import path after the plugin's own folder and before the environment's packages, switches off bytecode files (a `__pycache__` folder in the clone would make the next check refuse it), and imports the package;
 3. refuses the package unless it was imported from that folder, and after the model is built refuses it if any module of the package came from somewhere else. The message names both paths.
 
@@ -93,6 +93,7 @@ What the run needs:
 
 - **git** on the `PATH` of the machine that runs the model (for a Slurm run, the compute node), for the check. git runs there with the same settings as the clone command and writes nothing.
 - **The repository's own dependencies** in the environment of `--plugin-python`. coperceive installs nothing. An environment that has another copy of the same package installed (for example an editable install of another checkout) is fine: the clone comes first, and the check refuses the other copy if it is used.
+- **A results folder whose full path, after following symbolic links, has no `:`.** The clone command accepts a folder with `:`, but the run's check refuses a clone inside it; clone into another results folder instead.
 - **For a Slurm run**, a results folder that compute nodes can read. `--slurm` passes both options to the job's `model run` unchanged; the check runs inside the job, just before the import.
 
 Not supported in this version: a repository that needs a build step in its own folder, such as compiled extensions built with `python setup.py build_ext --inplace`. The build writes files into the clone, and the check refuses a clone that holds files the commit does not have. Such a repository fails at the import with the name of the module it could not find.
