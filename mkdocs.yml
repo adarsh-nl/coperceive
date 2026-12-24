@@ -77,12 +77,15 @@ nav:
       - Robustness sweeps: guides/robustness.md
       - Agent disagreement: guides/agent-disagreement.md
       - Run a model: guides/run-a-model.md
+      - Train a model: guides/train-a-model.md
       - Bring your own model: guides/own-model.md
       - Result bundles: guides/bundles.md
       - Search scenes: guides/search-scenes.md
+      - ROS 2 recordings: guides/ros2-recordings.md
       - Share a place with a link: guides/links.md
       - Annotation patches: guides/annotation-patches.md
       - Compare datasets: guides/compare-datasets.md
+      - What agents send: guides/what-agents-send.md
       - Submit to the leaderboard: guides/leaderboard.md
       - Longer notes:
           - Viewer: viewer.md
