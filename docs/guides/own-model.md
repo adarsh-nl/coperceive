@@ -58,9 +58,50 @@ Symbolic links: `coperceive-models` and the three folders between it and the clo
 | 7 | The clone failed, took too long or reached the 2 GiB file limit. |
 | 8 | Another account could change the folder or a folder above it, or a folder above it is a symbolic link. |
 
+## Run a model from the clone
+
+Give the OpenCOOD plugin the clone folder and the package with two options:
+
+```bash
+coperceive model run opencood \
+  --scenes /path/to/staged-scenes \
+  --out /path/to/predictions \
+  --run-id own-model \
+  --model cobevt-lidar-v2xset \
+  --option checkpoint=/path/to/checkpoint.zip \
+  --option code_dir=/data/<you>/results/coperceive-models/github.com/<owner>/<repository>/<commit> \
+  --option code_package=<package> \
+  --plugin-python /path/to/envs/<environment>/bin/python
+```
+
+| Option | Meaning |
+|---|---|
+| `code_dir` | The clone folder exactly as `coperceive model clone` printed it. Any other folder is refused, so the code always comes from a pinned clone. Empty (the default) means the package installed in the environment, as before. |
+| `code_package` | The top-level package to import, for example `v2xvit`. Empty (the default) means `opencood`. |
+
+The package must have OpenCOOD's layout: `<package>.data_utils.datasets` (with `COM_RANGE` and the fusion dataset classes), `<package>.hypes_yaml.yaml_utils` and `<package>.tools.train_utils.create_model`. As for every OpenCOOD run, `--model` is a label: the architecture comes from the checkpoint's own config, and strict weights and the pickle trust switch work as before.
+
+When the run loads the model, and before anything from the folder is imported, the plugin:
+
+1. checks the folder again as the clone command does, and a little more strictly: nothing from `coperceive-models` down can be changed by another account, no folder above the clone is a symbolic link, the clone's `.git` is a real folder (not a file or a symbolic link that points to git data elsewhere), the folder is at the commit it is named after, and it holds exactly that commit's files (nothing changed, deleted, added or ignored);
+2. puts the folder on the import path after the plugin's own folder and before the environment's packages, switches off bytecode files (a `__pycache__` folder in the clone would make the next check refuse it), and imports the package;
+3. refuses the package unless it was imported from that folder, and after the model is built refuses it if any module of the package came from somewhere else. The message names both paths.
+
+Any refusal stops the run before the model is built. The plugin writes nothing into the clone. If the repository's own code writes files into its folder while it runs (a cache next to its sources, a log, a build product), the next run's check refuses the clone; remove the folder and run `coperceive model clone --run` again. The run's `plugin.log` has one line that says where the code came from, for example `code: v2xvit imported from <folder>/v2xvit, inside the code folder <folder> ...`, and `run.json` records both options under `provenance.options`.
+
+What the run needs:
+
+- **git** on the `PATH` of the machine that runs the model (for a Slurm run, the compute node), for the check. git runs there with the same settings as the clone command and writes nothing.
+- **The repository's own dependencies** in the environment of `--plugin-python`. coperceive installs nothing. An environment that has another copy of the same package installed (for example an editable install of another checkout) is fine: the clone comes first, and the check refuses the other copy if it is used.
+- **For a Slurm run**, a results folder that compute nodes can read. `--slurm` passes both options to the job's `model run` unchanged; the check runs inside the job, just before the import.
+
+Not supported in this version: a repository that needs a build step in its own folder, such as compiled extensions built with `python setup.py build_ext --inplace`. The build writes files into the clone, and the check refuses a clone that holds files the commit does not have. Such a repository fails at the import with the name of the module it could not find.
+
+The check holds at the moment it runs. In a results folder others can write, someone could still swap the `coperceive-models` folder between the check and the import; the check right before the import makes that window short, and a results folder writable by you only closes it.
+
 ## What comes next
 
-The OpenCOOD plugin's options that run a model from the clone, and the app's register form and confirmation dialog, are separate changes. Until they are in your version, the clone is a pinned copy you can read and check.
+The app's register form and confirmation dialog, and a run record that names the imported commit in its own field, are separate changes.
 
 ## More detail
 

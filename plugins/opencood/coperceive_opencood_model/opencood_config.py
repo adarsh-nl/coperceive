@@ -242,17 +242,18 @@ def apply_yaml_parser(param: dict[Any, Any], yaml_utils: object) -> object:
     """Upstream's ``eval(param["yaml_parser"])(param)``, restricted to a parser *name*."""
     value = param["yaml_parser"]
     name = value.strip() if isinstance(value, str) else ""
+    # The module passed in names the package (opencood, or the code_package option).
+    module = str(getattr(yaml_utils, "__name__", "") or "opencood.hypes_yaml.yaml_utils")
     if not _PARSER_NAME.fullmatch(name):
         raise ConfigRefused(
             f"names yaml_parser {value!r}, which is not the bare name of a "
-            "load_<name>_params function of opencood.hypes_yaml.yaml_utils"
+            f"load_<name>_params function of {module}"
         )
     parser = getattr(yaml_utils, name, None)
     if not callable(parser):
         raise ConfigError(
-            f"its yaml_parser {name!r} is not defined by the installed "
-            "opencood.hypes_yaml.yaml_utils; is this the OpenCOOD checkout the checkpoint was "
-            "trained with?"
+            f"its yaml_parser {name!r} is not defined by the installed {module}; is this the "
+            "checkout the checkpoint was trained with?"
         )
     return parser(param)
 

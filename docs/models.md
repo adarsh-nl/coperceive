@@ -321,7 +321,8 @@ coperceive model run opencood \
   ([With a fault spec](models/opencood.md#with-a-fault-spec)).
   Options: `checkpoint` (required), `checkpoint_config`/`checkpoint_weights` (when the
   archive is ambiguous; a registered model whose archive holds two models sets them by
-  default), `score_threshold`, `device`.
+  default), `score_threshold`, `device`, and `code_dir`/`code_package` to import the model's
+  code from a clone of `coperceive model clone` ([Bring your own model](guides/own-model.md)).
 - Fusion is limited to the checkpoint environment's `COM_RANGE` and the checkpoint config's
   `max_cav`; the mapping from schema 1 (inverse ADR 0012 reflection, OpenCOOD `x_to_world`)
   is unit-tested and marked for a cluster check.
