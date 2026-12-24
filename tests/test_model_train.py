@@ -7,6 +7,7 @@ form and writes checkpoint files named as its manifest says."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -21,7 +22,9 @@ from coperceive.models.train import (
     run_training,
     train_argv,
 )
+from coperceive.store import write_scene
 
+from tests.cooperative import cooperative_scene
 from tests.fake_model_plugin import MANIFEST as NO_TRAIN
 from tests.fake_trainer import MANIFEST as FAKE
 
@@ -379,12 +382,51 @@ def test_the_child_gets_no_secret_and_only_the_allow_listed_environment(
     assert "HOME" in names and not names & {"FAKE_TOKEN", "SLURM_PROCID", "RANK"}
 
 
-def test_slurm_only_options_need_slurm(
-    inputs: dict[str, Path], capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "extra",
+    [["--submit"], ["--stage-data"], ["--slurm-time", "01:00:00"]],
+    ids=["submit", "stage-data", "slurm-time"],
+)
+def test_an_option_that_changes_the_job_needs_slurm(
+    inputs: dict[str, Path], capsys: pytest.CaptureFixture[str], extra: list[str]
 ) -> None:
-    for extra in (["--submit"], ["--stage-data"], ["--slurm-time", "01:00:00"]):
-        with pytest.raises(SystemExit) as caught:
-            main(_cli(inputs, *extra))
-        assert caught.value.code == 1
-        assert "need --slurm" in capsys.readouterr().err
+    flag = extra[0]
+    with pytest.raises(SystemExit) as caught:
+        main(_cli(inputs, *extra))
+    assert caught.value.code == 1
+    err = capsys.readouterr().err
+    assert f"{flag} needs --slurm: it applies only to a Slurm job." in err
+    assert f"Add --slurm to write the job script, or leave out {flag} to train here." in err
     assert not inputs["out"].exists()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--slurm-partition", "test-partition"],
+        ["--slurm-gres", "gpu:typea:1"],
+        ["--slurm-constraint", "feata|featb"],
+        ["--slurm-logs", "/nonexistent/logs"],
+        ["--slurm-python", "/nonexistent/python"],
+        ["--slurm-scratch-template", "/scratch/$USER/$SLURM_JOB_ID"],
+    ],
+    ids=["partition", "gres", "constraint", "logs", "python", "scratch-template"],
+)
+def test_the_jobs_site_options_are_ignored_without_slurm_as_by_model_run(
+    inputs: dict[str, Path],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    extra: list[str],
+) -> None:
+    """Without --slurm the options that only describe where a job runs change nothing: the
+    training runs here and no job script is written. ``model run`` does the same with them."""
+    main(_cli(inputs, "--epochs", "1", *extra))
+    assert "training exit 0: 1 checkpoint\n" in capsys.readouterr().out
+    assert not (inputs["out"] / ".slurm").exists()
+    scenes = tmp_path / "scenes"
+    write_scene(replace(cooperative_scene(), scene_id="coop"), scenes / "coop")
+    predictions = tmp_path / "predictions"
+    run = ["model", "run", "--manifest", str(NO_TRAIN), "--scenes", str(scenes)]
+    main([*run, "--out", str(predictions), "--run-id", "r1", *extra])
+    assert "scenes 1 frames 7 cached 0 boxes 10" in capsys.readouterr().out
+    assert not (predictions / ".slurm").exists()
