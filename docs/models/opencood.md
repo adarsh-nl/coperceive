@@ -648,8 +648,15 @@ coperceive model run opencood \
   stored; when that is reached, capture stops at a frame boundary and the run goes on. With the option the per-scene result cache is not read,
   because features come only from a model that runs. `--slurm` refuses the option; to
   capture on a cluster, run the command without `--slurm` inside your own job.
-- **Unverified until a real run:** the size of each model's maps, the time the hooks add per
-  frame, and the row and column directions on real data.
+- **Unverified until a real run:** the size of the maps of models other than the CoBEVT V2XSet
+  entry, F-Cooper and attentive fusion (those three were measured in a real run), and the time the
+  hooks add per frame.
+- **Row and column directions: verified.** The real CoBEVT, F-Cooper and attentive-fusion
+  models, with real checkpoints, ran on synthetic frames with blocks of points at known
+  positions in the ego's and in a second agent's sweep. Each agent's map and the fused map
+  changed at the cells the grid gives for those positions at least three and a half times
+  more than at the flipped cells, and every cell was square: rows run along y and columns
+  along x, as the format says.
 
 ## Train
 
