@@ -14,7 +14,7 @@ import signal
 import subprocess
 import sys
 import traceback
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -48,7 +48,9 @@ from coperceive.models.registry import (
 )
 from coperceive.models.runner import PLUGIN_PYTHON_FLAG, check_plugin_python, plugin_interpreter
 from coperceive.models.slurm import (
+    PlanFiles,
     SlurmError,
+    SlurmPlan,
     plan_sbatch,
     plan_scenes,
     submit,
@@ -704,20 +706,13 @@ def run_command(args: argparse.Namespace) -> None:
 
 
 def _run(args: argparse.Namespace) -> None:
-    args.run_id = _check_run_id(str(args.run_id))
-    manifest = _manifest(args)
-    _plugin_python(args)
-    options = _run_options(args)
-    _check_evaluate(options)
-    if options.perturbation is not None:
-        # A fault that cannot reach the model is refused before a scene is read, a child
-        # is started or a script is written; a manifest that does not say gets one warning.
-        warning = check_fault_target(manifest, select_model(manifest, options.model))
-        if warning is not None:
-            print(f"warning: {warning}", file=sys.stderr)
+    manifest, options = prepare_run(args)
     out = Path(args.out)
     if args.slurm:
-        _emit_slurm(args, manifest, options, out)
+        job = plan_slurm(args, manifest, options)
+        print_planned(job)
+        if args.submit:
+            print(f"job {submit(job.files.script)}")
         return
     if args.submit:
         raise BatchError("--submit needs --slurm")
@@ -746,6 +741,32 @@ def _run(args: argparse.Namespace) -> None:
         code = combined_exit_code(code, scored)
     if code != 0:
         raise SystemExit(code)
+
+
+def prepare_run(args: argparse.Namespace) -> tuple[Manifest, RunOptions]:
+    """What ``model run`` checks before it runs or plans anything: the run id, the
+    manifest, ``--plugin-python``, the options, the evaluation flags and whether a fault
+    spec can reach the model."""
+    args.run_id = _check_run_id(str(args.run_id))
+    manifest = _manifest(args)
+    _plugin_python(args)
+    options = _run_options(args)
+    _check_evaluate(options)
+    if options.perturbation is not None:
+        # A fault that cannot reach the model is refused before a scene is read, a child
+        # is started or a script is written; a manifest that does not say gets one warning.
+        warning = check_fault_target(manifest, select_model(manifest, options.model))
+        if warning is not None:
+            print(f"warning: {warning}", file=sys.stderr)
+    return manifest, options
+
+
+def run_arguments(argv: Sequence[str]) -> argparse.Namespace:
+    """``argv`` parsed as the arguments of ``coperceive model run``, by that command's own
+    parser, so a caller that builds such a command line gets exactly what it would."""
+    parser = argparse.ArgumentParser(prog="coperceive")
+    add_parser(parser.add_subparsers(dest="command", required=True))
+    return parser.parse_args(["model", "run", *argv])
 
 
 def _check_evaluate(options: RunOptions) -> None:
@@ -812,16 +833,35 @@ def combined_exit_code(model_code: int, scored: bool) -> int:
     return EXIT_OK if scored else EXIT_EVAL
 
 
-def _emit_slurm(
-    args: argparse.Namespace, manifest: Manifest, options: RunOptions, out: Path
-) -> None:
-    """Plan and write the sbatch; print its path and text; submit only with --submit."""
+@dataclasses.dataclass(frozen=True)
+class PlannedJob:
+    """A written ``model run --slurm`` plan: the plan, its files, the lines the command
+    prints before the script, and the two folders the script names."""
+
+    plan: SlurmPlan
+    files: PlanFiles
+    lines: tuple[str, ...]
+    logs_dir: Path
+    results_dir: Path
+
+
+def print_planned(job: PlannedJob) -> None:
+    for line in job.lines:
+        print(line)
+    print(job.plan.script, end="")
+
+
+def plan_slurm(args: argparse.Namespace, manifest: Manifest, options: RunOptions) -> PlannedJob:
+    """Plan and write the sbatch of ``model run --slurm``; submit nothing."""
+    out = Path(args.out)
     spec = select_model(manifest, options.model)
     scenes_root = Path(args.scenes)
     scenes = plan_scenes(scenes_root, options.scene_ids)
     site = _slurm_site(args)
     scratch_template, partition, gres, gres_source, constraint, constraint_source = site
     home = Path.home()
+    logs_dir = Path(args.slurm_logs) if args.slurm_logs else home / "logs"
+    results_dir = Path(args.slurm_results) if args.slurm_results else home / "results"
     plan = plan_sbatch(
         manifest,
         spec,
@@ -831,29 +871,26 @@ def _emit_slurm(
         out_root=out,
         options=options,
         python=Path(args.slurm_python) if args.slurm_python else Path(sys.executable),
-        logs_dir=Path(args.slurm_logs) if args.slurm_logs else home / "logs",
-        results_dir=Path(args.slurm_results) if args.slurm_results else home / "results",
+        logs_dir=logs_dir,
+        results_dir=results_dir,
         partition=partition,
         scratch_template=scratch_template,
         gres=gres,
         constraint=constraint,
     )
     files = write_plan_files(plan, out, str(args.run_id))
-    path = files.script
-    print(f"wrote {path}")
+    lines = [f"wrote {files.script}"]
     if files.job_spec is not None:
-        print(f"wrote {files.job_spec}")
+        lines.append(f"wrote {files.job_spec}")
     elif files.job_spec_note:
-        print(files.job_spec_note)
-    print(f"--time from {plan.estimate_source}")
+        lines.append(files.job_spec_note)
+    lines.append(f"--time from {plan.estimate_source}")
     # Said only for a value this run set itself; the manifest's values need no note.
     if gres is not None:
-        print(f"--gres from {gres_source}")
+        lines.append(f"--gres from {gres_source}")
     if constraint is not None:
-        print(f"--constraint from {constraint_source}")
-    print(plan.script, end="")
-    if args.submit:
-        print(f"job {submit(path)}")
+        lines.append(f"--constraint from {constraint_source}")
+    return PlannedJob(plan, files, tuple(lines), logs_dir.resolve(), results_dir.resolve())
 
 
 def _slurm_site(args: argparse.Namespace) -> tuple[str, str, str | None, str, str | None, str]:
@@ -1160,4 +1197,11 @@ def environment_for_run(parent: Mapping[str, str] | None = None) -> dict[str, st
     return dict(os.environ if parent is None else parent)
 
 
-__all__ = ["add_parser"]
+__all__ = [
+    "PlannedJob",
+    "add_parser",
+    "plan_slurm",
+    "prepare_run",
+    "print_planned",
+    "run_arguments",
+]

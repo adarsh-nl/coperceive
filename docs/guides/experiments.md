@@ -1,0 +1,130 @@
+# Run an experiment on a cluster
+
+An experiment file says what to evaluate: the dataset and scenes, the model and its checkpoint, the evaluation rules and any faults. It holds no paths and no cluster names, so the same file works on any cluster. `coperceive experiment` turns it into one Slurm job, submits it when you say yes, follows it and brings the results back with a run record.
+
+Run these commands on the cluster's login node, where Slurm's `sbatch`, `squeue` and `sacct` are. The job they write is exactly the job `coperceive model run --slurm --evaluate` writes for the same inputs ([Run a model](../models.md#slurm-mode-and-provenance-timings)); the command prints that `model run` command line, so you can compare.
+
+## The experiment file
+
+The file is one JSON object: the `experiment` block of a [reproducibility capsule](../spec/repro-card.md#experiment). A whole capsule (a version 2 repro card) works too: its `experiment` block is used. An example for the registered OpenCOOD model `cobevt-lidar-v2xset` on two scenes:
+
+```json
+{
+  "dataset": {"id": null, "version": null, "manifest_sha256": null, "adapter": null},
+  "split": {
+    "name": "test",
+    "scene_count": 2,
+    "scene_ids": ["scene_a", "scene_b"],
+    "scene_ids_sha256": null,
+    "listing_sha256": null
+  },
+  "model": {
+    "plugin": "opencood",
+    "plugin_version": null,
+    "key": "cobevt-lidar-v2xset",
+    "manifest_sha256": null,
+    "code": null
+  },
+  "checkpoint": {"file_name": "cobevt.zip", "sha256": null, "md5": null, "size_bytes": null},
+  "config": {"base_sha256": null, "overrides": []},
+  "eval": {"preset": null, "protocol": "default", "config_sha256": null},
+  "fault": null,
+  "seeds": {"fault": null, "model": null}
+}
+```
+
+Every key is required; `null` means "not stated". Leave `id` out while you write the file: the commands compute it from the content and print it (`experiment exp-...`). Once a file has an `id`, a later edit is refused, because the id would no longer match the content. Write a new file instead, without `id`.
+
+## Paths are bindings
+
+The paths come from `--bind NAME=PATH`, one flag per path, under the binding names of the [job spec](../spec/repro-card.md#job-and-its-bindings):
+
+| Binding | What it is | As `model run` |
+| --- | --- | --- |
+| `scenes` | The folder of prepared scenes. Required. | `--scenes` |
+| `out` | The predictions root; the job script goes to `<out>/.slurm/`. Required. | `--out` |
+| `manifest` | A plugin manifest instead of the installed plugin the experiment names. | `--manifest` |
+| `option-<name>` | A model option that names a file, for example `option-checkpoint`. | `--option <name>=PATH` |
+| `python`, `logs`, `results` | The job's interpreter, Slurm log folder and per-job results folder. | `--slurm-python`, `--slurm-logs`, `--slurm-results` |
+| `raw`, `media-<n>`, `artifacts`, `eval_config`, `plugin_python` | As their `model run` flags. | `--raw-root`, `--media-root`, `--artifacts`, `--eval-config`, `--plugin-python` |
+
+`coperceive` cannot be bound: the job runs the coperceive that plans it. Model options that name no path are `--option K=V`; the run's partition, GPU request, node features and scratch template are the `--slurm-*` flags of `model run`, with the same environment variables.
+
+## Plan
+
+```bash
+coperceive experiment plan cobevt-two-scenes.json \
+  --bind scenes=/home/<you>/scenes/v2xset/test \
+  --bind out=/home/<you>/predictions \
+  --bind option-checkpoint=/home/<you>/checkpoints/cobevt.zip \
+  --option trust_checkpoint_pickle=true \
+  --slurm-partition <partition> \
+  --slurm-gres gpu:typea:1 --slurm-constraint 'feata|featb' \
+  --slurm-scratch-template '/scratch/$USER/$SLURM_JOB_ID'
+```
+
+`plan` prints the experiment id, a `same job as: coperceive model run ...` line, and then what `model run --slurm` prints: the files it wrote (the job script and its job spec) and the script itself. Nothing is submitted. `typea`, `feata` and `featb` are placeholders for your cluster's names. Without `--run-id` the run id is the experiment id and the current UTC time.
+
+Before anything is written, the experiment is held against what you bound, and a fact that does not hold is refused with what to change:
+
+- the bound manifest is the experiment's plugin, and it has the model key;
+- the scene count and `scene_ids_sha256`, when given, match the scenes selected (`scene_ids`, or every scene under `scenes` when it is `null`);
+- `dataset.manifest_sha256`, when given, is the sha256 of `<scenes>/dataset.json`;
+- `checkpoint.file_name` and `size_bytes`, when given, match the checkpoint file; a model without a checkpoint option refuses them;
+- `eval.config_sha256`, when given, is the hash of the evaluation config the job would score with (the preset's, when the experiment names one);
+- `seeds.fault` is the fault spec's seed, or `null` without a fault spec.
+
+A different `model.manifest_sha256` or `plugin_version` is a `note:` line, not a refusal: an edit of any entry of a manifest changes the file's hash. These are not checked when planning: `split.listing_sha256`, the checkpoint's `sha256` and `md5` (hashing a large checkpoint is slow on a login node; `fetch` compares the md5 the run recorded), `config.base_sha256` (the job runs the checkpoint's own config) and `model.code` (`fetch` compares its commit with the one the plugin reports). Each of `listing_sha256`, the checkpoint's `sha256` (a run records only its checkpoint's md5), `base_sha256` and `model.code`, when set, prints a `note:` line, so nothing in the file is dropped without a word.
+
+A file that does not fit the format is refused with every problem it has, one per line, so one run shows all there is to fix.
+
+A fault spec (`fault`) is checked as `model run --perturb` checks it, with the same message: a model whose manifest says it reads nothing from its frames (`inputs.frame_inputs` is an empty list) is refused before anything is written, because the faults could not reach it (set `fault` and `seeds.fault` to `null`, or choose another model); a manifest that does not say gets one `warning:` line and the job is planned.
+
+An evaluation preset (`eval.preset`) becomes `model run --eval-preset <id>`: the job scores under it and the result records it. A preset this coperceive does not have is refused, and so is one whose `sha256` is not this coperceive's for the same id (its rules changed since the experiment was written): the message names both hashes. `coperceive eval presets list` prints the ids and hashes this coperceive has. A preset and an `eval.protocol` that say different things are refused as `model run` refuses them. Config overrides cannot be honoured by a job of this version and are refused rather than dropped (set `config.overrides` to `[]`).
+
+## Submit
+
+`submit` plans exactly as `plan` does, then shows the command it will run and asks:
+
+```text
+The job is submitted with: sbatch /home/<you>/predictions/.slurm/<run_id>.sbatch
+Submit it? [y/N]
+```
+
+Only `y` or `yes` submits; Enter, anything else or the end of input submits nothing. Where there is no terminal (a script, a pipe), `submit` refuses unless you pass `--yes`, after reading the plan. The script path is absolute, so a folder name that starts with `-` stays a path.
+
+A job that loads environment modules needs the `module` command in the shell that runs it, so submit from a login shell, for example `bash -lc 'coperceive experiment submit ...'`; otherwise the job stops at once with a message that says so ([Run a model, environment modules in the job](../models.md#slurm-mode-and-provenance-timings)).
+
+`submit` always starts a new run. A run id that was submitted before, or that already has a folder under `out`, is refused before anything is written; `--force` is never added. After `sbatch` accepts the job, `submit` prints `job <id>` and writes `<out>/.slurm/<run_id>.submission.json`: the job id, the job name, the script and its sha256, the logs and results folders, and the experiment. `status` and `fetch` read it. It holds paths of this cluster, like the job script beside it; do not share it.
+
+## Status
+
+```bash
+coperceive experiment status <run_id> --out /home/<you>/predictions
+```
+
+prints one line such as `run <run_id>: job 123456 is running (Slurm: RUNNING)`. The state is one of `pending`, `running`, `completed`, `failed`, `cancelled` and `unknown`. `squeue` answers while the job is queued or running; once it has left the queue, Slurm's accounting (`sacct`) answers. Slurm's words map as in the desktop app: for example a job that is starting (`CONFIGURING`) or held (`SUSPENDED`) is pending, one that is ending (`COMPLETING`) is running, and `TIMEOUT`, `OUT_OF_MEMORY` and `PREEMPTED` are failed. A word outside that mapping, or a job neither of them knows, is `unknown`, with Slurm's own word when it gave one; the state is never guessed. `--out` (and `fetch`'s `--to`) expand a leading `~`, as `--bind` does.
+
+Some clusters keep no job accounting. There `sacct` fails once `squeue` has forgotten the job, and `status` and `fetch` stop with a message that the state is not known: look at the job's log and its results folder, and ask again later. `fetch` cannot copy such a run, because it cannot tell that the job has ended.
+
+## Fetch
+
+```bash
+coperceive experiment fetch <run_id> --out /home/<you>/predictions --to /home/<you>/runs
+```
+
+`fetch` waits for nothing: a run whose job is pending, running or unknown is refused with its state. For a job that has ended (completed, failed or cancelled) it copies the run folder from the results folder the job script names (`<results>/<job id>/<run_id>/`) to `<to>/<run_id>/`:
+
+- only regular files of the run's own kinds (`.json`, `.jsonl`, `.parquet`, `.log`, `.txt`, `.csv`) of at most 256 MiB each; anything else, links included, is listed as `not copied` and left where it is. Coperceive writes no scene data into a run folder;
+- `run-record.json`: the `run` block of a capsule, built field by field from `run.json`: status, the Slurm job id, the GPU model, counts, the five timings, each scene's `boxes.parquet` sha256 and rows, the noise the plugin reported, and `loaded_model`, the model the plugin says it loaded. A value the format cannot hold is `null`;
+- `experiment.json` (the experiment as submitted) and `job.json` (the job spec), the other two blocks of a capsule.
+
+`fetch` never writes over files: a `<to>/<run_id>/` that holds files is refused. It reads `run.json` and the box files and builds the run record before it writes anything, so a run it refuses (no readable `run.json`, no run status, a box file that is not Parquet) leaves no folder behind. If it stops while it writes (a full disk, say), it says so: remove `<to>/<run_id>/` and fetch again. It warns when the checkpoint md5 the run recorded is not the experiment's, when the loaded model is not the model the key stands for in the manifest's `zoo` block, and when the plugin reports a code commit that is not `model.code`'s. A job that ended without bringing its run home is refused with the job's log file names.
+
+`<to>` is a predictions root like any other: `coperceive eval report <run_id> --root <scenes> --predictions <to>` prints the run's table ([Evaluate predictions](evaluate.md)).
+
+## More detail
+
+- [Run a model](../models.md): `model run --slurm` and its job script.
+- [Repro card and capsule](../spec/repro-card.md): the experiment, run and job blocks.
+- [Evaluate on HPC from the app](evaluate-on-hpc.md): the desktop app's own submission. The app has no experiment screen yet.

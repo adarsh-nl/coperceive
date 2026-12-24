@@ -552,6 +552,26 @@ def test_the_worker_reports_the_eval_noise_every_entry_states(
         assert spec.zoo.eval_noise == configured["eval_noise"] == "none", key
 
 
+def test_the_worker_reports_the_model_the_checkpoint_config_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``configured.loaded_model`` is the model plugin.log's ``loaded:`` line names, so a run
+    records what it loaded and not only the key it was started under."""
+    config = {**fake_config(), "model": {"core_method": "point_pillar_cobevt"}}
+    archive = _archive(tmp_path / "one.zip", {"model": _member(config)})
+    given = {"checkpoint": str(archive)}
+
+    def model_name(engine: _RecordingEngine) -> str:
+        # The real engine sets model_name from its config with this function when it loads.
+        return load("engine").model_name(engine.config)
+
+    monkeypatch.setattr(_RecordingEngine, "model_name", property(model_name), raising=False)
+    _, emitted, logged = _configure(monkeypatch, tmp_path, SHIPPED_FIRST, given)
+    (configured,) = [payload for payload in emitted if payload["type"] == "configured"]
+    assert configured["loaded_model"] == "point_pillar_cobevt"
+    assert any("model=point_pillar_cobevt" in line for line in logged)
+
+
 # -- Slurm and the listing ---------------------------------------------------------------------
 
 
