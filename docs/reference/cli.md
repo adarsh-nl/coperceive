@@ -1188,7 +1188,7 @@ options:
                         scenes=/data/scenes. Repeat it for every name; a missing name is refused
                         and listed.
   --run-id RUN_ID  Run id of the new run. Default: the capsule's run id with -rerun-N added,
-                        the first one that names no run and no job script under the bound out
+                        the first one that names no run and no file of a plan under the bound out
                         folder.
   --accept-changed NAME
                         Plan the job although what is bound to NAME does not match what the
