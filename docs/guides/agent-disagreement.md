@@ -87,6 +87,18 @@ So on V2XSet, V2V4Real, DAIR-V2X-C and your own data every `presence` record is 
 
 On V2V4Real the track id is each file's own key. Equal keys in the two vehicles' files are paired as `shared_track` with no distance condition, as everywhere else in Coperceive. A run on one real V2V4Real scene showed that equal keys there do name different objects: every equal-key pair was further apart than the centre threshold. So on V2V4Real read a `geometry` record whose `match` is `shared_track` as two objects that share a key, not as one object labelled twice, and use the `computed` records, which are paired by position. Runs on real Griffin and V2XSet scenes, whose ids are scene-wide, gave no such pairs.
 
+In the viewer, such a pair is flagged: when the two boxes of a `shared_track` record are further apart than the pairing gate, the record's row says that they may be two objects, and the legend counts these records in the scene, one per pair and sample (see below). The records themselves stay as the command reports them.
+
+## In the viewer
+
+The viewer's **Agent disagreement** block (left panel, off until you turn on **Show disagreement**) runs the same analysis on the open scene with the default thresholds and shows the records of the sample on screen:
+
+1. Open a scene and turn on **Show disagreement**.
+2. Read the list: one row per record of this sample. The boxes in the 3D view are marked by kind, each kind with its own line style: a solid outline and a joining line for a pose or size difference, long dashes for a class difference, a dotted outline and a dotted ring where the other agent has no box. Label-time records are listed only.
+3. Use **Next scored sample** and **Previous scored sample**, or the notches on the timeline, to find the samples whose score is above 0. A row's **Go to** button opens the other agent's neighbouring label time.
+
+[The viewer page](../viewer.md#agent-disagreement) describes every mark and rule. The server route behind it, `GET /api/scenes/{scene_id}/disagreement?time_us=`, takes the six thresholds below as query parameters with the same names (`center_m`, `yaw_deg`, `size_m`, `timing_ms`, `match_center_m`, `match_size_fraction`) and defaults, refuses the same values with the same message (as a 400), refuses a parameter it does not know (as a 422), and lists at most 1000 records of one sample, scored ones first.
+
 ## Thresholds
 
 | Option | Default | Meaning |

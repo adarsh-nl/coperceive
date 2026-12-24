@@ -7,6 +7,13 @@ export interface SettingRowProps {
   value?: string;
   checked: boolean;
   disabled?: boolean;
+  /**
+   * The setting is waiting for an answer: the control ignores changes but is
+   * not disabled, so it stays in the tab order and keeps the keyboard focus.
+   */
+  busy?: boolean;
+  /** The id of an element that says more about this setting, such as a note under the row. */
+  describedBy?: string;
   title: ReactNode;
   description?: ReactNode;
   onChange: (checked: boolean) => void;
@@ -25,6 +32,8 @@ export function SettingRow({
   value,
   checked,
   disabled,
+  busy,
+  describedBy,
   title,
   description,
   onChange,
@@ -39,7 +48,7 @@ export function SettingRow({
         display: "flex",
         alignItems: "flex-start",
         gap: "10px",
-        cursor: disabled ? "not-allowed" : "pointer",
+        cursor: disabled ? "not-allowed" : busy ? "progress" : "pointer",
         opacity: disabled ? 0.45 : 1,
         padding: "6px 0",
         userSelect: "none",
@@ -52,7 +61,11 @@ export function SettingRow({
         value={value}
         checked={checked}
         disabled={disabled}
-        onChange={(event) => onChange(event.target.checked)}
+        aria-disabled={busy ? true : undefined}
+        aria-describedby={describedBy}
+        onChange={(event) => {
+          if (!busy) onChange(event.target.checked);
+        }}
         style={{
           width: "14px",
           height: "14px",
