@@ -711,3 +711,106 @@ def test_leaderboard_tables_rank_within_one_preset_and_label_every_value(
             "Capsule",
         ]
         browser.close()
+
+
+# Builds of a copy of site/ (vite through node, without tsc), so a test can change its inputs.
+SITE_DIR = ROOT / "site"
+VITE_BIN = Path("node_modules") / "vite" / "bin" / "vite.js"
+
+
+def _site_copy(tmp_path: Path) -> Path:
+    """A copy of site/ without its packages and build output, using the checkout's packages."""
+    node = shutil.which("node")
+    if node is None:
+        _unavailable("node is not installed; the site build needs it")
+    if not (SITE_DIR / VITE_BIN).is_file():
+        _unavailable(f"vite missing at {SITE_DIR / VITE_BIN}. Run npm ci in site/.")
+
+    def _skip(folder: str, names: list[str]) -> set[str]:
+        return {"node_modules", "dist"} & set(names) if Path(folder) == SITE_DIR else set()
+
+    copy = tmp_path / "site"
+    shutil.copytree(SITE_DIR, copy, ignore=_skip)
+    (copy / "node_modules").symlink_to(SITE_DIR / "node_modules", target_is_directory=True)
+    return copy
+
+
+def _vite_build(site: Path) -> subprocess.CompletedProcess[str]:
+    node = shutil.which("node")
+    assert node is not None
+    env = {key: value for key, value in os.environ.items() if key != "FORCE_COLOR"}
+    env["NO_COLOR"] = "1"
+    return subprocess.run(
+        [node, str(site / VITE_BIN), "build"],
+        cwd=site,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+
+def _boarded_site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """A site copy with one synthetic capsule, checked and put on the board by coperceive."""
+    from coperceive.repro.leaderboard import board_text, build_board, check_folder
+
+    from tests.test_repro_leaderboard import pin_runtime_markers, submitted, write
+
+    site = _site_copy(tmp_path)
+    pin_runtime_markers(monkeypatch)
+    folder = site / "leaderboard"
+    capsule = write(folder, submitted(key="fusion-a", ap=0.61))
+    entries, problems = check_folder(folder)
+    assert problems == []
+    (folder / "board.json").write_text(board_text(build_board(entries)), encoding="utf-8")
+    return site, capsule
+
+
+def _assert_refused(site: Path, refusal: str) -> None:
+    built = _vite_build(site)
+    output = built.stdout + built.stderr
+    assert built.returncode != 0, output
+    assert refusal in output, output
+    assert "ENOENT" not in output, output
+    assert "404.html" not in output, output
+    assert not (site / "dist" / "404.html").exists()
+
+
+def test_site_build_stops_with_the_leaderboard_message_for_a_changed_capsule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capsule changed after ``coperceive repro leaderboard build``: the site build stops
+    with the leaderboard's own refusal, and no later hook replaces it with another error
+    (it once ended with ENOENT from the step that copies dist/index.html to dist/404.html)."""
+    site, capsule = _boarded_site(tmp_path, monkeypatch)
+    capsule.write_bytes(capsule.read_bytes() + b"\n")
+    _assert_refused(site, f"site/leaderboard/capsules/{capsule.name} is not on the board as it is.")
+
+
+@pytest.mark.parametrize("problem", ["unlisted file", "listed file missing", "not a file"])
+def test_site_build_stops_with_the_leaderboard_message_for_each_folder_problem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    """The other problems of the capsules folder stop the build with their own refusal too."""
+    site, capsule = _boarded_site(tmp_path, monkeypatch)
+    if problem == "unlisted file":
+        (capsule.parent / "card-000000000000.json").write_text("{}", encoding="utf-8")
+        refusal = "site/leaderboard/capsules/card-000000000000.json is not on the board as it is."
+    elif problem == "listed file missing":
+        capsule.unlink()
+        refusal = f"site/leaderboard/board.json lists {capsule.name}, which is not in capsules/."
+    else:
+        (capsule.parent / "notes").mkdir()
+        refusal = "site/leaderboard/capsules/notes is not a file."
+    _assert_refused(site, refusal)
+
+
+def test_site_build_writes_the_pages_404_copy_and_nojekyll(tmp_path: Path) -> None:
+    """A build of the committed site still writes the two GitHub Pages files."""
+    site = _site_copy(tmp_path)
+    built = _vite_build(site)
+    assert built.returncode == 0, built.stdout + built.stderr
+    dist = site / "dist"
+    assert (dist / "404.html").read_bytes() == (dist / "index.html").read_bytes()
+    assert (dist / ".nojekyll").read_bytes() == b""
+    assert (dist / "leaderboard" / "index.html").is_file()
