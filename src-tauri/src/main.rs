@@ -72,6 +72,9 @@ pub struct AppState {
     /// Each profile's cluster coperceive probe (capabilities and version) for
     /// this app session; see `cluster_coperceive_status`.
     pub cluster_versions: coperceive_desktop::cluster_datasets::VersionCache,
+    /// The profiles with "Update on the cluster…" running; a second update of
+    /// the same server is refused until it ends (`cluster_update_run`).
+    pub cluster_updates: coperceive_desktop::cluster_update::RunningUpdates,
     /// The shared link (`coperceive://open?…`) the main window has not taken yet; see
     /// `receive_view_links`.
     pub view_link: coperceive_desktop::view_link::Pending,
@@ -102,6 +105,7 @@ impl Default for AppState {
             cluster_commands: coperceive_desktop::cluster_datasets::CancelRegistry::default(),
             no_progress_profiles: Mutex::new(std::collections::HashSet::new()),
             cluster_versions: coperceive_desktop::cluster_datasets::VersionCache::default(),
+            cluster_updates: coperceive_desktop::cluster_update::RunningUpdates::default(),
             view_link: coperceive_desktop::view_link::Pending::default(),
         }
     }
@@ -3369,6 +3373,88 @@ fn cancel_cluster_command(
     Ok(())
 }
 
+/// "Update on the cluster…", step 1: the read-only check of the profile's git
+/// checkout and the exact update command, for the confirmation dialog
+/// (`cluster_update::check_update`). Nothing is changed on the cluster.
+/// Refused while an update of this server runs. `cancel_cluster_command` with
+/// the same `request_id` stops it.
+#[tauri::command]
+async fn cluster_update_check(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    profile_id: String,
+    request_id: Option<String>,
+) -> Result<coperceive_desktop::cluster_update::UpdateCheck, String> {
+    let command = ClusterCommand::register(state.inner(), request_id);
+    let (app_version, _) = cluster_versions(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        command
+            .state
+            .cluster_updates
+            .refuse_while_running(&profile_id, &entry.profile)?;
+        let runner = plan_runner(&entry)?;
+        let status = command
+            .state
+            .cluster_versions
+            .probe(&runner, &entry.profile, &profile_id, &app_version, false)
+            .known_status()?;
+        coperceive_desktop::cluster_update::check_update(
+            &runner,
+            &entry.profile,
+            &status,
+            &command.cancel,
+        )
+    })
+    .await
+    .map_err(|error| format!("The update check could not finish: {error}"))?
+}
+
+/// "Update on the cluster…", step 2, called only by the dialog's Update
+/// button: runs `command` (the text the dialog showed) after the check passes
+/// again, refusing when it is not exactly the profile's update command
+/// (`cluster_update::run_update`). Each output line is a
+/// `cluster-command-progress` event (kind "update", event "output", `line`);
+/// `cancel_cluster_command` with the same `request_id` stops it. Afterwards the
+/// version is probed again and the profile's kept answer refreshed.
+#[tauri::command]
+async fn cluster_update_run(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    profile_id: String,
+    command: String,
+    request_id: Option<String>,
+) -> Result<coperceive_desktop::cluster_update::UpdateDone, String> {
+    use tauri::Emitter;
+    let registered = ClusterCommand::register(state.inner(), request_id);
+    let started = Instant::now();
+    let (app_version, _) = cluster_versions(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        let event_id = registered.event_id();
+        coperceive_desktop::cluster_update::run_update(
+            &runner,
+            &entry.profile,
+            &profile_id,
+            &app_version,
+            &registered.state.cluster_versions,
+            &registered.state.cluster_updates,
+            &command,
+            &registered.cancel,
+            &mut |line| {
+                let event = serde_json::json!({ "event": "output", "line": line });
+                let _ = app.emit(
+                    "cluster-command-progress",
+                    cluster_progress_payload(&event_id, "update", started, &event),
+                );
+            },
+        )
+    })
+    .await
+    .map_err(|error| format!("The update could not finish: {error}"))?
+}
+
 /// Read-only scene index for a detected raw dataset, with progress.
 ///
 /// Emits `cluster-command-progress` (kind "index") for each progress line of
@@ -5030,6 +5116,8 @@ fn main() {
             dataset_index,
             cancel_cluster_command,
             cluster_coperceive_status,
+            cluster_update_check,
+            cluster_update_run,
             dataset_prepare,
             dataset_prepare_submit,
             dataset_status,

@@ -1474,13 +1474,27 @@ def _package_location() -> Path:
     return Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+def _os_path_text(path: Path) -> str:
+    """A file-system path as the app reads a folder name: the path's own bytes as UTF-8.
+
+    Python decodes ``__file__`` with the locale's encoding, so under an ISO-8859-1 locale
+    the UTF-8 folder ``home ü`` arrives as ``home Ã¼``, a folder that does not exist, and
+    the app's update command would name it. The path's bytes (:func:`os.fsencode`) decoded
+    as UTF-8 give the name back. A byte that is not UTF-8 is reported as U+FFFD, as the app
+    reads any other output that is not UTF-8: the lone surrogate escape ``json.dumps`` would
+    otherwise write for it makes the app's JSON reader drop the whole ``capabilities``
+    document.
+    """
+    return os.fsencode(str(path)).decode("utf-8", "replace")
+
+
 def _install_facts(location: Path) -> dict[str, object]:
     """How this copy is installed, for the app's update hint. Reads files only.
 
-    ``editable`` and ``direct_url`` come from the distribution's PEP 610
-    ``direct_url.json``: ``direct_url`` is that file's JSON on one line (its ``url``
-    and, for a pip install from git, ``vcs_info``), ``editable`` its
-    ``dir_info.editable``. Both are None when no ``coperceive`` distribution is
+    ``location`` is reported by :func:`_os_path_text`. ``editable`` and ``direct_url`` come
+    from the distribution's PEP 610 ``direct_url.json``: ``direct_url`` is that file's JSON
+    on one line (its ``url`` and, for a pip install from git, ``vcs_info``), ``editable``
+    its ``dir_info.editable``. Both are None when no ``coperceive`` distribution is
     installed (a checkout on PYTHONPATH); an install without the file has
     ``editable`` False. ``git`` is :func:`_git_head` of ``location``.
     """
@@ -1506,7 +1520,7 @@ def _install_facts(location: Path) -> dict[str, object]:
                 if isinstance(dir_info, dict):
                     editable = cast(dict[str, object], dir_info).get("editable") is True
     return {
-        "location": str(location),
+        "location": _os_path_text(location),
         "editable": editable,
         "git": _git_head(location),
         "direct_url": direct_url,

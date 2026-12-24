@@ -8,8 +8,9 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
-import type { ServerEntry } from "../hpc";
+import { updateServer, type ServerEntry, type UpdateServer } from "../hpc";
 import { PrepareOutcome, type PrepareNotice } from "./PrepareOutcome";
+import { ClusterUpdate } from "./ClusterUpdate";
 import {
   canPrepareWholeDataset,
   indexingLabel,
@@ -39,6 +40,7 @@ import {
   shareDatasetScenesWithViewer,
   CLUSTER_PROGRESS_EVENT,
   cancelClusterCommand,
+  canUpdateOnCluster,
   clusterCoperceiveStatus,
   newRequestId,
   progressForRequest,
@@ -207,20 +209,40 @@ function CameraImagesChoice({
  * version is unknown), with the command that updates it and its note. Copy
  * copies only the command and is hidden when there is none. Shown on the
  * server card and in the dataset view; it never blocks anything.
+ *
+ * With `server` and `onUpdated`, a git checkout also gets "Update on the
+ * cluster…" (`ClusterUpdate`). After an update that brought the copy to this
+ * app's version, the banner keeps saying so once the warning is gone.
  */
 export function ClusterVersionBanner({
   status,
   onDismiss,
   style,
+  server,
+  onUpdated,
 }: {
   status: ClusterVersionStatus | null | undefined;
   onDismiss?: () => void;
   /** Placement overrides (the server card puts it inside its own row). */
   style?: React.CSSProperties;
+  /** The server the status belongs to; needed for "Update on the cluster…". */
+  server?: UpdateServer;
+  /** The version status the app read after an update. */
+  onUpdated?: (status: ClusterVersionStatus) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  // How the last update ended, kept here: the status read afterwards may no longer offer
+  // the update (or show the warning), and the message must outlive the button.
+  const [ended, setEnded] = useState<{ ok: boolean; message: string } | null>(null);
   const warning = versionWarning(status);
-  if (!warning) return null;
+  const offered = Boolean(server && onUpdated && canUpdateOnCluster(status));
+  if (!warning || !status) {
+    return ended ? (
+      <div role={ended.ok ? "status" : "alert"} aria-label="Cluster coperceive version" className="c-banner" style={style}>
+        {ended.message}
+      </div>
+    ) : null;
+  }
   return (
     <div
       role="status"
@@ -265,6 +287,20 @@ export function ClusterVersionBanner({
           </button>
         ) : null}
       </span>
+      {server && onUpdated && offered ? (
+        <ClusterUpdate
+          server={server}
+          status={status}
+          onDone={(done) => {
+            setEnded({ ok: done.status?.verdict === "same", message: done.message });
+            if (done.status) onUpdated(done.status);
+          }}
+        />
+      ) : ended ? (
+        <span role={ended.ok ? "status" : "alert"} style={{ flexBasis: "100%", whiteSpace: "pre-wrap" }}>
+          {ended.message}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -1301,7 +1337,13 @@ export default function DatasetView({
           </p>
         ) : null}
         {versionDismissed ? null : (
-          <ClusterVersionBanner status={versionStatus} onDismiss={() => setVersionDismissed(true)} />
+          <ClusterVersionBanner
+            key={profile.id}
+            status={versionStatus}
+            onDismiss={() => setVersionDismissed(true)}
+            server={updateServer(profile)}
+            onUpdated={setVersionStatus}
+          />
         )}
 
         {indexDoc ? (
