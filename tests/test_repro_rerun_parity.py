@@ -124,6 +124,11 @@ def _rerun(capsule_path: Path, binds: list[str], *more: str) -> str:
     return text[text.index("#!/bin/bash") :]
 
 
+def test_the_rerun_cases_are_every_plan_parity_case() -> None:
+    """A case added to ``cases.json`` is held by the rerun too, or this fails."""
+    assert [item["case"] for item in RERUN["cases"]] == [item["name"] for item in CASES["cases"]]
+
+
 @pytest.mark.parametrize("name", [item["case"] for item in RERUN["cases"]])
 def test_a_capsule_of_each_parity_case_is_run_again_into_the_clis_script(
     name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

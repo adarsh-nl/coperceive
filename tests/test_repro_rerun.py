@@ -262,6 +262,26 @@ def test_by_default_a_new_run_id_and_only_the_tokens_that_hold_it_differ(
     assert job["slurm"]["estimate"] == _capsule(finished)["job"]["slurm"]["estimate"]
 
 
+def test_a_new_run_id_skips_one_whose_plan_files_are_left_without_a_script(
+    finished: Path,
+) -> None:
+    out = finished / "predictions"
+    (out / ".slurm" / "r1-rerun-1.job.json").write_text("{}", encoding="utf-8")
+
+    _rerun(finished)
+
+    assert (out / ".slurm" / "r1-rerun-2.sbatch").is_file()
+    assert not (out / ".slurm" / "r1-rerun-1.sbatch").exists()
+    assert (out / ".slurm" / "r1-rerun-1.job.json").read_text(encoding="utf-8") == "{}"
+
+
+def test_an_empty_run_id_is_refused_not_replaced_by_a_new_one(
+    finished: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    message = _refused(finished, capsys, "--run-id", "")
+    assert "run id" in message.lower()
+
+
 def test_a_rerun_never_adds_force_and_writes_it_only_when_the_capsule_records_it(
     finished: Path,
 ) -> None:
@@ -502,6 +522,31 @@ def test_fingerprints_the_bound_files_cannot_answer_are_noted_and_recorded(
     assert record["accepted_changes"] == []
 
 
+def test_the_models_code_and_config_the_capsule_records_are_noted_and_recorded(
+    finished: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Nothing bound here answers them, so they are listed, never passed over in silence."""
+    document = _capsule(finished)
+    experiment = document["experiment"]
+    experiment["model"]["code"] = {
+        "forge": "github",
+        "owner": "example-lab",
+        "name": "example-model",
+        "commit": "b" * 40,
+    }
+    experiment["config"]["base_sha256"] = "1" * 64
+    _rerun(finished, capsule=_write_capsule(finished, document))
+    err = capsys.readouterr().err
+    record = json.loads(
+        (finished / "predictions" / ".slurm" / "r1-rerun-1.rerun.json").read_text("utf-8")
+    )
+    (code, config) = record["unchecked"]
+    assert code.startswith("experiment.model.code: where the model's code came from")
+    assert config.startswith("experiment.config: the model's base config and its overrides")
+    assert f"note: not checked: {code}\n" in err
+    assert f"note: not checked: {config}\n" in err
+
+
 def test_a_binding_this_coperceive_does_not_know_is_refused(
     finished: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -518,6 +563,16 @@ def test_a_binding_this_coperceive_does_not_know_is_refused(
     )
     message = _refused_capsule(finished, capsys, _write_capsule(finished, document))
     assert "has a binding mystery that this coperceive does not know how to use" in message
+
+
+def test_a_fault_spec_that_reads_back_as_another_is_refused(
+    finished: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Not the canonical text (no seed): the job would not be given the same text."""
+    document = _capsule(finished)
+    document["job"]["perturbation"] = "pose_noise_xy=0.5"
+    message = _refused_capsule(finished, capsys, _write_capsule(finished, document))
+    assert "job.perturbation reads back as another fault spec in this coperceive" in message
 
 
 def test_a_capsule_written_by_the_desktop_app_is_refused(

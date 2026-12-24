@@ -231,7 +231,7 @@ def _plan(request: RerunRequest) -> Rerun:
     unchecked.extend(not_scored)
     _refuse(checks, request.accept_changed)
     out_root = Path(bound["out"])
-    run_id = request.run_id or _new_run_id(job.run_id, out_root)
+    run_id = request.run_id if request.run_id is not None else _new_run_id(job.run_id, out_root)
     scenes = plan_scenes(Path(bound["scenes"]), job.scene_ids)
     slurm = job.slurm
     parts = tuple(
@@ -418,7 +418,7 @@ def _file_checks(
     """Every fingerprint that the bound files answer before the job is planned: the hash of
     each file binding, the plugin manifest, the dataset file beside the scenes, the
     checkpoint and the coperceive commit. The second list names what is recorded but has no
-    file here to be checked against."""
+    file here to be checked against (the model's code and its config among them)."""
     digests: dict[Path, FileDigest] = {}
 
     def digest(name: str, path: Path) -> FileDigest:
@@ -457,6 +457,17 @@ def _file_checks(
         listed = digest("scenes", file).sha256 if file.is_file() else None
         field = "experiment.dataset.manifest_sha256"
         checks.append(Check("scenes", field, dataset["manifest_sha256"], listed))
+    if model.get("code") is not None:
+        unchecked.append(
+            "experiment.model.code: where the model's code came from is not compared with "
+            "anything bound here"
+        )
+    config = cast(dict[str, object], experiment["config"])
+    if config.get("base_sha256") is not None or config.get("overrides"):
+        unchecked.append(
+            "experiment.config: the model's base config and its overrides are not compared "
+            "with anything bound here"
+        )
     recorded = cast(dict[str, object], experiment["checkpoint"])
     keys = [key for key in ("sha256", "md5", "size_bytes") if recorded[key] is not None]
     where = _checkpoint_file(job, bound, spec, options) if keys else None
@@ -622,14 +633,13 @@ def _source(binding: str) -> str:
 
 
 def _new_run_id(base: str, out_root: Path) -> str:
-    """``<base>-rerun-<n>`` with the smallest ``n`` that names no run and no job script
-    under ``out_root``."""
+    """``<base>-rerun-<n>`` with the smallest ``n`` that names no run and no file of a
+    plan (its job script, job spec, scene list or rerun record) under ``out_root``."""
     number = 1
     while True:
         candidate = f"{base}-rerun-{number}"
-        if (
-            not (out_root / candidate).exists()
-            and not (out_root / SLURM_DIR / f"{candidate}.sbatch").exists()
+        if not (out_root / candidate).exists() and not any(
+            (out_root / SLURM_DIR).glob(f"{candidate}.*")
         ):
             return candidate
         number += 1

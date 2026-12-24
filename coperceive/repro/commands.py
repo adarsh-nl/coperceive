@@ -129,7 +129,7 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         "--run-id",
         default=None,
         help="Run id of the new run. Default: the capsule's run id with -rerun-N added, the "
-        "first one that names no run and no job script under the bound out folder.",
+        "first one that names no run and no file of a plan under the bound out folder.",
     )
     rerun.add_argument(
         "--accept-changed",
