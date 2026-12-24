@@ -439,9 +439,36 @@ class SlurmAdapter:
         return job_id
 
     def status(self, job_id: str) -> JobState:
-        text = self._runner(["squeue", "-h", "-j", job_id, "-o", "%T"])
-        state = text.strip().splitlines()[0].strip().lower() if text.strip() else ""
-        return _slurm_state(state)
+        return self.job_state(job_id)[0]
+
+    def job_state(self, job_id: str) -> tuple[JobState, str]:
+        """The job's state and the scheduler's own word for it ('' when it has none).
+
+        ``squeue`` answers while the job is queued or running and forgets it soon after it
+        ends; the accounting record (``sacct``) answers after that. A job neither knows
+        is ``unknown``: its state is never guessed. ``SchedulerError`` when ``sacct``
+        itself fails, for example on a cluster that keeps no job accounting.
+        """
+        try:
+            text = self._runner(["squeue", "-h", "-j", job_id, "-o", "%T"])
+        except SchedulerError:
+            text = ""  # an ended job is an "invalid job id" to squeue: ask sacct
+        if not text.strip():
+            try:
+                text = self._runner(["sacct", "-j", job_id, "-n", "-X", "-P", "-o", "State"])
+            except SchedulerError as exc:
+                raise SchedulerError(
+                    f"squeue no longer lists job {job_id} and Slurm's job accounting could not "
+                    f"say how it ended ({exc}). Its state is not known. Check the job's log and "
+                    "results folder, and try again later; a cluster without job accounting "
+                    "cannot answer this."
+                ) from None
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if not lines:
+            return JobState.UNKNOWN, ""
+        # sacct writes "CANCELLED by 1234" and may end a cut state with "+".
+        word = lines[0].split()[0].rstrip("+")
+        return _slurm_state(word.lower()), word
 
     def cancel(self, job_id: str) -> None:
         self._runner(["scancel", job_id])
@@ -462,16 +489,28 @@ class SlurmAdapter:
 
 
 def _slurm_state(state: str) -> JobState:
-    mapping = {
-        "pending": JobState.PENDING,
-        "running": JobState.RUNNING,
-        "completed": JobState.COMPLETED,
-        "failed": JobState.FAILED,
-        "cancelled": JobState.CANCELLED,
-        "timeout": JobState.FAILED,
-        "node_fail": JobState.FAILED,
+    """A Slurm state word (lower case) as the shared job state: the same mapping as the
+    desktop app's Slurm adapter (``map_slurm_state`` in ``src-tauri/src/slurm_adapter.rs``).
+    A job that has not ended is pending or running; a word not listed is unknown."""
+    groups = {
+        JobState.PENDING: ("pending", "configuring", "requeued", "suspended", "resizing"),
+        JobState.RUNNING: ("running", "completing", "stage_out", "signaling"),
+        JobState.COMPLETED: ("completed",),
+        JobState.CANCELLED: ("cancelled", "canceled"),
+        JobState.FAILED: (
+            "failed",
+            "timeout",
+            "node_fail",
+            "preempted",
+            "out_of_memory",
+            "boot_fail",
+            "deadline",
+        ),
     }
-    return mapping.get(state, JobState.UNKNOWN)
+    for job_state, words in groups.items():
+        if state in words:
+            return job_state
+    return JobState.UNKNOWN
 
 
 class NullAdapter:

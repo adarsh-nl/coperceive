@@ -664,6 +664,20 @@ def test_configured_reports_noise_free_evaluation_and_the_training_noise(
     assert configured[0]["trained_with_noise"] == recorded
 
 
+def test_configured_names_the_loaded_model_only_when_the_engine_does(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The stand-in engine has no model_name: the key is sent as null (the child does not know).
+    unknown = load("engine").MODEL_NAME_UNKNOWN  # what plugin.log says for a config without one
+    for name, expected in ((None, None), (3, None), (unknown, None), ("net_a", "net_a")):
+        if name is not None:
+            monkeypatch.setattr(_CapturingEngine, "model_name", name, raising=False)
+        _, _, emitted, _ = _captured_worker(monkeypatch, tmp_path)
+        (configured,) = [payload for payload in emitted if payload.get("type") == "configured"]
+        assert "loaded_model" in configured
+        assert configured["loaded_model"] == expected
+
+
 def test_frame_seed_is_stable_per_scene_and_time() -> None:
     """Two model check passes reseed the same shuffle; different frames do not collide."""
     engine = load("engine")
