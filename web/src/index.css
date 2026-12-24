@@ -750,6 +750,9 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .empty-pill li::before { content: "·"; margin-right: 6px; opacity: 0.6; }
 .empty-state { margin: 2px 0 0; font-size: 0.76rem; }
+/* A note that is always there (what a block does, its status, its settings) looks like an
+   empty state but is not one: only notes that say what is missing carry .empty-state. */
+.panel-note { margin: 2px 0 0; font-size: 0.76rem; }
 .view-pill {
   top: 10px;
   right: 10px;
@@ -3274,6 +3277,14 @@ main > .tab-panel:not([hidden]) {
 }
 .viewer .marker { top: 4px; width: 6px; height: 6px; margin-left: -3px; background: var(--muted); }
 .viewer .marker.marker-gap { top: 2px; width: 2px; height: 10px; margin-left: -1px; transform: none; border-radius: 1px; background: var(--eval-fp); }
+/* Agent disagreement: a hollow notch taller than the other marks, in the text colour of either theme. */
+.viewer .marker.marker-disagree { top: -1px; width: 4px; height: 16px; margin-left: -2px; transform: none; border-radius: 1px; background: transparent; border: 1.5px solid var(--text); box-sizing: border-box; }
+.disagree .eval-legend li { align-items: flex-start; }
+.mark-sample, .mark-none { flex: none; display: inline-block; width: 28px; height: 12px; }
+.disagree-nav { display: flex; flex-wrap: wrap; gap: 6px; }
+.disagree-list { margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: 6px; font-size: 12px; line-height: 1.35; max-height: 18rem; overflow: auto; }
+.disagree-list li[data-far="true"] { border-left: 2px dashed var(--muted); padding-left: 4px; }
+.disagree-list button { margin: 2px 4px 0 0; padding: 0 6px; font-size: 11.5px; }
 .viewer .playhead { top: 14px; bottom: 14px; width: 1px; background: color-mix(in srgb, var(--text) 70%, transparent); }
 .viewer .flag { display: none; }
 .gap-legend { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); white-space: nowrap; padding-bottom: 2px; min-width: 0; }
@@ -3492,6 +3503,7 @@ main > .tab-panel:not([hidden]) {
 .viewer .panel .eye > span:not(.eye-meta) { min-width: 0; overflow-wrap: anywhere; }
 .viewer .panel .eye-meta { min-width: 0; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 .viewer .panel .empty-state,
+.viewer .panel .panel-note,
 .viewer .panel .empty-state p,
 .viewer .panel .empty-state button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .viewer .panel .agent-list .swatch > span:first-of-type,

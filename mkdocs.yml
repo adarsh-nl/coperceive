@@ -78,11 +78,12 @@ nav:
       - Agent disagreement: guides/agent-disagreement.md
       - Agent contribution: guides/agent-contribution.md
       - Run a model: guides/run-a-model.md
+      - Bring your own model: guides/own-model.md
       - Result bundles: guides/bundles.md
       - Search scenes: guides/search-scenes.md
       - Share a place with a link: guides/links.md
       - Annotation patches: guides/annotation-patches.md
-      - Dataset statistics: guides/compare-datasets.md
+      - Compare datasets: guides/compare-datasets.md
       - Longer notes:
           - Viewer: viewer.md
           - Validate: validate.md

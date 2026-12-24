@@ -86,6 +86,8 @@ type TimelineProps = {
   evalSeries?: EvalSeries | null;
   /** The same for run B in compare mode, drawn thinner. */
   evalCompare?: EvalSeries | null;
+  /** Samples with an agent-disagreement score above 0, drawn as tall notches. */
+  disagreementMarks?: readonly number[];
   onIndex: (index: number) => void;
   onStep: (delta: number) => void;
   onToggle: () => void;
@@ -110,6 +112,7 @@ export default function Timeline({
   sweepGaps = [],
   evalSeries = null,
   evalCompare = null,
+  disagreementMarks = [],
   onIndex,
   onStep,
   onToggle,
@@ -364,6 +367,14 @@ export default function Timeline({
                 className="marker marker-gap"
                 style={{ left: `${length > 1 ? (gap / last) * 100 : 0}%` }}
                 title={`No lidar sweep at sample ${gap + 1}`}
+              />
+            ))}
+            {disagreementMarks.map((mark) => (
+              <span
+                key={`disagree-${mark}`}
+                className="marker marker-disagree"
+                style={{ left: `${length > 1 ? (mark / last) * 100 : 0}%` }}
+                title={`Agents disagree at sample ${mark + 1}`}
               />
             ))}
             {dropRanges.map((range) => (

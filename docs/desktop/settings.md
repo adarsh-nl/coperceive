@@ -7,6 +7,10 @@ The **Settings** modal (`web/src/desktop/SettingsView.tsx`) stores app-wide pref
 ## General
 
 - **Reopen last session on launch** (`reopen_last_session`, default: **on**): `"When unchecked, Coperceive starts at the Connect screen."`
+- **Notify me when a cluster job finishes** (`notify_job_finished`, default: **off**; from v0.2, shown in the main window only): `"Shows a system notification when a job this app is watching finishes, fails or is cancelled. Works only while Coperceive is open."`
+  - Turning it on first checks that the system lets Coperceive show notifications, and asks the system where it requires that. If the answer is no, the switch goes back to off and a note under it says: `"This computer does not allow Coperceive to show notifications, so the setting stays off. Allow notifications for Coperceive in the system settings, then turn it on again."` If the question itself fails: `"Coperceive could not ask this computer for permission to show notifications, so the setting stays off. Restart Coperceive and try again; the job's own view still shows how it ended."`
+  - Turning it off, and **Reset to defaults**, ask nothing.
+  - What is announced, and how to allow notifications on your system: [Notifications when a job ends](../guides/evaluate-on-hpc.md#notifications-when-a-job-ends).
 - **Local library folder**: displays the current `library_root` with **Show in Finder** / **Show in Explorer** / **Open folder** (`getRevealLabel()`). Changing or moving the folder lives in the **Library** screen.
 
 ## Viewer
