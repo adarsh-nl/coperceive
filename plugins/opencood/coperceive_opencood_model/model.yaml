@@ -352,6 +352,10 @@ train:
       "{model}",
       "--trust-pickle",
       "{option:trust_checkpoint_pickle}",
+      "--code-dir",
+      "{option:code_dir}",
+      "--code-package",
+      "{option:code_package}",
     ]
   needs: [config, train_root, validate_root]
   # The config sections `--override` may change; the entry checks each key and its kind.

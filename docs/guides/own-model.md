@@ -79,6 +79,8 @@ coperceive model run opencood \
 | `code_dir` | The clone folder exactly as `coperceive model clone` printed it. Any other folder is refused, so the code always comes from a pinned clone. Empty (the default) means the package installed in the environment, as before. |
 | `code_package` | The top-level package to import, for example `v2xvit`. Empty (the default) means `opencood`. |
 
+The two options are for `model run` only. `coperceive model train opencood` refuses them with a value when the training starts (for a Slurm run, at the start of the job), before it writes the run's config: training always starts the `opencood` package installed in the environment.
+
 The package must have OpenCOOD's layout: `<package>.data_utils.datasets` (with `COM_RANGE` and the fusion dataset classes), `<package>.hypes_yaml.yaml_utils` and `<package>.tools.train_utils.create_model`. As for every OpenCOOD run, `--model` is a label: the architecture comes from the checkpoint's own config, and strict weights and the pickle trust switch work as before.
 
 When the run loads the model, and before anything from the folder is imported, the plugin:

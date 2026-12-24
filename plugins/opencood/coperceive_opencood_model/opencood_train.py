@@ -306,7 +306,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--override", action="append", default=[])
     parser.add_argument("--resume-from", default=None)
+    # The model's code_dir and code_package options: training cannot honour them, so a
+    # value is refused instead of training other code than the one asked for.
+    parser.add_argument("--code-dir", default="")
+    parser.add_argument("--code-package", default="")
     args = parser.parse_args(argv)
+    given = [name for name in ("code_dir", "code_package") if getattr(args, name)]
+    if given:
+        named = " and ".join(f"--option {name}" for name in given)
+        print(
+            f"{PREFIX}not started: the options code_dir and code_package choose the model "
+            f"code of model run only. Training always starts {TRAIN_MODULE} of the opencood "
+            "package installed in the environment of --plugin-python, so it would not train "
+            f"the code you named. Leave {named} out of model train.",
+            file=sys.stderr,
+        )
+        return 2
     try:
         config_path = prepare(args)
     except TrainRefused as error:

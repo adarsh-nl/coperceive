@@ -642,8 +642,10 @@ coperceive model train opencood --model fcooper-lidar-opv2v \
   CPUs; its memory request (32 GB) is an estimate.
 - **`--model`** labels the run with a registered model key. The model that is trained is
   the one your config names; the plugin does not compare the two. Of the model's options,
-  training reads only `trust_checkpoint_pickle`; the others (`checkpoint`, `device` and so
-  on) are accepted and ignored.
+  training reads only `trust_checkpoint_pickle`, and refuses `code_dir` and `code_package`
+  with a value when the training starts: they choose the code of `model run` only, and
+  training always starts the environment's own `opencood`. The others (`checkpoint`,
+  `device` and so on) are accepted and ignored.
 - **Overrides** may change numbers and booleans under `train_params`, `optimizer` and
   `lr_scheduler`, for example `--override train_params.batch_size=4` or
   `--override train_params.save_freq=1`. A `batch_size`, `save_freq` or `eval_freq` below 1
