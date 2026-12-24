@@ -330,7 +330,7 @@ def test_the_run_block_holds_only_the_fields_the_format_names(finished_run: Path
     run = capsule["run"]
     assert set(run) == {
         *("run_id", "status", "started_utc", "ended_utc", "scheduler", "hardware", "code"),
-        *("counts", "timings", "outputs", "eval_noise", "trained_with_noise"),
+        *("counts", "timings", "outputs", "eval_noise", "trained_with_noise", "loaded_model"),
     }
     assert run["counts"] == {
         "scenes": len(provenance["completed_scenes"]),
@@ -342,6 +342,23 @@ def test_the_run_block_holds_only_the_fields_the_format_names(finished_run: Path
     assert set(run["timings"]) == names
     assert provenance["host"] == "node042.cluster.example"
     assert "node042" not in json.dumps(capsule)
+
+
+def test_the_run_block_records_the_model_the_plugin_says_it_loaded(run_copy: Path) -> None:
+    """``provenance.loaded_model`` when the plugin reported one that fits a label; ``null``
+    and listed in ``unknown`` when it reported none (as the fake plugin of the run does)."""
+    capsule = _export(run_copy)
+    assert capsule["run"]["loaded_model"] is None
+    assert "run.loaded_model" in capsule["unknown"]
+    _provenance_field("loaded_model", "fusion_a_net")(run_copy)
+    capsule = _export(run_copy)
+    assert capsule["run"]["loaded_model"] == "fusion_a_net"
+    assert "run.loaded_model" not in capsule["unknown"]
+    assert validate_card(capsule) == [] and check_card(capsule) == []
+    _provenance_field("loaded_model", 7)(run_copy)
+    capsule = _export(run_copy)
+    assert capsule["run"]["loaded_model"] is None
+    assert "run.loaded_model" in capsule["unknown"]
 
 
 def test_the_capsule_is_the_same_file_when_exported_twice(
@@ -727,6 +744,13 @@ def _free_text_cases() -> list[Any]:
                 ("run", "trained_with_noise"),
                 "run.trained_with_noise",
                 _label_refusal("$.run.trained_with_noise[0].value", value),
+            ),
+            (
+                "loaded_model",
+                _provenance_field("loaded_model", value),
+                ("run", "loaded_model"),
+                "run.loaded_model",
+                _label_refusal("$.run.loaded_model", value),
             ),
             ("model", _provenance_field("model", value), None, "-", _model_refusal(value)),
             ("plugin", _provenance_field("plugin", value), None, "-", _plugin_refusal(value)),

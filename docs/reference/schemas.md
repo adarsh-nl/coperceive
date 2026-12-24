@@ -4,6 +4,7 @@ These files are the machine-readable contracts next to the reference pages. They
 
 | Schema | File |
 | --- | --- |
+| Agent contribution | [contribution.schema.json](../spec/contribution.schema.json) |
 | Agent disagreement | [disagreement.schema.json](../spec/disagreement.schema.json) |
 | Annotation patch | [annotation-patch.schema.json](../spec/annotation-patch.schema.json) |
 | Box comparison of two runs on one scene | [box-comparison.schema.json](../spec/box-comparison.schema.json) |
@@ -21,6 +22,7 @@ These files are the machine-readable contracts next to the reference pages. They
 
 ## More detail
 
+- [Agent contribution](../guides/agent-contribution.md)
 - [Agent disagreement](../guides/agent-disagreement.md)
 - [Annotation patches](../guides/annotation-patches.md)
 - [Compare datasets](../guides/compare-datasets.md)
