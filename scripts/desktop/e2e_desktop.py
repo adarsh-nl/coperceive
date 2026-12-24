@@ -3822,7 +3822,7 @@ def step_5i_crash_diagnostics_redaction(ctx: E2EContext) -> None:
 
 
 def step_5j_export_repro_card(ctx: E2EContext) -> None:
-    print("--- Step 5j: Export a repro card from run history ---", flush=True)
+    print("--- Step 5j: Show the capsule of a run in run history ---", flush=True)
     ctrl = ctx.current_ctrl
     assert ctrl is not None
     repro_card = ctx.tmp_dir / "repro-card.json"
@@ -3886,15 +3886,15 @@ def step_5j_export_repro_card(ctx: E2EContext) -> None:
     wait_click(
         """(() => {
         const button = Array.from(document.querySelectorAll('button')).find(
-            (item) => (item.textContent || '').trim() === 'Export repro card'
+            (item) => (item.textContent || '').trim() === 'Show capsule'
         );
-        if (!button) return 'missing_export_button';
+        if (!button) return 'missing_show_capsule_button';
         button.click();
         return 'clicked';
     })()""",
-        "Export repro card button",
+        "Show capsule button",
     )
-    print("Step 5j export button: clicked", flush=True)
+    print("Step 5j show capsule button: clicked", flush=True)
 
     preview = ""
     for _ in range(40):
@@ -3908,6 +3908,12 @@ def step_5j_export_repro_card(ctx: E2EContext) -> None:
         and "has not scored" not in preview
     ):
         raise SystemExit("repro card preview did not say what is missing:\n" + preview[-1500:])
+    # The sample run is a custom pipeline: its version 1 card is built on this computer, so
+    # nothing asks to run a command on the cluster.
+    if ctrl.eval_js(
+        "document.querySelectorAll('[role=\"alertdialog\"]').length", timeout=20, window="main"
+    ):
+        raise SystemExit("Show capsule asked to run a command for a custom pipeline's run")
 
     saved = ctrl.eval_js(
         """(() => {
@@ -3947,7 +3953,8 @@ def step_5j_export_repro_card(ctx: E2EContext) -> None:
             raise SystemExit(f"repro card contains {forbidden}")
     print(f"Step 5j card bytes: {repro_card.stat().st_size}", flush=True)
     print(
-        "Step 5j verified: Export repro card showed missing fields and saved the card.", flush=True
+        "Step 5j verified: Show capsule showed the card's missing fields and saved the card.",
+        flush=True,
     )
 
 

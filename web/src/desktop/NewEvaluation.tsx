@@ -1290,6 +1290,8 @@ export default function NewEvaluation() {
                         evalProtocol={plan.eval_protocol}
                         builtin={plan.pipeline.source === "builtin"}
                         evaluate={plan.evaluate ?? false}
+                        serverName={profileName}
+                        timeLimit={submitPreview?.walltime ?? null}
                       />
                     </div>
                   ) : null}

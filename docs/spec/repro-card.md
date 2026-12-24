@@ -1,6 +1,6 @@
 # Repro card
 
-A repro card is one small JSON file that says what a coperceive run was, so someone else can repeat it on their own cluster. It is the file behind **Export repro card** in Run history and behind `coperceive repro export`.
+A repro card is one small JSON file that says what a coperceive run was, so someone else can repeat it on their own cluster. It is the file behind **Show capsule** in Run history and Job watch and behind `coperceive repro export`.
 
 The machine-readable contract is [`repro-card.schema.json`](repro-card.schema.json) (`schema_version` 1). This page is the meaning of the fields. `schema_version` 2, the capsule, adds the blocks a rerun needs; it is described in [Version 2: the capsule](#version-2-the-capsule). Feature 1b (import and rerun) consumes the same file and is not part of this page. Cards are not signed and are not uploaded; export writes a local file only.
 
@@ -147,7 +147,7 @@ A version 1 `id` identifies one export; a version 2 `id` identifies the content.
 
 ### `job` and its bindings
 
-`job` is `null` when no job was recorded, for example a run on this machine or an older run. Such a capsule describes a run but cannot make its job script again. Today only the command line records a job (`coperceive model run --slurm` and `coperceive robustness sweep --slurm`). A job planned in the desktop app has no job spec yet, so a capsule of such a run has `job` `null`.
+`job` is `null` when no job was recorded, for example a run on this machine or an older run. Such a capsule describes a run but cannot make its job script again. Today only the command line records a job (`coperceive model run --slurm` and `coperceive robustness sweep --slurm`). A job planned in the desktop app has no job spec yet, so a capsule of such a run has `job` `null`; it is exported with `--allow-no-job-spec` (see [Exporting a capsule](#exporting-a-capsule)).
 
 | Field | Meaning |
 | --- | --- |
@@ -263,7 +263,7 @@ These rules are checked only on a capsule the schema accepts. The functions are 
 - the checkpoint the run loaded, at the path `run.json` records, or the copy `--checkpoint` names;
 - for the version 1 fields, what `repro export` reads without `--capsule`: the scenes folder's `dataset.json` and the run folder's small files (such as `environment.json`).
 
-A run without a job spec is refused, with what to do: plan it with `coperceive model run --slurm`, name the file with `--job-spec`, or export a version 1 card without `--capsule`. So is a job spec of another model, or one whose plugin manifest hash is not the one the run recorded. `--capsule` reads a run on this machine, so it takes `--root` (and `--predictions`), not `--profile`. The scheduler request comes from the job spec, so `--time-limit`, `--gpus` and `--memory` are refused with it.
+A run without a job spec is refused, with what to do: plan it with `coperceive model run --slurm`, name the file with `--job-spec`, add `--allow-no-job-spec`, or export a version 1 card without `--capsule`. With `--allow-no-job-spec`, a run that has no job spec at the default place gets a capsule with `job` `null`: no job spec and no scenes listing are read, `experiment.split.listing_sha256` is `null` and listed in `unknown`, and `resources` come from `--time-limit`, `--gpus` and `--memory`, as for a version 1 card. A job spec at the default place is still used, and its values win over those three flags; a job spec named with `--job-spec` must be there. Everything else (fingerprints of the boxes and the checkpoint, the summary, the checks before writing) is the same. So is a job spec of another model, or one whose plugin manifest hash is not the one the run recorded. `--capsule` reads a run on this machine, so it takes `--root` (and `--predictions`), not `--profile`. The scheduler request comes from the job spec, so `--time-limit`, `--gpus` and `--memory` are refused with it, unless `--allow-no-job-spec` is given.
 
 **Fingerprints.** Each file is read in chunks of 1 MiB, with an upper bound on its size; a larger file is refused, never read in part. No scene file is opened.
 
@@ -294,6 +294,7 @@ coperceive repro export <plan_id> --out card.json --profile <profile.json>
 coperceive repro export <run_id> --out card.json --markdown card.md
 coperceive repro export <run_id> --capsule --root <scenes> --out capsule.json
 coperceive repro export <run_id> --capsule --root <scenes> --checkpoint <copy of the checkpoint> --out capsule.json
+coperceive repro export <plan_id> --capsule --allow-no-job-spec --root <scenes> --predictions <run output folder> --time-limit 01:00:00 --stdout
 coperceive repro check card.json
 coperceive repro check card.json --run-dir <run directory>
 coperceive repro check capsule.json --predictions <scenes>/predictions --run-id <run_id>
@@ -319,4 +320,9 @@ Why 1e-9: these values are a deterministic function of the match files. The pool
 
 ## Run history
 
-On a finished run, **Export repro card** shows a short preview in plain language, including any field that is unknown. Saving uses the system save dialog and writes the same JSON the command writes. A control offers to show the file in the file manager. The preview is built by the same Python exporter the command uses.
+On a finished run, and in Job watch once a job has finished, **Show capsule** shows the run's document in plain language: what ran, on what data, which code, the fingerprints, the scores, whether it can run again, and every field that is unknown. Saving uses the system save dialog and writes the exporter's text unchanged. A control offers to show the file in the file manager. The app has no capsule writer of its own:
+
+- For a built-in model run the app runs, on the cluster and over SSH, the profile's coperceive command with `repro export <plan_id> --capsule --root <the run's --scenes> --predictions <the plan's output folder> [--checkpoint <the run's checkpoint option>] [--time-limit <the run's time limit>] --allow-no-job-spec --stdout`, and keeps what it printed. The time limit is the one value the page supplies: Run history passes the limit Slurm accounting recorded, and Job watch the walltime the job was submitted with. It is passed only when it is a Slurm duration (`UNLIMITED` is left out) and always in the form `HH:MM:SS`, or `D-HH:MM:SS` from one day on, so `240`, `4:00:00` and `04:00:00` give the same capsule. The exact command is shown in a confirmation dialog first and runs only when the user confirms it; the app builds it again from the saved plan and runs nothing if it differs from the one shown. It may run for up to two minutes. The capsule is built where the run's files are, so the scrubber also knows the cluster's own account and host names.
+- For a custom pipeline's run the app copies the small files it can read into a local mirror and runs the bundled exporter, which writes a version 1 card, as before.
+
+The shared cases of the command are in `tests/fixtures/capsule_command/cases.json`: the app's Rust tests build each one, and a Python test parses each one with the command line and splits its quoted line with a POSIX shell.

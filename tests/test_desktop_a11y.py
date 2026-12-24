@@ -407,3 +407,169 @@ def test_desktop_keyboard_paths_and_dialog_focus_trap(desktop_server_url: str) -
         finally:
             ctx.close()
             browser.close()
+
+
+# A built-in run in Run history whose capsule the cluster builds. The capsule is synthetic and
+# has the shape `coperceive repro export --capsule --allow-no-job-spec` gives a run the app
+# submitted: no job, scored, two scenes.
+CAPSULE_INIT_JS = r"""
+(() => {
+  const hex = (digit, length) => digit.repeat(length);
+  const plan = "plan-1790000000-aabbccddeeff";
+  const capsule = {
+    schema: "coperceive-repro-card",
+    schema_version: 2,
+    id: "card-0123456789ab",
+    coperceive: { version: "0.2.0", git_commit: hex("a", 40) },
+    dataset: { id: "v2xset", version: null, manifest_sha256: null },
+    metrics: { source: "coperceive eval run", authoritative: true },
+    experiment: {
+      id: "exp-0123456789ab",
+      dataset: { id: "v2xset", version: null, manifest_sha256: null, adapter: null },
+      split: { name: "test", scene_count: 2, scene_ids: ["scene-a", "scene-b"],
+               scene_ids_sha256: hex("b", 64), listing_sha256: null },
+      model: { plugin: "opencood", plugin_version: null, key: "fusion-net",
+               manifest_sha256: hex("d", 64), code: null },
+      checkpoint: { file_name: "net.pth", sha256: hex("f", 64), md5: hex("1", 32),
+                    size_bytes: 2048 },
+      config: { base_sha256: null, overrides: [] },
+      eval: { preset: null, protocol: "default", config_sha256: hex("3", 64) },
+      fault: null,
+      seeds: { fault: null, model: null },
+    },
+    run: {
+      run_id: plan, status: "complete",
+      scheduler: { kind: "slurm", job_id: "4242", array_task_id: null },
+      hardware: { gpu: null },
+      code: { coperceive_commit: null, plugin_commit: hex("4", 40) },
+      counts: { scenes: 2, frames_run: 20, cache_hits: 0, boxes_written: 99 },
+      outputs: { boxes: [{ scene_id: "scene-a", sha256: hex("5", 64), rows: 50 }] },
+    },
+    job: null,
+    results: { summary: { source: "coperceive eval run", criterion: "iou_bev",
+      ranking_scope: "per_frame", gt_scope: "connected_union", run_status: "complete",
+      scenes_evaluated: 2,
+      rows: [{ agent_id: null, source: null,
+               scores: [{ threshold: 0.5, map_all: 0.5, map_model: 0.5, classes: [] }] }] } },
+    unknown: ["experiment.split.listing_sha256", "run.hardware.gpu"],
+  };
+  const text = JSON.stringify(capsule, null, 2) + "\n";
+  const command =
+    "coperceive repro export " + plan + " --capsule --root /data/scenes/test --predictions " +
+    "/data/results/runs/" + plan + " --time-limit 01:00:00 --allow-no-job-spec --stdout";
+  const entry = {
+    job_id: "4242", plan_id: plan, state: "completed", active: false, elapsed: "00:10:00",
+    time_limit: "01:00:00", partition: null, started: "2026-12-01T10:00:00",
+    ended: "2026-12-01T10:10:00", plan_available: true, eval_protocol: "default",
+  };
+  window.__capsuleText = text;
+  window.__capsuleCommand = command;
+  window.__capsuleCalls = [];
+  const base = window.__TAURI_INTERNALS__.invoke;
+  window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+    window.__capsuleCalls.push({ cmd, args });
+    if (cmd === "list_run_history") return [entry];
+    if (cmd === "capsule_command") return { builtin: true, command };
+    if (cmd === "preview_capsule") return { text, schema_version: 2 };
+    if (cmd === "pick_save_path") return "/tmp/capsule.json";
+    if (cmd === "save_exported_file") return "/tmp/capsule.json";
+    return base(cmd, args);
+  };
+})();
+"""
+
+
+def test_run_history_capsule_panel_by_keyboard(desktop_server_url: str) -> None:
+    """Show capsule on a finished built-in run: the exact command is confirmed first (focus on
+    Cancel, Escape runs nothing), the capsule is shown in plain language as a named region, and
+    Save writes the exporter's text unchanged. Keyboard only, no serious axe finding."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        _require_or_skip(f"Playwright unavailable: {exc}")
+        return
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(viewport={"width": 1280, "height": 840}, color_scheme="dark")
+        ctx.add_init_script("window.__AUDIT_THEME__ = 'dark';")
+        ctx.add_init_script(TAURI_INIT_JS)
+        ctx.add_init_script(CAPSULE_INIT_JS)
+        page = ctx.new_page()
+
+        def calls(name: str) -> list[dict[str, Any]]:
+            found = page.evaluate("() => window.__capsuleCalls")
+            return [call for call in cast(list[dict[str, Any]], found) if call["cmd"] == name]
+
+        def active() -> str:
+            script = "() => document.activeElement?.textContent?.trim() ?? ''"
+            return cast(str, page.evaluate(script))
+
+        try:
+            page.goto(f"{desktop_server_url}/#/connect", wait_until="networkidle")
+            page.get_by_role("button", name=re.compile(r"^Run\s*history", re.I)).first.click()
+            show = page.get_by_role("button", name="Show capsule")
+            show.wait_for(timeout=10000)
+            dialog = page.get_by_role("alertdialog")
+
+            # Escape on the confirmation runs nothing and gives the focus back.
+            show.focus()
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            assert active() == "Cancel"
+            assert page.evaluate("() => window.__capsuleCommand") in dialog.inner_text()
+            assert calls("capsule_command")[0]["args"]["timeLimit"] == "01:00:00"
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="detached", timeout=5000)
+            assert calls("preview_capsule") == []
+            assert active() == "Show capsule"
+
+            # Confirmed with the keyboard: the command on screen is the one sent back.
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            page.keyboard.press("Tab")
+            assert active() == "Build capsule"
+            page.keyboard.press("Enter")
+            region = page.get_by_role("region", name="Capsule")
+            region.wait_for(timeout=5000)
+            sent = calls("preview_capsule")
+            assert len(sent) == 1
+            assert sent[0]["args"]["command"] == page.evaluate("() => window.__capsuleCommand")
+            shown = region.inner_text()
+            for line in (
+                "What ran",
+                "Model fusion-net of the opencood plugin.",
+                "Checkpoint net.pth, 2.0 KiB.",
+                "Slurm job 4242.",
+                "Mean AP over all classes and outputs: 0.500 at BEV IoU 0.5.",
+                "cannot run it again",
+                "Not recorded, and left blank in the file",
+                "The GPU the run used was not recorded.",
+            ):
+                assert line in shown, f"{line!r} not in the panel:\n{shown}"
+            assert dialog.count() == 0
+
+            # Save, by keyboard: the exporter's text byte for byte, under the capsule's id.
+            save = region.get_by_role("button", name="Save capsule")
+            save.focus()
+            page.keyboard.press("Enter")
+            page.get_by_role("status").filter(has_text="Saved the capsule.").wait_for(timeout=5000)
+            assert calls("pick_save_path")[0]["args"]["defaultName"] == (
+                "capsule-card-0123456789ab.json"
+            )
+            written = page.evaluate(
+                """() => {
+                  const call = window.__capsuleCalls.find((c) => c.cmd === 'save_exported_file');
+                  return new TextDecoder().decode(new Uint8Array(call.args.bytes));
+                }"""
+            )
+            assert written == page.evaluate("() => window.__capsuleText")
+
+            for theme in ("dark", "light"):
+                page.evaluate(f"document.documentElement.dataset.theme = {json.dumps(theme)};")
+                page.wait_for_timeout(100)
+                violations = _axe_serious_violations(page)
+                assert violations == [], f"axe serious/critical violations ({theme}): {violations}"
+        finally:
+            ctx.close()
+            browser.close()

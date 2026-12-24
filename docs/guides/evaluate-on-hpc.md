@@ -11,7 +11,7 @@ This guide walks through evaluating a built-in model plugin or custom pipeline o
 3. **New evaluation** — build, contract-check, and save a run plan (`Plan <id>`).
 4. **Submit this run** — review the generated Slurm script, confirm, and submit.
 5. **Job watch** — monitor live status, tails, predictions, and terminal report/scoring.
-6. **Run history** — inspect past runs, re-run, export repro cards or result bundles, or open predictions.
+6. **Run history** — inspect past runs, re-run, show and save a run's capsule, export result bundles, or open predictions.
 7. **Viewer** — inspect boxes and `mAP@0.5` / `mAP@0.7` with the run's AP protocol label and compare compatible runs.
 
 ---
@@ -178,10 +178,19 @@ Open **Run history** (`RunHistory.tsx`) in the sidebar to inspect jobs from `sac
 - Columns: **Job**, **Plan**, **AP protocol** (`Default` or `Legacy (v0.1.1)`), **State**, **Time used / limit**, **Started**.
 - Inspector actions for the selected job:
   - **Open predictions** (for `completed` or `failed` jobs with a saved plan)
-  - **Export repro card** (stages run metadata into a portable repro JSON)
+  - **Show capsule** (for `completed` or `failed` jobs with a saved plan; see [Show a run's capsule](#show-a-runs-capsule))
   - **Re-run with same plan** (opens the full submission script preview and requires confirmation before submitting)
   - **Export bundle…** (creates a `.cpbundle` archive)
   - **Cancel job** / **Confirm cancel** (for active jobs)
+
+### Show a run's capsule
+
+**Show capsule** is in the inspector of Run history and in Job watch once the job has finished. It shows what the run did in plain language, under five headings: **What ran** (model, checkpoint, faults, scenes and frames, the Slurm job), **On what data** (dataset, split, how it was scored), **Which code** (the coperceive that wrote the capsule, the plugin's commit, a registered model codebase), **Fingerprints** (the checkpoint's sha256, how many box files were fingerprinted, and, when the capsule records a job, the sha256 of the job script and of the listing of the staged scene files) and **Results** (the pooled mean AP at each threshold). Below them it says whether the run can be run again from the file, and lists every field that is not recorded.
+
+- **A built-in model run** gets a capsule ([repro card version 2](../spec/repro-card.md#version-2-the-capsule)). It is built on the cluster by the cluster's own `coperceive repro export --capsule`, because the files it fingerprints (the box files and the checkpoint) stay there. A dialog shows the exact SSH command first, with the focus on **Cancel**; Esc or **Cancel** runs nothing, **Build capsule** runs it once. The command reads the run and prints the capsule; it writes nothing on the server. A run the app submitted has no job spec, so its capsule describes the run but cannot run it again.
+- **A custom pipeline's run** gets its version 1 repro card, built on this computer from the run's small files, as before. No command runs on the cluster.
+
+**Save capsule** (or **Save repro card**) opens the system save dialog and writes the exporter's text unchanged. The capsule holds no data, weights, paths, host names or account names. If the cluster's coperceive is older than 0.2.0, the dialog says so and asks you to update it. If the checkpoint is very large and the command takes longer than two minutes, run the same command in a short batch job with `--out capsule.json` instead of `--stdout`; that file is the capsule.
 
 ---
 
