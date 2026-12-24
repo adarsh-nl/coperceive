@@ -50,6 +50,10 @@
         "pose_offset_z": {"type": "number"},
         "pose_offset_yaw": {"type": "number"},
         "time_offset_ms": {"type": "number", "minimum": 0},
+        "drop": {
+          "description": "The agent is left out of every frame the spec is applied to (the ego's pose times): no pose and no sensor data. Coperceive writes it only as true, and only alone in its block.",
+          "const": true
+        },
         "sensor_dropout": {
           "description": "Keyed by sensor id, a non-empty string. The value is the probability that the sensor's data is left out of a frame.",
           "type": "object",

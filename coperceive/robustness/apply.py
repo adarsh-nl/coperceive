@@ -22,7 +22,8 @@ so the result does not depend on which other frames were perturbed. Ground
 truth on the scene is not written.
 
 A version 2 spec (one with an ``agents`` block) runs steps 1 to 5 first, drawing
-exactly what the same spec without the block draws. Then, for each named agent:
+exactly what the same spec without the block draws. An agent whose block sets ``drop``
+is then absent from the frame (its step 5 draws were made). For each other named agent:
 
 6. Time offset. The sample becomes the latest one at or before
    ``query - time_offset_ms``, or the latency sample when that is earlier. No
@@ -282,7 +283,8 @@ def decide(
         noise = (0.0, 0.0, 0.0)
         if not lost and agent_id != ego_agent_id:
             noise = _noise_draws(spec, rng)
-        if source is None:
+        if source is None or (faults is not None and faults.drop):
+            # A dropped agent made its draws above, so the other agents' draws do not move.
             decisions.append(AgentDecision(agent_id, False, False, None, None))
             continue
         if lost:
