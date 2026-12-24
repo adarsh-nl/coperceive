@@ -641,9 +641,430 @@ pub fn delete_scene_to_trash(scene_dir: &Path) -> Result<(), String> {
     fs::remove_dir_all(scene_dir).map_err(|e| format!("Failed to remove scene directory: {e}"))
 }
 
+/// The arguments, after the interpreter, that answer one request of the Library's search box:
+/// `coperceive scenes app LIBRARY_ROOT REQUEST [--query=QUERY]` (docs/guides/search-scenes.md).
+///
+/// `request` is `state`, `build` or `search`. The query travels as one argument joined to its
+/// option with `=`, so a query that starts with `-` is still the option's value, and no shell
+/// reads it. The library folder must be an absolute path, which cannot start with `-` either.
+pub fn scene_search_args(
+    library_root: &str,
+    request: &str,
+    query: Option<&str>,
+) -> Result<Vec<String>, String> {
+    if !matches!(request, "state" | "build" | "search") {
+        return Err(format!(
+            "Scene search has no request named {request:?}. Update the app and try again."
+        ));
+    }
+    if !Path::new(library_root).is_absolute() {
+        return Err(
+            "The library folder is not a full path, so it cannot be searched. Choose the folder \
+             again with Change location in the Library."
+                .to_string(),
+        );
+    }
+    let query = query.unwrap_or("");
+    if query.contains('\0') {
+        return Err(
+            "The query holds a character that cannot be sent (a NUL). Remove it and search again."
+                .to_string(),
+        );
+    }
+    let mut args: Vec<String> = [
+        "-m",
+        "coperceive.cli",
+        "scenes",
+        "app",
+        library_root,
+        request,
+    ]
+    .iter()
+    .map(|part| part.to_string())
+    .collect();
+    if request == "search" {
+        args.push(format!("--query={query}"));
+    }
+    Ok(args)
+}
+
+/// The answer the command printed, as JSON. A command that failed, or printed something
+/// else, is an error that says what to do; the last line of its error output is kept.
+pub fn scene_search_answer(
+    succeeded: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<serde_json::Value, String> {
+    let advice = "Try again. If it keeps happening, run `coperceive scenes search` on the \
+                  library folder in a terminal to see the full message.";
+    if !succeeded {
+        let text = String::from_utf8_lossy(stderr);
+        let last: String = text
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("no message")
+            .trim()
+            .chars()
+            .take(300)
+            .collect();
+        return Err(format!("Scene search stopped: {last}. {advice}"));
+    }
+    serde_json::from_slice(stdout)
+        .map_err(|error| format!("Scene search printed no readable answer ({error}). {advice}"))
+}
+
+/// The label of the window that shows the Library. Only it asks the scene search.
+pub const SCENE_SEARCH_WINDOW: &str = "main";
+
+/// Refuses a scene-search call from any window but the one that shows the Library.
+pub fn scene_search_caller(window_label: &str) -> Result<(), String> {
+    if window_label != SCENE_SEARCH_WINDOW {
+        return Err(format!(
+            "Scene search answers the Library in the main window only, and this call came from \
+             the window {window_label:?}. Search from the Library in the main window."
+        ));
+    }
+    Ok(())
+}
+
+/// The longest the app waits for one answer of `coperceive scenes app`. A build step stops
+/// reading scenes about 10 seconds after it began (once it has indexed one scene); listing
+/// the library folder, comparing every scene with the index, loading the index for a search
+/// and starting Python come on top and grow with the library and the disk. Two minutes leaves
+/// room for that on a large library or a slow disk, and a command that hangs (a disk or a
+/// network folder that stopped answering) frees the search box after two minutes instead of
+/// never.
+pub const SCENE_SEARCH_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// What a command run by [`run_with_time_limit`] printed, and whether it succeeded.
+#[derive(Debug)]
+pub struct LimitedOutput {
+    pub success: bool,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Why [`run_with_time_limit`] has no output.
+#[derive(Debug)]
+pub enum LimitedRunError {
+    /// The command could not be started.
+    Spawn(std::io::Error),
+    /// Waiting for the command failed; it was stopped.
+    Wait(std::io::Error),
+    /// The command did not end within the limit; it was stopped.
+    TimedOut,
+}
+
+/// Reads all of `pipe` on a thread of its own, so a command never blocks on a full pipe.
+fn read_in_background<R: std::io::Read + Send + 'static>(
+    pipe: Option<R>,
+) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut bytes);
+        }
+        let _ = sender.send(bytes);
+    });
+    receiver
+}
+
+/// Runs `command` with no input and waits at most `limit` for it to end. A command that is
+/// still running then is killed and reaped, and the call returns at once: the threads that
+/// read its output are left to end when its pipes close, never waited for.
+pub fn run_with_time_limit(
+    command: &mut std::process::Command,
+    limit: std::time::Duration,
+) -> Result<LimitedOutput, LimitedRunError> {
+    use std::process::Stdio;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(LimitedRunError::Spawn)?;
+    let deadline = std::time::Instant::now() + limit;
+    let stdout = read_in_background(child.stdout.take());
+    let stderr = read_in_background(child.stderr.take());
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(LimitedRunError::TimedOut);
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(LimitedRunError::Wait(error));
+            }
+        }
+    };
+    // The pipes close when the command ends, unless a process it started still holds them
+    // open: the rest of the limit (at least one second) bounds that wait as well.
+    let rest = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .max(std::time::Duration::from_secs(1));
+    let stdout = stdout.recv_timeout(rest).map_err(|_| LimitedRunError::TimedOut)?;
+    let stderr = stderr.recv_timeout(rest).map_err(|_| LimitedRunError::TimedOut)?;
+    Ok(LimitedOutput {
+        success: status.success(),
+        stdout,
+        stderr,
+    })
+}
+
+/// Runs one prepared `coperceive scenes app` command (the interpreter and
+/// [`scene_search_args`]) within `limit`, and reads its answer with [`scene_search_answer`].
+pub fn scene_search_run(
+    command: &mut std::process::Command,
+    limit: std::time::Duration,
+) -> Result<serde_json::Value, String> {
+    match run_with_time_limit(command, limit) {
+        Ok(output) => scene_search_answer(output.success, &output.stdout, &output.stderr),
+        Err(LimitedRunError::Spawn(error)) => Err(format!(
+            "Scene search could not start ({error}). Restart the app and try again."
+        )),
+        Err(LimitedRunError::Wait(error)) => Err(format!(
+            "Scene search was stopped because the app could not wait for it ({error}). Try \
+             again; if it keeps happening, restart the app."
+        )),
+        Err(LimitedRunError::TimedOut) => {
+            let seconds = limit.as_secs();
+            let unit = if seconds == 1 { "second" } else { "seconds" };
+            Err(format!(
+                "Scene search did not answer within {seconds} {unit}, so it was stopped. The \
+                 library folder may be on a disk or a network folder that is slow or not \
+                 answering: check that the folder opens, then try again. To build a large index \
+                 without a time limit, run `coperceive scenes index` on the library folder in a \
+                 terminal."
+            ))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_search_args_keep_any_query_as_one_argument() {
+        let root = if cfg!(windows) {
+            r"C:\Users\a user\scenes $HOME"
+        } else {
+            "/data/a user/scenes $HOME"
+        };
+        let expected = |request: &str| -> Vec<String> {
+            ["-m", "coperceive.cli", "scenes", "app", root, request]
+                .iter()
+                .map(|part| part.to_string())
+                .collect()
+        };
+        assert_eq!(
+            scene_search_args(root, "state", None).unwrap(),
+            expected("state")
+        );
+        // A query is not part of a state or build request, even when one is passed.
+        assert_eq!(
+            scene_search_args(root, "build", Some("agents >= 3")).unwrap(),
+            expected("build")
+        );
+        for query in [
+            "agents >= 3 and sample.boxes[pedestrian] >= 2",
+            "-agents >= 3",
+            "--index /somewhere/else",
+            r#"id contains "a b" and town != "Town 03""#,
+            "id = $HOME or id = `id` or id = $(id); rm -rf x",
+            "town = \"Stra\u{df}e \u{65e5}\u{672c}\"",
+            "",
+        ] {
+            let args = scene_search_args(root, "search", Some(query)).unwrap();
+            assert_eq!(args.len(), 7, "{query}");
+            assert_eq!(args[..6], expected("search")[..], "{query}");
+            assert_eq!(args[6], format!("--query={query}"));
+        }
+        assert_eq!(
+            scene_search_args(root, "search", None).unwrap()[6],
+            "--query="
+        );
+    }
+
+    #[test]
+    fn scene_search_args_refuse_what_the_command_could_misread() {
+        let root = if cfg!(windows) {
+            r"C:\scenes"
+        } else {
+            "/scenes"
+        };
+        for request in ["", "index", "search --rebuild", "-h", "State"] {
+            let error = scene_search_args(root, request, None).unwrap_err();
+            assert!(error.contains("has no request named"), "{error}");
+        }
+        for relative in ["", "scenes", "--index", "-x/scenes", "./scenes"] {
+            let error = scene_search_args(relative, "state", None).unwrap_err();
+            assert!(
+                error.starts_with("The library folder is not a full path"),
+                "{error}"
+            );
+        }
+        let error = scene_search_args(root, "search", Some("agents >= 3\0")).unwrap_err();
+        assert!(error.contains("cannot be sent"), "{error}");
+    }
+
+    #[test]
+    fn scene_search_answer_is_the_printed_json_or_an_error_with_advice() {
+        let printed: &[u8] =
+            br#"{"index": {"state": "missing"}, "build": null, "result": null, "notes": []}"#;
+        let answer = scene_search_answer(true, printed, b"").unwrap();
+        assert_eq!(answer["index"]["state"], "missing");
+        assert!(answer["result"].is_null());
+
+        let error = scene_search_answer(true, b"not json", b"").unwrap_err();
+        assert!(
+            error.starts_with("Scene search printed no readable answer ("),
+            "{error}"
+        );
+        assert!(
+            error.ends_with("in a terminal to see the full message."),
+            "{error}"
+        );
+
+        let trace = b"Traceback (most recent call last):\n  File \"x\"\nValueError: broken\n\n";
+        let error = scene_search_answer(false, printed, trace).unwrap_err();
+        assert!(
+            error.starts_with("Scene search stopped: ValueError: broken. Try again."),
+            "{error}"
+        );
+        let silent = scene_search_answer(false, b"", b"").unwrap_err();
+        assert!(
+            silent.starts_with("Scene search stopped: no message. "),
+            "{silent}"
+        );
+        let long = "x".repeat(5000);
+        let capped = scene_search_answer(false, b"", long.as_bytes()).unwrap_err();
+        assert!(capped.len() < 600, "{}", capped.len());
+    }
+
+    #[test]
+    fn scene_search_caller_refuses_every_window_but_the_main_one() {
+        assert_eq!(scene_search_caller("main"), Ok(()));
+        for label in ["viewer", "Main", "main ", "", "connect"] {
+            let error = scene_search_caller(label).unwrap_err();
+            assert!(
+                error.starts_with("Scene search answers the Library in the main window only"),
+                "{error}"
+            );
+            assert!(error.contains(&format!("{label:?}")), "{error}");
+            assert!(
+                error.ends_with("Search from the Library in the main window."),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_scene_search_command_checks_its_window_and_waits_with_a_limit() {
+        // The command lives in the app's binary, whose tests cargo does not run: its source is
+        // read here so that the window check and the bounded wait cannot be dropped unnoticed.
+        let main = include_str!("main.rs").replace("\r\n", "\n");
+        let start = main
+            .find("async fn library_scene_search(")
+            .expect("the library_scene_search command");
+        let body = &main[start..];
+        let body = &body[..body.find("\n}\n").expect("the end of the command")];
+        assert!(body.contains("window: tauri::WebviewWindow,"), "{body}");
+        let check = body
+            .find("scene_search_caller(window.label())?;")
+            .expect("the window check");
+        let work = body.find("spawn_blocking").expect("the blocking work");
+        assert!(check < work, "the window is checked first: {body}");
+        assert!(body.contains("scene_search_run("), "{body}");
+        assert!(body.contains("SCENE_SEARCH_TIME_LIMIT"), "{body}");
+        assert!(!body.contains(".output()"), "an unbounded wait: {body}");
+    }
+
+    #[test]
+    fn scene_search_run_says_so_when_the_command_cannot_start() {
+        let mut command = crate::platform::console_command("/nonexistent/coperceive-no-such-program");
+        let limit = std::time::Duration::from_secs(10);
+        let error = scene_search_run(&mut command, limit).unwrap_err();
+        assert!(
+            error.starts_with("Scene search could not start ("),
+            "{error}"
+        );
+        assert!(error.contains("Restart the app"), "{error}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn run_with_time_limit_kills_a_command_that_never_ends() {
+        let dir = std::env::temp_dir().join(format!(
+            "coperceive-scene-search-limit-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("pid");
+        // A stand-in for a command that hangs: it writes its process id, then sleeps as that
+        // same process for ten minutes.
+        let mut command = crate::platform::console_command("/bin/sh");
+        command
+            .args(["-c", "echo $$ > \"$1\"; exec sleep 600", "sh"])
+            .arg(&pid_file);
+        let limit = std::time::Duration::from_secs(1);
+        let started = std::time::Instant::now();
+        let error = scene_search_run(&mut command, limit).unwrap_err();
+        let waited = started.elapsed();
+        assert!(
+            error.starts_with("Scene search did not answer within 1 second, so it was stopped."),
+            "{error}"
+        );
+        assert!(
+            error.contains("check that the folder opens, then try again."),
+            "{error}"
+        );
+        assert!(error.contains("run `coperceive scenes index`"), "{error}");
+        assert!(
+            waited < std::time::Duration::from_secs(30),
+            "the limit was not kept: {waited:?}"
+        );
+        let pid: i32 = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // Killed and reaped, so no process has that id any more.
+        assert_eq!(
+            unsafe { libc::kill(pid, 0) },
+            -1,
+            "the stand-in command {pid} is still running"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn run_with_time_limit_returns_what_an_ended_command_printed() {
+        // 4 MiB of output, far past a pipe's buffer, then a message and a failing exit.
+        let mut command = crate::platform::console_command("/bin/sh");
+        command.args([
+            "-c",
+            "head -c 4194304 /dev/zero; printf 'broken\\n' >&2; exit 3",
+        ]);
+        let limit = std::time::Duration::from_secs(60);
+        let output = run_with_time_limit(&mut command, limit).unwrap();
+        assert!(!output.success);
+        assert_eq!(output.stdout.len(), 4 * 1024 * 1024);
+        assert_eq!(output.stderr, b"broken\n");
+
+        let mut command = crate::platform::console_command("/bin/sh");
+        command.args(["-c", "printf '%s' '{\"index\": {\"state\": \"missing\"}}'"]);
+        let answer = scene_search_run(&mut command, limit).unwrap();
+        assert_eq!(answer["index"]["state"], "missing");
+    }
 
     #[test]
     fn test_library_thumbnail_scan_and_bounded_read() {

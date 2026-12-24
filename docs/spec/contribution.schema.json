@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://coperceive.dev/spec/contribution.schema.json",
+  "title": "coperceive agent contribution",
+  "description": "What `coperceive eval contribution report` writes: a clean run compared with runs that each leave one agent out of the frames their fault spec is applied to. Differences are the value with every agent minus the value without the agent. `measure` is the net detections an agent adds to the ego's result per frame (docs/guides/agent-contribution.md). Run ids, scene ids and agent ids only: no path.",
+  "type": "object", "additionalProperties": false, "required": ["format", "format_version", "clean_run", "evaluation", "moved_m", "difference", "measure", "agents"],
+  "properties": {
+    "format": {"const": "coperceive-contribution"},
+    "format_version": {"const": 1},
+    "clean_run": {"$ref": "#/$defs/text"},
+    "evaluation": {
+      "description": "How every run of the set was scored: one config, one preset or none.",
+      "type": "object", "additionalProperties": false, "required": ["protocol", "preset", "thresholds", "display_threshold"],
+      "properties": {
+        "protocol": {"$ref": "#/$defs/text"},
+        "preset": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["id", "sha256"],
+          "properties": {"id": {"$ref": "#/$defs/text"}, "sha256": {"$ref": "#/$defs/text"}}
+        },
+        "thresholds": {"type": "array", "items": {"type": "number", "minimum": 0}},
+        "display_threshold": {"type": "number", "minimum": 0}
+      }
+    },
+    "moved_m": {"description": "A paired box whose centre moved more than this, in metres, is moved.", "type": "number", "minimum": 0},
+    "difference": {"const": "all minus without"},
+    "measure": {
+      "type": "object", "additionalProperties": false, "required": ["name", "unit", "formula"],
+      "properties": {
+        "name": {"const": "net detections added"},
+        "unit": {"const": "detections per frame"},
+        "formula": {"const": "((TP_all - TP_without) - (FP_all - FP_without)) / |F|, over the frames F of the ego's result at which the run without the agent left it out; TP and FP at the display threshold"}
+      }
+    },
+    "agents": {"type": "array", "items": {"$ref": "#/$defs/agent"}}
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1},
+    "count": {"type": "integer", "minimum": 0},
+    "counts": {
+      "description": "Paired boxes kept or moved, boxes lost or gained without the agent, and the listed changes in frames at which the run did not leave the agent out.",
+      "type": "object", "additionalProperties": false, "required": ["kept", "moved", "lost", "gained", "changed_without_agent"],
+      "properties": {
+        "kept": {"$ref": "#/$defs/count"}, "moved": {"$ref": "#/$defs/count"}, "lost": {"$ref": "#/$defs/count"},
+        "gained": {"$ref": "#/$defs/count"}, "changed_without_agent": {"$ref": "#/$defs/count"}
+      }
+    },
+    "metrics": {
+      "description": "Counts at the display threshold, precision, recall and the mean AP per threshold key; null where a value is undefined.",
+      "type": "object", "additionalProperties": false, "required": ["tp", "fp", "miss", "precision", "recall", "ap"],
+      "properties": {
+        "tp": {"type": ["integer", "null"]}, "fp": {"type": ["integer", "null"]}, "miss": {"type": ["integer", "null"]},
+        "precision": {"type": ["number", "null"]}, "recall": {"type": ["number", "null"]},
+        "ap": {"type": "object", "additionalProperties": {"type": ["number", "null"]}}
+      }
+    },
+    "change": {
+      "description": "One box that is moved, lost or gained, or kept with another status. `_all` is the clean run's box, `_without` the box of the run without the agent; rows are boxes.parquet row indices.",
+      "type": "object", "additionalProperties": false, "required": ["time_us", "category", "change", "agent_present", "row_all", "row_without", "score_all", "score_without", "status_all", "status_without", "shift_m"],
+      "properties": {
+        "time_us": {"type": "integer"}, "category": {"$ref": "#/$defs/text"},
+        "change": {"enum": ["kept", "moved", "lost", "gained"]}, "agent_present": {"type": "boolean"},
+        "row_all": {"type": ["integer", "null"], "minimum": 0}, "row_without": {"type": ["integer", "null"], "minimum": 0},
+        "score_all": {"type": ["number", "null"]}, "score_without": {"type": ["number", "null"]},
+        "status_all": {"enum": ["tp", "fp", null]}, "status_without": {"enum": ["tp", "fp", null]},
+        "shift_m": {"type": ["number", "null"], "minimum": 0}
+      }
+    },
+    "output": {
+      "type": "object", "additionalProperties": false, "required": ["agent_id", "source", "ego_result", "frames", "frames_with_agent", "net_detections", "measure", "counts", "all", "without", "difference", "changes"],
+      "properties": {
+        "agent_id": {"$ref": "#/$defs/text"}, "source": {"$ref": "#/$defs/text"},
+        "ego_result": {"description": "True for the outputs the agent's totals cover: the ego's fused output, or every output of the ego when it has none.", "type": "boolean"},
+        "frames": {"$ref": "#/$defs/count"}, "frames_with_agent": {"$ref": "#/$defs/count"},
+        "net_detections": {"type": "integer"}, "measure": {"type": ["number", "null"]},
+        "counts": {"$ref": "#/$defs/counts"},
+        "all": {"$ref": "#/$defs/metrics"}, "without": {"$ref": "#/$defs/metrics"}, "difference": {"$ref": "#/$defs/metrics"},
+        "changes": {"type": "array", "items": {"$ref": "#/$defs/change"}}
+      }
+    },
+    "agent": {
+      "description": "One left-out agent. Its totals and `all`, `without` and `difference` cover the outputs with `ego_result` true, pooled as the all row of eval report pools.",
+      "type": "object", "additionalProperties": false, "required": ["agent_id", "run", "frames_with_agent", "net_detections", "measure", "counts", "all", "without", "difference", "scenes_not_run", "scenes"],
+      "properties": {
+        "agent_id": {"$ref": "#/$defs/text"}, "run": {"$ref": "#/$defs/text"},
+        "frames_with_agent": {"$ref": "#/$defs/count"},
+        "net_detections": {"type": "integer"}, "measure": {"type": ["number", "null"]},
+        "counts": {"$ref": "#/$defs/counts"},
+        "all": {"$ref": "#/$defs/metrics"}, "without": {"$ref": "#/$defs/metrics"}, "difference": {"$ref": "#/$defs/metrics"},
+        "scenes_not_run": {
+          "description": "Scenes of the clean run that have the agent but that its run does not run, with the reason.",
+          "type": "array",
+          "items": {"type": "object", "additionalProperties": false, "required": ["scene_id", "reason"],
+            "properties": {"scene_id": {"$ref": "#/$defs/text"}, "reason": {"enum": ["ego", "agent type", "model ego"]}}}
+        },
+        "scenes": {
+          "type": "array",
+          "items": {"type": "object", "additionalProperties": false, "required": ["scene_id", "ego", "outputs"],
+            "properties": {"scene_id": {"$ref": "#/$defs/text"}, "ego": {"$ref": "#/$defs/text"}, "outputs": {"type": "array", "items": {"$ref": "#/$defs/output"}}}}
+        }
+      }
+    }
+  }
+}

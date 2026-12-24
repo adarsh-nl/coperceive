@@ -317,6 +317,26 @@ coperceive repro check capsule.json --predictions /path/scenes/predictions --run
 
 A run without a job spec (a run on this machine, or one planned before job specs existed) has no capsule: export a version 1 card without `--capsule`.
 
+### Run a capsule's job again
+
+`coperceive repro rerun` writes the job script of a capsule's run again, on your cluster, and submits it only when you add `--submit`. (`coperceive export rerun` is unrelated: it writes a recording for the Rerun viewer.) The capsule names its paths but never stores them, so you say where each one is with `--bind NAME=PATH`:
+
+```bash
+coperceive repro rerun capsule.json \
+    --bind manifest=/path/plugin/model.yaml --bind scenes=/path/scenes \
+    --bind out=/path/predictions --bind python=/path/venv/bin/python \
+    --bind logs=/path/logs --bind results=/path/results \
+    --bind coperceive=/path/coperceive --bind option-checkpoint=/path/weights/model.pth
+```
+
+- Leave a name out and the command lists every name it still needs, with what kind of path each is. It never guesses one.
+- Before it writes anything, it checks the bound files against the capsule: the plugin manifest, the checkpoint (sha256, md5 and size), the listing of the scene files the job stages, the dataset file beside the scenes, the number of samples, and the commit of the coperceive tree. When the job scores the run, it also checks that this coperceive knows the evaluation preset and scores with the preset and config the capsule's scores were made with. A difference stops it and names the field. To run with the changed file anyway, add `--accept-changed NAME` (`--accept-changed evaluation` for the scoring step); the change is printed and written into the new run's rerun record, `<out>/.slurm/<run_id>.rerun.json`. A capsule exported later from the new run does not carry that record, so keep the two together.
+- The time limit and the comment that explains it come from the capsule, not from a new estimate, so earlier runs under `out` do not change the script. `--force` is written only when the original job had it.
+- By default the new run gets the capsule's run id with `-rerun-1` (or the next free number) added, and only the tokens that hold the run id differ from the original job. With `--run-id` set to the capsule's own run id and the same paths, the script is the original one byte for byte, and the command says so.
+- It writes next to the job script what `model run --slurm` writes, including the new run's job spec, so the rerun can be exported as a capsule in turn. It never overwrites a file that holds another plan, and with `--submit` it refuses when a folder of that run id already exists under `out`. It cannot see a job that is still waiting in the queue, so do not submit again under the run id of such a job.
+
+The fields and the rules are in [the spec](spec/repro-card.md#running-a-capsules-job-again).
+
 ## What was checked
 
 Everything on this page has run on synthetic fixtures only. There is no real model output in the repository yet, and no number from a real detector has been through `eval run`.

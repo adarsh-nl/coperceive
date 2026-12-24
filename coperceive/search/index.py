@@ -19,6 +19,7 @@ import json
 import math
 import os
 import statistics
+import time
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -48,6 +49,15 @@ Stats = Mapping[str, float] | None
 
 class SceneIndexError(CoperceiveError):
     """The index, or the folder it describes, cannot be used. The message says what to do."""
+
+
+class IndexNotWritable(SceneIndexError):
+    """The index file cannot be written. ``reason`` is the system's own words, for a caller
+    whose advice is not the command's ``--index``."""
+
+    def __init__(self, message: str, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -171,13 +181,28 @@ def source_digest(folder: Path) -> str:
 
 
 def build_index(
-    root: Path, index_path: Path | None = None, *, rebuild: bool = False
+    root: Path,
+    index_path: Path | None = None,
+    *,
+    rebuild: bool = False,
+    budget_s: float | None = None,
 ) -> BuildReport:
     """Build or update the index of ``root``. Unchanged scenes are kept as they are.
 
     A scene that cannot be read is reported in ``failed`` and left out; the others are
     still written. The file is replaced in one step, and not touched when nothing changed.
     Before any scene is read the file is proved writable, so that is never found out late.
+
+    With ``budget_s`` the call is one step of a build: once that many seconds have passed
+    and at least one scene has been indexed, the scenes not read yet are left as the index
+    has them (a changed scene keeps its earlier entry, a new one stays out) and the file is
+    written. ``check_index`` still lists them, and the next call reads them.
+
+    The budget limits the reading of scenes only, and only after the first scene has been
+    indexed, so that every step makes progress. Listing the folders and comparing every
+    scene with the index come on top in each call. A scene that cannot be read is never in
+    the index, so every call tries it again, and the ones that sort before the first
+    readable scene are tried whatever the time.
     """
     folders = scene_folders(root)
     if not folders:
@@ -220,7 +245,12 @@ def build_index(
     removed = sorted(set(old) - {path for path, _folder in folders})
     if to_read or removed:
         _replace(target, None)
+    deadline = None if budget_s is None else time.monotonic() + budget_s
     for path, folder, digest in to_read:
+        if deadline is not None and indexed and time.monotonic() >= deadline:
+            if path in old:
+                scenes.append(old[path])
+            continue
         try:
             scenes.append(index_scene(folder, path, digest))
             indexed.append(path)
@@ -238,11 +268,17 @@ def build_index(
     )
 
 
-def check_index(root: Path, scenes: Sequence[SceneFacts]) -> dict[str, list[str]]:
+def check_index(
+    root: Path,
+    scenes: Sequence[SceneFacts],
+    folders: Sequence[tuple[str, Path]] | None = None,
+) -> dict[str, list[str]]:
     """Scene paths that changed since they were indexed, are gone, or are new. A scene that
-    could not be indexed is not in the index, so it is listed as new."""
+    could not be indexed is not in the index, so it is listed as new. ``folders`` is the
+    result of ``scene_folders(root)`` when the caller has it already."""
     known = {scene.path: scene.source_digest for scene in scenes}
-    current = {path: source_digest(folder) for path, folder in scene_folders(root)}
+    listed = scene_folders(root) if folders is None else folders
+    current = {path: source_digest(folder) for path, folder in listed}
     return {
         "changed": sorted(p for p in known if p in current and current[p] != known[p]),
         "new": sorted(set(current) - set(known)),
@@ -385,9 +421,10 @@ def _replace(target: Path, data: bytes | None) -> None:
         finally:
             scratch.unlink(missing_ok=True)
     except OSError as exc:
-        raise SceneIndexError(
+        raise IndexNotWritable(
             f"The index file {target} cannot be written ({exc}). Pass --index PATH with "
-            "a file in a folder you can write to."
+            "a file in a folder you can write to.",
+            str(exc),
         ) from exc
 
 

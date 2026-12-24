@@ -83,6 +83,9 @@ test("text from a capsule is escaped", () => {
   assert.match(html, /<code>&lt;img src=x&gt;&amp;&quot;&#39;<\/code>/);
   assert.doesNotMatch(html, /<img/);
   assert.equal(escapeHtml("a<b"), "a&lt;b");
+  const quoted = { ...row(1, "fusion-a", [0.5]), file: "card-'a'.json" };
+  const linked = renderBoard({ ...BOARD, tables: [table("p-v1", [0.5], [quoted])] });
+  assert.match(linked, /<a href="capsules\/card-&#39;a&#39;\.json">/);
 });
 
 test("an empty board says so and why", () => {

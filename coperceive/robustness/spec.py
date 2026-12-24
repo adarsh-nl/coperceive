@@ -6,9 +6,10 @@ fields are the perturbations of every agent except the ego; a null field is off.
 Parsing accepts ``latency_frames=2,pose_noise_xy=0.2,seed=7``.
 
 Version 2 adds ``agents``: faults of named agents (fixed pose offsets, a time offset,
-sensor dropout, a LiDAR calibration offset and drift). A spec without such a block is a
-version 1 spec and is written exactly as before; only a spec with one carries ``format``
-and ``format_version``. The definitions are in ``docs/spec/perturbations.md``.
+sensor dropout, a LiDAR calibration offset and drift, or dropping the agent). A spec
+without such a block is a version 1 spec and is written exactly as before; only a spec
+with one carries ``format`` and ``format_version``. The definitions are in
+``docs/spec/perturbations.md``.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ _KEYS = (
 _FLOAT_KEYS = ("latency_ms", "packet_loss", "pose_noise_xy", "pose_noise_yaw", "agent_dropout")
 _V2_KEYS = ("format", "format_version", "agents")
 _OFFSET_KEYS = ("pose_offset_x", "pose_offset_y", "pose_offset_z", "pose_offset_yaw")
-_AGENT_KEYS = (*_OFFSET_KEYS, "time_offset_ms", "sensor_dropout", "lidar_calibration")
+_AGENT_KEYS = (*_OFFSET_KEYS, "time_offset_ms", "sensor_dropout", "lidar_calibration", "drop")
 _ZERO: Six = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
@@ -94,7 +95,9 @@ class AgentFaults:
     """Version 2 faults of one named agent. A zero value is stored as an absent field.
 
     ``sensor_dropout`` and ``lidar_calibration`` are pairs of sensor id and value, kept
-    sorted by sensor id.
+    sorted by sensor id. ``drop`` leaves the agent out of every frame the spec is applied to
+    (no pose, no sensor data), as agent dropout does; it stands alone, since no other fault
+    has an effect then.
     """
 
     pose_offset_x: float | None = None
@@ -104,6 +107,7 @@ class AgentFaults:
     time_offset_ms: float | None = None
     sensor_dropout: tuple[tuple[str, float], ...] = ()
     lidar_calibration: tuple[tuple[str, LidarCalibration], ...] = ()
+    drop: bool = False
 
     def __post_init__(self) -> None:
         for name in _OFFSET_KEYS:
@@ -132,6 +136,11 @@ class AgentFaults:
             key=lambda item: item[0],
         )
         object.__setattr__(self, "lidar_calibration", tuple(errors))
+        if self.drop and len(self.to_json()) > 1:
+            raise PerturbationError(
+                "drop leaves the agent out of the frame, so its other faults would have no "
+                "effect; keep drop alone in the agent's block or remove it"
+            )
 
     def is_empty(self) -> bool:
         return self.to_json() == {}
@@ -149,6 +158,8 @@ class AgentFaults:
             out["lidar_calibration"] = {
                 sensor_id: error.to_json() for sensor_id, error in self.lidar_calibration
             }
+        if self.drop:
+            out["drop"] = True
         return out
 
 
@@ -496,11 +507,21 @@ def _agents_value(raw: object) -> tuple[tuple[str, AgentFaults], ...]:
                     (sensor_id, _calibration_value(item, sensor_id))
                     for sensor_id, item in errors.items()
                 ),
+                drop=_drop_value(block.get("drop")),
             )
         except PerturbationError as error:
             raise PerturbationError(f"{where}: {error}") from None
         out.append((agent_id, faults))
     return tuple(out)
+
+
+def _drop_value(raw: object) -> bool:
+    """``drop`` as read: null or absent is false, like a zero value of the other faults."""
+    if raw is None:
+        return False
+    if not isinstance(raw, bool):
+        raise PerturbationError("drop must be true or false")
+    return raw
 
 
 def _calibration_value(raw: object, sensor_id: str) -> LidarCalibration:

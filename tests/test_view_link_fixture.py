@@ -27,7 +27,18 @@ from coperceive.evaluation.predictions import PredictionError, check_run_id
 FIXTURE = Path(__file__).parent / "fixtures" / "view_location" / "links.json"
 IDS = FIXTURE.with_name("ids.json")
 PREFIX = "coperceive://open?"
-KEYS = ("scene", "time_us", "predictions", "output", "compare")
+KEYS = (
+    "scene",
+    "time_us",
+    "predictions",
+    "output",
+    "compare",
+    "viewpoint",
+    "color_by",
+    "camera",
+)
+VIEWPOINTS = ("orbit", "bird", "chase", "drone", "camera")
+COLOR_BY = ("agent", "class", "seen")
 REASONS = {
     "too_long",
     "not_a_link",
@@ -43,17 +54,17 @@ MAX_LINK = 512
 MAX_TIME_US = 2**53 - 1
 MAX_ID_UNITS = 255
 # The rows of each list, counted: in all, and the refused ones for each word of the log.
-ACCEPTED_ROWS = 21
+ACCEPTED_ROWS = 32
 REFUSED_ROWS = {
-    "characters": 23,
-    "key_order": 3,
-    "no_scene": 2,
+    "characters": 25,
+    "key_order": 6,
+    "no_scene": 3,
     "not_a_link": 17,
-    "repeated_key": 3,
+    "repeated_key": 5,
     "shape": 6,
     "too_long": 3,
-    "unknown_key": 15,
-    "value": 56,
+    "unknown_key": 18,
+    "value": 72,
 }
 
 Place = dict[str, str | int]
@@ -90,6 +101,13 @@ def _output_key(value: str) -> bool:
     return "|" in value and plain and _units(value) <= 2 * MAX_ID_UNITS + 1
 
 
+def _camera_key(value: str) -> bool:
+    """``agent_id/sensor_id`` with both parts there, as the viewer's ``cameraKey`` builds it."""
+    plain = not any(unicodedata.category(char) == "Cc" for char in value)
+    slash = value.find("/")
+    return 0 < slash < len(value) - 1 and plain and _units(value) <= 2 * MAX_ID_UNITS + 1
+
+
 def _written(place: Place) -> str:
     """The link of a place: the keys in their order, everything but ``A-Za-z0-9-_.~`` escaped."""
     parts = [
@@ -100,12 +118,29 @@ def _written(place: Place) -> str:
     return PREFIX + "&".join(parts)
 
 
-RULES = {"scene": _scene_id, "output": _output_key, "predictions": _run_id, "compare": _run_id}
+def _viewpoint(value: str) -> bool:
+    return value in VIEWPOINTS
+
+
+def _color_by(value: str) -> bool:
+    return value in COLOR_BY
+
+
+RULES = {
+    "scene": _scene_id,
+    "output": _output_key,
+    "predictions": _run_id,
+    "compare": _run_id,
+    "viewpoint": _viewpoint,
+    "color_by": _color_by,
+    "camera": _camera_key,
+}
 
 
 def _read(link: str) -> Place | None:
     """The place a link names, or None. Lenient in how it splits and decodes, strict in the
-    end: the link must be exactly what ``_written`` gives for the place."""
+    end: the link must be exactly what ``_written`` gives for the place, and a camera is
+    named only for the Camera viewpoint."""
     if len(link.encode("utf-8")) > MAX_LINK or not link.startswith(PREFIX):
         return None
     place: Place = {}
@@ -127,6 +162,8 @@ def _read(link: str) -> Place | None:
         place[key] = text
     if "scene" not in place or _written(place) != link:
         return None
+    if "camera" in place and place.get("viewpoint") != "camera":
+        return None
     return place
 
 
@@ -136,7 +173,7 @@ def test_no_row_of_the_vectors_is_missing() -> None:
     document = cast(dict[str, object], json.loads(FIXTURE.read_text(encoding="utf-8")))
     vectors = _vectors()
     assert len(vectors["accepted"]) == ACCEPTED_ROWS
-    assert len(vectors["refused"]) == sum(REFUSED_ROWS.values()) == 128
+    assert len(vectors["refused"]) == sum(REFUSED_ROWS.values()) == 155
     found = Counter(cast(str, row["reason"]) for row in vectors["refused"])
     assert dict(found) == REFUSED_ROWS
     assert set(REFUSED_ROWS) == REASONS

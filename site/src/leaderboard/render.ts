@@ -181,7 +181,7 @@ function renderTable(table: BoardTable, index: number): string {
         `<td>${escapeHtml(row.plugin)} <code>${escapeHtml(row.model)}</code></td>${values}` +
         `<td>Measured</td><td>${row.scenes_evaluated}</td>` +
         `<td>${escapeHtml(row.gpu ?? "not recorded")}</td>` +
-        `<td><a href="capsules/${file}">${escapeHtml(row.card_id)}</a></td></tr>`
+        `<td><a href="capsules/${escapeHtml(file)}">${escapeHtml(row.card_id)}</a></td></tr>`
       );
     })
     .join("\n");
