@@ -550,6 +550,26 @@ class SceneSearchAnswer(BaseModel):
     error: SceneQueryError | None
 
 
+class SceneQueryTranslateRequest(BaseModel):
+    """A sentence in plain English for the language model server at ``endpoint``, which
+    must be exactly ``http://127.0.0.1:PORT``; ``model`` is its model name, when it needs
+    one. Only the sentence and the description of the query language are sent."""
+
+    sentence: str
+    endpoint: str
+    model: str = ""
+
+
+class SceneQueryTranslation(BaseModel):
+    """What ``coperceive scenes translate --json`` prints: ``query`` the model's query,
+    which is never run; ``error`` the mistake the parser finds in it; ``problem`` why there
+    is no query."""
+
+    query: str | None
+    error: SceneQueryError | None
+    problem: str | None
+
+
 _LIMITS = DisagreementThresholds()
 
 
@@ -1276,6 +1296,20 @@ def create_app(
         never builds or updates the index."""
         return _scene_search(app, "search", body.query)
 
+    @app.post("/api/scene-search/translate", response_model=SceneQueryTranslation)
+    def scene_query_translate(body: SceneQueryTranslateRequest) -> dict[str, object]:
+        """The optional plain-English part of the search box: the query a language model
+        on this server's computer writes for a sentence. The query is returned to be shown
+        and edited; nothing is searched. Answered only by a server without a token, which
+        ``coperceive serve`` runs on a loopback address only, so the model server it asks is on the
+        computer that runs ``coperceive serve``."""
+        if app.state.token is not None:
+            raise HTTPException(status_code=400, detail=_TRANSLATE_REFUSED)
+        # Imported here: no other route loads the model client.
+        from coperceive.search.llm import translation
+
+        return translation(body.sentence, body.endpoint, body.model).to_json()
+
     @app.get("/api/files")
     def files(path: str) -> FileResponse:
         try:
@@ -1628,6 +1662,14 @@ def _view_scene(app: FastAPI, scene_id: str) -> tuple[Scene, Path | None]:
         images=tuple(image for image in sensors.images if image.time_us in times),
     )
     return merged, local
+
+
+_TRANSLATE_REFUSED = (
+    "Plain English is translated only by a server that runs without a token, which listens "
+    "on a loopback address only. This server has a token, so it may run on another computer, "
+    "and the model server it would ask would not be yours. Write the query yourself, or run "
+    "`coperceive scenes translate` on your own computer."
+)
 
 
 def _scene_search(app: FastAPI, request: str, query: str = "") -> dict[str, object]:

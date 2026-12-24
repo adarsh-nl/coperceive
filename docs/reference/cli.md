@@ -1421,14 +1421,18 @@ options:
 ## `coperceive scenes`
 
 ```text
-usage: coperceive scenes [-h] {index,search,app} ...
+usage: coperceive scenes [-h] {index,search,app,translate} ...
 
 positional arguments:
-  {index,search,app}
-    index             Build or update the scene index that a search reads. Point data is not read.
-    search            List the scenes, and the samples in them, that match a query.
-    app               Print one answer for the search box of the app's Library as JSON (for the
-                      desktop app). To search yourself, use `scenes index` and `scenes search`.
+  {index,search,app,translate}
+    index               Build or update the scene index that a search reads. Point data is not
+                        read.
+    search              List the scenes, and the samples in them, that match a query.
+    app                 Print one answer for the search box of the app's Library as JSON (for the
+                        desktop app). To search yourself, use `scenes index` and `scenes search`.
+    translate           Optional: turn a sentence in plain English into a query with a language
+                        model server that runs on this computer. Nothing is sent unless you give
+                        --endpoint. The query is printed, not run.
 
 options:
   -h, --help  show this help message and exit
@@ -1483,6 +1487,25 @@ positional arguments:
 options:
   -h, --help  show this help message and exit
   --query QUERY  The query of a search request.
+```
+
+## `coperceive scenes translate`
+
+```text
+usage: coperceive scenes translate [-h] --endpoint URL [--model NAME] [--json] sentence
+
+positional arguments:
+  sentence        What to find, in quotes, for example: 'scenes with three or more agents'.
+
+options:
+  -h, --help  show this help message and exit
+  --endpoint URL  The model server, exactly http://127.0.0.1:PORT (for example
+                  http://127.0.0.1:8080). It receives the description of the query language and
+                  the sentence, nothing about your scenes. Other hosts, https, a user name and a
+                  path are refused, no proxy is used and no redirect is followed.
+  --model NAME  The model name, for a server that needs one.
+  --json  Print the answer as JSON: query, error (the mistake in it) and problem (why
+                  there is no query). Exits 0 whenever it printed an answer.
 ```
 
 ## `coperceive disagreement`

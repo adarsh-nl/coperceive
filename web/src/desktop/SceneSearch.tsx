@@ -3,7 +3,19 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { ViewLocation } from "../viewer/viewLocation";
 import { errorText } from "./errors";
 import { IDENTIFIER_INPUT_PROPS } from "./identifierProps";
-import { askSceneSearch, type SceneSearchAnswer } from "./local";
+import { askQueryTranslation, askSceneSearch, type SceneSearchAnswer } from "./local";
+import {
+  MAX_SENTENCE_INPUT,
+  MODEL_SERVER_EXAMPLE,
+  PLAIN_ENGLISH_GUIDE_URL,
+  loadPlainEnglish,
+  savePlainEnglish,
+  translationNotice,
+  windowStorage,
+  type PlainEnglishSetting,
+  type SettingStore,
+  type TranslationNotice,
+} from "./plainEnglish";
 import {
   MAX_HITS_SHOWN,
   MAX_QUERY_INPUT,
@@ -29,6 +41,10 @@ interface Props {
   onOpenScene: (scenePath: string, viewLocation?: ViewLocation) => void;
   /** How an answer is asked for; tests pass their own. */
   ask?: typeof askSceneSearch;
+  /** How a sentence in plain English is translated; tests pass their own. */
+  translate?: typeof askQueryTranslation;
+  /** Where the plain-English setting is kept; tests pass their own. */
+  storage?: SettingStore | null;
 }
 
 type Failure = { path: string; reason: string };
@@ -38,7 +54,14 @@ type Failure = { path: string; reason: string };
  * that match, and the state of the scene index with a button to build it. A search never
  * builds the index; a build runs in steps, each answered, until nothing is left to read.
  */
-export default function SceneSearch({ libraryRoot, scenes, onOpenScene, ask = askSceneSearch }: Props) {
+export default function SceneSearch({
+  libraryRoot,
+  scenes,
+  onOpenScene,
+  ask = askSceneSearch,
+  translate = askQueryTranslation,
+  storage = windowStorage(),
+}: Props) {
   const inputId = useId();
   const labelId = useId();
   const helpId = useId();
@@ -144,6 +167,15 @@ export default function SceneSearch({ libraryRoot, scenes, onOpenScene, ask = as
 
   return (
     <section className="c-scene-search">
+      <PlainEnglish
+        translate={translate}
+        storage={storage}
+        onQuery={(text) => {
+          // The query is shown and can be changed; only Search runs it.
+          setQuery(text);
+          inputRef.current?.focus();
+        }}
+      />
       <form
         role="search"
         aria-labelledby={labelId}
@@ -291,5 +323,143 @@ export default function SceneSearch({ libraryRoot, scenes, onOpenScene, ask = as
         </>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * The optional plain-English part, above the query box and off by default: a sentence, the
+ * address of a language model server on this computer and its model name. Translate asks for
+ * a query and puts it into the query box; it never searches.
+ */
+function PlainEnglish({
+  translate,
+  storage,
+  onQuery,
+}: {
+  translate: typeof askQueryTranslation;
+  storage: SettingStore | null;
+  onQuery: (query: string) => void;
+}) {
+  const sentenceId = useId();
+  const endpointId = useId();
+  const modelId = useId();
+  const helpId = useId();
+  const mounted = useRef(true);
+  const [setting, setSetting] = useState<PlainEnglishSetting>(() => loadPlainEnglish(storage));
+  const [sentence, setSentence] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<TranslationNotice | null>(null);
+  // Whether the part is on now, for an answer that arrives later: one that arrives after the
+  // user turned the part off is dropped, so it never fills the query box or moves the keyboard.
+  const isOn = useRef(setting.on);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const change = (next: Partial<PlainEnglishSetting>) => {
+    const merged = { ...setting, ...next };
+    isOn.current = merged.on;
+    setSetting(merged);
+    savePlainEnglish(storage, merged);
+  };
+
+  const run = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const answer = await translate(sentence, setting.endpoint.trim(), setting.model.trim());
+      if (!mounted.current || !isOn.current) return;
+      if (answer.query !== null) onQuery(answer.query);
+      setNotice(translationNotice(answer));
+    } catch (error) {
+      if (mounted.current && isOn.current) setNotice({ text: errorText(error), problem: true, pointer: null });
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
+
+  return (
+    <div className="c-scene-translate">
+      <button
+        type="button"
+        className="c-secondary c-scene-translate-toggle"
+        aria-pressed={setting.on}
+        onClick={() => {
+          setNotice(null);
+          change({ on: !setting.on });
+        }}
+      >
+        Describe in plain English
+      </button>
+      {setting.on ? (
+        <form
+          className="c-scene-translate-form"
+          aria-label="Describe in plain English"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!busy) void run();
+          }}
+        >
+          <label htmlFor={sentenceId} className="c-scene-search-label">
+            Describe the scenes
+          </label>
+          <div className="c-scene-search-row">
+            <input
+              id={sentenceId}
+              type="text"
+              className="c-scene-search-input"
+              value={sentence}
+              onChange={(event) => setSentence(event.target.value)}
+              maxLength={MAX_SENTENCE_INPUT}
+              aria-describedby={helpId}
+            />
+            <button type="submit" className="c-secondary" disabled={busy}>
+              {busy ? "Translating…" : "Translate"}
+            </button>
+          </div>
+          <div className="c-scene-search-row">
+            <label htmlFor={endpointId}>Model server</label>
+            <input
+              {...IDENTIFIER_INPUT_PROPS}
+              id={endpointId}
+              type="text"
+              className="c-scene-search-input c-mono c-scene-translate-field"
+              value={setting.endpoint}
+              onChange={(event) => change({ endpoint: event.target.value })}
+              aria-describedby={helpId}
+            />
+            <label htmlFor={modelId}>Model name, if the server needs one</label>
+            <input
+              {...IDENTIFIER_INPUT_PROPS}
+              id={modelId}
+              type="text"
+              className="c-scene-search-input c-mono c-scene-translate-field"
+              value={setting.model}
+              onChange={(event) => change({ model: event.target.value })}
+            />
+          </div>
+          <p id={helpId} className="c-scene-search-help">
+            A language model server on this computer turns the sentence into a query. Its address is http://127.0.0.1
+            and a port, for example <code>{MODEL_SERVER_EXAMPLE}</code>. It receives the sentence and a description of the
+            query language, and nothing about your scenes. The query goes into the box below; nothing is searched until
+            you choose Search.{" "}
+            <a href={PLAIN_ENGLISH_GUIDE_URL} target="_blank" rel="noreferrer">
+              How to set up a local model
+            </a>
+          </p>
+          {notice?.problem ? (
+            <div role="alert" className="c-scene-search-problem">
+              <p>{notice.text}</p>
+              {notice.pointer ? <pre className="c-scene-search-pointer">{notice.pointer}</pre> : null}
+            </div>
+          ) : null}
+          {notice && !notice.problem ? <p role="status">{notice.text}</p> : null}
+        </form>
+      ) : null}
+    </div>
   );
 }
