@@ -15,8 +15,8 @@ use crate::hpc::{
     SchedulerKind, ServerProfile,
 };
 use crate::ssh::{
-    build_ssh_command_for, run_local_streaming, run_ssh_command, shell_quote, CommandResult,
-    SshTarget, StreamError, StreamLimits,
+    build_ssh_command_for, run_local_streaming, run_local_streaming_pipes, run_ssh_command,
+    shell_quote, CommandResult, Pipe, SshTarget, StreamError, StreamLimits,
 };
 
 pub const JOB_PREFIX: &str = "coperceive-";
@@ -155,6 +155,28 @@ pub trait RemoteRunner: Send + Sync {
         }
         Ok(result)
     }
+
+    /// [`RemoteRunner::run_streaming`] that also hands over the command's stderr
+    /// lines, each with its pipe (see [`crate::ssh::run_local_streaming_pipes`]).
+    ///
+    /// The default runs [`RemoteRunner::run_streaming`] and hands the stderr
+    /// lines over after the command, so a runner without its own version still
+    /// streams stdout and stops at the limits and on `cancel` as before.
+    fn run_streaming_pipes(
+        &self,
+        remote_cmd: &str,
+        limits: StreamLimits,
+        cancel: &AtomicBool,
+        on_line: &mut dyn FnMut(Pipe, &str) -> bool,
+    ) -> Result<CommandResult, StreamError> {
+        let result = self.run_streaming(remote_cmd, limits, cancel, &mut |line| {
+            on_line(Pipe::Stdout, line)
+        })?;
+        for line in result.stderr.lines() {
+            let _ = on_line(Pipe::Stderr, line);
+        }
+        Ok(result)
+    }
 }
 
 /// The NDJSON progress lines that `dataset index` and `remote scan` print with
@@ -255,6 +277,22 @@ impl RemoteRunner for SshRunner {
         on_line: &mut dyn FnMut(&str) -> bool,
     ) -> Result<CommandResult, StreamError> {
         run_local_streaming(
+            &self.ssh_bin,
+            &build_ssh_command_for(&self.target, remote_cmd),
+            limits,
+            cancel,
+            on_line,
+        )
+    }
+
+    fn run_streaming_pipes(
+        &self,
+        remote_cmd: &str,
+        limits: StreamLimits,
+        cancel: &AtomicBool,
+        on_line: &mut dyn FnMut(Pipe, &str) -> bool,
+    ) -> Result<CommandResult, StreamError> {
+        run_local_streaming_pipes(
             &self.ssh_bin,
             &build_ssh_command_for(&self.target, remote_cmd),
             limits,

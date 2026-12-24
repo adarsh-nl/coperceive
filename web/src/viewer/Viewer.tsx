@@ -108,6 +108,18 @@ import {
   type StatusChip,
 } from "./predictionLayer";
 import PredictionsBlock, { LineSample } from "./predictions";
+import DisagreementPanel from "./DisagreementPanel";
+import {
+  buildDisagreementObjects,
+  answerForFrame,
+  disagreementFailure,
+  disagreementMarks,
+  disagreementPath,
+  isDisagreementView,
+  neighbourScored,
+  scoredIndices,
+  type DisagreementView,
+} from "./disagreement";
 import PanelState from "../desktop/PanelState";
 import { PANEL_DEFINITIONS } from "../desktop/panelStates";
 import { sameEvalProtocol } from "../desktop/runPlan";
@@ -156,6 +168,7 @@ import {
   awaitedSceneNote,
   chooseRuns,
   formatViewLocation,
+  goToViewLocation,
   landInScene,
   parseViewLocation,
   replaceViewLocationHash,
@@ -228,6 +241,8 @@ type Stage = {
   predictions: THREE.Group;
   /** Invisible pick meshes for the drawn prediction rows. */
   predictionPicks: THREE.Group;
+  /** Agent-disagreement marks; `userData.key` is the "scene|time" they describe, `userData.boxes` the one drawn. */
+  disagreement: THREE.Group;
   /** Ground-truth wires a shown prediction matched, at 40% opacity. */
   dimmedBoxes: THREE.LineSegments;
   /** Ego-only wires (dashed) and other-agent wires (dotted) when colouring by who sees the box. */
@@ -676,6 +691,11 @@ function drawBoxes(
   dimmed: Dimmed | null,
 ) {
   stage.shownTimes.boxes = frame.time_us;
+  // Disagreement marks describe one sample's boxes: hidden until they are rebuilt for this one.
+  // `userData.boxes` names the sample whose boxes are on screen, for the marks' layer effect.
+  const drawnKey = `${frame.scene_id}|${frame.time_us}`;
+  stage.disagreement.userData.boxes = drawnKey;
+  stage.disagreement.visible = stage.disagreement.userData.key === drawnKey;
   const keys = dimmed && dimmed.timeUs === frame.time_us && dimmed.keys.size > 0 ? dimmed.keys : null;
   const shown = frame.boxes.filter((box) => boxShown(box, hidden, appearance) && Array.isArray(box.lines));
   const dims = shown.map((box) => keys !== null && keys.has(frameGtKey(box)));
@@ -1245,6 +1265,7 @@ function clearStage(stage: Stage) {
   stage.imagePlanes.clear();
   stage.predictions.clear();
   stage.predictionPicks.clear();
+  disposePredictionGroup(stage.disagreement);
   stage.clearMotion();
   untagObject(stage.points);
   untagObject(stage.boxes);
@@ -1947,6 +1968,10 @@ export default function Viewer({
     note: string;
   } | null>(null);
   const [evalPick, setEvalPick] = useState<EvalPick | null>(null);
+  // Agent disagreement (GET /api/scenes/{id}/disagreement): off until the user turns it on, and
+  // only ever shown for the scene and sample on screen; an answer for another one is ignored.
+  const [disagreeOn, setDisagreeOn] = useState(false);
+  const [disagree, setDisagree] = useState<{ sceneId: string; timeUs: number; view: DisagreementView | null; note: string } | null>(null);
   const predCacheRef = useRef<PredictionCache>(createPredictionCache());
   const predGen = useRef(0);
   const dimmedRef = useRef<Dimmed | null>(null);
@@ -2613,6 +2638,7 @@ export default function Viewer({
     const predictions = new THREE.Group();
     predictions.renderOrder = 2;
     const predictionPicks = new THREE.Group();
+    const disagreement = new THREE.Group();
     const mapLines = new THREE.LineSegments(
       new THREE.BufferGeometry(),
       new THREE.LineBasicMaterial({ vertexColors: true }),
@@ -2657,7 +2683,7 @@ export default function Viewer({
     const trailLines = new Map<string, THREE.Line>();
     const leaderLines = new Map<string, THREE.Line>();
     const labelNodes = new Map<string, CSS2DObject>();
-    scene.add(grid, mapLines, points, boxes, egoBoxes, otherBoxes, dimmedBoxes, predictions, solids, frustums, images, picks, predictionPicks, frustumPicks, highlight, agents, trails, leaders, labels);
+    scene.add(grid, mapLines, points, boxes, egoBoxes, otherBoxes, dimmedBoxes, predictions, disagreement, solids, frustums, images, picks, predictionPicks, frustumPicks, highlight, agents, trails, leaders, labels);
     const measureLayer = createMeasureLayer();
     scene.add(measureLayer.group);
     const clock = new THREE.Clock();
@@ -2912,6 +2938,7 @@ export default function Viewer({
       measure: measureLayer,
       predictions,
       predictionPicks,
+      disagreement,
       dimmedBoxes,
       egoBoxes,
       otherBoxes,
@@ -4133,6 +4160,65 @@ export default function Viewer({
       disposePredictionGroup(stage.predictionPicks);
     };
   }, [layer, hidden]);
+
+  const frameScene = cameraFrame?.scene_id ?? "";
+  const frameTime = cameraFrame?.time_us ?? null;
+  useEffect(() => {
+    if (!disagreeOn || poster || !frameScene || frameTime === null) return;
+    const controller = new AbortController();
+    const answer = (view: DisagreementView | null, note: string) => setDisagree({ sceneId: frameScene, timeUs: frameTime, view, note });
+    void (async () => {
+      const response = await fetch(`${apiBase()}${disagreementPath(frameScene, frameTime)}`, {
+        headers: authHeaders(effectiveToken),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        answer(null, disagreementFailure(await errorDetail(response)));
+        return;
+      }
+      const body = (await response.json()) as unknown;
+      answer(
+        isDisagreementView(body) ? body : null,
+        isDisagreementView(body) ? "" : "The disagreement answer was incomplete. Reload the page; if it stays so, report it as a bug.",
+      );
+    })().catch((error: unknown) => {
+      if (!controller.signal.aborted) {
+        answer(null, disagreementFailure(error instanceof Error ? error.message : ""));
+      }
+    });
+    return () => controller.abort();
+  }, [disagreeOn, poster, frameScene, frameTime, effectiveToken]);
+  const liveDisagree = answerForFrame(disagree, frameScene, frameTime);
+  // The scene's scored samples stay on the timeline while the next sample's answer is read.
+  const disagreeScored = useMemo(
+    () =>
+      disagreeOn && summary && disagree?.view && disagree.sceneId === summary.scene_id
+        ? scoredIndices(disagree.view, summary.times_us)
+        : [],
+    [disagreeOn, summary, disagree],
+  );
+  const disagreeDrawn = useMemo(() => {
+    if (!disagreeOn || !cameraFrame || !liveDisagree?.view) return null;
+    const marks = disagreementMarks(liveDisagree.view, cameraFrame, (box) => boxShown(box, hidden, appearance));
+    return marks ? { key: `${cameraFrame.scene_id}|${cameraFrame.time_us}`, marks } : null;
+  }, [disagreeOn, cameraFrame, liveDisagree, hidden, appearance]);
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    if (disagreeDrawn) {
+      for (const object of buildDisagreementObjects(disagreeDrawn.marks)) stage.disagreement.add(object);
+      stage.disagreement.userData.key = disagreeDrawn.key;
+      // The stage may already show the next sample's boxes before React learns of that frame:
+      // show the marks only over the boxes they describe (drawBoxes shows them once those are drawn).
+      stage.disagreement.visible = stage.disagreement.userData.boxes === disagreeDrawn.key;
+    }
+    stage.requestRender();
+    return () => {
+      disposePredictionGroup(stage.disagreement);
+      stage.disagreement.userData.key = "";
+      stage.requestRender();
+    };
+  }, [disagreeDrawn]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -5516,6 +5602,18 @@ export default function Viewer({
             scoreDefault={scoreDefault}
             onScore={(value) => setAppearance((current) => ({ ...current, predictionScore: value }))}
           />
+          {poster ? null : (
+            <DisagreementPanel
+              on={disagreeOn}
+              onToggle={() => setDisagreeOn((current) => !current)}
+              view={liveDisagree?.view ?? null}
+              note={liveDisagree?.note ?? ""}
+              name={(agentId) => agentNames.get(agentId) ?? agentId}
+              previous={summary ? (summary.times_us[neighbourScored(disagreeScored, frameIndex, -1) ?? -1] ?? null) : null}
+              next={summary ? (summary.times_us[neighbourScored(disagreeScored, frameIndex, 1) ?? -1] ?? null) : null}
+              onJump={(time) => summary && goToViewLocation({ scene: summary.scene_id, timeUs: time })}
+            />
+          )}
           <details>
             <summary>Classes</summary>
             {categories.length === 0 ? <p className="muted">No classes in this sample.</p> : null}
@@ -5877,6 +5975,7 @@ export default function Viewer({
             sweepGaps={findSweepGaps(series.sweeps, (summary?.point_sweeps ?? 0) > 0 || series.sweeps.some((count) => count > 0))}
             evalSeries={evalSeries}
             evalCompare={evalCompare}
+            disagreementMarks={disagreeScored}
             onIndex={(index) => {
               releaseStall();
               setPlaying(false);

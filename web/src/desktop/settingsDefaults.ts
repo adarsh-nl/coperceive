@@ -20,6 +20,7 @@ import { DEFAULT_CINEMA_DRIFT, DEFAULT_VIEWER_STYLE } from "../viewer/viewerStyl
 export const SETTINGS_DEFAULTS = {
   general: {
     reopen_last_session: true,
+    notify_job_finished: false,
   },
   viewer: {
     open_first_ready_scene: true,

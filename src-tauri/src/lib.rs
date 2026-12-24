@@ -5,6 +5,7 @@
 //! and Slurm session management for the Coperceive Tauri desktop application.
 
 pub mod cluster_datasets;
+pub mod cluster_update;
 pub mod cluster_version;
 pub mod controller;
 pub mod diagnostics;
@@ -15,9 +16,11 @@ pub mod export;
 pub mod hpc;
 pub mod job_submit;
 pub mod job_history;
+pub mod job_notifications;
 pub mod job_report;
 pub mod job_watch;
 pub mod library;
+pub mod model_code;
 pub mod pack;
 pub mod platform;
 pub mod remote;
@@ -26,6 +29,7 @@ pub mod remote_static;
 pub mod repro;
 pub mod run_plan;
 pub mod run_predictions;
+pub mod scene_check;
 pub mod server_profiles;
 pub mod sidecar;
 pub mod slurm;

@@ -26,8 +26,10 @@ VIEWER_CAP = ROOT / "src-tauri" / "capabilities" / "viewer-window.json"
 WEB_INDEX = ROOT / "web" / "index.html"
 CONTROLLER_RS = ROOT / "src-tauri" / "src" / "controller.rs"
 
-# Pinned from release/v0.1.4 base fb530b8803bc17021e990875daba4f6bfaba794a
-EXPECTED_DEFAULT_CAP_SHA256 = "6edd2161f9d4bb5c90c40a7a16e310cab0e18b638b1713b54713c2105da99178"
+# Pinned from release/v0.1.4 base fb530b8803bc17021e990875daba4f6bfaba794a; default.json since
+# then holds the three notification permissions of the job notifications (pinned by name in
+# src-tauri/tests/notification_capability.rs).
+EXPECTED_DEFAULT_CAP_SHA256 = "8e2e84a6bb60290b172071a7d669aea456b0b8d8a0213ae044f8611ab9bd4cb0"
 EXPECTED_VIEWER_CAP_SHA256 = "177293bcd7553bd50441db29ad501299d06d5bc332058498958ac8b07f5ba570"
 EXPECTED_UPDATER_PUBKEY = (
     "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlBQjI5NEI1NkZDM0M0NDQKUldS"
