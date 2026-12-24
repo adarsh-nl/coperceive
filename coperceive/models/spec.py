@@ -32,6 +32,8 @@ OPTION_TYPES = ("str", "int", "float", "bool")
 # `zoo.fusion`: where a cooperative model combines its agents (spec §Zoo entry).
 FUSION_KINDS = ("early", "late", "intermediate")
 ERROR_CODES = ("unsupported", "configure_failed", "frame_failed", "cancelled", "bad_message")
+# `train.needs`: what a training entry can ask the command line for (spec §Training).
+TRAIN_NEEDS = ("config", "train_root", "validate_root")
 
 # Always used with fullmatch: `re.match('^...$')` also accepts a final "\n", and these names
 # reach `#SBATCH --job-name` and comment lines of the --slurm job script.
@@ -49,6 +51,8 @@ _ARTIFACT_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 # `environment.modules` entries become `module load <name>` lines of the job script: an Lmod
 # or Environment Modules name such as `nvidia/cuda-11.x_cudnn-8.6`, `foss@2023a`.
 _MODULE_NAME = re.compile(r"[A-Za-z0-9_.+/@:-]+")
+# `train.overrides` entries are top-level keys of a training config.
+_CONFIG_SECTION = re.compile(r"[A-Za-z0-9_]+")
 _ARGV_FIELD = re.compile(r"\{([^{}]*)\}")
 # ``{option:NAME}`` in ``commands.batch``/``commands.live``: the validated effective value of
 # the model's option NAME, which lets a child that needs a file to hash at ``hello`` receive
@@ -207,6 +211,20 @@ class Commands:
 
 
 @dataclass(frozen=True)
+class TrainSpec:
+    """The optional ``train`` block: a plugin that can train says how its entry is started,
+    what it needs and what it writes into the run folder (spec §Training)."""
+
+    command: tuple[str, ...]
+    needs: tuple[str, ...]  # a subset of TRAIN_NEEDS
+    overrides: tuple[str, ...]  # config sections a run may override
+    gpu: bool
+    cpus: int
+    memory_gb: int
+    checkpoints: str  # a checkpoint's file name with {epoch} once
+
+
+@dataclass(frozen=True)
 class Manifest:
     spec_version: int
     name: str
@@ -217,6 +235,7 @@ class Manifest:
     commands: Commands
     notes: str | None
     source: Path | None
+    train: TrainSpec | None = None
 
 
 # --- loading ------------------------------------------------------------------------------
@@ -245,6 +264,9 @@ def parse_manifest(payload: object, *, source: Path | None) -> Manifest:
     environment = _environment(root.sub("environment"))
     models = _models(root.sub("models"))
     commands, option_refs = _commands(root.sub("commands"))
+    train = _train(root.sub("train", optional=True))
+    if train is not None:
+        option_refs += _option_refs("train.command", train.command)
     _check_option_refs(models, option_refs)
     notes = root.opt_str("notes")
     root.done()
@@ -258,6 +280,7 @@ def parse_manifest(payload: object, *, source: Path | None) -> Manifest:
         commands=commands,
         notes=notes,
         source=source,
+        train=train,
     )
 
 
@@ -278,12 +301,19 @@ def render_argv(
     model: str,
     options: Mapping[str, object] | None = None,
 ) -> list[str]:
-    """``commands.<command>`` with the closed placeholder set substituted; no shell.
+    """``commands.<command>`` (or, for ``train``, ``train.command``) with the closed
+    placeholder set substituted; no shell.
 
     ``{option:NAME}`` resolves to the model's validated effective option value
     (``options``); booleans render ``true``/``false``, numbers without a trailing ``.0``.
     """
-    template = manifest.commands.batch if command == "batch" else manifest.commands.live
+    label = f"commands.{command}"
+    if command == "train":
+        if manifest.train is None:
+            raise ModelSpecError(f"{manifest.name}: the manifest has no train block")
+        template, label = manifest.train.command, "train.command"
+    else:
+        template = manifest.commands.batch if command == "batch" else manifest.commands.live
     values = {
         "python": str(python),
         "plugin_dir": str(plugin_dir),
@@ -298,9 +328,9 @@ def render_argv(
         if field.startswith(_OPTION_FIELD_PREFIX):
             name = field[len(_OPTION_FIELD_PREFIX) :]
             if options is None or name not in options:
-                raise ModelSpecError(f"commands.{command}: no value for {{option:{name}}}")
+                raise ModelSpecError(f"{label}: no value for {{option:{name}}}")
             return option_text(options[name])
-        raise ModelSpecError(f"commands.{command}: unknown placeholder {{{field}}}")
+        raise ModelSpecError(f"{label}: unknown placeholder {{{field}}}")
 
     return [_ARGV_FIELD.sub(replace, arg) for arg in template]
 
@@ -327,6 +357,13 @@ def select_model(manifest: Manifest, name: str | None) -> ModelSpec:
     if spec is None:
         raise ModelSpecError(f"{manifest.name} has no model {name!r}; models: {names}")
     return spec
+
+
+def checkpoint_pattern(template: str) -> re.Pattern[str]:
+    """A ``train.writes.checkpoints`` file name template as a pattern over file names; its
+    one group is the epoch number."""
+    before, _, after = template.partition("{epoch}")
+    return re.compile(re.escape(before) + r"([0-9]{1,9})" + re.escape(after))
 
 
 def check_slurm_constraint(value: str, path: str = "slurm_constraint") -> str:
@@ -946,7 +983,7 @@ def _check_option_refs(models: Mapping[str, ModelSpec], refs: tuple[tuple[str, s
         for spec in models.values():
             if name not in spec.options:
                 raise ModelSpecError(
-                    f"commands.{command}: {{option:{name}}} is not an option of model "
+                    f"{command}: {{option:{name}}} is not an option of model "
                     f"{spec.key}; declare it under models.{spec.key}.options"
                 )
 
@@ -957,16 +994,62 @@ def _commands(node: _Node | None) -> tuple[Commands, tuple[tuple[str, str], ...]
     has_live = node.has("live")
     live = _argv(node, "live") if has_live else batch
     node.done()
-    refs = list(_option_refs("batch", batch))
+    refs = list(_option_refs("commands.batch", batch))
     if has_live:
-        for ref in _option_refs("live", live):
+        for ref in _option_refs("commands.live", live):
             if ref not in refs:
                 refs.append(ref)
     return Commands(batch=batch, live=live), tuple(refs)
 
 
+def _train(node: _Node | None) -> TrainSpec | None:
+    """The optional top-level ``train`` block (spec §Training)."""
+    if node is None:
+        return None
+    command = _argv(node, "command")
+    needs = node.strs("needs", optional=True)
+    if len(set(needs)) != len(needs) or any(name not in TRAIN_NEEDS for name in needs):
+        raise ModelSpecError(
+            f"{node.at('needs')}: expected distinct names from {', '.join(TRAIN_NEEDS)}"
+        )
+    overrides = node.strs("overrides", optional=True)
+    for name in overrides:
+        if _CONFIG_SECTION.fullmatch(name) is None:
+            raise ModelSpecError(
+                f"{node.at('overrides')}: {name!r}: expected top-level config section names "
+                "([A-Za-z0-9_]+)"
+            )
+    resources = node.sub("resources")
+    writes = node.sub("writes")
+    assert resources is not None and writes is not None
+    gpu = resources.bool("gpu")
+    cpus, memory_gb = resources.opt_int("cpus", 1), resources.opt_int("memory_gb", 2)
+    if cpus < 1 or memory_gb < 1:
+        raise ModelSpecError(f"{resources.path}: cpus and memory_gb must be at least 1")
+    resources.done()
+    checkpoints = writes.str("checkpoints")
+    before, marker, after = checkpoints.partition("{epoch}")
+    if not marker or _ARTIFACT_NAME.fullmatch(before + "0" + after) is None:
+        raise ModelSpecError(
+            f"{writes.at('checkpoints')}: expected a file name of [A-Za-z0-9_.-] characters "
+            "with {epoch} once, for example ckpt-{epoch}.bin"
+        )
+    writes.done()
+    node.done()
+    return TrainSpec(
+        command=command,
+        needs=needs,
+        overrides=overrides,
+        gpu=gpu,
+        cpus=cpus,
+        memory_gb=memory_gb,
+        checkpoints=checkpoints,
+    )
+
+
 def _option_refs(command: str, argv: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
-    """The ``{option:NAME}`` names ``argv`` needs, in first-seen order, one entry each."""
+    """The ``{option:NAME}`` names ``argv`` needs, in first-seen order, one entry each;
+    ``command`` is the key path of the argv (``commands.batch``, ``train.command``)."""
     seen: dict[str, str] = {}
     for arg in argv:
         for match in _ARGV_FIELD.finditer(arg):
@@ -1006,6 +1089,7 @@ __all__ = [
     "PLACEHOLDERS",
     "RAW_PLACEHOLDERS",
     "SPEC_VERSION",
+    "TRAIN_NEEDS",
     "CheckpointSpec",
     "Commands",
     "Dependency",
@@ -1019,6 +1103,7 @@ __all__ = [
     "OptionSpec",
     "Outputs",
     "Resources",
+    "TrainSpec",
     "ZooEntry",
     "check_artifact_name",
     "check_model_key",
@@ -1026,6 +1111,7 @@ __all__ = [
     "check_options",
     "check_secret_name",
     "check_slurm_constraint",
+    "checkpoint_pattern",
     "load_manifest",
     "manifest_sha256",
     "option_text",

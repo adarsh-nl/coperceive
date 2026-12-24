@@ -34,6 +34,7 @@ YAML, one document, loaded with `yaml.safe_load`. An unknown key anywhere is an 
 | `environment` | map | yes | | §Environment. |
 | `models` | map str → map | yes | | At least one model. Keys are `[a-z0-9_-]+`. |
 | `commands` | map | yes | | §Commands. |
+| `train` | map | no | null | §Training: how `coperceive model train` starts a training with this plugin. A plugin without it cannot train. |
 | `notes` | str | no | null | Free text. |
 
 ### Licence
@@ -207,6 +208,48 @@ A model can name its checkpoint with `checkpoint: {option: checkpoint}`: the opt
 - Only the requested model's checkpoint is staged. `model run --slurm` therefore refuses a run that would also start a dependency (`depends_on`) which declares a checkpoint of its own, and says to run that model as its own job. Other models of the same manifest do not matter: a plugin may register several models that each declare a checkpoint (the OpenCOOD plugin has one per checkpoint family).
 
 The file is the checkpoint the worker hashes: `hello.environment.checkpoint_path` names it and `checkpoint_md5` is its MD5 (the parent hashes it too, §Protocol), so the cache key changes when the file changes. A model without the key is staged exactly as before.
+
+### Training
+
+Optional. A plugin that can train declares it in a top-level `train` block. `coperceive model train` then starts the block's command as a child process. The training process does not speak the frame protocol of §Protocol: it gets arguments, writes files into the run folder, and its output is its own log. A run is limited in epochs (`--epochs`); a limit in training steps is not part of this version.
+
+| Key | Type | Required | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `command` | list str | yes | | argv of the training entry, with the placeholders of §Commands. `{work_dir}` is the run folder. The parent appends the arguments listed below. |
+| `needs` | list str | no | `[]` | Which of `config`, `train_root`, `validate_root` the entry needs. A named one must be given on the command line; one that is not named is refused when given. |
+| `overrides` | list str | no | `[]` | Top-level sections of the training config that a run may change with `--override`. Names are `[A-Za-z0-9_]+`. |
+| `resources` | map | yes | | `gpu` (bool, required), `cpus` (int, default 1), `memory_gb` (int, default 2): what the Slurm job asks for. The model's `resources.slurm_constraint` applies to the training job too. |
+| `writes` | map | yes | | `checkpoints`: the file name of a checkpoint with `{epoch}` once, for example `net_epoch{epoch}.pth`, of `[A-Za-z0-9_.-]` characters. Checkpoints are plain files directly inside the run folder, each written after that epoch. |
+
+The parent appends these arguments to `command`, in this order, each value as one argv element (paths are absolute):
+
+```text
+--run-dir DIR                  always: the run folder <out>/<run-id>, created by the parent
+--config FILE                  when given
+--train-root DIR               when given
+--validate-root DIR            when given
+--epochs N                     when given: stop after N epochs in all, finished ones included
+--seed N                       when given
+--override KEY=VALUE ...       one pair per override: KEY is a dotted path under a section of
+                               `overrides`, VALUE a number, true or false
+--resume-from CHECKPOINT       when resuming; always last
+```
+
+A resumed run differs from the first run in the last pair only. The entry checks what only it can check (that an override's key exists in the config and keeps its kind, that the checkpoint can be continued) and exits non-zero with a message on its standard error when it refuses.
+
+The child's environment and working directory are those of §Environment of the child, with these differences. The variables named in `environment.secrets` are not passed, because the child's output is written to the log as it is. `PYTHONUNBUFFERED=1` is set, so that the log grows while the training runs. `cwd` is the run folder. Standard output and standard error both go to `<run folder>/train.log`, which is appended to on a resume. On an interrupt or `SIGTERM` the parent sends `SIGTERM` to the child's process group, then `SIGKILL` after 10 seconds.
+
+Example (the OpenCOOD plugin):
+
+```yaml
+train:
+  command: ["{python}", "{plugin_dir}/opencood_train.py", "--model", "{model}", "--trust-pickle", "{option:trust_checkpoint_pickle}"]
+  needs: [config, train_root, validate_root]
+  overrides: [train_params, optimizer, lr_scheduler]
+  resources: {gpu: true, cpus: 8, memory_gb: 32}
+  writes:
+    checkpoints: "net_epoch{epoch}.pth"
+```
 
 ## Protocol
 
@@ -390,6 +433,10 @@ coperceive model run <plugin> --scenes ROOT --out PREDICTIONS --run-id ID
     [--raw-root DIR] [--media-root DIR ...] [--artifacts DIR | --no-auto-dependencies] [--option k=v ...]
     [--frame-timeout S] [--run-timeout S] [--no-cache] [--hash-inputs] [--work DIR] [--force]
     [--slurm [--submit]]
+coperceive model train <plugin> --out RUNS --run-id ID [--manifest FILE] [--model NAME]
+    [--config FILE] [--train-root DIR] [--validate-root DIR] [--epochs N] [--seed N]
+    [--override KEY=VALUE ...] [--option k=v ...] [--resume-from CHECKPOINT]
+    [--slurm --slurm-time HH:MM:SS [--stage-data] [--submit]]
 coperceive model cache prune --out ROOT [--run-id ID] [--plugin NAME] [--model NAME]
 coperceive serve ... --model <plugin> [--model-name NAME] [--manifest FILE] [--eval-config FILE]
 ```
@@ -399,6 +446,8 @@ coperceive serve ... --model <plugin> [--model-name NAME] [--manifest FILE] [--e
 `list --json` prints one document for programs (the desktop app reads it): `{"format": "coperceive-model-list", "format_version": 1, "plugins": [...]}`. Each plugin has `name`, `source`, `location`, `manifest` (the resolved manifest path, or null with the reason in `error`), `modules` and `models`, a map from model key to `gpu`, `cpus`, `memory_gb`, `options` (the option names, sorted), `depends_on`, `transient_artifacts`, `slurm_constraint`, `seconds_per_sample`, `staging_seconds`, `conversion_seconds` and `raw_inputs`. A model with a `zoo` block also has `zoo`: `{"title", "dataset", "fusion", "method", "modalities", "eval_noise", "trained_with_noise"}`, where `modalities` repeats `inputs.modalities` and the rest are the block's values (`trained_with_noise` is an object or null). A model without the block has no `zoo` key, so a reader treats a missing key as "not stated". The document is written with sorted keys, so the order of the entries of `models` is alphabetical and carries no meaning: the manifest's order is in the plain listing only, and a reader that shows models orders them itself (for example by `zoo.title`). Keys are only ever added to this document within format version 1; a reader ignores keys it does not know.
 
 `inspect` prints the validated manifest as YAML plus the resolved interpreter path, or the reason it cannot be resolved. `run` prints one line per scene (`scene <id>: <frames> frames, <hits> cached, <boxes> boxes`), then `wrote <out>/<run_id>` and `scenes N frames M cached C boxes B`. `--slurm` prints the sbatch path and its text; `--submit` runs `sbatch` and prints the job id. `--model` is required when the plugin has more than one model, unless one of them is keyed `default`, which is then chosen (the convention of ADR 0011 decision 1; the maintainer, 2026-10-18). For a model with `depends_on`, the dependency model is run first, as a run of its own named `<run_id>-<model>` (its own boxes and provenance) in the same work directory, and its artefacts stay under `<work_dir>/artifacts/<model>/<name>/` unless `--artifacts DIR` names an earlier run or `--no-auto-dependencies` turns the missing artefact into an error. A resumed run whose stored `provenance.manifest_sha256` differs from the current manifest is refused without `--force`. The dependency is resolved only when the run needs a child: a run served entirely from the cache runs no dependency. A path reaches the child only through `configure.artifacts` (`{model: {name: path}}`), never through a directory the two children happen to share; a cached dependency whose transient artefact is gone is run again with the cache bypassed. The Slurm emitter stages the dependency's raw files, adds its time (the sum of each model's staging, conversion and per-sample time) and keeps transient artefacts out of the copy home.
+
+`train` (§Training) prints the run folder and the log path, then `training exit <code>: <k> checkpoints` (`training ended by signal <NAME>: ...` when a signal ended the training process). It exits 0 when the training process did, 1 for a refused request, 3 when the training process ended with an error (the end of its log is printed to stderr) and 4 when the command was stopped by an interrupt or `SIGTERM`. A run id that starts with `-` is refused. A run folder that already holds checkpoints is refused unless `--resume-from` is given, with `--slurm` before a script is written; a folder that holds only the `train.log` of a start that wrote no checkpoint is used again and the log appended to. `--resume-from` reaches the entry as an absolute path that keeps the given file name (a link is not resolved). With `--slurm` it prints the script path, where `--time` came from and the script, as `run --slurm` does, writes `<out>/.slurm/<run-id>.train.sbatch`, and refuses a job without `--slurm-time`; the job runs the same `model train` without the Slurm options and exits with its code.
 
 ## Exit codes
 

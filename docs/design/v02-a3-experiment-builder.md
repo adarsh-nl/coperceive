@@ -115,7 +115,9 @@ Written on `2a31511`, which contains A1a, A1b, A2a, A3a, A3b, A3c and A6a, and m
   the `--bind NAME=PATH` values into a `model run` argument list (`model_run_argv`), parses it
   with `model run`'s own parser (`run_arguments` in `coperceive/models/commands.py`), and
   plans it with the functions `model run --slurm` itself calls (`prepare_run`, `plan_slurm`,
-  split out of the old `_emit_slurm` without a change to its output). The list is printed as
+  split out of the old `_emit_slurm` without a change to its output; `plan_slurm` reads the
+  scratch template, partition, GPU request and node features through `_slurm_site`, which
+  `model train --slurm` shares). The list is printed as
   `same job as: coperceive model run ...`. Every value is passed as `--flag=value`, so a value
   that starts with `-` stays a value. Tests plan several experiments both ways and compare
   the script, the job spec and the scenes list byte for byte, and the printed line run again

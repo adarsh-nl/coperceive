@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``coperceive model list|inspect|check|run|clone`` and ``model cache prune`` (spec §CLI)."""
+"""``coperceive model list|inspect|check|run|train|clone`` and ``model cache prune``
+(spec §CLI)."""
 
 from __future__ import annotations
 
@@ -65,6 +66,18 @@ from coperceive.models.spec import (
     load_manifest,
     select_model,
 )
+from coperceive.models.train import (
+    EXIT_CHILD,
+    EXIT_STOPPED,
+    LOG_FILE,
+    TrainError,
+    TrainRequest,
+    check_request,
+    check_run_folder,
+    plan_train_sbatch,
+    run_training,
+    write_train_plan,
+)
 from coperceive.robustness.apply import export_perturbed_inputs
 from coperceive.robustness.spec import PerturbationError, load_perturbation
 from coperceive.store import read_scene
@@ -89,6 +102,7 @@ _USER_ERRORS = (
     InputError,
     CacheError,
     SlurmError,
+    TrainError,
     PathError,
     CodeError,
     OSError,
@@ -273,6 +287,7 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         ),
     )
     run.set_defaults(func=run_command)
+    _add_train_parsers(commands.add_parser)
 
     perturb = commands.add_parser(
         "perturb-inputs",
@@ -353,6 +368,81 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     prune_parser.add_argument("--plugin", default=None)
     prune_parser.add_argument("--model", default=None)
     prune_parser.set_defaults(func=prune_command)
+
+
+def _add_train_parsers(new_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    train = new_parser(
+        "train",
+        help="Train a model through a plugin that declares training; keep its log.",
+        description=(
+            "Start the training entry of a plugin whose manifest has a train block, in the "
+            "plugin's interpreter. The run folder <out>/<run-id> gets the training's own "
+            "log (train.log) and its checkpoints. With --slurm the job script is written "
+            "and printed instead and nothing runs; --submit also submits it. Resume is the "
+            "same command with --resume-from."
+        ),
+    )
+    _plugin_arguments(train)
+    train.add_argument("--model", default=None, help="The model key; needed with several.")
+    train.add_argument("--config", metavar="FILE", help="Your training config; never changed.")
+    train.add_argument("--out", required=True, help="Folder that holds training runs.")
+    train.add_argument("--run-id", required=True, help="Names the run folder <out>/<run-id>.")
+    train.add_argument("--train-root", metavar="DIR", help="Training data folder.")
+    train.add_argument("--validate-root", metavar="DIR", help="Validation data folder.")
+    train.add_argument(
+        "--epochs", type=int, metavar="N", help="Stop after N epochs, finished ones included."
+    )
+    train.add_argument("--seed", type=int, metavar="N", help="Seed for the random generators.")
+    train.add_argument(
+        "--override",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help=(
+            "Change one number or boolean of the config, for example "
+            "train_params.batch_size=4. Only sections the plugin's train block lists; the "
+            "key must exist in the config and keep its kind. Repeatable."
+        ),
+    )
+    train.add_argument("--option", action="append", default=[], metavar="K=V")
+    train.add_argument(
+        "--resume-from",
+        metavar="CHECKPOINT",
+        help=(
+            "Continue from this checkpoint file of a run folder; the rest of the command "
+            "stays the same. Pass a larger --epochs to train further."
+        ),
+    )
+    _add_plugin_python(train)
+    train.add_argument(
+        "--slurm",
+        action="store_true",
+        help="Write the job script <out>/.slurm/<run-id>.train.sbatch and print it; run nothing.",
+    )
+    train.add_argument("--submit", action="store_true", help="With --slurm: also sbatch it.")
+    train.add_argument(
+        "--slurm-time",
+        metavar="HH:MM:SS",
+        help=(
+            "The job's time limit (also D-HH:MM:SS). Required with --slurm: training has no "
+            "estimate, so the limit is yours to give."
+        ),
+    )
+    train.add_argument(
+        "--stage-data",
+        action="store_true",
+        help="With --slurm: copy both data folders into the job's scratch and train from there.",
+    )
+    train.add_argument("--slurm-python", help="Interpreter on the node; default this one.")
+    train.add_argument(
+        "--slurm-partition", help="Slurm partition; defaults to $COPERCEIVE_SLURM_PARTITION."
+    )
+    same = "as for 'model run' in Slurm mode, with the same environment variable."
+    train.add_argument("--slurm-gres", help=f"GPU request for the job, {same}")
+    train.add_argument("--slurm-constraint", help=f"Node features for the job, {same}")
+    train.add_argument("--slurm-logs", help="Slurm log directory; default ~/logs.")
+    train.add_argument("--slurm-scratch-template", help=f"Scratch template (required), {same}")
+    train.set_defaults(func=train_command)
 
 
 def _plugin_arguments(parser: argparse.ArgumentParser) -> None:
@@ -774,34 +864,9 @@ def plan_slurm(args: argparse.Namespace, manifest: Manifest, options: RunOptions
         if scene_id not in directories:
             raise BatchError(f"no scene directory {scene_id!r} under {scenes_root}")
         scenes[scene_id] = read_scene(directories[scene_id])
-    scratch_template = args.slurm_scratch_template or os.environ.get(
-        "COPERCEIVE_SLURM_SCRATCH_TEMPLATE"
-    )
-    if not scratch_template:
-        raise BatchError(
-            "No scratch template for the Slurm job. Set the cluster profile's "
-            "scratch_template (for example /scratch/$USER/$SLURM_JOB_ID) and pass it with "
-            "--slurm-scratch-template or COPERCEIVE_SLURM_SCRATCH_TEMPLATE."
-        )
+    site = _slurm_site(args)
+    scratch_template, partition, gres, gres_source, constraint, constraint_source = site
     home = Path.home()
-    partition = (args.slurm_partition or os.environ.get("COPERCEIVE_SLURM_PARTITION") or "").strip()
-    if not partition:
-        raise BatchError(
-            "Choose a Slurm partition with --slurm-partition (or set "
-            "COPERCEIVE_SLURM_PARTITION). Coperceive never guesses a site partition."
-        )
-    gres, gres_source = _slurm_override(args.slurm_gres, "--slurm-gres", "COPERCEIVE_SLURM_GRES")
-    constraint, constraint_source = _slurm_override(
-        args.slurm_constraint, "--slurm-constraint", "COPERCEIVE_SLURM_CONSTRAINT"
-    )
-    try:
-        partition = validate_partition(partition)
-        if gres is not None:
-            gres = validate_gres(gres, gres_source)
-        if constraint is not None:
-            constraint = validate_constraint(constraint, constraint_source)
-    except SlurmError as error:
-        raise BatchError(str(error)) from error
     logs_dir = Path(args.slurm_logs) if args.slurm_logs else home / "logs"
     results_dir = Path(args.slurm_results) if args.slurm_results else home / "results"
     plan = plan_sbatch(
@@ -833,6 +898,136 @@ def plan_slurm(args: argparse.Namespace, manifest: Manifest, options: RunOptions
     if constraint is not None:
         lines.append(f"--constraint from {constraint_source}")
     return PlannedJob(plan, files, tuple(lines), logs_dir.resolve(), results_dir.resolve())
+
+
+def _slurm_site(args: argparse.Namespace) -> tuple[str, str, str | None, str, str | None, str]:
+    """What a job takes from the command line or the environment, validated: the scratch
+    template, the partition, and the run's own GPU request and node features, each of the
+    last two with where it came from. ``model run`` and ``model train`` share it."""
+    scratch_template = args.slurm_scratch_template or os.environ.get(
+        "COPERCEIVE_SLURM_SCRATCH_TEMPLATE"
+    )
+    if not scratch_template:
+        raise BatchError(
+            "No scratch template for the Slurm job. Set the cluster profile's "
+            "scratch_template (for example /scratch/$USER/$SLURM_JOB_ID) and pass it with "
+            "--slurm-scratch-template or COPERCEIVE_SLURM_SCRATCH_TEMPLATE."
+        )
+    partition = (args.slurm_partition or os.environ.get("COPERCEIVE_SLURM_PARTITION") or "").strip()
+    if not partition:
+        raise BatchError(
+            "Choose a Slurm partition with --slurm-partition (or set "
+            "COPERCEIVE_SLURM_PARTITION). Coperceive never guesses a site partition."
+        )
+    gres, gres_source = _slurm_override(args.slurm_gres, "--slurm-gres", "COPERCEIVE_SLURM_GRES")
+    constraint, constraint_source = _slurm_override(
+        args.slurm_constraint, "--slurm-constraint", "COPERCEIVE_SLURM_CONSTRAINT"
+    )
+    try:
+        partition = validate_partition(partition)
+        if gres is not None:
+            gres = validate_gres(gres, gres_source)
+        if constraint is not None:
+            constraint = validate_constraint(constraint, constraint_source)
+    except SlurmError as error:
+        raise BatchError(str(error)) from error
+    return str(scratch_template), partition, gres, gres_source, constraint, constraint_source
+
+
+def train_command(args: argparse.Namespace) -> None:
+    _guarded(_train, args)
+
+
+def _train(args: argparse.Namespace) -> None:
+    args.run_id = _check_run_id(str(args.run_id))
+    manifest = _manifest(args)
+    spec = select_model(manifest, args.model)
+    _plugin_python(args)
+
+    def path(value: str | None) -> Path | None:
+        return Path(value) if value else None
+
+    request = TrainRequest(
+        out_root=Path(args.out),
+        run_id=args.run_id,
+        config=path(args.config),
+        train_root=path(args.train_root),
+        validate_root=path(args.validate_root),
+        epochs=args.epochs,
+        seed=args.seed,
+        overrides=tuple(args.override),
+        options=_options(list(args.option)),
+        resume_from=path(args.resume_from),
+        plugin_python=path(args.plugin_python),
+    )
+    if args.slurm:
+        _emit_train_slurm(args, manifest, spec, request)
+        return
+    if args.submit or args.stage_data or args.slurm_time:
+        raise TrainError("--submit, --stage-data and --slurm-time need --slurm.")
+    check_run_folder(check_request(manifest, spec, request), request)
+    run_dir = request.out_root.resolve() / request.run_id
+    log = run_dir / LOG_FILE
+    print(f"run folder {run_dir}")
+    print(f"log {log}", flush=True)
+    report = run_training(manifest, spec, request, parent_env=dict(os.environ))
+    code, count = report.exit_code, len(report.checkpoints)
+    ended = f"exit {code}" if code >= 0 else f"ended by signal {_signal_name(code)}"
+    print(f"training {ended}: {count} checkpoint{'' if count == 1 else 's'}")
+    if report.stopped:
+        print(
+            "Training was stopped before it ended. Finished epochs are in the run folder; the "
+            "same command with --resume-from continues.",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_STOPPED)
+    if code != 0:
+        with log.open("rb") as handle:
+            handle.seek(max(0, log.stat().st_size - 4096))
+            tail = handle.read().decode("utf-8", "replace").splitlines()[-12:]
+        how = f"ended with exit code {code}" if code > 0 else f"was {ended}"
+        print(f"The training process {how}. The end of {log}:", file=sys.stderr)
+        print("\n".join(tail), file=sys.stderr)
+        raise SystemExit(EXIT_CHILD)
+
+
+def _signal_name(code: int) -> str:
+    """The signal behind a child's negative exit code, by name where this system has one."""
+    try:
+        return signal.Signals(-code).name
+    except ValueError:
+        return str(-code)
+
+
+def _emit_train_slurm(
+    args: argparse.Namespace, manifest: Manifest, spec: ModelSpec, request: TrainRequest
+) -> None:
+    """Plan and write the training job; print its path and text; submit only with --submit."""
+    site = _slurm_site(args)
+    scratch_template, partition, gres, gres_source, constraint, constraint_source = site
+    plan = plan_train_sbatch(
+        manifest,
+        spec,
+        request,
+        python=Path(args.slurm_python) if args.slurm_python else Path(sys.executable),
+        logs_dir=Path(args.slurm_logs) if args.slurm_logs else Path.home() / "logs",
+        partition=partition,
+        scratch_template=scratch_template,
+        time_limit=args.slurm_time,
+        gres=gres,
+        constraint=constraint,
+        stage_data=bool(args.stage_data),
+    )
+    path = write_train_plan(plan, request.out_root, request.run_id)
+    print(f"wrote {path}")
+    print(f"--time from {plan.estimate_source}")
+    if gres is not None:
+        print(f"--gres from {gres_source}")
+    if constraint is not None:
+        print(f"--constraint from {constraint_source}")
+    print(plan.script, end="")
+    if args.submit:
+        print(f"job {submit(path)}")
 
 
 def _slurm_override(flag_value: str | None, flag: str, variable: str) -> tuple[str | None, str]:
