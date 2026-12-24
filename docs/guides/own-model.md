@@ -83,11 +83,11 @@ The package must have OpenCOOD's layout: `<package>.data_utils.datasets` (with `
 
 When the run loads the model, and before anything from the folder is imported, the plugin:
 
-1. checks the folder again as the clone command does, and a little more strictly: nothing from `coperceive-models` down can be changed by another account, no folder above the clone is a symbolic link, the clone's `.git` is a real folder (not a file or a symbolic link that points to git data elsewhere), the folder is at the commit it is named after, and it holds exactly that commit's files (nothing changed, deleted, added or ignored);
+1. checks the folder again as the clone command does, and a little more strictly: nothing from `coperceive-models` down can be changed by another account, none of `coperceive-models` and the three folders below it down to the clone folder is a symbolic link, the clone's `.git` is a real folder (not a file or a symbolic link that points to git data elsewhere), the folder is at the commit it is named after, and it holds exactly that commit's files (nothing changed, deleted, added or ignored);
 2. puts the folder on the import path after the plugin's own folder and before the environment's packages, switches off bytecode files (a `__pycache__` folder in the clone would make the next check refuse it), and imports the package;
 3. refuses the package unless it was imported from that folder, and after the model is built refuses it if any module of the package came from somewhere else. The message names both paths.
 
-Any refusal stops the run before the model is built. The plugin writes nothing into the clone. If the repository's own code writes files into its folder while it runs (a cache next to its sources, a log, a build product), the next run's check refuses the clone; remove the folder and run `coperceive model clone --run` again. The run's `plugin.log` has one line that says where the code came from, for example `code: v2xvit imported from <folder>/v2xvit, inside the code folder <folder> ...`, and `run.json` records both options under `provenance.options`.
+Any refusal stops the run before it processes a frame; the check and the first location check come before the model is built. The plugin writes nothing into the clone. If the repository's own code writes files into its folder while it runs (a cache next to its sources, a log, a build product), the next run's check refuses the clone; remove the folder and run `coperceive model clone --run` again. The run's `plugin.log` has one line that says where the code came from, for example `code: v2xvit imported from <folder>/v2xvit, inside the code folder <folder> ...`, and `run.json` records both options under `provenance.options`.
 
 What the run needs:
 
