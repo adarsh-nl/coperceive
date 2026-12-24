@@ -2083,7 +2083,7 @@ export default function Viewer({
       setCameraId(camera);
     }
     if (colorBy !== undefined) setAppearance((current) => ({ ...current, colorBy }));
-  }, []);
+  }, [setViewpoint]);
   // Select the run, output and compared run of the wanted place once the runs of its scene
   // are known (an empty or unreadable list answers too), before the default run is painted.
   useLayoutEffect(() => {
