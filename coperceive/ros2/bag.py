@@ -46,7 +46,9 @@ _SELECT_MESSAGES = (
     "CASE WHEN typeof(data) = 'blob' AND length(data) <= ? THEN data END "
     "FROM messages WHERE topic_id IN ({marks}) ORDER BY id"
 )
-_COUNT_MESSAGES = "SELECT topic_id, COUNT(*) FROM messages GROUP BY topic_id"
+# Counted in Python, not by GROUP BY: a plain scan in table order needs no temporary
+# structure in SQLite, and the tally keeps one entry per row of the topics table at most.
+_TOPIC_IDS = "SELECT topic_id FROM messages"
 
 
 class BagError(ValueError):
@@ -81,20 +83,28 @@ class Bag:
             if name in found and found[name].type != declared_type:
                 raise BagError(
                     f"metadata.yaml gives topic {name!a} the type {_shown(declared_type)}, the "
-                    f"database says {found[name].type!a}. They do not belong together: "
-                    "check the folder, or give the .db3 file from another copy."
+                    f"database says {found[name].type!a}. They do not belong together: use "
+                    "the recording's original copy, or copy the .db3 file into a folder "
+                    "without metadata.yaml and give the copy."
                 )
         return found
 
     def message_counts(self) -> dict[str, int]:
-        """Messages per topic name, counted by the database: no message is fetched."""
-        counts: dict[str, int] = {}
+        """Messages per topic name. Only each message's topic id is fetched, and only the ids
+        of the topics table are counted: a message with any other topic id is not."""
         with closing(connect(self.file)) as connection:
             names = dict(_topic_rows(connection, self.file))
-            for key, number in _run(connection, self.file, _COUNT_MESSAGES):
-                topic = names.get(key) if isinstance(key, int) else None
-                if topic is not None and isinstance(number, int):
-                    counts[topic.name] = counts.get(topic.name, 0) + number
+            tally = dict.fromkeys(names, 0)
+            try:
+                for (key,) in connection.execute(_TOPIC_IDS):
+                    if isinstance(key, int) and key in tally:
+                        tally[key] += 1
+            except sqlite3.Error as exc:
+                raise BagError(_unreadable(self.file, exc)) from None
+        counts: dict[str, int] = {}
+        for key, number in tally.items():
+            if number:
+                counts[names[key].name] = counts.get(names[key].name, 0) + number
         return counts
 
     def messages(self, names: Collection[str]) -> Iterator[Record]:
@@ -118,18 +128,27 @@ class Bag:
 
 
 def open_bag(path: Path) -> Bag:
-    """The recording at ``path``: a rosbag2 folder with one ``.db3`` file, or that file."""
+    """The recording at ``path``: a rosbag2 folder with one ``.db3`` file, or that file.
+
+    A ``metadata.yaml`` beside the file is read either way: it says how the recording is
+    stored and compressed and which type each topic has. Its list of files is used, and
+    checked, only for a folder: when the user names the file, that file is the one read.
+    """
     if path.is_dir():
         folder: Path | None = path
+        given_file = False
     elif path.is_file():
         folder = path.parent if (path.parent / "metadata.yaml").is_file() else None
+        given_file = True
     else:
         raise BagError(f"{path} does not exist. Give a rosbag2 folder or one .db3 file.")
     declared: tuple[tuple[str, str], ...] = ()
     listed: list[str] = []
     if folder is not None and (folder / "metadata.yaml").is_file():
-        declared, listed = _metadata(folder / "metadata.yaml")
-    if path.is_file():
+        declared, entries = _metadata(folder / "metadata.yaml", given_file)
+        if not given_file:
+            listed = _file_names(folder / "metadata.yaml", entries)
+    if given_file:
         files = [path]
     elif listed:
         files = [path / name for name in listed]
@@ -146,8 +165,11 @@ def open_bag(path: Path) -> Bag:
     return Bag(files[0], folder, declared)
 
 
-def _metadata(path: Path) -> tuple[tuple[tuple[str, str], ...], list[str]]:
-    """Declared (topic, type) rows and the listed file names of one ``metadata.yaml``."""
+def _metadata(path: Path, given_file: bool) -> tuple[tuple[tuple[str, str], ...], list[object]]:
+    """Declared (topic, type) rows and the unchecked file list of one ``metadata.yaml``.
+
+    ``given_file``: the user named the ``.db3`` file beside it, not the folder, which
+    changes what a refusal advises."""
     import yaml
 
     loaded: object = None
@@ -163,10 +185,18 @@ def _metadata(path: Path) -> tuple[tuple[tuple[str, str], ...], list[str]]:
     except Exception as exc:  # on a tagged value the loader also raises IndexError, KeyError, ...
         refused = f"is not readable YAML ({type(exc).__name__})"
     if refused is not None:
-        raise BagError(
-            f"{path} {refused}. Give the .db3 file itself from a folder without "
-            "metadata.yaml, or restore the file as the recorder wrote it."
-        )
+        if given_file:
+            advice = (
+                "It is read because it lies beside the .db3 file. Copy the .db3 file into a "
+                "folder without metadata.yaml and give the copy, or restore metadata.yaml as "
+                "the recorder wrote it."
+            )
+        else:
+            advice = (
+                "Give the .db3 file itself from a folder without metadata.yaml, or restore "
+                "the file as the recorder wrote it."
+            )
+        raise BagError(f"{path} {refused}. {advice}")
     info = _mapping(_mapping(loaded).get("rosbag2_bagfile_information"))
     storage = info.get("storage_identifier")
     if storage != "sqlite3":
@@ -182,8 +212,14 @@ def _metadata(path: Path) -> tuple[tuple[tuple[str, str], ...], list[str]]:
         name, kind = topic.get("name"), topic.get("type")
         if isinstance(name, str) and isinstance(kind, str):
             declared.append((name, kind))
+    return tuple(declared), _sequence(info.get("relative_file_paths"))
+
+
+def _file_names(path: Path, entries: list[object]) -> list[str]:
+    """The file names ``metadata.yaml`` lists, each a plain name inside its folder. Read only
+    when the folder is given, so giving the ``.db3`` file itself passes over this list."""
     names: list[str] = []
-    for item in _sequence(info.get("relative_file_paths")):
+    for item in entries:
         plain = item if isinstance(item, str) and item.isprintable() else ""
         if Path(plain).name != plain or plain in ("", "..") or len(plain) > MAX_NAME_CHARS:
             raise BagError(
@@ -191,7 +227,7 @@ def _metadata(path: Path) -> tuple[tuple[tuple[str, str], ...], list[str]]:
                 "the recording's folder. Give the .db3 file itself instead of the folder."
             )
         names.append(plain)
-    return tuple(declared), names
+    return names
 
 
 def _not_plain(text: str) -> str | None:
@@ -261,7 +297,7 @@ def connect(file: Path) -> sqlite3.Connection:
         raise BagError(_unreadable(file, exc)) from None
     try:
         _run(connection, file, "PRAGMA trusted_schema = OFF")
-        _run(connection, file, "PRAGMA temp_store = MEMORY")  # counting: no temporary file
+        _run(connection, file, "PRAGMA temp_store = MEMORY")  # temporary data: no file
         listing = _run(connection, file, "SELECT name FROM sqlite_master WHERE type = 'table'")
         tables = {row[0] for row in listing}
         for table, columns in _TABLES.items():
