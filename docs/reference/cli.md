@@ -12,13 +12,13 @@ There is no `coperceive import` command. A raw dataset is read with
 
 ```text
 usage: coperceive [-h] [--version]
-       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,disagreement,ros2,download,convert,validate,export,dataset}
+       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,disagreement,ros2,cluster,download,convert,validate,export,dataset}
        ...
 
 Cooperative multi-agent perception data tools.
 
 positional arguments:
-  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,disagreement,ros2,download,convert,validate,export,dataset}
+  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,disagreement,ros2,cluster,download,convert,validate,export,dataset}
     schema              Print the on-disk schema version.
     capabilities        Print what this build supports, as JSON (for the desktop app).
     bundle              Export or open a shareable result bundle.
@@ -37,6 +37,7 @@ positional arguments:
     scenes              Index a folder of prepared scenes and search it with a query.
     disagreement        Report where the agents' ground truth disagrees, per scene.
     ros2                Convert a recorded ROS 2 bag to a scene (no ROS 2 installation needed).
+    cluster             Keep the cluster's copy of coperceive at the desktop app's release.
     download            Download a dataset.
     convert             Convert a raw dataset.
     validate            Write a JSON report and a Markdown report for schema 1 scenes.
@@ -1442,6 +1443,45 @@ options:
                    See docs/guides/ros2-recordings.md.
   --out OUT  The scene folder to write; its name becomes the scene's id. It must be new or
                    empty, and outside the recording's folder.
+```
+
+## `coperceive cluster`
+
+```text
+usage: coperceive cluster [-h] {update} ...
+
+Keep the cluster's copy of coperceive at the desktop app's release.
+
+positional arguments:
+  {update}
+    update    Check a git checkout of coperceive and print, or run, the command that moves it to a
+              release.
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `coperceive cluster update`
+
+```text
+usage: coperceive cluster update [-h] --to VERSION [--checkout DIR] [--profile FILE] [--run]
+
+Run this on the cluster, in a shell on the machine that holds the checkout. It first checks the
+checkout without changing anything: it must be a git checkout with no changed or untracked files,
+on a branch or exactly at a tag, and its remote called origin must have the release tag
+v<VERSION>. Then it prints the exact command the desktop app's version warning shows: git fetch of
+the tags, git checkout of the tag, and pip install -e of the checkout with the profile's Python.
+Nothing runs without --run. The command never uses sudo, never stashes, resets or removes changes,
+and never writes the profile.
+
+options:
+  -h, --help  show this help message and exit
+  --to VERSION  The release to move to: the desktop app's version, such as 0.2.0.
+  --checkout DIR  The git checkout to update. Default: the folder that holds the coperceive
+                  running this command.
+  --profile FILE  Server profile JSON. Its environment.coperceive_command names the Python, as in
+                  the app. Default: the Python running this command.
+  --run  Run the printed command after the check passes. Without it nothing changes.
 ```
 
 ## `coperceive download`

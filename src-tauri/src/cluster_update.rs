@@ -11,9 +11,9 @@
 //! to do, and nothing runs. Nothing is stashed, reset or removed, nothing uses
 //! `sudo`, and the profile is not changed.
 //!
-//! `tests/fixtures/cluster_update/vectors.json` holds the two commands, the
-//! refusals and the reading of the check to fixed text, for the app/CLI parity
-//! of ADR 0018.
+//! The CLI's `coperceive cluster update` (`coperceive/cluster_update.py`) builds
+//! the same two commands and reads the check the same way;
+//! `tests/fixtures/cluster_update/vectors.json` holds both to the same text.
 
 use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
@@ -78,7 +78,7 @@ pub struct UpdateTarget {
 /// `update` command, refused unless the copy is an older, unversioned or
 /// unreadable git checkout with a full path, run as `<python> -m coperceive`
 /// with a Python that does not start with `-`. The last three refusals are
-/// the shared vectors' messages.
+/// worded as in the CLI.
 pub fn update_target(
     profile: &ServerProfile,
     status: &ClusterVersionStatus,
@@ -1245,10 +1245,16 @@ mod tests {
             }
         }
 
-        if Command::new("git").arg("--version").output().is_err() {
-            eprintln!("skipped: git is not installed, so no real checkout can be made");
-            return;
-        }
+        // git is required, not optional: without it this test fails with this
+        // message instead of passing without having checked anything (the
+        // machines that run the tests have git).
+        let found = Command::new("git").arg("--version").output();
+        assert!(
+            found.as_ref().is_ok_and(|out| out.status.success()),
+            "this test makes a real checkout with git, but `git --version` did not run \
+             or did not succeed ({found:?}). Install git, or put it on PATH, and run the \
+             test again."
+        );
         let name = format!("coperceive-update-check-{}", std::process::id());
         let root = std::env::temp_dir().join(name);
         let _ = std::fs::remove_dir_all(&root);

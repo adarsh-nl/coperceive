@@ -175,9 +175,9 @@ def test_capabilities_reports_where_this_copy_is_installed(
     assert install["location"] == os.path.dirname(package)
 
 
-# The folder is reported as its own bytes decoded as UTF-8, as the app reads it, whatever
-# the locale: on a cluster whose locale is ISO-8859-1, Python names the UTF-8 folder
-# "home ü" as "home Ã¼".
+# The folder is reported as its own bytes decoded as UTF-8, as the app reads it and as
+# `coperceive cluster update` reads its own folder, whatever the locale: on a cluster whose
+# locale is ISO-8859-1, Python names the UTF-8 folder "home ü" as "home Ã¼".
 
 
 def _latin1_fsencode(value: str | bytes) -> bytes:
@@ -211,6 +211,8 @@ def test_capabilities_reports_a_utf8_folder_by_its_bytes_under_a_latin1_locale(
 ) -> None:
     import json
 
+    from coperceive.cluster_update import os_text
+
     folder = "/home/u/home ü/coperceive"
     named = folder.encode("utf-8").decode("latin-1")
     assert named == "/home/u/home Ã¼/coperceive"
@@ -220,6 +222,8 @@ def test_capabilities_reports_a_utf8_folder_by_its_bytes_under_a_latin1_locale(
     assert '"location": "/home/u/home \\u00fc/coperceive"' in printed
     location = json.loads(printed)["install"]["location"]
     assert location == folder
+    # The rule `cluster update` reads its checkout folder by, so both name one folder.
+    assert location == os_text(named, "The checkout folder", "Rename it.")
 
 
 @pytest.mark.parametrize(
