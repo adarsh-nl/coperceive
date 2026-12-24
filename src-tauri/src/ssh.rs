@@ -637,8 +637,24 @@ fn stream_local(
     }
     ensure_control_dir();
     // spawn-guard: allowed (the ssh binary, not the bundled interpreter)
-    let mut child = crate::platform::create_command(bin)
-        .args(args)
+    let mut command = crate::platform::create_command(bin);
+    command.args(args);
+    run_command_streaming(command, limits, cancel, on_line)
+}
+
+/// [`run_local_streaming`] for a command the caller built, with the same
+/// limits, cancel flag and line handler. The local scene check runs the bundled
+/// Python this way (its command comes from `platform::python_command`).
+pub fn run_command_streaming(
+    mut command: std::process::Command,
+    limits: StreamLimits,
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(&str) -> bool,
+) -> Result<CommandResult, StreamError> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(StreamError::Cancelled);
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

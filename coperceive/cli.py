@@ -455,6 +455,14 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
         default=None,
         help="Shared HD-map root. Defaults to ROOT/maps when that directory holds a map.",
     )
+    validate.add_argument(
+        "--progress-json",
+        action="store_true",
+        help="Print NDJSON progress lines (coperceive-progress-1) on stdout, one JSON object "
+        "per line, in place of the plain lines: each scene as it is read, each of its six "
+        "checks as it starts, the two report paths, and last a 'result' line with the "
+        "findings. The report files are the same with or without it (for the desktop app).",
+    )
     validate.set_defaults(func=_validate)
 
     export = sub.add_parser("export", help="Export a scene to another format.")
@@ -913,46 +921,61 @@ def _scene_pack(args: argparse.Namespace) -> None:
 
 
 def _validate(args: argparse.Namespace) -> None:
+    from contextlib import nullcontext
     from pathlib import Path
 
-    from coperceive.validate import validate_root, write_report
+    from coperceive.progress_json import ProgressStream
+
+    # With --progress-json stdout carries progress lines only: "started" before the heavy
+    # imports, "loading" while they run, "working" while the scenes are read and checked,
+    # the two paths in a "written" event, and the counts and findings in the "result" line.
+    stream = ProgressStream() if args.progress_json else None
+    if stream is not None:
+        stream.started()
+    with stream.loading() if stream is not None else nullcontext():
+        from coperceive.validate import (
+            findings_document,
+            validate_root,
+            warning_count,
+            write_report,
+        )
 
     root = Path(args.root)
     if not root.is_dir():
         print(f"not a directory: {root}", file=sys.stderr)
         raise SystemExit(2)
-    report = validate_root(root, maps=None if args.maps is None else Path(args.maps))
     json_path = Path(args.json)
     markdown_path = Path(args.markdown)
-    write_report(report, json_path, markdown_path)
+    with stream.loading("working") if stream is not None else nullcontext():
+        report = validate_root(
+            root,
+            maps=None if args.maps is None else Path(args.maps),
+            progress=None if stream is None else stream.emit,
+        )
+        write_report(report, json_path, markdown_path)
     aggregate = report["aggregate"]
-    print(f"wrote {json_path}")
-    print(f"wrote {markdown_path}")
+    if stream is not None:
+        stream.emit({"event": "written", "json": str(json_path), "markdown": str(markdown_path)})
+        stream.result(findings_document(report))
+    else:
+        print(f"wrote {json_path}")
+        print(f"wrote {markdown_path}")
     if isinstance(aggregate, dict):
         values = cast(dict[object, object], aggregate)
-        warning_count = _warning_count(values)
         hard = values.get("hard_failure_count")
-        print(
-            "scenes {scenes_read} failed {scenes_failed} missing_frames {missing_frames} "
-            "warnings {warnings} hard {hard}".format(
-                scenes_read=values.get("scenes_read"),
-                scenes_failed=values.get("scenes_failed"),
-                missing_frames=values.get("missing_frames"),
-                warnings=warning_count,
-                hard=hard,
+        if stream is None:
+            print(
+                "scenes {scenes_read} failed {scenes_failed} missing_frames {missing_frames} "
+                "warnings {warnings} hard {hard}".format(
+                    scenes_read=values.get("scenes_read"),
+                    scenes_failed=values.get("scenes_failed"),
+                    missing_frames=values.get("missing_frames"),
+                    warnings=warning_count(report),
+                    hard=hard,
+                )
             )
-        )
         if args.strict and type(hard) is int and hard > 0:
             raise SystemExit(1)
-
-
-def _warning_count(aggregate: dict[object, object]) -> int:
-    total = 0
-    for key in ("speed_warnings", "acceleration_warnings", "smoothed_acceleration_warnings"):
-        value = aggregate.get(key)
-        if type(value) is int:
-            total += value
-    return total
 
 
 def _export_sequence(args: argparse.Namespace) -> None:
