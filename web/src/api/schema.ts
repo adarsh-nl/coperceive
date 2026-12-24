@@ -418,6 +418,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/scene-search/index": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Search Index
+         * @description The state of the scene index of the served folder. Changes nothing.
+         */
+        get: operations["scene_search_index_api_scene_search_index_get"];
+        put?: never;
+        /**
+         * Scene Search Build
+         * @description One time-limited step of building or updating the scene index. Ask again while
+         *     ``build.more`` is true. While a step runs, another request is answered ``building``.
+         */
+        post: operations["scene_search_build_api_scene_search_index_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scene-search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Scene Search
+         * @description The scenes and samples that match a query, from the index as it is: the document
+         *     ``coperceive scenes search --json`` prints, or the mistake in the query. A search
+         *     never builds or updates the index.
+         */
+        post: operations["scene_search_api_scene_search_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/files": {
         parameters: {
             query?: never;
@@ -1195,6 +1242,138 @@ export interface components {
             ];
             /** Visibility A */
             visibility_a: number | null;
+        };
+        /**
+         * SceneIndexBuild
+         * @description One step of a build. ``more`` is true while scenes are still to be read: ask again.
+         */
+        SceneIndexBuild: {
+            /** Indexed */
+            indexed: number;
+            /** Reused */
+            reused: number;
+            /** Removed */
+            removed: number;
+            /** Failed */
+            failed: components["schemas"]["SceneIndexFailure"][];
+            /** More */
+            more: boolean;
+        };
+        /** SceneIndexCheck */
+        SceneIndexCheck: {
+            /** Changed */
+            changed: string[];
+            /** New */
+            new: string[];
+            /** Removed */
+            removed: string[];
+        };
+        /** SceneIndexFailure */
+        SceneIndexFailure: {
+            /** Path */
+            path: string;
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * SceneIndexState
+         * @description The scene index of the served folder. ``new`` counts the scenes that are not in the
+         *     index (new, or not readable); ``detail`` says why an ``unavailable`` index cannot be
+         *     used and what to do.
+         */
+        SceneIndexState: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "missing" | "current" | "out_of_date" | "unreadable" | "unavailable" | "building";
+            /** Scenes Found */
+            scenes_found: number;
+            /** Scenes Indexed */
+            scenes_indexed: number;
+            /** Changed */
+            changed: number;
+            /** New */
+            new: number;
+            /** Removed */
+            removed: number;
+            /** Detail */
+            detail: string | null;
+        };
+        /**
+         * SceneQueryError
+         * @description A mistake in the query. ``position`` is the 0-based offset of the problem and
+         *     ``pointer`` the query with a caret under it, as the command prints it.
+         */
+        SceneQueryError: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+            /** Position */
+            position: number;
+            /** Pointer */
+            pointer: string;
+        };
+        /**
+         * SceneSearchAnswer
+         * @description ``index`` always; ``build`` after a build step; ``result`` and ``notes`` after a
+         *     search, or ``error`` when the query is wrong.
+         */
+        SceneSearchAnswer: {
+            index: components["schemas"]["SceneIndexState"];
+            build: components["schemas"]["SceneIndexBuild"] | null;
+            result: components["schemas"]["SceneSearchResult"] | null;
+            /** Notes */
+            notes: string[];
+            error: components["schemas"]["SceneQueryError"] | null;
+        };
+        /** SceneSearchHit */
+        SceneSearchHit: {
+            /** Scene Id */
+            scene_id: string;
+            /** Path */
+            path: string;
+            /** Time Us */
+            time_us: number | null;
+            /** Sample Index */
+            sample_index: number | null;
+            /** Samples Matched */
+            samples_matched: number | null;
+            /** Times Us */
+            times_us: number[] | null;
+        };
+        /**
+         * SceneSearchRequest
+         * @description A query in the scene query language (docs/guides/search-scenes.md). The parser
+         *     enforces its limits: 2,000 characters and 24 nested levels.
+         */
+        SceneSearchRequest: {
+            /** Query */
+            query: string;
+        };
+        /**
+         * SceneSearchResult
+         * @description The document that ``coperceive scenes search --json`` prints.
+         */
+        SceneSearchResult: {
+            /** Format */
+            format: string;
+            /** Format Version */
+            format_version: number;
+            /** Query */
+            query: string;
+            /** Scenes Searched */
+            scenes_searched: number;
+            /** Hits */
+            hits: components["schemas"]["SceneSearchHit"][];
+            /** No Value */
+            no_value: {
+                [key: string]: number;
+            };
+            /** Unknown Classes */
+            unknown_classes: string[];
+            index_check: components["schemas"]["SceneIndexCheck"] | null;
         };
         /** SequenceRequest */
         SequenceRequest: {
@@ -2047,6 +2226,79 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_search_index_api_scene_search_index_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SceneSearchAnswer"];
+                };
+            };
+        };
+    };
+    scene_search_build_api_scene_search_index_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SceneSearchAnswer"];
+                };
+            };
+        };
+    };
+    scene_search_api_scene_search_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SceneSearchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SceneSearchAnswer"];
                 };
             };
             /** @description Validation Error */

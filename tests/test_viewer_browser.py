@@ -4008,6 +4008,122 @@ def test_a_scene_switch_while_the_disagreement_answer_is_on_its_way_shows_the_ne
     assert page.locator(".marker-disagree").count() == 0  # no scored sample in that scene
 
 
+@pytest.fixture
+def search_viewer_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """A server of its own on its own copy of the scenes, for each test that uses it: the
+    scene-search build route writes an index file into the served folder, which the other
+    tests of this file must not find in the folder they share, and a test that starts from
+    "no index yet" must be able to run again."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    scenes, maps, predictions = _write_roots(tmp_path_factory.mktemp("search"))
+    app = create_app(root=scenes, token=None, maps=maps, predictions=predictions, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-search-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def test_the_library_search_box_builds_the_index_and_opens_a_hit_at_its_time(
+    browser: Browser, search_viewer_url: str
+) -> None:
+    """Scene search in the Library of a served page, by keyboard and in the dark theme: a
+    search without an index builds nothing and says so, Build index builds it and runs the
+    search again, and Enter on the hit opens that scene in the viewer at the first matching
+    sample."""
+    # The box's accessibility check is part of this test: without axe-core the test says so
+    # (and fails where the browser tests are required) instead of passing without the check.
+    axe_file = (
+        Path(__file__).resolve().parents[1] / "web" / "node_modules" / "axe-core" / "axe.min.js"
+    )
+    if not axe_file.is_file():
+        _unavailable(f"no axe-core at {axe_file}: run npm ci in web/")
+    page = browser.new_page(viewport={"width": 1400, "height": 900}, color_scheme="dark")
+    session = _Session(page, search_viewer_url)
+    query = "sample.boxes[car] >= 1 and sample.time >= 2s"
+    scenes = 2 + len(FILLER_SCENES)
+    state = "fetch('api/scene-search/index').then((reply) => reply.json())"
+    section = page.locator(".c-scene-search")
+    try:
+        page.goto(f"{search_viewer_url}/#/connect", wait_until="networkidle")
+        box = page.get_by_role("textbox", name="Search scenes")
+        box.wait_for(state="visible", timeout=10000)
+        # A query is a formal text: no correction or capitals from the platform.
+        assert box.get_attribute("autocorrect") == "off"
+        assert box.get_attribute("autocapitalize") == "off"
+        section.get_by_text("The scene index has not been built yet.").wait_for(timeout=10000)
+        box.focus()
+        page.keyboard.type(query)
+        page.keyboard.press("Enter")
+        section.get_by_text("Nothing was searched, because the scene index").wait_for(timeout=10000)
+        before = cast(dict[str, dict[str, object]], page.evaluate(state))["index"]
+        found = (before["state"], before["scenes_found"], before["scenes_indexed"])
+        assert found == ("missing", scenes, 0), "a search never builds the index"
+
+        build = section.get_by_role("button", name="Build index")
+        build.focus()
+        page.keyboard.press("Enter")
+        section.get_by_text(f"1 of {scenes} scenes matches.").wait_for(timeout=30000)
+        after = cast(dict[str, dict[str, object]], page.evaluate(state))["index"]
+        assert (after["state"], after["scenes_indexed"]) == ("current", scenes)
+        assert section.get_by_role("button", name="Build index").count() == 0
+        hit = section.locator(".c-scene-hits button")
+        assert hit.count() == 1
+        words = hit.inner_text()
+        for part in (SCENE_BARE, "10 matching samples", "First match at sample 20, 2000000 µs"):
+            assert part in words, words
+
+        # The build left the keyboard in the box: Search, the guide link, then the hit.
+        in_box = "document.activeElement === document.querySelector('.c-scene-search-input')"
+        assert page.evaluate(in_box), "the keyboard is in the box"
+        for _ in range(3):
+            page.keyboard.press("Tab")
+        focused = cast(
+            dict[str, str],
+            page.evaluate(
+                """() => {
+                    const style = getComputedStyle(document.activeElement);
+                    return {name: document.activeElement.className, outline: style.outlineStyle,
+                            width: style.outlineWidth};
+                }"""
+            ),
+        )
+        assert focused["name"] == "c-scene-hit", focused
+        assert focused["outline"] != "none" and focused["width"] != "0px", focused
+
+        page.evaluate(axe_file.read_text(encoding="utf-8"))
+        results = page.evaluate(
+            """axe.run(document.querySelector('.c-scene-search'), {
+                runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']}
+            })"""
+        )
+        serious = [
+            item
+            for item in results.get("violations", [])
+            if item.get("impact") in ("serious", "critical")
+        ]
+        assert serious == [], f"search box axe violations in the dark theme: {serious}"
+
+        page.keyboard.press("Enter")
+        session.wait_status(f"{SCENE_BARE} at 2000000 µs")
+        assert session.slider("aria-valuenow") == 20
+        session.wait_for(
+            lambda: _hash(page).startswith(f"#/viewer?scene={SCENE_BARE}&time_us=2000000"),
+            "the address to name the scene and the time of the hit",
+        )
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
 LINK_PREFIX = "coperceive://open?"
 LINK_HINT = "A coperceive:// link opens the desktop app at this scene, sample and run."
 
