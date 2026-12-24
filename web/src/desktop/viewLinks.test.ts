@@ -38,7 +38,9 @@ const {
   LINK_REFUSED,
   LINK_WAITING,
   SCENE_MISSING,
+  linkNeedsLibrary,
   resolveViewLink,
+  routeForViewLinkEvent,
   sceneAmbiguous,
   shownSceneId,
   takeViewLinkOutcome,
@@ -607,15 +609,19 @@ test("the window asks the shell with the command and the event the shell declare
   const shellSource = repoFile("src-tauri/src/main.rs");
   assert.match(shellSource, /#\[tauri::command\]\nfn take_view_link\(/);
   assert.match(shellSource, /\n {12}take_view_link,\n/, "the command is in the app's handler list");
-  assert.match(shellSource, /app\.emit_to\("main", "view-link", \(\)\)/);
+  assert.match(shellSource, /app\.emit_to\("main", "view-link", kind\)/);
   // The shell answers with the two fields this window reads.
   const reader = repoFile("src-tauri/src/view_link.rs");
   assert.match(reader, /pub struct Taken \{\n {4}pub delivery: Delivery,\n {4}pub scene_open: bool,\n\}/);
   const web = repoFile("web/src/desktop/local.ts");
   assert.match(web, /listen\("view-link", /);
   // While the main window shows its own viewer the Library shell is not on screen: the
-  // app's top level brings it back for the event, and the shell takes the link on mount.
-  assert.match(repoFile("web/src/App.tsx"), /listen\("view-link", \(\) => \{\n\s+window\.location\.hash = "#\/connect";/);
+  // app's top level brings it back for a link that was read, and the shell takes the link
+  // on mount. A refused link is said below the viewer (the next test).
+  assert.match(
+    repoFile("web/src/App.tsx"),
+    /listen\("view-link", \(event\) => \{\n\s+routeForViewLinkEvent\(event\.payload, window\.location\);\n\s+\}\);/,
+  );
   // The Library tells the notice when it is at work and when something in it is half done.
   assert.match(
     repoFile("web/src/desktop/ConnectScreen.tsx"),
@@ -646,4 +652,80 @@ test("no page listens for the link plugin's own event or loads its JavaScript AP
   walk(new URL("../", import.meta.url));
   assert.ok(files > 100, `only ${files} files were read under web/src`);
   assert.deepEqual(found, []);
+});
+
+test("a refused link neither brings the main window forward nor changes its page", async () => {
+  // The shell shows, unminimises and focuses the main window only for a link it read, and
+  // tells the window nothing but the kind of delivery.
+  const shell = repoFile("src-tauri/src/main.rs");
+  const start = shell.indexOf("fn receive_view_links(");
+  const body = shell.slice(start, shell.indexOf("\n}\n", start));
+  assert.ok(start > 0 && body.length > 0);
+  assert.match(body, /let forward = delivery\.brings_main_window_forward\(\);\n\s+let kind = delivery\.kind\(\);/);
+  assert.match(
+    body,
+    /\n {8}if forward \{\n {12}let _ = main\.unminimize\(\);\n {12}let _ = main\.show\(\);\n {12}let _ = main\.set_focus\(\);\n {8}\}\n {8}let _ = app\.emit_to\("main", "view-link", kind\);\n/,
+  );
+  for (const call of ["unminimize()", "show()", "set_focus()"]) {
+    assert.equal(body.split(call).length, 2, `${call} once, inside the check`);
+  }
+  // The top level goes to the Library for a link that was read, and for nothing else.
+  assert.equal(linkNeedsLibrary("open"), true);
+  for (const kind of ["refused", "Open", "", null, undefined, { kind: "open" }, ["open"], 1]) {
+    assert.equal(linkNeedsLibrary(kind), false, JSON.stringify(kind));
+  }
+  // What the top level's listener does with each payload (App.tsx calls this handler).
+  const viewerPage = "#/viewer?scene=demo-junction&time_us=0";
+  for (const kind of ["open", "refused", "Open", "", null, undefined, { kind: "open" }, ["open"], 1]) {
+    const page = { hash: viewerPage };
+    routeForViewLinkEvent(kind, page);
+    assert.equal(page.hash, kind === "open" ? "#/connect" : viewerPage, JSON.stringify(kind));
+  }
+  const shown = window.location.hash;
+  routeForViewLinkEvent("refused", window.location);
+  assert.equal(window.location.hash, shown, "a refused link leaves the window's own page");
+  const app = repoFile("web/src/App.tsx");
+  assert.match(app, /\{isTauri && !isViewerWindow\(\) \? <ViewLinkNotice working=\{false\} \/> : null\}/);
+
+  // That notice, on the main window's own viewer, has no Library: it says why a link was
+  // refused where the window is, and leaves a link that was read waiting for the Library.
+  const source = fakeSource([taken({ kind: "refused" })]);
+  const inbox = viewLinkInbox(source);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const before = window.location.hash;
+  await act(async () => {
+    root.render(React.createElement(ViewLinkNotice, { inbox, working: false }));
+  });
+  await settle();
+  assert.equal(words(host), LINK_REFUSED);
+  assert.equal(openButton(host), undefined);
+  assert.equal(window.location.hash, before, "the page stays");
+  await deliver(source, taken(open("scene=demo-junction&time_us=0")));
+  assert.equal(notice(host), null, "a link that was read is not shown here");
+  assert.deepEqual(inbox.current(), {
+    open: { path: "/home/<you>/library/demo/demo-junction", location: { timeUs: 0 } },
+    scene: "demo-junction",
+    ask: false,
+  });
+  await act(async () => root.unmount());
+  host.remove();
+  // The Library, once it is on screen, opens it.
+  const library = await mount(inbox);
+  assert.deepEqual(library.opened, [{ path: "/home/<you>/library/demo/demo-junction", location: { timeUs: 0 } }]);
+  await library.unmount();
+});
+
+test("a link's viewpoint, colouring and camera travel with its place to the new viewer window", () => {
+  const query = "scene=demo-junction&time_us=0&viewpoint=camera&color_by=class&camera=vehicle%2Fcam_front";
+  const outcome = resolveViewLink(open(query), LIBRARY);
+  const location = { timeUs: 0, viewpoint: "camera", colorBy: "class", camera: "vehicle/cam_front" };
+  assert.deepEqual(outcome, { open: { path: DEMO.path, location }, scene: "demo-junction", ask: false });
+  // The query `start_local` puts into the viewer window's address, which applies it.
+  assert.equal(formatViewLocation(location as ViewLocation), "time_us=0&viewpoint=camera&color_by=class&camera=vehicle%2Fcam_front");
+  // A camera without the Camera viewpoint, or a viewpoint off the list, refuses the link.
+  for (const bad of ["scene=demo-junction&camera=vehicle%2Fcam_front", "scene=demo-junction&viewpoint=birdseye"]) {
+    assert.deepEqual(resolveViewLink(open(bad), LIBRARY), { message: LINK_REFUSED }, bad);
+  }
 });

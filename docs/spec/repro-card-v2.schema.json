@@ -147,9 +147,9 @@
       }
     },
     "run": {
-      "description": "What happened. Built field by field from the run's files; a compute node's name is never copied. timings holds the five timings coperceive names, in seconds; a timing a plugin reports under another name is left out.",
+      "description": "What happened. Built field by field from the run's files; a compute node's name is never copied. timings holds the five timings coperceive names, in seconds; a timing a plugin reports under another name is left out. loaded_model is the model the plugin says it loaded from the checkpoint, or null when it did not say.",
       "type": "object", "additionalProperties": false,
-      "required": ["run_id", "status", "started_utc", "ended_utc", "scheduler", "hardware", "code", "counts", "timings", "outputs", "eval_noise", "trained_with_noise"],
+      "required": ["run_id", "status", "started_utc", "ended_utc", "scheduler", "hardware", "code", "counts", "timings", "outputs", "eval_noise", "trained_with_noise", "loaded_model"],
       "properties": {
         "run_id": {"$ref": "#/$defs/name"}, "status": {"enum": ["complete", "partial", "failed"]},
         "started_utc": {"$ref": "#/$defs/utc_or_null"}, "ended_utc": {"$ref": "#/$defs/utc_or_null"},
@@ -172,7 +172,8 @@
           "properties": {"boxes": {"type": ["array", "null"], "items": {"type": "object", "additionalProperties": false, "required": ["scene_id", "sha256", "rows"],
             "properties": {"scene_id": {"$ref": "#/$defs/name"}, "sha256": {"$ref": "#/$defs/sha256"}, "rows": {"$ref": "#/$defs/count"}}}}}},
         "eval_noise": {"$ref": "#/$defs/label_or_null"},
-        "trained_with_noise": {"type": ["array", "null"], "items": {"$ref": "#/$defs/row"}}
+        "trained_with_noise": {"type": ["array", "null"], "items": {"$ref": "#/$defs/row"}},
+        "loaded_model": {"$ref": "#/$defs/label_or_null"}
       }
     },
     "job": {
@@ -200,6 +201,7 @@
           "properties": {
             "evaluate": {"type": "boolean"}, "cache": {"type": "boolean"}, "hash_inputs": {"type": "boolean"},
             "auto_dependencies": {"type": "boolean"}, "force": {"type": "boolean"}, "eval_protocol": {"enum": ["default", "legacy", null]},
+            "eval_preset": {"$ref": "#/$defs/name"},
             "frame_timeout_s": {"$ref": "#/$defs/seconds_or_null"}, "run_timeout_s": {"$ref": "#/$defs/seconds_or_null"}}},
         "perturbation": {"$ref": "#/$defs/label_or_null"},
         "slurm": {

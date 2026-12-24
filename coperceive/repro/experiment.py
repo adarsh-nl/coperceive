@@ -230,6 +230,8 @@ class RunRecord:
     outputs: Outputs
     eval_noise: str | None
     trained_with_noise: tuple[Row, ...] | None
+    # What the plugin says it loaded from the checkpoint; the model key alone does not say.
+    loaded_model: str | None
 
     def problems(self) -> list[str]:
         return validate_run(_encode(self))
@@ -264,6 +266,10 @@ class JobOption:
 
 @dataclass(frozen=True)
 class Flags:
+    """The job's flags. ``eval_preset`` is the evaluation preset of ``--eval-preset``; it is
+    absent from the JSON when none was given, so a job spec written before it existed keeps
+    its JSON and every id that hashes it."""
+
     evaluate: bool
     eval_protocol: str | None
     cache: bool
@@ -272,6 +278,7 @@ class Flags:
     force: bool
     frame_timeout_s: float | None
     run_timeout_s: float | None
+    eval_preset: str | None = field(default=None, metadata={OMIT_NONE: True})
 
 
 @dataclass(frozen=True)

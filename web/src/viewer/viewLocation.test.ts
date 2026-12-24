@@ -11,18 +11,25 @@ import test from "node:test";
 import type { RunInfo } from "./predictionTypes.ts";
 import { nearestSampleIndex } from "./sceneNav.ts";
 import {
+  COLOR_BY_VALUES,
+  VIEWPOINT_IDS,
+  VIEWPOINT_LABELS,
   VIEW_LOCATION_EVENT,
   awaitedSceneNote,
   chooseRuns,
+  chooseView,
   cleanViewLocation,
   formatViewLocation,
   goToViewLocation,
+  isCameraKey,
   isOutputKey,
   isRunId,
   isSceneId,
   landInScene,
   parseViewLocation,
   replaceViewLocationHash,
+  splitView,
+  type SceneViews,
 } from "./viewLocation.ts";
 
 type IdRow = { value: string; link_scene: boolean; link_run: boolean };
@@ -447,4 +454,100 @@ test("a hash someone else has just set is never written over: its hashchange app
     assert.equal(fake.location.hash, "#/viewer?scene=a");
     assert.deepEqual(log, ['replace {"kept":true} #/viewer?scene=a']);
   });
+});
+
+test("a place also names its viewpoint, box colouring and the camera of the Camera viewpoint", () => {
+  const hash = `${FULL}&viewpoint=camera&color_by=class&camera=vehicle%2Fcam_front`;
+  assert.deepEqual(parseViewLocation(hash), {
+    scene: "Town03-000",
+    timeUs: 200_000,
+    predictions: "run-a",
+    output: "vehicle|fused",
+    compare: "run-b",
+    viewpoint: "camera",
+    colorBy: "class",
+    camera: "vehicle/cam_front",
+  });
+  assert.equal(formatViewLocation(parseViewLocation(hash)), hash.slice("#/viewer?".length));
+  // The address is lenient: values off their lists are dropped and the rest is kept.
+  assert.deepEqual(parseViewLocation("#/viewer?scene=a&viewpoint=birdseye&color_by=type"), { scene: "a" });
+  assert.deepEqual(parseViewLocation("#/viewer?viewpoint=Orbit&color_by=AGENT&time_us=5"), { timeUs: 5 });
+  assert.deepEqual(parseViewLocation("#/viewer?viewpoint=bird&viewpoint=chase&color_by=seen"), { colorBy: "seen" });
+  assert.deepEqual(parseViewLocation("#/viewer?viewpoint=%62ird"), { viewpoint: "bird" });
+  // A camera is part of a place only with the Camera viewpoint, and only as agent/sensor.
+  assert.deepEqual(parseViewLocation("#/viewer?camera=vehicle%2Fcam_front"), {});
+  assert.deepEqual(parseViewLocation("#/viewer?viewpoint=orbit&camera=vehicle%2Fcam_front"), { viewpoint: "orbit" });
+  assert.deepEqual(parseViewLocation("#/viewer?viewpoint=camera&camera=cam_front"), { viewpoint: "camera" });
+  assert.deepEqual(parseViewLocation("#/viewer?viewpoint=camera&camera=-rf/--help"), {
+    viewpoint: "camera",
+    camera: "-rf/--help",
+  });
+  assert.equal(formatViewLocation({ viewpoint: "orbit", camera: "vehicle/cam_front" }), "viewpoint=orbit");
+  assert.equal(formatViewLocation({ scene: "a", colorBy: "seen", viewpoint: "drone" }), "scene=a&viewpoint=drone&color_by=seen");
+  assert.equal(
+    formatViewLocation({ viewpoint: "camera", camera: "车/前 1" }),
+    "viewpoint=camera&camera=%E8%BD%A6%2F%E5%89%8D%201",
+  );
+  const untyped = { viewpoint: "sky", colorBy: 3, camera: "a/b" } as unknown;
+  assert.deepEqual(cleanViewLocation(untyped as Parameters<typeof cleanViewLocation>[0]), {});
+  // The lists are the toolbar's.
+  assert.deepEqual([...VIEWPOINT_IDS], ["orbit", "bird", "chase", "drone", "camera"]);
+  assert.deepEqual([...COLOR_BY_VALUES], ["agent", "class", "seen"]);
+  assert.deepEqual(VIEWPOINT_IDS.map((id) => VIEWPOINT_LABELS[id]), ["Orbit", "Bird's-eye", "Chase", "Drone", "Camera"]);
+});
+
+test("a camera key is agent_id/sensor_id, as the viewer builds it", () => {
+  for (const key of ["vehicle/cam_front", "a/b", "cav/1/front", "车/前", "-/-", "a|b/c d"]) {
+    assert.equal(isCameraKey(key), true, key);
+  }
+  for (const key of ["", "/", "front", "/front", "vehicle/", "vehicle/fr\nont", "a\u0000/b", `${"a".repeat(256)}/${"b".repeat(255)}`]) {
+    assert.equal(isCameraKey(key), false, JSON.stringify(key));
+  }
+  assert.equal(isCameraKey(`${"a".repeat(255)}/${"b".repeat(255)}`), true);
+});
+
+const VIEWS: SceneViews = {
+  viewpoints: new Set(["orbit", "bird", "chase", "camera"]),
+  cameras: ["vehicle/cam_front", "vehicle/cam_rear"],
+  seenBy: false,
+};
+
+test("choosing a view takes what the scene has and says what it lacks; the viewer keeps its own for that", () => {
+  assert.deepEqual(chooseView({}, VIEWS), { notes: [] });
+  assert.deepEqual(chooseView({ viewpoint: "bird", colorBy: "class" }, VIEWS), { viewpoint: "bird", colorBy: "class", notes: [] });
+  assert.deepEqual(chooseView({ viewpoint: "camera", camera: "vehicle/cam_rear" }, VIEWS), {
+    viewpoint: "camera",
+    camera: "vehicle/cam_rear",
+    notes: [],
+  });
+  assert.deepEqual(chooseView({ viewpoint: "drone", colorBy: "seen" }, VIEWS), {
+    notes: [
+      "This scene has no Drone viewpoint, so the viewer keeps its own.",
+      "This scene has no Seen by data, so the boxes keep the viewer's colouring.",
+    ],
+  });
+  assert.deepEqual(chooseView({ viewpoint: "camera", camera: "uav/down" }, VIEWS), {
+    viewpoint: "camera",
+    notes: ["This scene does not have the camera that was asked for, so the Camera viewpoint shows the camera chosen in the viewer."],
+  });
+  // Without cameras there is no Camera viewpoint, and then nothing to say about its camera.
+  const noCameras: SceneViews = { viewpoints: new Set(["orbit", "bird"]), cameras: [], seenBy: true };
+  assert.deepEqual(chooseView({ viewpoint: "camera", camera: "vehicle/cam_front", colorBy: "seen" }, noCameras), {
+    colorBy: "seen",
+    notes: ["This scene has no Camera viewpoint, so the viewer keeps its own."],
+  });
+  // A camera without the Camera viewpoint chooses nothing.
+  assert.deepEqual(chooseView({ camera: "vehicle/cam_front" }, VIEWS), { notes: [] });
+});
+
+test("a place splits into its view and the rest, which the samples and the run list decide", () => {
+  const place = parseViewLocation(`${FULL}&viewpoint=camera&color_by=agent&camera=vehicle%2Fcam_front`);
+  assert.deepEqual(splitView(place), {
+    view: { viewpoint: "camera", colorBy: "agent", camera: "vehicle/cam_front" },
+    rest: parseViewLocation(FULL),
+  });
+  assert.deepEqual(splitView({ scene: "a" }), { view: {}, rest: { scene: "a" } });
+  // Landing on a sample leaves the view in the rest, for the caller to split off.
+  const landing = landInScene({ scene: "a", timeUs: 5, viewpoint: "bird" }, "a", [0, 5]);
+  assert.deepEqual(landing.rest, { scene: "a", viewpoint: "bird" });
 });

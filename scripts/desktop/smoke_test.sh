@@ -37,11 +37,21 @@ APP_BUNDLE="$(cd "${APP_BUNDLE}" && pwd -P)"
 echo "App bundle: ${APP_BUNDLE}"
 
 # Shared links: macOS starts this app for coperceive:// links only when the bundle's
-# Info.plist declares the scheme (docs/guides/links.md). Every built bundle has an
-# Info.plist and every Mac has plutil; the stand-in bundles of the script's own tests
-# (tests/test_script_port_reports.py) have neither, and there is nothing to check in them.
+# Info.plist declares the scheme (docs/guides/links.md). A real app bundle has its program
+# in Contents/MacOS, and then the check must run: a bundle without Info.plist, or a Mac
+# without plutil, fails here. Only the stand-in bundles of the script's own tests
+# (tests/test_script_port_reports.py), which have neither Contents/MacOS nor Info.plist,
+# skip it.
 INFO_PLIST="${APP_BUNDLE}/Contents/Info.plist"
-if [ -f "${INFO_PLIST}" ] && [ -x /usr/bin/plutil ]; then
+if [ -d "${APP_BUNDLE}/Contents/MacOS" ] || [ -e "${INFO_PLIST}" ]; then
+    if [ ! -f "${INFO_PLIST}" ]; then
+        echo "Error: ${APP_BUNDLE} is an app bundle without Contents/Info.plist, so macOS cannot open coperceive:// links with it. Rebuild the bundle with the Tauri bundler." >&2
+        exit 3
+    fi
+    if [ ! -x /usr/bin/plutil ]; then
+        echo "Error: /usr/bin/plutil is missing, so the coperceive:// URL scheme in ${INFO_PLIST} cannot be checked. Run this script on macOS." >&2
+        exit 3
+    fi
     URL_TYPES="$(/usr/bin/plutil -extract CFBundleURLTypes json -o - "${INFO_PLIST}" 2>/dev/null || true)"
     case "${URL_TYPES}" in
         *'"coperceive"'*)
@@ -53,7 +63,7 @@ if [ -f "${INFO_PLIST}" ] && [ -x /usr/bin/plutil ]; then
             ;;
     esac
 else
-    echo "No Info.plist or no plutil: the coperceive:// URL scheme was not checked"
+    echo "Not an app bundle (no Contents/MacOS and no Info.plist): the coperceive:// URL scheme was not checked"
 fi
 
 # Find bundled python inside the packaged .app bundle only

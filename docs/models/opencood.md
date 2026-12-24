@@ -664,11 +664,24 @@ coperceive model run opencood \
 `opencood.tools.train` of the installation in the plugin's interpreter, run as that
 installation's command line runs it. The plugin copies nothing from OpenCOOD; its licence
 ([Licence](#licence)) covers your training as it covers your evaluation. The steps and
-options are on [Train a model](../guides/train-a-model.md). **None of this has been run on a
-cluster from this repository yet**: what the plugin relies on was read from an OpenCOOD
-installation at commit `31ba160`, the one the [registered models](#registered-models) were
-checked against, and the list is in the design note
+options are on [Train a model](../guides/train-a-model.md). What the plugin relies on was
+read from an OpenCOOD installation at commit `31ba160`, the one the
+[registered models](#registered-models) were checked against; the list is in the design note
 (`docs/design/v02-a4-training-runs.md` in the repository).
+
+**What one short cluster run confirmed.** One Slurm job trained one epoch of the F-Cooper
+LiDAR model on a small OPV2V split, a second job resumed it for one more epoch, and the
+result was evaluated with `model run`. It confirmed that the training module reads
+`config.yaml` from the run folder it is given as its model directory (the run stopped after
+the epochs that copy asked for, not those of the file it came from) and writes its checkpoints
+there as `net_epoch<N>.pth` after epoch N; that a resume continues from the checkpoint in
+the folder (there was one, so the choice among several was not exercised); that with the
+distributed-mode variables removed the module trains without distributed mode inside a Slurm
+job; and that its progress text reaches `train.log`. It did not record the commit of the
+installation it used, gave no override, kept `save_freq` and `eval_freq` at 1, had no
+`latest.pth` or other `*epoch*.pth` file in the folder, and its log does not show the number
+of data-loader workers, so the rules for those still rest on reading the code only. Two
+short epochs say nothing about how well a model trains; no accuracy is claimed for them.
 
 ```bash
 coperceive model train opencood --model fcooper-lidar-opv2v \

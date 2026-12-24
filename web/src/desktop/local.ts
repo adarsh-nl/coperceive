@@ -28,7 +28,8 @@ import type {
   SubmissionPreview,
   SubmitOptions,
 } from "./runPlan";
-import { apiBase } from "../api/client";
+import { apiBase, authHeaders, errorDetail } from "../api/client";
+import type { components } from "../api/schema";
 import { formatViewLocation } from "../viewer/viewLocation";
 import { cancelClusterCommand, invokeTauri, listenTauri, newRequestId } from "./clusterDatasets";
 
@@ -647,6 +648,52 @@ export async function getLibraryScenes(): Promise<import("./types").LibraryScene
     }
   } catch {}
   return [];
+}
+
+export type SceneSearchAnswer = components["schemas"]["SceneSearchAnswer"];
+
+/**
+ * One answer for the Library's search box (docs/guides/search-scenes.md): the state of the
+ * scene index, one step of building it, or a search. The desktop app runs
+ * `coperceive scenes app` on the library folder; a page served by `coperceive serve` asks
+ * that server's scene-search routes. Both give the same document, and nothing else is asked.
+ */
+export async function askSceneSearch(
+  request: "state" | "build" | "search",
+  query = "",
+): Promise<SceneSearchAnswer> {
+  const searching = request === "search";
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<SceneSearchAnswer>("library_scene_search", {
+      request,
+      query: searching ? query : null,
+    });
+  }
+  const token = typeof sessionStorage !== "undefined" ? sessionStorage.getItem("coperceive-token") || "" : "";
+  const headers: Record<string, string> = authHeaders(token);
+  if (request !== "state") headers["X-Coperceive-Request"] = "1";
+  if (searching) headers["Content-Type"] = "application/json";
+  let res: Response;
+  try {
+    res = await fetch(`${apiBase()}${searching ? "/api/scene-search" : "/api/scene-search/index"}`, {
+      method: request === "state" ? "GET" : "POST",
+      headers,
+      body: searching ? JSON.stringify({ query }) : undefined,
+    });
+  } catch {
+    throw new Error("The local server cannot be reached. Check that it is still running, then try again.");
+  }
+  if (!res.ok) {
+    const detail = await errorDetail(res);
+    // A refusal comes with its own sentence; a bare status needs one.
+    throw new Error(
+      detail.startsWith("HTTP ")
+        ? `The local server did not answer the scene search (${detail}). Try again; if it keeps happening, restart the server.`
+        : detail,
+    );
+  }
+  return (await res.json()) as SceneSearchAnswer;
 }
 
 /**

@@ -29,6 +29,10 @@ if command -v module >/dev/null 2>&1; then module purge; fi
 export PYTHONPATH=/repo  # the coperceive that emitted this job, not the venv's editable target
 
 # The exit status is kept: 3 means the training process failed, 4 that it was stopped.
+# At the time limit the scheduler sends TERM to this shell as well as to model train.
+# The trap keeps the shell waiting until model train has stopped the training and
+# ended with 4; without it the shell would end first, with the scheduler's status.
+trap 'echo "stop requested: waiting for model train to end" >&2' TERM
 set +e
 /opt/venv/bin/python -m coperceive model train --manifest <REPO>/tests/fake_trainer/model.yaml --model default --out <TMP>/runs --run-id t1 --config <TMP>/train.cfg --train-root <TMP>/data-train --validate-root <TMP>/data-validate --epochs 3 --seed 7 --override schedule.rate=0.5
 RC=$?

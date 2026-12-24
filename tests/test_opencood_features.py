@@ -496,7 +496,8 @@ def test_the_worker_adds_nothing_to_its_messages_unless_asked(
     worker._configure(configure)  # noqa: SLF001 - the worker's own protocol step
     worker._frame(frame)  # noqa: SLF001
     configured, result = emitted
-    assert list(configured) == ["type", "scene_id", "eval_noise", "trained_with_noise"]
+    keys = ["type", "scene_id", "eval_noise", "trained_with_noise", "loaded_model"]
+    assert list(configured) == keys  # no capture key
     assert list(result) == ["type", "id", "boxes"] and len(result["boxes"]) == 1
     assert _hook_counts(engine.model) == dict.fromkeys(_hook_counts(engine.model), 0)
     assert not (tmp_path / "artifacts").exists()

@@ -49,6 +49,7 @@ MAX_POINT_STEP = 4096  # bytes of one point of a PointCloud2
 MAX_REASONS = 12  # distinct reasons kept per table; the rest are counted under one label
 POSE_TYPES = ("geometry_msgs/msg/PoseStamped", "nav_msgs/msg/Odometry")
 CLOUD_TYPES = ("sensor_msgs/msg/PointCloud2",)
+CDR = "cdr"  # the one serialization format of a topic that is decoded
 _SAME_TIME = "another message of this topic is at the same time"
 _ZERO_STAMP = "header stamps that are zero (time.stamp: header_or_receive uses the receive time)"
 _STAMP_NOTES = {
@@ -145,7 +146,10 @@ def _write(scene: Scene, final: Path) -> None:
             text = json.dumps(marker, indent=2) + "\n"
             (staging / "COMPLETE.json").write_text(text, encoding="utf-8")
             if final.is_dir():
-                final.rmdir()  # empty: checked before anything was read
+                # Found empty by _check_output before the database was opened (only
+                # metadata.yaml and the file's first bytes had been read). rmdir removes
+                # only an empty folder, so a file put there since then stops the rename.
+                final.rmdir()
             staging.rename(final)
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
@@ -196,7 +200,7 @@ def _plan(
             problems.append(f"{name} is not in the recording")
         elif topic.type not in types:
             problems.append(f"{name} has type {topic.type!a}: a {role} is {' or '.join(types)}")
-        elif topic.serialization_format != "cdr":
+        elif topic.serialization_format != CDR:
             problems.append(f"{name} is serialised as {topic.serialization_format!a}, not cdr")
         else:
             report.topics[name] = TopicReport(name, topic.type, role)
@@ -324,6 +328,9 @@ def _collect(bag: Bag, config: BridgeConfig, report: Report) -> tuple[_Poses, _S
                 raise Unconvertible(f"larger than {MAX_MESSAGE_BYTES} bytes, or not a blob")
             if record.topic.type != row.type:
                 raise Unconvertible("the recording lists this topic with another type too")
+            if record.topic.serialization_format != CDR:
+                why = "the recording lists this topic with another serialization format too"
+                raise Unconvertible(why)
             message = cdr.decode(record.topic.type, record.data)
             if len(row.frame_ids) < 8:
                 row.frame_ids.add(message.header.frame_id[:80])

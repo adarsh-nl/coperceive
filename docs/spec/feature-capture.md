@@ -86,7 +86,7 @@ A scene's entry: `index` (the scene index, relative to the run folder), `index_b
 
 So `run.json` lists each scene's index with its size and hash, and the index lists every file with its hash. Rules across invocations on one run id:
 
-- A scene that is run again loses its features and its entry first (they belonged to the earlier boxes), with or without the option.
+- A scene that is run again loses its features and its entry first (they belonged to the earlier boxes), with or without the option. Nothing is removed through a link: a `features` folder that is a link loses only the link, and a scene folder that is itself a link is left as it is, with everything it leads to. Capture never stores into a scene folder that is a link; it stops with the reason instead.
 - Every other listed scene keeps its entry, whether or not the invocation selects it and whether or not it asks for capture, as long as the scene's folder is there and its index is still the recorded file (same SHA-256). An entry that no longer matches is dropped from the listing; the files are not touched.
 - The kept entries count against the budget, and their `status` and `reason` stay: running the same command again on a `partial` run writes the same block.
 

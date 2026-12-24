@@ -2,18 +2,21 @@
 
 /**
  * One way to name a place in the viewer and to go there: a scene, a sample time, a
- * prediction run with one of its outputs, and a compared run. The viewer's hash carries it,
- * `#/viewer?scene=…&time_us=…&predictions=…&output=…&compare=…`, for a link, a reload, the
- * desktop shell and every list that opens the viewer. The five names are documented in
- * docs/viewer.md ("Link to a place") and must not change.
+ * prediction run with one of its outputs, a compared run, and the viewpoint, box colouring
+ * and camera it is shown in. The viewer's hash carries it,
+ * `#/viewer?scene=…&time_us=…&predictions=…&output=…&compare=…&viewpoint=…&color_by=…&camera=…`,
+ * for a link, a reload, the desktop shell and every list that opens the viewer. The eight
+ * names are documented in docs/viewer.md ("Link to a place") and must not change.
  *
  * Parsing is strict and never throws: a value that fails its rule is dropped and the rest
  * is kept. Keys this module does not know are ignored.
  */
 
 import { sameEvalProtocol } from "../desktop/runPlan";
+import type { ColorBy } from "./appearance";
 import { outputKey, type RunInfo } from "./predictionTypes";
 import { nearestSampleIndex } from "./sceneNav";
+import type { Viewpoint } from "./viewpoints";
 
 export interface ViewLocation {
   /** Scene id. Absent: the scene the viewer shows, or opens first. */
@@ -26,7 +29,32 @@ export interface ViewLocation {
   output?: string;
   /** Run id of the compared run (run B). */
   compare?: string;
+  /** The viewpoint (the toolbar's Orbit, Bird's-eye, Chase, Drone, Camera). */
+  viewpoint?: Viewpoint;
+  /** What boxes take their colour from (the "Colour by" control). */
+  colorBy?: ColorBy;
+  /** The camera of the Camera viewpoint, `agent_id/sensor_id` (`cameraKey` in types.ts). Only with that viewpoint. */
+  camera?: string;
 }
+
+/** The viewpoints the viewer offers, in toolbar order. */
+export const VIEWPOINT_IDS: readonly Viewpoint[] = ["orbit", "bird", "chase", "drone", "camera"];
+
+/** The toolbar's name of each viewpoint. */
+export const VIEWPOINT_LABELS: Readonly<Record<Viewpoint, string>> = {
+  orbit: "Orbit",
+  bird: "Bird's-eye",
+  chase: "Chase",
+  drone: "Drone",
+  camera: "Camera",
+};
+
+/** The status-line note for a place's camera that the scene does not have. */
+export const CAMERA_NOT_IN_SCENE =
+  "This scene does not have the camera that was asked for, so the Camera viewpoint shows the camera chosen in the viewer.";
+
+/** The choices of "Colour by". */
+export const COLOR_BY_VALUES: readonly ColorBy[] = ["agent", "class", "seen"];
 
 const VIEW_ROUTE = "#/viewer";
 /** Dispatched on `window` to apply the place the hash already names once more. */
@@ -60,15 +88,30 @@ export function isOutputKey(value: string): boolean {
   return value.includes("|") && value.length <= 2 * MAX_ID_LENGTH + 1 && !UNSAFE.test(value);
 }
 
-/** The same place with every value that fails its rule left out. */
+/** `agent_id/sensor_id`, as `cameraKey` builds it; both parts are there. */
+export function isCameraKey(value: string): boolean {
+  const slash = value.indexOf("/");
+  return slash > 0 && slash < value.length - 1 && value.length <= 2 * MAX_ID_LENGTH + 1 && !UNSAFE.test(value);
+}
+
+const oneOf = <T extends string>(choices: readonly T[], value: unknown): value is T =>
+  typeof value === "string" && (choices as readonly string[]).includes(value);
+
+/**
+ * The same place with every value that fails its rule left out. A camera is kept only
+ * with the Camera viewpoint, the one view it decides.
+ */
 export function cleanViewLocation(location: ViewLocation): ViewLocation {
-  const { scene, timeUs, predictions, output, compare } = location;
+  const { scene, timeUs, predictions, output, compare, viewpoint, colorBy, camera } = location;
   const clean: ViewLocation = {};
   if (typeof scene === "string" && isSceneId(scene)) clean.scene = scene;
   if (typeof timeUs === "number" && Number.isSafeInteger(timeUs) && timeUs >= 0) clean.timeUs = timeUs;
   if (typeof predictions === "string" && isRunId(predictions)) clean.predictions = predictions;
   if (typeof output === "string" && isOutputKey(output)) clean.output = output;
   if (typeof compare === "string" && isRunId(compare)) clean.compare = compare;
+  if (oneOf(VIEWPOINT_IDS, viewpoint)) clean.viewpoint = viewpoint;
+  if (oneOf(COLOR_BY_VALUES, colorBy)) clean.colorBy = colorBy;
+  if (clean.viewpoint === "camera" && typeof camera === "string" && isCameraKey(camera)) clean.camera = camera;
   return clean;
 }
 
@@ -93,6 +136,9 @@ export function parseViewLocation(hash: string): ViewLocation {
     predictions: one("predictions"),
     output: one("output"),
     compare: one("compare"),
+    viewpoint: one("viewpoint") as Viewpoint | undefined,
+    colorBy: one("color_by") as ColorBy | undefined,
+    camera: one("camera"),
   });
 }
 
@@ -113,6 +159,9 @@ export function formatViewLocation(location: ViewLocation): string {
   if (clean.predictions !== undefined) pairs.push(`predictions=${encode(clean.predictions)}`);
   if (clean.output !== undefined) pairs.push(`output=${encode(clean.output)}`);
   if (clean.compare !== undefined) pairs.push(`compare=${encode(clean.compare)}`);
+  if (clean.viewpoint !== undefined) pairs.push(`viewpoint=${clean.viewpoint}`);
+  if (clean.colorBy !== undefined) pairs.push(`color_by=${clean.colorBy}`);
+  if (clean.camera !== undefined) pairs.push(`camera=${encode(clean.camera)}`);
   return pairs.join("&");
 }
 
@@ -187,9 +236,10 @@ export function awaitedSceneNote(scene: string): string {
 /**
  * What a place could not show as asked, for the status line of `scene`; each text is empty
  * or starts with a space. `sample` ("no sample at that time") shows on sample `index` only.
- * `place` (a scene that is not listed yet) and `runs` (a run, output or compared run the
- * scene does not have) show on every sample, until another place is asked for or another
- * scene opens; `runs` also ends when the user chooses in the Predictions menus.
+ * `place` (a scene that is not listed yet, or a viewpoint, camera or colouring the scene
+ * does not have) and `runs` (a run, output or compared run the scene does not have) show on
+ * every sample, until another place is asked for or another scene opens; `runs` also ends
+ * when the user chooses in the Predictions menus.
  */
 export type PlaceNote = { scene: string; index: number; sample: string; place: string; runs: string };
 
@@ -236,4 +286,53 @@ export function chooseRuns(wanted: ViewLocation, runs: readonly RunInfo[], curre
     }
   }
   return choice;
+}
+
+/** What a place can choose in the scene shown: its viewpoints, its cameras (`agent_id/sensor_id`) and whether it has Seen by data. */
+export type SceneViews = { viewpoints: ReadonlySet<Viewpoint>; cameras: readonly string[]; seenBy: boolean };
+
+/** The viewpoint, box colouring and camera to show (absent: leave the viewer's own), and what the scene could not show. */
+export type ViewChoice = { viewpoint?: Viewpoint; colorBy?: ColorBy; camera?: string; notes: string[] };
+
+/**
+ * What a wanted place's viewpoint, colouring and camera mean for the scene shown. They are
+ * decided with the scene's summary, as its time is: what the scene has is chosen, and for
+ * what it lacks the viewer keeps its own choice and `notes` say so.
+ */
+export function chooseView(wanted: ViewLocation, scene: SceneViews): ViewChoice {
+  const { viewpoint, colorBy, camera } = wanted;
+  const choice: ViewChoice = { notes: [] };
+  if (viewpoint !== undefined) {
+    if (scene.viewpoints.has(viewpoint)) {
+      choice.viewpoint = viewpoint;
+    } else {
+      choice.notes.push(`This scene has no ${VIEWPOINT_LABELS[viewpoint]} viewpoint, so the viewer keeps its own.`);
+    }
+  }
+  if (camera !== undefined && choice.viewpoint === "camera") {
+    if (scene.cameras.includes(camera)) {
+      choice.camera = camera;
+    } else {
+      // The camera's name stays out of the note: it is text from the place, which a link's writer chose.
+      choice.notes.push(CAMERA_NOT_IN_SCENE);
+    }
+  }
+  if (colorBy !== undefined) {
+    if (colorBy !== "seen" || scene.seenBy) {
+      choice.colorBy = colorBy;
+    } else {
+      choice.notes.push("This scene has no Seen by data, so the boxes keep the viewer's colouring.");
+    }
+  }
+  return choice;
+}
+
+/** A place in two: its viewpoint, colouring and camera, and the rest (scene, time and runs). */
+export function splitView(place: ViewLocation): { view: ViewLocation; rest: ViewLocation } {
+  const { viewpoint, colorBy, camera, ...rest } = place;
+  const view: ViewLocation = {};
+  if (viewpoint !== undefined) view.viewpoint = viewpoint;
+  if (colorBy !== undefined) view.colorBy = colorBy;
+  if (camera !== undefined) view.camera = camera;
+  return { view, rest };
 }

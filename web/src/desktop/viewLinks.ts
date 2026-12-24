@@ -82,6 +82,22 @@ export function resolveViewLink(
   return { open: { path: matches[0].path, location }, scene, ask: sceneOpen };
 }
 
+/**
+ * Whether the main window's top level brings the Library forward for a `view-link` event,
+ * whose payload is the kind of delivery that waits in the shell. Only a link that was read
+ * does: the Library takes it and opens its scene or asks. A refused link changes no page;
+ * its notice is shown on the page the window is on, and the shell does not bring the
+ * window to the front for it.
+ */
+export function linkNeedsLibrary(kind: unknown): boolean {
+  return kind === "open";
+}
+
+/** The main window's top level on a `view-link` event: to the Library for a link that was read, nowhere else. */
+export function routeForViewLinkEvent(kind: unknown, location: { hash: string }): void {
+  if (linkNeedsLibrary(kind)) location.hash = "#/connect";
+}
+
 /** Where deliveries and the library list come from; a test passes its own. */
 export interface ViewLinkSource {
   take: () => Promise<ViewLinkTaken | null>;

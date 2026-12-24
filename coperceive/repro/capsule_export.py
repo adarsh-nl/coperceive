@@ -495,6 +495,11 @@ def _run(
         "outputs": {"boxes": boxes},
         "eval_noise": _fitting(provenance.get("eval_noise"), "label", unknown, "run.eval_noise"),
         "trained_with_noise": _noise_rows(provenance, unknown),
+        # The model the plugin says it loaded from the checkpoint: a model key is only a
+        # label, so this is where a run under the wrong key shows.
+        "loaded_model": _fitting(
+            provenance.get("loaded_model"), "label", unknown, "run.loaded_model"
+        ),
     }
 
 

@@ -31,6 +31,7 @@ from coperceive.models.capture import (
     parse_frame_index,
     read_planes,
 )
+from coperceive.models.commands import plan_slurm, prepare_run, run_arguments
 from coperceive.models.protocol import (
     AgentRef,
     Configure,
@@ -861,6 +862,33 @@ def test_discarding_a_scene_removes_its_features_and_never_a_link_target(tmp_pat
     discard_scene(run_dir, "never-written")  # nothing to do is not an error
 
 
+def test_discarding_a_scene_never_removes_through_a_scene_folder_that_is_a_link(
+    tmp_path: Path,
+) -> None:
+    run_dir, outside = tmp_path / "r1", tmp_path / "outside"
+    (outside / "features").mkdir(parents=True)
+    (outside / "features" / "keep.bin").write_bytes(b"kept")
+    (run_dir / "b" / "features").mkdir(parents=True)
+    (run_dir / "b" / "features" / "1.features.bin").write_bytes(b"scene b")
+    (run_dir / "a").symlink_to(outside, target_is_directory=True)
+    (run_dir / "c").symlink_to(run_dir / "b", target_is_directory=True)
+    discard_scene(run_dir, "a")  # the link leads outside the run folder
+    discard_scene(run_dir, "c")  # the link leads to another scene's folder
+    assert (outside / "features" / "keep.bin").read_bytes() == b"kept"
+    assert (run_dir / "b" / "features" / "1.features.bin").read_bytes() == b"scene b"
+    assert (run_dir / "a").is_symlink() and (run_dir / "c").is_symlink()
+
+
+def test_the_store_does_not_write_through_a_scene_folder_that_is_a_link(tmp_path: Path) -> None:
+    store, run_dir, folder = _store(tmp_path)
+    names = _child_writes(folder)
+    (run_dir / "other").mkdir(parents=True)
+    (run_dir / "coop").symlink_to(run_dir / "other", target_is_directory=True)
+    store.accept(100, names)
+    assert store.status == "partial" and "is a link" in str(store.reason)
+    assert list((run_dir / "other").iterdir()) == []
+
+
 @pytest.mark.parametrize(
     ("misbehave", "reason"),
     [
@@ -932,3 +960,20 @@ def test_the_command_refuses_options_it_cannot_honour(
     assert stopped.value.code == 1
     assert message in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_every_command_that_plans_a_job_refuses_capture(
+    roots: tuple[Path, Path, Scene], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, out, _ = roots
+    # The planner that model run --slurm and the experiment commands share refuses it.
+    args = run_arguments(_command(roots, "--capture-features", "--slurm")[2:])
+    manifest, options = prepare_run(args)
+    with pytest.raises(BatchError, match="Run the same command without --slurm"):
+        plan_slurm(args, manifest, options)
+    assert not out.exists()
+    # An experiment has no capture field, and experiment plan has no such option.
+    with pytest.raises(SystemExit) as stopped:
+        main(["experiment", "plan", "experiment.json", "--capture-features"])
+    assert stopped.value.code == 2
+    assert "unrecognized arguments: --capture-features" in capsys.readouterr().err

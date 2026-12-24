@@ -68,16 +68,38 @@ def wxyz_from_ros(
 
 
 def load_config(path: Path) -> BridgeConfig:
+    """The checked configuration in the file at ``path``. Whatever goes wrong, reading the
+    file or loading its YAML, is a :class:`ConfigError` that says what to do."""
     import yaml
 
+    if path.is_dir():
+        raise ConfigError(
+            f"{path} is a folder. Give the topic configuration file itself with --config."
+        )
     try:
-        loaded: object = yaml.safe_load(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         raise ConfigError(
             f"{path} does not exist. Give the topic configuration file with --config."
         ) from None
-    except (yaml.YAMLError, UnicodeDecodeError) as exc:
+    except UnicodeDecodeError as exc:
         raise ConfigError(f"{path} is not readable YAML. Fix the file: {exc}") from None
+    except OSError as exc:
+        why = exc.strerror or type(exc).__name__
+        raise ConfigError(
+            f"{path} cannot be read ({why}). Check that it is a file you may read, then "
+            "give it with --config again."
+        ) from None
+    try:
+        loaded: object = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path} is not readable YAML. Fix the file: {exc}") from None
+    except Exception as exc:  # on a tagged value the loader also raises IndexError, KeyError, ...
+        raise ConfigError(
+            f"{path} is not readable YAML: the loader stopped with {type(exc).__name__}. Fix "
+            "the file: a value written with a tag such as !!int, or lists and mappings "
+            "nested very deeply, can cause this."
+        ) from None
     return parse_config(loaded)
 
 

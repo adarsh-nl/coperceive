@@ -11,6 +11,10 @@
  * window's pages, with what is half done in them, away. Every other link ends in a
  * sentence. The notice is not a dialog: it takes no focus and answers nothing, so a dialog
  * that is open stays as it is.
+ *
+ * Without `onOpenScene` (the main window's own viewer, where there is no Library) it shows
+ * only the sentences: a link that was read waits for the Library, which the window's top
+ * level brings forward for it.
  */
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { ViewLocation } from "../viewer/viewLocation";
@@ -25,7 +29,7 @@ export function ViewLinkNotice({
   occupied = false,
   inbox = DESKTOP_VIEW_LINKS,
 }: {
-  onOpenScene: (scenePath: string, location: ViewLocation) => void;
+  onOpenScene?: (scenePath: string, location: ViewLocation) => void;
   working: boolean;
   occupied?: boolean;
   inbox?: ViewLinkInbox;
@@ -56,26 +60,28 @@ export function ViewLinkNotice({
 
   // Decided once for each link: open now, or wait for the button.
   useEffect(() => {
-    if (outcome === null || !("open" in outcome) || outcome.ask || inbox.current() !== outcome) {
+    const open = latest.current.onOpenScene;
+    if (outcome === null || !("open" in outcome) || outcome.ask || inbox.current() !== outcome || !open) {
       return;
     }
     if (latest.current.held || modalOpen()) {
       inbox.ask();
     } else {
       inbox.clear();
-      latest.current.onOpenScene(outcome.open.path, outcome.open.location);
+      open(outcome.open.path, outcome.open.location);
     }
   }, [outcome, inbox]);
 
-  if (outcome === null || ("open" in outcome && !outcome.ask)) {
+  if (outcome === null || ("open" in outcome && (!outcome.ask || !onOpenScene))) {
     return null;
   }
+  const opener = onOpenScene;
   const openScene =
-    "open" in outcome
+    "open" in outcome && opener
       ? () => {
           if (working || modalOpen()) return;
           inbox.clear();
-          onOpenScene(outcome.open.path, outcome.open.location);
+          opener(outcome.open.path, outcome.open.location);
         }
       : null;
   return (

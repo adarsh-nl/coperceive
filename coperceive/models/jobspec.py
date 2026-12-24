@@ -164,6 +164,7 @@ def _job_spec(
             force=options.force,
             frame_timeout_s=options.frame_timeout_s,
             run_timeout_s=options.run_timeout_s,
+            eval_preset=options.eval_preset,
         ),
         perturbation=None if options.perturbation is None else options.perturbation.canonical(),
         slurm=Slurm(

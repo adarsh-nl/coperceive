@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { SceneSummary } from "./types.ts";
+import { cameraKey, type SceneSummary } from "./types.ts";
+import type { SceneViews } from "./viewLocation.ts";
 import type { Viewpoint } from "./viewpoints.ts";
 
 /**
@@ -33,4 +34,14 @@ export function sceneCapabilities(summary: SceneSummary | null): SceneCapabiliti
 /** The viewpoint to keep when the scene changes: the same one if it still exists, else Orbit. */
 export function viewpointFor(current: Viewpoint, capabilities: SceneCapabilities): Viewpoint {
   return capabilities.viewpoints.has(current) ? current : "orbit";
+}
+
+/** What a place can choose in this scene (`chooseView` in viewLocation.ts). */
+export function sceneViews(summary: SceneSummary): SceneViews {
+  const cameras = summary.sensors.filter((sensor) => sensor.modality === "camera");
+  return {
+    viewpoints: sceneCapabilities(summary).viewpoints,
+    cameras: cameras.map((sensor) => cameraKey(sensor.agent_id, sensor.sensor_id)),
+    seenBy: summary.seen_by?.available === true,
+  };
 }

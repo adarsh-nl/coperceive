@@ -283,8 +283,16 @@ def _write_new(directory: Path, name: str, data: bytes) -> None:
 
 
 def discard_scene(run_dir: Path, scene_id: str) -> None:
-    """Remove a scene's stored features: the scene is about to be run again."""
-    target = run_dir / scene_id / FEATURES_DIR
+    """Remove a scene's stored features: the scene is about to be run again.
+
+    Nothing is removed through a link. A features folder that is a link loses the link
+    only; a scene folder that is a link is left as it is, with all it leads to, which may be
+    a folder outside the run folder or another scene's (capture never stores into it).
+    """
+    scene_dir = run_dir / scene_id
+    if scene_dir.is_symlink():
+        return
+    target = scene_dir / FEATURES_DIR
     if target.is_symlink():
         target.unlink()
     elif target.is_dir():
@@ -470,6 +478,8 @@ class FeatureStore:
                 self.budget_reached = True
                 self._end("partial", f"byte budget reached: a frame of {needed} bytes did not fit")
                 return
+            if (self.run_dir / scene_id).is_symlink():
+                raise FeatureError("the scene's folder in the run folder is a link")
             target = confine(self.run_dir, f"{scene_id}/{FEATURES_DIR}")
             target.mkdir(parents=True, exist_ok=True)
             _write_new(target, wanted[0], planes_bytes)

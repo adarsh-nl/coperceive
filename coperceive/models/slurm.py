@@ -32,7 +32,7 @@ from typing import cast
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.predictions import list_runs, read_run_meta
 from coperceive.model import Scene
-from coperceive.models.batch import EXIT_EVAL, RunOptions, select_agents
+from coperceive.models.batch import EXIT_EVAL, BatchError, RunOptions, select_agents
 from coperceive.models.faults import FaultRefused, check_fault_target, fault_ego
 from coperceive.models.inputs import raw_files, selected_sensors
 from coperceive.models.jobspec import JOB_SPEC_SUFFIX, plan_job_spec, write_job_spec
@@ -49,7 +49,8 @@ from coperceive.models.spec import (
 )
 from coperceive.repro.environment import environment_capture_lines
 from coperceive.robustness.apply import check_agents
-from coperceive.viewdata import pose_times
+from coperceive.store import read_scene
+from coperceive.viewdata import pose_times, scene_directories
 
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
 SLURM_DIR = ".slurm"
@@ -480,6 +481,19 @@ def staged_files(
     return sorted(scene_files), sorted(raw)
 
 
+def plan_scenes(scenes_root: Path, scene_ids: Sequence[str] | None) -> dict[str, Scene]:
+    """The scenes a job is planned over: the named ones, or every scene folder under
+    ``scenes_root``, each read in full; a ``BatchError`` for a name with no folder."""
+    directories = {path.name: path for path in scene_directories(scenes_root)}
+    selected = list(directories) if scene_ids is None else list(scene_ids)
+    scenes: dict[str, Scene] = {}
+    for scene_id in selected:
+        if scene_id not in directories:
+            raise BatchError(f"no scene directory {scene_id!r} under {scenes_root}")
+        scenes[scene_id] = read_scene(directories[scene_id])
+    return scenes
+
+
 @dataclass(frozen=True)
 class EstimatePart:
     """What one model of the job adds to the ``--time`` estimate, as the script's opening
@@ -491,6 +505,70 @@ class EstimatePart:
     staging_s: float
     conversion_s: float
     per_sample_s: float
+
+
+@dataclass(frozen=True)
+class PinnedTime:
+    """A time limit and the estimate it was computed from, as a job spec records them
+    (``job.slurm.time`` and ``job.slurm.estimate``). Given to ``plan_sbatch``, they are
+    written into the header's ``--time`` and the script's opening comment, and no earlier
+    run under ``--out`` is read: ``coperceive repro rerun`` writes the same script whichever
+    runs lie there today. ``parts`` has one entry for each model the job runs, in order."""
+
+    time: str
+    samples: int
+    parts: tuple[EstimatePart, ...]
+
+
+# The forms of `--time` a job spec pins (the capsule schema's rule for `job.slurm.time`).
+_PINNED_TIME = re.compile(r"(?:[0-9]{1,3}-[0-9]{2}|[0-9]{2,4}):[0-5][0-9]:[0-5][0-9]")
+
+
+def _check_pinned(pinned: PinnedTime, closure: Sequence[ModelSpec]) -> None:
+    """A pinned time goes into an ``#SBATCH`` line and its parts into the opening comment:
+    the limit must be one of the forms a job spec holds, and the parts must name the models
+    this job runs, in the order it runs them."""
+    if _PINNED_TIME.fullmatch(pinned.time) is None:
+        raise SlurmError(
+            f"The pinned time limit {pinned.time!r} is not HH:MM:SS or D-HH:MM:SS, so it "
+            "cannot go into #SBATCH --time. Export the capsule again from its run."
+        )
+    for part in pinned.parts:
+        if part.source not in ("manifest", "earlier-run"):
+            raise SlurmError(
+                f"The pinned estimate of {part.model} names its source {part.source!r}; a job "
+                "spec says manifest or earlier-run. Export the capsule again from its run."
+            )
+    planned = [part.model for part in pinned.parts]
+    running = [member.key for member in closure]
+    if planned != running:
+        raise SlurmError(
+            f"The pinned estimate is for the models {', '.join(planned) or 'none'}, but this "
+            f"job runs {', '.join(running)}: the plugin manifest now gives the model other "
+            "dependencies, so the opening comment of the script cannot be written as planned. "
+            "Bind the manifest the job was planned with."
+        )
+
+
+def _member_estimate(
+    manifest: Manifest, member: ModelSpec, out_root: Path, pinned: EstimatePart | None
+) -> tuple[bool, float, float, float]:
+    """``(from an earlier run, per_sample_s, staging_s, conversion_s)`` of one model: the
+    pinned part when there is one, else the newest earlier run under ``out_root``, else the
+    manifest's resources."""
+    if pinned is not None:
+        earlier = pinned.source == "earlier-run"
+        return earlier, pinned.per_sample_s, pinned.staging_s, pinned.conversion_s
+    measured = estimate_from_runs(out_root, manifest.name, member.key)
+    if measured is not None:
+        return True, *measured
+    resources = member.resources
+    return (
+        False,
+        resources.seconds_per_sample,
+        resources.staging_seconds,
+        resources.conversion_seconds,
+    )
 
 
 @dataclass(frozen=True)
@@ -712,6 +790,7 @@ def plan_sbatch(
     repo_root: Path | None = None,
     gres: str | None = None,
     constraint: str | None = None,
+    pinned: PinnedTime | None = None,
 ) -> SlurmPlan:
     """The sbatch of ADR 0011 decision 5 for ``coperceive model run`` over ``scenes``.
 
@@ -719,6 +798,9 @@ def plan_sbatch(
     over the manifest: without ``gres`` a model with ``gpu: true`` asks for ``gpu:1`` and
     any other model for none; without ``constraint`` the manifest's ``slurm_constraint``
     is written, if it has one.
+
+    ``pinned`` is the time limit and estimate of a job spec. With it, ``--time`` and the
+    opening comment are written from those values and not estimated again.
     """
     run_id = validate_run_id(run_id)
     scratch_template = validate_scratch_template(scratch_template)
@@ -744,13 +826,16 @@ def plan_sbatch(
     validate_logs_dir(logs_dir)
     samples = sum(len(pose_times(scene)) for scene in scenes.values())
     closure = model_closure(manifest, spec, options)
+    if pinned is not None:
+        _check_pinned(pinned, closure)
+        samples = pinned.samples
     scene_set: set[str] = set()
     raw_set: set[str] = set()
     per_sample = staging = conversion = 0.0
     parts: list[str] = []
     sources: list[str] = []
     estimate: list[EstimatePart] = []
-    for member in closure:
+    for index, member in enumerate(closure):
         requested = options.agent_ids if member is spec else None
         member_agents = {
             sid: select_agents(scene, member, requested) for sid, scene in scenes.items()
@@ -771,15 +856,13 @@ def plan_sbatch(
         )
         scene_set.update(scene_files_m)
         raw_set.update(raw_m)
-        measured = estimate_from_runs(out_root, manifest.name, member.key)
-        if measured is not None:
-            m_per, m_stage, m_conv = measured
+        earlier, m_per, m_stage, m_conv = _member_estimate(
+            manifest, member, out_root, None if pinned is None else pinned.parts[index]
+        )
+        if earlier:
             newest = f"{manifest.name} {member.key}"
             sources.append(f"provenance.timings of the newest {newest} run under {out_root}")
         else:
-            m_per = member.resources.seconds_per_sample
-            m_stage = member.resources.staging_seconds
-            m_conv = member.resources.conversion_seconds
             sources.append(
                 "the manifest's resources (no earlier run with a timing split under --out)"
             )
@@ -789,7 +872,7 @@ def plan_sbatch(
         parts.append(
             f"{member.key} {m_stage:g} s staging + {m_conv:g} s conversion + {m_per:g} s/sample"
         )
-        origin = "manifest" if measured is None else "earlier-run"
+        origin = "earlier-run" if earlier else "manifest"
         estimate.append(EstimatePart(member.key, origin, m_stage, m_conv, m_per))
     scene_files = sorted(scene_set)
     raw = sorted(raw_set)
@@ -803,7 +886,7 @@ def plan_sbatch(
     transient = [
         (member.key, name) for member in closure for name in member.outputs.transient_artifacts
     ]
-    limit = time_limit(per_sample, staging, samples, conversion)
+    limit = time_limit(per_sample, staging, samples, conversion) if pinned is None else pinned.time
     # The run's own request first, then the manifest, then the default.
     request, features = resource_request(
         spec.resources.gpu, spec.resources.slurm_constraint or None, gres, constraint
@@ -1168,6 +1251,7 @@ __all__ = [
     "model_closure",
     "work_copy_filter",
     "EstimatePart",
+    "PinnedTime",
     "PlanFiles",
     "SlurmError",
     "SlurmPlan",
@@ -1180,6 +1264,7 @@ __all__ = [
     "job_spec_path",
     "module_lines",
     "plan_sbatch",
+    "plan_scenes",
     "pythonpath_line",
     "resource_request",
     "sbatch_header",

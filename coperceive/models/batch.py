@@ -267,12 +267,13 @@ def provenance_json(
     eval_noise: str | None = None,
     trained_with_noise: Mapping[str, object] | None = None,
     trained_with_noise_reported: bool = False,
+    loaded_model: str | None = None,
     feature_capture: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Every key of spec §Provenance (``plugin_python`` only when it was given;
-    ``eval_noise`` and ``trained_with_noise`` only when the child reported them, the
-    latter possibly as null; ``feature_capture`` only for a run with stored features or
-    one that asked for them)."""
+    ``eval_noise``, ``trained_with_noise`` and ``loaded_model`` only when the child
+    reported them, ``trained_with_noise`` possibly as null; ``feature_capture`` only for
+    a run with stored features or one that asked for them)."""
     body: dict[str, object] = {
         "checkpoint": checkpoint.as_json() if checkpoint is not None else None,
         "plugin": manifest.name,
@@ -309,6 +310,8 @@ def provenance_json(
         body["trained_with_noise"] = (
             dict(trained_with_noise) if trained_with_noise is not None else None
         )
+    if loaded_model is not None:
+        body["loaded_model"] = loaded_model
     if plugin_python is not None:
         body["plugin_python"] = str(plugin_python)
     if feature_capture is not None:
@@ -458,7 +461,8 @@ class _SceneRun:
         self.inputs: dict[str, InputFile] = {}
         self.frames = 0
         self.timings: dict[str, float] = {}
-        # Only the keys the child's configured carried: eval_noise, trained_with_noise.
+        # Only the keys the child's configured carried: eval_noise, trained_with_noise,
+        # loaded_model.
         self.noise: dict[str, object] = {}
 
 
@@ -566,8 +570,9 @@ def run_batch(
     # on disk (re-hashed only when size or mtime changed), never trusted from run.json.
     checkpoint: CheckpointInfo | None = None
     environment: Mapping[str, str] = {}
-    # eval_noise / trained_with_noise as last reported, present only when reported. A run
-    # that starts no child keeps what the stored run recorded for the same checkpoint.
+    # eval_noise / trained_with_noise / loaded_model as last reported, present only when
+    # reported. A run that starts no child keeps what the stored run recorded for the same
+    # checkpoint.
     noise: dict[str, object] = {}
     if cache is not None and options.cache:
         checkpoint, environment = _verified_environment(stored)
@@ -603,6 +608,7 @@ def run_batch(
             eval_noise=cast("str | None", noise.get("eval_noise")),
             trained_with_noise=cast("Mapping[str, object] | None", noise.get("trained_with_noise")),
             trained_with_noise_reported="trained_with_noise" in noise,
+            loaded_model=cast("str | None", noise.get("loaded_model")),
             feature_capture=features.provenance() if features is not None else None,
         )
         return run_meta_for(
@@ -983,13 +989,14 @@ def _restored_noise(
     checkpoint: CheckpointInfo | None,
     perturbation: PerturbationSpec | None,
 ) -> dict[str, object]:
-    """``eval_noise`` and ``trained_with_noise`` from the stored run, only while the
-    checkpoint on disk still hashes to the digest that run recorded; never invented.
+    """``eval_noise``, ``trained_with_noise`` and ``loaded_model`` from the stored run,
+    only while the checkpoint on disk still hashes to the digest that run recorded; never
+    invented.
 
     ``eval_noise`` describes the frames of a run, so it is kept only when the stored run
     recorded the same fault spec as this one (both none, or equal objects): a clean run
     never inherits the report of a faulted one, nor the other way round.
-    ``trained_with_noise`` belongs to the checkpoint alone.
+    ``trained_with_noise`` and ``loaded_model`` belong to the checkpoint alone.
     """
     if provenance is None or checkpoint is None:
         return {}
@@ -1003,6 +1010,9 @@ def _restored_noise(
     recorded = None if perturbation is None else perturbation.to_json()
     if isinstance(eval_noise, str) and provenance.get("perturbation") == recorded:
         out["eval_noise"] = eval_noise
+    loaded_model = provenance.get("loaded_model")
+    if isinstance(loaded_model, str):
+        out["loaded_model"] = loaded_model
     if "trained_with_noise" in provenance:
         trained = provenance["trained_with_noise"]
         if trained is None:
@@ -1127,6 +1137,8 @@ def _run_scene(
     if answer.trained_with_noise_reported or answer.trained_with_noise is not None:
         noise = answer.trained_with_noise
         out.noise["trained_with_noise"] = dict(noise) if noise is not None else None
+    if answer.loaded_model is not None:
+        out.noise["loaded_model"] = answer.loaded_model
     if capture is not None:
         capture.child_state(answer.capture, configured=True)
     frame_id = first_id
