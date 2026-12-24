@@ -163,15 +163,19 @@ import { formatHeading, formatSpeed, headingDeg, sparkPaths, speedMps } from "./
 import Timeline, { type Marker } from "./timeline";
 import { camerasFoldCount, initialSampleIndex, neighbourScene, resolveActiveDataset } from "./sceneNav";
 import {
+  VIEWPOINT_LABELS,
   VIEW_LOCATION_EVENT,
   awaitedSceneNote,
   chooseRuns,
+  chooseView,
   formatViewLocation,
   goToViewLocation,
   landInScene,
   parseViewLocation,
   replaceViewLocationHash,
+  splitView,
   type PlaceNote,
+  type ViewChoice,
   type ViewLocation,
 } from "./viewLocation";
 import { LINK_COPIED, copyViewLink, linkHint } from "./copyLink";
@@ -183,7 +187,7 @@ import {
   scaleBar,
   sweepGaps as findSweepGaps,
 } from "./sceneStats";
-import { sceneCapabilities, viewpointFor } from "./capabilities";
+import { sceneCapabilities, sceneViews, viewpointFor } from "./capabilities";
 import {
   cameraKey,
   isPose,
@@ -337,11 +341,11 @@ const EXPORT_SIZES = [
 const EXPORT_FPS = [5, 10, 15, 30] as const;
 
 const VIEWPOINTS: { id: Viewpoint; label: string; shortcut: string }[] = [
-  { id: "orbit", label: "Orbit", shortcut: "1" },
-  { id: "bird", label: "Bird's-eye", shortcut: "2" },
-  { id: "chase", label: "Chase", shortcut: "3" },
-  { id: "drone", label: "Drone", shortcut: "4" },
-  { id: "camera", label: "Camera", shortcut: "5" },
+  { id: "orbit", label: VIEWPOINT_LABELS.orbit, shortcut: "1" },
+  { id: "bird", label: VIEWPOINT_LABELS.bird, shortcut: "2" },
+  { id: "chase", label: VIEWPOINT_LABELS.chase, shortcut: "3" },
+  { id: "drone", label: VIEWPOINT_LABELS.drone, shortcut: "4" },
+  { id: "camera", label: VIEWPOINT_LABELS.camera, shortcut: "5" },
 ];
 
 /**
@@ -2065,6 +2069,21 @@ export default function Viewer({
     },
     [pinPlaceNote],
   );
+  // The viewpoint, box colouring and camera a place asked for (chooseView), set as the
+  // toolbar and the camera strip set them. Decided with the scene's summary, as its time is.
+  const applyView = useCallback((choice: ViewChoice) => {
+    const { viewpoint: chosen, colorBy, camera } = choice;
+    if (chosen !== undefined) {
+      if (chosen === "orbit") settleRef.current = true;
+      modeRef.current = chosen;
+      setViewpoint(chosen);
+    }
+    if (camera !== undefined) {
+      cameraKeyRef.current = camera;
+      setCameraId(camera);
+    }
+    if (colorBy !== undefined) setAppearance((current) => ({ ...current, colorBy }));
+  }, []);
   // Select the run, output and compared run of the wanted place once the runs of its scene
   // are known (an empty or unreadable list answers too), before the default run is painted.
   useLayoutEffect(() => {
@@ -2177,7 +2196,11 @@ export default function Viewer({
         return;
       }
       const landing = landInScene(place, shown.scene_id, shown.times_us);
-      wantedPlaceRef.current = landing.rest;
+      const { view, rest } = splitView(landing.rest);
+      wantedPlaceRef.current = rest;
+      const looks = chooseView(view, sceneViews(shown));
+      applyView(looks);
+      pinPlaceNote(shown.scene_id, looks.notes, "place");
       if (landing.index !== null) {
         // A seek like one on the timeline: without leaving an underrun pause first, the
         // refill would start playback again and run on from the sample asked for.
@@ -2194,7 +2217,7 @@ export default function Viewer({
       window.removeEventListener("hashchange", onPlace);
       window.removeEventListener(VIEW_LOCATION_EVENT, onPlace);
     };
-  }, [poster, pinPlaceNote, releaseStall]);
+  }, [poster, pinPlaceNote, releaseStall, applyView]);
 
   const handleTogglePlay = () => {
     canvasRef.current?.focus();
@@ -3332,8 +3355,12 @@ export default function Viewer({
       const wantedPlace = wantedPlaceRef.current;
       const awaited = wantedPlace.scene !== undefined && wantedPlace.scene === wantedSceneRef.current ? wantedPlace.scene : null;
       const landing = awaited === null ? landInScene(wantedPlace, body.scene_id, body.times_us) : null;
+      // Its viewpoint, colouring and camera win over the saved and default ones, as its time does.
+      let looks: ViewChoice | null = null;
       if (landing) {
-        wantedPlaceRef.current = landing.rest;
+        const { view, rest } = splitView(landing.rest);
+        wantedPlaceRef.current = rest;
+        looks = chooseView(view, sceneViews(body));
         if (landing.index !== null) {
           initialFrame = landing.index;
           // A place with a time is a seek: "continue to the next scene" does not play on from the first sample.
@@ -3369,9 +3396,11 @@ export default function Viewer({
         const first = cameras[0];
         return first ? cameraKey(first.agent_id, first.sensor_id) : "";
       });
+      if (looks) applyView(looks);
       setStatus(`${body.scene_id}: ${body.times_us.length} samples, world ${body.world_frame}.`);
       setPlaceNote(null);
       if (landing) pinPlaceNote(body.scene_id, landing.notes, "sample", initialFrame);
+      if (looks) pinPlaceNote(body.scene_id, looks.notes, "place");
       if (awaited !== null) pinPlaceNote(body.scene_id, [awaitedSceneNote(awaited)], "place");
     })().catch((error: unknown) => {
       if (!controller.signal.aborted) {
@@ -3381,7 +3410,7 @@ export default function Viewer({
       if (!controller.signal.aborted) readingSceneRef.current = "";
     });
     return () => controller.abort();
-  }, [sceneId, effectiveToken, pinPlaceNote]);
+  }, [sceneId, effectiveToken, pinPlaceNote, applyView]);
 
   useEffect(() => {
     window.__COPERCEIVE_PLAYBACK__ = (action: string, value?: number) => {
@@ -3966,10 +3995,14 @@ export default function Viewer({
     return () => window.clearTimeout(timer);
   }, [shownPlace, placeRev]);
   // "Copy link" in the Export dialog: the shared link (viewLink.ts) of the place shown, with
-  // the sample on screen also while playing. What happened is said beside the button.
+  // the sample on screen also while playing, and the viewpoint, box colouring and camera it
+  // is shown in (the address leaves these out). What happened is said beside the button.
   const [linkNote, setLinkNote] = useState<string | null>(null);
   const copyLink = () => {
-    void copyViewLink(placeShown).then((result) => setLinkNote(result.copied ? LINK_COPIED : result.note));
+    const colorBy = appearance.colorBy === "seen" && !seenByAvailable ? "agent" : appearance.colorBy;
+    const camera = viewpoint === "camera" ? cameraId : undefined;
+    const place = placeShown === null ? null : { ...placeShown, viewpoint, colorBy, camera };
+    void copyViewLink(place).then((result) => setLinkNote(result.copied ? LINK_COPIED : result.note));
   };
   const evalSeries =
     liveSeries?.series && activeOutput && summary

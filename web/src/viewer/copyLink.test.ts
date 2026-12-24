@@ -47,7 +47,10 @@ test("the link of the place shown goes to the clipboard, and it reads back as th
 });
 
 test("the words beside the button, before and after a copy, are plain and fixed", () => {
-  assert.equal(LINK_HINT, "A coperceive:// link opens the desktop app at this scene, sample and run.");
+  assert.equal(
+    LINK_HINT,
+    "A coperceive:// link opens the desktop app at this scene, sample and run, in this viewpoint and box colouring.",
+  );
   assert.equal(LINK_COPIED, "Link copied.");
   assert.equal(linkHint(PLACE), LINK_HINT);
 });
