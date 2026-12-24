@@ -1,0 +1,51 @@
+/* "What agents send" (PayloadPanel.tsx). Built from the same tokens as the pose charts
+   (poseInspector.css): --text, --line, --accent, --muted, and --swatch-ring for the 1 px
+   ring that keeps a palette colour readable on light-theme panels. */
+
+.payload-body .seg-field { margin-bottom: 4px; }
+.payload-body p, .payload-legend, .payload-actions, .payload-table, .payload-help { font-size: 11.5px; }
+.payload-from, .payload-scale { margin: 4px 0 0; }
+.payload-plot {
+  position: relative;
+  height: 64px;
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  cursor: ew-resize;
+  touch-action: none;
+}
+.payload-plot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.payload-plot svg { display: block; width: 100%; height: 100%; }
+/* Each segment keeps a thin edge, so two agents of similar colour still read as two parts. */
+.payload-bar { stroke: var(--swatch-ring, transparent); stroke-width: 0.5; vector-effect: non-scaling-stroke; }
+.payload-cursor {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1.5px solid var(--text);
+  pointer-events: none;
+}
+/* Hollow marks under a column: some agent whose payload is measured has no value there. */
+.payload-gaps { display: block; width: 100%; height: 5px; margin-top: 2px; }
+.payload-gaps path, .payload-gap-key rect { fill: none; stroke: var(--text); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.payload-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 0; padding: 0; list-style: none; }
+.payload-legend li { display: flex; align-items: center; gap: 6px; }
+.payload-legend svg { flex: none; border-radius: 2px; box-shadow: 0 0 0 1px var(--swatch-ring, transparent); }
+.payload-gap-note { display: flex; align-items: center; gap: 6px; margin: 4px 0 0; }
+.payload-gap-key { flex: none; }
+.payload-missing { color: var(--muted); }
+.payload-readout { margin: 8px 0 0; color: var(--text); }
+.payload-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.payload-actions button { padding: 3px 8px; font-size: 11.5px; }
+.payload-table-wrap { max-height: 240px; margin-top: 8px; overflow: auto; border: 1px solid var(--line); }
+.payload-table-wrap:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.payload-table { width: 100%; border-collapse: collapse; }
+.payload-table caption { padding: 4px 6px; color: var(--muted); text-align: left; }
+.payload-table th, .payload-table td { padding: 2px 6px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.payload-table tr[aria-current="true"] { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.payload-error { margin: 8px 0 0; color: var(--chart-alert, var(--danger)); font-size: 11.5px; }
+.payload-help { margin-top: 8px; color: var(--muted); }
+.payload-help summary { cursor: pointer; }
+.payload-help p { margin: 6px 0; }

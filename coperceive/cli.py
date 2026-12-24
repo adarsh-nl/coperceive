@@ -38,6 +38,7 @@ _COMMAND_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("coperceive.robustness.commands", ("robustness",)),
     ("coperceive.search.commands", ("scenes",)),
     ("coperceive.disagreement", ("disagreement",)),
+    ("coperceive.ros2.commands", ("ros2",)),
 )
 _ALL_MODULES = tuple(module for module, _names in _COMMAND_MODULES)
 

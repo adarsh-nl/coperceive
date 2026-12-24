@@ -607,6 +607,76 @@ checkpoints; neither is a claim about *this archive's* epoch/config. Quote a num
 after a cluster run of this exact checkpoint on this exact staged split, and record the run id
 and job id next to it.
 
+## Train
+
+`coperceive model train opencood` starts **your own OpenCOOD training**: the module
+`opencood.tools.train` of the installation in the plugin's interpreter, run as that
+installation's command line runs it. The plugin copies nothing from OpenCOOD; its licence
+([Licence](#licence)) covers your training as it covers your evaluation. The steps and
+options are on [Train a model](../guides/train-a-model.md). **None of this has been run on a
+cluster from this repository yet**: what the plugin relies on was read from an OpenCOOD
+installation at commit `31ba160`, the one the [registered models](#registered-models) were
+checked against, and the list is in the design note
+(`docs/design/v02-a4-training-runs.md` in the repository).
+
+```bash
+coperceive model train opencood --model fcooper-lidar-opv2v \
+  --config /path/to/OpenCOOD/opencood/hypes_yaml/point_pillar_fcooper.yaml \
+  --train-root /path/to/opv2v/train --validate-root /path/to/opv2v/validate \
+  --out /path/to/training --run-id fcooper-a --epochs 2 \
+  --plugin-python /path/to/envs/opencood/bin/python \
+  --slurm --slurm-partition <partition> --slurm-time 02:00:00 \
+  --slurm-scratch-template '/scratch/$USER/$SLURM_JOB_ID'
+```
+
+- **The config** is a hand-written OpenCOOD training YAML, such as the ones in your
+  checkout's `opencood/hypes_yaml/`. The plugin reads it as plain data with its safe reader
+  and writes `<run folder>/config.yaml` with `root_dir` and `validate_dir` set to the two
+  data folders, `train_params.epoches` set to `--epochs`, and the overrides applied. Your
+  file is not changed. A `config.yaml` that a training run dumped carries Python tags (tuples,
+  numpy values) and is refused, as is any other value that is not text, a number, true or
+  false, a list or a map (an unquoted date, for example) and a `yaml_parser` that is not a
+  bare function name.
+- **The data folders** are OpenCOOD's own raw layout (scenario folders), not Coperceive
+  scenes. The training module starts eight data-loader workers, so the job asks for eight
+  CPUs; its memory request (32 GB) is an estimate.
+- **`--model`** labels the run with a registered model key. The model that is trained is
+  the one your config names; the plugin does not compare the two. Of the model's options,
+  training reads only `trust_checkpoint_pickle`; the others (`checkpoint`, `device` and so
+  on) are accepted and ignored.
+- **Overrides** may change numbers and booleans under `train_params`, `optimizer` and
+  `lr_scheduler`, for example `--override train_params.batch_size=4` or
+  `--override train_params.save_freq=1`. A `batch_size`, `save_freq` or `eval_freq` below 1
+  is refused at the start: OpenCOOD would fail on it only after the first epoch.
+- **Epochs only.** OpenCOOD has no step limit; without `--epochs` the config's own
+  `train_params.epoches` limits the run. One epoch is the number of training frames
+  divided by the batch size; choose the data and `--epochs` to bound a run. A validation
+  folder with fewer frames than one batch makes OpenCOOD's validation fail.
+- **The log.** `train.log` in the run folder is OpenCOOD's own output: its progress text
+  with the loss terms of each step, and one validation loss per validated epoch. OpenCOOD
+  computes no accuracy during training. Its binary event files are written as usual and
+  are not read.
+- **Checkpoints** are `net_epoch<N>.pth` in the run folder. A folder that already holds
+  checkpoints, or a `latest.pth`, is refused, because OpenCOOD would continue or skip by
+  itself. So is a folder with any other file named like `*epoch*.pth`: OpenCOOD searches
+  for its newest checkpoint with that pattern. A start that was refused leaves only
+  `train.log` behind, and the corrected command can use the same run id.
+- **Resume** with `--resume-from <run folder>/net_epoch<N>.pth`, a larger `--epochs`, and
+  `--option trust_checkpoint_pickle=true`: OpenCOOD loads that file with its own loader,
+  which unpickles it and can run code from a crafted file. Resume only from a checkpoint
+  you trust. In the same run folder only the newest checkpoint can be resumed; any
+  checkpoint can start a new run (another `--run-id`), into which it is copied.
+- **Distributed training is off.** The entry removes `SLURM_PROCID`, `RANK`, `WORLD_SIZE`
+  and `LOCAL_RANK` from the training's environment, so a job trains on one GPU.
+- **Evaluate the result** by zipping the run folder's `config.yaml` with one checkpoint and
+  running it as any other archive:
+
+    ```bash
+    cd /path/to/training/fcooper-a && zip trained.zip config.yaml net_epoch2.pth
+    coperceive model run opencood --model fcooper-lidar-opv2v \
+      --option checkpoint=/path/to/training/fcooper-a/trained.zip ...
+    ```
+
 ## What the maintainer must check on the cluster
 
 All commands below are read-only. Record the output in the task/PR (no dataset bytes, no
