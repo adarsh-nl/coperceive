@@ -89,6 +89,22 @@ function appendConsoleError(args: unknown[]): void {
   }
 }
 
+/**
+ * The notification plugin's page script asks, in every window, whether
+ * notifications are allowed. Only the main window may ask
+ * (src-tauri/capabilities/default.json), so in the viewer window the desktop
+ * shell refuses that one call. The refusal is expected and is not an error of
+ * the app: it is not recorded. The two texts are the shell's, for a
+ * development build and for a release build.
+ */
+export function isExpectedNotificationRefusal(reason: unknown): boolean {
+  return (
+    typeof reason === "string" &&
+    (reason.startsWith("notification.is_permission_granted not allowed") ||
+      reason === "Command plugin:notification|is_permission_granted not allowed by ACL")
+  );
+}
+
 export function recordGlobalError(value: RecordedUiError): void {
   (window as unknown as { __COPERCEIVE_LAST_ERROR__?: RecordedUiError }).__COPERCEIVE_LAST_ERROR__ = value;
   try {
@@ -115,6 +131,10 @@ export function installGlobalErrorRecorders(): () => void {
     });
   };
   const onRejection = (event: PromiseRejectionEvent) => {
+    if (isExpectedNotificationRefusal(event.reason)) {
+      event.preventDefault();
+      return;
+    }
     recordGlobalError({ message: String(event.reason) });
   };
   window.addEventListener("error", onError);

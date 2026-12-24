@@ -139,6 +139,83 @@ export function versionWarning(
 }
 
 /**
+ * Whether the warning offers "Update on the cluster…": the copy is a git checkout in a
+ * known folder, the profile runs it as `<python> -m coperceive` (its update command has
+ * no note), and this app is a final release such as 0.2.0. A pre-release, development or
+ * local build (0.2.0-rc.1, 0.2.0.dev0, 0.2.0+abc) is not offered: the project's release
+ * tags name final releases. The app's read-only check decides the rest, including
+ * whether the tag is published, before anything can run.
+ */
+export function canUpdateOnCluster(status: ClusterVersionStatus | null | undefined): boolean {
+  const warning = versionWarning(status);
+  return Boolean(
+    warning &&
+      status?.install.kind === "git_checkout" &&
+      status.install.location &&
+      warning.command &&
+      !warning.note &&
+      /^\d+(\.\d+)*$/.test(status.appVersion.trim()),
+  );
+}
+
+/** Why the check refuses an update, or "ready" (`cluster_update::PrecheckOutcome`). */
+export type ClusterUpdateOutcome =
+  | "ready"
+  | "no_answer"
+  | "not_a_checkout"
+  | "status_unreadable"
+  | "changes"
+  | "unknown_commit"
+  | "no_origin"
+  | "tag_missing"
+  | "remote_unreachable";
+
+/** What the read-only check found (`cluster_update_check`); camelCase, as Rust sends it. */
+export interface ClusterUpdateCheck {
+  outcome: ClusterUpdateOutcome;
+  /** Why nothing may run, with what to do; empty when ready. */
+  message: string;
+  installKind: ClusterVersionStatus["install"]["kind"];
+  location: string;
+  /** Where the checkout is now ("on branch main at 0123abc"); empty when not known. */
+  current: string;
+  found: string | null;
+  appVersion: string;
+  tag: string;
+  /** The exact command the dialog shows and the update runs. */
+  command: string;
+}
+
+/** How an update ended (`cluster_update_run`): the version read again, and what to say. */
+export interface ClusterUpdateDone {
+  status: ClusterVersionStatus | null;
+  message: string;
+}
+
+/**
+ * The read-only check of the server's checkout and the exact update command, for the
+ * confirmation dialog. Changes nothing; `cancelClusterCommand(requestId)` stops it.
+ */
+export async function clusterUpdateCheck(profileId: string, requestId: string): Promise<ClusterUpdateCheck> {
+  if (!isTauriEnvironment()) throw new Error("The cluster copy can be updated only from the desktop app.");
+  return await tauriInvoke<ClusterUpdateCheck>("cluster_update_check", { profileId, requestId });
+}
+
+/**
+ * Run the update the user confirmed: `command` is the text the dialog showed, and the
+ * app refuses anything else. Output lines arrive as progress events of kind "update";
+ * `cancelClusterCommand(requestId)` stops it. Call it only from the dialog's confirm.
+ */
+export async function clusterUpdateRun(
+  profileId: string,
+  command: string,
+  requestId: string,
+): Promise<ClusterUpdateDone> {
+  if (!isTauriEnvironment()) throw new Error("The cluster copy can be updated only from the desktop app.");
+  return await tauriInvoke<ClusterUpdateDone>("cluster_update_run", { profileId, command, requestId });
+}
+
+/**
  * The hint paragraph for errors from the cluster, or null when the version
  * gives no reason for one. It is the status's own `hint` (the paragraph the
  * Rust side appends to errors, word for word) when that starts with the
@@ -205,6 +282,8 @@ export interface ClusterCommandProgress {
   entries?: number;
   /** scan listing: the folder being read. */
   path?: string;
+  /** update output: one line the update command printed (stdout or stderr). */
+  line?: string;
 }
 
 /**
