@@ -99,13 +99,14 @@
     "pipeline_report": {"type": ["object", "null"], "additionalProperties": false, "required": ["authoritative", "label", "content"],
       "properties": {"authoritative": {"const": false}, "label": {"const": "Pipeline report. Not the coperceive score."}, "content": {"type": "object"}}},
     "repository": {
-      "description": "A code repository without a URL. forge is a short name such as github, never a host name.",
+      "description": "A code repository without a URL. forge is a short name such as github, never a host name. package, optional, is the top-level Python package a registered codebase is imported as.",
       "type": ["object", "null"], "additionalProperties": false, "required": ["forge", "owner", "name", "commit"],
       "properties": {
         "forge": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$(?!\\n)"}, "owner": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$(?!\\n)"},
-        "name": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$(?!\\n)"}, "commit": {"type": "string", "pattern": "^[a-f0-9]{40}$(?!\\n)"}}},
+        "name": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$(?!\\n)"}, "commit": {"type": "string", "pattern": "^[a-f0-9]{40}$(?!\\n)"},
+        "package": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,99}$(?!\\n)"}}},
     "experiment": {
-      "description": "What was asked for, before any run. id is exp- plus 12 hex digits of the sha256 of this object without id, so every key is required here, md5 included.",
+      "description": "What was asked for, before any run. id is exp- plus 12 hex digits of the sha256 of this object without id, so every key is required here, md5 included, except model.code.package, which is left out while it is unknown.",
       "type": "object", "additionalProperties": false,
       "required": ["id", "dataset", "split", "model", "checkpoint", "config", "eval", "fault", "seeds"],
       "properties": {

@@ -269,6 +269,19 @@ export function cardVersionStatus(
   return cardReport?.cluster_version ?? null;
 }
 
+/** A saved server as "Update on the cluster…" names it: its id, name and SSH host. */
+export interface UpdateServer {
+  id: string;
+  name: string;
+  /** The SSH host alias, or the host name typed by hand. */
+  hostAlias: string;
+}
+
+export function updateServer(entry: ServerEntry): UpdateServer {
+  const host = entry.profile.ssh_alias?.trim() || entry.profile.host?.trim() || "no host set";
+  return { id: entry.id, name: entry.profile.name, hostAlias: host };
+}
+
 export function emptyEnvironment(): EnvironmentSetup {
   return {
     kind: "none",

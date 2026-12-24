@@ -15,7 +15,7 @@ noise row's ``value`` (a scalar or a list) and the experiment's ``fault`` object
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from types import NoneType, UnionType
 from typing import Any, Union, cast, get_args, get_origin, get_type_hints
 
@@ -26,6 +26,9 @@ JOB_KIND = "model-run"
 # Stands in for the id while the schema is asked, so the id is computed only from a block
 # the schema accepts (canonical JSON exists for JSON values only).
 _NO_ID = "exp-" + "0" * 12
+# A field with this metadata key is left out of the JSON while it is ``None``: an optional key
+# added after capsules were written, so that their JSON and their ids stay as they were.
+OMIT_NONE = "coperceive.omit_none"
 
 
 @dataclass(frozen=True)
@@ -47,12 +50,15 @@ class SplitRef:
 
 @dataclass(frozen=True)
 class Repository:
-    """Where a model's code came from, without a URL."""
+    """Where a model's code came from, without a URL. ``package`` is the top-level Python
+    package a registered codebase is imported as (``coperceive model clone``); it is absent
+    from the JSON when it was not recorded."""
 
     forge: str
     owner: str
     name: str
     commit: str
+    package: str | None = field(default=None, metadata={OMIT_NONE: True})
 
 
 @dataclass(frozen=True)
@@ -388,7 +394,11 @@ def _checked(
 def _encode(value: Any) -> Any:
     """A dataclass tree as plain JSON: objects for dataclasses and mappings, lists for tuples."""
     if is_dataclass(value) and not isinstance(value, type):
-        return {item.name: _encode(getattr(value, item.name)) for item in fields(value)}
+        return {
+            item.name: _encode(getattr(value, item.name))
+            for item in fields(value)
+            if not (item.metadata.get(OMIT_NONE) and getattr(value, item.name) is None)
+        }
     if isinstance(value, (tuple, list)):
         return [_encode(item) for item in cast(Sequence[Any], value)]
     if isinstance(value, Mapping):
@@ -404,7 +414,7 @@ def _decode(hint: Any, value: Any) -> Any:
     if is_dataclass(hint):
         build = cast(Callable[..., object], hint)
         hints = get_type_hints(build)
-        return build(**{f.name: _decode(hints[f.name], value[f.name]) for f in fields(hint)})
+        return build(**{f.name: _decode(hints[f.name], value.get(f.name)) for f in fields(hint)})
     origin = get_origin(hint)
     if origin is tuple:
         return tuple(_decode(get_args(hint)[0], item) for item in value)
