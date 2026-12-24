@@ -64,6 +64,11 @@ yet; this page is about the command line.
 - `--slurm-gres` and `--slurm-constraint` ask for a GPU type and node features for this job,
   as described for [`model run`](../models.md#slurm-mode-and-provenance-timings). CPUs and
   memory come from the plugin's `train` block.
+- Without `--slurm`, the command trains here. `--submit`, `--stage-data` and `--slurm-time`
+  are then refused, because each would change what a job does; add `--slurm`, or leave them
+  out. The options that only describe a job (`--slurm-partition`, `--slurm-gres`,
+  `--slurm-constraint`, `--slurm-logs`, `--slurm-python`, `--slurm-scratch-template`) are
+  ignored, as `model run` ignores them without `--slurm`.
 
 ## Resume
 
@@ -86,7 +91,7 @@ yet; this page is about the command line.
 | 0 | The training process ended normally. |
 | 1 | The request was refused before anything started; the message says what to change. |
 | 3 | The training process ended with an error or was ended by a signal; the last lines of `train.log` are printed. |
-| 4 | The command was stopped (Ctrl-C, or the scheduler ended the job). Finished epochs are in the run folder. |
+| 4 | The command was stopped (Ctrl-C, or the scheduler ended the job). Finished epochs are in the run folder. A job stopped at its time limit ends with 4 too, and its log ends with `model train exit 4`, when the scheduler waits about 10 s or more between its stop and kill signals (a site setting); otherwise the job ends without that line, with its finished epochs kept. |
 
 ## More detail
 

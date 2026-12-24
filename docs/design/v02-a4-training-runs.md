@@ -1,9 +1,10 @@
 # v0.2 item A4: training runs
 
-Written on 2026-12-22 against `release/v0.2.0` at `2e18f74`. This is the plan for the whole
-item; it lands with the first part (a4a) and later parts keep it up to date. Line numbers
-are those of the tree with a4a applied. Anything neither the code nor a recorded run settles
-is marked **unverified**.
+Written on 2026-12-22 against `release/v0.2.0` at `2e18f74`, and brought up to date on
+2026-12-24 after the first cluster run of a4a. This is the plan for the whole item; it lands
+with the first part (a4a) and later parts keep it up to date. Code is named by module and
+function, not by line, so the references stay true as the files change. Anything neither the
+code nor a recorded run settles is marked **unverified**.
 
 ## What the item is
 
@@ -14,25 +15,26 @@ through the same command path, and picks the best one to evaluate.
 
 ## What exists today
 
-- **A job script renderer with header rules.** `coperceive/models/slurm.py`: `plan_sbatch`
-  (`:668`), the grammar of a run's own GPU request and node features (`validate_gres` `:113`,
-  `validate_constraint` `:124`), the module guard (`MODULE_GUARD` `:176`), the log folder rule
-  (`validate_logs_dir` `:302`), `submit` (`:1054`). `model run --slurm` reaches it through
-  `_emit_slurm` (`coperceive/models/commands.py:720`). a4a moves its header, module and
-  `PYTHONPATH` blocks into functions both job kinds call (`sbatch_header` `:606`,
-  `module_lines` `:644`); the bytes `model run --slurm` writes do not change.
+- **A job script renderer with header rules.** In `coperceive/models/slurm.py`: the planner
+  `plan_sbatch`, the grammar of a run's own GPU request and node features (`validate_gres`,
+  `validate_constraint`), the module guard (`MODULE_GUARD`), the log folder rule
+  (`validate_logs_dir`) and `submit`. `model run --slurm` reaches it through `_emit_slurm` in
+  `coperceive/models/commands.py`. a4a moves its header, module and `PYTHONPATH` blocks into
+  functions both job kinds call (`sbatch_header`, `module_lines`, `pythonpath_line`,
+  `resource_request`); the bytes `model run --slurm` writes do not change.
 - **A child process boundary.** The parent starts a plugin with an argv list, no shell and
-  an environment built from an allow-list (`coperceive/models/runner.py:47`, `:70`); the
-  interpreter is the manifest's or `--plugin-python` (`:163`).
+  an environment built from an allow-list (`ALLOWED_ENV` and `child_environment` in
+  `coperceive/models/runner.py`); the interpreter is the manifest's or `--plugin-python`
+  (`plugin_interpreter`, same module).
 - **A manifest that knew two commands.** `Commands` held `batch` and `live` only, and any
-  other key is refused by `_Node.done` (`coperceive/models/spec.py:559`).
-- **A safe config reader in the OpenCOOD plugin.** `CheckpointConfigLoader`
-  (`plugins/opencood/coperceive_opencood_model/opencood_config.py:77`) reads YAML as data and
-  refuses Python tags; the plugin reads checkpoints as `.zip` archives only
-  (`opencood_checkpoint.py:110`).
-- **Log and file tails over SSH in the app.** `tail_log` (`src-tauri/src/job_watch.rs:370`)
-  and the byte-offset tail of a growing JSON-lines file, `tail_predictions`
-  (`src-tauri/src/job_report.rs:137`): size first, then bytes from an offset, complete lines
+  other key is refused by `_Node.done` in `coperceive/models/spec.py`.
+- **A safe config reader in the OpenCOOD plugin.** `CheckpointConfigLoader` in
+  `plugins/opencood/coperceive_opencood_model/opencood_config.py` reads YAML as data and
+  refuses Python tags; the plugin reads checkpoints as `.zip` archives only (`extract` in
+  `opencood_checkpoint.py`, same folder).
+- **Log and file tails over SSH in the app.** `tail_log` in `src-tauri/src/job_watch.rs`
+  and the byte-offset tail of a growing JSON-lines file, `tail_predictions` in
+  `src-tauri/src/job_report.rs`: size first, then bytes from an offset, complete lines
   only, restart when the file shrank.
 - **Nothing for training.** Before a4a there was no train command, no curve file, no
   checkpoint list, and no training block in the capsule schema
@@ -90,6 +92,12 @@ with the app's renderer. `model run --slurm` scripts are byte-identical before a
   the curve file) sit on shared storage from the first epoch: a job stopped at its time
   limit keeps what it finished, and the files can be read while the job runs. Scratch holds
   temporary files and, with `--stage-data`, a copy of the dataset roots.
+- **A job stopped at its limit ends with 4, as the command does.** The scheduler sends TERM
+  to the batch shell as well as to `model train`. The job script sets a TERM trap before the
+  training line, so the shell waits for `model train` (which stops the training and exits 4),
+  prints its closing line and ends with that status. Without the trap the shell would end at
+  once, with the scheduler's status and no closing line (tested by sending TERM to a script
+  run by `bash`; not observed on a scheduler).
 - **The time limit must be given.** Nothing estimates a training run, so `--slurm` without
   `--slurm-time` is refused with that reason. Resources come from the train block; a run's
   own GPU request and node features work as for `model run`.
@@ -120,30 +128,35 @@ with the app's renderer. `model run --slurm` scripts are byte-identical before a
 
 ## What the OpenCOOD entry relies on
 
-Read from an OpenCOOD installation at the commit the zoo design note pins (`31ba160`). Each
-name below was read there; none was run, so each is also **unverified by execution** until
-a4d's real run.
+Read from an OpenCOOD installation at the commit the zoo design note pins (`31ba160`). One
+short cluster run of a4a (one epoch of the F-Cooper LiDAR model on a small OPV2V split, one
+resume for a second epoch, then an evaluation of the result with `model run`; details in its
+pull request) exercised part of this list; the last column says what it showed. That run
+did not record the installation's commit, so that its installation was at `31ba160` is
+**unverified**. Rows the run did not exercise rest on reading alone and stay **unverified by
+execution**.
 
-| Name | Used for |
-| --- | --- |
-| module `opencood.tools.train`, run as `__main__` | the training entry |
-| arguments `--hypes_yaml`, `--model_dir` | with a model directory the module reads `<dir>/config.yaml`, not the given file, and writes only into `<dir>` |
-| config keys `root_dir`, `validate_dir`, `train_params.epoches` | dataset roots and the number of epochs (there is no step limit) |
-| config sections `train_params`, `optimizer`, `lr_scheduler` | the sections an override may change |
-| config keys `train_params.save_freq`, `train_params.eval_freq` (the epoch number modulo each), `train_params.batch_size` | how often a checkpoint and a validation value are written; overridable; a value below 1 is refused |
-| files `net_epoch<N>.pth`, written after epoch N | checkpoints; the newest one is where a resume continues |
-| pattern `*epoch*.pth` in the model directory | how the module finds the newest checkpoint; any other file of that shape in the run folder is refused |
-| file `latest.pth` in the folder | treated as a finished training: refused |
-| environment `SLURM_PROCID`, `RANK`, `WORLD_SIZE`, `LOCAL_RANK` | switch on distributed training: removed before the module starts |
-| eight data-loader workers, fixed in the module | the train block asks for eight CPUs |
-| progress text `[epoch E][I/N], \|\| <name>: <value> ...`, epochs from 0 | a4a2: train points and their named loss terms |
-| sentence `At epoch E, the validation loss is V`, epochs from 0 | a4a2: validation points (a loss; no accuracy metric) |
-| event files written through `tensorboardX` | not read |
+| Name | Used for | In the cluster run |
+| --- | --- | --- |
+| module `opencood.tools.train`, run as `__main__` | the training entry | ran |
+| arguments `--hypes_yaml`, `--model_dir` | with a model directory the module reads `<dir>/config.yaml`, not the given file, and writes only into `<dir>` | confirmed: the run folder's copy set the epochs the run stopped after; checkpoints and event files were written into the run folder; the checkout's git status was unchanged after the first job (not checked again after the resume) |
+| config keys `root_dir`, `validate_dir`, `train_params.epoches` | dataset roots and the number of epochs (there is no step limit) | confirmed |
+| config sections `train_params`, `optimizer`, `lr_scheduler` | the sections an override may change | not exercised: no override was given |
+| config keys `train_params.save_freq`, `train_params.eval_freq` (the epoch number modulo each), `train_params.batch_size` | how often a checkpoint and a validation value are written; overridable; a value below 1 is refused | only `save_freq` and `eval_freq` of 1 ran (a checkpoint and a validation value after each epoch); the modulo rule for other values is not exercised |
+| files `net_epoch<N>.pth`, written after epoch N | checkpoints; the newest one is where a resume continues | confirmed for epochs 1 and 2; the resume continued from the one checkpoint in the folder, so the choice among several was not exercised |
+| pattern `*epoch*.pth` in the model directory | how the module finds the newest checkpoint; any other file of that shape in the run folder is refused | not exercised |
+| file `latest.pth` in the folder | treated as a finished training: refused | not exercised |
+| environment `SLURM_PROCID`, `RANK`, `WORLD_SIZE`, `LOCAL_RANK` | switch on distributed training: removed before the module starts | with them removed, the module said it was not using distributed mode inside a Slurm job; a run with them kept was not tried |
+| eight data-loader workers, fixed in the module | the train block asks for eight CPUs | not visible in the log |
+| progress text of each training step, written by a progress bar: the epoch (counted from 0), the step and the number of steps in the epoch, then each named loss term with its value | a4a2: train points and their named loss terms | confirmed, epochs from 0; the text is written with carriage returns and reached the redirected log |
+| one sentence per validated epoch with the epoch (counted from 0) and the validation loss | a4a2: validation points (a loss; no accuracy metric) | confirmed, epochs from 0 |
+| event files written through `tensorboardX` | not read | one per start, in the run folder; each file name ends in the host name of the machine that trained, so a4b leaves them out of anything it packages |
 
 ## Risks
 
-- **None of the above has run yet.** The progress text is written by a progress bar, with
-  carriage returns; that every step reaches a redirected log is read from code.
+- **Part of the above has run once, in one short run** (the table says which part). The rows
+  it did not exercise rest on reading the installation's code, and the run gives no evidence
+  about the quality of a trained model.
 - **An override changes one key.** A value the config repeats through a YAML anchor keeps
   the file's value elsewhere; the guide says so.
 - **Overrides are checked against the config inside the job**, not when it is planned: the
@@ -153,6 +166,10 @@ a4d's real run.
   the entry does not count frames.
 - **The trained checkpoint is not an archive.** `model run` reads `.zip` files, so the
   guide zips `config.yaml` and one checkpoint by hand; a4b packages it.
+- **The grace between TERM and KILL at the time limit is the site's.** `model train` waits
+  about 10 s for the training to stop after TERM, then kills it. A site that sends KILL
+  sooner ends the job before the closing line; finished checkpoints are kept either way.
+  **Unverified** on a real scheduler.
 - **The seed** sets Python's, NumPy's and torch's generators; it does not make two runs
   identical.
 - **Manifest patterns are regular expressions run by the parent (a4a2).** A manifest
@@ -165,6 +182,8 @@ In general terms; commands, job ids, hardware and measured values go into the pu
 1. a4a and a4a2: a short training of one zoo model family from an installation's own config
    on a small split, a few hundred training steps on one GPU; the log (and the curve file)
    grows while the job runs; one resume for one more epoch; the result zipped and evaluated
-   with `model run`.
+   with `model run`. For a4a this ran without the curve file: one epoch, one resume for a
+   second, and an evaluation of the zipped result. That the log grows while a job runs was
+   not observed (each log was read after its job had ended).
 2. a4c: the same from the app's screen; a start from the desktop app on a Mac stays
    **unverified** here, with steps for the maintainer.

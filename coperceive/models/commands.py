@@ -926,8 +926,19 @@ def _train(args: argparse.Namespace) -> None:
     if args.slurm:
         _emit_train_slurm(args, manifest, spec, request)
         return
-    if args.submit or args.stage_data or args.slurm_time:
-        raise TrainError("--submit, --stage-data and --slurm-time need --slurm.")
+    # Refused here, as model run refuses --submit: each changes what the job does. The job's
+    # site options (--slurm-partition, --slurm-gres, --slurm-constraint, --slurm-logs,
+    # --slurm-python, --slurm-scratch-template) are ignored without --slurm, as by model run.
+    for flag, given in (
+        ("--submit", args.submit),
+        ("--stage-data", args.stage_data),
+        ("--slurm-time", args.slurm_time is not None),
+    ):
+        if given:
+            raise TrainError(
+                f"{flag} needs --slurm: it applies only to a Slurm job. Add --slurm to write "
+                f"the job script, or leave out {flag} to train here."
+            )
     check_run_folder(check_request(manifest, spec, request), request)
     run_dir = request.out_root.resolve() / request.run_id
     log = run_dir / LOG_FILE
