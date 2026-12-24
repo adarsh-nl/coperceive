@@ -10,7 +10,8 @@ per epoch, comma separated. ``--mode`` injects a fault:
 - ``refuse``: exit 2 with a message before anything is trained or written as a checkpoint;
 - ``fail``: exit 7 after the first epoch of this invocation;
 - ``kill-self``: end this process with SIGKILL after the first step;
-- ``signal-parent``: send SIGTERM to the parent after the first step, then wait.
+- ``signal-parent``: send SIGTERM to the parent after the first step, then wait;
+- ``wait``: wait 60 s after each step, so that a test can stop it during the first wait.
 
 It also writes ``argv.json``, ``env.json`` (the names of its environment variables) and
 ``data.json`` (the entries of the training folder and whether each is a link) into the run
@@ -77,6 +78,8 @@ def main() -> int:
                 os.kill(os.getpid(), signal.SIGKILL)
             if args.mode == "signal-parent":
                 os.kill(os.getppid(), signal.SIGTERM)
+                time.sleep(60)
+            if args.mode == "wait":
                 time.sleep(60)
         (run_dir / f"ckpt-{epoch}.bin").write_bytes(b"x" * (10 * epoch))
         score = scores[epoch - 1] if epoch <= len(scores) else None
