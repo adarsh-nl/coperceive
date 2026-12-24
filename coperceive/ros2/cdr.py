@@ -149,7 +149,20 @@ class PointCloud2:
     is_dense: bool
 
 
-Message = PoseMessage | PointCloud2
+@dataclass(frozen=True)
+class ImageMessage:
+    """A ``sensor_msgs/msg/Image`` as stored: ``data`` is not yet checked against the sizes."""
+
+    header: Header
+    height: int
+    width: int
+    encoding: str
+    is_bigendian: bool
+    step: int  # bytes of one row in data
+    data: bytes
+
+
+Message = PoseMessage | PointCloud2 | ImageMessage
 
 
 def _header(reader: Reader) -> Header:
@@ -197,10 +210,21 @@ def _point_cloud2(reader: Reader) -> PointCloud2:
     )
 
 
+def _image(reader: Reader) -> ImageMessage:
+    header = _header(reader)
+    height = reader.u32("height")
+    width = reader.u32("width")
+    encoding = reader.string("encoding")
+    is_bigendian = reader.u8("is_bigendian") != 0
+    step = reader.u32("step")
+    return ImageMessage(header, height, width, encoding, is_bigendian, step, reader.octets("data"))
+
+
 DECODERS: dict[str, Callable[[Reader], Message]] = {
     "geometry_msgs/msg/PoseStamped": _pose_stamped,
     "nav_msgs/msg/Odometry": _odometry,
     "sensor_msgs/msg/PointCloud2": _point_cloud2,
+    "sensor_msgs/msg/Image": _image,
 }
 
 
