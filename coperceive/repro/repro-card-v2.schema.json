@@ -200,6 +200,7 @@
           "properties": {
             "evaluate": {"type": "boolean"}, "cache": {"type": "boolean"}, "hash_inputs": {"type": "boolean"},
             "auto_dependencies": {"type": "boolean"}, "force": {"type": "boolean"}, "eval_protocol": {"enum": ["default", "legacy", null]},
+            "eval_preset": {"$ref": "#/$defs/name"},
             "frame_timeout_s": {"$ref": "#/$defs/seconds_or_null"}, "run_timeout_s": {"$ref": "#/$defs/seconds_or_null"}}},
         "perturbation": {"$ref": "#/$defs/label_or_null"},
         "slurm": {

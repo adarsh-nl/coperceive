@@ -24,7 +24,6 @@ from coperceive.evaluation.commands import EVAL_USER_ERRORS, print_preset, print
 from coperceive.evaluation.config import ConfigError
 from coperceive.evaluation.predictions import PredictionError
 from coperceive.evaluation.scoring import resolve_scoring, score_run
-from coperceive.model import Scene
 from coperceive.models.batch import (
     EXIT_EVAL,
     EXIT_OK,
@@ -50,6 +49,7 @@ from coperceive.models.runner import PLUGIN_PYTHON_FLAG, check_plugin_python, pl
 from coperceive.models.slurm import (
     SlurmError,
     plan_sbatch,
+    plan_scenes,
     submit,
     validate_constraint,
     validate_gres,
@@ -66,7 +66,6 @@ from coperceive.models.spec import (
 from coperceive.robustness.apply import export_perturbed_inputs
 from coperceive.robustness.spec import PerturbationError, load_perturbation
 from coperceive.store import read_scene
-from coperceive.viewdata import scene_directories
 
 _RUN_ID = re.compile(r"^[A-Za-z0-9._-]+$")
 
@@ -729,13 +728,7 @@ def _emit_slurm(
     """Plan and write the sbatch; print its path and text; submit only with --submit."""
     spec = select_model(manifest, options.model)
     scenes_root = Path(args.scenes)
-    directories = {path.name: path for path in scene_directories(scenes_root)}
-    selected = list(directories) if options.scene_ids is None else list(options.scene_ids)
-    scenes: dict[str, Scene] = {}
-    for scene_id in selected:
-        if scene_id not in directories:
-            raise BatchError(f"no scene directory {scene_id!r} under {scenes_root}")
-        scenes[scene_id] = read_scene(directories[scene_id])
+    scenes = plan_scenes(scenes_root, options.scene_ids)
     scratch_template = args.slurm_scratch_template or os.environ.get(
         "COPERCEIVE_SLURM_SCRATCH_TEMPLATE"
     )
