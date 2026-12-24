@@ -31,7 +31,7 @@ import type {
 import { apiBase, authHeaders, errorDetail } from "../api/client";
 import type { components } from "../api/schema";
 import { formatViewLocation } from "../viewer/viewLocation";
-import { invokeTauri, newRequestId } from "./clusterDatasets";
+import { cancelClusterCommand, invokeTauri, listenTauri, newRequestId } from "./clusterDatasets";
 
 interface SessionPayload {
   origin: string;
@@ -1093,6 +1093,122 @@ export async function validateScene(
     return await invoke("validate_scene", { scenePath });
   }
   return { scene_path: scenePath, valid: true, stdout: "", stderr: "" };
+}
+
+/** One finding of a scene check: a row the validate report itself calls a finding. */
+export interface SceneFinding {
+  /** "read" (the scene could not be read), or one of the document's `checks`. */
+  check: string;
+  /** The report's own word: "hard_failure", or a pose warning's severity ("warning"). */
+  level: string;
+  kind: string;
+  scene_id: string;
+  /** One line, ready to show. */
+  message: string;
+  /** Present only where the report names an agent. */
+  agent_id?: string;
+  /** Scene time in microseconds. Present only where the report has one (pose warnings). */
+  time_us?: number;
+}
+
+/** What `coperceive validate --progress-json` prints last (`coperceive-validate-findings-1`). */
+export interface SceneCheckDocument {
+  schema: string;
+  /** The six checks, in the order they run. */
+  checks: string[];
+  summary: {
+    scenes_read: number | null;
+    scenes_failed: number | null;
+    missing_frames: number | null;
+    /** Every pose warning; the report lists at most 20 per scene (`warnings_listed`). */
+    warning_count: number;
+    warnings_listed: number;
+    hard_failure_count: number | null;
+  };
+  findings: SceneFinding[];
+}
+
+/** A kept scene check (`coperceive-scene-check-1`), from the run that set the Library's flag. */
+export interface SceneCheck {
+  schema: string;
+  scene_path: string;
+  manifest_mtime_ms: number;
+  valid: boolean;
+  document: SceneCheckDocument;
+}
+
+/** The Tauri event that carries one progress line of a running scene check. */
+export const SCENE_CHECK_PROGRESS_EVENT = "scene-check-progress";
+
+/**
+ * One progress line of `check_scene`: the line's own fields plus the app's. The CLI's
+ * `written` and `result` lines are not sent: the first names files in a working folder
+ * that is gone when the check returns, and the second is the check's return value.
+ */
+export interface SceneCheckProgress {
+  requestId: string;
+  /** "started", "loading", "scenes", "reading", "check", "scene" or "working". */
+  event: string;
+  elapsedMs?: number;
+  /** The scene folder's name. Not the scene's id, which a finding has as `scene_id`. */
+  folder?: string;
+  /** check: the check that is starting, its place (from 1) and how many there are. */
+  check?: string;
+  index?: number;
+  total?: number;
+}
+
+/** The status line for a progress event, or null for an event that changes nothing on screen. */
+export function sceneCheckProgressText(progress: SceneCheckProgress): string | null {
+  if (progress.event === "check" && progress.index !== undefined && progress.total !== undefined) {
+    return `Checking ${progress.index} of ${progress.total} checks…`;
+  }
+  if (progress.event === "reading") return "Reading the scene…";
+  if (progress.event === "started" || progress.event === "loading") return "Starting the check…";
+  return null;
+}
+
+/**
+ * Checks one local scene off the UI thread and returns the kept result. Progress arrives
+ * through `onSceneCheckProgress(requestId, …)`; `cancelSceneCheck(requestId)` stops it,
+ * and the promise then rejects with "The check was stopped. Nothing was saved.".
+ */
+export async function checkScene(
+  scenePath: string,
+  requestId: string = newRequestId(),
+): Promise<SceneCheck> {
+  if (!isTauriEnvironment()) {
+    throw new Error("Checking a scene is only available in the desktop app.");
+  }
+  return await invokeTauri<SceneCheck>("check_scene", { scenePath, requestId });
+}
+
+/**
+ * Stops a running `checkScene`. Harmless for an id that finished or never started. Scene
+ * checks are stopped by the command that stops cluster commands, so the two share one
+ * space of request ids: use a fresh id (`newRequestId`) for each check.
+ */
+export async function cancelSceneCheck(requestId: string): Promise<void> {
+  await cancelClusterCommand(requestId);
+}
+
+/** The kept check of a scene, or null when it was never checked or changed on disk since. */
+export async function readSceneCheck(scenePath: string): Promise<SceneCheck | null> {
+  if (!isTauriEnvironment()) return null;
+  return await invokeTauri<SceneCheck | null>("read_scene_check", { scenePath });
+}
+
+/** Calls `callback` for each progress event of one `checkScene`; returns the unsubscribe. */
+export async function onSceneCheckProgress(
+  requestId: string,
+  callback: (progress: SceneCheckProgress) => void,
+): Promise<() => void> {
+  return await listenTauri<unknown>(SCENE_CHECK_PROGRESS_EVENT, (payload) => {
+    const progress = payload as Partial<SceneCheckProgress> | null;
+    if (progress && progress.requestId === requestId && typeof progress.event === "string") {
+      callback(progress as SceneCheckProgress);
+    }
+  });
 }
 
 /** Live state of a run submitted from this app. */

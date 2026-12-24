@@ -1409,7 +1409,8 @@ options:
 ## `coperceive validate`
 
 ```text
-usage: coperceive validate [-h] [--json JSON] [--markdown MARKDOWN] [--strict] [--maps MAPS] root
+usage: coperceive validate [-h] [--json JSON] [--markdown MARKDOWN] [--strict] [--maps MAPS]
+       [--progress-json] root
 
 positional arguments:
   root                 A scene directory, or a directory of scene directories.
@@ -1420,6 +1421,11 @@ options:
   --markdown MARKDOWN  Markdown report path.
   --strict  Exit 1 when the report contains a hard failure. The default exit is 0.
   --maps MAPS  Shared HD-map root. Defaults to ROOT/maps when that directory holds a map.
+  --progress-json  Print NDJSON progress lines (coperceive-progress-1) on stdout, one JSON
+                       object per line, in place of the plain lines: each scene as it is read,
+                       each of its six checks as it starts, the two report paths, and last a
+                       'result' line with the findings. The report files are the same with or
+                       without it (for the desktop app).
 ```
 
 ## `coperceive export`

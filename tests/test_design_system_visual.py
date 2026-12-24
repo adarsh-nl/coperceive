@@ -1571,3 +1571,117 @@ def test_new_evaluation_submit_confirmation_dialog(visual_browser: Browser, app_
         }
     finally:
         context.close()
+
+
+# Answers the commands the dataset view and "Update on the cluster…" send: the cluster's copy is
+# an older git checkout and the read-only check is ready. Records every call; anything else is
+# refused. Names and paths are placeholders.
+_CLUSTER_UPDATE_BRIDGE = r"""
+() => {
+  const folder = "/home/user/my copy";
+  const command =
+    "git -C '/home/user/my copy' fetch --tags origin && git -C '/home/user/my copy' checkout " +
+    "v0.2.0 && /home/user/venv/bin/python -m pip install -e '/home/user/my copy'";
+  const status = {
+    verdict: "older", found: "0.1.3", appVersion: "0.2.0",
+    install: { kind: "git_checkout", location: folder, gitCommit: "0123456789abcdef",
+               gitRef: "main" },
+    update: command, updateNote: null, hint: null,
+    message: "The cluster's coperceive is 0.1.3 (a git checkout of main), older than this app " +
+      "(0.2.0).",
+  };
+  const check = {
+    outcome: "ready", message: "", installKind: "git_checkout", location: folder,
+    current: "on branch main at 0123456", found: "0.1.3", appVersion: "0.2.0", tag: "v0.2.0",
+    command,
+  };
+  const answers = {
+    cluster_coperceive_status: () => status,
+    cluster_update_check: () => check,
+    cancel_cluster_command: () => null,
+  };
+  window.__updateCommand = command;
+  window.__updateCalls = [];
+  window.__TAURI_INTERNALS__ = {
+    invoke: async (command, args) => {
+      window.__updateCalls.push({ command, args });
+      if (!(command in answers)) throw new Error("not available in this test: " + command);
+      return answers[command]();
+    },
+  };
+}
+"""
+
+
+def test_cluster_update_dialog_in_the_dataset_view(visual_browser: Browser, app_url: str) -> None:
+    """The dataset view's version warning and its "Update on the cluster…", in a real browser.
+
+    The button opens the shared confirmation dialog with the focus on Cancel; once the app's
+    check answers, the dialog names the server and its SSH host, the checkout folder, where it
+    is now and the release, says that it changes files and submits no job, and shows the exact
+    command, with no choice to remember. Esc closes it, stops the check and runs nothing.
+    Every desktop command is answered in the page: nothing leaves it.
+    """
+    context = visual_browser.new_context(viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    try:
+        page.add_init_script(RICH_FIXTURE_INIT_SCRIPT)
+        page.goto(f"{app_url}/#/connect", wait_until="networkidle")
+        page.wait_for_selector(".c-sidebar", timeout=15000)
+        page.locator(".c-sidebar button", has_text="Servers").first.click()
+        page.wait_for_timeout(250)
+        page.evaluate(_CLUSTER_UPDATE_BRIDGE)
+        page.evaluate(SYNTHETIC_DATASET_EVAL)
+        page.wait_for_selector("text=Scene · start time", timeout=10000)
+        opener = page.get_by_role("button", name="Update on the cluster…", exact=True)
+        opener.wait_for(timeout=10000)
+        dialog = page.locator('[role="alertdialog"]')
+        assert dialog.count() == 0, "the warning opens no dialog by itself"
+
+        opener.click()
+        dialog.wait_for(timeout=5000)
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel", "the focus starts on Cancel"
+        command = page.evaluate("() => window.__updateCommand")
+        page.wait_for_function(
+            "(command) => { const pre = document.querySelector('[role=\"alertdialog\"] pre');"
+            " return pre !== null && pre.textContent === command; }",
+            arg=command,
+            timeout=10000,
+        )
+        text = " ".join(dialog.inner_text().split())
+        assert "Update coperceive on the cluster?" in text
+        assert "Checkout folder: /home/user/my copy" in text
+        assert "Now: on branch main at 0123456, coperceive 0.1.3" in text
+        assert "Moves to: release v0.2.0" in text
+        assert "This changes files in that folder on the cluster. It does not submit any job." in (
+            text
+        )
+        assert re.search(r"Server: .+ \(.+\)", text), text
+        assert dialog.locator("input").count() == 0, "no choice to remember"
+        assert re.search("remember|don.t ask", text, re.IGNORECASE) is None
+        assert dialog.get_by_role("button", name="Update", exact=True).is_enabled()
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel", "still on Cancel with the command"
+
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="detached", timeout=5000)
+        # The dialog goes at once; the cancel reaches the page's recorder only after the
+        # wrapper's lazy import of the Tauri module resolves, which can be after the dialog
+        # has gone. Wait for the cancel of the check's request (or fail after 5 s).
+        page.wait_for_function(
+            "() => { const calls = window.__updateCalls;"
+            " const check = calls.find((call) => call.command === 'cluster_update_check');"
+            " return check !== undefined && calls.some((call) =>"
+            " call.command === 'cancel_cluster_command'"
+            " && call.args.requestId === check.args.requestId); }",
+            timeout=5000,
+        )
+        calls: list[dict[str, Any]] = page.evaluate("() => window.__updateCalls")
+        names = [call["command"] for call in calls]
+        assert "cluster_update_run" not in names, "Esc runs nothing"
+        checks = [call for call in calls if call["command"] == "cluster_update_check"]
+        cancels = [call for call in calls if call["command"] == "cancel_cluster_command"]
+        assert len(checks) == 1
+        stopped = [call["args"]["requestId"] for call in cancels]
+        assert checks[0]["args"]["requestId"] in stopped, "the check is stopped"
+    finally:
+        context.close()
