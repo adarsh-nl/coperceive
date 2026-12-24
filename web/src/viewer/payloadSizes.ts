@@ -36,38 +36,45 @@ export type PayloadCell = { bytes: number | null; items: number | null; sweeps: 
 
 const isCount = (value: unknown) => value === null || (typeof value === "number" && Number.isInteger(value) && value >= 0);
 const isGap = (value: unknown) => value === null || value === "not_recorded" || value === "not_covered";
+const isText = (value: unknown) => value === null || typeof value === "string";
+const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object";
 
 const isList = (value: unknown, length: number, item: (entry: unknown) => boolean) =>
   Array.isArray(value) && value.length === length && value.every(item);
 
 function isColumn(value: unknown, keys: readonly string[], length: number, gaps = false): boolean {
-  if (!value || typeof value !== "object") return false;
-  const row = value as Record<string, unknown>;
-  if (!(row.note === null || typeof row.note === "string")) return false;
-  return keys.every((key) => isList(row[key], length, isCount)) && (!gaps || isList(row.missing, length, isGap));
+  if (!isObject(value) || !isText(value.note)) return false;
+  return keys.every((key) => isList(value[key], length, isCount)) && (!gaps || isList(value.missing, length, isGap));
 }
 
-/** The body is complete: every list has one entry per sample and every entry is a count (or a gap code) or null. */
-export function isPayloadSizes(value: unknown): value is PayloadSizes {
-  if (!value || typeof value !== "object") return false;
-  const body = value as Record<string, unknown>;
+/** One stated serialisation: the bytes of one item and the sentence the section prints. */
+const isSerialisation = (value: unknown) => isObject(value) && Number.isInteger(value.bytes_per_item) && typeof value.text === "string";
+
+/**
+ * The body is complete: every field of the response is there with its type (so the section
+ * never prints or reads a field that is absent), every list has one entry per sample, and
+ * every entry is a count (or a gap code) or null.
+ */
+export function isPayloadSizes(body: unknown): body is PayloadSizes {
+  if (!isObject(body)) return false;
   if (body.format !== "coperceive-payload-sizes" || body.format_version !== 1 || typeof body.scene_id !== "string") return false;
   if (!Array.isArray(body.times_us) || !body.times_us.every((time) => typeof time === "number")) return false;
-  const from = body.boxes_from as Record<string, unknown> | null;
-  if (!from || (from.kind !== "run" && from.kind !== "annotations")) return false;
+  const from = body.boxes_from;
+  if (!isObject(from) || (from.kind !== "run" && from.kind !== "annotations") || !isText(from.run_id) || !isText(from.source)) return false;
+  const kinds = body.serialisations;
+  if (!isObject(kinds) || !isSerialisation(kinds.raw_points) || !isSerialisation(kinds.boxes)) return false;
   const length = body.times_us.length;
   return (
     Array.isArray(body.agents) &&
-    body.agents.every((agent: unknown) => {
-      const row = agent as Record<string, unknown> | null;
-      return (
-        !!row &&
+    body.agents.every(
+      (row: unknown) =>
+        isObject(row) &&
         typeof row.agent_id === "string" &&
         typeof row.agent_type === "string" &&
+        isText(row.display_name) &&
         isColumn(row.raw_points, ["bytes", "points", "sweeps"], length) &&
-        isColumn(row.boxes, ["bytes", "boxes"], length, true)
-      );
-    })
+        isColumn(row.boxes, ["bytes", "boxes"], length, true),
+    )
   );
 }
 

@@ -75,6 +75,75 @@ test("the guard takes a complete body and refuses a list of the wrong length or 
   assert.equal(isPayloadSizes(null), false);
 });
 
+/** Every field of the response, as a path into `body()`; an agent's fields for both agents. */
+const FIELDS = [
+  "format",
+  "format_version",
+  "scene_id",
+  "times_us",
+  "boxes_from",
+  "boxes_from.kind",
+  "boxes_from.run_id",
+  "boxes_from.source",
+  "serialisations",
+  "serialisations.raw_points",
+  "serialisations.raw_points.bytes_per_item",
+  "serialisations.raw_points.text",
+  "serialisations.boxes",
+  "serialisations.boxes.bytes_per_item",
+  "serialisations.boxes.text",
+  "agents",
+  ...["0", "1"].flatMap((agent) =>
+    [
+      "agent_id",
+      "agent_type",
+      "display_name",
+      "raw_points",
+      "raw_points.note",
+      "raw_points.bytes",
+      "raw_points.points",
+      "raw_points.sweeps",
+      "boxes",
+      "boxes.note",
+      "boxes.bytes",
+      "boxes.boxes",
+      "boxes.missing",
+    ].map((field) => `agents.${agent}.${field}`),
+  ),
+];
+
+/** `body()` with the field at `path` removed, or set to `value` when one is given. */
+function changed(path: string, ...value: unknown[]): unknown {
+  const whole: unknown = body();
+  const keys = path.split(".");
+  const last = keys.pop() ?? "";
+  const parent = keys.reduce((node, key) => (node as Record<string, unknown>)[key], whole) as Record<string, unknown>;
+  assert.ok(last in parent, path);
+  if (value.length === 0) delete parent[last];
+  else parent[last] = value[0];
+  return whole;
+}
+
+test("the guard refuses a body without any one field of the response", () => {
+  for (const path of FIELDS) assert.equal(isPayloadSizes(changed(path)), false, path);
+});
+
+test("the guard refuses a field of the wrong type, so the section never renders it", () => {
+  // The two sentences the section prints under the chart and in the table view.
+  assert.equal(isPayloadSizes(changed("serialisations.raw_points.text", { text: "points text" })), false);
+  assert.equal(isPayloadSizes(changed("serialisations.boxes.text", null)), false);
+  assert.equal(isPayloadSizes(changed("serialisations.boxes.bytes_per_item", "46")), false);
+  assert.equal(isPayloadSizes(changed("serialisations", "points text")), false);
+  // Where the boxes come from: the run id and its source are text or null.
+  assert.equal(isPayloadSizes(changed("boxes_from.run_id", 7)), false);
+  assert.equal(isPayloadSizes(changed("boxes_from.source", ["single"])), false);
+  assert.equal(isPayloadSizes(changed("agents.0.display_name", 1)), false);
+  // Null is the declared value of each of those three, and is taken.
+  assert.equal(isPayloadSizes(changed("boxes_from.run_id", null)), true);
+  assert.equal(isPayloadSizes(changed("boxes_from.source", null)), true);
+  assert.equal(isPayloadSizes(changed("agents.0.display_name", null)), true);
+});
+
 test("agents stack in palette-slot order: vehicles before infrastructure", () => {
   assert.deepEqual(
     payloadOrder(body()).map((agent) => agent.agent_id),

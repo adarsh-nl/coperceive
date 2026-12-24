@@ -5,11 +5,12 @@
 //! and its own query back; every refused link is refused with the word that goes to the
 //! log; no row can be removed unseen; and no text makes the reader panic. Then the way to
 //! the main window: one hand-over of the operating system becomes one delivery and, for a
-//! refusal, one fixed line for the log; the delivery waits until it is taken once.
+//! refusal, one fixed line for the log; the delivery waits until it is taken once; only a
+//! link that was read brings the main window forward.
 
 use coperceive_desktop::view_link::{
-    deliver, parse, receive, Delivery, Pending, Refusal, Taken, ViewLink, MAX_LINK_BYTES,
-    MAX_TIME_US, PREFIX,
+    deliver, parse, receive, Delivery, Pending, Refusal, Taken, ViewLink, COLOR_BY, MAX_LINK_BYTES,
+    MAX_TIME_US, PREFIX, VIEWPOINTS,
 };
 use serde_json::{json, Value};
 
@@ -26,17 +27,17 @@ fn text(row: &Value, key: &str) -> Option<String> {
 }
 
 /// The rows of each list, counted: in all, and the refused ones for each word.
-const ACCEPTED_ROWS: usize = 21;
+const ACCEPTED_ROWS: usize = 32;
 const REFUSED_ROWS: [(&str, usize); 9] = [
-    ("characters", 23),
-    ("key_order", 3),
-    ("no_scene", 2),
+    ("characters", 25),
+    ("key_order", 6),
+    ("no_scene", 3),
     ("not_a_link", 17),
-    ("repeated_key", 3),
+    ("repeated_key", 5),
     ("shape", 6),
     ("too_long", 3),
-    ("unknown_key", 15),
-    ("value", 56),
+    ("unknown_key", 18),
+    ("value", 72),
 ];
 
 /// A row that is removed from the file fails here, in the web test and in the Python test:
@@ -47,7 +48,7 @@ fn no_row_of_the_vectors_is_missing() {
     assert_eq!(rows("accepted").len(), ACCEPTED_ROWS);
     assert_eq!(document["counts"]["accepted"], json!(ACCEPTED_ROWS));
     let refused = rows("refused");
-    assert_eq!(refused.len(), 128);
+    assert_eq!(refused.len(), 155);
     let table = document["counts"]["refused"]
         .as_object()
         .expect("a table of counts");
@@ -72,6 +73,9 @@ fn every_accepted_link_names_its_place_and_gives_its_own_query_back() {
             predictions: text(place, "predictions"),
             output: text(place, "output"),
             compare: text(place, "compare"),
+            viewpoint: text(place, "viewpoint"),
+            color_by: text(place, "color_by"),
+            camera: text(place, "camera"),
         };
         let read = parse(&link).unwrap_or_else(|why| panic!("{link:?} was refused: {why:?}"));
         assert_eq!(read, expected, "{link:?}");
@@ -256,6 +260,58 @@ fn a_delivery_waits_until_it_is_taken_once_and_a_newer_one_replaces_it() {
     assert_eq!(pending.take(), None);
     // Taken or not, a link did come: the app does not reopen its last session over it.
     assert!(pending.arrived());
+}
+
+#[test]
+fn a_refused_link_brings_no_window_forward_and_the_event_says_only_its_kind() {
+    // What `receive_view_links` in main.rs does with the main window: it is shown,
+    // unminimised and focused only for a link that was read. The event that follows says
+    // `open` or `refused` and nothing of the link.
+    for row in rows("refused") {
+        let link = text(&row, "link").expect("a link");
+        let (delivery, _) = receive(&[link.as_str()]);
+        assert!(!delivery.brings_main_window_forward(), "{link:?}");
+        assert_eq!(delivery.kind(), "refused");
+    }
+    let none: [&str; 0] = [];
+    let (nothing, _) = receive(&none);
+    assert!(!nothing.brings_main_window_forward());
+    assert_eq!(nothing.kind(), "refused");
+    for row in rows("accepted") {
+        let link = text(&row, "link").expect("a link");
+        let (delivery, _) = receive(&[link.as_str()]);
+        assert!(delivery.brings_main_window_forward(), "{link:?}");
+        assert_eq!(delivery.kind(), "open");
+    }
+}
+
+#[test]
+fn the_viewpoints_and_colourings_are_the_viewers_and_a_camera_needs_the_camera_viewpoint() {
+    assert_eq!(VIEWPOINTS, ["orbit", "bird", "chase", "drone", "camera"]);
+    assert_eq!(COLOR_BY, ["agent", "class", "seen"]);
+    for viewpoint in VIEWPOINTS {
+        for color_by in COLOR_BY {
+            let link = format!("{PREFIX}scene=a&viewpoint={viewpoint}&color_by={color_by}");
+            let place = parse(&link).unwrap_or_else(|why| panic!("{link:?}: {why:?}"));
+            assert_eq!(place.viewpoint.as_deref(), Some(viewpoint));
+            assert_eq!(place.color_by.as_deref(), Some(color_by));
+            assert_eq!(format!("{PREFIX}{}", place.query()), link);
+            let camera = format!("{link}&camera=vehicle%2Fcam_front");
+            let read = parse(&camera);
+            if viewpoint == "camera" {
+                let read = read.expect("a camera for the Camera viewpoint");
+                assert_eq!(read.camera.as_deref(), Some("vehicle/cam_front"));
+            } else {
+                assert_eq!(read, Err(Refusal::Value), "{camera:?}");
+            }
+        }
+    }
+    // A link of the first part, without these keys, is read as before.
+    let old = parse("coperceive://open?scene=a&time_us=5").expect("a link of part one");
+    assert_eq!(
+        (old.viewpoint, old.color_by, old.camera),
+        (None, None, None)
+    );
 }
 
 /// A fixed pseudo-random sequence: the same on every machine.

@@ -95,15 +95,27 @@ def _serve_call(calls: list[list[str]]) -> list[str]:
 
 
 def _run_smoke(
-    tmp_path: Path, mode: str, *, report: str = "", instant_sleep: bool = False
+    tmp_path: Path,
+    mode: str,
+    *,
+    report: str = "",
+    instant_sleep: bool = False,
+    program_folder: bool = False,
+    info_plist: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
     """Run the real smoke script against a stand-in app bundle.
 
     Every mode used here ends the script in its headless-server check, before it would
-    start the app, so no app is needed.
+    start the app, so no app is needed. ``program_folder`` gives the stand-in the
+    ``Contents/MacOS`` folder of a real bundle (and still no ``Info.plist``);
+    ``info_plist`` gives it a ``Contents/Info.plist`` (and no ``Contents/MacOS``).
     """
     bundle = tmp_path / "Stand-in.app"
     _fake_python(bundle / "Contents" / "Resources" / "python" / "bin")
+    if program_folder:
+        (bundle / "Contents" / "MacOS").mkdir()
+    if info_plist:
+        (bundle / "Contents" / "Info.plist").write_text("<plist/>\n", encoding="utf-8")
     calls = tmp_path / "calls.jsonl"
     path = "/usr/bin:/bin"
     if instant_sleep:
@@ -167,6 +179,47 @@ def test_smoke_script_gives_up_after_30_seconds_without_a_port_report(tmp_path: 
     assert done.returncode == 3, done.stdout + done.stderr
     assert f"did not report its port in {port_file} within 30 seconds" in done.stderr
     assert "Server is healthy!" not in done.stdout
+
+
+@needs_bash
+def test_smoke_script_fails_for_an_app_bundle_without_info_plist(tmp_path: Path) -> None:
+    # A bundle with its program folder is a real one: without Info.plist macOS cannot hand
+    # it a coperceive:// link, so the script stops before it starts anything.
+    done, calls = _run_smoke(tmp_path, "exit", program_folder=True)
+
+    assert done.returncode == 3, done.stdout + done.stderr
+    assert "is an app bundle without Contents/Info.plist" in done.stderr, done.stderr
+    assert "Rebuild the bundle with the Tauri bundler." in done.stderr
+    assert "was not checked" not in done.stdout
+    assert calls == [], "nothing ran after the check"
+
+
+@needs_bash
+@pytest.mark.skipif(
+    Path("/usr/bin/plutil").exists(),
+    reason="this machine has /usr/bin/plutil (macOS), and the test must not run the real tool",
+)
+def test_smoke_script_fails_for_an_app_bundle_when_plutil_is_missing(tmp_path: Path) -> None:
+    # An Info.plist also makes a real bundle, so a machine without plutil cannot check it.
+    done, calls = _run_smoke(tmp_path, "exit", info_plist=True)
+
+    assert done.returncode == 3, done.stdout + done.stderr
+    assert "Error: /usr/bin/plutil is missing" in done.stderr, done.stderr
+    assert "Run this script on macOS." in done.stderr
+    assert "was not checked" not in done.stdout
+    assert calls == [], "nothing ran after the check"
+
+
+@needs_bash
+def test_smoke_script_says_it_skips_the_scheme_check_only_for_a_stand_in(tmp_path: Path) -> None:
+    done, calls = _run_smoke(tmp_path, "exit")
+
+    assert (
+        "Not an app bundle (no Contents/MacOS and no Info.plist): the coperceive:// URL scheme"
+        " was not checked"
+    ) in done.stdout
+    assert "Info.plist" not in done.stderr
+    assert _serve_call(calls)[:3] == ["-m", "coperceive", "serve"], "the script went on"
 
 
 def test_the_port_wait_in_the_smoke_script_is_30_seconds() -> None:

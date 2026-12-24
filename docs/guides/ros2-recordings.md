@@ -8,7 +8,7 @@
 
 | | |
 | --- | --- |
-| Storage | The rosbag2 **sqlite3** storage: one `.db3` file, or the folder that holds it and `metadata.yaml`. MCAP and compressed recordings are refused with a message that says how to convert them. |
+| Storage | The rosbag2 **sqlite3** storage: one `.db3` file, or the folder that holds it and `metadata.yaml`. A `metadata.yaml` beside the `.db3` file is read also when you give the file itself; only its list of files is then not used. MCAP and compressed recordings are refused with a message that says how to convert them. |
 | Poses | `geometry_msgs/msg/PoseStamped` and `nav_msgs/msg/Odometry` (the pose; covariance and twist are not read). |
 | Point clouds | `sensor_msgs/msg/PointCloud2` with fields named `x`, `y`, `z` (32- or 64-bit float) and, if present, `intensity`. |
 | Not read yet | Images, detections, `tf`. Other topics in the recording are counted in the summary and left alone. |

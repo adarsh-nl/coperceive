@@ -33,6 +33,8 @@ from coperceive.models.slurm import (
     ARRAY_TASKS_HEADER,
     ArrayJob,
     ArrayTask,
+    EstimatePart,
+    PinnedTime,
     SlurmError,
     SlurmPlan,
     array_select_lines,
@@ -487,6 +489,7 @@ def _array_plan(
     *,
     source: Path = FAKE,
     model: str = "default",
+    pinned: PinnedTime | None = None,
     **resources: object,
 ) -> SlurmPlan:
     """An array plan of a fake model with some of its manifest resources changed."""
@@ -510,6 +513,7 @@ def _array_plan(
         gres=gres,
         constraint="feata|featb" if gres is not None else None,
         array=array,
+        pinned=pinned,
     )
 
 
@@ -594,6 +598,14 @@ def test_an_array_of_a_model_with_a_dependency_keeps_the_estimate_together(root:
     assert lines[first + 4] == f'echo "done:" {out}/"$RUN_ID" "(exit $RC)"'
     assert BASH is not None
     assert subprocess.run([BASH, "-n", "-c", plan.script], capture_output=True).returncode == 0
+
+
+def test_an_array_refuses_a_pinned_time_limit(root: Path) -> None:
+    """A pinned limit is the job spec of one run; a job array has none, so the two are
+    refused together, before anything is planned."""
+    pinned = PinnedTime("00:20:00", 1, (EstimatePart("default", "manifest", 0.0, 0.0, 0.01),))
+    with pytest.raises(SlurmError, match="A job array cannot take a pinned time limit"):
+        _array_plan(root, 2, None, pinned=pinned)
 
 
 def test_the_arrays_time_limit_is_the_slowest_cells(

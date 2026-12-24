@@ -20,6 +20,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getViewerPreferences, updatePersistentState } from "../desktop/local";
 import { DEFAULT_POINT_SIZE, initialDefaultPointSize, isPointSize } from "./appearance";
+import { VIEWPOINT_IDS } from "./viewLocation";
 import type { Viewpoint } from "./viewpoints";
 
 export type ViewerDefaults = {
@@ -34,8 +35,8 @@ export const DEFAULT_VIEWER_DEFAULTS: ViewerDefaults = {
   defaultViewpoint: null,
 };
 
-/** The viewpoints the viewer offers, in toolbar order. */
-export const VIEWPOINT_IDS: readonly Viewpoint[] = ["orbit", "bird", "chase", "drone", "camera"];
+/** The viewpoints the viewer offers, in toolbar order (one list, also for a place). */
+export { VIEWPOINT_IDS };
 
 /** Fired on window when a default changes; detail is a `Partial<ViewerDefaults>`. */
 export const VIEWER_DEFAULTS_EVENT = "coperceive-viewer-defaults";

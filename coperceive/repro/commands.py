@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``coperceive repro export|check|capture-env``."""
+"""``coperceive repro export|check|rerun|capture-env``."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from coperceive.repro.schema import ReproError
 def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:  # type: ignore[type-arg]
     repro = sub.add_parser(
         "repro",
-        help="Export or check a reproducibility card for a run.",
+        help="Export or check a reproducibility card for a run, or plan a capsule's job again.",
     )
     commands = repro.add_subparsers(dest="repro_command", required=True)
 
@@ -102,6 +102,51 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help="Run id under --predictions. Required when --predictions is set.",
     )
     check.set_defaults(func=_guard(_check))
+
+    rerun = commands.add_parser(
+        "rerun",
+        help="Plan the cluster job of a capsule again, and submit it only with --submit.",
+        description="Write the Slurm job script of a capsule's run again, from its job spec: "
+        "bind each path name the capsule records with --bind, compare the fingerprints it "
+        "records of the job's inputs with the bound files before anything is written (the "
+        "plugin manifest, the checkpoint's sha256 and md5, the scenes listing and dataset "
+        "file, the evaluation preset and config, the coperceive commit), and render the job "
+        "as coperceive model run --slurm does, with the time limit and its estimate taken from "
+        "the capsule. The same bindings and the same run id give the same script, byte for "
+        "byte. It is for running a model's job again on the cluster; coperceive export rerun "
+        "is something else: it writes a file for the Rerun viewer.",
+    )
+    rerun.add_argument("capsule", help="Path to a capsule (repro card version 2) with a job.")
+    rerun.add_argument(
+        "--bind",
+        action="append",
+        default=[],
+        metavar="NAME=PATH",
+        help="The path on this machine for one name of the capsule's job, for example "
+        "scenes=/data/scenes. Repeat it for every name; a missing name is refused and listed.",
+    )
+    rerun.add_argument(
+        "--run-id",
+        default=None,
+        help="Run id of the new run. Default: the capsule's run id with -rerun-N added, the "
+        "first one that names no run and no file of a plan under the bound out folder.",
+    )
+    rerun.add_argument(
+        "--accept-changed",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Plan the job although what is bound to NAME does not match what the capsule "
+        "records; NAME is a binding, or evaluation for how the job scores the run. Each "
+        "change is printed and written into the new run's rerun record.",
+    )
+    rerun.add_argument(
+        "--submit",
+        action="store_true",
+        help="Submit the written script with sbatch. Without it nothing is submitted. "
+        "Refused when a folder of the run id already exists under the bound out folder.",
+    )
+    rerun.set_defaults(func=_guard(_rerun))
 
     capture = commands.add_parser(
         "capture-env",
@@ -206,6 +251,43 @@ def _check(args: argparse.Namespace) -> None:
         print(problems[0], file=sys.stderr)
         raise SystemExit(1)
     print(f"checked {path}")
+
+
+def _rerun(args: argparse.Namespace) -> None:
+    from coperceive.repro.rerun import (
+        RerunRequest,
+        parse_bindings,
+        plan_rerun,
+        submit_rerun,
+        write_rerun,
+    )
+
+    rerun = plan_rerun(
+        RerunRequest(
+            capsule=Path(str(args.capsule)),
+            bindings=parse_bindings([str(value) for value in args.bind]),
+            run_id=None if args.run_id is None else str(args.run_id),
+            accept_changed=frozenset(str(value) for value in args.accept_changed),
+        )
+    )
+    files = write_rerun(rerun, will_submit=bool(args.submit))
+    print(f"wrote {files.plan.script}")
+    if files.plan.job_spec is not None:
+        print(f"wrote {files.plan.job_spec}")
+    elif files.plan.job_spec_note:
+        print(files.plan.job_spec_note)
+    print(f"wrote {files.record}")
+    print(
+        f"--time {rerun.plan.time} pinned from capsule {rerun.capsule_id}, as planned for run "
+        f"{rerun.rerun_of}"
+    )
+    if rerun.same_script:
+        print(f"the script is the one capsule {rerun.capsule_id} records, byte for byte")
+    for line in rerun.messages():
+        print(line, file=sys.stderr)
+    print(rerun.plan.script, end="")
+    if args.submit:
+        print(f"job {submit_rerun(files)}")
 
 
 def _capture(args: argparse.Namespace) -> None:

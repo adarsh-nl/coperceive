@@ -25,7 +25,6 @@ from coperceive.evaluation.commands import EVAL_USER_ERRORS, print_preset, print
 from coperceive.evaluation.config import ConfigError
 from coperceive.evaluation.predictions import PredictionError
 from coperceive.evaluation.scoring import resolve_scoring, score_run
-from coperceive.model import Scene
 from coperceive.models.batch import (
     EXIT_EVAL,
     EXIT_OK,
@@ -51,6 +50,7 @@ from coperceive.models.runner import PLUGIN_PYTHON_FLAG, check_plugin_python, pl
 from coperceive.models.slurm import (
     SlurmError,
     plan_sbatch,
+    plan_scenes,
     submit,
     validate_constraint,
     validate_gres,
@@ -79,7 +79,6 @@ from coperceive.models.train import (
 from coperceive.robustness.apply import export_perturbed_inputs
 from coperceive.robustness.spec import PerturbationError, load_perturbation
 from coperceive.store import read_scene
-from coperceive.viewdata import scene_directories
 
 _RUN_ID = re.compile(r"^[A-Za-z0-9._-]+$")
 
@@ -819,13 +818,7 @@ def _emit_slurm(
     """Plan and write the sbatch; print its path and text; submit only with --submit."""
     spec = select_model(manifest, options.model)
     scenes_root = Path(args.scenes)
-    directories = {path.name: path for path in scene_directories(scenes_root)}
-    selected = list(directories) if options.scene_ids is None else list(options.scene_ids)
-    scenes: dict[str, Scene] = {}
-    for scene_id in selected:
-        if scene_id not in directories:
-            raise BatchError(f"no scene directory {scene_id!r} under {scenes_root}")
-        scenes[scene_id] = read_scene(directories[scene_id])
+    scenes = plan_scenes(scenes_root, options.scene_ids)
     site = _slurm_site(args)
     scratch_template, partition, gres, gres_source, constraint, constraint_source = site
     home = Path.home()
@@ -926,8 +919,19 @@ def _train(args: argparse.Namespace) -> None:
     if args.slurm:
         _emit_train_slurm(args, manifest, spec, request)
         return
-    if args.submit or args.stage_data or args.slurm_time:
-        raise TrainError("--submit, --stage-data and --slurm-time need --slurm.")
+    # Refused here, as model run refuses --submit: each changes what the job does. The job's
+    # site options (--slurm-partition, --slurm-gres, --slurm-constraint, --slurm-logs,
+    # --slurm-python, --slurm-scratch-template) are ignored without --slurm, as by model run.
+    for flag, given in (
+        ("--submit", args.submit),
+        ("--stage-data", args.stage_data),
+        ("--slurm-time", args.slurm_time is not None),
+    ):
+        if given:
+            raise TrainError(
+                f"{flag} needs --slurm: it applies only to a Slurm job. Add --slurm to write "
+                f"the job script, or leave out {flag} to train here."
+            )
     check_run_folder(check_request(manifest, spec, request), request)
     run_dir = request.out_root.resolve() / request.run_id
     log = run_dir / LOG_FILE

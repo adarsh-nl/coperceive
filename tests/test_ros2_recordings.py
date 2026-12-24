@@ -684,6 +684,47 @@ def test_two_sensors_of_one_agent_need_two_ids_and_a_file_must_be_yaml(tmp_path:
         parse_config(["version", 1])
 
 
+def test_a_config_that_is_a_folder_or_that_the_loader_cannot_read_is_a_config_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = tmp_path / "configs"
+    folder.mkdir()
+    with pytest.raises(ConfigError, match="configs is a folder. Give the topic configuration file"):
+        load_config(folder)
+    path = tmp_path / "topics.yaml"
+    tags = (('version: !!int ""\n', "IndexError"), ("version: !!bool maybe\n", "KeyError"))
+    for text, error in tags:
+        path.write_text(text, encoding="utf-8")
+        stopped = f"topics.yaml is not readable YAML: the loader stopped with {error}"
+        with pytest.raises(ConfigError, match=f"{stopped}. Fix the file: a value written with a"):
+            load_config(path)
+    path.write_text("[" * 5000 + "]" * 5000, encoding="utf-8")  # deeper than the loader recurses
+    with pytest.raises(ConfigError, match="topics.yaml is not readable YAML"):
+        load_config(path)
+    recording = write_bag(tmp_path / "recording", _standard_rows())
+    out = tmp_path / "scene"
+    with pytest.raises(SystemExit) as exit_info:
+        main(["ros2", "convert", str(recording), "--config", str(folder), "--out", str(out)])
+    assert exit_info.value.code == 1
+    err = capsys.readouterr().err
+    assert "configs is a folder. Give the topic configuration file itself with --config." in err
+    assert "Traceback" not in err and not out.exists()
+
+
+def test_a_config_file_that_cannot_be_read_is_a_config_error(tmp_path: Path) -> None:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("permissions are not enforced for root")
+    path = tmp_path / "topics.yaml"
+    path.write_text(yaml.safe_dump(_config()), encoding="utf-8")
+    path.chmod(0o000)
+    try:
+        with pytest.raises(ConfigError, match=r"topics.yaml cannot be read \(.+\)\. Check that"):
+            load_config(path)
+    finally:
+        path.chmod(0o644)
+    assert load_config(path) == parse_config(_config())
+
+
 # --- the recording reader ------------------------------------------------------------
 
 
@@ -820,6 +861,49 @@ def test_metadata_is_checked_before_any_file_is_opened(tmp_path: Path) -> None:
     assert open_bag(unlisted).file.name == "recording_0.db3"  # the folder's one .db3 file
 
 
+def test_a_db3_file_given_beside_metadata_is_read_as_the_refusals_advise(tmp_path: Path) -> None:
+    file = "recording_0.db3"
+    # A folder whose metadata.yaml lists a bad file: giving the file itself works.
+    listed = write_bag(tmp_path / "listed", _standard_rows())
+    for entries in (["../elsewhere/recording_0.db3"], ["\x1b[31m.db3"], [7]):
+        _set_metadata(listed, relative_file_paths=entries)
+        with pytest.raises(BagError, match="Give the .db3 file itself instead of the folder"):
+            open_bag(listed)
+        bag = open_bag(listed / file)
+        assert (bag.file, bag.folder) == (listed / file, listed)
+        assert ("/car1/odom", ODOMETRY) in bag.declared  # the rest of the file is still read
+    report = convert(listed / file, parse_config(_config()), tmp_path / "yard-run")
+    assert (report.poses, report.sweeps) == (10, 10)
+    # What metadata.yaml says about the recording still holds for a file given beside it.
+    packed = write_bag(tmp_path / "packed", _standard_rows())
+    _set_metadata(packed, compression_mode="MESSAGE", compression_format="zstd")
+    with pytest.raises(BagError, match="says the recording is compressed"):
+        open_bag(packed / file)
+    # A metadata.yaml that cannot be read: the advice fits what was given, and it works.
+    broken = write_bag(tmp_path / "broken", _standard_rows())
+    (broken / "metadata.yaml").write_text("rosbag2: [unclosed", encoding="utf-8")
+    with pytest.raises(BagError, match="Give the .db3 file itself from a folder without"):
+        open_bag(broken)
+    with pytest.raises(BagError) as refused:
+        open_bag(broken / file)
+    message = str(refused.value)
+    assert "It is read because it lies beside the .db3 file. Copy the .db3 file into a " in message
+    assert "folder without metadata.yaml and give the copy, or restore metadata.yaml" in message
+    assert "Give the .db3 file itself" not in message
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    (copy / file).write_bytes((broken / file).read_bytes())
+    assert open_bag(copy / file).folder is None and open_bag(copy).declared == ()
+    # Types that disagree with the database: the same advice, for a folder and for a file.
+    other = write_bag(tmp_path / "other", _standard_rows())
+    rows = _metadata(other)["topics_with_message_count"]
+    rows[0]["topic_metadata"]["type"] = POSE_STAMPED
+    _set_metadata(other, topics_with_message_count=rows)
+    for given in (other, other / file):
+        with pytest.raises(BagError, match="copy the .db3 file into a folder without metadata"):
+            open_bag(given).topics()
+
+
 _MERGE_KEYS = "a0: &a0 {x: 1}\n" + "".join(
     f"a{level}: &a{level} {{<<: [*a{level - 1}, *a{level - 1}]}}\n" for level in range(1, 20)
 )
@@ -851,7 +935,8 @@ def test_metadata_that_could_exhaust_or_break_the_loader_is_one_clear_refusal(
     (folder / "metadata.yaml").write_text(text, encoding="utf-8")
     with pytest.raises(BagError, match=f"metadata.yaml {match}. Give the .db3 file itself"):
         open_bag(folder)
-    with pytest.raises(BagError, match=match):
+    beside = f"metadata.yaml {match}. It is read because it lies beside the .db3 file. Copy"
+    with pytest.raises(BagError, match=beside):
         open_bag(folder / "recording_0.db3")
 
 
@@ -923,6 +1008,36 @@ def test_the_connection_cannot_write_and_counts_without_reading(tmp_path: Path) 
         "/car3/odom": 1,
     }
     assert _digest(folder) == before
+
+
+def test_counting_is_one_plain_scan_and_unknown_topic_ids_are_not_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clean = write_bag(tmp_path / "clean", _standard_rows())
+    stray = write_bag(tmp_path / "stray", _standard_rows())
+    _drop(  # topic ids that no row of the topics table has: an integer, a text, a real
+        stray,
+        "INSERT INTO messages(topic_id, timestamp, data) VALUES "
+        "(999, 5, x'00010000'), ('x', 6, x'00010000'), (1.5, 7, x'00010000');",
+    )
+    statements: list[str] = []
+
+    def traced(file: Path) -> sqlite3.Connection:
+        connection = connect(file)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr("coperceive.ros2.bag.connect", traced)
+    counts = open_bag(stray).message_counts()
+    assert counts == open_bag(clean).message_counts() and sum(counts.values()) == 23
+    assert "SELECT topic_id FROM messages" in statements
+    assert not [text for text in statements if "GROUP BY" in text.upper()]  # nothing to sort
+    reports = [
+        convert(folder, parse_config(_config()), tmp_path / name / "yard-run")
+        for folder, name in ((clean, "a"), (stray, "b"))
+    ]
+    assert format_report(reports[1]) == format_report(reports[0])  # reported as before
+    assert reports[1].unread_messages == reports[0].unread_messages
 
 
 def test_text_from_metadata_in_a_refusal_is_escaped_and_cut(tmp_path: Path) -> None:
@@ -1127,6 +1242,30 @@ def test_what_cannot_be_converted_is_counted_with_its_reason(
     assert "  frame_id: 'car2/odom', 'map'" in text
     assert "topics not read: 1 (1 messages) of type 'tf2_msgs/msg/TFMessage'" in text
     assert "scene yard-run: poses 10, point sweeps 11, points 28" in text
+
+
+def test_a_topics_row_of_the_same_name_and_type_in_another_format_is_not_decoded(
+    tmp_path: Path,
+) -> None:
+    folder = write_bag(tmp_path / "recording", _standard_rows())
+    connection = sqlite3.connect(folder / "recording_0.db3")
+    # The same name and type once more, read first (id 0), in another serialization format.
+    add_topic = "INSERT INTO topics VALUES (0, '/car2/pose', ?, 'json', '')"
+    connection.execute(add_topic, (POSE_STAMPED,))
+    message = pose_stamped(*_stamp(700), "map", (10.0, 7.0, 0.5))  # bytes that decode as CDR
+    add_message = "INSERT INTO messages(topic_id, timestamp, data) VALUES (0, ?, ?)"
+    connection.execute(add_message, (_receive(700), message))
+    connection.commit()
+    connection.close()
+    assert open_bag(folder).topics()["/car2/pose"].serialization_format == "cdr"
+    report = convert(folder, parse_config(_config()), tmp_path / "yard-run")
+    _balanced(report)
+    row = report.topics["/car2/pose"]
+    assert (row.read, row.converted) == (6, 5)
+    reason = "the recording lists this topic with another serialization format too"
+    assert row.skipped == {reason: 1}
+    times = tuple(_us(100 * k) for k in range(5))
+    assert read_scene(tmp_path / "yard-run").pose_times("car2") == times
 
 
 def test_the_output_folder_is_new_or_empty_and_outside_the_recording(tmp_path: Path) -> None:

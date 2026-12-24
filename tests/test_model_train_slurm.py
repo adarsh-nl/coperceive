@@ -10,9 +10,11 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -29,6 +31,7 @@ from coperceive.models.slurm import (
 )
 from coperceive.models.spec import Manifest, load_manifest, parse_manifest, select_model
 from coperceive.models.train import (
+    STOP_TRAP,
     TrainError,
     TrainRequest,
     plan_train_sbatch,
@@ -105,6 +108,23 @@ def _words(line: str, scratch: str = "/scr") -> list[str]:
     program = f"SCRATCH={shlex.quote(scratch)}; words=({line}); printf '%s\\n' \"${{words[@]}}\""
     done = subprocess.run(["bash", "-c", program], capture_output=True, text=True, check=True)
     return done.stdout.splitlines()
+
+
+def _launcher(tmp_path: Path) -> Path:
+    """This interpreter behind a plain launcher, so a job needs no interpreter module here."""
+    launcher = tmp_path / "launcher" / "python"
+    launcher.parent.mkdir()
+    launcher.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
+    launcher.chmod(launcher.stat().st_mode | stat.S_IEXEC)
+    return launcher
+
+
+def _job_env() -> dict[str, str]:
+    """What a batch shell has here: this machine's PATH and HOME and two scheduler values."""
+    kept = ("PATH", "HOME", "LD_LIBRARY_PATH")
+    env = {name: os.environ[name] for name in kept if name in os.environ}
+    env.update(SLURM_JOB_ID="42", USER="tester")
+    return env
 
 
 def _command_line(plan: SlurmPlan) -> str:
@@ -448,24 +468,16 @@ def test_the_emitted_script_trains_when_bash_runs_it(tmp_path: Path) -> None:
     (tmp_path / "elsewhere").mkdir()
     (tmp_path / "elsewhere" / "frame.txt").write_text("linked", encoding="utf-8")
     (paths["train"] / "linked-scene").symlink_to(tmp_path / "elsewhere")
-    # This interpreter behind a plain launcher, so the job needs no interpreter module here.
-    launcher = tmp_path / "launcher" / "python"
-    launcher.parent.mkdir()
-    launcher.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
-    launcher.chmod(launcher.stat().st_mode | stat.S_IEXEC)
     plan = _plan(
         tmp_path,
         _request(paths, epochs=2),
-        python=launcher,
+        python=_launcher(tmp_path),
         scratch_template=f"{tmp_path}/scratch/$SLURM_JOB_ID",
         stage_data=True,
         repo_root=REPO,
     )
     path = write_train_plan(plan, paths["out"], "t1")
-    kept = ("PATH", "HOME", "LD_LIBRARY_PATH")
-    env = {name: os.environ[name] for name in kept if name in os.environ}
-    env.update(SLURM_JOB_ID="42", USER="tester")
-    done = subprocess.run(["bash", str(path)], capture_output=True, text=True, env=env)
+    done = subprocess.run(["bash", str(path)], capture_output=True, text=True, env=_job_env())
     assert done.returncode == 0, done.stderr
     assert "model train exit 0" in done.stdout
     run_dir = paths["out"] / "t1"
@@ -478,4 +490,54 @@ def test_the_emitted_script_trains_when_bash_runs_it(tmp_path: Path) -> None:
     assert argv[argv.index("--train-root") + 1] == f"{tmp_path}/scratch/42/data/train_root"
     data = json.loads((run_dir / "data.json").read_text(encoding="utf-8"))
     assert data == {"frame.txt": False, "linked-scene": False}
+    assert not (tmp_path / "scratch" / "42").exists()
+
+
+def test_a_term_to_the_whole_job_ends_it_with_the_stopped_status(tmp_path: Path) -> None:
+    """The scheduler's TERM at the time limit reaches the batch shell and model train
+    together. ``bash`` runs the script in a session of its own; once the training has
+    written its first step, TERM goes to that session's process group (the shell and model
+    train; the training process has a session of its own and is stopped by model train).
+    The shell waits for model train, so the job prints its closing line and ends with 4."""
+    if shutil.which("bash") is None:
+        pytest.skip("no bash")
+    tmp_path = tmp_path.resolve()
+    paths = _inputs(tmp_path / "in")
+    plan = _plan(
+        tmp_path,
+        _request(paths, epochs=2, options={"mode": "wait"}),
+        python=_launcher(tmp_path),
+        scratch_template=f"{tmp_path}/scratch/$SLURM_JOB_ID",
+        repo_root=REPO,
+    )
+    assert STOP_TRAP in plan.script.splitlines()
+    path = write_train_plan(plan, paths["out"], "t1")
+    log = paths["out"] / "t1" / "train.log"
+    process = subprocess.Popen(
+        ["bash", str(path)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=_job_env(),
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while "step epoch=1 " not in (log.read_text(encoding="utf-8") if log.is_file() else ""):
+            assert process.poll() is None, process.communicate()
+            assert time.monotonic() < deadline, "the training never wrote its first step"
+            time.sleep(0.05)
+        os.killpg(process.pid, signal.SIGTERM)
+        out, err = process.communicate(timeout=60)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    assert process.returncode == 4, (out, err)
+    assert out.splitlines()[-1] == "model train exit 4"
+    assert "stop requested: waiting for model train to end" in err
+    assert "Training was stopped before it ended." in err
+    assert log.read_text(encoding="utf-8").count("step epoch=") == 1
+    assert not list((paths["out"] / "t1").glob("ckpt-*.bin"))
     assert not (tmp_path / "scratch" / "42").exists()
