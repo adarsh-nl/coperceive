@@ -320,6 +320,31 @@ commands:
       "--checkpoint",
       "{option:checkpoint}",
     ]
+# Training (`coperceive model train opencood`, docs/models/opencood.md "Train"). The entry
+# starts the training module of the user's own OpenCOOD installation in a run folder it
+# prepares; nothing of OpenCOOD is in this plugin. What the block says about that module
+# (the checkpoint file name, the eight data-loader workers) was read from
+# an installation at the commit the zoo design note pins and has not been run from this
+# repository: docs/design/v02-a4-training-runs.md lists each name.
+train:
+  command:
+    [
+      "{python}",
+      "{plugin_dir}/opencood_train.py",
+      "--model",
+      "{model}",
+      "--trust-pickle",
+      "{option:trust_checkpoint_pickle}",
+    ]
+  needs: [config, train_root, validate_root]
+  # The config sections `--override` may change; the entry checks each key and its kind.
+  overrides: [train_params, optimizer, lr_scheduler]
+  resources:
+    gpu: true
+    cpus: 8          # the training module starts eight data-loader workers
+    memory_gb: 32    # ESTIMATE, not a measurement
+  writes:
+    checkpoints: "net_epoch{epoch}.pth"
 notes: >-
   OpenCOOD checkout commit, checkpoint archive contents, config names, and AP numbers are
   unverified from this repository; docs/models/opencood.md lists the read-only cluster checks
