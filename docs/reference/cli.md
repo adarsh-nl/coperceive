@@ -12,13 +12,13 @@ There is no `coperceive import` command. A raw dataset is read with
 
 ```text
 usage: coperceive [-h] [--version]
-       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,disagreement,download,convert,validate,export,dataset}
+       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,disagreement,ros2,download,convert,validate,export,dataset}
        ...
 
 Cooperative multi-agent perception data tools.
 
 positional arguments:
-  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,disagreement,download,convert,validate,export,dataset}
+  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,patches,remote,repro,robustness,scenes,disagreement,ros2,download,convert,validate,export,dataset}
     schema              Print the on-disk schema version.
     capabilities        Print what this build supports, as JSON (for the desktop app).
     bundle              Export or open a shareable result bundle.
@@ -36,6 +36,7 @@ positional arguments:
     robustness          Robustness sweeps of one model over one scene split.
     scenes              Index a folder of prepared scenes and search it with a query.
     disagreement        Report where the agents' ground truth disagrees, per scene.
+    ros2                Convert a recorded ROS 2 bag to a scene (no ROS 2 installation needed).
     download            Download a dataset.
     convert             Convert a raw dataset.
     validate            Write a JSON report and a Markdown report for schema 1 scenes.
@@ -675,14 +676,15 @@ options:
 ## `coperceive model`
 
 ```text
-usage: coperceive model [-h] {list,inspect,check,run,perturb-inputs,clone,cache} ...
+usage: coperceive model [-h] {list,inspect,check,run,train,perturb-inputs,clone,cache} ...
 
 positional arguments:
-  {list,inspect,check,run,perturb-inputs,clone,cache}
+  {list,inspect,check,run,train,perturb-inputs,clone,cache}
     list                Installed model plugins and the models each one registers.
     inspect             Print the validated manifest and interpreter.
     check               Run the conformance rules over a synthetic scene.
     run                 Run a model over scenes; write a predictions run.
+    train               Train a model through a plugin that declares training; keep its log.
     perturb-inputs      Write perturbed poses and the unchanged ground truth for an external
                         script.
     clone               Register a model codebase by https address and full commit; print its
@@ -848,6 +850,71 @@ options:
                         Scratch template from the cluster profile for the job's temporary work
                         (default: $COPERCEIVE_SLURM_SCRATCH_TEMPLATE; required, for example
                         /scratch/$USER/$SLURM_JOB_ID).
+```
+
+## `coperceive model train`
+
+```text
+usage: coperceive model train [-h] [--manifest MANIFEST] [--model MODEL] [--config FILE] --out OUT
+       --run-id RUN_ID [--train-root DIR] [--validate-root DIR] [--epochs N] [--seed N] [--override
+       KEY=VALUE] [--option K=V] [--resume-from CHECKPOINT] [--plugin-python PATH] [--slurm]
+       [--submit] [--slurm-time HH:MM:SS] [--stage-data] [--slurm-python SLURM_PYTHON]
+       [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint
+       SLURM_CONSTRAINT] [--slurm-logs SLURM_LOGS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE]
+       [plugin]
+
+Start the training entry of a plugin whose manifest has a train block, in the plugin's
+interpreter. The run folder <out>/<run-id> gets the training's own log (train.log) and its
+checkpoints. With --slurm the job script is written and printed instead and nothing runs; --submit
+also submits it. Resume is the same command with --resume-from.
+
+positional arguments:
+  plugin                Plugin name (entry point).
+
+options:
+  -h, --help  show this help message and exit
+  --manifest MANIFEST  Manifest file instead of a name.
+  --model MODEL  The model key; needed with several.
+  --config FILE  Your training config; never changed.
+  --out OUT  Folder that holds training runs.
+  --run-id RUN_ID  Names the run folder <out>/<run-id>.
+  --train-root DIR  Training data folder.
+  --validate-root DIR  Validation data folder.
+  --epochs N  Stop after N epochs, finished ones included.
+  --seed N  Seed for the random generators.
+  --override KEY=VALUE  Change one number or boolean of the config, for example
+                        train_params.batch_size=4. Only sections the plugin's train block lists;
+                        the key must exist in the config and keep its kind. Repeatable.
+  --option K=V
+  --resume-from CHECKPOINT
+                        Continue from this checkpoint file of a run folder; the rest of the
+                        command stays the same. Pass a larger --epochs to train further.
+  --plugin-python PATH  The plugin's interpreter (full path to its python) instead of the
+                        manifest's environment; checked before anything runs, passed to a Slurm
+                        job as given.
+  --slurm  Write the job script <out>/.slurm/<run-id>.train.sbatch and print it; run
+                        nothing.
+  --submit  With --slurm: also sbatch it.
+  --slurm-time HH:MM:SS
+                        The job's time limit (also D-HH:MM:SS). Required with --slurm: training
+                        has no estimate, so the limit is yours to give.
+  --stage-data  With --slurm: copy both data folders into the job's scratch and train from
+                        there.
+  --slurm-python SLURM_PYTHON
+                        Interpreter on the node; default this one.
+  --slurm-partition SLURM_PARTITION
+                        Slurm partition; defaults to $COPERCEIVE_SLURM_PARTITION.
+  --slurm-gres SLURM_GRES
+                        GPU request for the job, as for 'model run' in Slurm mode, with the same
+                        environment variable.
+  --slurm-constraint SLURM_CONSTRAINT
+                        Node features for the job, as for 'model run' in Slurm mode, with the same
+                        environment variable.
+  --slurm-logs SLURM_LOGS
+                        Slurm log directory; default ~/logs.
+  --slurm-scratch-template SLURM_SCRATCH_TEMPLATE
+                        Scratch template (required), as for 'model run' in Slurm mode, with the
+                        same environment variable.
 ```
 
 ## `coperceive model perturb-inputs`
@@ -1335,6 +1402,36 @@ options:
                         The FRACTION of the longer box length in that gate. Default 0.5.
   --max-records N  List at most N records per scene in the report, scored records first; 0
                         lists all. Counts and scores always cover every record. Default 1000.
+```
+
+## `coperceive ros2`
+
+```text
+usage: coperceive ros2 [-h] {convert} ...
+
+positional arguments:
+  {convert}
+    convert   Write one scene from the poses and point clouds of a rosbag2 SQLite recording.
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `coperceive ros2 convert`
+
+```text
+usage: coperceive ros2 convert [-h] --config CONFIG --out OUT bag
+
+positional arguments:
+  bag              The recording: one .db3 file, or the rosbag2 folder that holds it. It is opened
+                   read-only. MCAP recordings are not read.
+
+options:
+  -h, --help  show this help message and exit
+  --config CONFIG  Topic configuration (YAML): which topic is which agent's pose or point cloud.
+                   See docs/guides/ros2-recordings.md.
+  --out OUT  The scene folder to write; its name becomes the scene's id. It must be new or
+                   empty, and outside the recording's folder.
 ```
 
 ## `coperceive download`

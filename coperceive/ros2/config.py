@@ -1,0 +1,246 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The topic configuration of ``coperceive ros2 convert`` (YAML, version 1).
+
+It says which topic is which agent's pose or point cloud stream, the frame each topic's
+data is in, and which timestamp is used. Every key is checked: an unknown key is an error,
+never ignored. The scene's id is not a key: it is the name of the output folder. The field
+table is in ``docs/guides/ros2-recordings.md``.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import cast
+
+from coperceive.adapters.scene_paths import ScenePathError, safe_scene_id
+from coperceive.model import AgentType
+from coperceive.se3 import SE3
+
+CONFIG_VERSION = 1
+STAMP_MODES = ("header", "header_or_receive", "receive")
+QUATERNION_TOLERANCE = 1e-3  # how far from length 1 a quaternion may be before it is refused
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+class ConfigError(ValueError):
+    """The configuration is not valid. The message names the key and what to write."""
+
+
+@dataclass(frozen=True)
+class SensorTopic:
+    topic: str
+    sensor_id: str
+    body_from_sensor: SE3
+
+
+@dataclass(frozen=True)
+class AgentConfig:
+    agent_id: str
+    agent_type: AgentType
+    pose: str | SE3  # a pose topic, or the pose of an agent that never moves
+    point_clouds: tuple[SensorTopic, ...] = ()
+
+
+@dataclass(frozen=True)
+class BridgeConfig:
+    world_frame: str
+    agents: tuple[AgentConfig, ...]
+    stamp: str = "header"
+
+
+def wxyz_from_ros(
+    x: float, y: float, z: float, w: float
+) -> tuple[float, float, float, float] | None:
+    """A ROS quaternion (stored x, y, z, w) as the scene's unit ``(qw, qx, qy, qz)``.
+
+    Both describe the same right-handed rotation, so only the order changes. None when the
+    four numbers are not a unit quaternion within :data:`QUATERNION_TOLERANCE` (for example
+    all zeros, which a publisher may leave when it does not fill the orientation; unverified):
+    the caller refuses it instead of guessing a rotation.
+    """
+    norm = math.sqrt(x * x + y * y + z * z + w * w)
+    if not math.isfinite(norm) or abs(norm - 1.0) > QUATERNION_TOLERANCE:
+        return None
+    return (w / norm, x / norm, y / norm, z / norm)
+
+
+def load_config(path: Path) -> BridgeConfig:
+    import yaml
+
+    try:
+        loaded: object = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ConfigError(
+            f"{path} does not exist. Give the topic configuration file with --config."
+        ) from None
+    except (yaml.YAMLError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"{path} is not readable YAML. Fix the file: {exc}") from None
+    return parse_config(loaded)
+
+
+def parse_config(loaded: object) -> BridgeConfig:
+    """The checked configuration, or a :class:`ConfigError` that names the first problem."""
+    top = _keys(loaded, "the file", ("version", "world_frame", "agents"), ("time",))
+    if top["version"] != CONFIG_VERSION or isinstance(top["version"], bool):
+        raise ConfigError(f"version must be {CONFIG_VERSION}: this build reads no other.")
+    world_frame = _text(top["world_frame"], "world_frame")
+    used: set[str] = set()
+    agents = tuple(
+        _agent(item, index, used) for index, item in enumerate(_items(top["agents"], "agents"))
+    )
+    if not agents:
+        raise ConfigError("agents must list at least one agent.")
+    ids = [agent.agent_id for agent in agents]
+    for agent_id in ids:
+        if ids.count(agent_id) > 1:
+            raise ConfigError(f"agent id {agent_id} is used twice. Give each agent its own id.")
+    time = _keys(top.get("time", {}), "time", (), ("stamp",))
+    stamp = _choice(time.get("stamp", "header"), "time.stamp", STAMP_MODES)
+    for agent in agents:
+        if isinstance(agent.pose, SE3) and not agent.point_clouds:
+            raise ConfigError(
+                f"agent {agent.agent_id}: a fixed pose is written at the times of the agent's "
+                "point clouds. Give it a point cloud topic."
+            )
+    return BridgeConfig(world_frame, agents, stamp)
+
+
+def _agent(value: object, index: int, used: set[str]) -> AgentConfig:
+    where = f"agents[{index}]"
+    keys = _keys(value, where, ("id", "type", "pose"), ("point_clouds",))
+    agent_id = _name(keys["id"], f"{where}.id")
+    where = f"agent {agent_id}"
+    kinds = tuple(kind.value for kind in AgentType)
+    agent_type = AgentType(_choice(keys["type"], f"{where}: type", kinds))
+    pose = _keys(keys["pose"], f"{where}: pose", ("frame",), ("topic", "fixed"))
+    _choice(pose["frame"], f"{where}: pose.frame", ("world",))
+    if ("topic" in pose) == ("fixed" in pose):
+        raise ConfigError(
+            f"{where}: pose needs exactly one of topic (a PoseStamped or Odometry topic) "
+            "and fixed (a pose that never changes, for a roadside unit)."
+        )
+    placed: str | SE3
+    if "topic" in pose:
+        placed = _topic(pose["topic"], f"{where}: pose", used)
+    else:
+        placed = _rigid(pose["fixed"], f"{where}: pose.fixed")
+    sensors: set[str] = set()
+    clouds: list[SensorTopic] = []
+    for number, item in enumerate(_items(keys.get("point_clouds", []), f"{where}: point_clouds")):
+        clouds.append(_sensor(item, f"{where}: point_clouds[{number}]", used, sensors))
+    return AgentConfig(agent_id, agent_type, placed, tuple(clouds))
+
+
+def _sensor(value: object, where: str, used: set[str], sensors: set[str]) -> SensorTopic:
+    keys = _keys(value, where, ("topic", "sensor", "frame"), ("body_from_sensor",))
+    topic = _topic(keys["topic"], where, used)
+    sensor_id = _name(keys["sensor"], f"{where}.sensor")
+    if sensor_id in sensors:
+        raise ConfigError(
+            f"{where}: the sensor id {sensor_id} is used twice on this agent. Give each "
+            "topic its own sensor id."
+        )
+    sensors.add(sensor_id)
+    frame = _choice(keys["frame"], f"{where}.frame", ("sensor", "body"))
+    if (frame == "sensor") != ("body_from_sensor" in keys):
+        raise ConfigError(
+            f"{where}: frame sensor needs body_from_sensor (where the sensor sits on the "
+            "agent), and frame body takes none."
+        )
+    if frame == "body":
+        return SensorTopic(topic, sensor_id, SE3.identity())
+    mount = _rigid(keys["body_from_sensor"], f"{where}.body_from_sensor")
+    return SensorTopic(topic, sensor_id, mount)
+
+
+def _rigid(value: object, where: str) -> SE3:
+    keys = _keys(value, where, ("translation", "rotation_xyzw"))
+    tx, ty, tz = _numbers(keys["translation"], f"{where}.translation", 3)
+    qx, qy, qz, qw = _numbers(keys["rotation_xyzw"], f"{where}.rotation_xyzw", 4)
+    rotation = wxyz_from_ros(qx, qy, qz, qw)
+    if rotation is None:
+        raise ConfigError(
+            f"{where}.rotation_xyzw must be a unit quaternion in the order x, y, z, w (no "
+            "rotation is [0, 0, 0, 1])."
+        )
+    return SE3(*rotation, tx, ty, tz)
+
+
+def _keys(
+    value: object, where: str, required: tuple[str, ...], optional: tuple[str, ...] = ()
+) -> dict[str, object]:
+    allowed = required + optional
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where} must be a mapping with the keys {', '.join(allowed)}.")
+    found = cast(dict[object, object], value)
+    for key in found:
+        if key not in allowed:
+            raise ConfigError(
+                f"{where} has the unknown key {key!a}. Its keys are {', '.join(allowed)}."
+            )
+    for key in required:
+        if key not in found:
+            raise ConfigError(f"{where} needs the key {key}.")
+    return {key: found[key] for key in allowed if key in found}
+
+
+def _items(value: object, where: str) -> list[object]:
+    if not isinstance(value, list):
+        raise ConfigError(f"{where} must be a list.")
+    return cast(list[object], value)
+
+
+def _text(value: object, where: str) -> str:
+    if not isinstance(value, str) or value == "" or len(value) > 256:
+        raise ConfigError(f"{where} must be a non-empty text of at most 256 characters.")
+    return value
+
+
+def _name(value: object, where: str) -> str:
+    try:
+        if not isinstance(value, str) or _NAME.fullmatch(value) is None:
+            raise ScenePathError("not a plain name")
+        return safe_scene_id(value)
+    except ScenePathError:
+        raise ConfigError(
+            f"{where} must be a name of letters, digits, dot, dash and underscore that "
+            "starts with a letter or digit (it becomes a folder name)."
+        ) from None
+
+
+def _topic(value: object, where: str, used: set[str]) -> str:
+    topic = _text(value, f"{where}.topic")
+    if not topic.startswith("/"):
+        raise ConfigError(f"{where}.topic must be a full topic name that starts with /.")
+    if topic in used:
+        raise ConfigError(
+            f"{where}.topic {topic!a} is already used in this file. A topic has one role "
+            "on one agent."
+        )
+    used.add(topic)
+    return topic
+
+
+def _choice(value: object, where: str, choices: tuple[str, ...]) -> str:
+    if not isinstance(value, str) or value not in choices:
+        raise ConfigError(f"{where} must be one of: {', '.join(choices)}.")
+    return value
+
+
+def _number(value: object, where: str, minimum: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{where} must be a number.")
+    number = float(value)
+    if not math.isfinite(number) or number < minimum or number > 1e12:
+        raise ConfigError(f"{where} must be a number from {minimum:g} to 1e12.")
+    return number
+
+
+def _numbers(value: object, where: str, count: int) -> tuple[float, ...]:
+    items = _items(value, where)
+    if len(items) != count:
+        raise ConfigError(f"{where} must be a list of {count} numbers.")
+    return tuple(_number(item, where, -1e12) for item in items)
