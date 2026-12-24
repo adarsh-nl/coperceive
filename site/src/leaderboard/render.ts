@@ -156,9 +156,13 @@ export function atThreshold(criterion: string, threshold: number): string {
   return `at ${threshold} (${criterion})`;
 }
 
+function scenes(count: number): string {
+  return count === 1 ? "1 scene" : `${count} scenes`;
+}
+
 function heading(table: BoardTable): string {
   const version = table.dataset.version === null ? "" : ` ${table.dataset.version}`;
-  return `${table.dataset.id}${version}, ${table.split.scene_count} scenes, ${table.preset.title}`;
+  return `${table.dataset.id}${version}, ${scenes(table.split.scene_count)}, ${table.preset.title}`;
 }
 
 function renderTable(table: BoardTable, index: number): string {
@@ -186,7 +190,7 @@ function renderTable(table: BoardTable, index: number): string {
 <p>Evaluation preset <strong>${escapeHtml(preset.title)}</strong> (<code>${escapeHtml(preset.id)}</code>,
 sha256 <code>${escapeHtml(short(preset.sha256))}</code>), criterion <code>${escapeHtml(preset.criterion)}</code>.
 Ranked by the pooled mean AP over all classes ${escapeHtml(atThreshold(preset.criterion, preset.display_threshold))}.</p>
-<p>Scenes: split ${escapeHtml(split)}, ${table.split.scene_count} scenes, scene list sha256
+<p>Scenes: split ${escapeHtml(split)}, ${scenes(table.split.scene_count)}, scene list sha256
 <code>${escapeHtml(short(table.split.scene_ids_sha256))}</code>.</p>
 <div class="wide"><table>
 <caption>Results scored under the evaluation preset ${escapeHtml(preset.id)} only</caption>

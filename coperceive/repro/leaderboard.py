@@ -134,7 +134,7 @@ def check_folder(folder: Path) -> tuple[list[Entry], list[str]]:
     seen: dict[str, str] = {}
     for path in capsule_files(folder):
         where = f"{CAPSULES}/{path.name}"
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             problems.append(
                 f"{where}: is not a file. The {CAPSULES} folder holds only {README} and "
                 "capsule files: move it out of the folder"
@@ -152,7 +152,8 @@ def check_folder(folder: Path) -> tuple[list[Entry], list[str]]:
                     f"experiment.id {exp} is already listed by {seen[exp]}: an experiment "
                     "is on the board once. Remove one of the two files."
                 )
-            seen.setdefault(exp, where)
+            if not found:
+                seen[exp] = where
         if found:
             problems.extend(f"{where}: {problem}" for problem in found)
         else:

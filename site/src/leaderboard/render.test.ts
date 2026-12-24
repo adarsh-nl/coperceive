@@ -91,6 +91,15 @@ test("an empty board says so and why", () => {
   assert.doesNotMatch(html, /<table>/);
 });
 
+test("a table of one scene says so in the singular", () => {
+  const one = table("p-v1", [0.5], [row(1, "fusion-a", [0.5])]);
+  one.split.scene_count = 1;
+  const html = renderBoard({ ...BOARD, tables: [one] });
+  assert.match(html, /<h2 id="table-1">synthetic-town 1, 1 scene, Title of p-v1<\/h2>/);
+  assert.match(html, /split not recorded, 1 scene, scene list sha256/);
+  assert.doesNotMatch(html, /1 scenes/);
+});
+
 test("the same board gives the same page", () => {
   assert.equal(renderBoard(BOARD), renderBoard(JSON.parse(JSON.stringify(BOARD)) as Board));
 });

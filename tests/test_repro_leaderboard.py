@@ -395,6 +395,10 @@ def test_a_folder_refuses_a_misnamed_file_a_duplicate_experiment_and_a_bad_file(
     write(tmp_path, first)
     write(tmp_path, restamp(again))
     write(tmp_path, submitted(key="fusion-b"), name="results.json")
+    # A misnamed copy that sorts first is refused for its name and does not make the
+    # correctly named file a duplicate; a link to a capsule is refused as not a file.
+    write(tmp_path, first, name="a-copy.json")
+    (tmp_path / "capsules" / "linked.json").symlink_to(tmp_path / "capsules" / "a-copy.json")
     (tmp_path / "capsules" / "broken.json").write_text("{", encoding="utf-8")
     (tmp_path / "capsules" / "README.md").write_text("not read", encoding="utf-8")
     (tmp_path / "capsules" / ".json").write_text("hidden: not read", encoding="utf-8")
@@ -406,6 +410,9 @@ def test_a_folder_refuses_a_misnamed_file_a_duplicate_experiment_and_a_bad_file(
     named = submitted(key="fusion-b")["id"]
     misnamed = f"capsules/results.json: the file is named results.json; name it {named}.json"
     assert misnamed in problems
+    copy = f"capsules/a-copy.json: the file is named a-copy.json; name it {first['id']}.json"
+    assert copy in problems
+    assert any(p.startswith("capsules/linked.json: is not a file.") for p in problems)
     duplicate = [p for p in problems if "is already listed by" in p]
     assert len(duplicate) == 1 and duplicate[0].startswith(f"capsules/{refused}: ")
     assert duplicate[0].endswith(

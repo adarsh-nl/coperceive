@@ -54,7 +54,7 @@ Each refusal names the field, says what is wrong and what to run. A capsule is r
 - it has no pooled mean AP at the preset's display threshold;
 - the file is not named `<id>.json`, or the same experiment is already on the board.
 
-The `capsules` folder holds `README.md` and capsules only. Hidden entries (a name that starts with `.`) are skipped; any other file or folder in it is read as a capsule and refused unless it is one.
+The `capsules` folder holds `README.md` and capsules only. Hidden entries (a name that starts with `.`) are skipped; any other entry is read as a capsule and refused unless it is one. A folder or a link there is refused.
 
 ## Why the board started empty
 
