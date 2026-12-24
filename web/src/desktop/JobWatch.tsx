@@ -93,7 +93,7 @@ export default function JobWatch({
   /** The server's name as the user gave it, for the capsule's confirmation. */
   serverName?: string;
   /** The walltime the job was submitted with, as typed; the app writes it in sacct's form for
-   * the capsule, so Run history gives the same capsule. */
+   * the capsule and for a custom pipeline's card, so Run history gives the same document. */
   timeLimit?: string | null;
 }) {
   const [status, setStatus] = useState<JobWatchStatus | null>(null);

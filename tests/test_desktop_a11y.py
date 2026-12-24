@@ -451,7 +451,7 @@ CAPSULE_INIT_JS = r"""
       scenes_evaluated: 2,
       rows: [{ agent_id: null, source: null,
                scores: [{ threshold: 0.5, map_all: 0.5, map_model: 0.5, classes: [] }] }] } },
-    unknown: ["experiment.split.listing_sha256", "run.hardware.gpu"],
+    unknown: ["experiment.split.listing_sha256", "job", "run.hardware.gpu"],
   };
   const text = JSON.stringify(capsule, null, 2) + "\n";
   const command =
@@ -544,6 +544,7 @@ def test_run_history_capsule_panel_by_keyboard(desktop_server_url: str) -> None:
                 "Mean AP over all classes and outputs: 0.500 at BEV IoU 0.5.",
                 "cannot run it again",
                 "Not recorded, and left blank in the file",
+                "The job the run was submitted with was not recorded.",
                 "The GPU the run used was not recorded.",
             ):
                 assert line in shown, f"{line!r} not in the panel:\n{shown}"

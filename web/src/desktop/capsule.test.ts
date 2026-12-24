@@ -113,7 +113,7 @@ test("a full capsule says what ran, on what data, which code, its fingerprints a
   ]);
   assert.match(summary.rerun, /records the planned job/);
   assert.deepStrictEqual(summary.unknown, [
-    "Which dataset adapter read the scenes is not recorded by a run yet.",
+    "Which dataset adapter read the scenes is not recorded by a run.",
     "The coperceive commit the job ran with is not recorded.",
     "The dataset manifest hash was not recorded.",
   ]);
@@ -136,6 +136,7 @@ test("a capsule of an app run without a job says it cannot run again and lists w
   run.outputs = { boxes: [] };
   capsule.unknown = [
     "experiment.split.listing_sha256",
+    "job",
     "resources.gpus",
     "checkpoint.sha256",
     "a.new.field",
@@ -155,6 +156,7 @@ test("a capsule of an app run without a job says it cannot run again and lists w
   ]);
   assert.deepStrictEqual(summary.unknown, [
     "The list of scene files the job staged was not recorded, so the scenes are known by name only.",
+    "The job the run was submitted with was not recorded.",
     "The requested GPUs were not recorded.",
     "The checkpoint hash was not recorded.",
     "a.new.field was not recorded.",

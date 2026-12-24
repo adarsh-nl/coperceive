@@ -57,22 +57,7 @@ pub fn card_from_profile(
     gpus: Option<&str>,
     memory: Option<&str>,
 ) -> Result<serde_json::Value, String> {
-    if run_id.contains('/') || run_id.contains('\\') || run_id.contains('\0') || run_id.is_empty() {
-        return Err("That run id is not a file name.".to_string());
-    }
-    let mut args = vec![
-        "-m".to_string(),
-        "coperceive".to_string(),
-        "repro".to_string(),
-        "export".to_string(),
-        run_id.to_string(),
-        "--profile".to_string(),
-        profile.display().to_string(),
-        "--stdout".to_string(),
-    ];
-    push_plain(&mut args, "--time-limit", time_limit);
-    push_plain(&mut args, "--gpus", gpus);
-    push_plain(&mut args, "--memory", memory);
+    let args = card_args(run_id, profile, time_limit, gpus, memory)?;
     let output = crate::platform::python_command(python)
         .args(&args)
         .output()
@@ -87,6 +72,37 @@ pub fn card_from_profile(
     }
     serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("The repro card was not valid JSON: {error}"))
+}
+
+/// The arguments of the bundled `python -m coperceive repro export` for a version 1 card.
+/// The time limit comes from the page as it does for a capsule (sacct's limit in Run history,
+/// the walltime as typed in Job watch), so it is written the same way, by `card_time_limit`:
+/// one run gets one card from either place.
+fn card_args(
+    run_id: &str,
+    profile: &Path,
+    time_limit: Option<&str>,
+    gpus: Option<&str>,
+    memory: Option<&str>,
+) -> Result<Vec<String>, String> {
+    if run_id.contains('/') || run_id.contains('\\') || run_id.contains('\0') || run_id.is_empty() {
+        return Err("That run id is not a file name.".to_string());
+    }
+    let mut args = vec![
+        "-m".to_string(),
+        "coperceive".to_string(),
+        "repro".to_string(),
+        "export".to_string(),
+        run_id.to_string(),
+        "--profile".to_string(),
+        profile.display().to_string(),
+        "--stdout".to_string(),
+    ];
+    let time_limit = time_limit.and_then(card_time_limit);
+    push_plain(&mut args, "--time-limit", time_limit.as_deref());
+    push_plain(&mut args, "--gpus", gpus);
+    push_plain(&mut args, "--memory", memory);
+    Ok(args)
 }
 
 /// Copy the plan and the small run files into `dest` and return a profile whose
@@ -173,7 +189,7 @@ const CAPSULE_TOO_OLD: &str = "The cluster's coperceive cannot build a capsule f
 /// its `--option checkpoint=`). The app writes no job spec, so `--allow-no-job-spec` lets the
 /// exporter describe the run with `job` null. `time_limit` comes from the page (sacct's limit in
 /// Run history, the submitted walltime in Job watch); it is passed only when it is a Slurm
-/// duration, and always in sacct's form (`capsule_time_limit`), so one run gets one capsule
+/// duration, and always in sacct's form (`card_time_limit`), so one run gets one capsule
 /// from either place.
 pub fn capsule_argv(
     profile: &ServerProfile,
@@ -219,7 +235,7 @@ pub fn capsule_argv(
     if let Some(path) = checkpoint {
         valued.push(("--checkpoint", path));
     }
-    if let Some(limit) = time_limit.and_then(capsule_time_limit) {
+    if let Some(limit) = time_limit.and_then(card_time_limit) {
         valued.push(("--time-limit", limit));
     }
     for (flag, value) in valued {
@@ -247,11 +263,12 @@ fn is_slurm_duration(text: &str) -> bool {
         && text.starts_with(|ch: char| ch.is_ascii_digit())
 }
 
-/// The time limit as the capsule records it: `HH:MM:SS`, or `D-HH:MM:SS` from one day on, the
-/// form sacct prints. The walltime typed in New evaluation (`240`, `4:00:00`) and sacct's
-/// `04:00:00` are the same limit, so they give the same capsule and the same id. `None` for
-/// anything that is not a Slurm duration, and for zero, which Slurm reads as no limit.
-fn capsule_time_limit(text: &str) -> Option<String> {
+/// The time limit as a repro card records it, a capsule or a version 1 card: `HH:MM:SS`, or
+/// `D-HH:MM:SS` from one day on, the form sacct prints. The walltime typed in New evaluation
+/// (`240`, `4:00:00`) and sacct's `04:00:00` are the same limit, so they give the same card
+/// and the same id. `None` for anything that is not a Slurm duration, and for zero, which Slurm
+/// reads as no limit.
+fn card_time_limit(text: &str) -> Option<String> {
     let text = text.trim();
     if !is_slurm_duration(text) {
         return None;
@@ -313,14 +330,7 @@ pub fn capsule_from_cluster(
     }
     let result = runner
         .run(&command, CAPSULE_TIMEOUT, None)
-        .map_err(|error| {
-            format!(
-                "Could not build the capsule on the cluster: {error}. A large checkpoint can take \
-             longer than {} seconds to hash: run the same command in a short batch job with \
-             --out capsule.json instead of --stdout; that file is the capsule.",
-                CAPSULE_TIMEOUT.as_secs()
-            )
-        })?;
+        .map_err(|error| capsule_run_failed(&error))?;
     if !result.success {
         if result.stderr.contains("unrecognized arguments")
             || result.stderr.contains("invalid choice: 'repro'")
@@ -341,6 +351,25 @@ pub fn capsule_from_cluster(
         ));
     }
     parse_capsule(&result.stdout)
+}
+
+/// Why the capsule command could not run. Only its time limit gets the advice for a large
+/// checkpoint; any other failure (ssh could not start, for example) keeps its own words and
+/// points to Test connection.
+fn capsule_run_failed(error: &str) -> String {
+    if error == crate::ssh::no_answer_within(CAPSULE_TIMEOUT) {
+        return format!(
+            "The cluster did not finish building the capsule within {} seconds. Hashing a large \
+             checkpoint can take longer than that: run the same command in a short batch job \
+             with --out capsule.json instead of --stdout; that file is the capsule.",
+            CAPSULE_TIMEOUT.as_secs()
+        );
+    }
+    format!(
+        "Could not build the capsule on the cluster: {}. Run Test connection for this server, \
+         then choose Show capsule again.",
+        error.trim_end_matches('.')
+    )
 }
 
 /// The capsule in `stdout`, which must be one repro card of version 2 and nothing else.
@@ -715,10 +744,12 @@ mod tests {
             .contains("version 1"));
     }
 
-    /// Answers the plan read with a vector case's plan and the capsule command with `answer`.
+    /// Answers the plan read with a vector case's plan and the capsule command with `answer`,
+    /// or with `error` when the command could not run (as the SSH runner reports it).
     struct CapsuleRunner {
         plan: String,
         answer: CommandResult,
+        error: Option<String>,
         calls: Mutex<Vec<String>>,
     }
 
@@ -731,6 +762,7 @@ mod tests {
                     stdout: stdout.to_string(),
                     stderr: stderr.to_string(),
                 },
+                error: None,
                 calls: Mutex::new(Vec::new()),
             }
         }
@@ -758,6 +790,9 @@ mod tests {
                     stdout: self.plan.clone(),
                     stderr: String::new(),
                 });
+            }
+            if let Some(error) = &self.error {
+                return Err(error.clone());
             }
             Ok(self.answer.clone())
         }
@@ -884,7 +919,79 @@ mod tests {
             ("00:00:00", None),
             ("UNLIMITED", None),
         ] {
-            assert_eq!(capsule_time_limit(given).as_deref(), recorded, "{given}");
+            assert_eq!(card_time_limit(given).as_deref(), recorded, "{given}");
+        }
+    }
+
+    #[test]
+    fn only_the_time_limit_gets_the_advice_for_a_large_checkpoint() {
+        let case = &vectors()[0];
+        let (profile, plan) = case_plan(case);
+        let line = case["expect"]["line"].as_str().unwrap();
+        let limit = Some("01:00:00");
+        let failing = |error: String| CapsuleRunner {
+            error: Some(error),
+            ..CapsuleRunner::new(&plan, true, "", "")
+        };
+
+        let runner = failing(crate::ssh::no_answer_within(CAPSULE_TIMEOUT));
+        let error = capsule_from_cluster(&runner, &profile, &plan.id, limit, line).unwrap_err();
+        assert_eq!(
+            error,
+            "The cluster did not finish building the capsule within 120 seconds. Hashing a \
+             large checkpoint can take longer than that: run the same command in a short batch \
+             job with --out capsule.json instead of --stdout; that file is the capsule."
+        );
+        assert_eq!(runner.exports(), 1);
+
+        // Any other failure keeps its own words and says what to do, without the advice.
+        let other = "No such file or directory (os error 2)";
+        let runner = failing(other.to_string());
+        let error = capsule_from_cluster(&runner, &profile, &plan.id, limit, line).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "Could not build the capsule on the cluster: {other}. Run Test connection for \
+                 this server, then choose Show capsule again."
+            )
+        );
+        assert!(!error.contains("batch job"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_ssh_runner_reports_its_time_limit_in_the_words_the_capsule_checks() {
+        let limit = Duration::from_millis(150);
+        let error = crate::ssh::run_local_command("sleep", &["30".to_string()], limit, None)
+            .expect_err("must time out")
+            .to_string();
+        assert_eq!(error, crate::ssh::no_answer_within(limit));
+    }
+
+    #[test]
+    fn job_watch_and_run_history_give_a_custom_run_the_same_card() {
+        // A custom pipeline's version 1 card is built on this computer. Run history passes
+        // sacct's limit, Job watch the walltime as it was typed: the exporter gets one value.
+        fn args(limit: &str) -> Vec<String> {
+            let profile = Path::new("/data/cards/profile.json");
+            card_args(TEST_PLAN_ID, profile, Some(limit), None, None).expect("card args")
+        }
+        let from_sacct = args("04:00:00");
+        for typed in ["240", "4:00:00", " 04:00:00 ", "0-4", "240:00"] {
+            assert_eq!(args(typed), from_sacct, "{typed}");
+        }
+        let at = from_sacct
+            .iter()
+            .position(|word| word == "--time-limit")
+            .unwrap();
+        assert_eq!(from_sacct[at + 1], "04:00:00");
+        // What the capsule leaves out, the card leaves out too.
+        for dropped in ["0", "UNLIMITED", "Partition_Limit"] {
+            let words = args(dropped);
+            assert!(
+                !words.iter().any(|word| word == "--time-limit"),
+                "{dropped}: {words:?}"
+            );
         }
     }
 

@@ -55,8 +55,8 @@ function bytes(size: number): string {
 /** Fields only a capsule lists; the version 1 fields share `REPRO_UNKNOWN_PHRASES`. */
 const CAPSULE_UNKNOWN_PHRASES: Readonly<Record<string, string>> = {
   job: "The job the run was submitted with was not recorded.",
-  "experiment.dataset.adapter": "Which dataset adapter read the scenes is not recorded by a run yet.",
-  "experiment.config.base_sha256": "The hash of the model's base config is not recorded yet.",
+  "experiment.dataset.adapter": "Which dataset adapter read the scenes is not recorded by a run.",
+  "experiment.config.base_sha256": "The hash of the model's base config is not recorded.",
   "experiment.seeds.model": "The model's random seed is not recorded.",
   "experiment.model.plugin_version": "The plugin version was not recorded.",
   "experiment.split.listing_sha256":
