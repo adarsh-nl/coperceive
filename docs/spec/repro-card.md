@@ -2,7 +2,7 @@
 
 A repro card is one small JSON file that says what a coperceive run was, so someone else can repeat it on their own cluster. It is the file behind **Show capsule** in Run history and Job watch and behind `coperceive repro export`.
 
-The machine-readable contract is [`repro-card.schema.json`](repro-card.schema.json) (`schema_version` 1). This page is the meaning of the fields. `schema_version` 2, the capsule, adds the blocks a rerun needs; it is described in [Version 2: the capsule](#version-2-the-capsule). Feature 1b (import and rerun) consumes the same file and is not part of this page. Cards are not signed and are not uploaded; export writes a local file only.
+The machine-readable contract is [`repro-card.schema.json`](repro-card.schema.json) (`schema_version` 1). This page is the meaning of the fields. `schema_version` 2, the capsule, adds the blocks a rerun needs; it is described in [Version 2: the capsule](#version-2-the-capsule). `coperceive repro rerun` plans the cluster job of a capsule again; see [Running a capsule's job again](#running-a-capsules-job-again). Cards are not signed and are not uploaded; export writes a local file only.
 
 ## Envelope
 
@@ -156,7 +156,7 @@ A version 1 `id` identifies one export; a version 2 `id` identifies the content.
 | `run_id`, `model` | The run id and the key of the model that was planned. The CLI always writes the key, also when `--model` was left out because the plugin has one model. |
 | `scene_ids`, `agents`, `source` | The selection, as given. `null` means the flag was not given. |
 | `options` | The model options in the order given, each `{name, value}`. `value` is the option's text, or `{"binding": "<name>"}` when the option names a file or a folder. An option name has at most 64 characters and a binding name at most 128, so `option-<name>` always fits. |
-| `flags` | `evaluate`, `eval_protocol`, `cache`, `hash_inputs`, `auto_dependencies`, `force`, `frame_timeout_s`, `run_timeout_s`. `force` is true when the job was planned with `--force`, which writes over a run that already exists. It is recorded because it is part of the job script. |
+| `flags` | `evaluate`, `eval_protocol`, `cache`, `hash_inputs`, `auto_dependencies`, `force`, `frame_timeout_s`, `run_timeout_s`, and `eval_preset` when one was given. `force` is true when the job was planned with `--force`, which writes over a run that already exists. It is recorded because it is part of the job script. `eval_preset` is the evaluation preset of `--eval-preset`, which the scoring step of the script names; the key is left out when the job has none, so a job spec written before the key existed keeps its bytes and its ids. |
 | `perturbation` | The canonical text of the fault spec the job was given, or `null`. |
 | `slurm` | `job_name`, `partition`, `gres`, `constraint`, `cpus`, `mem_gb`, `time`, `modules`, `interpreter_module`, `scratch_template`: the resolved values of the job header. `time` is pinned as `HH:MM:SS` or `D-HH:MM:SS`; it is not estimated again. `own_gres` and `own_constraint` are `true` when the run passed its own GPU request or node features (`--slurm-gres`, `--slurm-constraint` or their environment variables) and `false` when the value is the model manifest's: the script's header carries one comment line for each value the run set itself, also when it equals the manifest's, so the value alone does not say whether the line is there. `estimate` is what the script's opening comment says that limit was computed from (see below). |
 | `script_sha256` | The sha256 of the job script that was written. |
@@ -286,6 +286,51 @@ A job on a cluster loads its checkpoint from a copy in its scratch folder, which
 
 `coperceive bundle export ... --capsule` puts the run's capsule at `repro/card.json`, with the same bytes `repro export --capsule` writes. The bundle exporter scrubs every other text file in place with its own, stricter text rules and the extra `--marker` values. It does not rewrite the capsule: its ids are hashes of its content, so a rewritten capsule would fail its check when the bundle is opened. It applies the same scrub to the capsule as a check instead, and refuses the bundle, naming the field, when the scrub would change anything. Without `--capsule` the bundle carries a version 1 card as before.
 
+## Running a capsule's job again
+
+`coperceive repro rerun <capsule> --bind NAME=PATH ...` writes the job script of a capsule's run again, with the renderer of `coperceive model run --slurm` (the reference, ADR 0021), and prints it. It submits the job only with `--submit`. It is not `coperceive export rerun`, which writes a recording for the Rerun viewer and runs nothing.
+
+**Bindings.** Every name in `job.bindings` needs a path, given with `--bind NAME=PATH`, one flag for each name. A name that is not bound is refused, and the message lists every missing name with its kind and, for a file, the file name it had when the job was planned; a rerun never guesses a path. A name the job does not have is refused too. A path must be of the binding's kind: a file for `file`, a folder for `dir`. The folders the job writes (`out`, `logs`, `results`) need not exist yet. The node's interpreter (`python`) is passed on as typed and is not looked at, as `model run --slurm` does; the plugin's interpreter (`plugin_python`) must be an executable file given by its full path, as `--plugin-python` requires. A model option recorded as a binding must be bound to an absolute path, because the job passes an option's value on as typed. A leading `~` in a bound path is expanded once (a shell leaves it in `NAME=~/x`), and the checks and the script both use the expanded path.
+
+**Fingerprints.** Before anything is written, the facts the capsule records about the job's inputs are compared with what the bound files, and this coperceive, give now:
+
+| Recorded | Compared with | Binding |
+| --- | --- | --- |
+| the `sha256` of a file binding (the manifest, an evaluation config, a staged checkpoint) | the sha256 of the bound file | that binding |
+| `experiment.model.manifest_sha256` | the sha256 of the bound manifest | `manifest` |
+| `experiment.dataset.manifest_sha256` | the sha256 of `dataset.json` in the bound scenes folder (nothing, when there is none) | `scenes` |
+| `experiment.checkpoint` `sha256`, `md5` and `size_bytes` | the file the job stages as its checkpoint: the bound option, or the file the manifest names when the option was not given | the option's binding, or `manifest` |
+| the `sha256` of `scenes` and `raw`, and `experiment.split.listing_sha256` | the sha256 of the listing of files a new plan of the bound folder stages | `scenes`, `raw` |
+| `job.slurm.estimate.samples` | the samples of the bound scenes | `scenes` |
+| `job.renderer.coperceive_commit` | the commit checked out in the bound coperceive tree | `coperceive` |
+| `job.slurm.job_name`, `cpus`, `mem_gb`, `modules`, and `gres` and `constraint` when the run did not set them itself | what the new plan takes from the bound manifest | `manifest` |
+| `job.slurm.interpreter_module` | what the new plan reads beside the bound interpreter | `python` |
+| `experiment.eval.preset` and `experiment.eval.config_sha256`, when the job scores the run | the preset (`{id, sha256}`) and the sha256 of the evaluation config that this coperceive gives the job's scoring step, from `job.flags` and the bound evaluation config | `evaluation` (not a binding) |
+
+The scoring step is checked first, as `model run --slurm` checks it before it writes a job: a preset this coperceive does not know, or a config or protocol that disagrees with the preset, refuses the rerun, and `--accept-changed` does not apply, because the job would fail when it scores. Scores that name a preset while `job.flags.eval_preset` is absent are refused under `evaluation`, because the rerun would score without the preset; this is a job spec written before the key existed by a job planned with `--eval-preset`, or a run that was scored again later with a preset. The preset and the config are this coperceive's; the job itself scores with the bound coperceive tree, whose commit is compared above.
+
+A recorded value that is `null` is not compared. A difference refuses the rerun, names each field with the recorded and the found value, and writes nothing. `--accept-changed NAME` plans the job with what is bound to `NAME` anyway (`evaluation` for the scoring step); each accepted difference is printed as a warning and written into the rerun record. A fingerprint that cannot be compared here is printed as a note and listed in the record under `unchecked`: the hash of a folder other than the scenes and raw folders, the checkpoint of a model whose checkpoint is not a file the job stages, `experiment.eval` when the job does not score the run (the run was scored afterwards), `experiment.model.code` when it is set, and `experiment.config` when it records a base config hash or overrides. `experiment.eval.protocol` is not compared on its own: it is read from the config, whose hash is. `experiment.split.scene_count`, `scene_ids` and `scene_ids_sha256`, and the version 1 `split.split_file_sha256`, are not compared: they describe the run's scenes as exported, while the job's selection is `job.scene_ids` and the files it stages are compared through the listing. What the capsule records about the run as it ran (`run`, `results`, `metrics`, `predictions_sha256`, `pipeline_report`, `code`, `pipeline`, and `environment` with its `pip_freeze_sha256` and `container_image_digest`, which the job writes on the compute node) is not an input of the job; compare the new run's records with it after the job has run. The version 1 `dataset` and `checkpoint` blocks hold the values the exporter also writes into `experiment.dataset` and `experiment.checkpoint`, and are compared through those.
+
+**The job.** The options of `model run` are rebuilt from `job` (the selection, the options in order with each binding replaced by its path, the flags, the fault spec), and the header values from `job.slurm`: the partition and the scratch template as recorded, the GPU request and the node features only when the run set them itself (`own_gres`, `own_constraint`; otherwise the manifest gives them, as when the job was planned). `--time` is `job.slurm.time`, and the opening comment is written from `job.slurm.estimate`; neither is estimated again, and the runs that lie under the bound `out` folder are not read. `--force` is written only when `job.flags.force` is true. A capsule whose job was written by the desktop app (`renderer.name` `app`) is refused: the app's script differs from the command line's on the lines ADR 0021 lists.
+
+**The run id.** By default the rerun gets a new run id, the capsule's run id followed by `-rerun-<n>` with the smallest `n` that names no run and no file of a plan (its job script, job spec, scene list or rerun record) under the bound `out` folder. An empty `--run-id` is refused. Then only the tokens that hold the run id differ from the job script the capsule records: the job name, `RUN_ID`, `--run-id`, the listing's file name and the run's output folder. `--run-id` chooses the id; with the capsule's own run id and the same bindings, the script is the one the capsule records, byte for byte, and the command says so after comparing its sha256 with `job.script_sha256` (or warns that it is not).
+
+**What it writes.** Under `<out>/.slurm/`, as `model run --slurm` does: `<run_id>.sbatch`, `<run_id>.scenes.txt` (and `<run_id>.raw.txt`), and the new run's job spec `<run_id>.job.json`, so the new run can be exported as a capsule in turn. Beside them, once they are written, it writes the rerun record `<run_id>.rerun.json`. A rerun never replaces a file that holds something else: when a file of one of those names exists with other bytes, nothing is written and the message says to leave out `--run-id` or move the file. With `--submit`, a folder of that run id that already exists under the bound `out` folder is refused before anything is written, also one without `run.json`, because the job would copy its results into it. A job that is still waiting in the queue has made no such folder yet, so the command cannot see it: do not submit again under the run id of a job that may still be queued.
+
+The rerun record is indented JSON with sorted keys. It holds ids, hashes and field names, never a path:
+
+| Field | Meaning |
+| --- | --- |
+| `schema`, `schema_version` | `coperceive-rerun` and `1`. |
+| `capsule_id`, `experiment_id` | The capsule the run was planned from. |
+| `rerun_of`, `run_id` | The capsule's run id and the new run's. |
+| `script_sha256` | The sha256 of the script that was written. |
+| `same_script` | `true` or `false` when the run id is the capsule's: whether the script is the one the capsule records. `null` for a new run id. |
+| `accepted_changes` | One `{binding, field, recorded, found}` for each difference accepted with `--accept-changed`. |
+| `unchecked` | One line for each recorded fingerprint that could not be compared. |
+
+The rerun record stays beside the new job spec. `repro export --capsule` of the new run does not read it, so a capsule exported from the rerun does not say which capsule it was run from or which changes were accepted; keep the record with that capsule when an accepted change matters.
+
 ## Commands
 
 ```bash
@@ -298,6 +343,9 @@ coperceive repro export <plan_id> --capsule --allow-no-job-spec --root <scenes> 
 coperceive repro check card.json
 coperceive repro check card.json --run-dir <run directory>
 coperceive repro check capsule.json --predictions <scenes>/predictions --run-id <run_id>
+coperceive repro rerun capsule.json --bind manifest=<manifest> --bind scenes=<scenes> --bind out=<predictions> ...
+coperceive repro rerun capsule.json --bind ... --run-id <run_id>
+coperceive repro rerun capsule.json --bind ... --accept-changed option-checkpoint --submit
 ```
 
 `--root` is a local scenes directory whose predictions root holds the run (`--predictions` overrides it), the same pair `coperceive eval run` uses. `--profile` is a server profile JSON. The plan is `<results_root>/plans/<id>.json` and the run output is `<results_root>/runs/<id>/`. A profile's `results_root` may be a directory on this machine (a copy, or a test fixture); nothing in the card is specific to one cluster.

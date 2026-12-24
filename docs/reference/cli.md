@@ -32,7 +32,8 @@ positional arguments:
     model               Model plugins: list, inspect, check, run (ADR 0011).
     patches             Check annotation patches (edits to a scene's boxes).
     remote              Manage remote coperceive serve sessions on Slurm clusters.
-    repro               Export or check a reproducibility card for a run.
+    repro               Export or check a reproducibility card for a run, or plan a capsule's job
+                        again.
     robustness          Robustness sweeps of one model over one scene split.
     scenes              Index a folder of prepared scenes and search it with a query.
     disagreement        Report where the agents' ground truth disagrees, per scene.
@@ -506,16 +507,17 @@ options:
 ## `coperceive eval`
 
 ```text
-usage: coperceive eval [-h] {run,presets,report,compare,failures} ...
+usage: coperceive eval [-h] {run,presets,report,compare,failures,contribution} ...
 
 positional arguments:
-  {run,presets,report,compare,failures}
+  {run,presets,report,compare,failures,contribution}
     run                 Match a run to ground truth; write matches.parquet and metrics.json.
     presets             List and show the built-in evaluation presets (locked rule sets for eval
                         run).
     report              Print the Markdown table of one run.
     compare             Compare 2 to 4 runs. Two runs keep the b - a table; --by adds breakdowns.
     failures            Rank the worst frames of a run and tag why each failed.
+    contribution        What each agent adds to the ego's result: leave one agent out.
 
 options:
   -h, --help  show this help message and exit
@@ -671,6 +673,70 @@ options:
                         RUN's for the same scene, time, agent and source. Both runs must have been
                         evaluated under one protocol. To see what adding an agent changed, pass
                         the run without it.
+```
+
+## `coperceive eval contribution`
+
+```text
+usage: coperceive eval contribution [-h] {plan,report} ...
+
+positional arguments:
+  {plan,report}
+    plan         Print the leave-one-out runs of an evaluated clean run: per agent, the scenes in
+                 which it cooperates, its fault spec and the exact model run command. Runs
+                 nothing.
+    report       Compare a clean run with its leave-one-out runs: box-by-box changes, metrics with
+                 and without each agent, and the net detections each agent adds per frame.
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `coperceive eval contribution plan`
+
+```text
+usage: coperceive eval contribution plan [-h] --root ROOT [--predictions PREDICTIONS] [--manifest
+       PATH] [--eval-config PATH] [--checkpoint PATH] RUN
+
+positional arguments:
+  RUN                   The clean run: made by model run, no faults.
+
+options:
+  -h, --help  show this help message and exit
+  --root ROOT  Directory of scene directories.
+  --predictions PREDICTIONS
+                        Predictions root. Default: ROOT/predictions.
+  --manifest PATH  The manifest file of the clean run's plugin. Default: the installed
+                        plugin.
+  --eval-config PATH  The evaluation config file the clean run was scored with, if it was scored
+                        with one.
+  --checkpoint PATH  The checkpoint file the clean run was given, for a model that declares
+                        one; its MD5 must be the one run.json records. Needed when the clean run
+                        was a Slurm job: run.json then records the copy in the job's scratch.
+```
+
+## `coperceive eval contribution report`
+
+```text
+usage: coperceive eval contribution report [-h] --root ROOT [--predictions PREDICTIONS] [--manifest
+       PATH] [--moved-m M] [--json [PATH]] [--csv PATH] CLEAN RUN [RUN ...]
+
+positional arguments:
+  CLEAN                 The clean run.
+  RUN                   Leave-one-out runs, one per agent.
+
+options:
+  -h, --help  show this help message and exit
+  --root ROOT  Directory of scene directories.
+  --predictions PREDICTIONS
+                        Predictions root. Default: ROOT/predictions.
+  --manifest PATH  The manifest file of the clean run's plugin. Default: the installed
+                        plugin.
+  --moved-m M  A box of the clean run paired with a box of the run without the agent is
+                        moved when their centres are more than M metres apart. Default 0.5.
+  --json [PATH]  Write the document (docs/spec/contribution.schema.json) to PATH; no PATH
+                        prints it.
+  --csv PATH  Write the table as CSV.
 ```
 
 ## `coperceive model`
@@ -1159,14 +1225,15 @@ options:
 ## `coperceive repro`
 
 ```text
-usage: coperceive repro [-h] {export,check,capture-env} ...
+usage: coperceive repro [-h] {export,check,rerun,capture-env} ...
 
 positional arguments:
-  {export,check,capture-env}
+  {export,check,rerun,capture-env}
     export              Write a repro card for one local evaluation or one saved server-profile
                         run.
     check               Validate a repro card: schema, secrets, and the predictions hash when
                         asked.
+    rerun               Plan the cluster job of a capsule again, and submit it only with --submit.
     capture-env         Write environment.json for this process (python, packages, GPU summary).
 
 options:
@@ -1235,6 +1302,42 @@ options:
                         or a capsule's pooled summary with the scores built again from the run
                         folder.
   --run-id RUN_ID  Run id under --predictions. Required when --predictions is set.
+```
+
+## `coperceive repro rerun`
+
+```text
+usage: coperceive repro rerun [-h] [--bind NAME=PATH] [--run-id RUN_ID] [--accept-changed NAME]
+       [--submit] capsule
+
+Write the Slurm job script of a capsule's run again, from its job spec: bind each path name the
+capsule records with --bind, compare the fingerprints it records of the job's inputs with the
+bound files before anything is written (the plugin manifest, the checkpoint's sha256 and md5, the
+scenes listing and dataset file, the evaluation preset and config, the coperceive commit), and
+render the job as coperceive model run --slurm does, with the time limit and its estimate taken
+from the capsule. The same bindings and the same run id give the same script, byte for byte. It is
+for running a model's job again on the cluster; coperceive export rerun is something else: it
+writes a file for the Rerun viewer.
+
+positional arguments:
+  capsule               Path to a capsule (repro card version 2) with a job.
+
+options:
+  -h, --help  show this help message and exit
+  --bind NAME=PATH  The path on this machine for one name of the capsule's job, for example
+                        scenes=/data/scenes. Repeat it for every name; a missing name is refused
+                        and listed.
+  --run-id RUN_ID  Run id of the new run. Default: the capsule's run id with -rerun-N added,
+                        the first one that names no run and no file of a plan under the bound out
+                        folder.
+  --accept-changed NAME
+                        Plan the job although what is bound to NAME does not match what the
+                        capsule records; NAME is a binding, or evaluation for how the job scores
+                        the run. Each change is printed and written into the new run's rerun
+                        record.
+  --submit  Submit the written script with sbatch. Without it nothing is submitted.
+                        Refused when a folder of the run id already exists under the bound out
+                        folder.
 ```
 
 ## `coperceive repro capture-env`

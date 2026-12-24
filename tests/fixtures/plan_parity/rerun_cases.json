@@ -1,0 +1,67 @@
+{
+  "about": [
+    "Rerun parity: a capsule of each case below is run again with coperceive repro rerun.",
+    "tests/test_repro_rerun_parity.py plans the case of cases.json with coperceive model run --slurm, makes a capsule of its job spec (with the scenes listing, the raw listing and the checkpoint fingerprinted as coperceive repro export --capsule does), binds every name of the job to the path the case was planned with, and holds the rerun to the CLI's script: byte for byte with the same run id, and with only the run id's tokens changed for the default new run id.",
+    "The CLI renderer is the reference (ADR 0021). The desktop app's side of the rerun adds its column here: the same capsule and bindings, its own script, compared through allowed_differences.json."
+  ],
+  "new_run_id_suffix": "-rerun-1",
+  "cases": [
+    {
+      "case": "base"
+    },
+    {
+      "case": "legacy_protocol"
+    },
+    {
+      "case": "ckpt_root_custom"
+    },
+    {
+      "case": "mixed_partition"
+    },
+    {
+      "case": "modules_no_gpu_discovery"
+    },
+    {
+      "case": "modules_profile_other_python"
+    },
+    {
+      "case": "venv_profile"
+    },
+    {
+      "case": "venv_script_command"
+    },
+    {
+      "case": "proxy_jump_modules"
+    },
+    {
+      "case": "spaces_and_quotes"
+    },
+    {
+      "case": "no_media_root"
+    },
+    {
+      "case": "no_raw_root"
+    },
+    {
+      "case": "plugin_python_override"
+    },
+    {
+      "case": "evaluate_with_preset"
+    },
+    {
+      "case": "evaluate_with_preset_own_request"
+    },
+    {
+      "case": "evaluate_after_run"
+    },
+    {
+      "case": "own_gres_and_constraint"
+    },
+    {
+      "case": "own_constraint_over_manifest"
+    },
+    {
+      "case": "no_modules"
+    }
+  ]
+}
