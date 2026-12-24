@@ -328,6 +328,13 @@ def scene_disagreement(
     )
 
 
+def pair_gate_m(limits: DisagreementThresholds, length_a: float, length_b: float) -> float:
+    """The pairing gate of two boxes in metres: ``max(match_center_m, match_size_fraction
+    x the longer box length)``. A pair further apart than this is paired only by a
+    shared track id."""
+    return max(limits.match_center_m, limits.match_size_fraction * max(length_a, length_b))
+
+
 def _count(records: Sequence[Disagreement]) -> dict[str, int]:
     counts = dict.fromkeys(COUNT_KEYS, 0)
     for record in records:
@@ -386,8 +393,7 @@ def _pair_boxes(
     limits = view.limits
 
     def inside_gate(box: _Box, other: _Box, distance: float) -> bool:
-        longer = max(box.world.size_lwh[0], other.world.size_lwh[0])
-        return distance <= max(limits.match_center_m, limits.match_size_fraction * longer)
+        return distance <= pair_gate_m(limits, box.world.size_lwh[0], other.world.size_lwh[0])
 
     by_id: dict[str, list[int]] = {}
     for j, box in enumerate(right):
@@ -577,10 +583,7 @@ def scene_json(
 ) -> dict[str, object]:
     """One scene of the report. Counts, pairs and samples are always complete;
     ``records`` lists at most ``max_records`` (0 lists all), scored records first."""
-    keep = list(range(len(result.records)))
-    if 0 < max_records < len(keep):
-        keep.sort(key=lambda index: (result.records[index].score <= 0.0, index))
-        keep = sorted(keep[:max_records])
+    keep = _kept(result.records, max_records)
     return {
         "scene_id": result.scene_id,
         "directory": directory,
@@ -600,6 +603,105 @@ def scene_json(
         "records_total": len(result.records),
         "records_omitted": len(result.records) - len(keep),
     }
+
+
+def _kept(records: Sequence[Disagreement], max_records: int) -> list[int]:
+    """Indexes of the records to list, in order: all, or ``max_records`` of them with the
+    scored ones first (0 lists all)."""
+    keep = list(range(len(records)))
+    if 0 < max_records < len(keep):
+        keep.sort(key=lambda index: (records[index].score <= 0.0, index))
+        keep = sorted(keep[:max_records])
+    return keep
+
+
+# --- one sample at a time, for the viewer's route -----------------------------------
+
+VIEW_MAX_RECORDS = 1000
+
+
+@dataclass(frozen=True)
+class SceneView:
+    """``scene_disagreement`` of one scene, kept to answer the viewer one sample at a time.
+
+    ``positions[row]`` is the place of annotation ``row`` among the boxes of its own time,
+    in table order: the index of that box in the viewer's frame document.
+    """
+
+    result: SceneDisagreement
+    limits: DisagreementThresholds
+    lengths: tuple[float, ...]
+    positions: tuple[int, ...]
+    id_pairs_beyond_gate: int
+
+    @classmethod
+    def of(cls, scene: Scene, limits: DisagreementThresholds, adapter: str | None) -> SceneView:
+        result = scene_disagreement(scene, thresholds=limits, adapter=adapter)
+        seen: dict[int, int] = {}
+        positions: list[int] = []
+        for ann in scene.annotations:
+            positions.append(seen.get(ann.time_us, 0))
+            seen[ann.time_us] = positions[-1] + 1
+        view = cls(result, limits, tuple(a.size_lwh[0] for a in scene.annotations), (), 0)
+        far = sum(view.beyond_gate(record) for record in result.records)
+        return replace(view, positions=tuple(positions), id_pairs_beyond_gate=far)
+
+    def gate_m(self, record: Disagreement) -> float | None:
+        """The pairing gate of a record's two boxes, or None for a record of one box."""
+        if record.row_a is None or record.row_b is None:
+            return None
+        return pair_gate_m(self.limits, self.lengths[record.row_a], self.lengths[record.row_b])
+
+    def beyond_gate(self, record: Disagreement) -> bool:
+        """A pair taken as one object only by its shared track id, whose centres are further
+        apart than the pairing gate: on a dataset that reuses ids, possibly two objects."""
+        gate = self.gate_m(record)
+        distance = record.center_m
+        return gate is not None and distance is not None and distance > gate
+
+    def at(self, time_us: int, *, max_records: int = VIEW_MAX_RECORDS) -> dict[str, object]:
+        """The scene summary, every sample's score, and the records at ``time_us`` (at most
+        ``max_records``, scored ones first), each with its boxes' places in the frame."""
+        result = self.result
+        start = bisect.bisect_left(result.records, time_us, key=lambda record: record.time_us)
+        end = bisect.bisect_right(result.records, time_us, key=lambda record: record.time_us)
+        here = result.records[start:end]
+        keep = _kept(here, max_records)
+        sample = next((item for item in result.samples if item.time_us == time_us), None)
+        return {
+            "scene_id": result.scene_id,
+            "thresholds": self.limits.to_json(),
+            "score_rule": {
+                "formula": SCORE_FORMULA,
+                "unit": SCORE_UNIT,
+                "weights": dict(SCORE_WEIGHTS),
+            },
+            "seen_by": dict(result.seen_by),
+            "agents": list(result.agents),
+            "unlabelled_agents": list(result.unlabelled_agents),
+            "boxes_unplaced": result.boxes_unplaced,
+            "score": result.score,
+            "counts": result.counts,
+            "id_pairs_beyond_gate": self.id_pairs_beyond_gate,
+            "samples": [{"time_us": item.time_us, "score": item.score} for item in result.samples],
+            "time_us": time_us,
+            "sample": None if sample is None else asdict(sample),
+            "records": [self._entry(here[index]) for index in keep],
+            "records_total": len(here),
+            "records_omitted": len(here) - len(keep),
+            "max_records": max_records,
+        }
+
+    def _entry(self, record: Disagreement) -> dict[str, object]:
+        def place(row: int | None) -> int | None:
+            return None if row is None else self.positions[row]
+
+        return {
+            "record": record.to_json(),
+            "box_a": place(record.row_a),
+            "box_b": place(record.row_b),
+            "pair_gate_m": self.gate_m(record),
+        }
 
 
 def disagreement_report(

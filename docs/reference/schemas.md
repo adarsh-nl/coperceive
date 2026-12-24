@@ -23,7 +23,7 @@ These files are the machine-readable contracts next to the reference pages. They
 
 - [Agent disagreement](../guides/agent-disagreement.md)
 - [Annotation patches](../guides/annotation-patches.md)
-- [Dataset statistics](../guides/compare-datasets.md)
+- [Compare datasets](../guides/compare-datasets.md)
 - [Pipeline output](../spec/pipeline-output.md)
 - [Repro card](../spec/repro-card.md)
 - [Perturbations](../spec/perturbations.md)

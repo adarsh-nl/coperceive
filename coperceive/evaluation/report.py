@@ -126,11 +126,30 @@ def collect(scenes_root: Path, predictions_root: Path, run_id: str) -> tuple[Row
     a run that mixes configs raises :class:`EvaluationError` and is not pooled.
     """
     check_run_id(run_id)
+    names = [scene_dir.name for scene_dir in scene_directories(scenes_root)]
+    return _collect(names, predictions_root, run_id)
+
+
+def scored_scenes(predictions_root: Path, run_id: str) -> list[str]:
+    """The scenes the run's own folder says were scored: each folder under
+    ``<predictions_root>/<run_id>`` that holds a ``metrics.json``, in name order."""
+    run_dir = predictions_root / check_run_id(run_id)
+    children = sorted(run_dir.iterdir(), key=lambda path: path.name) if run_dir.is_dir() else []
+    return [child.name for child in children if (child / METRICS_FILE).is_file()]
+
+
+def collect_scored(predictions_root: Path, run_id: str) -> tuple[Row, ...]:
+    """The rows of :func:`collect` for the :func:`scored_scenes` of the run. No scenes root
+    is needed, so a capsule can be checked from the run alone."""
+    return _collect(scored_scenes(predictions_root, run_id), predictions_root, run_id)
+
+
+def _collect(names: Sequence[str], predictions_root: Path, run_id: str) -> tuple[Row, ...]:
     model_categories = tuple(read_run_meta(predictions_root, run_id).categories)
     rows: list[Row] = []
     first_config: tuple[str, dict[str, object]] | None = None
-    for scene_dir in scene_directories(scenes_root):
-        directory = scene_output_dir(predictions_root, run_id, scene_dir.name)
+    for name in names:
+        directory = scene_output_dir(predictions_root, run_id, name)
         if not (directory / METRICS_FILE).is_file():
             continue
         metrics = read_metrics(directory)
@@ -138,10 +157,10 @@ def collect(scenes_root: Path, predictions_root: Path, run_id: str) -> tuple[Row
         # One headline needs one rule set: `eval run --scenes ... --config ...` can leave
         # a run whose scenes were judged under different criteria, ranges or thresholds.
         if first_config is None:
-            first_config = (scene_dir.name, config)
+            first_config = (name, config)
         elif config != first_config[1]:
             raise EvaluationError(
-                f"run {run_id!r}: scenes {first_config[0]!r} and {scene_dir.name!r} were "
+                f"run {run_id!r}: scenes {first_config[0]!r} and {name!r} were "
                 "evaluated with different configs, so their results cannot be pooled; run "
                 "`coperceive eval run` again over every scene with one config"
             )
@@ -187,7 +206,7 @@ def collect(scenes_root: Path, predictions_root: Path, run_id: str) -> tuple[Row
                 )
             rows.append(
                 Row(
-                    scene_id=scene_dir.name,
+                    scene_id=name,
                     agent_id=agent_id,
                     source=source,
                     values=values,

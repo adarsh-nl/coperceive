@@ -12,9 +12,12 @@ import warnings
 import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from coperceive.model import SCHEMA_VERSION
+
+if TYPE_CHECKING:
+    from coperceive.bundle import BundleExportRequest
 
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
@@ -186,6 +189,7 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
     bundle_export.add_argument(
         "--marker", action="append", default=[], help="Extra identifier to scrub."
     )
+    _add_capsule_arguments(bundle_export)
     bundle_export.set_defaults(func=_bundle_export)
     bundle_preview = bundle_commands.add_parser("preview", help="Print the export review as JSON.")
     bundle_preview.add_argument("run_id")
@@ -198,6 +202,7 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
     bundle_preview.add_argument("--sensor-max-bytes", type=int, default=None)
     bundle_preview.add_argument("--include-full-predictions", action="store_true")
     bundle_preview.add_argument("--marker", action="append", default=[])
+    _add_capsule_arguments(bundle_preview)
     bundle_preview.set_defaults(func=_bundle_preview)
     bundle_open = bundle_commands.add_parser("open", help="Verify and open a .cpbundle read-only.")
     bundle_open.add_argument("file")
@@ -450,6 +455,14 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
         "--maps",
         default=None,
         help="Shared HD-map root. Defaults to ROOT/maps when that directory holds a map.",
+    )
+    validate.add_argument(
+        "--progress-json",
+        action="store_true",
+        help="Print NDJSON progress lines (coperceive-progress-1) on stdout, one JSON object "
+        "per line, in place of the plain lines: each scene as it is read, each of its six "
+        "checks as it starts, the two report paths, and last a 'result' line with the "
+        "findings. The report files are the same with or without it (for the desktop app).",
     )
     validate.set_defaults(func=_validate)
 
@@ -729,10 +742,36 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
     stats_parser.add_argument(
         "--label",
         default=None,
-        help="The name of these scenes in the document. Default: the adapter name the scenes "
-        "record.",
+        help="The name of these scenes in the document and in reports. Default: the adapter "
+        "name the scenes record.",
     )
     stats_parser.set_defaults(func=_dataset_stats)
+
+    diff_parser = dataset_sub.add_parser(
+        "diff",
+        help="Compare statistics documents: tables and bin-by-bin differences.",
+        description="Compare two or more documents written by `dataset stats`: side-by-side "
+        "tables and bin-by-bin differences as JSON, and one self-contained HTML report (no "
+        "script, nothing loaded from elsewhere). Pass --html, --json or both. It compares "
+        "the scenes the documents were computed from, which may be a small sample of each "
+        "dataset. Every document is checked first; one of another format version, or "
+        "computed with other timing limits than the first, is refused. Reads only the "
+        "documents, never a scene.",
+    )
+    diff_parser.add_argument(
+        "stats",
+        nargs="+",
+        metavar="STATS",
+        help="A statistics file, or a folder of scenes `dataset stats` was run on without "
+        "--out. Give two or more; the first is the reference.",
+    )
+    diff_parser.add_argument(
+        "--html", default=None, metavar="FILE", help="Write the HTML report to FILE."
+    )
+    diff_parser.add_argument(
+        "--json", default=None, metavar="FILE", help="Write the comparison as JSON to FILE."
+    )
+    diff_parser.set_defaults(func=_dataset_diff)
 
     job_parser = dataset_sub.add_parser("download", help="Download and convert dataset preset.")
     job_parser.add_argument("dataset", help="Dataset ID (e.g. griffin).")
@@ -760,28 +799,52 @@ def main(argv: list[str] | None = None) -> None:
     func(args)
 
 
-def _bundle_export(args: argparse.Namespace) -> None:
-    from coperceive.bundle import BundleExportRequest, export_bundle
+def _add_capsule_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--capsule",
+        action="store_true",
+        help="Embed the run's capsule (repro card version 2) as repro/card.json, with the "
+        "bytes coperceive repro export --capsule writes. Needs the job spec beside the run's "
+        "job script under PREDICTIONS/.slurm.",
+    )
+    parser.add_argument(
+        "--checkpoint",
+        default=None,
+        help="With --capsule: a copy of the checkpoint the run loaded, when it is not at the "
+        "path the run recorded. Its md5 must equal the one the run recorded.",
+    )
+
+
+def _bundle_request(args: argparse.Namespace, out: Path) -> BundleExportRequest:
+    from coperceive.bundle import BundleExportRequest
     from coperceive.bundle.sensor import SENSOR_MAX_BYTES
 
+    if args.checkpoint and not args.capsule:
+        raise ValueError("--checkpoint is used with --capsule.")
+    return BundleExportRequest(
+        run_id=args.run_id,
+        scenes_root=Path(args.root),
+        predictions_root=Path(args.predictions),
+        out=out,
+        title=args.title,
+        frames=args.frames,
+        dataset_id=args.dataset_id,
+        include_sensor_data=args.include_sensor_data,
+        sensor_max_bytes=(
+            SENSOR_MAX_BYTES if args.sensor_max_bytes is None else args.sensor_max_bytes
+        ),
+        include_full_predictions=args.include_full_predictions,
+        extra_markers=tuple(args.marker),
+        capsule=args.capsule,
+        checkpoint=None if args.checkpoint is None else Path(args.checkpoint),
+    )
+
+
+def _bundle_export(args: argparse.Namespace) -> None:
+    from coperceive.bundle import export_bundle
+
     try:
-        path = export_bundle(
-            BundleExportRequest(
-                run_id=args.run_id,
-                scenes_root=Path(args.root),
-                predictions_root=Path(args.predictions),
-                out=Path(args.out),
-                title=args.title,
-                frames=args.frames,
-                dataset_id=args.dataset_id,
-                include_sensor_data=args.include_sensor_data,
-                sensor_max_bytes=(
-                    SENSOR_MAX_BYTES if args.sensor_max_bytes is None else args.sensor_max_bytes
-                ),
-                include_full_predictions=args.include_full_predictions,
-                extra_markers=tuple(args.marker),
-            )
-        )
+        path = export_bundle(_bundle_request(args, Path(args.out)))
     except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(2) from exc
@@ -797,27 +860,10 @@ def _print_omitted_links(manifest: dict[str, object]) -> None:
 
 
 def _bundle_preview(args: argparse.Namespace) -> None:
-    from coperceive.bundle import BundleExportRequest, preview_bundle
-    from coperceive.bundle.sensor import SENSOR_MAX_BYTES
+    from coperceive.bundle import preview_bundle
 
     try:
-        manifest = preview_bundle(
-            BundleExportRequest(
-                run_id=args.run_id,
-                scenes_root=Path(args.root),
-                predictions_root=Path(args.predictions),
-                out=Path(".coperceive-preview.cpbundle"),
-                title=args.title,
-                frames=args.frames,
-                dataset_id=args.dataset_id,
-                include_sensor_data=args.include_sensor_data,
-                sensor_max_bytes=(
-                    SENSOR_MAX_BYTES if args.sensor_max_bytes is None else args.sensor_max_bytes
-                ),
-                include_full_predictions=args.include_full_predictions,
-                extra_markers=tuple(args.marker),
-            )
-        )
+        manifest = preview_bundle(_bundle_request(args, Path(".coperceive-preview.cpbundle")))
     except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(2) from exc
@@ -876,46 +922,61 @@ def _scene_pack(args: argparse.Namespace) -> None:
 
 
 def _validate(args: argparse.Namespace) -> None:
+    from contextlib import nullcontext
     from pathlib import Path
 
-    from coperceive.validate import validate_root, write_report
+    from coperceive.progress_json import ProgressStream
+
+    # With --progress-json stdout carries progress lines only: "started" before the heavy
+    # imports, "loading" while they run, "working" while the scenes are read and checked,
+    # the two paths in a "written" event, and the counts and findings in the "result" line.
+    stream = ProgressStream() if args.progress_json else None
+    if stream is not None:
+        stream.started()
+    with stream.loading() if stream is not None else nullcontext():
+        from coperceive.validate import (
+            findings_document,
+            validate_root,
+            warning_count,
+            write_report,
+        )
 
     root = Path(args.root)
     if not root.is_dir():
         print(f"not a directory: {root}", file=sys.stderr)
         raise SystemExit(2)
-    report = validate_root(root, maps=None if args.maps is None else Path(args.maps))
     json_path = Path(args.json)
     markdown_path = Path(args.markdown)
-    write_report(report, json_path, markdown_path)
+    with stream.loading("working") if stream is not None else nullcontext():
+        report = validate_root(
+            root,
+            maps=None if args.maps is None else Path(args.maps),
+            progress=None if stream is None else stream.emit,
+        )
+        write_report(report, json_path, markdown_path)
     aggregate = report["aggregate"]
-    print(f"wrote {json_path}")
-    print(f"wrote {markdown_path}")
+    if stream is not None:
+        stream.emit({"event": "written", "json": str(json_path), "markdown": str(markdown_path)})
+        stream.result(findings_document(report))
+    else:
+        print(f"wrote {json_path}")
+        print(f"wrote {markdown_path}")
     if isinstance(aggregate, dict):
         values = cast(dict[object, object], aggregate)
-        warning_count = _warning_count(values)
         hard = values.get("hard_failure_count")
-        print(
-            "scenes {scenes_read} failed {scenes_failed} missing_frames {missing_frames} "
-            "warnings {warnings} hard {hard}".format(
-                scenes_read=values.get("scenes_read"),
-                scenes_failed=values.get("scenes_failed"),
-                missing_frames=values.get("missing_frames"),
-                warnings=warning_count,
-                hard=hard,
+        if stream is None:
+            print(
+                "scenes {scenes_read} failed {scenes_failed} missing_frames {missing_frames} "
+                "warnings {warnings} hard {hard}".format(
+                    scenes_read=values.get("scenes_read"),
+                    scenes_failed=values.get("scenes_failed"),
+                    missing_frames=values.get("missing_frames"),
+                    warnings=warning_count(report),
+                    hard=hard,
+                )
             )
-        )
         if args.strict and type(hard) is int and hard > 0:
             raise SystemExit(1)
-
-
-def _warning_count(aggregate: dict[object, object]) -> int:
-    total = 0
-    for key in ("speed_warnings", "acceleration_warnings", "smoothed_acceleration_warnings"):
-        value = aggregate.get(key)
-        if type(value) is int:
-            total += value
-    return total
 
 
 def _export_sequence(args: argparse.Namespace) -> None:
@@ -1317,6 +1378,56 @@ def _dataset_stats(args: argparse.Namespace) -> None:
         )
 
 
+def _dataset_diff(args: argparse.Namespace) -> None:
+    from coperceive.dataset_stats.compare import compare_stats, dump_diff, load_stats, stats_file
+    from coperceive.dataset_stats.report import render_html
+    from coperceive.dataset_stats.spec import DatasetStatsError, write_text
+
+    if args.html is None and args.json is None:
+        print(
+            "coperceive dataset diff: nothing to write. Pass --html FILE, --json FILE or both.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    outputs = [Path(path) for path in (args.html, args.json) if path is not None]
+    inputs = [stats_file(Path(path)) for path in args.stats]
+    if any(
+        _same_file(output, other)
+        for index, output in enumerate(outputs)
+        for other in [*inputs, *outputs[index + 1 :]]
+    ):
+        print(
+            "coperceive dataset diff: an output would replace a statistics file being compared "
+            "or the other output. Pass --html and --json files of their own.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    try:
+        diff = compare_stats([load_stats(Path(path)) for path in args.stats])
+        if args.json is not None:
+            write_text(Path(args.json), dump_diff(diff))
+            print(f"wrote {args.json}")
+        if args.html is not None:
+            write_text(Path(args.html), render_html(diff))
+            print(f"wrote {args.html}")
+    except DatasetStatsError as exc:
+        print(f"coperceive dataset diff: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    differing = cast(list[str], diff["differing"])
+    print(f"datasets {len(args.stats)} differing parts {len(differing)}")
+
+
+def _same_file(first: Path, second: Path) -> bool:
+    """One file by its resolved path or, when both exist, by the file system: this also
+    finds a hard link, and a name in other letter case where the file system ignores case."""
+    if first.resolve() == second.resolve():
+        return True
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
+
+
 def _dataset_catalog(_args: argparse.Namespace) -> None:
     import json
 
@@ -1387,13 +1498,27 @@ def _package_location() -> Path:
     return Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+def _os_path_text(path: Path) -> str:
+    """A file-system path as the app reads a folder name: the path's own bytes as UTF-8.
+
+    Python decodes ``__file__`` with the locale's encoding, so under an ISO-8859-1 locale
+    the UTF-8 folder ``home ü`` arrives as ``home Ã¼``, a folder that does not exist, and
+    the app's update command would name it. The path's bytes (:func:`os.fsencode`) decoded
+    as UTF-8 give the name back. A byte that is not UTF-8 is reported as U+FFFD, as the app
+    reads any other output that is not UTF-8: the lone surrogate escape ``json.dumps`` would
+    otherwise write for it makes the app's JSON reader drop the whole ``capabilities``
+    document.
+    """
+    return os.fsencode(str(path)).decode("utf-8", "replace")
+
+
 def _install_facts(location: Path) -> dict[str, object]:
     """How this copy is installed, for the app's update hint. Reads files only.
 
-    ``editable`` and ``direct_url`` come from the distribution's PEP 610
-    ``direct_url.json``: ``direct_url`` is that file's JSON on one line (its ``url``
-    and, for a pip install from git, ``vcs_info``), ``editable`` its
-    ``dir_info.editable``. Both are None when no ``coperceive`` distribution is
+    ``location`` is reported by :func:`_os_path_text`. ``editable`` and ``direct_url`` come
+    from the distribution's PEP 610 ``direct_url.json``: ``direct_url`` is that file's JSON
+    on one line (its ``url`` and, for a pip install from git, ``vcs_info``), ``editable``
+    its ``dir_info.editable``. Both are None when no ``coperceive`` distribution is
     installed (a checkout on PYTHONPATH); an install without the file has
     ``editable`` False. ``git`` is :func:`_git_head` of ``location``.
     """
@@ -1419,7 +1544,7 @@ def _install_facts(location: Path) -> dict[str, object]:
                 if isinstance(dir_info, dict):
                     editable = cast(dict[str, object], dir_info).get("editable") is True
     return {
-        "location": str(location),
+        "location": _os_path_text(location),
         "editable": editable,
         "git": _git_head(location),
         "direct_url": direct_url,
