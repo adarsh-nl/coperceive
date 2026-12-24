@@ -72,6 +72,9 @@ pub struct AppState {
     /// Each profile's cluster coperceive probe (capabilities and version) for
     /// this app session; see `cluster_coperceive_status`.
     pub cluster_versions: coperceive_desktop::cluster_datasets::VersionCache,
+    /// The profiles with "Update on the cluster…" running; a second update of
+    /// the same server is refused until it ends (`cluster_update_run`).
+    pub cluster_updates: coperceive_desktop::cluster_update::RunningUpdates,
     /// The shared link (`coperceive://open?…`) the main window has not taken yet; see
     /// `receive_view_links`.
     pub view_link: coperceive_desktop::view_link::Pending,
@@ -102,6 +105,7 @@ impl Default for AppState {
             cluster_commands: coperceive_desktop::cluster_datasets::CancelRegistry::default(),
             no_progress_profiles: Mutex::new(std::collections::HashSet::new()),
             cluster_versions: coperceive_desktop::cluster_datasets::VersionCache::default(),
+            cluster_updates: coperceive_desktop::cluster_update::RunningUpdates::default(),
             view_link: coperceive_desktop::view_link::Pending::default(),
         }
     }
@@ -2862,110 +2866,33 @@ async fn set_auto_download_updates(enabled: bool) -> Result<(), String> {
     .await
 }
 
-fn run_scene_validation(
+/// Check one scene and keep the answer: the full report in the app's data folder and the
+/// cache record in `state.json` (valid flag, frame count, time range), both from this run
+/// (`scene_check::check`), the record saved through the app's state writer. The Library's
+/// background validation, "Re-check" and `check_scene` all come through here, never on
+/// the UI thread: the save waits for the write.
+fn check_local_scene(
     python: &Path,
     scene_path: &str,
-) -> Result<(bool, String, String, SceneTiming), String> {
-    let report_dir = std::env::temp_dir().join(format!(
-        "coperceive-validate-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|value| value.as_nanos())
-            .unwrap_or(0)
-    ));
-    fs::create_dir_all(&report_dir)
-        .map_err(|err| format!("Failed to create the validation report directory: {err}"))?;
-    let json_path = report_dir.join("report.json");
-    let markdown_path = report_dir.join("report.md");
-    let output = platform::python_command(python)
-        .args(["-m", "coperceive.cli", "validate", scene_path])
-        .arg("--json")
-        .arg(&json_path)
-        .arg("--markdown")
-        .arg(&markdown_path)
-        .output()
-        .map_err(|e| format!("Failed to validate scene: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    if !output.status.success() {
-        let _ = fs::remove_dir_all(&report_dir);
-        return Err(format!(
-            "Validation did not finish. It exited with {}. {}",
-            output.status, stderr
-        ));
-    }
-    let parsed: serde_json::Value = fs::read_to_string(&json_path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .ok_or_else(|| "Validation finished but wrote no readable report.".to_string())?;
-    let _ = fs::remove_dir_all(&report_dir);
-    let aggregate = parsed.get("aggregate");
-    let read = aggregate
-        .and_then(|value| value.get("scenes_read"))
-        .and_then(|value| value.as_u64())
-        .unwrap_or(0);
-    let failed = aggregate
-        .and_then(|value| value.get("scenes_failed"))
-        .and_then(|value| value.as_u64())
-        .unwrap_or(1);
-    let hard = aggregate
-        .and_then(|value| value.get("hard_failure_count"))
-        .and_then(|value| value.as_u64())
-        .unwrap_or(1);
-    Ok((read == 1 && failed == 0 && hard == 0, stdout, stderr, SceneTiming::from_report(&parsed)))
+    cancel: &AtomicBool,
+    on_event: &mut dyn FnMut(&serde_json::Value),
+) -> Result<coperceive_desktop::scene_check::Checked, String> {
+    use coperceive_desktop::scene_check;
+    scene_check::check(
+        python,
+        scene_path,
+        &scene_check::default_store(),
+        &scene_check::save_app_state,
+        scene_check::CHECK_LIMITS,
+        cancel,
+        on_event,
+    )
 }
 
-/// Frames per agent and pose time range of the one scene a validate report read.
-#[derive(Default)]
-struct SceneTiming {
-    frames: Option<usize>,
-    time_range_us: Option<(i64, i64)>,
-}
-
-impl SceneTiming {
-    fn from_report(report: &serde_json::Value) -> Self {
-        let scene = report.pointer("/scenes/0");
-        let frames = scene
-            .and_then(|scene| scene.get("frames"))
-            .and_then(serde_json::Value::as_object)
-            .and_then(|frames| frames.values().filter_map(serde_json::Value::as_u64).max())
-            .map(|n| n as usize);
-        let time_range_us = scene
-            .and_then(|scene| scene.get("time_range_us"))
-            .and_then(serde_json::Value::as_array)
-            .and_then(|range| Some((range.first()?.as_i64()?, range.get(1)?.as_i64()?)));
-        Self { frames, time_range_us }
-    }
-}
-
-/// Remember a validation answer, keyed by the scene directory and manifest mtime.
-fn remember_scene_validation(scene_path: &str, valid: bool, timing: SceneTiming) {
-    let Some(mtime) = coperceive_desktop::library::manifest_mtime_ms(Path::new(scene_path)) else {
-        return;
-    };
-    let scene_key = scene_path.to_string();
-    state::mutate_state(|persistent| {
-        let cache = persistent
-            .validation_cache
-            .get_or_insert_with(std::collections::HashMap::new);
-        cache.insert(
-            scene_key,
-            state::ValidationRecord {
-                valid,
-                manifest_mtime_ms: mtime,
-                frames: timing.frames,
-                time_range_us: timing.time_range_us,
-            },
-        );
-    });
-}
-
-/// Validate a scene in the background and remember the answer in `state.json`.
+/// Validate a scene in the background and remember the answer (through `check_local_scene`).
 fn store_scene_validation(python: &Path, scene_path: &str) -> Result<bool, String> {
-    let (valid, _, _, timing) = run_scene_validation(python, scene_path)?;
-    remember_scene_validation(scene_path, valid, timing);
-    Ok(valid)
+    check_local_scene(python, scene_path, &AtomicBool::new(false), &mut |_| {})
+        .map(|checked| checked.stored.valid)
 }
 
 /// Validate stale library scenes in the background. One run at a time.
@@ -2988,20 +2915,75 @@ fn spawn_library_validation(app: tauri::AppHandle, scenes: Vec<(String, bool)>) 
     });
 }
 
+/// "Re-check": check one scene and keep the answer. Async, so the check and the save of
+/// its record run off the UI thread.
 #[tauri::command]
-fn validate_scene(
+async fn validate_scene(
     app: tauri::AppHandle,
     scene_path: String,
 ) -> Result<serde_json::Value, String> {
-    let python = resolve_python_binary(&app);
-    let (valid, stdout, stderr, timing) = run_scene_validation(&python, &scene_path)?;
-    remember_scene_validation(&scene_path, valid, timing);
-    Ok(serde_json::json!({
-        "scene_path": scene_path,
-        "valid": valid,
-        "stdout": stdout,
-        "stderr": stderr,
-    }))
+    tauri::async_runtime::spawn_blocking(move || {
+        let python = resolve_python_binary(&app);
+        let cancel = AtomicBool::new(false);
+        check_local_scene(&python, &scene_path, &cancel, &mut |_| {}).map(|checked| {
+            serde_json::json!({
+                "scene_path": scene_path,
+                "valid": checked.stored.valid,
+                "stdout": checked.stdout,
+                "stderr": checked.stderr,
+            })
+        })
+    })
+    .await
+    .map_err(|error| format!("The check could not finish: {error}. Check the scene again."))?
+}
+
+/// Check one local scene off the UI thread, with progress and Cancel.
+///
+/// Emits `scene-check-progress` for each progress line of `validate --progress-json`
+/// except `written` and `result` (the line's fields plus `requestId`, `kind`
+/// "scene-check" and `elapsedMs`), and stops on `cancel_cluster_command` with the same
+/// `request_id`: the child is killed and nothing is kept. Request ids of scene checks
+/// and of cluster commands share that one registry. Returns the kept check, which
+/// `read_scene_check` returns again later.
+#[tauri::command]
+async fn check_scene(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    scene_path: String,
+    request_id: String,
+) -> Result<coperceive_desktop::scene_check::StoredCheck, String> {
+    use tauri::Emitter;
+    let command = ClusterCommand::register(state.inner(), Some(request_id));
+    let started = Instant::now();
+    tauri::async_runtime::spawn_blocking(move || {
+        let python = resolve_python_binary(&app);
+        let event_id = command.event_id();
+        check_local_scene(&python, &scene_path, &command.cancel, &mut |event| {
+            let _ = app.emit(
+                "scene-check-progress",
+                cluster_progress_payload(&event_id, "scene-check", started, event),
+            );
+        })
+        .map(|checked| checked.stored)
+    })
+    .await
+    .map_err(|error| format!("The check could not finish: {error}. Check the scene again."))?
+}
+
+/// The kept check of a scene, or nothing when the scene changed since or was never
+/// checked (`scene_check::read`).
+#[tauri::command]
+async fn read_scene_check(
+    scene_path: String,
+) -> Result<Option<coperceive_desktop::scene_check::StoredCheck>, String> {
+    use coperceive_desktop::scene_check;
+    tauri::async_runtime::spawn_blocking(move || {
+        let cache = state::load_state().validation_cache.unwrap_or_default();
+        scene_check::read(&scene_check::default_store(), &scene_path, &cache)
+    })
+    .await
+    .map_err(|error| format!("The kept check could not be read: {error}. Try again."))
 }
 
 #[tauri::command]
@@ -3333,7 +3315,8 @@ impl Drop for ClusterCommand {
 /// The `cluster-command-progress` event for one progress line: the line's own
 /// fields (`event` and the event's numbers) plus `requestId`, `kind` ("scan" or
 /// "index") and `elapsedMs` since the command started. The final `result` line
-/// is not sent: its document is the command's return value.
+/// is not sent: its document is the command's return value. `check_scene` sends
+/// the same payload, with kind "scene-check", as its `scene-check-progress` event.
 fn cluster_progress_payload(
     request_id: &str,
     kind: &str,
@@ -3353,9 +3336,11 @@ fn cluster_progress_payload(
     serde_json::Value::Object(payload)
 }
 
-/// Stops a running `remote_scan`, `dataset_index` or `dataset_detect` started
-/// with this request id: its local ssh is killed within 25 ms and the command
-/// returns its "Stopped …" message. An id whose command has not registered yet
+/// Stops a running `remote_scan`, `dataset_index`, `dataset_detect` or
+/// `check_scene` started with this request id: its local ssh (for a scene check,
+/// the bundled Python) is killed within 25 ms and the command returns its
+/// "Stopped …" message (`check_scene`: "The check was stopped. Nothing was
+/// saved."). An id whose command has not registered yet
 /// (the async command had not started running) is kept, so that command starts
 /// cancelled; the last `cluster_datasets::EARLY_CANCELS_KEPT` such ids are
 /// kept. An unknown or finished id is otherwise harmless, and so is a second
@@ -3367,6 +3352,88 @@ fn cancel_cluster_command(
 ) -> Result<(), String> {
     state.cluster_commands.cancel(&request_id);
     Ok(())
+}
+
+/// "Update on the cluster…", step 1: the read-only check of the profile's git
+/// checkout and the exact update command, for the confirmation dialog
+/// (`cluster_update::check_update`). Nothing is changed on the cluster.
+/// Refused while an update of this server runs. `cancel_cluster_command` with
+/// the same `request_id` stops it.
+#[tauri::command]
+async fn cluster_update_check(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    profile_id: String,
+    request_id: Option<String>,
+) -> Result<coperceive_desktop::cluster_update::UpdateCheck, String> {
+    let command = ClusterCommand::register(state.inner(), request_id);
+    let (app_version, _) = cluster_versions(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        command
+            .state
+            .cluster_updates
+            .refuse_while_running(&profile_id, &entry.profile)?;
+        let runner = plan_runner(&entry)?;
+        let status = command
+            .state
+            .cluster_versions
+            .probe(&runner, &entry.profile, &profile_id, &app_version, false)
+            .known_status()?;
+        coperceive_desktop::cluster_update::check_update(
+            &runner,
+            &entry.profile,
+            &status,
+            &command.cancel,
+        )
+    })
+    .await
+    .map_err(|error| format!("The update check could not finish: {error}"))?
+}
+
+/// "Update on the cluster…", step 2, called only by the dialog's Update
+/// button: runs `command` (the text the dialog showed) after the check passes
+/// again, refusing when it is not exactly the profile's update command
+/// (`cluster_update::run_update`). Each output line is a
+/// `cluster-command-progress` event (kind "update", event "output", `line`);
+/// `cancel_cluster_command` with the same `request_id` stops it. Afterwards the
+/// version is probed again and the profile's kept answer refreshed.
+#[tauri::command]
+async fn cluster_update_run(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    profile_id: String,
+    command: String,
+    request_id: Option<String>,
+) -> Result<coperceive_desktop::cluster_update::UpdateDone, String> {
+    use tauri::Emitter;
+    let registered = ClusterCommand::register(state.inner(), request_id);
+    let started = Instant::now();
+    let (app_version, _) = cluster_versions(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        let event_id = registered.event_id();
+        coperceive_desktop::cluster_update::run_update(
+            &runner,
+            &entry.profile,
+            &profile_id,
+            &app_version,
+            &registered.state.cluster_versions,
+            &registered.state.cluster_updates,
+            &command,
+            &registered.cancel,
+            &mut |line| {
+                let event = serde_json::json!({ "event": "output", "line": line });
+                let _ = app.emit(
+                    "cluster-command-progress",
+                    cluster_progress_payload(&event_id, "update", started, &event),
+                );
+            },
+        )
+    })
+    .await
+    .map_err(|error| format!("The update could not finish: {error}"))?
 }
 
 /// Read-only scene index for a detected raw dataset, with progress.
@@ -5023,6 +5090,8 @@ fn main() {
             dataset_catalog,
             set_auto_download_updates,
             validate_scene,
+            check_scene,
+            read_scene_check,
             health,
             list_ssh_config_hosts,
             read_ssh_host_settings,
@@ -5038,6 +5107,8 @@ fn main() {
             dataset_index,
             cancel_cluster_command,
             cluster_coperceive_status,
+            cluster_update_check,
+            cluster_update_run,
             dataset_prepare,
             dataset_prepare_submit,
             dataset_status,

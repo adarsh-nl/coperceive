@@ -6,6 +6,8 @@ line on stdout, each flushed as it is written, so the app can tell a slow comman
 stuck one: ``started`` first (right after argument parsing, before any heavy import), then
 ``loading`` every few seconds while the command's modules import, then the command's own
 events, and last exactly one ``result`` line carrying the command's usual JSON document.
+``validate --progress-json`` prints the same lines, and a ``working`` line every few
+seconds while it reads and checks, so a long quiet step is not taken for a hang.
 
 On a busy login node with the environment on a network file system, Python start-up and
 imports took 15-46 s before a command did any work (2026-12-04); ``dataset index``'s own
@@ -51,17 +53,17 @@ class ProgressStream:
         """The last line: the command's usual document, unchanged, on one line."""
         self.emit({"event": "result", "document": document})
 
-    def loading(self) -> _Loading:
-        """A ``with`` block during which a daemon thread prints ``loading`` lines."""
-        return _Loading(self)
+    def loading(self, event: str = "loading") -> _Loading:
+        """A ``with`` block during which a daemon thread prints ``event`` lines."""
+        return _Loading(self, event)
 
-    def _beat(self, stop: threading.Event) -> None:
+    def _beat(self, stop: threading.Event, event: str) -> None:
         while not stop.wait(self._interval_s):
             with self._lock:
                 if stop.is_set():
                     return
                 elapsed = round(self._clock() - self._started, 1)
-                self._write({"event": "loading", "elapsed_s": elapsed})
+                self._write({"event": event, "elapsed_s": elapsed})
 
     def _stop(self, stop: threading.Event) -> None:
         with self._lock:
@@ -73,19 +75,20 @@ class ProgressStream:
 
 
 class _Loading:
-    """``loading`` lines until the block ends, and none after it: the thread checks the
-    stop flag under the lock it prints with, and leaving the block waits for it.
+    """``loading`` lines (or the named event's) until the block ends, and none after it:
+    the thread checks the stop flag under the lock it prints with, and leaving the block
+    waits for it.
 
     A class rather than ``contextlib.contextmanager``, so type checkers know it never
     swallows an exception (names imported inside the block stay bound).
     """
 
-    def __init__(self, stream: ProgressStream) -> None:
+    def __init__(self, stream: ProgressStream, event: str) -> None:
         self._stream = stream
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=stream._beat,  # pyright: ignore[reportPrivateUsage]
-            args=(self._stop,),
+            args=(self._stop, event),
             name="coperceive-progress",
             daemon=True,
         )
