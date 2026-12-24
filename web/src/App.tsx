@@ -8,6 +8,8 @@ import { isTauriEnvironment, isViewerWindow, showLibrary, updatePersistentState 
 import { DesktopPreferences } from "./desktop/SettingsView";
 import { ViewerUpdates } from "./desktop/UpdateBanner";
 import { CrashNotice } from "./desktop/CrashNotice";
+import { ViewLinkNotice } from "./desktop/ViewLinkNotice";
+import { routeForViewLinkEvent } from "./desktop/viewLinks";
 import { DiagnosticsDialog } from "./desktop/DiagnosticsDialog";
 import { startupCrash, type StartupCrash } from "./desktop/local";
 import { installGlobalErrorRecorders } from "./desktop/globalErrors";
@@ -195,10 +197,11 @@ export default function App() {
       const stopLibrary = await listen("navigate-library", () => {
         window.location.hash = "#/connect";
       });
-      // A shared link is taken by the Library shell (ViewLinkNotice in ConnectScreen), which
-      // is not on screen while this window shows its own viewer.
-      const stopLink = await listen("view-link", () => {
-        window.location.hash = "#/connect";
+      // A shared link that was read is taken by the Library shell (ViewLinkNotice in
+      // ConnectScreen), which is not on screen while this window shows its own viewer. A
+      // refused one changes no page: the notice below the viewer says so.
+      const stopLink = await listen("view-link", (event) => {
+        routeForViewLinkEvent(event.payload, window.location);
       });
       const stop = () => {
         stopLibrary();
@@ -439,6 +442,7 @@ export default function App() {
     <div className={tab === "viewer" || isDesktop ? "shell" : "shell shell-desk"}>
       {isDesktop ? <ViewerUpdates slot={updateSlot} /> : null}
       {crashLayer}
+      {isTauri && !isViewerWindow() ? <ViewLinkNotice working={false} /> : null}
       {/* Empty toolbar space moves the window and double-click zooms it. */}
       <header className="topbar" data-tauri-drag-region>
         <div className="top-cluster" data-tauri-drag-region>

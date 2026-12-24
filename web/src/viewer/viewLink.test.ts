@@ -10,9 +10,18 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { VIEW_LINK_MAX_LENGTH, VIEW_LINK_PREFIX, buildViewLink, parseViewLink } from "./viewLink.ts";
-import { formatViewLocation, parseViewLocation, type ViewLocation } from "./viewLocation.ts";
+import { COLOR_BY_VALUES, VIEWPOINT_IDS, formatViewLocation, parseViewLocation, type ViewLocation } from "./viewLocation.ts";
 
-type Place = { scene: string; time_us?: number; predictions?: string; output?: string; compare?: string };
+type Place = {
+  scene: string;
+  time_us?: number;
+  predictions?: string;
+  output?: string;
+  compare?: string;
+  viewpoint?: ViewLocation["viewpoint"];
+  color_by?: ViewLocation["colorBy"];
+  camera?: string;
+};
 type Vectors = {
   counts: { accepted: number; refused: Record<string, number> };
   accepted: { link: string; place: Place }[];
@@ -22,31 +31,32 @@ const VECTORS = JSON.parse(
   readFileSync(new URL("../../../tests/fixtures/view_location/links.json", import.meta.url), "utf8"),
 ) as Vectors;
 
-/** The fixture names the time as the link does; the viewer's place calls it `timeUs`. */
+/** The fixture names the keys as the link does; the viewer's place calls two of them `timeUs` and `colorBy`. */
 function placeOf(row: Place): ViewLocation {
-  const { time_us: timeUs, ...rest } = row;
-  return timeUs === undefined ? rest : { ...rest, timeUs };
+  const { time_us: timeUs, color_by: colorBy, ...rest } = row;
+  const place: ViewLocation = timeUs === undefined ? rest : { ...rest, timeUs };
+  return colorBy === undefined ? place : { ...place, colorBy };
 }
 
 /** The rows of each list, counted: in all, and the refused ones for each word of the log. */
-const ACCEPTED_ROWS = 21;
+const ACCEPTED_ROWS = 32;
 const REFUSED_ROWS: Record<string, number> = {
-  characters: 23,
-  key_order: 3,
-  no_scene: 2,
+  characters: 25,
+  key_order: 6,
+  no_scene: 3,
   not_a_link: 17,
-  repeated_key: 3,
+  repeated_key: 5,
   shape: 6,
   too_long: 3,
-  unknown_key: 15,
-  value: 56,
+  unknown_key: 18,
+  value: 72,
 };
 
 test("no row of the vectors is missing", () => {
   // A row that is removed from the file fails here, in the desktop shell's test and in the
   // Python test: each holds its own numbers, and all three hold the file's counts table.
   assert.equal(VECTORS.accepted.length, ACCEPTED_ROWS);
-  assert.equal(VECTORS.refused.length, 128);
+  assert.equal(VECTORS.refused.length, 155);
   const found: Record<string, number> = {};
   for (const row of VECTORS.refused) {
     found[row.reason] = (found[row.reason] ?? 0) + 1;
@@ -160,4 +170,31 @@ test("a round trip gives the same place for hand-written and for generated place
     assert.equal(parseViewLink(link.toUpperCase()), null);
   }
   assert.ok(read >= 20, `the sequence built only ${read} links that are read`);
+});
+
+test("every viewpoint and colouring, with and without a camera, goes into a link and back", () => {
+  let links = 0;
+  for (const viewpoint of VIEWPOINT_IDS) {
+    for (const colorBy of [undefined, ...COLOR_BY_VALUES]) {
+      for (const camera of [undefined, "vehicle/cam_front", "车/前 1", "-rf/--help"]) {
+        const place: ViewLocation = { scene: "Town03-000", timeUs: 200_000, viewpoint, colorBy, camera };
+        const link = buildViewLink(place);
+        assert.ok(link, JSON.stringify(place));
+        links += 1;
+        // The camera belongs to the Camera viewpoint: with any other it is left out.
+        const named: ViewLocation = { scene: "Town03-000", timeUs: 200_000, viewpoint };
+        if (colorBy !== undefined) named.colorBy = colorBy;
+        if (camera !== undefined && viewpoint === "camera") named.camera = camera;
+        assert.deepEqual(parseViewLink(link), named, link);
+        assert.ok(link.endsWith(formatViewLocation(named).slice(`scene=Town03-000&time_us=200000`.length)), link);
+      }
+    }
+  }
+  assert.equal(links, 5 * 4 * 4);
+  // A link of part one, without these keys, still names its place and leaves them alone.
+  assert.deepEqual(parseViewLink("coperceive://open?scene=a&time_us=5"), { scene: "a", timeUs: 5 });
+  // The specification's first spellings are no keys of a link.
+  for (const other of ["view=chase", "color=agent", "cam=vehicle%3Afront", "viewpoint=birdseye", "color_by=type"]) {
+    assert.equal(parseViewLink(`coperceive://open?scene=a&${other}`), null, other);
+  }
 });

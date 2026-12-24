@@ -4839,7 +4839,8 @@ fn show_scene_in_viewer(app: &tauri::AppHandle, state: &AppState, origin: &str, 
 /// the place, or the bare fact that a link was refused, with a line for the log that holds
 /// the reason and never the link. The result waits in `AppState::view_link` until the main
 /// window takes it (`take_view_link`), which looks the scene up in the library. Nothing
-/// else happens here: no state file is touched and no session started or stopped.
+/// else happens here: no state file is touched and no session started or stopped. The event
+/// tells the window only the kind of delivery (`open` or `refused`).
 fn receive_view_links(app: &tauri::AppHandle, urls: &[&str]) {
     use tauri::{Emitter, Manager};
     let (delivery, refusal) = coperceive_desktop::view_link::receive(urls);
@@ -4857,14 +4858,19 @@ fn receive_view_links(app: &tauri::AppHandle, urls: &[&str]) {
             let _ = writeln!(file, "{line}");
         }
     }
+    let forward = delivery.brings_main_window_forward();
+    let kind = delivery.kind();
     app.state::<Arc<AppState>>().view_link.put(delivery);
-    // The main window shows what happens next, also while the viewer is in front. No
-    // waiting here: on macOS this runs on the main thread.
+    // The main window shows what happens next. For a link that was read it comes to the
+    // front, also while the viewer is in front; a refused link is said in it as it is, with
+    // no window shown or focused. No waiting here: on macOS this runs on the main thread.
     if let Some(main) = app.get_webview_window("main") {
-        let _ = main.unminimize();
-        let _ = main.show();
-        let _ = main.set_focus();
-        let _ = app.emit_to("main", "view-link", ());
+        if forward {
+            let _ = main.unminimize();
+            let _ = main.show();
+            let _ = main.set_focus();
+        }
+        let _ = app.emit_to("main", "view-link", kind);
     }
 }
 
@@ -4898,7 +4904,9 @@ fn checked_view_query(query: Option<String>) -> Option<String> {
     Some(query)
 }
 
-/// Five values of at most 255 characters each, percent-encoded, fit well inside this.
+/// The longest place fits inside this: three ids of 255 and two keys of 511 characters,
+/// each character up to three UTF-8 bytes, each byte written as %XX (9 bytes a character:
+/// 16,083 bytes), with the eight names and the short values.
 const VIEW_QUERY_MAX_BYTES: usize = 16 * 1024;
 
 /// A click on a job notification brings the main window forward on the HPC workspace
