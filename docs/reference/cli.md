@@ -675,10 +675,10 @@ options:
 ## `coperceive model`
 
 ```text
-usage: coperceive model [-h] {list,inspect,check,run,train,perturb-inputs,cache} ...
+usage: coperceive model [-h] {list,inspect,check,run,train,perturb-inputs,clone,cache} ...
 
 positional arguments:
-  {list,inspect,check,run,train,perturb-inputs,cache}
+  {list,inspect,check,run,train,perturb-inputs,clone,cache}
     list                Installed model plugins and the models each one registers.
     inspect             Print the validated manifest and interpreter.
     check               Run the conformance rules over a synthetic scene.
@@ -686,6 +686,8 @@ positional arguments:
     train               Train a model through a plugin that declares training; keep its log.
     perturb-inputs      Write perturbed poses and the unchanged ground truth for an external
                         script.
+    clone               Register a model codebase by https address and full commit; print its
+                        clone command.
     cache               The per-scene result cache of runs.
 
 options:
@@ -919,6 +921,35 @@ options:
                      faults; see the Perturbations page of the docs).
   --out OUT  Directory for perturbation.json and frames.json.
   --ego EGO  Ego agent id. Default: the first agent.
+```
+
+## `coperceive model clone`
+
+```text
+usage: coperceive model clone [-h] --url URL --commit COMMIT --package PACKAGE [--python PATH]
+       --results-root DIR [--run]
+
+Checks the registration, then prints the exact command that clones that commit into <results-
+root>/coperceive-models/<host>/<owner>/<repository>/<commit> and the experiment's model.code
+record. Nothing runs without --run. The command runs only git, mkdir, find, id and, where it
+exists, timeout, and no code from the repository. git gets no prompts, no hooks, no submodules, no
+LFS download, https only; the command then refuses a clone that another account could change,
+whose HEAD is not the commit or whose files changed. Running a model from the clone later runs
+that repository's code under your own account.
+
+options:
+  -h, --help  show this help message and exit
+  --url URL  The repository's https address on github.com, without a user name or a
+                      token.
+  --commit COMMIT  The full 40-character commit id in lowercase hexadecimal; never a branch or
+                      tag.
+  --package PACKAGE  The top-level Python package to import from the repository, for example
+                      opencood.
+  --python PATH  Interpreter to run the model with (full path on the cluster). Checked and
+                      printed only; it is not stored, and the run's own interpreter option sets
+                      it.
+  --results-root DIR  The cluster profile's results folder (full path); the clone goes under it.
+  --run  Run the printed command here and now (each git step at most 600 s).
 ```
 
 ## `coperceive model cache`
@@ -1425,7 +1456,8 @@ options:
 ## `coperceive validate`
 
 ```text
-usage: coperceive validate [-h] [--json JSON] [--markdown MARKDOWN] [--strict] [--maps MAPS] root
+usage: coperceive validate [-h] [--json JSON] [--markdown MARKDOWN] [--strict] [--maps MAPS]
+       [--progress-json] root
 
 positional arguments:
   root                 A scene directory, or a directory of scene directories.
@@ -1436,6 +1468,11 @@ options:
   --markdown MARKDOWN  Markdown report path.
   --strict  Exit 1 when the report contains a hard failure. The default exit is 0.
   --maps MAPS  Shared HD-map root. Defaults to ROOT/maps when that directory holds a map.
+  --progress-json  Print NDJSON progress lines (coperceive-progress-1) on stdout, one JSON
+                       object per line, in place of the plain lines: each scene as it is read,
+                       each of its six checks as it starts, the two report paths, and last a
+                       'result' line with the findings. The report files are the same with or
+                       without it (for the desktop app).
 ```
 
 ## `coperceive export`

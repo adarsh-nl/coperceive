@@ -24,6 +24,7 @@
 ## More detail
 
 - [Run a model](../models.md)
+- [Bring your own model](own-model.md): register a codebase by address and commit, and clone it
 - [OpenCOOD plugin](../models/opencood.md)
 - [Model plugin contract](../spec/model-plugin.md)
 - [ADR 0011](../adr/0011-live-model-plugin.md)
