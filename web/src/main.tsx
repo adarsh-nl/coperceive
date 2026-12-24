@@ -9,6 +9,7 @@ import "./index.css";
 installCspViolationRecorder();
 import "./viewer/viewerStyles.css";
 import "./viewer/poseInspector.css";
+import "./viewer/payloadPanel.css";
 import "./fonts.css";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";

@@ -773,7 +773,7 @@ def checkpoint_files(
     return ((checkpoint.option, str(source.resolve()), staged),)
 
 
-def _check_header_values(manifest: Manifest, spec: ModelSpec, run_id: str, python: Path) -> None:
+def check_header_values(manifest: Manifest, spec: ModelSpec, run_id: str, python: Path) -> None:
     """Every manifest string and CLI value the script writes outside ``shlex.quote``.
 
     ``parse_manifest`` already refuses these; a Manifest built in code skips the parser,
@@ -815,6 +815,88 @@ def _check_header_values(manifest: Manifest, spec: ModelSpec, run_id: str, pytho
             f"the interpreter path {str(python)!r} has a line break or control character; "
             "it cannot go into a job script (pass --slurm-python with a plain path)."
         )
+
+
+def resource_request(
+    gpu: bool, manifest_constraint: str | None, gres: str | None, constraint: str | None
+) -> tuple[str | None, str | None]:
+    """A job's ``--gres`` and ``--constraint``: the run's own request first, then the
+    manifest's constraint, then the default (``gpu:1`` when the manifest asks for a GPU)."""
+    if gres is not None:
+        gres = validate_gres(gres)
+    if constraint is not None:
+        constraint = validate_constraint(constraint)
+    if gres is not None and constraint is None and manifest_constraint is not None:
+        check_gres_type(gres, manifest_constraint)
+    request = gres if gres is not None else ("gpu:1" if gpu else None)
+    return request, constraint if constraint is not None else manifest_constraint
+
+
+def sbatch_header(
+    job_name: str,
+    *,
+    partition: str,
+    request: str | None,
+    cpus: int,
+    mem_gb: int,
+    limit: str,
+    features: str | None,
+    logs_dir: Path,
+    own_gres: bool,
+    own_constraint: bool,
+    secrets: Sequence[str] = (),
+    array: ArrayJob | None = None,
+) -> list[str]:
+    """The header every job script of this package shares (``model run`` and ``model
+    train``): the notes for a value the run set itself, the ``#SBATCH`` lines, and the
+    comment that names secret variables. Every value is validated by the caller. With
+    ``array`` (a sweep's job array) it adds the ``--array`` line and names the logs per task."""
+    lines = [
+        *(OWN_GRES_NOTE if own_gres else ()),
+        *(OWN_CONSTRAINT_NOTE if own_constraint else ()),
+        f"#SBATCH --job-name={job_name}",
+        *([f"#SBATCH --array=0-{len(array.tasks) - 1}%{array.limit}"] if array is not None else []),
+        f"#SBATCH --partition={partition}",
+    ]
+    if request is not None:
+        lines.append(f"#SBATCH --gres={request}")
+    lines.append(f"#SBATCH --cpus-per-task={cpus}")
+    lines.append(f"#SBATCH --mem={mem_gb}G")
+    lines.append(f"#SBATCH --time={limit}")
+    if features is not None:
+        lines.append(f'#SBATCH --constraint="{features}"')
+    # %j is the job id; in an array %A is the array's job id and %a the task index.
+    log_id = "%j" if array is None else "%A_%a"
+    lines.append(f"#SBATCH --output={logs_dir.resolve()}/%x-{log_id}.out")
+    lines.append(f"#SBATCH --error={logs_dir.resolve()}/%x-{log_id}.err")
+    lines.append("#SBATCH --mail-type=END,FAIL")
+    if secrets:
+        lines.append("# secrets read from the job environment: " + ", ".join(secrets))
+    return lines
+
+
+def module_lines(python: Path, interpreter: str | None, modules: Sequence[str]) -> list[str]:
+    """The module block: the guard, the purge and the loads; or, for a job that loads
+    nothing, a purge only where ``module`` exists."""
+    lines: list[str] = []
+    if interpreter is not None or modules:
+        lines.extend(MODULE_GUARD)
+        lines.append("module purge")
+    else:
+        lines.extend(MODULE_PURGE_IF_PRESENT)
+    if interpreter is not None:
+        lines.append(f"module load {shlex.quote(interpreter)}  # the interpreter of {python}")
+    for name in modules:
+        lines.append(f"module load {shlex.quote(name)}")
+    return lines
+
+
+def pythonpath_line(root: Path) -> str:
+    """The job's ``PYTHONPATH``: the repository root of the coperceive that wrote the job."""
+    return (
+        f"export PYTHONPATH={shlex.quote(str(root))}  # the coperceive that emitted this job, "
+        "not the venv's editable target"
+    )
 
 
 def plan_sbatch(
@@ -872,7 +954,7 @@ def plan_sbatch(
             check_fault_target(manifest, spec)
         except FaultRefused as error:
             raise SlurmError(str(error)) from None
-    _check_header_values(manifest, spec, run_id, python)
+    check_header_values(manifest, spec, run_id, python)
     validate_logs_dir(logs_dir)
     samples = sum(len(pose_times(scene)) for scene in scenes.values())
     closure = model_closure(manifest, spec, options)
@@ -939,11 +1021,9 @@ def plan_sbatch(
     if array is not None and array.time is not None:
         limit = array.time
     # The run's own request first, then the manifest, then the default.
-    manifest_constraint = spec.resources.slurm_constraint or None
-    if gres is not None and constraint is None and manifest_constraint is not None:
-        check_gres_type(gres, manifest_constraint)
-    request = gres if gres is not None else ("gpu:1" if spec.resources.gpu else None)
-    features = constraint if constraint is not None else manifest_constraint
+    request, features = resource_request(
+        spec.resources.gpu, spec.resources.slurm_constraint or None, gres, constraint
+    )
     partition = validate_partition(partition)
     job_name = f"model-{manifest.name}-{run_id}"
     slurm_dir = out_root.resolve() / SLURM_DIR
@@ -989,28 +1069,21 @@ def plan_sbatch(
             else []
         ),
         "# Compute nodes install nothing and reach no index; the plugin is already in the .venv.",
-        *(OWN_GRES_NOTE if gres is not None else ()),
-        *(OWN_CONSTRAINT_NOTE if constraint is not None else ()),
-        f"#SBATCH --job-name={job_name}",
-        *([f"#SBATCH --array=0-{len(array.tasks) - 1}%{array.limit}"] if array is not None else []),
-        f"#SBATCH --partition={partition}",
+        *sbatch_header(
+            job_name,
+            partition=partition,
+            request=request,
+            cpus=spec.resources.cpus,
+            mem_gb=spec.resources.memory_gb,
+            limit=limit,
+            features=features,
+            logs_dir=logs_dir,
+            own_gres=gres is not None,
+            own_constraint=constraint is not None,
+            secrets=manifest.environment.secrets,
+            array=array,
+        ),
     ]
-    if request is not None:
-        lines.append(f"#SBATCH --gres={request}")
-    lines.append(f"#SBATCH --cpus-per-task={spec.resources.cpus}")
-    lines.append(f"#SBATCH --mem={spec.resources.memory_gb}G")
-    lines.append(f"#SBATCH --time={limit}")
-    if features is not None:
-        lines.append(f'#SBATCH --constraint="{features}"')
-    # %j is the job id; in an array %A is the array's job id and %a the task index.
-    log_id = "%j" if array is None else "%A_%a"
-    lines.append(f"#SBATCH --output={logs_dir.resolve()}/%x-{log_id}.out")
-    lines.append(f"#SBATCH --error={logs_dir.resolve()}/%x-{log_id}.err")
-    lines.append("#SBATCH --mail-type=END,FAIL")
-    if manifest.environment.secrets:
-        lines.append(
-            "# secrets read from the job environment: " + ", ".join(manifest.environment.secrets)
-        )
     lines.extend(
         [
             "",
@@ -1031,21 +1104,10 @@ def plan_sbatch(
         ]
     )
     interpreter = interpreter_module(python)
-    if interpreter is not None or manifest.environment.modules:
-        lines.extend(MODULE_GUARD)
-        lines.append("module purge")
-    else:
-        lines.extend(MODULE_PURGE_IF_PRESENT)
-    if interpreter is not None:
-        lines.append(f"module load {shlex.quote(interpreter)}  # the interpreter of {python}")
-    for name in manifest.environment.modules:
-        lines.append(f"module load {shlex.quote(name)}")
+    lines.extend(module_lines(python, interpreter, manifest.environment.modules))
     root = coperceive_root() if repo_root is None else repo_root.resolve()
     lines.append("")
-    lines.append(
-        f"export PYTHONPATH={shlex.quote(str(root))}  # the coperceive that emitted this job, "
-        "not the venv's editable target"
-    )
+    lines.append(pythonpath_line(root))
     lines.append("")
     lines.append("STAGE_START=$SECONDS")
     lines.append(
@@ -1414,6 +1476,7 @@ __all__ = [
     "array_task_map",
     "check_array",
     "check_gres_type",
+    "check_header_values",
     "check_single_run_id",
     "checkpoint_files",
     "clock_seconds",
@@ -1421,8 +1484,12 @@ __all__ = [
     "estimate_from_runs",
     "interpreter_module",
     "job_spec_path",
+    "module_lines",
     "plan_sbatch",
+    "pythonpath_line",
     "read_array_task_map",
+    "resource_request",
+    "sbatch_header",
     "staged_files",
     "submit",
     "time_limit",
