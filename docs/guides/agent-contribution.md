@@ -95,7 +95,7 @@ An empty cell is a value that is not defined, such as AP without ground truth. N
 
 ## The JSON document
 
-Format `coperceive-contribution`, version 1; schema [contribution.schema.json](../spec/contribution.schema.json). It holds the evaluation (protocol, preset, thresholds), `moved_m`, the measure's name, unit and formula, and per agent: its run, totals, pooled metrics, `scenes_not_run` (scenes of the clean run that have the agent but that its run does not run, each with the reason: `ego`, `agent type` when the model does not take the agent's type, or `model ego` for a scene that is not planned), and per scene the planned ego and per scored output `ego_result`, the metrics, counts and every listed box change with both runs' `boxes.parquet` row, score and status. It holds ids only, no paths or times, so the same runs always give the same bytes.
+Format `coperceive-contribution`, version 1; schema [contribution.schema.json](../spec/contribution.schema.json). It holds the evaluation (protocol, preset, thresholds), `moved_m`, the measure's name, unit and formula, and per agent: its run, totals, pooled metrics, `scenes_not_run` (scenes of the clean run that have the agent but that its run does not run, each with the reason: `ego`, `agent type` when the model does not take the agent's type, or `model ego` for a scene that is not planned), and per scene the planned ego and per scored output `ego_result`, the metrics, counts and every listed box change with both runs' `boxes.parquet` row, score and status. It holds ids only, no paths and no time stamps of its own (the frame times `time_us` of the listed box changes are scene data), so the same runs always give the same bytes.
 
 ## Limits
 
