@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -38,6 +39,20 @@ _EXPECTATIONS: dict[str, tuple[int, float, float]] = {
     "random": (104, 20.0, 60.0),
 }
 _FRAMES_ABOUT = 150
+
+# The six parts of one scene's check, in the order they run and appear in the report.
+CHECK_NAMES: tuple[str, ...] = (
+    "time_sync",
+    "cross_sync",
+    "pose",
+    "altitude",
+    "agreement",
+    "coverage",
+)
+FINDINGS_SCHEMA = "coperceive-validate-findings-1"
+
+# Receives one progress event (a mapping with ``event``); see ``validate_root``.
+Progress = Callable[[Mapping[str, object]], None]
 
 
 @dataclass(frozen=True)
@@ -143,18 +158,37 @@ def validate_root(
     root: Path,
     thresholds: Thresholds | None = None,
     maps: Path | None = None,
+    *,
+    progress: Progress | None = None,
 ) -> dict[str, object]:
-    """Read every scene directory under ``root`` and return a JSON-ready report."""
+    """Read every scene directory under ``root`` and return a JSON-ready report.
+
+    ``progress`` receives, in order: ``{"event": "scenes", "total": n}``, then for each
+    scene ``{"event": "reading", "folder": name, "done": k - 1, "total": n}`` before the
+    scene is read, one ``{"event": "check", "folder": name, "check": part, "index": i,
+    "total": 6}`` as each part of ``CHECK_NAMES`` starts, and ``{"event": "scene",
+    "folder": name, "done": k, "total": n}`` when the scene's row is complete (an
+    unreadable scene has no ``check`` events). ``folder`` is the scene directory's name,
+    known before the scene is read; it is not the manifest's scene id, which the report
+    and the findings carry as ``scene_id``. Two steps are outside the six parts on
+    purpose: reading the scene has its own event, because it loads every point sweep, and
+    the centreline block runs under the sixth ``check`` event, because without a maps
+    directory it does nothing. The report is the same with or without ``progress``.
+    """
     limits = Thresholds() if thresholds is None else thresholds
     if not root.is_dir():
         raise FileNotFoundError(root)
     maps_root = _maps_root(root, maps)
     paths = _scene_dirs(root)
+    notify = progress or _no_progress
+    total = len(paths)
+    notify({"event": "scenes", "total": total})
     scenes: list[dict[str, object]] = []
     pooled = Pools()
     centreline_pool = _CentrelinePool()
     map_cache: dict[str, object] = {}
-    for path in paths:
+    for done, path in enumerate(paths, start=1):
+        notify({"event": "reading", "folder": path.name, "done": done - 1, "total": total})
         try:
             scene = read_scene(path)
         except (OSError, ValueError, CoperceiveError) as exc:
@@ -165,10 +199,12 @@ def validate_root(
                     "error": str(exc),
                 }
             )
+            notify({"event": "scene", "folder": path.name, "done": done, "total": total})
             continue
-        row = _scene_report(scene, path, limits, pooled)
+        row = _scene_report(scene, path, limits, pooled, notify)
         row["centreline"] = _centreline_row(scene, maps_root, map_cache, centreline_pool)
         scenes.append(row)
+        notify({"event": "scene", "folder": path.name, "done": done, "total": total})
     report: dict[str, object] = {
         "root": str(root.resolve()),
         "thresholds": _thresholds_json(limits),
@@ -254,6 +290,155 @@ def render_markdown(report: dict[str, object]) -> str:
 def write_report(report: dict[str, object], json_path: Path, markdown_path: Path) -> None:
     json_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     markdown_path.write_text(render_markdown(report), encoding="utf-8")
+
+
+def findings(report: Mapping[str, object]) -> list[dict[str, object]]:
+    """The report's findings as one flat list, grouped by check.
+
+    Scenes come in report order. Within a scene the order is the order of the checks:
+    ``read`` (the scene could not be read), then ``time_sync``, ``cross_sync`` and
+    ``pose``. Only rows the report itself calls a finding are listed, one finding per row:
+
+    - its hard failures, with ``level`` ``"hard_failure"`` (the report's name for the
+      group; those rows carry no severity of their own);
+    - its pose warnings, with the row's own ``severity`` as ``level``, in the report's
+      order (largest value first; the report lists at most 20 per scene). A row without
+      a ``severity`` takes the name of the list it stands in, ``"warning"``, as a hard
+      failure takes its group's name. A row of a kind this function does not know gets
+      a message of only what the row holds: its kind, value and threshold.
+
+    Each finding has ``check``, ``level``, ``kind``, ``scene_id`` and a one-line
+    ``message``. ``agent_id`` and ``time_us`` are present only where the report's row has
+    them: a pose warning has both, a cross-agent miss names the agent that has no pose, and
+    a missing frame or an unreadable scene has neither. The altitude, agreement, coverage
+    and centreline blocks are statistics without rows or levels, so they give no findings.
+    The message of an unreadable scene repeats the read error's text, which can name a
+    file by its full path; no other finding holds a path.
+    """
+    thresholds = _mapping(report.get("thresholds"))
+    rows: list[dict[str, object]] = []
+    for item in _sequence(report.get("scenes")):
+        scene = _mapping(item)
+        for failure in _hard_failures([scene]):
+            rows.append(_hard_finding(failure, scene, thresholds))
+        for warning in _sequence(_mapping(scene.get("pose")).get("warnings")):
+            rows.append(_pose_finding(_mapping(warning), scene))
+    return rows
+
+
+def findings_document(report: Mapping[str, object]) -> dict[str, object]:
+    """What ``validate --progress-json`` prints last and the desktop app keeps: the six
+    check names, the counts of the plain summary line, and ``findings(report)``.
+
+    ``warning_count`` is every pose warning; ``warnings_listed`` is how many of them the
+    report lists (at most 20 per scene), which is how many findings have ``check`` ``pose``.
+    """
+    aggregate = _mapping(report.get("aggregate"))
+    rows = findings(report)
+    return {
+        "schema": FINDINGS_SCHEMA,
+        "checks": list(CHECK_NAMES),
+        "summary": {
+            "scenes_read": aggregate.get("scenes_read"),
+            "scenes_failed": aggregate.get("scenes_failed"),
+            "missing_frames": aggregate.get("missing_frames"),
+            "warning_count": warning_count(report),
+            "warnings_listed": sum(1 for row in rows if row["check"] == "pose"),
+            "hard_failure_count": aggregate.get("hard_failure_count"),
+        },
+        "findings": rows,
+    }
+
+
+def warning_count(report: Mapping[str, object]) -> int:
+    """Every pose warning the report counts, listed or not (the plain summary line's number)."""
+    total = 0
+    for key in ("speed_warnings", "acceleration_warnings", "smoothed_acceleration_warnings"):
+        value = _mapping(report.get("aggregate")).get(key)
+        if type(value) is int:
+            total += value
+    return total
+
+
+def _hard_finding(
+    failure: Mapping[str, object],
+    scene: Mapping[str, object],
+    thresholds: Mapping[str, object],
+) -> dict[str, object]:
+    kind = str(failure.get("kind"))
+    finding: dict[str, object] = {
+        "check": "read",
+        "level": "hard_failure",
+        "kind": kind,
+        "scene_id": failure.get("scene_id"),
+    }
+    if kind == "missing_frames":
+        per_agent = [
+            f"{row.get('agent_id')} {row.get('missing_frames')}"
+            for row in map(_mapping, _sequence(scene.get("time_sync")))
+            if _number(row.get("missing_frames")) > 0
+        ]
+        finding["check"] = "time_sync"
+        finding["message"] = f"Missing frames: {failure.get('count')} ({', '.join(per_agent)})."
+    elif kind == "cross_agent_sync_miss":
+        finding["check"] = "cross_sync"
+        finding["message"] = (
+            f"Agent {failure.get('other_agent')} has no pose at {failure.get('count')} of agent "
+            f"{failure.get('reference_agent')}'s sample times "
+            f"(tolerance {thresholds.get('sync_tolerance_us')} µs)."
+        )
+        finding["agent_id"] = failure.get("other_agent")
+    else:
+        detail = " ".join(str(failure.get("detail", "")).split())
+        finding["message"] = f"The scene could not be read: {detail}"
+    return finding
+
+
+def _pose_finding(warning: Mapping[str, object], scene: Mapping[str, object]) -> dict[str, object]:
+    kind = str(warning.get("kind"))
+    severity = warning.get("severity")
+    value = _measure(warning.get("value"))
+    limit = _measure(warning.get("threshold"))
+    if kind == "speed":
+        message = f"Speed of {value} m/s is above the limit of {limit} m/s."
+    elif kind == "acceleration":
+        message = f"Acceleration of {value} m/s² is above the limit of {limit} m/s²."
+    elif kind == "smoothed_acceleration":
+        message = (
+            f"Acceleration smoothed over {warning.get('window_s')} s is {value} m/s², "
+            f"above the limit of {limit} m/s²."
+        )
+    else:
+        message = f"{kind}: value {value}, threshold {limit}."
+    finding: dict[str, object] = {
+        "check": "pose",
+        "level": severity if isinstance(severity, str) else "warning",
+        "kind": kind,
+        "scene_id": scene.get("scene_id"),
+        "message": message,
+    }
+    for key in ("agent_id", "time_us"):
+        if warning.get(key) is not None:
+            finding[key] = warning[key]
+    return finding
+
+
+def _measure(value: object) -> str:
+    """A report number in a message: one decimal, or a word when it is not finite (two
+    samples with the same time give an infinite speed)."""
+    number = _number(value)
+    return f"{number:.1f}" if math.isfinite(number) else "infinite"
+
+
+def _mapping(value: object) -> dict[str, object]:
+    """``value`` as an object, or an empty one: ``findings`` reads a report leniently."""
+    if not isinstance(value, dict):
+        return {}
+    return _as_dict(cast(dict[object, object], value), "object")
+
+
+def _sequence(value: object) -> list[object]:
+    return list(cast(list[object], value)) if isinstance(value, list) else []
 
 
 class Pools:
@@ -443,19 +628,36 @@ def _scene_dirs(root: Path) -> list[Path]:
     return scene_directories(root)
 
 
+def _no_progress(_event: Mapping[str, object]) -> None:
+    return None
+
+
 def _scene_report(
     scene: Scene,
     path: Path,
     limits: Thresholds,
     pooled: Pools,
+    progress: Progress | None = None,
 ) -> dict[str, object]:
+    notify = progress or _no_progress
+
+    def starting(index: int) -> None:
+        part = {"event": "check", "folder": path.name, "check": CHECK_NAMES[index - 1]}
+        notify({**part, "index": index, "total": len(CHECK_NAMES)})
+
     subset = _subset(scene)
+    starting(1)
     sync_rows, missing = time_sync(scene, limits)
     pooled.missing_frames += missing
+    starting(2)
     cross_rows = cross_sync(scene, limits, pooled)
+    starting(3)
     pose = pose_steps(scene, limits, pooled)
+    starting(4)
     altitude = _altitude(scene, subset, limits, pooled)
+    starting(5)
     agreement_row = agreement(scene, limits, pooled)
+    starting(6)
     coverage = _coverage(scene, pooled)
     frames = {agent.agent_id: len(agent.poses) for agent in scene.agents}
     times = [pose.time_us for agent in scene.agents for pose in agent.poses]

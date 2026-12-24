@@ -40,6 +40,7 @@ import {
   type SchedulerKind,
   type ServerEntry,
   splitFolderList,
+  updateServer,
 } from "./hpc";
 import { errorText } from "./errors";
 
@@ -533,7 +534,13 @@ export default function HpcServers() {
             .join(" ") || "Connection works."}
         </div>
       ) : null}
-      <ClusterVersionBanner status={cardVersion} style={{ flexBasis: "100%", margin: 0 }} />
+      <ClusterVersionBanner
+        key={selectedServer.id}
+        status={cardVersion}
+        style={{ flexBasis: "100%", margin: 0 }}
+        server={updateServer(selectedServer)}
+        onUpdated={(status) => setVersionStatuses((current) => ({ ...current, [selectedServer.id]: status }))}
+      />
     </section>
   ) : null;
 

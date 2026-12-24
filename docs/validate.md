@@ -11,6 +11,34 @@ Relative `--json` and `--markdown` paths are written from the current directory.
 
 Hard failures are an unreadable scene, a missing frame, or a cross-agent pose miss at `sync_tolerance_us`. Speed and acceleration stays warnings. A frame count that is not exactly 150 stays informational.
 
+## Progress lines and findings
+
+`--progress-json` is for a program that runs the command and shows its progress, as the desktop app does. Stdout then carries one JSON object per line and none of the plain lines. The two report files are byte for byte the same as without it, and the exit codes do not change.
+
+```bash
+coperceive validate /path/scenes/Town03-000 --progress-json --json report.json --markdown report.md
+```
+
+Every line has `"schema": "coperceive-progress-1"` and an `event`:
+
+| `event` | When | Other fields |
+| --- | --- | --- |
+| `started` | First, before the heavy modules load | |
+| `loading` | Every few seconds while they load | `elapsed_s` |
+| `scenes` | The scene folders are listed | `total` |
+| `reading` | Before a scene is read | `folder`, `done`, `total` |
+| `check` | As each of a scene's six checks starts | `folder`, `check`, `index` (1 to 6), `total` (6) |
+| `scene` | A scene is finished, also one that could not be read | `folder`, `done`, `total` |
+| `working` | Every few seconds while scenes are read and checked | `elapsed_s` |
+| `written` | Both report files are written | `json`, `markdown` |
+| `result` | Last | `document` |
+
+The six checks are `time_sync`, `cross_sync`, `pose`, `altitude`, `agreement` and `coverage`, in that order. Reading a scene has its own event because it loads every point sweep. The centreline block runs under the sixth `check` event.
+
+`folder` is the name of the scene's folder, which is known before the scene is read. It is not the scene's id: the report and the findings carry the id from the scene's manifest as `scene_id`, and the two differ when a folder is not named after its scene. The `json` and `markdown` values of `written` are the two paths as they were given on the command line.
+
+The `result` document (`coperceive-validate-findings-1`) holds the six check names, a `summary` with the counts of the plain summary line, and `findings`: one entry for each hard failure and each listed pose warning, scene by scene and in check order. An entry has `check`, `level`, `kind`, `scene_id` and a one-line `message`. `level` is the report's own word: `hard_failure` (the report's name for that group; its rows have no severity of their own), or the warning's `severity`. A warning row without a `severity` takes the name of the list it stands in, `warning`, and a row of a kind this version does not know gets a message of only its kind, value and threshold. `agent_id` and `time_us` are present only where the report has them: a pose warning has both, a cross-agent miss names the agent that has no pose, and a missing frame or an unreadable scene has neither. The report lists at most 20 pose warnings per scene, so `summary.warnings_listed` can be smaller than `summary.warning_count`. Altitude, agreement, coverage and centreline are statistics and give no findings. No check looks at sensors, so a sensor that is missing from a scene is not reported; a scene with a missing table is reported as unreadable. The message of an unreadable scene repeats the read error's text, which can name a file by its full path; no other finding holds a path. For such a scene `scene_id` is the folder's name, as in the report.
+
 ## What the report contains
 
 Each scene, and the aggregate, record:
