@@ -69,7 +69,7 @@ What the base gets wrong, checked against the code:
 | Part | Decision |
 |---|---|
 | b6a | The app runs the cluster's exporter over SSH and keeps its text; no capsule writer in Rust or TypeScript. |
-| b6a | A run without a job spec gets a capsule only with `--allow-no-job-spec`, with `job` `null`; a job spec that is there still wins. |
+| b6a | A run without a job spec gets a capsule only with `--allow-no-job-spec`, with `job` `null`, listed in `unknown` with `experiment.split.listing_sha256`; a job spec that is there still wins. |
 | b6a | Reading the plan runs nothing; the exporter runs once, after the confirmation dialog, and only when the command built again is the one that was shown. |
 | b6a | A custom pipeline's run keeps its version 1 card, built on the laptop, with no dialog. |
 | b6a | "Export repro card" is replaced by "Show capsule" in Run history; Job watch gets the same panel. The E2E step 5j follows the new name. |

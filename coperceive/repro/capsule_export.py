@@ -204,10 +204,10 @@ def export_capsule(request: CapsuleRequest) -> dict[str, object]:
     listing: str | None = None
     known: set[str] = set()
     if job is None:
-        # No job: the scheduler request is what the caller knows, and the scenes have no
-        # listing of staged files to be fingerprinted by.
+        # No job recorded: the scheduler request is what the caller knows, and the scenes have
+        # no listing of staged files to be fingerprinted by. Both nulls are listed as unknown.
         time_limit, gpus, memory = request.time_limit, request.gpus, request.memory
-        unknown.append("experiment.split.listing_sha256")
+        unknown.extend(["job", "experiment.split.listing_sha256"])
     else:
         listing = _listing(spec_path.parent, meta.run_id, "scenes.txt")
         _fill_bindings(job, checkpoint, listing, spec_path.parent, meta.run_id)

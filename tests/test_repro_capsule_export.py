@@ -899,6 +899,7 @@ def test_a_run_without_a_job_spec_gets_a_capsule_without_a_job_when_allowed(
     assert capsule["resources"] == {"gpus": "gpu:1", "time": "01:00:00", "memory": None}
     assert capsule["experiment"]["split"]["listing_sha256"] is None
     assert "experiment.split.listing_sha256" in capsule["unknown"]
+    assert "job" in capsule["unknown"]
     assert "resources.memory" in capsule["unknown"]
     assert "resources.time" not in capsule["unknown"]
     # What the app's version 1 card of a built-in run lacked: the scores and the commit.
@@ -1005,6 +1006,7 @@ def test_the_app_command_gives_a_run_the_app_submitted_its_scores_and_commit(
     capsule: Capsule = json.loads(text)
     assert capsule["schema_version"] == 2
     assert capsule["job"] is None
+    assert "job" in capsule["unknown"]
     assert check_card(capsule) == []
     assert check_card(capsule, predictions=out, run_id=plan_id) == []
     assert leaks(capsule) == []
