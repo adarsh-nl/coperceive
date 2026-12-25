@@ -51,7 +51,7 @@ is excluded from the MkDocs build, `mkdocs.yml:40`). Each item has its own desig
 | A2 | `protocol` default or legacy; config hash; mixed protocols refused | preset registry with sources, preset warning, app chooser, mAP-gap findings | 3 |
 | A3 | model-run job in CLI and app with parity; submit bound to the preview | `experiment` CLI, chooser, overrides with diff, confirm dialog, GPU class | 5 |
 | A4 | nothing for training; job watch and log tail exist | train command around the user's OpenCOOD, curve file, checkpoints, resume, app screen | 4 |
-| A5 | grid model, 64-cell cap, per-cell scripts; arrays only for prepare jobs | grid on experiments, array job in CLI and app, task status, matrix | 3 |
+| A5 | grid model, 64-cell cap, per-cell scripts; arrays only for prepare jobs; with part a5a the sweep as one job array from the CLI (task map, limits first, `--submit`, `robustness status` per cell) | grid on experiments (a5b); the app's array renderer with parity, confirm dialog, task status and matrix (a5c); the real 2 × 2 write-up (a5d) | 4 |
 | A6 | seeded latency, loss, pose noise, dropout on inputs | spec v2: per agent, offsets, calibration drift, sensor dropout; plugin delay, ego rule | 3 |
 | A7 | `--manifest`, `--plugin-python`, registered pipelines, strict weights | register URL and commit, safe clone, plugin package seam, dialog | 3 |
 | A8 | artefact list in the protocol, used by feature capture from A8a on | forward hooks in the plugin, capped format, run-linked storage, routes, overlay | 3 |

@@ -1,0 +1,7 @@
+coop/annotations.parquet
+coop/images.parquet
+coop/manifest.json
+coop/objects.parquet
+coop/point_index.parquet
+coop/points.bin
+coop/poses.parquet

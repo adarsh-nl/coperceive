@@ -9,6 +9,7 @@ without the user's explicit consent (the adapter refuses and says so).
 
 from __future__ import annotations
 
+import re
 import shlex
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -476,6 +477,38 @@ class SlurmAdapter:
     def logs(self, job_id: str) -> str:
         return self._runner(["scontrol", "show", "job", job_id])
 
+    def array_task_states(self, job_id: str, tasks: int) -> ArrayTaskStates:
+        """The state of each of the first ``tasks`` tasks of job array ``job_id``.
+
+        Two read-only questions: the accounting records (``sacct``), which keep a task after
+        it has ended, and the queue (``squeue``), whose answer wins for a task both list. A
+        task neither lists is left out, never given a state. One of the two may fail (a
+        finished array has left the queue; a site may keep no accounting); when both fail
+        the error says so.
+        """
+        if re.fullmatch(r"[0-9]{1,20}", job_id) is None:
+            raise SchedulerError(f"{job_id!r} is not a job id (digits only).")
+        answers: list[str] = []
+        failures: dict[str, str] = {}
+        for program, argv in (
+            ("sacct", ["sacct", "-j", job_id, "-n", "-X", "-P", "-o", "JobID,State"]),
+            ("squeue", ["squeue", "-h", "-r", "-j", job_id, "-o", "%i|%T"]),
+        ):
+            try:
+                answers.append(self._runner(argv))
+            except SchedulerError as error:
+                failures[program] = str(error)
+        if not answers:
+            raise SchedulerError(
+                f"Neither sacct nor squeue answered for job {job_id}: "
+                + "; ".join(failures.values())
+                + ". Run this on the machine the job was submitted from, and try again."
+            )
+        states: dict[int, tuple[JobState, str]] = {}
+        for text in answers:
+            states.update(parse_array_task_states(text, job_id, tasks))
+        return ArrayTaskStates(states, tuple(failures))
+
     def list_own_jobs(self) -> tuple[tuple[str, JobState], ...]:
         text = self._runner(["squeue", "-h", "-o", "%i|%j|%T", "--me"])
         jobs: list[tuple[str, JobState]] = []
@@ -486,6 +519,61 @@ class SlurmAdapter:
                 continue
             jobs.append((job_id, _slurm_state(state.strip().lower())))
         return tuple(jobs)
+
+
+@dataclass(frozen=True)
+class ArrayTaskStates:
+    """Per task index the mapped state and the scheduler's own word for it, plus the
+    programs that gave no answer."""
+
+    states: Mapping[int, tuple[JobState, str]]
+    unanswered: tuple[str, ...] = ()
+
+
+_TASK_ITEM = re.compile(r"([0-9]{1,9})(?:-([0-9]{1,9})(?::([1-9][0-9]{0,8}))?)?")
+
+
+def parse_array_task_states(text: str, job_id: str, tasks: int) -> dict[int, tuple[JobState, str]]:
+    """Read ``<job id>_<task>|<STATE>`` lines, the form ``squeue -r -o "%i|%T"`` and
+    ``sacct -X -P -o JobID,State`` share, for task indices below ``tasks``.
+
+    The accounting writes tasks that have not started as one line, ``<job id>_[0-3]`` or
+    ``<job id>_[1,3-7:2%2]``; such a line gives its state to each task it names that has no
+    line of its own. Lines of other jobs, and lines in any other form, are skipped: a task
+    is reported only in the state the scheduler wrote for it.
+    """
+    own: dict[int, tuple[JobState, str]] = {}
+    grouped: dict[int, tuple[JobState, str]] = {}
+    for line in text.splitlines():
+        identity, separator, state_text = line.partition("|")
+        job, underscore, task_text = identity.strip().partition("_")
+        words = state_text.split()
+        if not separator or not underscore or job != job_id or not words:
+            continue
+        word = words[0].rstrip("+")  # "CANCELLED by 1000", "CANCELLED+"
+        state = (_slurm_state(word.lower()), word)
+        if task_text.isascii() and task_text.isdigit():
+            if int(task_text) < tasks:
+                own[int(task_text)] = state
+        elif task_text.startswith("[") and task_text.endswith("]"):
+            for index in _bracket_tasks(task_text[1:-1], tasks):
+                grouped[index] = state
+    return {**grouped, **own}
+
+
+def _bracket_tasks(spec: str, tasks: int) -> list[int]:
+    """The task indices below ``tasks`` that ``0-3``, ``1,3-7:2`` or ``0-9%2`` name; none
+    when any part is in another form."""
+    found: list[int] = []
+    for item in spec.partition("%")[0].split(","):
+        match = _TASK_ITEM.fullmatch(item)
+        if match is None:
+            return []
+        first = int(match.group(1))
+        last = first if match.group(2) is None else int(match.group(2))
+        step = 1 if match.group(3) is None else int(match.group(3))
+        found.extend(range(first, min(last, tasks - 1) + 1, step))
+    return found
 
 
 def _slurm_state(state: str) -> JobState:
