@@ -227,6 +227,16 @@ def _scene_id(value: object) -> str | None:
     return problem
 
 
+def patch_id_problem(value: object) -> str | None:
+    """Why the checker refuses ``value`` as a ``patch_id``, or None when it accepts it."""
+    return _name(value)
+
+
+def scene_id_problem(value: object) -> str | None:
+    """Why the checker refuses ``value`` as a scene id, or None when it accepts it."""
+    return _scene_id(value)
+
+
 def _digest(value: object) -> str | None:
     if isinstance(value, str) and _HEX.fullmatch(value):
         return None

@@ -82,6 +82,7 @@ from coperceive.models.train import (
     write_train_plan,
 )
 from coperceive.robustness.apply import export_perturbed_inputs
+from coperceive.robustness.repair import BEV_GRID_SEARCH, REPAIR_FILE, RepairSelection
 from coperceive.robustness.spec import PerturbationError, load_perturbation
 from coperceive.store import read_scene
 
@@ -123,6 +124,51 @@ def _add_plugin_python(parser: argparse.ArgumentParser) -> None:
         help="The plugin's interpreter (full path to its python) instead of the manifest's "
         "environment; checked before anything runs, passed to a Slurm job as given.",
     )
+
+
+def add_repair_arguments(parser: argparse.ArgumentParser) -> None:
+    """``--repair NAME`` and ``--repair-option K=V``, shared by ``model run`` and sweeps."""
+    parser.add_argument(
+        "--repair",
+        default=None,
+        metavar="NAME",
+        help=(
+            "Correct the faulted poses with a repair method before the model sees them; a "
+            f"run without a fault spec refuses it. Built in: {BEV_GRID_SEARCH} (Coperceive's "
+            "own LiDAR grid search). A method from an installed package runs inside "
+            "coperceive: name only one you trust. Diagnostics go to "
+            "perturbed/<scene>/repair.json in the run."
+        ),
+    )
+    parser.add_argument(
+        "--repair-option",
+        action="append",
+        default=[],
+        metavar="K=V",
+        help="An option of the repair method; repeatable. Needs --repair.",
+    )
+
+
+def repair_selection(args: argparse.Namespace) -> RepairSelection | None:
+    """The ``--repair`` arguments, or None. Option values are checked by the method."""
+    values = [str(item) for item in cast(list[object], args.repair_option)]
+    if not isinstance(args.repair, str):
+        if values:
+            raise BatchError(
+                "--repair-option needs --repair NAME: name the method the option is for, or "
+                "leave the option out"
+            )
+        return None
+    options: dict[str, str] = {}
+    for item in values:
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            raise BatchError(
+                f"--repair-option expects K=V, got {item!r}; write it as a name and a value, "
+                "for example --repair-option cell_m=0.5"
+            )
+        options[key] = value
+    return RepairSelection(args.repair, tuple(options.items()))
 
 
 def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:  # type: ignore[type-arg]
@@ -232,6 +278,7 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
             "Refused for a model whose manifest says that it reads nothing from the frames."
         ),
     )
+    add_repair_arguments(run)
     run.add_argument(
         "--capture-features",
         action="store_true",
@@ -752,6 +799,15 @@ def _run(args: argparse.Namespace) -> None:
     _print_report(report, out, str(args.run_id))
     if options.perturbation is not None:
         print(f"perturbation {options.perturbation.canonical()}")
+    if options.repair is not None:
+        where = f"{out / str(args.run_id)}/perturbed/<scene>/{REPAIR_FILE}"
+        print(f"repair {options.repair.name}: corrections and pose errors in {where}")
+        for scene_id in report.repair_missing:
+            print(
+                f"scene {scene_id}: no {REPAIR_FILE}: its boxes came from the cache and the "
+                "diagnostics of this repair are not available; add --force --no-cache to "
+                "compute them"
+            )
     if report.features is not None:
         print(report.features)
     if report.completed == () and report.skipped and not options.force:
@@ -1131,6 +1187,7 @@ def _run_options(args: argparse.Namespace) -> RunOptions:
         force=bool(args.force),
         staging_seconds=args.staging_seconds,
         perturbation=load_perturbation(args.perturb) if isinstance(args.perturb, str) else None,
+        repair=repair_selection(args),
         eval_protocol=args.protocol if isinstance(args.protocol, str) else None,
         evaluate=bool(args.evaluate),
         eval_config=Path(args.eval_config) if args.eval_config else None,

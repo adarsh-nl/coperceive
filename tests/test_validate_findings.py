@@ -17,7 +17,16 @@ from typing import Any
 
 import pytest
 from coperceive.cli import main
-from coperceive.model import SCHEMA_VERSION, Agent, AgentType, Clock, Scene, StampedPose
+from coperceive.model import (
+    SCHEMA_VERSION,
+    Agent,
+    AgentType,
+    Clock,
+    Modality,
+    Scene,
+    Sensor,
+    StampedPose,
+)
 from coperceive.progress_json import PROGRESS_SCHEMA, ProgressStream
 from coperceive.se3 import SE3
 from coperceive.store import write_scene
@@ -32,6 +41,8 @@ from coperceive.validate import (
 
 # The same lines the Rust test of the app's command reads (src-tauri/src/scene_check.rs).
 FIXTURE = Path(__file__).parent / "fixtures" / "scene_check" / "pose_jump.ndjson"
+# The documents the Library's result view is tested with (web/src/desktop/sceneCheckView.test.ts).
+T1_DOCUMENTS = Path(__file__).parent / "fixtures" / "scene_check" / "t1_documents.json"
 HEARTBEATS = {"loading", "working"}
 
 
@@ -350,3 +361,69 @@ def test_strict_and_a_missing_folder_keep_their_exit_codes_with_progress_json(
     captured = capsys.readouterr()
     assert [event["event"] for event in _events(captured.out)] == ["started"]
     assert "not a directory" in captured.err
+
+
+def _write_t1(directory: Path, name: str) -> None:
+    """Five synthetic scenes: a clean one, a planted gap, a pose jump, a camera without a
+    single image ("missing sensor") and a scene the reader refuses. The report has no
+    sensor check, so the missing sensor gives no finding."""
+    if name == "clean":
+        _write(directory, name, _vehicle(CLEAN))
+    elif name == "gap":
+        _write(directory, name, _vehicle(GAP))
+    elif name == "pose_jump":
+        _write(directory, name, _vehicle(JUMP))
+    elif name == "missing_sensor":
+        camera = Sensor(
+            "front",
+            "vehicle",
+            Modality.CAMERA,
+            SE3.identity(),
+            1920,
+            1080,
+            1000.0,
+            1000.0,
+            960.0,
+            540.0,
+        )
+        scene = Scene(
+            schema_version=SCHEMA_VERSION,
+            scene_id=name,
+            world_frame="ENU",
+            clock=Clock("us", "check fixture"),
+            agents=(_vehicle(CLEAN),),
+            sensors=(camera,),
+            annotations=(),
+            objects=(),
+        )
+        write_scene(scene, directory)
+    else:
+        # A schema the reader does not know: an unreadable scene whose message holds no path.
+        _write(directory, name, _vehicle(CLEAN))
+        manifest = directory / "manifest.json"
+        loaded = json.loads(manifest.read_text(encoding="utf-8"))
+        loaded["schema_version"] = 99
+        manifest.write_text(json.dumps(loaded), encoding="utf-8")
+
+
+def test_each_scene_check_fixture_is_what_the_cli_prints(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    expected = json.loads(T1_DOCUMENTS.read_text(encoding="utf-8"))
+    names = ["clean", "gap", "pose_jump", "missing_sensor", "unreadable"]
+    assert sorted(names) == sorted(key for key in expected if not key.startswith("_"))
+    for name in names:
+        scene = tmp_path / name
+        _write_t1(scene, name)
+        reports = tmp_path / f"{name}-reports"
+        reports.mkdir()
+        outputs = ["--json", str(reports / "r.json"), "--markdown", str(reports / "r.md")]
+        main(["validate", str(scene), "--progress-json", *outputs])
+        last = _events(capsys.readouterr().out)[-1]
+        assert last["event"] == "result", name
+        assert last["document"] == expected[name], name
+    # The pose jump is the scene of the lines the app's Rust test replays, under another id.
+    shared = json.loads(FIXTURE.read_text(encoding="utf-8").splitlines()[-1])["document"]
+    renamed = [{**row, "scene_id": "pose_jump"} for row in shared["findings"]]
+    assert expected["pose_jump"] == {**shared, "findings": renamed}

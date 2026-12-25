@@ -31,7 +31,7 @@ positional arguments:
     eval                Evaluate and report prediction runs (ADR 0010).
     model               Model plugins: list, inspect, check, run (ADR 0011).
     experiment          Plan, submit, follow and fetch one Slurm run of an experiment file.
-    patches             Check annotation patches (edits to a scene's boxes).
+    patches             Start, check and apply annotation patches (edits to a scene's boxes).
     remote              Manage remote coperceive serve sessions on Slurm clusters.
     repro               Export or check a reproducibility card for a run, or plan a capsule's job
                         again.
@@ -644,7 +644,8 @@ options:
 ```text
 usage: coperceive eval failures [-h] --root ROOT [--predictions PREDICTIONS] [--top TOP] [--json
        [JSON]] [--weights WEIGHTS] [--latency-run LATENCY_RUN] [--from-scores] [--group-by CAUSES]
-       [--list NAME] [--against RUN] run_id
+       [--list NAME] [--against RUN] [--distance-bins EDGES] [--visibility-bins EDGES] [--pose-bins
+       EDGES] [--timing-bins EDGES] run_id
 
 positional arguments:
   run_id
@@ -675,6 +676,16 @@ options:
                         RUN's for the same scene, time, agent and source. Both runs must have been
                         evaluated under one protocol. To see what adding an agent changed, pass
                         the run without it.
+  --distance-bins EDGES
+                        Edges of the distance buckets: metres from 0, ascending. Default: 0,30,50.
+                        Needs distance in --group-by.
+  --visibility-bins EDGES
+                        Edges of the occlusion buckets: fractions inside (0, 1). Default: 0.2,0.6.
+                        Needs occlusion in --group-by.
+  --pose-bins EDGES  Edges of the pose_disagreement buckets: metres from 0, ascending. Default:
+                        0,0.1,1. Needs pose_disagreement in --group-by.
+  --timing-bins EDGES  Edges of the timing_gap buckets: milliseconds from 0, ascending. Default:
+                        0,1,50. Needs timing_gap in --group-by.
 ```
 
 ## `coperceive eval contribution`
@@ -825,11 +836,12 @@ usage: coperceive model run [-h] [--manifest MANIFEST] --scenes SCENES --out OUT
        RAW_ROOT] [--media-root MEDIA_ROOT] [--artifacts ARTIFACTS] [--no-auto-dependencies]
        [--option K=V] [--protocol {default,legacy}] [--evaluate] [--eval-config PATH] [--eval-preset
        ID] [--plugin-python PATH] [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT]
-       [--no-cache] [--hash-inputs] [--work WORK] [--force] [--perturb PERTURB] [--capture-features]
-       [--capture-max-bytes BYTES] [--staging-seconds STAGING_SECONDS] [--slurm] [--submit]
-       [--slurm-python SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES]
-       [--slurm-constraint SLURM_CONSTRAINT] [--slurm-logs SLURM_LOGS] [--slurm-results
-       SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] [plugin]
+       [--no-cache] [--hash-inputs] [--work WORK] [--force] [--perturb PERTURB] [--repair NAME]
+       [--repair-option K=V] [--capture-features] [--capture-max-bytes BYTES] [--staging-seconds
+       STAGING_SECONDS] [--slurm] [--submit] [--slurm-python SLURM_PYTHON] [--slurm-partition
+       SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint SLURM_CONSTRAINT]
+       [--slurm-logs SLURM_LOGS] [--slurm-results SLURM_RESULTS] [--slurm-scratch-template
+       SLURM_SCRATCH_TEMPLATE] [plugin]
 
 positional arguments:
   plugin                Plugin name (entry point).
@@ -880,6 +892,12 @@ options:
                         or one JSON object (needed for per-agent faults; see the Perturbations
                         page of the docs). Refused for a model whose manifest says that it reads
                         nothing from the frames.
+  --repair NAME  Correct the faulted poses with a repair method before the model sees them;
+                        a run without a fault spec refuses it. Built in: bev-grid-search
+                        (Coperceive's own LiDAR grid search). A method from an installed package
+                        runs inside coperceive: name only one you trust. Diagnostics go to
+                        perturbed/<scene>/repair.json in the run.
+  --repair-option K=V  An option of the repair method; repeatable. Needs --repair.
   --capture-features  Also save feature maps: per frame, one reduced bird's-eye-view map per
                         agent before fusion and one of the fused features, under
                         <run>/<scene>/features/. Off by default; only for a plugin and model that
@@ -1242,18 +1260,67 @@ options:
 ## `coperceive patches`
 
 ```text
-usage: coperceive patches [-h] {check} ...
+usage: coperceive patches [-h] {new,apply,check} ...
 
 An annotation patch is a JSON file of edits to the boxes of one scene. It is kept beside the
-scenes, in SCENES/annotation-patches/SCENE/. Checking a patch applies it in memory: nothing is
-written, and the scene and the raw dataset are never changed.
+scenes, in SCENES/annotation-patches/SCENE/. Checking a patch applies it in memory; applying it
+writes a corrected copy into a new folder. The scene and the raw dataset are never changed.
 
 positional arguments:
-  {check}
-    check     Check a patch file and, with --scenes, that it applies to its scene.
+  {new,apply,check}
+    new              Start an empty patch for a scene: one new file, never overwritten.
+    apply            Write a copy of a patch's scene with the patch applied, as a new prepared
+                     scene.
+    check            Check a patch file and, with --scenes, that it applies to its scene.
 
 options:
   -h, --help  show this help message and exit
+```
+
+## `coperceive patches new`
+
+```text
+usage: coperceive patches new [-h] --scenes SCENES [--patches DIR] scene_id patch_id
+
+Write an empty patch for the scene as it is now, to SCENES/annotation-
+patches/SCENE_ID/PATCH_ID.json, and print its path. The file is created only when no file of that
+name exists. Add entries to its log in an editor, then check it with `coperceive patches check`.
+
+positional arguments:
+  scene_id         The scene's id: the name of its directory in --scenes.
+  patch_id         The new patch's id and its file name without .json: 1 to 64 letters, digits,
+                   '.', '_' or '-', starting with a letter or digit.
+
+options:
+  -h, --help  show this help message and exit
+  --scenes SCENES  Directory of scene directories. The scene is the directory named by its scene
+                   id. The scene is only read; the patch is written to SCENES/annotation-
+                   patches/SCENE_ID/ unless --patches is given.
+  --patches DIR  Keep the patch in DIR/SCENE_ID/ instead of SCENES/annotation-patches/SCENE_ID/:
+                   for a scenes directory that is read-only or is a cache of a cluster's scenes (a
+                   patch kept in a cache is lost with it). DIR must lie outside every scene's
+                   directory and outside the raw dataset.
+```
+
+## `coperceive patches apply`
+
+```text
+usage: coperceive patches apply [-h] --scenes SCENES --out DIR patch
+
+Apply a patch to its scene and write the result into --out as a prepared scene: the scene's tables
+with the patched boxes, its points, and a COMPLETE.json that names the patch. Camera image paths
+are written as recorded; the image files are not copied. The scene and the patch are only read.
+
+positional arguments:
+  patch            Path to a patch file.
+
+options:
+  -h, --help  show this help message and exit
+  --scenes SCENES  Directory of scene directories. The scene is the directory named by its scene
+                   id. The scene is only read.
+  --out DIR  The directory to write the copy into: new or empty, and outside every scene's
+                   directory and outside the raw dataset. Name it after the scene id, inside a
+                   directory of its own, to open that directory as a scenes directory.
 ```
 
 ## `coperceive patches check`
@@ -1623,11 +1690,11 @@ usage: coperceive robustness sweep [-h] [--manifest MANIFEST] [--model MODEL] --
        [--scene-ids SCENE_IDS] --out OUT [--run-id RUN_ID] [--agents AGENTS] [--source SOURCE]
        [--raw-root RAW_ROOT] [--media-root MEDIA_ROOT] [--option K=V] [--plugin-python PATH]
        [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT] [--no-cache] [--hash-inputs]
-       [--work WORK] [--force] [--config [NAME=]FILE] [--preset ID] [--max-cells MAX_CELLS]
-       [--slurm] [--slurm-array] [--slurm-array-limit N] [--submit] [--slurm-python SLURM_PYTHON]
-       [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint
-       SLURM_CONSTRAINT] [--slurm-logs SLURM_LOGS] [--slurm-results SLURM_RESULTS]
-       [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition [plugin]
+       [--work WORK] [--force] [--config [NAME=]FILE] [--preset ID] [--repair NAME] [--repair-option
+       K=V] [--max-cells MAX_CELLS] [--slurm] [--slurm-array] [--slurm-array-limit N] [--submit]
+       [--slurm-python SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES]
+       [--slurm-constraint SLURM_CONSTRAINT] [--slurm-logs SLURM_LOGS] [--slurm-results
+       SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition [plugin]
 
 positional arguments:
   definition            Sweep definition: a YAML or JSON file path, or the YAML itself when it is
@@ -1664,6 +1731,12 @@ options:
                         and record its id and hash in sweep.json. `coperceive eval presets list`
                         prints the ids. Not together with --config: a preset locks every key of
                         the config.
+  --repair NAME  Correct the faulted poses with a repair method before the model sees them;
+                        a run without a fault spec refuses it. Built in: bev-grid-search
+                        (Coperceive's own LiDAR grid search). A method from an installed package
+                        runs inside coperceive: name only one you trust. Diagnostics go to
+                        perturbed/<scene>/repair.json in the run.
+  --repair-option K=V  An option of the repair method; repeatable. Needs --repair.
   --max-cells MAX_CELLS
                         Refuse a sweep with more runs than this; default 64.
   --slurm  Emit one sbatch per cell under <out>/.slurm/ and print each path; run
@@ -2150,10 +2223,10 @@ options:
 
 ```text
 usage: coperceive dataset [-h]
-       {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,download} ...
+       {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,app,download} ...
 
 positional arguments:
-  {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,download}
+  {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,app,download}
     catalog             Print dataset catalog as JSON.
     dry-run             Dry run dataset preset download.
     prepare             Prepare selected scenes into the cluster cache (CPU-only).
@@ -2165,6 +2238,8 @@ positional arguments:
     index               List every scene of a raw cluster dataset (metadata only).
     stats               Write the statistics of a folder of prepared scenes as JSON.
     diff                Compare statistics documents: tables and bin-by-bin differences.
+    app                 Print one answer for the dataset report of the app's Library as JSON (for
+                        the desktop app). To compare yourself, use `dataset diff`.
     download            Download and convert dataset preset.
 
 options:
@@ -2325,6 +2400,26 @@ options:
   -h, --help  show this help message and exit
   --html FILE  Write the HTML report to FILE.
   --json FILE  Write the comparison as JSON to FILE.
+```
+
+## `coperceive dataset app`
+
+```text
+usage: coperceive dataset app [-h] [--folder FOLDER] ROOT REQUEST
+
+list: the statistics documents of ROOT and of each folder directly in it, with their labels and
+totals, or what is wrong with them. report: the HTML report of the documents of the --folder names
+given, in that order (the first is the reference): the page `dataset diff --html` writes for them,
+or the reason there is none. Reads only the documents; writes nothing.
+
+positional arguments:
+  ROOT             The library folder.
+  REQUEST          list or report.
+
+options:
+  -h, --help  show this help message and exit
+  --folder FOLDER  A folder directly in ROOT that holds a statistics document, or . for ROOT
+                   itself, as `list` names it. Give it once per document of a report.
 ```
 
 ## `coperceive dataset download`

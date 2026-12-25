@@ -940,9 +940,252 @@ pub fn scene_search_run(
     }
 }
 
+/// The arguments, after the interpreter, of one request of the Library's dataset report
+/// (docs/guides/compare-datasets.md): `coperceive dataset app LIBRARY_ROOT list`, or with
+/// `folders` `... report --folder=NAME ...`, one argument per statistics document in the
+/// order chosen (the first is the reference). A name travels joined to its option with `=`,
+/// so a name that starts with `-` is still the option's value, and no shell reads it. The
+/// command only compares a name with the folders it lists; it never joins one into a path.
+pub fn dataset_report_args(
+    library_root: &str,
+    folders: Option<&[String]>,
+) -> Result<Vec<String>, String> {
+    if !Path::new(library_root).is_absolute() {
+        return Err(
+            "The library folder is not a full path, so its dataset statistics cannot be read. \
+             Choose the folder again with Change location in the Library."
+                .to_string(),
+        );
+    }
+    if folders.is_some_and(|names| names.iter().any(|name| name.contains('\0'))) {
+        return Err(
+            "A folder name holds a character that cannot be sent (a NUL). Choose the \
+             statistics documents again."
+                .to_string(),
+        );
+    }
+    let mut args: Vec<String> = ["-m", "coperceive.cli", "dataset", "app", library_root]
+        .iter()
+        .map(|part| part.to_string())
+        .collect();
+    match folders {
+        None => args.push("list".to_string()),
+        Some(names) => {
+            args.push("report".to_string());
+            args.extend(names.iter().map(|name| format!("--folder={name}")));
+        }
+    }
+    Ok(args)
+}
+
+/// The answer `coperceive dataset app` printed, as JSON. A command that failed, or printed
+/// something else, is an error that says what to do, with the last line of its error output.
+pub fn dataset_report_answer(
+    succeeded: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<serde_json::Value, String> {
+    let advice = "Try again. If it keeps happening, run `coperceive dataset app` on the library \
+                  folder in a terminal to see the full message.";
+    if !succeeded {
+        let text = String::from_utf8_lossy(stderr);
+        let last: String = text
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("no message")
+            .trim()
+            .trim_start_matches("coperceive dataset app: ")
+            .trim_end_matches('.')
+            .chars()
+            .take(300)
+            .collect();
+        return Err(format!("The dataset report stopped: {last}. {advice}"));
+    }
+    serde_json::from_slice(stdout).map_err(|error| {
+        format!("The dataset report printed no readable answer ({error}). {advice}")
+    })
+}
+
+/// The longest the app waits for one answer of `coperceive dataset app`. It reads only the
+/// statistics documents, so starting Python takes most of the time; a minute leaves room for
+/// a slow disk, and a folder that stopped answering frees the Library after a minute.
+pub const DATASET_REPORT_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Runs one prepared `coperceive dataset app` command (the interpreter and
+/// [`dataset_report_args`]) within `limit`, and reads its answer with [`dataset_report_answer`].
+pub fn dataset_report_run(
+    command: &mut std::process::Command,
+    limit: std::time::Duration,
+) -> Result<serde_json::Value, String> {
+    match run_with_time_limit(command, limit) {
+        Ok(output) => dataset_report_answer(output.success, &output.stdout, &output.stderr),
+        Err(LimitedRunError::Spawn(error)) => Err(format!(
+            "The dataset report could not start ({error}). Restart the app and try again."
+        )),
+        Err(LimitedRunError::Wait(error)) => Err(format!(
+            "The dataset report was stopped because the app could not wait for it ({error}). \
+             Try again; if it keeps happening, restart the app."
+        )),
+        Err(LimitedRunError::TimedOut) => {
+            let seconds = limit.as_secs();
+            let unit = if seconds == 1 { "second" } else { "seconds" };
+            Err(format!(
+                "The dataset report did not answer within {seconds} {unit}, so it was stopped. \
+                 The library folder may be on a disk or a network folder that is slow or not \
+                 answering: check that the folder opens, then try again."
+            ))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dataset_report_args_keep_each_folder_name_as_one_argument() {
+        let root = if cfg!(windows) {
+            r"C:\Users\a user\library $HOME"
+        } else {
+            "/data/a user/library $HOME"
+        };
+        let head = ["-m", "coperceive.cli", "dataset", "app", root];
+        let listed = dataset_report_args(root, None).unwrap();
+        assert_eq!(listed, [&head[..], &["list"]].concat());
+        let names: Vec<String> = [
+            ".",
+            "a set",
+            "it's \"quoted\"",
+            "$HOME",
+            "`date`",
+            "-x",
+            "--folder=y",
+            "données",
+            "a;b|c&d",
+        ]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+        let report = dataset_report_args(root, Some(&names)).unwrap();
+        assert_eq!(report[..5], head);
+        assert_eq!(report[5], "report");
+        let expected: Vec<String> = names
+            .iter()
+            .map(|name| format!("--folder={name}"))
+            .collect();
+        assert_eq!(report[6..], expected[..]);
+        assert_eq!(dataset_report_args(root, Some(&[])).unwrap().len(), 6);
+    }
+
+    #[test]
+    fn dataset_report_args_refuse_what_the_command_could_misread() {
+        for root in ["library", "-library", "", "./library"] {
+            let error = dataset_report_args(root, None).unwrap_err();
+            assert!(
+                error.starts_with("The library folder is not a full path"),
+                "{error}"
+            );
+        }
+        let root = if cfg!(windows) {
+            r"C:\library"
+        } else {
+            "/library"
+        };
+        let names = vec!["a".to_string(), "b\0c".to_string()];
+        let error = dataset_report_args(root, Some(&names)).unwrap_err();
+        assert!(error.contains("cannot be sent (a NUL)"), "{error}");
+    }
+
+    #[test]
+    fn dataset_report_answer_is_the_printed_json_or_an_error_with_advice() {
+        let printed: &[u8] = br#"{"documents": [{"folder": ".", "label": "a"}]}"#;
+        let answer = dataset_report_answer(true, printed, b"").unwrap();
+        assert_eq!(answer["documents"][0]["label"], "a");
+        let error = dataset_report_answer(true, b"not json", b"").unwrap_err();
+        assert!(
+            error.starts_with("The dataset report printed no readable answer ("),
+            "{error}"
+        );
+        assert!(
+            error.ends_with("in a terminal to see the full message."),
+            "{error}"
+        );
+        let refused = b"coperceive dataset app: The folder /x cannot be read (gone). Choose.\n";
+        let error = dataset_report_answer(false, printed, refused).unwrap_err();
+        assert!(
+            error.starts_with(
+                "The dataset report stopped: The folder /x cannot be read (gone). Choose. Try again."
+            ),
+            "{error}"
+        );
+        let silent = dataset_report_answer(false, b"", b"").unwrap_err();
+        assert!(
+            silent.starts_with("The dataset report stopped: no message. "),
+            "{silent}"
+        );
+        let long = "x".repeat(5000);
+        let capped = dataset_report_answer(false, b"", long.as_bytes()).unwrap_err();
+        assert!(capped.len() < 600, "{}", capped.len());
+    }
+
+    #[test]
+    fn the_dataset_report_command_checks_its_window_and_waits_with_a_limit() {
+        // The command lives in the app's binary, whose tests cargo does not run: its source is
+        // read here so that the window check and the bounded wait cannot be dropped unnoticed.
+        let main = include_str!("main.rs").replace("\r\n", "\n");
+        let start = main
+            .find("async fn library_dataset_report(")
+            .expect("the library_dataset_report command");
+        let body = &main[start..];
+        let body = &body[..body.find("\n}\n").expect("the end of the command")];
+        assert!(body.contains("window: tauri::WebviewWindow,"), "{body}");
+        let check = body.find("SCENE_SEARCH_WINDOW").expect("the window check");
+        let work = body.find("spawn_blocking").expect("the blocking work");
+        assert!(check < work, "the window is checked first: {body}");
+        assert!(body.contains("dataset_report_args("), "{body}");
+        assert!(body.contains("dataset_report_run("), "{body}");
+        assert!(body.contains("DATASET_REPORT_TIME_LIMIT"), "{body}");
+        assert!(!body.contains(".output()"), "an unbounded wait: {body}");
+        assert!(
+            main.contains("            library_dataset_report,\n"),
+            "not registered"
+        );
+    }
+
+    #[test]
+    fn dataset_report_run_says_so_when_the_command_cannot_start() {
+        let mut command =
+            crate::platform::console_command("/nonexistent/coperceive-no-such-program");
+        let limit = std::time::Duration::from_secs(10);
+        let error = dataset_report_run(&mut command, limit).unwrap_err();
+        assert!(
+            error.starts_with("The dataset report could not start ("),
+            "{error}"
+        );
+        assert!(error.contains("Restart the app"), "{error}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn dataset_report_run_reads_the_answer_and_keeps_its_limit() {
+        let limit = std::time::Duration::from_secs(60);
+        let mut command = crate::platform::console_command("/bin/sh");
+        command.args(["-c", "printf '%s' '{\"documents\": []}'"]);
+        let answer = dataset_report_run(&mut command, limit).unwrap();
+        assert_eq!(answer["documents"], serde_json::json!([]));
+
+        let mut command = crate::platform::console_command("/bin/sh");
+        command.args(["-c", "exec sleep 600"]);
+        let error =
+            dataset_report_run(&mut command, std::time::Duration::from_secs(1)).unwrap_err();
+        assert!(
+            error.starts_with(
+                "The dataset report did not answer within 1 second, so it was stopped."
+            ),
+            "{error}"
+        );
+    }
 
     #[test]
     fn scene_search_args_keep_any_query_as_one_argument() {
