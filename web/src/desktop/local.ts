@@ -715,6 +715,55 @@ export async function askSceneSearch(
   return (await res.json()) as SceneSearchAnswer;
 }
 
+export type SceneQueryTranslation = components["schemas"]["SceneQueryTranslation"];
+
+/**
+ * The optional plain-English part of the search box (docs/guides/search-scenes.md): the query
+ * the user's language model server writes for `sentence`. The desktop app runs
+ * `coperceive scenes translate`; a page served by `coperceive serve` asks that server's
+ * translate route. Both check the address where the request is sent and give the same
+ * document. The query comes back to be shown and edited; nothing is searched.
+ */
+export async function askQueryTranslation(
+  sentence: string,
+  endpoint: string,
+  model: string,
+): Promise<SceneQueryTranslation> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<SceneQueryTranslation>("library_query_translate", {
+      sentence,
+      endpoint,
+      model: model || null,
+    });
+  }
+  const token = typeof sessionStorage !== "undefined" ? sessionStorage.getItem("coperceive-token") || "" : "";
+  const headers: Record<string, string> = {
+    ...authHeaders(token),
+    "X-Coperceive-Request": "1",
+    "Content-Type": "application/json",
+  };
+  let res: Response;
+  try {
+    res = await fetch(`${apiBase()}/api/scene-search/translate`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sentence, endpoint, model }),
+    });
+  } catch {
+    throw new Error("The local server cannot be reached. Check that it is still running, then try again.");
+  }
+  if (!res.ok) {
+    const detail = await errorDetail(res);
+    throw new Error(
+      detail.startsWith("HTTP ")
+        ? `The local server did not answer the translation (${detail}). Try again; if it keeps happening, restart the server.`
+        : detail,
+    );
+  }
+  return (await res.json()) as SceneQueryTranslation;
+}
+
 /**
  * What the desktop shell hands over for a shared link (`coperceive://open?…`): the query of
  * the place a link names, or the bare fact that a link was refused.

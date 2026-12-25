@@ -688,6 +688,99 @@ pub fn scene_search_args(
     Ok(args)
 }
 
+/// The arguments, after the interpreter, of the optional plain-English part of the search
+/// box: `coperceive scenes translate --endpoint=URL [--model=NAME] --json -- SENTENCE`
+/// (docs/guides/search-scenes.md). The command asks the user's language model server on
+/// this computer for a query and prints it; nothing is searched.
+///
+/// Each value is joined to its option with `=` and the sentence comes after `--`, so a value
+/// that starts with `-` is never read as an option, and no shell reads any of them. The
+/// command checks that the address is exactly `http://127.0.0.1:PORT`, where it sends the
+/// request.
+pub fn query_translate_args(
+    endpoint: &str,
+    model: Option<&str>,
+    sentence: &str,
+) -> Result<Vec<String>, String> {
+    let model = model.unwrap_or("");
+    if [endpoint, model, sentence]
+        .iter()
+        .any(|value| value.contains('\0'))
+    {
+        return Err(
+            "The sentence, the model server address or the model name holds a character that \
+             cannot be sent (a NUL). Remove it and try again."
+                .to_string(),
+        );
+    }
+    let mut args: Vec<String> = ["-m", "coperceive.cli", "scenes", "translate"]
+        .iter()
+        .map(|part| part.to_string())
+        .collect();
+    args.push(format!("--endpoint={endpoint}"));
+    if !model.is_empty() {
+        args.push(format!("--model={model}"));
+    }
+    args.extend(["--json".to_string(), "--".to_string(), sentence.to_string()]);
+    Ok(args)
+}
+
+/// Runs one prepared `coperceive scenes translate` command (the interpreter and
+/// [`query_translate_args`]) within `limit`, and reads its answer with
+/// [`query_translate_answer`]. Each step of the command's exchange with the model server
+/// waits at most 60 seconds; the limit bounds the whole command.
+pub fn query_translate_run(
+    command: &mut std::process::Command,
+    limit: std::time::Duration,
+) -> Result<serde_json::Value, String> {
+    match run_with_time_limit(command, limit) {
+        Ok(output) => query_translate_answer(output.success, &output.stdout, &output.stderr),
+        Err(LimitedRunError::Spawn(error)) => Err(format!(
+            "The translation could not start ({error}). Restart the app and try again."
+        )),
+        Err(LimitedRunError::Wait(error)) => Err(format!(
+            "The translation was stopped because the app could not wait for it ({error}). Try \
+             again; if it keeps happening, restart the app."
+        )),
+        Err(LimitedRunError::TimedOut) => {
+            let seconds = limit.as_secs();
+            let unit = if seconds == 1 { "second" } else { "seconds" };
+            Err(format!(
+                "The translation did not finish within {seconds} {unit}, so it was stopped. \
+                 Check that the model server answers, or try a smaller model; you can always \
+                 write the query yourself."
+            ))
+        }
+    }
+}
+
+/// The answer `coperceive scenes translate --json` printed, as JSON. A command that failed,
+/// or printed something else, is an error about the translation that says what to do; the
+/// last line of its error output is kept.
+pub fn query_translate_answer(
+    succeeded: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<serde_json::Value, String> {
+    let advice = "Try again; if it keeps happening, run `coperceive scenes translate` in a \
+                  terminal to see the full message.";
+    if !succeeded {
+        let text = String::from_utf8_lossy(stderr);
+        let last: String = text
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("no message")
+            .trim()
+            .chars()
+            .take(300)
+            .collect();
+        return Err(format!("The translation stopped: {last}. {advice}"));
+    }
+    serde_json::from_slice(stdout)
+        .map_err(|error| format!("The translation printed no readable answer ({error}). {advice}"))
+}
+
 /// The answer the command printed, as JSON. A command that failed, or printed something
 /// else, is an error that says what to do; the last line of its error output is kept.
 pub fn scene_search_answer(
@@ -913,6 +1006,138 @@ mod tests {
         }
         let error = scene_search_args(root, "search", Some("agents >= 3\0")).unwrap_err();
         assert!(error.contains("cannot be sent"), "{error}");
+    }
+
+    #[test]
+    fn query_translate_args_keep_every_value_as_one_argument() {
+        let expected = |values: &[&str]| -> Vec<String> {
+            ["-m", "coperceive.cli", "scenes", "translate"]
+                .iter()
+                .chain(values.iter())
+                .map(|part| part.to_string())
+                .collect()
+        };
+        let endpoint = "http://127.0.0.1:8080";
+        for sentence in [
+            "scenes with three agents",
+            "-3 cars --json",
+            "--endpoint=http://model.example.edu:80",
+            r#"say "two" $HOME `id` $(id); rm -rf x"#,
+            "Stra\u{df}e \u{65e5}\u{672c}",
+            "",
+        ] {
+            assert_eq!(
+                query_translate_args(endpoint, Some("a-model:7b"), sentence).unwrap(),
+                expected(&[
+                    "--endpoint=http://127.0.0.1:8080",
+                    "--model=a-model:7b",
+                    "--json",
+                    "--",
+                    sentence,
+                ]),
+                "{sentence}"
+            );
+        }
+        // Without a model name there is no --model. The address is the command's to check,
+        // and a value that starts with "-" stays joined to its option.
+        for model in [None, Some("")] {
+            assert_eq!(
+                query_translate_args("-h", model, "x").unwrap(),
+                expected(&["--endpoint=-h", "--json", "--", "x"])
+            );
+        }
+        assert_eq!(
+            query_translate_args(endpoint, Some("--json"), "x").unwrap()[5],
+            "--model=--json"
+        );
+    }
+
+    #[test]
+    fn query_translate_args_refuse_a_nul() {
+        let endpoint = "http://127.0.0.1:8080";
+        for (address, model, sentence) in [
+            ("http://127.0.0.1:8080\0", None, "x"),
+            (endpoint, Some("model\0"), "x"),
+            (endpoint, None, "three\0agents"),
+        ] {
+            let error = query_translate_args(address, model, sentence).unwrap_err();
+            assert!(error.contains("cannot be sent (a NUL)"), "{error}");
+        }
+    }
+
+    #[test]
+    fn query_translate_run_reads_the_answer_and_says_what_stopped_it() {
+        let mut command =
+            crate::platform::console_command("/nonexistent/coperceive-no-such-program");
+        let limit = std::time::Duration::from_secs(10);
+        let error = query_translate_run(&mut command, limit).unwrap_err();
+        assert!(
+            error.starts_with("The translation could not start ("),
+            "{error}"
+        );
+        assert!(error.ends_with("Restart the app and try again."), "{error}");
+        if cfg!(unix) {
+            let mut command = crate::platform::console_command("/bin/sh");
+            command.args(["-c", "printf '%s' '{\"query\": \"agents >= 3\"}'"]);
+            let answer = query_translate_run(&mut command, limit).unwrap();
+            assert_eq!(answer["query"], "agents >= 3");
+
+            // A command that failed, or printed no JSON, is said as a translation, with the
+            // translate command to run in a terminal.
+            let advice = "Try again; if it keeps happening, run `coperceive scenes translate` \
+                          in a terminal to see the full message.";
+            let mut command = crate::platform::console_command("/bin/sh");
+            command.args(["-c", "echo boom >&2; exit 1"]);
+            let error = query_translate_run(&mut command, limit).unwrap_err();
+            assert_eq!(error, format!("The translation stopped: boom. {advice}"));
+            let mut command = crate::platform::console_command("/bin/sh");
+            command.args(["-c", "printf 'not json'"]);
+            let error = query_translate_run(&mut command, limit).unwrap_err();
+            assert!(
+                error.starts_with("The translation printed no readable answer ("),
+                "{error}"
+            );
+            assert!(error.ends_with(advice), "{error}");
+            assert!(!error.contains("scenes search"), "{error}");
+
+            let mut command = crate::platform::console_command("/bin/sh");
+            command.args(["-c", "exec sleep 600"]);
+            let started = std::time::Instant::now();
+            let limit = std::time::Duration::from_secs(1);
+            let error = query_translate_run(&mut command, limit).unwrap_err();
+            assert!(
+                error.starts_with("The translation did not finish within 1 second, so it was"),
+                "{error}"
+            );
+            assert!(error.ends_with("write the query yourself."), "{error}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        }
+    }
+
+    #[test]
+    fn the_query_translate_command_checks_its_window_and_waits_with_a_limit() {
+        // As for library_scene_search: the command is in the app's binary, so its source is
+        // read here. It answers the main window only and never waits without a limit.
+        let main = include_str!("main.rs").replace("\r\n", "\n");
+        let start = main
+            .find("async fn library_query_translate(")
+            .expect("the library_query_translate command");
+        let body = &main[start..];
+        let body = &body[..body.find("\n}\n").expect("the end of the command")];
+        assert!(body.contains("window: tauri::WebviewWindow,"), "{body}");
+        let check = body
+            .find("scene_search_caller(window.label())?;")
+            .expect("the window check");
+        let work = body.find("spawn_blocking").expect("the blocking work");
+        assert!(check < work, "the window is checked first: {body}");
+        assert!(body.contains("query_translate_args("), "{body}");
+        assert!(body.contains("query_translate_run("), "{body}");
+        assert!(body.contains("SCENE_SEARCH_TIME_LIMIT"), "{body}");
+        assert!(!body.contains(".output()"), "an unbounded wait: {body}");
+        assert!(
+            main.contains("            library_query_translate,\n"),
+            "the command is registered"
+        );
     }
 
     #[test]

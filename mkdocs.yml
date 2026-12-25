@@ -110,6 +110,7 @@ nav:
       - Paper export: spec/paper-export.md
       - Perturbations: spec/perturbations.md
       - Model plugin: spec/model-plugin.md
+      - Feature capture: spec/feature-capture.md
       - JSON schemas: reference/schemas.md
       - CLI: reference/cli.md
   - Notes:

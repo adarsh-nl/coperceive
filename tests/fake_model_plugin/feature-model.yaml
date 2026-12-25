@@ -1,0 +1,30 @@
+# The feature-capture fixture: one model whose worker (feature_worker.py) writes feature
+# files with the OpenCOOD plugin's own capture session over a torch-free stand-in model.
+# Tests only. The existing fake manifest (model.yaml) is unchanged.
+spec_version: 1
+name: fake
+version: "0.0.1"
+licence:
+  notice: "fixture, no licence"
+environment:
+  current: true
+models:
+  capturing:
+    description: one car ahead of the first agent, and feature files when asked (tests only)
+    inputs:
+      modalities: [camera]
+      frames: single
+    outputs:
+      categories: [car]
+      score_note: constant 0.9
+      sources:
+        single: fake-features
+    resources:
+      gpu: false
+      cpus: 1
+      memory_gb: 1
+      seconds_per_sample: 0.01
+    options:
+      misbehave: {type: str, default: "", description: a fault to inject (tests only)}
+commands:
+  batch: ["{python}", "{plugin_dir}/feature_worker.py", "--model", "{model}"]

@@ -54,7 +54,7 @@ is excluded from the MkDocs build, `mkdocs.yml:40`). Each item has its own desig
 | A5 | grid model, 64-cell cap, per-cell scripts; arrays only for prepare jobs | grid on experiments, array job in CLI and app, task status, matrix | 3 |
 | A6 | seeded latency, loss, pose noise, dropout on inputs | spec v2: per agent, offsets, calibration drift, sensor dropout; plugin delay, ego rule | 3 |
 | A7 | `--manifest`, `--plugin-python`, registered pipelines, strict weights | register URL and commit, safe clone, plugin package seam, dialog | 3 |
-| A8 | artefact list in the protocol (the parent does not use it yet) | forward hooks in the plugin, capped format, run-linked storage, routes, overlay | 3 |
+| A8 | artefact list in the protocol, used by feature capture from A8a on | forward hooks in the plugin, capped format, run-linked storage, routes, overlay | 3 |
 | A9 | `--agents` can drop an agent, unrecorded | one run per dropped or perturbed agent, box deltas, per-agent metrics, information measure | 2 to 3 |
 | A10 | nothing measures feature bytes | measured bytes per frame, existing checkpoint pairs, own quantisation hook (new) | 1 to 2 |
 | B1 | fault spec, CLI sweep, one text line in the viewer | studio panel, server-applied preview, cluster recompute, to-sweep, repair hook | 4 |

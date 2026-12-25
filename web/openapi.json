@@ -1418,6 +1418,45 @@
         }
       }
     },
+    "/api/scene-search/translate": {
+      "post": {
+        "summary": "Scene Query Translate",
+        "description": "The optional plain-English part of the search box: the query a language model\non this server's computer writes for a sentence. The query is returned to be shown\nand edited; nothing is searched. Answered only by a server without a token, which\n``coperceive serve`` runs on a loopback address only, so the model server it asks is on the\ncomputer that runs ``coperceive serve``.",
+        "operationId": "scene_query_translate_api_scene_search_translate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SceneQueryTranslateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SceneQueryTranslation"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/files": {
       "get": {
         "summary": "Files",
@@ -4408,6 +4447,74 @@
         ],
         "title": "SceneQueryError",
         "description": "A mistake in the query. ``position`` is the 0-based offset of the problem and\n``pointer`` the query with a caret under it, as the command prints it."
+      },
+      "SceneQueryTranslateRequest": {
+        "properties": {
+          "sentence": {
+            "type": "string",
+            "title": "Sentence"
+          },
+          "endpoint": {
+            "type": "string",
+            "title": "Endpoint"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "sentence",
+          "endpoint"
+        ],
+        "title": "SceneQueryTranslateRequest",
+        "description": "A sentence in plain English for the language model server at ``endpoint``, which\nmust be exactly ``http://127.0.0.1:PORT``; ``model`` is its model name, when it needs\none. Only the sentence and the description of the query language are sent."
+      },
+      "SceneQueryTranslation": {
+        "properties": {
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Query"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SceneQueryError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          }
+        },
+        "type": "object",
+        "required": [
+          "query",
+          "error",
+          "problem"
+        ],
+        "title": "SceneQueryTranslation",
+        "description": "What ``coperceive scenes translate --json`` prints: ``query`` the model's query,\nwhich is never run; ``error`` the mistake the parser finds in it; ``problem`` why there\nis no query."
       },
       "SceneSearchAnswer": {
         "properties": {
