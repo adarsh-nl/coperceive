@@ -1358,16 +1358,17 @@ options:
 ## `coperceive repro`
 
 ```text
-usage: coperceive repro [-h] {export,check,rerun,capture-env} ...
+usage: coperceive repro [-h] {export,check,rerun,capture-env,leaderboard} ...
 
 positional arguments:
-  {export,check,rerun,capture-env}
+  {export,check,rerun,capture-env,leaderboard}
     export              Write a repro card for one local evaluation or one saved server-profile
                         run.
     check               Validate a repro card: schema, secrets, and the predictions hash when
                         asked.
     rerun               Plan the cluster job of a capsule again, and submit it only with --submit.
     capture-env         Write environment.json for this process (python, packages, GPU summary).
+    leaderboard         Prepare and check capsules for the leaderboard, and write its board.json.
 
 options:
   -h, --help  show this help message and exit
@@ -1473,6 +1474,63 @@ usage: coperceive repro capture-env [-h] --out OUT
 options:
   -h, --help  show this help message and exit
   --out OUT  Path of environment.json.
+```
+
+## `coperceive repro leaderboard`
+
+```text
+usage: coperceive repro leaderboard [-h] {prepare,check,build} ...
+
+positional arguments:
+  {prepare,check,build}
+    prepare             Write the leaderboard form of a capsule: no job, scheduler request,
+                        module, path or job number of your site, and no scene names (their count
+                        and hash stay).
+    check               Check one leaderboard capsule, or a leaderboard folder: every file in its
+                        capsules folder, and that its board.json is the one build writes.
+    build               Check every capsule of a leaderboard folder and write FOLDER/board.json,
+                        which the site build renders.
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `coperceive repro leaderboard prepare`
+
+```text
+usage: coperceive repro leaderboard prepare [-h] --out OUT capsule
+
+positional arguments:
+  capsule     A capsule written by repro export --capsule.
+
+options:
+  -h, --help  show this help message and exit
+  --out OUT  Where to write: a folder (made when missing) gets FOLDER/<id>.json; a name that ends
+              in .json is the file itself.
+```
+
+## `coperceive repro leaderboard check`
+
+```text
+usage: coperceive repro leaderboard check [-h] path
+
+positional arguments:
+  path        A leaderboard capsule, or a leaderboard folder.
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `coperceive repro leaderboard build`
+
+```text
+usage: coperceive repro leaderboard build [-h] folder
+
+positional arguments:
+  folder      The leaderboard folder (site/leaderboard).
+
+options:
+  -h, --help  show this help message and exit
 ```
 
 ## `coperceive robustness`

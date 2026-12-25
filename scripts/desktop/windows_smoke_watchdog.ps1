@@ -159,6 +159,10 @@ try {
     exit 12
 }
 
+# Precompile [SmokeWindows] before waiting so firing never spends its 15 s
+# foreground-window collector budget inside the C# compiler.
+$windowsHelperAssembly = Initialize-SmokeWindowsHelper
+
 # The step limit is counted on a stopwatch from here, not read off the wall clock.
 $stepSeconds = ((ConvertTo-WatchdogTime $StepDeadlineUtc) - [DateTime]::UtcNow).TotalSeconds
 $stepWatch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -235,7 +239,7 @@ try {
     }
     Add-WatchdogText ("===== PROCESS TREE (pid, name; $treeSource) =====" + [Environment]::NewLine + (Redact-SmokeText $treeText))
 
-    $windowScript = Get-SmokeCollectorScript -Kind "Windows"
+    $windowScript = Get-SmokeCollectorScript -Kind "Windows" -HelperAssemblyPath $windowsHelperAssembly
     Add-SmokeEvidenceSection -Target $evidenceFile -Title "FOREGROUND WINDOW AND HUNG-WINDOW FLAGS" -ScriptText $windowScript -Deadline $dumpDeadline -CollectorSeconds 15
 
     $shotText = "<not collected: the time allowed for evidence was used up>"

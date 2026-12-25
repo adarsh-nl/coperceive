@@ -32,6 +32,36 @@ if (-not (Get-Command Invoke-RestMethod).Parameters.ContainsKey("OperationTimeou
     throw "Invoke-RestMethod has no -OperationTimeoutSeconds on this PowerShell ($($PSVersionTable.PSVersion))"
 }
 
+# Measure cold Add-Type C# compilation vs loading the precompiled [SmokeWindows] assembly
+# in a child process (W1), and warm the shared helper before launching stand-ins.
+$timingDir = Join-Path ([IO.Path]::GetTempPath()) ("coperceive-helper-timing-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $timingDir -Force | Out-Null
+try {
+    $compileWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $coldDll = Initialize-SmokeWindowsHelper -CacheDir $timingDir
+    $compileWatch.Stop()
+    if (-not $coldDll -or -not (Test-Path -LiteralPath $coldDll -PathType Leaf)) {
+        throw "Initialize-SmokeWindowsHelper failed to produce a precompiled DLL"
+    }
+    $timedScript = Get-SmokeCollectorScript -Kind "Windows" -HelperAssemblyPath $coldDll
+    if ($timedScript -notmatch 'Add-Type -Path ') {
+        throw "Get-SmokeCollectorScript -Kind Windows did not load the precompiled DLL via Add-Type -Path"
+    }
+    if ($timedScript -match 'Add-Type -TypeDefinition ') {
+        throw "Get-SmokeCollectorScript -Kind Windows unexpectedly fell back to Add-Type -TypeDefinition"
+    }
+    $loadWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $loadRun = Invoke-SmokeBounded -Name "precompiled SmokeWindows check" -ScriptText $timedScript -TimeoutSeconds 15
+    $loadWatch.Stop()
+    if ($loadRun.Problem -or -not $loadRun.Output.Contains("foreground window: hwnd=")) {
+        throw "precompiled SmokeWindows collector failed: problem=$($loadRun.Problem) output=$($loadRun.Output)"
+    }
+    Write-Host "SMOKE_WINDOWS_HELPER_TIMING: compile_ms=$([math]::Round($compileWatch.Elapsed.TotalMilliseconds, 1)) load_and_collect_ms=$([math]::Round($loadWatch.Elapsed.TotalMilliseconds, 1))"
+} finally {
+    Remove-Item -LiteralPath $timingDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+$null = Initialize-SmokeWindowsHelper
+
 $outDir = if ($env:RUNNER_TEMP) { Join-Path $env:RUNNER_TEMP "windows-smoke-evidence" } else { Join-Path ([IO.Path]::GetTempPath()) "windows-smoke-evidence" }
 $testTemp = Join-Path ([IO.Path]::GetTempPath()) ("coperceive-failfast-selftest-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $testTemp -Force | Out-Null

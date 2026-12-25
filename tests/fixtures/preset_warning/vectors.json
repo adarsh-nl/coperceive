@@ -1,0 +1,312 @@
+{
+  "about": "The compare warning for two runs whose evaluation presets differ: the wording of coperceive eval compare (coperceive/evaluation/report.py, preset_warning) and of the viewer's compare menu (web/src/viewer/presetWarning.ts). tests/test_preset_warning_vectors.py and web/src/viewer/presetWarning.test.ts both read this file. a_presets and b_presets are the presets the scenes of each run record, in scene order (null: none); difference and message are null when there is no warning. Hashes are made up.",
+  "cases": [
+    {
+      "name": "the same preset on both runs",
+      "a": "det-a",
+      "a_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "b": "det-b",
+      "b_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "difference": null,
+      "message": null
+    },
+    {
+      "name": "no preset on either run",
+      "a": "det-a",
+      "a_presets": [
+        null
+      ],
+      "b": "det-b",
+      "b_presets": [
+        null
+      ],
+      "difference": null,
+      "message": null
+    },
+    {
+      "name": "two preset ids",
+      "a": "det-a",
+      "a_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "b": "det-b",
+      "b_presets": [
+        {
+          "id": "preset-two-v2",
+          "sha256": "fedcba9876540000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "difference": "id",
+      "message": "warning: runs 'det-a' and 'det-b' were scored under different evaluation presets (det-a: preset-one-v1 sha256 0123456789ab; det-b: preset-two-v2 sha256 fedcba987654); the differences below include the effect of that. To compare like with like, run `coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    },
+    {
+      "name": "one id under two hashes",
+      "a": "det-a",
+      "a_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "b": "det-b",
+      "b_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789ffdddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      ],
+      "difference": "sha256",
+      "message": "warning: runs 'det-a' and 'det-b' record the same evaluation preset id with different hashes, so the locked content of the preset differs between them (det-a: preset-one-v1 sha256 0123456789ab; det-b: preset-one-v1 sha256 0123456789ff); the differences below include the effect of that. To compare like with like, run `coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    },
+    {
+      "name": "only run A records a preset",
+      "a": "det-a",
+      "a_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "b": "det-b",
+      "b_presets": [
+        null
+      ],
+      "difference": "missing",
+      "message": "warning: runs 'det-a' and 'det-b' do not both record an evaluation preset (det-a: preset-one-v1 sha256 0123456789ab; det-b: no evaluation preset); the differences below include the effect of that. To compare like with like, run `coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    },
+    {
+      "name": "only run B records a preset",
+      "a": "det-a",
+      "a_presets": [
+        null
+      ],
+      "b": "det-b",
+      "b_presets": [
+        {
+          "id": "preset-two-v2",
+          "sha256": "fedcba9876540000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "difference": "missing",
+      "message": "warning: runs 'det-a' and 'det-b' do not both record an evaluation preset (det-a: no evaluation preset; det-b: preset-two-v2 sha256 fedcba987654); the differences below include the effect of that. To compare like with like, run `coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    },
+    {
+      "name": "run A's scenes name two presets",
+      "a": "det-a",
+      "a_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        {
+          "id": "preset-two-v2",
+          "sha256": "fedcba9876540000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "b": "det-b",
+      "b_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "difference": "mixed",
+      "message": "warning: runs 'det-a' and 'det-b' were not each scored under one evaluation preset (det-a: preset-one-v1 sha256 0123456789ab, preset-two-v2 sha256 fedcba987654; det-b: preset-one-v1 sha256 0123456789ab); the differences below include the effect of that. To compare like with like, run `coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    },
+    {
+      "name": "run B's scenes name a preset and none",
+      "a": "det-a",
+      "a_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "b": "det-b",
+      "b_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        null
+      ],
+      "difference": "mixed",
+      "message": "warning: runs 'det-a' and 'det-b' were not each scored under one evaluation preset (det-a: preset-one-v1 sha256 0123456789ab; det-b: preset-one-v1 sha256 0123456789ab, no evaluation preset); the differences below include the effect of that. To compare like with like, run `coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    },
+    {
+      "name": "both runs mixed the same way",
+      "a": "det-a",
+      "a_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        null
+      ],
+      "b": "det-b",
+      "b_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        null
+      ],
+      "difference": "mixed",
+      "message": "warning: runs 'det-a' and 'det-b' were not each scored under one evaluation preset (det-a: preset-one-v1 sha256 0123456789ab, no evaluation preset; det-b: preset-one-v1 sha256 0123456789ab, no evaluation preset); the differences below include the effect of that. To compare like with like, run `coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    },
+    {
+      "name": "a run with no scenes",
+      "a": "det-a",
+      "a_presets": [],
+      "b": "det-b",
+      "b_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "difference": "mixed",
+      "message": "warning: runs 'det-a' and 'det-b' were not each scored under one evaluation preset (det-a: ; det-b: preset-one-v1 sha256 0123456789ab); the differences below include the effect of that. To compare like with like, run `coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    },
+    {
+      "name": "a run id with a single quote",
+      "a": "it's-a",
+      "a_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "b": "plain",
+      "b_presets": [
+        {
+          "id": "preset-two-v2",
+          "sha256": "fedcba9876540000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "difference": "id",
+      "message": "warning: runs \"it's-a\" and 'plain' were scored under different evaluation presets (it's-a: preset-one-v1 sha256 0123456789ab; plain: preset-two-v2 sha256 fedcba987654); the differences below include the effect of that. To compare like with like, run `coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    },
+    {
+      "name": "a run id with both quotes",
+      "a": "a'b\"c",
+      "a_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "b": "plain",
+      "b_presets": [
+        null
+      ],
+      "difference": "missing",
+      "message": "warning: runs 'a\\'b\"c' and 'plain' do not both record an evaluation preset (a'b\"c: preset-one-v1 sha256 0123456789ab; plain: no evaluation preset); the differences below include the effect of that. To compare like with like, run `coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    },
+    {
+      "name": "a run id with a backslash",
+      "a": "back\\slash",
+      "a_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "b": "plain",
+      "b_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789ffdddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      ],
+      "difference": "sha256",
+      "message": "warning: runs 'back\\\\slash' and 'plain' record the same evaluation preset id with different hashes, so the locked content of the preset differs between them (back\\slash: preset-one-v1 sha256 0123456789ab; plain: preset-one-v1 sha256 0123456789ff); the differences below include the effect of that. To compare like with like, run `coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    },
+    {
+      "name": "shell characters and a leading dash",
+      "a": "-run $HOME `id`",
+      "a_presets": [
+        {
+          "id": "preset-two-v2",
+          "sha256": "fedcba9876540000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "b": "plain",
+      "b_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "difference": "id",
+      "message": "warning: runs '-run $HOME `id`' and 'plain' were scored under different evaluation presets (-run $HOME `id`: preset-two-v2 sha256 fedcba987654; plain: preset-one-v1 sha256 0123456789ab); the differences below include the effect of that. To compare like with like, run `coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    },
+    {
+      "name": "non-ASCII letters stay as they are",
+      "a": "über-läufer",
+      "a_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "b": "naïve",
+      "b_presets": [
+        {
+          "id": "preset-two-v2",
+          "sha256": "fedcba9876540000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "difference": "id",
+      "message": "warning: runs 'über-läufer' and 'naïve' were scored under different evaluation presets (über-läufer: preset-one-v1 sha256 0123456789ab; naïve: preset-two-v2 sha256 fedcba987654); the differences below include the effect of that. To compare like with like, run `coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    },
+    {
+      "name": "a no-break space and a line separator are escaped",
+      "a": "run a",
+      "a_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "b": "run b",
+      "b_presets": [
+        {
+          "id": "preset-two-v2",
+          "sha256": "fedcba9876540000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "difference": "id",
+      "message": "warning: runs 'run\\xa0a' and 'run\\u2028b' were scored under different evaluation presets (run a: preset-one-v1 sha256 0123456789ab; run b: preset-two-v2 sha256 fedcba987654); the differences below include the effect of that. To compare like with like, run `coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    },
+    {
+      "name": "an emoji stays, a soft hyphen is escaped",
+      "a": "run-🚗",
+      "a_presets": [
+        {
+          "id": "preset-one-v1",
+          "sha256": "0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "b": "soft­hyphen",
+      "b_presets": [
+        null
+      ],
+      "difference": "missing",
+      "message": "warning: runs 'run-🚗' and 'soft\\xadhyphen' do not both record an evaluation preset (run-🚗: preset-one-v1 sha256 0123456789ab; soft­hyphen: no evaluation preset); the differences below include the effect of that. To compare like with like, run `coperceive eval run --preset <id>` again on both runs with one evaluation preset"
+    }
+  ]
+}

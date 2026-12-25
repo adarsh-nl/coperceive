@@ -5,6 +5,11 @@ import { readFileSync } from "node:fs";
 import {
   scoringSummary,
   type EvaluationRecord,
+  chosenEvalPreset,
+  evalPresetFitsProtocol,
+  evalPresetLabel,
+  evalPresetOptionLabel,
+  type EvalPresetChoice,
   pluginPythonLabel,
   pluginPythonProblem,
   collectValues,
@@ -685,4 +690,61 @@ test("a plugin interpreter must be a full path on one line, as model run --plugi
   }
   assert.equal(pluginPythonLabel(""), "From the model's manifest (environment)");
   assert.equal(pluginPythonLabel("/opt/envs/a/bin/python"), "/opt/envs/a/bin/python");
+});
+
+const preset = (over: Partial<EvalPresetChoice> = {}): EvalPresetChoice => ({
+  id: "own-rules-v1",
+  title: "Own rules",
+  summary: "",
+  sha256: "1".repeat(64),
+  approximates: null,
+  ranking_scope: "per_frame",
+  gt_scope: "connected_union",
+  ...over,
+});
+
+test("an evaluation preset is sent only when the cluster listed it, the run is scored and the protocol allows it", () => {
+  const own = preset();
+  const older = preset({ id: "older-rules-v2", ranking_scope: "pooled", gt_scope: "ego_only", approximates: "X" });
+  const offered = [own, older];
+  // The default protocol passes no --protocol, so every preset can score the run.
+  assert.equal(evalPresetFitsProtocol(own, "default"), true);
+  assert.equal(evalPresetFitsProtocol(older, "default"), true);
+  // `--protocol legacy` means pooled + ego-only: eval run refuses any other preset.
+  assert.equal(evalPresetFitsProtocol(own, "legacy"), false);
+  assert.equal(evalPresetFitsProtocol(older, "legacy"), true);
+  assert.equal(evalPresetFitsProtocol(preset({ ranking_scope: "pooled" }), "legacy"), false);
+
+  const scored = { scored: true, protocol: "default" };
+  assert.equal(chosenEvalPreset("own-rules-v1", offered, scored), "own-rules-v1");
+  assert.equal(chosenEvalPreset("", offered, scored), "");
+  assert.equal(chosenEvalPreset("typed-by-hand-v1", offered, scored), "", "an id the cluster did not list");
+  assert.equal(chosenEvalPreset("own-rules-v1", [], scored), "", "nothing listed (an older coperceive)");
+  assert.equal(chosenEvalPreset("own-rules-v1", offered, { scored: false, protocol: "default" }), "");
+  assert.equal(chosenEvalPreset("own-rules-v1", offered, { scored: true, protocol: "legacy" }), "");
+  assert.equal(chosenEvalPreset("older-rules-v2", offered, { scored: true, protocol: "legacy" }), "older-rules-v2");
+
+  assert.equal(evalPresetOptionLabel(own), "own-rules-v1: Own rules");
+  assert.equal(evalPresetOptionLabel(older), "older-rules-v2: Own rules (an approximation)");
+  assert.equal(evalPresetLabel("own-rules-v1"), "own-rules-v1");
+  for (const none of ["", "  ", null, undefined]) {
+    assert.equal(evalPresetLabel(none), "None: scored under the AP protocol alone");
+  }
+});
+
+test("the job watch names the evaluation preset the record says the run was scored under", () => {
+  const named = record({ preset: { id: "own-rules-v1", sha256: "0123456789abcdef".repeat(4) } });
+  const ok = scoringSummary({ evaluate: true, state: "completed", exitCode: 0, record: named });
+  assert.ok(ok?.detail.includes("Evaluation preset: own-rules-v1 (sha256 0123456789ab)"), ok?.detail.join("\n"));
+  for (const without of [record(), record({ preset: null })]) {
+    const summary = scoringSummary({ evaluate: true, state: "completed", exitCode: 0, record: without });
+    assert.equal(summary?.detail.some((line) => line.startsWith("Evaluation preset")), false);
+  }
+  const failed = scoringSummary({
+    evaluate: true,
+    state: "failed",
+    exitCode: 5,
+    record: record({ status: "failed", error: "Refused.", preset: null }),
+  });
+  assert.equal(failed?.detail.some((line) => line.startsWith("Evaluation preset")), false);
 });
