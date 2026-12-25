@@ -774,6 +774,30 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
     )
     diff_parser.set_defaults(func=_dataset_diff)
 
+    report_parser = dataset_sub.add_parser(
+        "app",
+        help="Print one answer for the dataset report of the app's Library as JSON (for the "
+        "desktop app). To compare yourself, use `dataset diff`.",
+        description="list: the statistics documents of ROOT and of each folder directly in "
+        "it, with their labels and totals, or what is wrong with them. report: the HTML "
+        "report of the documents of the --folder names given, in that order (the first is "
+        "the reference): the page `dataset diff --html` writes for them, or the reason "
+        "there is none. Reads only the documents; writes nothing.",
+    )
+    report_parser.add_argument("root", metavar="ROOT", help="The library folder.")
+    report_parser.add_argument(
+        "request", choices=("list", "report"), metavar="REQUEST", help="list or report."
+    )
+    report_parser.add_argument(
+        "--folder",
+        action="append",
+        default=[],
+        metavar="FOLDER",
+        help="A folder directly in ROOT that holds a statistics document, or . for ROOT "
+        "itself, as `list` names it. Give it once per document of a report.",
+    )
+    report_parser.set_defaults(func=_dataset_app)
+
     job_parser = dataset_sub.add_parser("download", help="Download and convert dataset preset.")
     job_parser.add_argument("dataset", help="Dataset ID (e.g. griffin).")
     job_parser.add_argument("preset", help="Preset ID (e.g. dev, one-scene, full).")
@@ -1416,6 +1440,26 @@ def _dataset_diff(args: argparse.Namespace) -> None:
         raise SystemExit(1) from None
     differing = cast(list[str], diff["differing"])
     print(f"datasets {len(args.stats)} differing parts {len(differing)}")
+
+
+def _dataset_app(args: argparse.Namespace) -> None:
+    from coperceive.dataset_stats.app import answer
+    from coperceive.dataset_stats.spec import DatasetStatsError
+
+    if args.request == "list" and args.folder:
+        print(
+            "coperceive dataset app: list takes no --folder. Leave --folder out, or ask for a "
+            "report.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    try:
+        reply = answer(Path(args.root), args.request, args.folder)
+    except DatasetStatsError as exc:
+        print(f"coperceive dataset app: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    # ASCII only, so the answer reads the same whatever encoding the app's pipe has.
+    print(json.dumps(reply))
 
 
 def _same_file(first: Path, second: Path) -> bool:

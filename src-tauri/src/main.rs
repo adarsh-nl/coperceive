@@ -2364,6 +2364,43 @@ async fn library_scene_search(
     .map_err(|error| format!("Scene search failed: {error}"))?
 }
 
+/// One answer for the Library's dataset report: the statistics documents of the library
+/// folder and of each folder directly in it (`folders` absent), or the HTML report of the
+/// documents of `folders`, in that order. It is what `coperceive dataset app` prints, the same
+/// document the local server's dataset-stats routes return. Only the main window, which shows
+/// the Library, may call it, and one answer is waited for at most `DATASET_REPORT_TIME_LIMIT`.
+#[tauri::command]
+async fn library_dataset_report(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    folders: Option<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    if window.label() != coperceive_desktop::library::SCENE_SEARCH_WINDOW {
+        return Err(format!(
+            "The dataset report answers the Library in the main window only, and this call \
+             came from the window {:?}. Compare datasets from the Library in the main window.",
+            window.label()
+        ));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let persistent = state::load_state();
+        let library_root = persistent
+            .library_root
+            .unwrap_or_else(|| state::default_library_root().to_string_lossy().into_owned());
+        let args =
+            coperceive_desktop::library::dataset_report_args(&library_root, folders.as_deref())?;
+        let python = resolve_python_binary(&app);
+        let mut command = platform::python_command(&python);
+        command.args(&args);
+        coperceive_desktop::library::dataset_report_run(
+            &mut command,
+            coperceive_desktop::library::DATASET_REPORT_TIME_LIMIT,
+        )
+    })
+    .await
+    .map_err(|error| format!("The dataset report failed: {error}"))?
+}
+
 /// Install one town whose SHA-256 is pinned in ADR 0008.
 #[tauri::command]
 async fn install_carla_map(
@@ -5113,6 +5150,7 @@ fn main() {
             download_town_map,
             list_carla_maps,
             library_scene_search,
+            library_dataset_report,
             install_carla_map,
             remove_carla_map,
             library_thumbnail,

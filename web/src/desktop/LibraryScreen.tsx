@@ -4,6 +4,7 @@ import { useFocusTrap } from "./components/useFocusTrap";
 import type { LibrarySceneInfo, StorageStats } from "./types";
 import type { ViewLocation } from "../viewer/viewLocation";
 import PanelState from "./PanelState";
+import DatasetReport from "./DatasetReport";
 import SceneSearch from "./SceneSearch";
 import { PANEL_DEFINITIONS } from "./panelStates";
 import {
@@ -985,6 +986,8 @@ export default function LibraryScreen({
             onActivate={(scene) => onOpenScene(scene.path)}
           />
         ) : null}
+
+        {storage ? <DatasetReport key={storage.library_root} /> : null}
 
         <section className="c-add-more" aria-label="Add more scenes">
           <div className="c-inspector-label" style={{ padding: "0 0 10px" }}>

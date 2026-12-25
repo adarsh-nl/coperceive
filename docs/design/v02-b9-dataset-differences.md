@@ -1,8 +1,9 @@
 # B9: dataset differences report
 
 Design note for v0.2 item B9. Written against `release/v0.2.0` at `11c31a0` with the
-first part, and brought up to date with the second part against `b492a0c`. The item lands
-in three parts (see Parts); this note covers all three and says which part builds what.
+first part, brought up to date with the second part against `b492a0c` and with the third
+part against `7384023`. The item lands in three parts (see Parts); this note covers all
+three and says which part builds what.
 User documentation: [Compare datasets](../guides/compare-datasets.md).
 
 ## Why
@@ -131,11 +132,57 @@ at the place where the comparison begins to read statistics documents.
 | --- | --- | --- |
 | b9a (statistics) | `coperceive/dataset_stats/` (`spec`: the format and its checker; `compute`: reads the scenes), `coperceive dataset stats`, the schema, the validate helpers made public, the guide, tests | done |
 | b9a2 (comparison and HTML report) | `compare` and `report` in the same package, the plain title of each measure in `spec`, `coperceive dataset diff`, the comparison sections of the guide, tests | done (with the second update of this note) |
-| b9b (app view) | see below | later, after b9a2 |
+| b9b (app view) | `dataset_stats/app` (one answer for the list and the report), `coperceive dataset app`, the routes `GET /api/dataset-stats` and `POST /api/dataset-stats/report`, the Tauri command `library_dataset_report`, the Library's Compare datasets section, the guide's "In the app", tests | done (with the third update of this note) |
 
-- **b9b (app view):** a list of the statistics it has, the report in a
-  sandboxed frame without script permission, an export button, browser tests. Whether it
-  runs the CLI through a desktop command or a server route is decided there.
+## Part b9b: the report in the app
+
+**Desktop command or server route.** The desktop app starts its local server only with a
+viewer window, on the scene's folder; while the Library is shown no server reads the
+library folder (the scene-search note found the same). Options: (a) a server route only,
+which leaves the desktop Library, the product's main surface, without the report; (b) a
+Tauri command only, which leaves pages served by `coperceive serve` without it and puts the
+browser test outside CI, which runs served pages only; (c) both, answering with one
+function. Chosen: (c), the shape the Library's scene search already has. `answer(root,
+request, folders)` in `coperceive/dataset_stats/app.py` answers `list` and `report`; the
+routes return it, `coperceive dataset app ROOT list|report [--folder=NAME ...]` prints it
+(ASCII JSON), and the command `library_dataset_report` runs that on the library folder for
+the main window only and waits at most a minute. Tests hold route and command equal.
+
+- **Where documents are found.** In the folder itself and in each folder directly in it,
+  at the default place of `dataset stats`. The Library keeps one folder per dataset, so
+  this finds one document per dataset without a setting. Names the scene lists skip (a
+  leading dot, `.partial`) are skipped. `--out` files elsewhere are not found; the guide
+  says to compare those with `dataset diff`.
+- **A report names its documents by folder**, `.` for the folder itself, in the order the
+  user ticked them (the first is the reference). A name is only compared with the folders
+  listed and never joined into a path, so `../x` or `a/b` is "no statistics document there".
+- **One page.** The report is `render_html` of `compare_stats` over the checked documents,
+  so it is the page `dataset diff --html` writes for the same documents in the same order;
+  the export saves that string as UTF-8, so the file equals the command's (tests hold both).
+- **The frame** is an `iframe` with `srcdoc` and an empty `sandbox`: no script, form,
+  pop-up or top navigation, and an opaque origin, so neither the page nor the app reaches
+  the other. `srcdoc` rather than a blob address, because the desktop app's content
+  security policy allows frames from its own origin only. Escaping in the renderer, the
+  page's own policy and the sandbox are three separate walls.
+- **Section links in the frame.** A `srcdoc` page resolves a link such as `#s3` against
+  the address of the page that embeds it, so in the frame a click on a row of "Where they
+  differ most" would load the app's own address into the frame in place of the report. The
+  report's policy sets `base-uri 'none'`, so a `<base>` element cannot fix that. The frame
+  therefore gets a copy whose section links start with `about:srcdoc#`, the frame's own
+  address, and a click scrolls the frame (browser test). Only the frame's copy changes: the
+  answer and the export keep the page as `dataset diff --html` writes it, where `#s3` is
+  right. The renderer escapes every quote that comes from the data, so `href="#` occurs
+  only in the report's own links. The browser test runs in Chromium; the desktop app's
+  webviews are checked by hand, not in CI.
+- **Errors are data** for what a user can cause (fewer than two documents, a document that
+  fails its check, documents with other timing limits): the answer's `error` says what to
+  do. A folder that cannot be read is an error of the command or route.
+- **Nothing is asked until the section is opened**, so showing the Library does not start
+  Python. Changing the ticks takes the report away.
+
+Not in this part: computing statistics from the app (that would read every scene and, on a
+cluster, need a job with the confirmation dialog), and reports of cluster datasets viewed
+over SSH or of opened bundles (refused with a sentence).
 
 ## Risks
 

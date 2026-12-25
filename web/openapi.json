@@ -1262,6 +1262,64 @@
         }
       }
     },
+    "/api/dataset-stats": {
+      "get": {
+        "summary": "Dataset Stats List",
+        "description": "The statistics documents of the served folder and of each folder directly in it:\nwhat ``coperceive dataset app ROOT list`` prints. Changes nothing.",
+        "operationId": "dataset_stats_list_api_dataset_stats_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetStatsList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dataset-stats/report": {
+      "post": {
+        "summary": "Dataset Stats Report",
+        "description": "The report of the chosen documents, or why there is none: what ``coperceive\ndataset app ROOT report --folder=...`` prints. Reads the documents only.",
+        "operationId": "dataset_stats_report_api_dataset_stats_report_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DatasetReportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/files": {
       "get": {
         "summary": "Files",
@@ -2222,6 +2280,187 @@
           "kind"
         ],
         "title": "ClassRecord"
+      },
+      "DatasetReport": {
+        "properties": {
+          "folders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Folders"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Labels"
+          },
+          "differing": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Differing"
+          },
+          "html": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Html"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "folders",
+          "labels",
+          "differing",
+          "html",
+          "error"
+        ],
+        "title": "DatasetReport",
+        "description": "``html`` is the page ``coperceive dataset diff --html`` writes for these documents, or\nnull with ``error``: why there is no report and what to do."
+      },
+      "DatasetReportRequest": {
+        "properties": {
+          "folders": {
+            "items": {
+              "type": "string",
+              "maxLength": 255
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Folders"
+          }
+        },
+        "type": "object",
+        "required": [
+          "folders"
+        ],
+        "title": "DatasetReportRequest",
+        "description": "The folders of the documents to compare, as the list names them; the first is the\nreference."
+      },
+      "DatasetStatsEntry": {
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Folder"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "totals": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DatasetStatsTotals"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unreadable": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unreadable"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          }
+        },
+        "type": "object",
+        "required": [
+          "folder",
+          "label",
+          "totals",
+          "unreadable",
+          "problem"
+        ],
+        "title": "DatasetStatsEntry",
+        "description": "One statistics document. ``folder`` is ``.`` for the served folder itself. A document\nthat cannot be used has ``problem`` (what is wrong and what to do) and no label."
+      },
+      "DatasetStatsList": {
+        "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetStatsEntry"
+            },
+            "type": "array",
+            "title": "Documents"
+          }
+        },
+        "type": "object",
+        "required": [
+          "documents"
+        ],
+        "title": "DatasetStatsList"
+      },
+      "DatasetStatsTotals": {
+        "properties": {
+          "scenes": {
+            "type": "integer",
+            "title": "Scenes"
+          },
+          "samples": {
+            "type": "integer",
+            "title": "Samples"
+          },
+          "agents": {
+            "type": "integer",
+            "title": "Agents"
+          },
+          "boxes": {
+            "type": "integer",
+            "title": "Boxes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scenes",
+          "samples",
+          "agents",
+          "boxes"
+        ],
+        "title": "DatasetStatsTotals"
       },
       "DisagreementEntry": {
         "properties": {
