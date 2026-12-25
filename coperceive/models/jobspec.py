@@ -114,6 +114,12 @@ def _job_spec(
     repo_root: Path,
     bindings: list[Binding],
 ) -> tuple[str | None, str]:
+    if options.repair is not None:
+        return None, _note(
+            run_id,
+            "this run uses --repair, and the capsule format has no field for a repair method",
+            "plan it without --repair",
+        )
     segments = scratch_segments(plan.scratch_template)
     if segments is None or "" in segments or "." in segments:
         return None, _note(

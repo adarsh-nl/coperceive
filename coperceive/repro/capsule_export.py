@@ -193,6 +193,12 @@ def export_capsule(request: CapsuleRequest) -> dict[str, object]:
             f"run.json of {meta.run_id} has no provenance, so the run was not made by "
             "coperceive model run and has no job to describe. " + _NO_SPEC
         )
+    if provenance.get("repair") is not None:
+        raise ReproError(
+            f"run {meta.run_id} was made with --repair (run.json provenance.repair), and the "
+            "capsule format has no field for a repair method, so a capsule would describe "
+            "another run. Keep the run's run.json and repair.json files as its record."
+        )
     spec_path = request.job_spec or store / SLURM_FOLDER / f"{meta.run_id}.job.json"
     described_only = (
         request.allow_no_job_spec and request.job_spec is None and not spec_path.exists()
