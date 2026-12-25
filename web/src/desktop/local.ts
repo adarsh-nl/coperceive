@@ -1153,16 +1153,6 @@ export async function onDatasetProgress(
   return () => {};
 }
 
-export async function validateScene(
-  scenePath: string,
-): Promise<{ scene_path: string; valid: boolean; stdout: string; stderr: string }> {
-  if (isTauriEnvironment()) {
-    const { invoke } = await import("@tauri-apps/api/core");
-    return await invoke("validate_scene", { scenePath });
-  }
-  return { scene_path: scenePath, valid: true, stdout: "", stderr: "" };
-}
-
 /** One finding of a scene check: a row the validate report itself calls a finding. */
 export interface SceneFinding {
   /** "read" (the scene could not be read), or one of the document's `checks`. */
@@ -1264,6 +1254,26 @@ export async function cancelSceneCheck(requestId: string): Promise<void> {
 export async function readSceneCheck(scenePath: string): Promise<SceneCheck | null> {
   if (!isTauriEnvironment()) return null;
   return await invokeTauri<SceneCheck | null>("read_scene_check", { scenePath });
+}
+
+/** Where "Save report" wrote the kept report of a scene: the CLI's two files, by full path. */
+export interface SavedSceneReport {
+  folder: string;
+  json: string;
+  markdown: string;
+}
+
+/**
+ * "Save report": the app asks for a folder (its own dialog, so the page never names one)
+ * and copies the scene's kept report there as `coperceive-validate.json` and
+ * `coperceive-validate.md`, the bytes the CLI wrote. It refuses a folder inside the scene
+ * and never overwrites a file. Resolves to null when the dialog was closed without a choice.
+ */
+export async function saveSceneCheckReport(scenePath: string): Promise<SavedSceneReport | null> {
+  if (!isTauriEnvironment()) {
+    throw new Error("Saving a check report is only available in the desktop app.");
+  }
+  return await invokeTauri<SavedSceneReport | null>("save_scene_check_report", { scenePath });
 }
 
 /** Calls `callback` for each progress event of one `checkScene`; returns the unsubscribe. */

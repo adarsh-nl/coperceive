@@ -2655,10 +2655,16 @@ async fn delete_library_scene(scene_path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = Path::new(&scene_path);
         if coperceive_desktop::demo::is_demo_path(path) {
-            return coperceive_desktop::demo::delete_demo();
+            coperceive_desktop::demo::delete_demo()?;
+        } else {
+            coperceive_desktop::library::delete_scene_to_trash(path)
+                .map_err(|e| format!("Failed to delete scene: {e}"))?;
         }
-        coperceive_desktop::library::delete_scene_to_trash(path)
-            .map_err(|e| format!("Failed to delete scene: {e}"))
+        // The scene is gone, so its kept check goes too. If that fails, only a small
+        // folder in the app's data stays behind, which nothing reads again.
+        use coperceive_desktop::scene_check;
+        let _ = scene_check::forget(&scene_check::default_store(), &scene_path);
+        Ok(())
     })
     .await
     .map_err(|e| format!("Task execution failed: {e}"))?
@@ -2936,7 +2942,7 @@ async fn set_auto_download_updates(enabled: bool) -> Result<(), String> {
 /// Check one scene and keep the answer: the full report in the app's data folder and the
 /// cache record in `state.json` (valid flag, frame count, time range), both from this run
 /// (`scene_check::check`), the record saved through the app's state writer. The Library's
-/// background validation, "Re-check" and `check_scene` all come through here, never on
+/// background validation and `check_scene` ("Check this scene") come through here, never on
 /// the UI thread: the save waits for the write.
 fn check_local_scene(
     python: &Path,
@@ -2982,30 +2988,8 @@ fn spawn_library_validation(app: tauri::AppHandle, scenes: Vec<(String, bool)>) 
     });
 }
 
-/// "Re-check": check one scene and keep the answer. Async, so the check and the save of
-/// its record run off the UI thread.
-#[tauri::command]
-async fn validate_scene(
-    app: tauri::AppHandle,
-    scene_path: String,
-) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let python = resolve_python_binary(&app);
-        let cancel = AtomicBool::new(false);
-        check_local_scene(&python, &scene_path, &cancel, &mut |_| {}).map(|checked| {
-            serde_json::json!({
-                "scene_path": scene_path,
-                "valid": checked.stored.valid,
-                "stdout": checked.stdout,
-                "stderr": checked.stderr,
-            })
-        })
-    })
-    .await
-    .map_err(|error| format!("The check could not finish: {error}. Check the scene again."))?
-}
-
-/// Check one local scene off the UI thread, with progress and Cancel.
+/// Check one local scene off the UI thread, with progress and Cancel ("Check this scene"
+/// in the Library).
 ///
 /// Emits `scene-check-progress` for each progress line of `validate --progress-json`
 /// except `written` and `result` (the line's fields plus `requestId`, `kind`
@@ -3051,6 +3035,43 @@ async fn read_scene_check(
     })
     .await
     .map_err(|error| format!("The kept check could not be read: {error}. Try again."))
+}
+
+/// "Save report": the user picks a folder, and the kept check's two report files are
+/// copied there under the CLI's default names (`scene_check::save_report`, which refuses
+/// a folder inside the scene or the app's store and never overwrites). The folder comes
+/// from the native dialog only, never from the page. `None` when the user closed the
+/// dialog without choosing.
+#[tauri::command]
+async fn save_scene_check_report(
+    app: tauri::AppHandle,
+    scene_path: String,
+) -> Result<Option<coperceive_desktop::scene_check::SavedReport>, String> {
+    // Test-only: e2e answers the folder picker through COPERCEIVE_MOCK_DIALOG_FILE.
+    // Inert unless the app was launched with COPERCEIVE_TEST_ENV / MARKER_FILE.
+    let folder = match coperceive_desktop::test_seams::take_mock_dialog_path() {
+        Some(path) => Some(PathBuf::from(path)),
+        None => {
+            use tauri_plugin_dialog::DialogExt;
+            app.dialog()
+                .file()
+                .set_title("Choose a folder for the check report")
+                .set_can_create_directories(true)
+                .blocking_pick_folder()
+                .and_then(|picked| picked.into_path().ok())
+        }
+    };
+    let Some(folder) = folder else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        use coperceive_desktop::scene_check;
+        let cache = state::load_state().validation_cache.unwrap_or_default();
+        scene_check::save_report(&scene_check::default_store(), &scene_path, &cache, &folder)
+            .map(Some)
+    })
+    .await
+    .map_err(|error| format!("The report could not be saved: {error}. Save it again."))?
 }
 
 #[tauri::command]
@@ -5229,9 +5250,9 @@ fn main() {
             resume_dataset_job,
             dataset_catalog,
             set_auto_download_updates,
-            validate_scene,
             check_scene,
             read_scene_check,
+            save_scene_check_report,
             health,
             list_ssh_config_hosts,
             read_ssh_host_settings,
