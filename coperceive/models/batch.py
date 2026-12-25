@@ -18,7 +18,7 @@ import socket
 import subprocess
 import time
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol, cast
@@ -37,6 +37,14 @@ from coperceive.evaluation.predictions import (
 )
 from coperceive.model import Scene
 from coperceive.models.cache import CacheError, CheckpointInfo, SceneCache, checkpoint_info
+from coperceive.models.capture import (
+    DEFAULT_MAX_BYTES,
+    FEATURES_DIR,
+    FeatureStore,
+    describe,
+    discard_scene,
+    is_feature_name,
+)
 from coperceive.models.faults import FaultRefused, check_fault_target, fault_ego
 from coperceive.models.inputs import InputFile, build_frame, remove_inputs, sensor_json
 from coperceive.models.protocol import (
@@ -114,6 +122,10 @@ class RunOptions:
     eval_preset: str | None = None
     # ``--plugin-python``: the plugin's interpreter, replacing the manifest's environment.
     plugin_python: Path | None = None
+    # ``--capture-features``: ask the plugin for feature maps and store them beside the
+    # boxes, at most ``capture_max_bytes`` per run (docs/spec/feature-capture.md).
+    capture_features: bool = False
+    capture_max_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -136,6 +148,8 @@ class BatchReport:
     status: str  # complete | partial
     reason: str | None
     scenes: tuple[SceneOutcome, ...] = ()
+    # One line about feature capture, only for a run that asked for it.
+    features: str | None = None
 
     @property
     def exit_code(self) -> int:
@@ -254,10 +268,12 @@ def provenance_json(
     trained_with_noise: Mapping[str, object] | None = None,
     trained_with_noise_reported: bool = False,
     loaded_model: str | None = None,
+    feature_capture: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Every key of spec §Provenance (``plugin_python`` only when it was given;
     ``eval_noise``, ``trained_with_noise`` and ``loaded_model`` only when the child
-    reported them, ``trained_with_noise`` possibly as null)."""
+    reported them, ``trained_with_noise`` possibly as null; ``feature_capture`` only for
+    a run with stored features or one that asked for them)."""
     body: dict[str, object] = {
         "checkpoint": checkpoint.as_json() if checkpoint is not None else None,
         "plugin": manifest.name,
@@ -298,6 +314,8 @@ def provenance_json(
         body["loaded_model"] = loaded_model
     if plugin_python is not None:
         body["plugin_python"] = str(plugin_python)
+    if feature_capture is not None:
+        body["feature_capture"] = dict(feature_capture)
     return body
 
 
@@ -466,7 +484,19 @@ def run_batch(
         raise BatchError(
             f"model run --protocol must be default or legacy, got {options.eval_protocol!r}"
         )
+    if options.capture_max_bytes is not None and (
+        not options.capture_features or options.capture_max_bytes < 1
+    ):
+        raise BatchError(
+            "--capture-max-bytes needs --capture-features and a whole number of bytes above 0"
+        )
     spec = select_model(manifest, options.model)
+    if options.capture_features and FEATURES_DIR in spec.outputs.artifacts:
+        raise BatchError(
+            f"model {spec.key} declares an artefact named {FEATURES_DIR!r}, the folder feature "
+            "capture uses in the work directory. Run it without --capture-features, or rename "
+            "the artefact in the plugin's manifest."
+        )
     if options.perturbation is not None:
         try:
             # Before anything is written or any child starts. The warning for a manifest
@@ -495,6 +525,19 @@ def run_batch(
     run_timeout = options.run_timeout_s or spec.resources.run_timeout_s
     deadline = time.monotonic() + run_timeout if run_timeout else None
     stored = _stored_provenance(out_root, run_id, digest, force=options.force)
+    # Feature capture: only for a run that asks for it, or whose folder holds scenes stored
+    # with it (the store starts from those, so the budget and run.json cover them all).
+    earlier: object = stored.get("feature_capture") if stored is not None else None
+    features: FeatureStore | None = None
+    if options.capture_features or isinstance(earlier, Mapping):
+        features = FeatureStore(
+            out_root / run_id,
+            work_dir,
+            spec.key,
+            requested=options.capture_features,
+            max_bytes=options.capture_max_bytes or DEFAULT_MAX_BYTES,
+            stored=cast("Mapping[str, object]", earlier) if isinstance(earlier, Mapping) else None,
+        )
     # Filled when a child is first needed: a run served from the cache runs no dependency.
     dependencies: dict[str, dict[str, str]] = {}
     if cache is None and options.cache:
@@ -566,6 +609,7 @@ def run_batch(
             trained_with_noise=cast("Mapping[str, object] | None", noise.get("trained_with_noise")),
             trained_with_noise_reported="trained_with_noise" in noise,
             loaded_model=cast("str | None", noise.get("loaded_model")),
+            feature_capture=features.provenance() if features is not None else None,
         )
         return run_meta_for(
             manifest, spec, run_id=run_id, created_utc=created_utc, provenance=provenance
@@ -574,6 +618,8 @@ def run_batch(
     def lookup(scene: Scene) -> tuple[TimedResult, ...] | None:
         if cache is None or not options.cache or "checkpoint_md5" not in environment:
             return None
+        if options.capture_features:
+            return None  # features come only from a model that runs: the cache is not read
         return cache.lookup(
             scene,
             environment=environment,
@@ -588,6 +634,11 @@ def run_batch(
                 skipped.append(scene_id)
                 outcomes.append(SceneOutcome(scene_id, 0, 0, False))
                 continue
+            # The scene is written again: features of an earlier write go, listed or not.
+            if features is not None:
+                features.forget(scene_id)
+            else:
+                discard_scene(out_root / run_id, scene_id)
             scene = read_scene(directories[scene_id])
             agent_ids = select_agents(scene, spec, options.agent_ids)
             ego: str | None = None
@@ -664,9 +715,12 @@ def run_batch(
                     first_id=next_frame_id,
                     artifacts=dependencies,
                     out=run,
+                    capture=features,
                     fault_ego_id=ego,
                 )
             except _SceneFailed as exc:
+                if features is not None:
+                    features.abandon_scene()
                 counters["frames"] += run.frames
                 next_frame_id += run.frames
                 failed.append(scene_id)
@@ -686,6 +740,9 @@ def run_batch(
             # configured: if the parent dies before the final write, a cached rerun can restore it.
             meta = meta_now("complete", None)
             validate_boxes(scene, meta, run.rows)
+            if features is not None:
+                features.finish_scene()  # run.json lists the scene's features from here on
+                meta = meta_now("complete", None)
             # A finished scene gets a boxes.parquet even when the model found nothing
             # in it, so its ground truth counts (docs/eval-spec.md A.0).
             write_run(out_root, run_id, meta, run.rows, force=options.force, scene_ids=(scene_id,))
@@ -716,7 +773,10 @@ def run_batch(
     finally:
         if child is not None:
             child.close(grace_s=spec.resources.grace_s)
+        if features is not None:
+            features.abandon_scene()  # a scene that did not complete keeps no features
     write_run(out_root, run_id, meta_now(status, reason), [], force=True)
+    block = features.provenance() if features is not None and options.capture_features else None
     return BatchReport(
         completed=tuple(completed),
         skipped=tuple(skipped),
@@ -727,6 +787,11 @@ def run_batch(
         status=status,
         reason=reason,
         scenes=tuple(outcomes),
+        features=(
+            describe(block, budget_reached=features.budget_reached)
+            if block is not None and features is not None
+            else None
+        ),
     )
 
 
@@ -1028,6 +1093,7 @@ def _run_scene(
     first_id: int,
     artifacts: Mapping[str, Mapping[str, str]],
     out: _SceneRun,
+    capture: FeatureStore | None = None,
     fault_ego_id: str | None = None,
 ) -> None:
     by_id = {agent.agent_id: agent for agent in scene.agents}
@@ -1052,8 +1118,11 @@ def _run_scene(
         device=device,
         sensors=tuple(sensor_json(s) for s in scene.sensors if s.agent_id in requested),
         samples=tuple(samples),
+        capture=capture.request() if capture is not None else None,
         faults=run_faults,
     )
+    if capture is not None:
+        capture.begin_scene(scene.scene_id)
     child.send(configure)
     answer = _receive(child, frame_timeout, deadline)
     while isinstance(answer, Progress):  # a model may report its start-up before configured
@@ -1070,6 +1139,8 @@ def _run_scene(
         out.noise["trained_with_noise"] = dict(noise) if noise is not None else None
     if answer.loaded_model is not None:
         out.noise["loaded_model"] = answer.loaded_model
+    if capture is not None:
+        capture.child_state(answer.capture, configured=True)
     frame_id = first_id
     for time_us in samples:
         frame, files = build_frame(
@@ -1116,6 +1187,12 @@ def _run_scene(
                     "did not request"
                 )
             out.rows.append(to_prediction_box(box, scene_id=scene.scene_id, time_us=time_us))
+        if capture is not None:
+            capture.child_state(result.capture, configured=False)
+            capture.accept(time_us, result.artifacts)
+            # The result cache keeps boxes only: feature files live in the run folder.
+            kept = tuple(name for name in result.artifacts if not is_feature_name(name))
+            result = replace(result, artifacts=kept, capture=None)
         out.results.append((time_us, result))
         for file in files:
             out.inputs[file.relative] = file
