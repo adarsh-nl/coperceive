@@ -29,18 +29,22 @@ Anything else, any other ``python/`` tag or a ``yaml_parser`` expression, raises
 :class:`ConfigRefused`; the engine turns that into an error naming ``trust_checkpoint_pickle``,
 the one option under which upstream's own loader may parse the file.
 
-Standard library, PyYAML and numpy only, all present in an OpenCOOD environment.
+Standard library, PyYAML and numpy only, all present in an OpenCOOD environment. The sibling
+module ``opencood_overrides`` is imported only when a config is read with overrides, so this
+file still loads on its own (``scripts/hpc/zoo_strict_load.py`` loads it by its path).
 """
 
 from __future__ import annotations
 
 import re
-from typing import IO, Any, Dict, List, Tuple
+from typing import IO, TYPE_CHECKING, Any, Dict, List, Tuple
 
 import numpy as np
-import opencood_overrides
 import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
+
+if TYPE_CHECKING:
+    import opencood_overrides
 
 _PYTHON = "tag:yaml.org,2002:python/"
 _APPLY = _PYTHON + "object/apply:"
@@ -294,15 +298,20 @@ def read_with_overrides(
         param = parse_config(handle)
     rows: List[Dict[str, Any]] = []
     applied: List[opencood_overrides.Override] = []
-    if overrides:
-        if not isinstance(param, dict):
-            raise ConfigError("is not a mapping, so it has no values to override")
-        try:
-            rows = opencood_overrides.check(param, overrides)
-            param, applied = opencood_overrides.apply(param, overrides)
-        except opencood_overrides.OverrideRefused as exc:
-            raise ConfigError(f"cannot take the config overrides: {exc}") from None
-    if isinstance(param, dict) and "yaml_parser" in param:
+    if not overrides:
+        if isinstance(param, dict) and "yaml_parser" in param:
+            param = apply_yaml_parser(param, yaml_utils)
+        return param, rows
+    import opencood_overrides  # noqa: PLC0415 - only with overrides (see the module docstring)
+
+    if not isinstance(param, dict):
+        raise ConfigError("is not a mapping, so it has no values to override")
+    try:
+        rows = opencood_overrides.check(param, overrides)
+        param, applied = opencood_overrides.apply(param, overrides)
+    except opencood_overrides.OverrideRefused as exc:
+        raise ConfigError(f"cannot take the config overrides: {exc}") from None
+    if "yaml_parser" in param:
         param = apply_yaml_parser(param, yaml_utils)
     try:
         opencood_overrides.check_applied(param, applied)
