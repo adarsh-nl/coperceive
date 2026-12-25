@@ -2364,6 +2364,38 @@ async fn library_scene_search(
     .map_err(|error| format!("Scene search failed: {error}"))?
 }
 
+/// The optional plain-English part of the Library's search box: the query that the user's
+/// language model server on this computer writes for `sentence`, as `coperceive scenes
+/// translate --json` prints it. The query is shown, never run. The command checks that
+/// `endpoint` is exactly `http://127.0.0.1:PORT`, where it sends the request. Only the main
+/// window may call it, and one answer is waited for at most `SCENE_SEARCH_TIME_LIMIT`.
+#[tauri::command]
+async fn library_query_translate(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    sentence: String,
+    endpoint: String,
+    model: Option<String>,
+) -> Result<serde_json::Value, String> {
+    coperceive_desktop::library::scene_search_caller(window.label())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let args = coperceive_desktop::library::query_translate_args(
+            &endpoint,
+            model.as_deref(),
+            &sentence,
+        )?;
+        let python = resolve_python_binary(&app);
+        let mut command = platform::python_command(&python);
+        command.args(&args);
+        coperceive_desktop::library::query_translate_run(
+            &mut command,
+            coperceive_desktop::library::SCENE_SEARCH_TIME_LIMIT,
+        )
+    })
+    .await
+    .map_err(|error| format!("The translation failed: {error}"))?
+}
+
 /// Install one town whose SHA-256 is pinned in ADR 0008.
 #[tauri::command]
 async fn install_carla_map(
@@ -5148,6 +5180,7 @@ fn main() {
             download_town_map,
             list_carla_maps,
             library_scene_search,
+            library_query_translate,
             install_carla_map,
             remove_carla_map,
             library_thumbnail,

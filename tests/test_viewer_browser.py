@@ -66,6 +66,7 @@ from tests.cooperative import cooperative_scene
 from tests.disagreement_fixture import disagreement_scene
 from tests.eval_fixture import synthetic_predictions
 from tests.test_hdmap import _straight  # pyright: ignore[reportPrivateUsage]
+from tests.test_scene_query_llm import FakeModel, chat
 
 REQUIRED = os.environ.get("COPERCEIVE_E2E_REQUIRED", "") not in {"", "0"}
 
@@ -4275,6 +4276,100 @@ def test_the_library_search_box_builds_the_index_and_opens_a_hit_at_its_time(
         assert session.errors == [], session.errors
     finally:
         page.close()
+
+
+def test_plain_english_puts_the_model_query_in_the_box_and_searches_only_on_request(
+    browser: Browser, search_viewer_url: str
+) -> None:
+    """The optional plain-English part of the search box on a served page, by keyboard and
+    in the light and dark themes, against a made-up model server on 127.0.0.1: off until
+    turned on, Translate puts the model's query into the query box with the keyboard there and
+    runs no search, and the query runs only when the user, who may change it, presses Enter."""
+    axe_file = (
+        Path(__file__).resolve().parents[1] / "web" / "node_modules" / "axe-core" / "axe.min.js"
+    )
+    if not axe_file.is_file():
+        _unavailable(f"no axe-core at {axe_file}: run npm ci in web/")
+    model = FakeModel(lambda _seen: chat("```\nsample.boxes[car] >= 1 and sample.time >= 2s\n```"))
+    page = browser.new_page(viewport={"width": 1400, "height": 900}, color_scheme="light")
+    session = _Session(page, search_viewer_url)
+    asked: list[tuple[str, str, str | None]] = []
+
+    def record(request: Any) -> None:
+        if "/api/scene-search" in request.url:
+            asked.append((request.method, request.url.split("/api/", 1)[-1], request.post_data))
+
+    page.on("request", record)
+    section = page.locator(".c-scene-search")
+    try:
+        page.goto(f"{search_viewer_url}/#/connect", wait_until="networkidle")
+        toggle = section.get_by_role("button", name="Describe in plain English")
+        toggle.wait_for(state="visible", timeout=10000)
+        assert toggle.get_attribute("aria-pressed") == "false"
+        sentence = section.get_by_role("textbox", name="Describe the scenes")
+        assert sentence.count() == 0, "off by default: no fields"
+        toggle.focus()
+        page.keyboard.press("Enter")
+        sentence.wait_for(state="visible", timeout=10000)
+        assert toggle.get_attribute("aria-pressed") == "true"
+        sentence.fill("a car, two seconds in or later")
+        server = section.get_by_role("textbox", name="Model server", exact=True)
+        server.fill(model.endpoint)
+        sentence.focus()
+        page.keyboard.press("Enter")
+        section.get_by_text("The model's query is in the search box.").wait_for(timeout=15000)
+        box = section.get_by_role("textbox", name="Search scenes")
+        query = "sample.boxes[car] >= 1 and sample.time >= 2s"
+        assert box.input_value() == query
+        # The query box is the input of the search form (the plain-English fields come first).
+        in_box = "document.activeElement === document.querySelector('form[role=search] input')"
+        assert page.evaluate(in_box), "the keyboard is in the query box"
+        posts = [item for item in asked if item[0] == "POST"]
+        assert [item[1] for item in posts] == ["scene-search/translate"], asked
+        assert model.sent()["messages"][1]["content"] == "a car, two seconds in or later"
+
+        page.evaluate(axe_file.read_text(encoding="utf-8"))
+
+        def audit(theme: Literal["light", "dark"], shown: str) -> None:
+            page.emulate_media(color_scheme=theme)
+            page.wait_for_function(f"document.documentElement.dataset.theme === '{theme}'")
+            results = page.evaluate(
+                """axe.run(document.querySelector('.c-scene-search'), {
+                    runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']}
+                })"""
+            )
+            serious = [
+                item
+                for item in results.get("violations", [])
+                if item.get("impact") in ("serious", "critical")
+            ]
+            assert serious == [], f"axe violations with {shown}, {theme} theme: {serious}"
+
+        audit("light", "the fields and the words after a translation")
+        audit("dark", "the fields and the words after a translation")
+        # A refused address shows an alert, checked in both themes; the query box keeps its query.
+        server.fill("http://localhost:1")
+        sentence.focus()
+        page.keyboard.press("Enter")
+        section.get_by_role("alert").get_by_text("cannot be used").wait_for(timeout=15000)
+        assert box.input_value() == query
+        audit("dark", "a refusal")
+        audit("light", "a refusal")
+
+        # The user changes the query, then runs it: only now is there a search.
+        box.focus()
+        page.keyboard.press("End")
+        page.keyboard.type(" and agents >= 1")
+        page.keyboard.press("Enter")
+        section.get_by_text("Nothing was searched, because the scene index").wait_for(timeout=10000)
+        searches = [item for item in asked if item[:2] == ("POST", "scene-search")]
+        assert len(searches) == 1, asked
+        assert json.loads(searches[0][2] or "{}") == {"query": f"{query} and agents >= 1"}
+        assert len(model.seen) == 1, "the search asked the model nothing"
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+        model.close()
 
 
 # The dataset check in the Library (SceneCheckSection.tsx), in a page that plays the desktop

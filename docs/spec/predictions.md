@@ -15,9 +15,10 @@ Every rule a result depends on is in this document or in the config copied into 
       boxes.parquet          written by the model or by `coperceive predictions import`
       matches.parquet        written by `coperceive eval run`
       metrics.json           written by `coperceive eval run`
+      features/              written by `coperceive model run --capture-features`
 ```
 
-The predictions root is `<scenes root>/predictions` when that directory contains a child with `run.json`. `--predictions` overrides it for `eval`, `predictions import`, `export bev` and `serve`. A `run_id` and a `scene_id` follow the scene-id rule: non-empty, not `.` or `..`, no slash or backslash, no leading dot. Every path a reader opens is resolved and must stay under the predictions root. `cache` is a reserved child name of a run directory (the model-plugin cache, model-plugin spec §Cache): it is never a scene id and readers skip it.
+The predictions root is `<scenes root>/predictions` when that directory contains a child with `run.json`. `--predictions` overrides it for `eval`, `predictions import`, `export bev` and `serve`. A `run_id` and a `scene_id` follow the scene-id rule: non-empty, not `.` or `..`, no slash or backslash, no leading dot. Every path a reader opens is resolved and must stay under the predictions root. `cache` is a reserved child name of a run directory (the model-plugin cache, model-plugin spec §Cache): it is never a scene id and readers skip it. `features` inside a scene's folder holds that scene's captured feature maps ([feature capture](feature-capture.md)); it exists only for a run that asked for them.
 
 ## `run.json`
 
