@@ -2,8 +2,21 @@
 import { EyeToggle } from "./controls";
 import { FAR_LINK_DASH, KIND_WORDS, MARK_STYLES, recordText, type DisagreementView, type MarkStyle } from "./disagreement";
 
-/** A line in a mark's style on the 3D view's dark ground, so its colour reads in both themes. */
-function MarkSample({ style, dash = style.dash, ring = false }: { style: MarkStyle; dash?: readonly [number, number] | null; ring?: boolean }) {
+/**
+ * A line in a mark's style on the 3D view's dark ground, so its colour reads in both themes.
+ * `double` draws two lines, for the double outlines of the agent contribution marks.
+ */
+export function MarkSample({
+  style,
+  dash = style.dash,
+  ring = false,
+  double = false,
+}: {
+  style: MarkStyle;
+  dash?: readonly [number, number] | null;
+  ring?: boolean;
+  double?: boolean;
+}) {
   const pattern = dash ? `${dash[0] * 10} ${dash[1] * 10}` : undefined;
   return (
     <svg className="mark-sample" width="28" height="12" viewBox="0 0 28 12" aria-hidden="true">
@@ -11,7 +24,9 @@ function MarkSample({ style, dash = style.dash, ring = false }: { style: MarkSty
       {ring ? (
         <circle cx="14" cy="6" r="4" fill="none" stroke={style.color} strokeWidth="1.5" strokeDasharray={pattern} />
       ) : (
-        <line x1="3" y1="6" x2="25" y2="6" stroke={style.color} strokeWidth="1.5" strokeDasharray={pattern} />
+        (double ? [3.5, 8.5] : [6]).map((y) => (
+          <line key={y} x1="3" y1={y} x2="25" y2={y} stroke={style.color} strokeWidth="1.5" strokeDasharray={pattern} />
+        ))
       )}
     </svg>
   );

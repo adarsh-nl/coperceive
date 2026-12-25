@@ -259,6 +259,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/scenes/{scene_id}/contribution": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Contribution
+         * @description What each agent adds to the ego's result: the per-agent table of the contribution
+         *     document beside ``run_id`` (``<predictions>/<run_id>/contribution.json``), checked
+         *     before it is served, and this scene's part of it.
+         */
+        get: operations["scene_contribution_api_scenes__scene_id__contribution_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/contribution/frame": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Contribution Frame
+         * @description The listed box changes of the ego's result at ``time_us`` without ``agent_id``,
+         *     with both runs' boxes.
+         */
+        get: operations["scene_contribution_frame_api_scenes__scene_id__contribution_frame_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/runs/{run_id}/contribution.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Run Contribution Csv
+         * @description The table export of the contribution document beside ``run_id``: the columns and
+         *     values of ``coperceive eval contribution report --csv``, with LF line ends.
+         */
+        get: operations["run_contribution_csv_api_runs__run_id__contribution_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/predictions/{run_id}/failures": {
         parameters: {
             query?: never;
@@ -879,6 +943,192 @@ export interface components {
              * @enum {string}
              */
             kind: "class";
+        };
+        /** ContributionAgent */
+        ContributionAgent: {
+            /** Frames With Agent */
+            frames_with_agent: number;
+            /** Net Detections */
+            net_detections: number;
+            /** Measure */
+            measure: number | null;
+            counts: components["schemas"]["ContributionCounts"];
+            all: components["schemas"]["ContributionMetrics"];
+            without: components["schemas"]["ContributionMetrics"];
+            difference: components["schemas"]["ContributionMetrics"];
+            /** Agent Id */
+            agent_id: string;
+            /** Run */
+            run: string;
+            scene: components["schemas"]["ContributionScene"] | null;
+            /** Not Run */
+            not_run: ("ego" | "agent type" | "model ego") | null;
+            /** Change Times Us */
+            change_times_us: number[];
+        };
+        /** ContributionBox */
+        ContributionBox: {
+            /** Center */
+            center: number[];
+            /** Size Lwh */
+            size_lwh: number[];
+            /** Pose */
+            pose: {
+                [key: string]: number;
+            };
+            /** Lines */
+            lines: number[];
+        };
+        /** ContributionChange */
+        ContributionChange: {
+            /** Output Agent Id */
+            output_agent_id: string;
+            /** Source */
+            source: string;
+            /** Time Us */
+            time_us: number;
+            /** Category */
+            category: string;
+            /**
+             * Change
+             * @enum {string}
+             */
+            change: "kept" | "moved" | "lost" | "gained";
+            /** Agent Present */
+            agent_present: boolean;
+            /** Row All */
+            row_all: number | null;
+            /** Row Without */
+            row_without: number | null;
+            /** Score All */
+            score_all: number | null;
+            /** Score Without */
+            score_without: number | null;
+            /** Status All */
+            status_all: ("tp" | "fp") | null;
+            /** Status Without */
+            status_without: ("tp" | "fp") | null;
+            /** Shift M */
+            shift_m: number | null;
+            box_all: components["schemas"]["ContributionBox"] | null;
+            box_without: components["schemas"]["ContributionBox"] | null;
+        };
+        /** ContributionCounts */
+        ContributionCounts: {
+            /** Kept */
+            kept: number;
+            /** Moved */
+            moved: number;
+            /** Lost */
+            lost: number;
+            /** Gained */
+            gained: number;
+            /** Changed Without Agent */
+            changed_without_agent: number;
+        };
+        /** ContributionEvaluation */
+        ContributionEvaluation: {
+            /** Protocol */
+            protocol: string;
+            preset: components["schemas"]["ContributionPreset"] | null;
+            /** Thresholds */
+            thresholds: number[];
+            /** Display Threshold */
+            display_threshold: number;
+        };
+        /** ContributionFrame */
+        ContributionFrame: {
+            /** Clean Run */
+            clean_run: string;
+            /** Agent Id */
+            agent_id: string;
+            /** Run */
+            run: string;
+            /** Scene Id */
+            scene_id: string;
+            /** Time Us */
+            time_us: number;
+            /** Changes */
+            changes: components["schemas"]["ContributionChange"][];
+        };
+        /** ContributionMeasure */
+        ContributionMeasure: {
+            /** Name */
+            name: string;
+            /** Unit */
+            unit: string;
+            /** Formula */
+            formula: string;
+        };
+        /** ContributionMetrics */
+        ContributionMetrics: {
+            /** Tp */
+            tp: number | null;
+            /** Fp */
+            fp: number | null;
+            /** Miss */
+            miss: number | null;
+            /** Precision */
+            precision: number | null;
+            /** Recall */
+            recall: number | null;
+            /**
+             * Ap
+             * @description Mean AP per threshold key.
+             */
+            ap: {
+                [key: string]: number | null;
+            };
+        };
+        /** ContributionOutput */
+        ContributionOutput: {
+            /** Frames With Agent */
+            frames_with_agent: number;
+            /** Net Detections */
+            net_detections: number;
+            /** Measure */
+            measure: number | null;
+            counts: components["schemas"]["ContributionCounts"];
+            all: components["schemas"]["ContributionMetrics"];
+            without: components["schemas"]["ContributionMetrics"];
+            difference: components["schemas"]["ContributionMetrics"];
+            /** Agent Id */
+            agent_id: string;
+            /** Source */
+            source: string;
+            /** Ego Result */
+            ego_result: boolean;
+            /** Frames */
+            frames: number;
+        };
+        /** ContributionPreset */
+        ContributionPreset: {
+            /** Id */
+            id: string;
+            /** Sha256 */
+            sha256: string;
+        };
+        /** ContributionScene */
+        ContributionScene: {
+            /** Ego */
+            ego: string;
+            /** Outputs */
+            outputs: components["schemas"]["ContributionOutput"][];
+        };
+        /** ContributionView */
+        ContributionView: {
+            /** Clean Run */
+            clean_run: string;
+            /** Scene Id */
+            scene_id: string;
+            evaluation: components["schemas"]["ContributionEvaluation"];
+            /** Moved M */
+            moved_m: number;
+            /** Difference */
+            difference: string;
+            measure: components["schemas"]["ContributionMeasure"];
+            /** Agents */
+            agents: components["schemas"]["ContributionAgent"][];
         };
         /**
          * DatasetReport
@@ -2338,6 +2588,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BoxComparison"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_contribution_api_scenes__scene_id__contribution_get: {
+        parameters: {
+            query: {
+                run_id: string;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContributionView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_contribution_frame_api_scenes__scene_id__contribution_frame_get: {
+        parameters: {
+            query: {
+                run_id: string;
+                agent_id: string;
+                time_us: number;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContributionFrame"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_contribution_csv_api_runs__run_id__contribution_csv_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The table, with the columns of the report's --csv */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
                 };
             };
             /** @description Validation Error */
