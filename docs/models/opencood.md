@@ -567,6 +567,13 @@ coperceive model run opencood \
 cluster lists; [Slurm mode](../models.md#slurm-mode-and-provenance-timings) gives the allowed
 forms and the order in which the flag, the environment variable and the manifest apply.
 
+To run a model from a codebase that `coperceive model clone` cloned (another commit of
+OpenCOOD, or a codebase with OpenCOOD's layout under another package name), add
+`--option code_dir=<the clone folder it printed>` and `--option code_package=<package>`. The
+plugin checks the clone again just before the import and imports the package from that
+folder only; [Bring your own model](../guides/own-model.md#run-a-model-from-the-clone) says
+what is checked and what the run needs.
+
 `--slurm` without `--submit` prints the sbatch and writes it under `<out>/.slurm/`, along
 with the `.scenes.txt` files-from list; the checkpoint is staged into scratch before the run
 and never copied home as a result. `resources.seconds_per_sample`, `staging_seconds` and
@@ -706,8 +713,10 @@ coperceive model train opencood --model fcooper-lidar-opv2v \
   CPUs; its memory request (32 GB) is an estimate.
 - **`--model`** labels the run with a registered model key. The model that is trained is
   the one your config names; the plugin does not compare the two. Of the model's options,
-  training reads only `trust_checkpoint_pickle`; the others (`checkpoint`, `device` and so
-  on) are accepted and ignored.
+  training reads only `trust_checkpoint_pickle`, and refuses `code_dir` and `code_package`
+  with a value when the training starts: they choose the code of `model run` only, and
+  training always starts the environment's own `opencood`. The others (`checkpoint`,
+  `device` and so on) are accepted and ignored.
 - **Overrides** may change numbers and booleans under `train_params`, `optimizer` and
   `lr_scheduler`, for example `--override train_params.batch_size=4` or
   `--override train_params.save_freq=1`. A `batch_size`, `save_freq` or `eval_freq` below 1
