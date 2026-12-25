@@ -449,6 +449,12 @@ pub struct AppPersistentState {
     #[serde(default)]
     pub notify_job_finished: bool,
 
+    /// The experiment builder (an experiment file as a run plan, v0.2): off by default
+    /// until the builder's screen is complete; while it is off the app plans no
+    /// experiment. Changed only from the main window.
+    #[serde(default)]
+    pub experiment_builder: bool,
+
     /// Cap of the local cache of sweeps and images read over SSH (Settings →
     /// "Viewing cache"). 2 GB by default.
     #[serde(default = "default_remote_view_cache_bytes")]
@@ -784,6 +790,9 @@ pub fn apply_state_patch(
         if let Some(notify) = val.get("notify_job_finished").and_then(|v| v.as_bool()) {
             persistent.notify_job_finished = notify;
         }
+        if let Some(on) = val.get("experiment_builder").and_then(|v| v.as_bool()) {
+            persistent.experiment_builder = on;
+        }
         if let Some(win) = val.get("window_state") {
             if let Ok(ws) = serde_json::from_value::<WindowState>(win.clone()) {
                 persistent.window_state = Some(ws);
@@ -931,6 +940,7 @@ impl Default for AppPersistentState {
             last_cluster_profile: None,
             open_first_ready_scene: true,
             notify_job_finished: false,
+            experiment_builder: false,
             remote_view_cache_bytes: DEFAULT_REMOTE_VIEW_CACHE_BYTES,
             dataset_grouping: default_dataset_grouping(),
             camera_strip: default_camera_strip(),
@@ -1830,6 +1840,7 @@ pub mod tests {
             last_cluster_profile: Some("p".into()),
             open_first_ready_scene: false,
             notify_job_finished: true,
+            experiment_builder: true,
             remote_view_cache_bytes: 512 * 1024 * 1024,
             dataset_grouping: "day".into(),
             camera_strip: "agent".into(),
@@ -2431,6 +2442,28 @@ pub mod tests {
         assert!(!s.notify_job_finished);
         apply_state_patch(&mut s, &on, StatePatchScope::Full).expect("full scope applies");
         assert!(s.notify_job_finished);
+    }
+
+    /// The experiment builder is off in `Default` and for a state file written before the
+    /// setting existed, and only the main window can turn it on.
+    #[test]
+    fn the_experiment_builder_is_off_until_the_main_window_turns_it_on() {
+        let mut s = AppPersistentState::default();
+        assert!(!s.experiment_builder, "off by default");
+        let mut json = serde_json::to_value(&s).expect("serialize");
+        json.as_object_mut()
+            .expect("an object")
+            .remove("experiment_builder");
+        let older: AppPersistentState = serde_json::from_value(json).expect("deserialize");
+        assert!(
+            !older.experiment_builder,
+            "a file without the key loads with it off"
+        );
+        let on = serde_json::json!({ "experiment_builder": true });
+        assert!(apply_state_patch(&mut s, &on, StatePatchScope::ViewerOnly).is_err());
+        assert!(!s.experiment_builder, "the viewer window cannot turn it on");
+        apply_state_patch(&mut s, &on, StatePatchScope::Full).expect("full scope applies");
+        assert!(s.experiment_builder);
     }
 
     /// Release-sync guard: the v0.1.2 streaming settings are written from the main

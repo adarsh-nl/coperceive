@@ -92,6 +92,7 @@ from coperceive.robustness.array import (
     submitted_record,
     write_array_record,
 )
+from coperceive.robustness.repair import RepairError, RepairSelection, activate
 from coperceive.robustness.spec import PerturbationError, PerturbationSpec
 from coperceive.store import read_scene
 from coperceive.viewdata import scene_directories
@@ -356,6 +357,8 @@ class SweepOptions:
     # The plugin's interpreter for every cell, as `model run --plugin-python`; None: the
     # manifest's environment.
     plugin_python: Path | None = None
+    # ``--repair``: every cell's faulted poses go through this method first.
+    repair: RepairSelection | None = None
 
 
 @dataclass(frozen=True)
@@ -660,6 +663,11 @@ def run_id_for(options: SweepOptions, model: ModelSpec, spec: PerturbationSpec) 
         "media_roots": [str(root.resolve()) for root in options.media_roots],
         "options": {key: options.options[key] for key in sorted(options.options)},
     }
+    repair = repair_record(options, model)
+    if repair is not None:
+        # Only with --repair, so the run id of every sweep without it stays as it was. The
+        # checked record: name, version and options in one spelling.
+        payload["repair"] = repair
     text = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     digest = hashlib.blake2s(text.encode("utf-8"), digest_size=5).hexdigest()
     return f"{options.run_id}-{digest}"
@@ -710,7 +718,19 @@ def _prepare(options: SweepOptions) -> ModelSpec:
     except PredictionError as error:
         raise SweepError(f"--run-id: {error}") from None
     _scene_directories(options.scenes, options.scene_ids)
+    repair_record(options, model)  # a bad --repair is refused before the first cell
     return model
+
+
+def repair_record(options: SweepOptions, model: ModelSpec) -> dict[str, object] | None:
+    """``sweep.json``'s ``repair``: the method, its version and its checked options."""
+    if options.repair is None:
+        return None
+    try:
+        active = activate(options.repair, perturbed=True, modalities=model.inputs.modalities)
+    except RepairError as error:
+        raise SweepError(str(error)) from None
+    return active.record()
 
 
 def _scene_directories(root: Path, scene_ids: Sequence[str] | None) -> dict[str, Path]:
@@ -754,6 +774,7 @@ def _run_options(
         force=options.force,
         perturbation=spec,
         plugin_python=options.plugin_python,
+        repair=options.repair,
     )
 
 
@@ -823,6 +844,9 @@ def _progress_line(result: SweepCellResult, total: int, evals: Sequence[EvalChoi
         f"{len(result.report.completed)} run, {len(result.report.skipped)} skipped, "
         f"{result.report.cache_hits} cached"
     )
+    if result.report.repair_missing:
+        # Only for a repaired cell answered from a cache without this repair's diagnostics.
+        work += f", {len(result.report.repair_missing)} without repair.json"
     return (
         f"cell {result.cell.index + 1}/{total}: run {result.run_id} "
         f"({values}, seed={result.cell.spec.seed}) {maps} [{work}]"
@@ -877,6 +901,9 @@ def _document(
     if preset is not None:
         # Once for the sweep, and only for --preset: without it the document is unchanged.
         document["preset"] = preset.reference
+    repair = repair_record(options, model)
+    if repair is not None:
+        document["repair"] = repair  # only with --repair: without it the document is unchanged
     document["grid"] = {
         "axes": [
             {"name": axis.name, "unit": UNITS[axis.name], "values": list(axis.values)}
