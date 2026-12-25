@@ -6,7 +6,7 @@ Design note for item B1 of v0.2: a studio in the viewer where faults of the faul
 
 - **Faults.** Version 2 of the fault spec names agents (pose, time, sensor and calibration faults). `coperceive/robustness/apply.py` `decide()` gives, per frame and agent, whether it is present, the sample its data is from and the pose that is sent; `coperceive/models/inputs.py` `build_frame()` builds the frame the model receives from those decisions. A run records the spec in `run.json` `provenance.perturbation`, in the cache key and in `<run>/perturbed/<scene>/frames.json`.
 - **Which models can be faulted.** A manifest says what a model reads from a frame (`inputs.frame_inputs`). The OpenCOOD models read poses and LiDAR sweeps; the Griffin models read raw files, so a fault is refused for them.
-- **Sweeps.** `coperceive robustness sweep` runs a grid of global fault fields; with `--slurm` it writes one sbatch per cell (not a job array). A grid as one job array is A5's, not merged yet (b1d depends on it).
+- **Sweeps.** `coperceive robustness sweep` runs a grid of global fault fields; with `--slurm` it writes one sbatch per cell, and with `--slurm-array` one Slurm job array over the cells (the first part of A5), whose tasks each take their cell's `--perturb` from a task map. `--repair` reaches both forms; b1d builds on the array form.
 - **App.** The predictions panel shows a run's fault spec in one line; two evaluated runs can be compared; the confirm-command dialog (A3) and the job watcher exist for cluster jobs.
 - **Missing.** No studio panel, no per-agent controls, no fault preview, no repair interface and no correction method. No shipped model runs on a laptop: the OpenCOOD models declare a GPU and run in a CUDA environment on the cluster.
 

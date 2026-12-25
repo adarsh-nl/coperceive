@@ -1385,7 +1385,8 @@ options:
 ```text
 usage: coperceive repro export [-h] [--out OUT] [--stdout] [--root ROOT] [--predictions PREDICTIONS]
        [--profile PROFILE] [--markdown MARKDOWN] [--time-limit TIME_LIMIT] [--gpus GPUS] [--memory
-       MEMORY] [--capsule] [--job-spec JOB_SPEC] [--checkpoint CHECKPOINT] run_id
+       MEMORY] [--capsule] [--job-spec JOB_SPEC] [--checkpoint CHECKPOINT] [--allow-no-job-spec]
+       run_id
 
 positional arguments:
   run_id                Predictions run id, or the saved plan id.
@@ -1406,8 +1407,9 @@ options:
   --capsule  Write a capsule (repro card version 2) instead: the run, the job spec
                         planning wrote beside its job script, fingerprints of its boxes, scenes
                         listing and checkpoint, and its pooled scores. Needs --root; the scheduler
-                        request comes from the job spec. Nothing is written when the capsule fails
-                        its own check.
+                        request comes from the job spec, unless --allow-no-job-spec is given and
+                        the run has no job spec. Nothing is written when the capsule fails its own
+                        check.
   --job-spec JOB_SPEC  With --capsule: the job spec, when it is not
                         PREDICTIONS/.slurm/RUN_ID.job.json. The scenes listing is read from beside
                         it.
@@ -1415,6 +1417,12 @@ options:
                         With --capsule: a copy of the checkpoint file the run loaded, when it is
                         not at the path the run recorded (a cluster job loads a copy in its
                         scratch folder). Its md5 must equal the one the run recorded.
+  --allow-no-job-spec  With --capsule: when the run has no job spec beside its job script (a run
+                        the desktop app submitted, or one planned before job specs existed), write
+                        the capsule with job set to null instead of refusing. Such a capsule
+                        describes the run and cannot be run again. --time-limit, --gpus and
+                        --memory then record the scheduler request; a job spec that is there is
+                        still used and its request wins.
 ```
 
 ## `coperceive repro check`
@@ -1542,11 +1550,13 @@ options:
 ## `coperceive robustness`
 
 ```text
-usage: coperceive robustness [-h] {sweep} ...
+usage: coperceive robustness [-h] {sweep,status} ...
 
 positional arguments:
-  {sweep}
-    sweep     Run a grid of seeded perturbations, evaluate every cell and write sweep.json.
+  {sweep,status}
+    sweep         Run a grid of seeded perturbations, evaluate every cell and write sweep.json.
+    status        Ask the scheduler for the state of each cell of a sweep submitted as a job
+                  array.
 
 options:
   -h, --help  show this help message and exit
@@ -1557,12 +1567,13 @@ options:
 ```text
 usage: coperceive robustness sweep [-h] [--manifest MANIFEST] [--model MODEL] --scenes SCENES
        [--scene-ids SCENE_IDS] --out OUT [--run-id RUN_ID] [--agents AGENTS] [--source SOURCE]
-       [--raw-root RAW_ROOT] [--media-root MEDIA_ROOT] [--option K=V] [--frame-timeout
-       FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT] [--no-cache] [--hash-inputs] [--work WORK]
-       [--force] [--config [NAME=]FILE] [--preset ID] [--repair NAME] [--repair-option K=V]
-       [--max-cells MAX_CELLS] [--slurm] [--slurm-python SLURM_PYTHON] [--slurm-partition
-       SLURM_PARTITION] [--slurm-logs SLURM_LOGS] [--slurm-results SLURM_RESULTS]
-       [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition [plugin]
+       [--raw-root RAW_ROOT] [--media-root MEDIA_ROOT] [--option K=V] [--plugin-python PATH]
+       [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT] [--no-cache] [--hash-inputs]
+       [--work WORK] [--force] [--config [NAME=]FILE] [--preset ID] [--repair NAME] [--repair-option
+       K=V] [--max-cells MAX_CELLS] [--slurm] [--slurm-array] [--slurm-array-limit N] [--submit]
+       [--slurm-python SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES]
+       [--slurm-constraint SLURM_CONSTRAINT] [--slurm-logs SLURM_LOGS] [--slurm-results
+       SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition [plugin]
 
 positional arguments:
   definition            Sweep definition: a YAML or JSON file path, or the YAML itself when it is
@@ -1584,6 +1595,9 @@ options:
   --raw-root RAW_ROOT
   --media-root MEDIA_ROOT
   --option K=V
+  --plugin-python PATH  The plugin's interpreter (full path to its python) for every cell instead
+                        of the manifest's environment; checked before anything runs, passed to a
+                        Slurm job as given.
   --frame-timeout FRAME_TIMEOUT
   --run-timeout RUN_TIMEOUT
   --no-cache
@@ -1604,14 +1618,28 @@ options:
   --repair-option K=V  An option of the repair method; repeatable. Needs --repair.
   --max-cells MAX_CELLS
                         Refuse a sweep with more runs than this; default 64.
-  --slurm  Emit one sbatch per cell under <out>/.slurm/ and print it; run nothing.
-                        Each cell also gets a job spec (<run_id>.job.json) beside its script when
-                        every value of the job fits the capsule format; otherwise one line for
-                        that cell says which value does not and what to change.
+  --slurm  Emit one sbatch per cell under <out>/.slurm/ and print each path; run
+                        nothing. Each cell also gets a job spec (<run_id>.job.json) beside its
+                        script when every value of the job fits the capsule format; otherwise one
+                        line for that cell says which value does not and what to change.
+  --slurm-array  With --slurm: emit one job array over the cells instead of one sbatch per
+                        cell, and print its limits first. Each task reads its cell from a task map
+                        beside the script. A job array gets no job spec: that format describes one
+                        run.
+  --slurm-array-limit N
+                        With --slurm-array: how many cells run at once; default 1, at most 8.
+  --submit  With --slurm-array: also sbatch the array and record its job id.
   --slurm-python SLURM_PYTHON
                         Interpreter on the node; default this one.
   --slurm-partition SLURM_PARTITION
                         Slurm partition for --slurm.
+  --slurm-gres SLURM_GRES
+                        GPU request for --slurm, written as #SBATCH --gres: gpu:<count> or
+                        gpu:<type>:<count>. Default: the manifest's (gpu:1 for a GPU model).
+  --slurm-constraint SLURM_CONSTRAINT
+                        Node features for --slurm, written as #SBATCH --constraint: feature names
+                        joined by '&' or by '|'. Default: the manifest's
+                        resources.slurm_constraint.
   --slurm-logs SLURM_LOGS
                         Slurm log directory; default ~/logs.
   --slurm-results SLURM_RESULTS
@@ -1619,6 +1647,17 @@ options:
   --slurm-scratch-template SLURM_SCRATCH_TEMPLATE
                         Scratch template for the job (default:
                         $COPERCEIVE_SLURM_SCRATCH_TEMPLATE).
+```
+
+## `coperceive robustness status`
+
+```text
+usage: coperceive robustness status [-h] --out OUT [--run-id RUN_ID]
+
+options:
+  -h, --help  show this help message and exit
+  --out OUT  The sweep's predictions root (its --out).
+  --run-id RUN_ID  The sweep's run id prefix.
 ```
 
 ## `coperceive scenes`
@@ -1750,7 +1789,8 @@ usage: coperceive ros2 [-h] {convert} ...
 
 positional arguments:
   {convert}
-    convert   Write one scene from the poses and point clouds of a rosbag2 SQLite recording.
+    convert   Write one scene from the poses, point clouds and camera images of a rosbag2 SQLite
+              recording.
 
 options:
   -h, --help  show this help message and exit
@@ -1759,7 +1799,7 @@ options:
 ## `coperceive ros2 convert`
 
 ```text
-usage: coperceive ros2 convert [-h] --config CONFIG --out OUT bag
+usage: coperceive ros2 convert [-h] --config CONFIG --out OUT [--start SECONDS] [--end SECONDS] bag
 
 positional arguments:
   bag              The recording: one .db3 file, or the rosbag2 folder that holds it. It is opened
@@ -1771,6 +1811,10 @@ options:
                    See docs/guides/ros2-recordings.md.
   --out OUT  The scene folder to write; its name becomes the scene's id. It must be new or
                    empty, and outside the recording's folder.
+  --start SECONDS  Read only messages received this many seconds or more after the recording's
+                   first message (the recording's receive time). Default: from the first message.
+  --end SECONDS  Read only messages received less than this many seconds after the recording's
+                   first message. Default: to the last message.
 ```
 
 ## `coperceive cluster`

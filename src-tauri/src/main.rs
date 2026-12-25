@@ -3978,6 +3978,63 @@ async fn preview_repro_card(
     .map_err(|error| format!("Could not build the repro card: {error}"))?
 }
 
+/// What "Show capsule" will do for one finished run: for a built-in model run, the exact
+/// command it runs on the cluster once the user confirms it; for a custom pipeline, nothing
+/// on the cluster (its version 1 card comes from `preview_repro_card`). Runs nothing.
+#[tauri::command]
+async fn capsule_command(
+    profile_id: String,
+    plan_id: String,
+    time_limit: Option<String>,
+) -> Result<coperceive_desktop::repro::CapsuleCommand, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        // The e2e sample run is a custom pipeline on a local fixture, read without SSH.
+        if plan_id == coperceive_desktop::repro::TEST_PLAN_ID
+            && coperceive_desktop::repro::test_repro_dir().is_some()
+        {
+            return Ok(coperceive_desktop::repro::CapsuleCommand {
+                builtin: false,
+                command: None,
+            });
+        }
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        coperceive_desktop::repro::capsule_command(
+            &runner,
+            &entry.profile,
+            &plan_id,
+            time_limit.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| format!("Could not read the run's plan: {error}"))?
+}
+
+/// Builds a built-in run's capsule on the cluster with the cluster's own
+/// `coperceive repro export --capsule`. `command` is the text the user confirmed; it must
+/// be the command built again now, or nothing runs.
+#[tauri::command]
+async fn preview_capsule(
+    profile_id: String,
+    plan_id: String,
+    time_limit: Option<String>,
+    command: String,
+) -> Result<coperceive_desktop::repro::CapsulePreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        coperceive_desktop::repro::capsule_from_cluster(
+            &runner,
+            &entry.profile,
+            &plan_id,
+            time_limit.as_deref(),
+            &command,
+        )
+    })
+    .await
+    .map_err(|error| format!("Could not build the capsule: {error}"))?
+}
+
 /// The app's submitted runs from Slurm accounting, newest first.
 #[tauri::command]
 async fn list_run_history(
@@ -5223,6 +5280,8 @@ fn main() {
             open_predictions,
             list_run_history,
             preview_repro_card,
+            capsule_command,
+            preview_capsule,
             remote_view_cache,
             remote_scan,
             pick_save_path,

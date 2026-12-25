@@ -32,7 +32,14 @@ the same command writes the same bytes:
 * ``charts`` -- for every swept axis except ``max_agents``, the points of mAP
   against that axis with every *other* swept axis at its neutral value 0, plus
   the all-neutral baseline. ``max_agents`` is excluded because 0 is outside its
-  valid range; a grid that sweeps it produces no neutral slice for the others.
+  valid range; a grid that sweeps it produces no neutral slice for the others;
+* ``slurm_array`` -- only when a Slurm job array for exactly these cells was emitted under
+  the same ``--out`` and run id: the record of that array (``coperceive.robustness.array``).
+  Its job id is there only when ``--submit`` submitted it; the block does not prove that a
+  cell ran in the array.
+
+``--slurm`` writes job scripts instead of running: one per cell (``emit_slurm``), or with
+``--slurm-array`` one job array over the cells (``plan_slurm_array``, ``write_slurm_array``).
 """
 
 from __future__ import annotations
@@ -56,15 +63,35 @@ from coperceive.evaluation.presets import EvalPreset, get_preset
 from coperceive.evaluation.report import aggregate, ap_column, collect
 from coperceive.evaluation.requirements import RequirementResult, contradicted
 from coperceive.evaluation.scoring import discard_record, score_run
+from coperceive.model import Scene
 from coperceive.models.batch import BatchReport, RunOptions, run_batch, utc_now
 from coperceive.models.slurm import (
+    ARRAY_LIMIT_MAX,
+    ArrayJob,
+    ArrayTask,
     PlanFiles,
     SlurmError,
+    SlurmPlan,
+    clock_seconds,
     plan_sbatch,
     validate_run_id,
+    write_plan,
     write_plan_files,
 )
 from coperceive.models.spec import Manifest, ModelSpec, manifest_sha256, select_model
+from coperceive.robustness.array import (
+    ArrayLimits,
+    ArrayRecord,
+    array_limits,
+    check_no_open_submission,
+    read_array_record,
+    read_tasks,
+    record_for,
+    record_path,
+    submit_array,
+    submitted_record,
+    write_array_record,
+)
 from coperceive.robustness.repair import RepairError, RepairSelection, activate
 from coperceive.robustness.spec import PerturbationError, PerturbationSpec
 from coperceive.store import read_scene
@@ -74,6 +101,7 @@ SWEEP_FILE = "sweep.json"
 SWEEP_FORMAT = "coperceive-robustness-sweep"
 SWEEP_VERSION = 1
 DEFAULT_MAX_CELLS = 64
+DEFAULT_ARRAY_LIMIT = 1
 
 #: The perturbation fields a sweep can vary, in the canonical spec order.
 AXES: tuple[str, ...] = (
@@ -293,6 +321,12 @@ class SlurmSettings:
     results_dir: Path
     partition: str
     scratch_template: str
+    # The sweep's own GPU request and node features, as `model run --slurm-gres` and
+    # `--slurm-constraint`; None leaves the manifest's values.
+    gres: str | None = None
+    constraint: str | None = None
+    # None: one script per cell. A number: one job array, that many cells running at once.
+    array_limit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -320,6 +354,9 @@ class SweepOptions:
     force: bool = False
     max_cells: int = DEFAULT_MAX_CELLS
     slurm: SlurmSettings | None = None
+    # The plugin's interpreter for every cell, as `model run --plugin-python`; None: the
+    # manifest's environment.
+    plugin_python: Path | None = None
     # ``--repair``: every cell's faulted poses go through this method first.
     repair: RepairSelection | None = None
 
@@ -390,6 +427,7 @@ def run_sweep(
 ) -> SweepResult:
     """Run every cell, evaluate it, and write ``<out>/sweep.json``."""
     model = _prepare(options)
+    _check_no_open_array(options)
     cells = options.grid.cells()
     options.out.mkdir(parents=True, exist_ok=True)
     created_utc = utc_now()
@@ -417,9 +455,27 @@ def run_sweep(
             progress(_progress_line(result, len(cells), options.evals))
     aggregates = _aggregates(options, tuple(results))
     document = _document(options, model, tuple(results), aggregates)
+    array = _array_block(options, [result.run_id for result in results])
+    if array is not None:
+        document["slurm_array"] = array
     path = options.out / SWEEP_FILE
     _write_json(path, document)
     return SweepResult(document, tuple(results), aggregates, path)
+
+
+def _check_no_open_array(options: SweepOptions) -> None:
+    """Refuse to score while a submission of this run id's job array was started and did not
+    finish (``check_no_open_submission``): a job may be queued whose id is in no record, and
+    the scoring run would run the model here for every cell whose run is not home yet. A run
+    id that a Slurm job cannot take has no array, so there is nothing to look for."""
+    try:
+        validate_run_id(options.run_id)
+    except SlurmError:
+        return
+    try:
+        check_no_open_submission(options.out, options.run_id)
+    except SlurmError as error:
+        raise SweepError(f"Nothing was scored. {error}") from None
 
 
 def emit_slurm(options: SweepOptions) -> tuple[Path, ...]:
@@ -438,6 +494,17 @@ def emit_slurm_files(options: SweepOptions) -> tuple[PlanFiles, ...]:
     """``emit_slurm``, saying for each cell what was written: its script, and its job spec
     (``<run_id>.job.json``, as for any ``model run --slurm`` plan) or the one line that
     says why that cell has none."""
+    model, scenes = _prepare_slurm(options)
+    written: list[PlanFiles] = []
+    for cell in options.grid.cells():
+        run_id = run_id_for(options, model, cell.spec)
+        plan = _plan(options, model, scenes, run_id, cell.spec)
+        written.append(write_plan_files(plan, options.out, run_id))
+    return tuple(written)
+
+
+def _prepare_slurm(options: SweepOptions) -> tuple[ModelSpec, dict[str, Scene]]:
+    """The checks both Slurm forms share, and the scenes the scripts stage."""
     if options.slurm is None:
         raise SweepError("--slurm needs the site settings of SlurmSettings")
     model = _prepare(options)
@@ -449,27 +516,132 @@ def emit_slurm_files(options: SweepOptions) -> tuple[PlanFiles, ...]:
         raise SweepError(f"--run-id: {error}") from None
     directories = _scene_directories(options.scenes, options.scene_ids)
     selected = _selected(directories, options.scene_ids)
-    scenes = {scene_id: read_scene(directories[scene_id]) for scene_id in selected}
+    return model, {scene_id: read_scene(directories[scene_id]) for scene_id in selected}
+
+
+def _plan(
+    options: SweepOptions,
+    model: ModelSpec,
+    scenes: Mapping[str, Scene],
+    run_id: str,
+    spec: PerturbationSpec | None,
+    array: ArrayJob | None = None,
+) -> SlurmPlan:
+    """The ``model run --slurm`` plan of one cell, or with ``array`` of all cells at once."""
     settings = options.slurm
-    written: list[PlanFiles] = []
-    for cell in options.grid.cells():
-        run_id = run_id_for(options, model, cell.spec)
-        plan = plan_sbatch(
-            options.manifest,
-            model,
-            scenes_root=options.scenes,
-            scenes=scenes,
-            run_id=run_id,
-            out_root=options.out,
-            options=_run_options(options, model, cell.spec, run_id),
-            python=settings.python,
-            logs_dir=settings.logs_dir,
-            results_dir=settings.results_dir,
-            partition=settings.partition,
-            scratch_template=settings.scratch_template,
+    assert settings is not None
+    return plan_sbatch(
+        options.manifest,
+        model,
+        scenes_root=options.scenes,
+        scenes=scenes,
+        run_id=run_id,
+        out_root=options.out,
+        options=_run_options(options, model, spec, run_id),
+        python=settings.python,
+        logs_dir=settings.logs_dir,
+        results_dir=settings.results_dir,
+        partition=settings.partition,
+        scratch_template=settings.scratch_template,
+        gres=settings.gres,
+        constraint=settings.constraint,
+        array=array,
+    )
+
+
+@dataclass(frozen=True)
+class ArrayEmission:
+    """A sweep planned as one job array. Planning writes nothing: the limits are shown
+    first, then ``write_slurm_array`` writes and ``submit_slurm_array`` submits.
+    ``submitted`` is the record of the array already submitted for these same cells; its
+    files are then kept and ``limits`` are that array's."""
+
+    plan: SlurmPlan
+    cells: tuple[SweepCell, ...]
+    limits: ArrayLimits
+    submitted: ArrayRecord | None = None
+
+
+def check_array_limit(limit: int) -> int:
+    """Refuse a number of cells running at once outside 1 to ``ARRAY_LIMIT_MAX``."""
+    if not 1 <= limit <= ARRAY_LIMIT_MAX:
+        raise SweepError(
+            f"--slurm-array-limit must be 1 to {ARRAY_LIMIT_MAX} cells running at once, got "
+            f"{limit}. Choose a number in that range; for more at once leave out "
+            "--slurm-array and submit the per-cell scripts under your site's own policy."
         )
-        written.append(write_plan_files(plan, options.out, run_id))
-    return tuple(written)
+    return limit
+
+
+def plan_slurm_array(options: SweepOptions) -> ArrayEmission:
+    """Plan the sweep as one job array over its cells; nothing is written or submitted.
+
+    Every cell is planned as its own job first, exactly as the per-cell form does, so each
+    refusal of that form applies here and the array's ``--time`` is the longest of the
+    cells' own limits. The array's script is then that same job with the cell's run id and
+    its ``--perturb`` argument read from the task map by task index. An array of other
+    cells that was already submitted under this run id is refused here.
+    """
+    if options.slurm is None or options.slurm.array_limit is None:
+        raise SweepError("--slurm-array needs --slurm and a limit of cells running at once")
+    limit = check_array_limit(options.slurm.array_limit)
+    model, scenes = _prepare_slurm(options)
+    cells = options.grid.cells()
+    tasks: list[ArrayTask] = []
+    plans: list[SlurmPlan] = []
+    for cell in cells:
+        run_id = run_id_for(options, model, cell.spec)
+        plans.append(_plan(options, model, scenes, run_id, cell.spec))
+        # One word: a value that starts with "-" stays the option's value.
+        tasks.append(ArrayTask(run_id, (f"--perturb={cell.spec.canonical()}",)))
+    staged = {(plan.scene_files, plan.raw_files, plan.checkpoints) for plan in plans}
+    if len(staged) != 1:
+        raise SweepError(
+            "the cells do not stage the same files, so one script cannot serve them all; "
+            "leave out --slurm-array to write one script per cell"
+        )
+    slowest = max(plans, key=lambda plan: clock_seconds(plan.time)).time
+    array = ArrayJob(tuple(tasks), min(limit, len(tasks)), slowest)
+    plan = _plan(options, model, scenes, options.run_id, None, array)
+    submitted = submitted_record(options.out, options.run_id, plan)
+    return ArrayEmission(plan, cells, array_limits(plan, submitted), submitted)
+
+
+def write_slurm_array(options: SweepOptions, emission: ArrayEmission) -> tuple[Path, ...]:
+    """Write the array's script, its file lists, the task map and the record under
+    ``<out>/.slurm/``, the record last; returns the script, the task map and the record.
+    When this same array was already submitted (``emission.submitted``) nothing is written:
+    its files stay as they were submitted.
+    """
+    record = record_for(emission.plan, options.run_id)
+    if emission.submitted is None:
+        write_plan(emission.plan, options.out, options.run_id)
+        write_array_record(options.out, options.run_id, record)
+    return (
+        options.out / record.script,
+        options.out / record.task_map,
+        record_path(options.out, options.run_id),
+    )
+
+
+def check_not_submitted(options: SweepOptions, emission: ArrayEmission) -> None:
+    """Refuse a second submission of an array that is already submitted."""
+    if emission.submitted is not None:
+        raise SweepError(
+            f"This sweep was already submitted as job array {emission.submitted.job_id}; a "
+            "second submission would run every cell again. See it with robustness status, or "
+            f"delete {record_path(options.out, options.run_id)} to submit again."
+        )
+
+
+def submit_slurm_array(
+    options: SweepOptions, emission: ArrayEmission, announce: Callable[[str], None]
+) -> str:
+    """``sbatch`` the written array once and record its job id; returns the job id.
+    ``announce`` is given the id as soon as ``sbatch`` has answered, before the record is
+    written (``coperceive.robustness.array.submit_array``)."""
+    check_not_submitted(options, emission)
+    return submit_array(options.out, options.run_id, emission.plan, announce)
 
 
 def run_id_for(options: SweepOptions, model: ModelSpec, spec: PerturbationSpec) -> str:
@@ -583,7 +755,7 @@ def _selected(directories: Mapping[str, Path], scene_ids: Sequence[str] | None) 
 
 
 def _run_options(
-    options: SweepOptions, model: ModelSpec, spec: PerturbationSpec, run_id: str
+    options: SweepOptions, model: ModelSpec, spec: PerturbationSpec | None, run_id: str
 ) -> RunOptions:
     work_dir = None if options.work_dir is None else options.work_dir / run_id
     return RunOptions(
@@ -601,6 +773,7 @@ def _run_options(
         work_dir=work_dir,
         force=options.force,
         perturbation=spec,
+        plugin_python=options.plugin_python,
         repair=options.repair,
     )
 
@@ -681,6 +854,22 @@ def _progress_line(result: SweepCellResult, total: int, evals: Sequence[EvalChoi
 
 
 # --- the document ---------------------------------------------------------------------
+
+
+def _array_block(options: SweepOptions, run_ids: Sequence[str]) -> dict[str, object] | None:
+    """The record of the job array that ran exactly these cells, for ``slurm_array``; None
+    when no array was emitted for this run id under ``--out``, when it was emitted for other
+    cells, or when its files cannot be read."""
+    try:
+        record = read_array_record(options.out, options.run_id)
+        if record is None:
+            return None
+        tasks = read_tasks(options.out, record)
+    except (SlurmError, OSError):
+        return None
+    if [task.run_id for task in tasks] != list(run_ids):
+        return None
+    return record.to_json()
 
 
 def _document(
@@ -895,10 +1084,12 @@ def _write_json(path: Path, document: Mapping[str, object]) -> None:
 
 __all__ = [
     "AXES",
+    "DEFAULT_ARRAY_LIMIT",
     "DEFAULT_MAX_CELLS",
     "SWEEP_FILE",
     "SWEEP_FORMAT",
     "SWEEP_VERSION",
+    "ArrayEmission",
     "EvalChoice",
     "EvalResult",
     "SlurmSettings",
@@ -911,15 +1102,20 @@ __all__ = [
     "SweepGrid",
     "SweepOptions",
     "SweepResult",
+    "check_array_limit",
     "check_cell_limit",
+    "check_not_submitted",
     "default_eval",
     "emit_slurm",
     "emit_slurm_files",
     "load_grid",
     "parse_grid",
+    "plan_slurm_array",
     "preset_eval",
     "requirement_warning",
     "run_id_for",
     "run_sweep",
+    "submit_slurm_array",
     "sweep_preset",
+    "write_slurm_array",
 ]

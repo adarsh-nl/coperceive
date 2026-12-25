@@ -1384,6 +1384,46 @@ export async function previewReproCard(
   throw new Error("Exporting a repro card is only available in the desktop app.");
 }
 
+/** What "Show capsule" will do for a run; nothing runs on the cluster yet. */
+export interface CapsuleCommand {
+  /** A built-in model run: its capsule is built on the cluster by `command`. */
+  builtin: boolean;
+  /** The exact SSH command, shown for confirmation; null for a custom pipeline. */
+  command: string | null;
+}
+
+/** A capsule exactly as the cluster's `coperceive repro export --capsule` printed it. */
+export interface CapsulePreview {
+  text: string;
+  schema_version: number;
+}
+
+export async function capsuleCommand(
+  profileId: string,
+  planId: string,
+  timeLimit: string | null,
+): Promise<CapsuleCommand> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<CapsuleCommand>("capsule_command", { profileId, planId, timeLimit });
+  }
+  throw new Error("A run's capsule is only available in the desktop app.");
+}
+
+/** Runs the confirmed `command` on the cluster; the app checks it is still the same command. */
+export async function previewCapsule(
+  profileId: string,
+  planId: string,
+  timeLimit: string | null,
+  command: string,
+): Promise<CapsulePreview> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<CapsulePreview>("preview_capsule", { profileId, planId, timeLimit, command });
+  }
+  throw new Error("A run's capsule is only available in the desktop app.");
+}
+
 /** The app's submitted runs from Slurm accounting, newest first. */
 export async function listRunHistory(profileId: string, limit = 50): Promise<RunHistoryEntry[]> {
   if (isTauriEnvironment()) {

@@ -34,7 +34,14 @@ from coperceive.model import (
 from coperceive.models.batch import BatchError, BatchReport, RunOptions, run_batch
 from coperceive.models.commands import repair_selection, run_arguments
 from coperceive.models.inputs import build_frame, pose_json
-from coperceive.models.slurm import plan_sbatch, write_plan_files
+from coperceive.models.slurm import (
+    ArrayJob,
+    ArrayTask,
+    SlurmError,
+    plan_sbatch,
+    read_array_task_map,
+    write_plan_files,
+)
 from coperceive.models.spec import load_manifest, select_model
 from coperceive.repro.capsule_export import CapsuleRequest, export_capsule
 from coperceive.repro.schema import ReproError
@@ -59,8 +66,10 @@ from coperceive.robustness.sweep import (
     default_eval,
     emit_slurm_files,
     load_grid,
+    plan_slurm_array,
     run_id_for,
     run_sweep,
+    write_slurm_array,
 )
 from coperceive.se3 import SE3
 from coperceive.store import write_scene
@@ -70,6 +79,7 @@ from tests.fake_model_plugin import MANIFEST as FAKE
 from tests.fault_boundary import CREATED, model_run, rsu_first_scene, run_env, sent
 from tests.geomworld.world import Agent as WorldAgent
 from tests.geomworld.world import Lidar, Pose, World, WorldObject
+from tests.sweep_array_support import sweep_argv, write_coop
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = cast(
@@ -739,6 +749,121 @@ def test_a_sweep_repairs_every_cell_and_records_the_method(tmp_path: Path) -> No
     (files,) = emit_slurm_files(replace(options, slurm=slurm, out=tmp_path / "jobs"))
     assert f"--repair={BEV_GRID_SEARCH}" in files.script.read_text(encoding="utf-8")
     assert files.job_spec is None
+
+
+def _model_run_words(script: Path) -> list[str]:
+    """The arguments of a script's ``model run``, split as the shell splits its line."""
+    lines = script.read_text(encoding="utf-8").splitlines()
+    (line,) = [text for text in lines if " -m coperceive model run " in text]
+    words = [word.replace("$STAGING", "0") for word in shlex.split(line)]
+    return words[words.index("run") + 1 :]
+
+
+def test_every_task_of_a_sweeps_job_array_runs_its_cell_with_the_same_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A task's ``model run`` line, with the run id and the arguments of its task map put in,
+    parses to exactly the arguments of its cell's own script, the repair words and their odd
+    option values included. The arguments the tasks share hold no fault spec of their own."""
+    _register(monkeypatch, echo_test=_Echo)
+    scenes = tmp_path / "scenes"
+    write_scene(replace(cooperative_scene(), scene_id="coop"), scenes / "coop")
+    selection = RepairSelection("echo-test", ODD)
+    slurm = SlurmSettings(
+        python=Path("/opt/venv/bin/python"),
+        logs_dir=tmp_path / "logs",
+        results_dir=tmp_path / "results",
+        partition="test-partition",
+        scratch_template="/scratch/$USER/$SLURM_JOB_ID",
+    )
+    options = SweepOptions(
+        manifest=load_manifest(FAKE),
+        scenes=scenes,
+        out=tmp_path / "cells",
+        run_id="sweep",
+        grid=load_grid("pose_noise_xy: [0.0, 0.5]\nseeds: [1]"),
+        evals=(default_eval(),),
+        model="default",
+        slurm=slurm,
+        repair=selection,
+    )
+    cells = {
+        files.script.stem: _model_run_words(files.script) for files in emit_slurm_files(options)
+    }
+    arrayed = replace(options, out=tmp_path / "array", slurm=replace(slurm, array_limit=2))
+    emission = plan_slurm_array(arrayed)
+    script = write_slurm_array(arrayed, emission)[0]
+    assert emission.plan.array is not None
+    tasks = emission.plan.array.tasks
+    assert sorted(task.run_id for task in tasks) == sorted(cells)
+    shared = _model_run_words(script)
+    assert not any(word.startswith("--perturb") for word in shared)
+    for task in tasks:
+        words: list[str] = []
+        for word in shared:
+            if word == "${CELL_ARGV[@]}":
+                words.extend(task.argv)
+            else:
+                words.append(task.run_id if word == "$RUN_ID" else word)
+        parsed = run_arguments(words)
+        assert repair_selection(parsed) == selection
+        assert parsed == run_arguments(cells[task.run_id])
+    if shutil.which("bash") is not None:
+        done = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+
+
+def test_an_array_whose_tasks_bring_no_fault_spec_is_refused_with_a_repair(tmp_path: Path) -> None:
+    scene = replace(cooperative_scene(), scene_id="coop")
+    write_scene(scene, tmp_path / "scenes" / "coop")
+    manifest = load_manifest(FAKE)
+    tasks = (ArrayTask("a", ("--perturb=seed=0",)), ArrayTask("b", ("--force",)))
+    with pytest.raises(SlurmError, match="--repair needs --perturb"):
+        plan_sbatch(
+            manifest,
+            select_model(manifest, "default"),
+            scenes_root=tmp_path / "scenes",
+            scenes={"coop": scene},
+            run_id="r1",
+            out_root=tmp_path / "out",
+            options=RunOptions(repair=RepairSelection(BEV_GRID_SEARCH)),
+            python=Path("/opt/venv/bin/python"),
+            logs_dir=tmp_path / "logs",
+            results_dir=tmp_path / "results",
+            partition="test-partition",
+            scratch_template="/scratch/$USER/$SLURM_JOB_ID",
+            array=ArrayJob(tasks, 1),
+        )
+
+
+def test_the_sweep_command_writes_the_repair_into_both_of_its_slurm_forms(
+    tmp_path: Path,
+) -> None:
+    """Through the command's own parser and Slurm settings: every per-cell script and the job
+    array's shared ``model run`` line carry the repair words, each once, and every task of
+    the array brings its cell's fault."""
+    repair_args = ("--repair", BEV_GRID_SEARCH, "--repair-option", "cell_m=0.5")
+    selection = RepairSelection(BEV_GRID_SEARCH, (("cell_m", "0.5"),))
+    grid = "pose_noise_xy: [0.0, 1.0]"
+    per_cell = tmp_path.resolve() / "per-cell"
+    write_coop(per_cell)
+    main(sweep_argv(per_cell, grid, *repair_args))
+    scripts = sorted((per_cell / "out" / ".slurm").glob("*.sbatch"))
+    assert len(scripts) == 2
+    for script in scripts:
+        assert repair_selection(run_arguments(_model_run_words(script))) == selection
+    arrayed = tmp_path.resolve() / "array"
+    write_coop(arrayed)
+    main(sweep_argv(arrayed, grid, "--slurm-array", *repair_args))
+    slurm = arrayed / "out" / ".slurm"
+    shared = _model_run_words(slurm / "job.array.sbatch")
+    assert [word for word in shared if word.startswith("--repair")] == [
+        f"--repair={BEV_GRID_SEARCH}",
+        "--repair-option=cell_m=0.5",
+    ]
+    tasks = read_array_task_map((slurm / "job.array.tasks.txt").read_text(encoding="utf-8"))
+    assert len(tasks) == 2
+    assert all(task.argv[0].startswith("--perturb=") for task in tasks)
 
 
 def test_a_cell_run_id_follows_the_checked_repair(

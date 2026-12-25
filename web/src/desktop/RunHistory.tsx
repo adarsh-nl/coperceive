@@ -6,11 +6,7 @@ import {
   listRunHistory,
   listServerProfiles,
   openPredictions,
-  pickSavePath,
-  previewReproCard,
   previewSubmission,
-  revealInFinder,
-  saveExportedFile,
   submitRunPlan,
 } from "./local";
 import type { ServerEntry } from "./hpc";
@@ -18,7 +14,6 @@ import {
   historyCanRerun,
   historyStateLabel,
   evalProtocolLabel,
-  reproPreviewLines,
   slurmSeconds,
   type JobSubmitOutcome,
   type RunHistoryEntry,
@@ -26,8 +21,8 @@ import {
   type SubmitOptions,
 } from "./runPlan";
 import { errorText } from "./errors";
-import { getRevealLabel } from "./platform";
 import BundlePanel from "./BundlePanel";
+import CapsulePanel from "./CapsulePanel";
 import { openBundleViewer, pickBundleFile } from "./local";
 import {
   Facts,
@@ -113,17 +108,9 @@ export default function RunHistory() {
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState<string | null>(null);
   const [opened, setOpened] = useState("");
-  const [savedCard, setSavedCard] = useState("");
   const [bundleOpen, setBundleOpen] = useState(false);
   const [openedBundle, setOpenedBundle] = useState("");
   const [bundleError, setBundleError] = useState("");
-  const [repro, setRepro] = useState<{
-    planId: string;
-    included: string[];
-    missing: string[];
-    card: Record<string, unknown>;
-    error: string;
-  } | null>(null);
   const testRepro =
     typeof window !== "undefined" && window.__COPERCEIVE_TEST_REPRO__ === true;
   const [filter, setFilter] = useState("all");
@@ -243,41 +230,6 @@ export default function RunHistory() {
     }
   };
 
-  const exportCard = async (entry: RunHistoryEntry) => {
-    setBusy(entry.job_id);
-    setError("");
-    setSavedCard("");
-    try {
-      const card = await previewReproCard(profileId, entry.plan_id, entry.time_limit);
-      const lines = reproPreviewLines(card);
-      setRepro({ planId: entry.plan_id, ...lines, card, error: "" });
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const saveCard = async () => {
-    if (!repro) return;
-    setBusy("save-card");
-    setRepro({ ...repro, error: "" });
-    try {
-      const name = `repro-${typeof repro.card.id === "string" ? repro.card.id : repro.planId}.json`;
-      const chosen = await pickSavePath(name, "json");
-      if (!chosen) {
-        setBusy(null);
-        return;
-      }
-      const bytes = new TextEncoder().encode(`${JSON.stringify(repro.card, null, 2)}\n`);
-      setSavedCard(await saveExportedFile(undefined, bytes));
-    } catch (e) {
-      setRepro({ ...repro, error: errorText(e) });
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const open = async (entry: RunHistoryEntry) => {
     setBusy(entry.job_id);
     setError("");
@@ -382,9 +334,6 @@ export default function RunHistory() {
             <button type="button" className="c-primary-wide is-blue" disabled={busy !== null} onClick={() => void open(selected)}>
               Open predictions
             </button>
-            <button type="button" className="c-secondary" disabled={busy !== null} onClick={() => void exportCard(selected)}>
-              Export repro card
-            </button>
           </>
         ) : null}
         {historyCanRerun(selected) ? (
@@ -426,44 +375,16 @@ export default function RunHistory() {
           onClose={() => setBundleOpen(false)}
         />
       ) : null}
-      {repro ? (
-        <InspectorSection title="Repro card">
-          <span className="c-step-note">
-            This file describes the run so someone else can repeat it. It stays on this computer.
-          </span>
-          <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
-            {repro.included.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ul>
-          {repro.missing.length > 0 ? (
-            <div>
-              <div>Not recorded, and left blank in the file:</div>
-              <ul style={{ margin: "0.2rem 0", paddingLeft: "1.1rem" }}>
-                {repro.missing.map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-          <div style={{ display: "flex", gap: "8px" }}>
-            <button type="button" className="c-secondary" disabled={busy !== null} onClick={() => void saveCard()}>
-              {busy === "save-card" ? "Saving…" : "Save repro card"}
-            </button>
-            <button type="button" className="c-secondary" onClick={() => setRepro(null)}>
-              Close
-            </button>
-          </div>
-          {repro.error ? <span style={{ color: "var(--danger)" }}>{repro.error}</span> : null}
+      {selected.plan_available && (selected.state === "completed" || selected.state === "failed") ? (
+        <InspectorSection title="Reproducibility">
+          <CapsulePanel
+            key={selected.plan_id}
+            profileId={profileId}
+            planId={selected.plan_id}
+            timeLimit={selected.time_limit}
+            serverName={serverName}
+          />
         </InspectorSection>
-      ) : null}
-      {savedCard ? (
-        <p role="status" className="c-page-note" style={{ color: "var(--ok)" }}>
-          Saved the repro card.{" "}
-          <button type="button" className="c-secondary" onClick={() => void revealInFinder(savedCard)}>
-            {getRevealLabel()}
-          </button>
-        </p>
       ) : null}
       {rerun && rerun.entry.job_id === selected.job_id ? (
         <InspectorSection title="Re-run">

@@ -243,7 +243,7 @@ Example (the OpenCOOD plugin):
 
 ```yaml
 train:
-  command: ["{python}", "{plugin_dir}/opencood_train.py", "--model", "{model}", "--trust-pickle", "{option:trust_checkpoint_pickle}"]
+  command: ["{python}", "{plugin_dir}/opencood_train.py", "--model", "{model}", "--trust-pickle", "{option:trust_checkpoint_pickle}", "--code-dir", "{option:code_dir}", "--code-package", "{option:code_package}"]
   needs: [config, train_root, validate_root]
   overrides: [train_params, optimizer, lr_scheduler]
   resources: {gpu: true, cpus: 8, memory_gb: 32}
