@@ -46,7 +46,7 @@ To fault one named agent, pass the spec as JSON with an `agents` block. This mov
 coperceive model run ... --perturb '{"seed": 7, "agents": {"car-2": {"pose_offset_x": 0.5, "sensor_dropout": {"lidar": 0.5}}}}'
 ```
 
-The per-agent faults are a fixed pose offset (x, y, z, yaw), a time offset, sensor dropout and a LiDAR calibration offset and drift. The ego cannot be faulted, and the ids must exist in every scene of the run; a run or a job script with a wrong id is refused before it starts. Each fault is defined, with a worked example, in [Perturbations](../spec/perturbations.md#per-agent-faults-version-2). A sweep file cannot vary these fields.
+The per-agent faults are a fixed pose offset (x, y, z, yaw), a time offset, sensor dropout and a LiDAR calibration offset and drift. The ego cannot be faulted, and the ids must exist in every scene of the run; a run or a job script with a wrong id is refused before it starts. Each fault is defined, with a worked example, in [Perturbations](../spec/perturbations.md#per-agent-faults-version-2). A sweep file can vary them for a named agent, with an `agents` block: `agents: {'car-2': {pose_offset_x: [0, 0.5]}}` is one axis over car-2's offset ([Axes over one agent's faults](../robustness.md#axes-over-one-agents-faults)).
 
 ## Which models can be perturbed
 

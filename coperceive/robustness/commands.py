@@ -79,7 +79,9 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         "definition",
         help=(
             "Sweep definition: a YAML or JSON file path, or the YAML itself when it is not "
-            "an existing file."
+            "an existing file. Axes are perturbation fields with value lists, plus an "
+            "optional agents block that sweeps one field of a named agent's faults, for "
+            "example agents: {'car-2': {pose_offset_x: [0, 0.5]}}."
         ),
     )
     _plugin_arguments(sweep)
