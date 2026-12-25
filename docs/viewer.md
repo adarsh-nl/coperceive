@@ -100,7 +100,7 @@ Lidar points are 2 CSS pixels and do not shrink with distance. A 6 pixel size fi
 | --- | --- | --- |
 | GET | `/api/scenes` | `{scene_id}` rows |
 | GET | `/api/scenes/{scene_id}` | agents, sensors, `times_us`, `point_sweeps`, `image_rows`, `images_staged` |
-| GET | `/api/scenes/{scene_id}/frame?time_us=` | poses, box lines, frustums, point-sensor counts |
+| GET | `/api/scenes/{scene_id}/frame?time_us=` | poses, box lines, frustums, point-sensor counts; each box carries `row_digest`, the key that names it in an [annotation patch](guides/annotation-patches.md#in-the-apps-server) |
 | GET | `/api/scenes/{scene_id}/points?time_us=&agent_id=&sensor_id=` | little-endian float32 `x, y, z` in the world frame |
 | GET | `/api/scenes/{scene_id}/image?time_us=&agent_id=&sensor_id=` | the image file recorded for that sample, or 404; a link that resolves outside the scene is 400 unless it lands under a `--media-root` |
 | GET | `/api/scenes/{scene_id}/map` | whether a sidecar map is linked |
@@ -115,7 +115,12 @@ Lidar points are 2 CSS pixels and do not shrink with distance. A 6 pixel size fi
 | GET | `/api/runs/{run_id}/contribution.csv` | `text/csv`: the document's table export, with the columns and values of `coperceive eval contribution report --csv` and LF line ends (byte-identical with that file on macOS and Linux; on Windows the CLI's file has CRLF line ends) |
 | GET | `/api/predictions/{run_id}/failures?group_by=&named_list=&against=&top=&weights=&latency_run=&distance_bins=&visibility_bins=&pose_bins=&timing_bins=` | `{failures, notes, against_without_agent}`: `failures` is the document `coperceive eval failures RUN --from-scores --json` prints with the same flags (`named_list` is `--list`, `weights` the JSON text of a `--weights` file), over the scenes of the library; `notes` are the `note:` and `warning:` lines the command prints on standard error; see [Failures](#failures). A run id that fails the name rule, or a request the command refuses, is 400 with its message; a run that is missing or has no evaluated scene in the library is 404; an unknown parameter is 422 |
 | GET | `/api/scenes/{scene_id}/payload-sizes?run_id=` | per agent `raw_points` and `boxes` columns, one entry per sample: the measured bytes and what they count, or null with the reason; boxes from the run when `run_id` is given, else from the annotations; see [What agents send](#what-agents-send) |
+| GET | `/api/scenes/{scene_id}/patches` | the scene's [annotation patches](guides/annotation-patches.md#in-the-apps-server), or `available: false` with the reason where this server keeps none |
+| GET | `/api/scenes/{scene_id}/patches/{patch_id}/history` | every log entry of the patch with its state |
+| GET | `/api/scenes/{scene_id}/patches/{patch_id}/frame?time_us=` | the frame document with the patch applied, each box with `row_digest` and `added_by`, and a `patch` block |
 | GET | `/favicon.ico` | `favicon.svg` as `image/svg+xml` |
+| POST | `/api/scenes/{scene_id}/patches` | start a patch (`{patch_id}`); 409 when it exists |
+| POST | `/api/scenes/{scene_id}/patches/{patch_id}/entries`, `/undo`, `/redo` | append an edit, an undo or a redo, with `expected_entries`; 409 when the patch changed meanwhile, 400 when the checker or the apply step refuses it |
 | POST | `/api/scenes/{scene_id}/export/rerun` | `{path, samples}` |
 | POST | `/api/scenes/{scene_id}/export/sequence` | `{path, frames, width, height, fps, format}` for one camera |
 | POST | `/api/scenes/{scene_id}/export/view` | the same fields for uploaded canvas frames |

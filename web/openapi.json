@@ -623,6 +623,380 @@
         }
       }
     },
+    "/api/scenes/{scene_id}/patches": {
+      "get": {
+        "summary": "Scene Patches",
+        "description": "The scene's annotation patches, each with its number of log entries and whether it\nstill matches the scene's boxes; ``available`` false, with the reason, where this app\nkeeps no patches.",
+        "operationId": "scene_patches_api_scenes__scene_id__patches_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Start Scene Patch",
+        "description": "``coperceive patches new``: an empty patch of the scene as it is now, created only\nwhere no file of that name exists (409 otherwise).",
+        "operationId": "start_scene_patch_api_scenes__scene_id__patches_post",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchStartRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchHistory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/{scene_id}/patches/{patch_id}/history": {
+      "get": {
+        "summary": "Scene Patch History",
+        "description": "Every log entry of the patch as the file holds it, each edit applied or undone.",
+        "operationId": "scene_patch_history_api_scenes__scene_id__patches__patch_id__history_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchHistory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/{scene_id}/patches/{patch_id}/entries": {
+      "post": {
+        "summary": "Append Scene Patch Edit",
+        "description": "Append one edit; it is written only when the patch with it passes the checker\nand applies to the scene.",
+        "operationId": "append_scene_patch_edit_api_scenes__scene_id__patches__patch_id__entries_post",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchEditRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchHistory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/{scene_id}/patches/{patch_id}/undo": {
+      "post": {
+        "summary": "Undo Scene Patch Edit",
+        "description": "Append an undo: the most recent edit in effect is taken out of effect.",
+        "operationId": "undo_scene_patch_edit_api_scenes__scene_id__patches__patch_id__undo_post",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchStepRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchHistory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/{scene_id}/patches/{patch_id}/redo": {
+      "post": {
+        "summary": "Redo Scene Patch Edit",
+        "description": "Append a redo: the most recently undone edit is put back into effect.",
+        "operationId": "redo_scene_patch_edit_api_scenes__scene_id__patches__patch_id__redo_post",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchStepRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchHistory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/{scene_id}/patches/{patch_id}/frame": {
+      "get": {
+        "summary": "Scene Patch Frame",
+        "description": "The frame document of the scene with the patch applied, with each box's key.",
+        "operationId": "scene_patch_frame_api_scenes__scene_id__patches__patch_id__frame_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          },
+          {
+            "name": "time_us",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Time Us"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Scene Patch Frame Api Scenes  Scene Id  Patches  Patch Id  Frame Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/scenes/{scene_id}/predictions/{run_id}/box-comparison": {
       "get": {
         "summary": "Scene Box Comparison",
@@ -4995,6 +5369,458 @@
           "time_us"
         ],
         "title": "PaperFrameIn"
+      },
+      "PatchBoxKeyIn": {
+        "properties": {
+          "track_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track Id"
+          },
+          "row": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row"
+          },
+          "added_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Added By"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PatchBoxKeyIn",
+        "description": "How an edit names its box: exactly one of the three keys."
+      },
+      "PatchEditRequest": {
+        "properties": {
+          "expected_entries": {
+            "type": "integer",
+            "title": "Expected Entries"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "set_center",
+              "set_rotation",
+              "set_size",
+              "set_class",
+              "add",
+              "delete",
+              "keyframe"
+            ],
+            "title": "Op"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "box": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PatchBoxKeyIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "frame": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "body",
+                  "world"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame"
+          },
+          "center": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Center"
+          },
+          "rotation": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rotation"
+          },
+          "size_lwh": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Lwh"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "track_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track Id"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_entries",
+          "op",
+          "agent_id",
+          "time_us"
+        ],
+        "title": "PatchEditRequest",
+        "description": "One edit to append; the fields an operation needs are the patch format's (the\nchecker refuses a missing or an extra one). ``expected_entries`` is the number of log\nentries of the patch as the client last read it: a patch that has another number\nchanged meanwhile, and nothing is written (409)."
+      },
+      "PatchHistory": {
+        "properties": {
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "patch_id": {
+            "type": "string",
+            "title": "Patch Id"
+          },
+          "entries": {
+            "type": "integer",
+            "title": "Entries"
+          },
+          "edits_in_effect": {
+            "type": "integer",
+            "title": "Edits In Effect"
+          },
+          "undone": {
+            "type": "integer",
+            "title": "Undone"
+          },
+          "undo_target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Undo Target"
+          },
+          "redo_target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redo Target"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/PatchHistoryRow"
+            },
+            "type": "array",
+            "title": "History"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene_id",
+          "patch_id",
+          "entries",
+          "edits_in_effect",
+          "undone",
+          "undo_target",
+          "redo_target",
+          "history"
+        ],
+        "title": "PatchHistory",
+        "description": "A patch and its whole log. ``undo_target`` is the edit an undo would take out of\neffect now and ``redo_target`` the edit a redo would put back (null: nothing to undo\nor redo). After an append the new entry is the last row, with its id."
+      },
+      "PatchHistoryRow": {
+        "properties": {
+          "entry": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Entry"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "applied",
+                  "undone"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entry",
+          "state",
+          "target"
+        ],
+        "title": "PatchHistoryRow",
+        "description": "One log entry as the file holds it. ``state`` is ``applied`` or ``undone`` for an\nedit and null for an undo or a redo; ``target`` is the edit an undo or redo acted on."
+      },
+      "PatchList": {
+        "properties": {
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "patches": {
+            "items": {
+              "$ref": "#/components/schemas/PatchListEntry"
+            },
+            "type": "array",
+            "title": "Patches"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene_id",
+          "available",
+          "reason",
+          "patches"
+        ],
+        "title": "PatchList",
+        "description": "The patches of one scene. ``available`` is false, with the ``reason``, where this\napp keeps no patches (a cluster's scenes, a result bundle, a single scene folder)."
+      },
+      "PatchListEntry": {
+        "properties": {
+          "patch_id": {
+            "type": "string",
+            "title": "Patch Id"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          },
+          "entries": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entries"
+          },
+          "edits_in_effect": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edits In Effect"
+          },
+          "matches_scene": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matches Scene"
+          }
+        },
+        "type": "object",
+        "required": [
+          "patch_id",
+          "problem",
+          "entries",
+          "edits_in_effect",
+          "matches_scene"
+        ],
+        "title": "PatchListEntry",
+        "description": "A patch file of the scene. ``problem`` says why it is not a usable patch of the\nscene (then the counts are null). ``matches_scene`` is false when the scene's boxes\nchanged after the patch was started: it no longer applies."
+      },
+      "PatchStartRequest": {
+        "properties": {
+          "patch_id": {
+            "type": "string",
+            "title": "Patch Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "patch_id"
+        ],
+        "title": "PatchStartRequest",
+        "description": "Start an empty patch of the scene as it is now, kept beside the scenes."
+      },
+      "PatchStepRequest": {
+        "properties": {
+          "expected_entries": {
+            "type": "integer",
+            "title": "Expected Entries"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_entries"
+        ],
+        "title": "PatchStepRequest",
+        "description": "An undo or a redo, with ``expected_entries`` as for an edit."
       },
       "PayloadAgent": {
         "properties": {
