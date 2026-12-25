@@ -4,14 +4,14 @@ Install a released desktop build from [GitHub Releases](https://github.com/adars
 
 ## Released desktop builds
 
-Each release publishes installers matching the `v0.1.3` asset naming pattern:
+Each release publishes installers matching the `v0.1.4` asset naming pattern *(example `v0.1.4` filenames below are unverified until the `v0.1.4` release assets exist)*:
 
-| Platform | Asset pattern | Example (`v0.1.3`) |
+| Platform | Asset pattern | Example (`v0.1.4`, unverified until release assets exist) |
 | --- | --- | --- |
-| macOS Apple Silicon (`arm64`, macOS 13.0+) | `Coperceive_<version>_aarch64.dmg` | `Coperceive_0.1.3_aarch64.dmg` |
-| Windows x64 (`x86_64`) | `Coperceive_<version>_x64-setup.exe` | `Coperceive_0.1.3_x64-setup.exe` |
-| Linux x64 (`x86_64`, AppImage) | `Coperceive_<version>_amd64.AppImage` | `Coperceive_0.1.3_amd64.AppImage` |
-| Linux x64 (`x86_64`, Debian / Ubuntu) | `Coperceive_<version>_amd64.deb` | `Coperceive_0.1.3_amd64.deb` |
+| macOS Apple Silicon (`arm64`, macOS 13.0+) | `Coperceive_<version>_aarch64.dmg` | `Coperceive_0.1.4_aarch64.dmg` |
+| Windows x64 (`x86_64`) | `Coperceive_<version>_x64-setup.exe` | `Coperceive_0.1.4_x64-setup.exe` |
+| Linux x64 (`x86_64`, AppImage) | `Coperceive_<version>_amd64.AppImage` | `Coperceive_0.1.4_amd64.AppImage` |
+| Linux x64 (`x86_64`, Debian / Ubuntu) | `Coperceive_<version>_amd64.deb` | `Coperceive_0.1.4_amd64.deb` |
 
 Intel Macs: v0.1.2 is the last version (see [ADR 0022](../adr/0022-drop-macos-intel.md) and the [v0.1.2 release page](https://github.com/adarsh-nl/coperceive/releases/tag/v0.1.2)).
 

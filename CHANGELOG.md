@@ -7,9 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-24
+
+### Added
+- The in-app **What's new** shows this release's notes from the changelog (up to 1,500 characters, with a link to the full notes), instead of only a link (PR #326).
+
+### Changed
+- State saves no longer run on the window's event loop. They are combined into at most one write every 500 ms, written atomically through a temporary file, and flushed (for at most 2 s) when the app quits, so moving or resizing a window no longer stalls the app (PR #327).
+- Viewer rendering on high-resolution screens is capped at 2× device pixels, so frame time stays steady on HiDPI and 4K displays (PR #333).
+- The install guide covers each platform's installer, the warnings a first run shows, updating, uninstalling and where the app keeps its data (PR #313).
+- The docs' Updates page describes the update card the app shows ("New update available", "Install", "Later") (PR #294).
+
 ### Fixed
-- Server detection, run-plan environment probe, and interpreter facts probe now share one non-login `bash` (with `sh` fallback) `module` probe so clusters where `/bin/sh` is `dash` and `module` is an Environment Modules bash function work consistently across all three checks.
-- Run-plan fingerprints no longer traverse a prepared scene's `raw` symlink into the full dataset. Fingerprints cover the prepared cache, not changes in linked raw data or a retargeted raw link. Existing plans whose fingerprints included those raw files need to be rebuilt and saved again.
+- **Windows:** no console window flashes or takes the focus when the app runs `ssh`, `sh`, `clip`, `taskkill` or `icacls` (PR #315).
+- The local Python server now stops within seconds when the desktop app crashes or is force-quit, on Windows, Linux and macOS, instead of running on with a valid token (PR #331).
+- Folders holding a local server's token that were left behind when the app was killed are removed the next time the app starts (PR #314).
+- Desktop accessibility in light and dark themes: contrast on inactive modality chips and the error panel, accessible names on Settings' reset buttons, and keyboard focus kept inside dialogs and returned when they close (PR #325).
+- The cluster viewer job and three helper scripts no longer pick a port ahead of time. The server binds a free port and reports it, and a viewer job whose server reports no port within 60 seconds ends with an error and writes no session file (PR #293).
+- Server detection, the run-plan environment check and the interpreter check share one `module` probe that runs in `bash` (falling back to `sh`), so clusters where `/bin/sh` is `dash` and `module` is a bash function behave the same in all three (PR #292).
+- Run-plan fingerprints no longer follow a prepared scene's `raw` link into the full dataset. Fingerprints cover the prepared cache, not changes in linked raw data or a retargeted raw link. Existing plans whose fingerprints included those raw files need to be rebuilt and saved again (PR #278).
+
+### Security
+- The desktop app's windows enforce a Content Security Policy: same-origin scripts only, no `eval`, no inline scripts, and connections only to the local server on `127.0.0.1` (PR #310).
+- The public website carries a Content Security Policy that allows only its own assets and `https://api.github.com` for the release lookup (PR #320).
+- CI evidence artifacts are built from an allow-list and scanned for tokens, keys and oversized files before upload, so a failing test can no longer upload the local server's token (PR #316).
+- The GitHub Actions workflows pin every third-party action to a full commit, run with read-only permissions by default, don't keep checkout credentials, and pass workflow values only through environment variables (PR #332).
 
 ## [0.1.3] - 2026-12-15
 

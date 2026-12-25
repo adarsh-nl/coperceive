@@ -64,6 +64,16 @@ For an installed built-in plugin (`selectedPipeline.source === "builtin"`), fill
 - **Score the run after it finishes** (`PR #245`):
   - Checkbox (on by default) with note: `"The job runs eval run on the run under the AP protocol above, as coperceive model run --evaluate does, and writes metrics.json per scene and evaluation.json. If scoring fails after the model finished, the job exits 5."`
   - Review row **Scoring**: `"In the same job, after the run (eval run)"` or `"Not scored in the job"`.
+- **Evaluation preset (optional)**: a locked set of scoring rules the job's scoring step names (`eval run --preset <id>`), recorded with the result. See [Evaluate](../eval.md) for what a preset locks.
+  - The list comes from the cluster: the app reads `coperceive eval presets list --json` with the profile's coperceive command (read-only, over SSH) when you choose a built-in model, and offers only the ids it lists. Each entry reads `<id>: <title>`, with `(an approximation)` for a preset that stands in for another toolkit's protocol.
+  - **None: score under the AP protocol alone** is the default. With it the plan request has no preset and the job script is the one it was before.
+  - With **Legacy (v0.1.1)** chosen, presets whose rules contradict that protocol are not offered (the job passes `--protocol legacy`, and `eval run` refuses a preset that ranks per frame or takes ground truth from every connected agent). The note then says so.
+  - Off when **Score the run after it finishes** is unchecked: a preset applies only to a scored run.
+  - The list is read once each time you choose a server: the first time one of its built-in models is chosen. Going back to a built-in model from a custom pipeline keeps the list and the choice; choosing another server (or the first one again) reads that server's list again and clears the choice.
+  - A cluster whose coperceive lists no presets gets no list and the note `"The cluster's coperceive lists no evaluation presets, so the run is scored under the AP protocol alone."`
+  - When the list cannot be read, the note is the error below, followed by `"No preset can be chosen until they are read."`
+  - A cluster whose coperceive is too old to list presets gets no list and this note: ``"No evaluation preset can be chosen: the cluster's coperceive is too old to list them (it has no `coperceive eval presets list --json`), so the run is scored under the AP protocol alone. To choose one, update coperceive on the cluster (the profile's coperceive command) to v0.2 or later, then open New evaluation again."``
+  - Review row **Evaluation preset**: the id, or `"None: scored under the AP protocol alone"`.
 - Any extra pipeline-schema arguments appear below these fields.
 
 ### Step 3: Checkpoint & Step 4: Test split
@@ -108,7 +118,7 @@ The app sends a submission only with this confirmation and with the fingerprint 
 A job that loads environment modules first checks that its shell has the `module` command. If it has not, the job stops with exit 1 and says so in its error log, instead of failing with `module: command not found` (exit 127). The plan's environment check tests the same thing on the login node before you save the plan, so a job that still stops this way ran in a batch shell that differs from the login node's: ask the cluster's administrators how batch shells get `module`. The contract-check script shown with the plan has the same check. A job that loads no modules has no module line.
 
 1. Runs `coperceive model run ...` (with `--protocol legacy` if Legacy was chosen, and `--plugin-python <path>` last if set), writes `environment.json`, and copies `work/` logs and non-transient artefacts home.
-2. **Scoring step (`PR #245`)**: when **Score the run after it finishes** is checked, if `<output_dir>/<plan_id>/run.json` exists, the job runs `<python> -m coperceive eval run <plan_id> --root <scenes> --predictions "$OUT_DIR"` (adding `--protocol legacy` for legacy plans, and wrapped in `apptainer exec` for container plans). If `run.json` is missing, it logs `eval run skipped: no run.json for <plan_id>` to stderr and sets `EVAL_RC=1`. The model's own non-zero exit code always wins; only if `RC=0` and `EVAL_RC!=0` does the job exit `5`.
+2. **Scoring step (`PR #245`)**: when **Score the run after it finishes** is checked, if `<output_dir>/<plan_id>/run.json` exists, the job runs `<python> -m coperceive eval run <plan_id> --root <scenes> --predictions "$OUT_DIR"` (adding `--protocol legacy` for legacy plans, `--preset <id>` last when the plan names an evaluation preset, and wrapped in `apptainer exec` for container plans). If `run.json` is missing, it logs `eval run skipped: no run.json for <plan_id>` to stderr and sets `EVAL_RC=1`. The model's own non-zero exit code always wins; only if `RC=0` and `EVAL_RC!=0` does the job exit `5`.
 3. If **Score the run after it finishes** was unchecked, score the run later on the cluster with:
    ```bash
    coperceive eval run <plan_id> --root <scenes> --predictions <output_dir>
@@ -122,14 +132,14 @@ A job that loads environment modules first checks that its shell has the `module
 
 After you confirm **Submit job** in the dialog, **Job watch** (`JobWatch.tsx`) opens inline and polls `squeue`/`sacct` every 10 s while `pending` or `running`:
 
-- Shows `Job <job_id>`, state (`PENDING — waiting in the queue...`, `RUNNING · <elapsed> · <left>`), `on <node>`, and `AP protocol: <label>`.
+- Shows `Job <job_id>`, state (`PENDING — waiting in the queue...`, `RUNNING · <elapsed> · <left>`), `on <node>`, `AP protocol: <label>`, and for a scored run `Evaluation preset: <id>` (or `None: scored under the AP protocol alone`), as the plan names it.
 - Controls: **Refresh now**, **Tail stdout (50 lines)**, **Tail stderr (50 lines)**, and **Cancel job** (requires checking **I want to cancel this job**).
 - While active, **Live output** counts streamed predictions (`<N> new prediction(s)`).
 - When ended:
   - **Custom pipelines**: **Run report** reads `metrics.json` or shows `"The pipeline wrote no metrics.json, so the run is incomplete or partial. The contract requires metrics.json before a successful exit."` On failure (`state === "failed"`), shows **Run failed.**, the last 50 stderr lines, and `"Next action: Open the stderr tail above, fix the reported cause (checkpoint, environment, or split), then submit a new run from this plan."`
   - **Built-in runs — Scoring panel (`PR #245`)** (when **Score the run after it finishes** was enabled):
     - `Reading the scoring record…` while reading `evaluation.json`.
-    - `Scored.` — shows `AP protocol: <protocol>`, `<N> scene(s) scored[, <N> skipped][, <N> failed to score]`, and `"Per-scene AP is in each scene's metrics.json; the run's pooled AP is what coperceive eval report prints."`
+    - `Scored.` — shows `AP protocol: <protocol>`, `Evaluation preset: <id> (sha256 <first 12 characters>)` when `evaluation.json` records one, `<N> scene(s) scored[, <N> skipped][, <N> failed to score]`, and `"Per-scene AP is in each scene's metrics.json; the run's pooled AP is what coperceive eval report prints."`
     - `Model finished, scoring failed.` (red, on exit `5`) — shows the `evaluation.json` error (or `"No evaluation.json was written (the run left no run.json to score); the stderr tail below says why."`), up to 5 failing scenes, protocol/counts, and `"The model run itself completed."` below.
     - `The model's finished scenes were scored.` — partial model run (exit `3` or `4`) whose finished scenes were scored; keeps the **Run failed.** panel below.
     - `Not scored: the model did not finish, so the job did not score it.` — model failure or timeout with no `evaluation.json`.
@@ -191,8 +201,10 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 
 - **Run** selects an evaluated run (or marks unevaluated runs `<run_id> (not evaluated)`).
 - Scores (`mAP@0.5`, `mAP@0.7`, precision, recall) appear alongside the run's protocol label (for example `ranking per_frame, ground truth connected_union (70 m)` or `legacy (pooled, ego-only)`, matching `coperceive eval report`).
+- A run whose scene was scored under an evaluation preset shows `evaluation preset: <id>` under the run, and the scores panel shows the same id under the protocol line (`· B: <id or none>` for a compared run).
 - **Compare** lists only runs evaluated under the same `ranking_scope`, `gt_scope`, and `comm_range_m`. If incompatible runs exist, the panel prints:
   `"Only runs evaluated under the same protocol can be compared. <run_ids> was/were evaluated under another protocol, so the numbers cannot be compared; run coperceive eval run again with one config."`
+- When the compared run's evaluation preset differs (another id, the same id with another hash, or a preset on one side only), both runs stay compared and the panel shows a warning worded as `coperceive eval compare` words it, starting with `warning: runs '<a>' and '<b>'`, from the presets of the scene on screen. For a pair `eval compare` accepts, scored under one preset in every scene, it is the line `eval compare` prints. For a pair `eval compare` refuses (different threshold lists), the viewer still shows both runs and this warning, while `eval compare` prints its refusal. See [Viewer](../viewer.md).
 
 ---
 
@@ -243,6 +255,10 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"The models of the plugin <plugin> depend on each other in a loop (<cycle>), so no model can run first. Fix depends_on in the plugin's manifest, then reload the pipeline list."`
 - `"Choose the model from the plugin manifest before checking the plan."`
 - `"Choose the AP protocol for this run: one of default, legacy."`
+- `"Could not list the evaluation presets on the cluster: <the last line the command printed>. Check the profile's coperceive command, then open New evaluation again."` (or `"... on the cluster: the command failed without printing a message. ..."` when it printed nothing)
+- ``"The cluster's `coperceive eval presets list --json` did not answer with the evaluation preset list (<error>). Check the profile's coperceive command."``
+- `"The cluster's evaluation preset list has format <format> <version>, which this app does not read. Update the app or the cluster's coperceive so they match."`
+- `"The cluster's evaluation preset list names <id> with hash <hash>, which is not a preset id and a SHA-256. Update the app or the cluster's coperceive so they match."`
 - `"Choose the raw root on the cluster before checking the plan."`
 - `"The cluster did not report where the <what> resolves to, so coperceive cannot check that it stays inside your folders. Choose a path inside the profile's folders, or ask your administrators for a shell with realpath/readlink -f."`
 - `"The checkpoint resolves to <real_path>, which is outside this server's data and code folders. Pick a checkpoint inside them."`
@@ -344,7 +360,7 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"coperceive predictions import failed: <detail>"`
 - `"The plans directory escapes results_root."`
 - `"The scheduler did not return the run history. Check that sacct is available on this server."`
-- `"Could not read evaluation.json: <error>"` / `"evaluation.json is not valid JSON: <error>"` / `"evaluation.json is not a coperceive-evaluation format 1 record."` / `"evaluation.json has an unknown status <status>."` / `"Could not read the scoring record: <error>"`
+- `"Could not read evaluation.json: <error>"` / `"evaluation.json is not valid JSON: <error>"` / `"evaluation.json is not a coperceive-evaluation format 1 record."` / `"evaluation.json has an unknown status <status>."` / `"evaluation.json records an evaluation preset without a string id and sha256; score the run again with coperceive eval run."` / `"Could not read the scoring record: <error>"`
 
 ## More detail
 

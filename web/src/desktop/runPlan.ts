@@ -88,6 +88,12 @@ export interface RunPlanRequest {
   /** The AP protocol the run is made for: `default` or `legacy`. */
   eval_protocol: string;
   /**
+   * The evaluation preset the job's scoring step names (`eval run --preset <id>`): an id the
+   * cluster listed (`chosenEvalPreset`). Absent when the run is scored without one; an
+   * empty value is never sent.
+   */
+  eval_preset?: string;
+  /**
    * The plugin's interpreter for a built-in model (`--plugin-python`): a full path on
    * the cluster, or empty for the manifest's environment.
    */
@@ -146,6 +152,8 @@ export interface RunPlan {
   model_options?: string[];
   /** The AP protocol recorded with the plan; old plans are `default`. */
   eval_protocol: string;
+  /** The evaluation preset the scoring step names; absent or empty = none. */
+  eval_preset?: string;
   /** The job scores the run after the model (exit 5: model completed, scoring failed). */
   evaluate?: boolean;
   /** The `--plugin-python` the run line passes; empty or absent = the manifest's environment. */
@@ -574,11 +582,73 @@ export interface EvaluationRecord {
   error: string | null;
   protocol: string | null;
   config_sha256: string | null;
+  /** The evaluation preset the run was scored under; null or absent = none recorded. */
+  preset?: EvalPresetRef | null;
   created_utc: string | null;
   command: string | null;
   evaluated: string[];
   skipped: string[];
   errors: string[];
+}
+
+/** A recorded evaluation preset: its id and the SHA-256 of its locked content. */
+export interface EvalPresetRef {
+  id: string;
+  sha256: string;
+}
+
+/** One built-in evaluation preset of the cluster's coperceive, as the chooser offers it. */
+export interface EvalPresetChoice {
+  id: string;
+  title: string;
+  summary: string;
+  sha256: string;
+  /** The outside protocol it approximates; null for Coperceive's own rules. */
+  approximates: string | null;
+  /** The preset's locked protocol keys. */
+  ranking_scope: string;
+  gt_scope: string;
+}
+
+/** The cluster's presets, or none and why (`unavailable`, an older coperceive). */
+export interface EvalPresetChoices {
+  presets: EvalPresetChoice[];
+  unavailable: string | null;
+}
+
+/**
+ * Whether a preset can score a run made for this AP protocol. The job passes
+ * `--protocol legacy` for a legacy run and nothing for the default one, and `eval run`
+ * refuses a preset whose ranking and ground-truth scopes contradict `--protocol`
+ * (coperceive/evaluation/scoring.py): so a legacy run takes only a pooled, ego-only preset.
+ */
+export function evalPresetFitsProtocol(preset: EvalPresetChoice, protocol: string): boolean {
+  if (protocol !== "legacy") return true;
+  return preset.ranking_scope === "pooled" && preset.gt_scope === "ego_only";
+}
+
+/**
+ * The preset id the plan request sends: the chosen one when the run is scored and the
+ * cluster listed it for this protocol, otherwise "" (and the request then has no field).
+ */
+export function chosenEvalPreset(
+  chosen: string,
+  offered: readonly EvalPresetChoice[],
+  input: { scored: boolean; protocol: string },
+): string {
+  if (!input.scored || chosen === "") return "";
+  const preset = offered.find((item) => item.id === chosen);
+  return preset && evalPresetFitsProtocol(preset, input.protocol) ? preset.id : "";
+}
+
+/** The chooser's line for one preset: its id and title, marked when it is an approximation. */
+export function evalPresetOptionLabel(preset: EvalPresetChoice): string {
+  return `${preset.id}: ${preset.title}${preset.approximates ? " (an approximation)" : ""}`;
+}
+
+/** One line for the plan summary and the job watch. */
+export function evalPresetLabel(id: string | null | undefined): string {
+  return id && id.trim() !== "" ? id : "None: scored under the AP protocol alone";
 }
 
 /** The job exit code that means "the model completed, but scoring it failed". */
@@ -618,6 +688,9 @@ export function scoringSummary(input: {
   const facts = record
     ? [
         record.protocol ? `AP protocol: ${record.protocol}` : "AP protocol: not recorded",
+        record.preset
+          ? `Evaluation preset: ${record.preset.id} (sha256 ${record.preset.sha256.slice(0, 12)})`
+          : null,
         `${record.evaluated.length} scene${record.evaluated.length === 1 ? "" : "s"} scored` +
           (record.skipped.length ? `, ${record.skipped.length} skipped` : "") +
           (record.errors.length ? `, ${record.errors.length} failed to score` : ""),

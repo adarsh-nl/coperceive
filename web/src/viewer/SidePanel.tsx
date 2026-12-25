@@ -68,6 +68,12 @@ function EvalFiguresGrid({ summary }: { summary: EvalSummary }) {
         protocol: {summary.protocol}
         {summary.compareProtocol ? ` · B: ${summary.compareProtocol}` : ""}
       </p>
+      {summary.preset || summary.comparePreset ? (
+        <p className="eval-note eval-preset">
+          evaluation preset: {summary.preset ?? "none"}
+          {b ? ` · B: ${summary.comparePreset ?? "none"}` : ""}
+        </p>
+      ) : null}
       <dl className="stat-grid eval-grid">
         {a.map.map((row, index) => (
           <div key={row.threshold}>

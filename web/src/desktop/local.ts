@@ -19,6 +19,7 @@ import type {
   JobSubmitOutcome,
   JobWatchStatus,
   EvaluationRecord,
+  EvalPresetChoices,
   MetricsReport,
   PipelineEntry,
   PredictionTail,
@@ -304,6 +305,24 @@ export async function listPipelineOptions(profileId: string): Promise<PipelineEn
     return await invoke<PipelineEntry[]>("list_pipeline_options", { profileId });
   }
   return [];
+}
+
+/** The answer outside the desktop app, where no cluster can be asked. */
+export const EVAL_PRESETS_OUTSIDE_DESKTOP: EvalPresetChoices = {
+  presets: [],
+  unavailable: "Evaluation presets are listed from a cluster, in the desktop app.",
+};
+
+/**
+ * The cluster's built-in evaluation presets (`coperceive eval presets list --json`, read-only
+ * over SSH). A coperceive too old to list them answers with none and the reason.
+ */
+export async function listEvalPresets(profileId: string): Promise<EvalPresetChoices> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<EvalPresetChoices>("list_eval_presets", { profileId });
+  }
+  return EVAL_PRESETS_OUTSIDE_DESKTOP;
 }
 
 /** Reads a custom coperceive-pipeline.json registration over SSH (read-only). */

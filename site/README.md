@@ -20,6 +20,15 @@ checks the address in the browser, sends no request, stores nothing, and shows
 "Waitlist opens soon." A success line is shown only after the configured
 endpoint responds with a success status.
 
+## Leaderboard
+
+`npm run build` also writes `dist/leaderboard/index.html` from `leaderboard/board.json`
+and copies each capsule of `leaderboard/capsules/` beside it (`vite-leaderboard.ts`). The
+build stops when an entry there (other than `README.md` and hidden ones) is not on the board
+with the sha256 of its bytes, or a file the board lists is missing. `board.json` is
+written by `coperceive repro leaderboard build site/leaderboard`, never by hand; see
+`docs/guides/leaderboard.md`.
+
 ## Lighthouse gate
 
 CI runs `python scripts/site/run_lighthouse.py --enforce-gates site/dist` after
