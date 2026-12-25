@@ -1768,7 +1768,8 @@ usage: coperceive ros2 [-h] {convert} ...
 
 positional arguments:
   {convert}
-    convert   Write one scene from the poses and point clouds of a rosbag2 SQLite recording.
+    convert   Write one scene from the poses, point clouds and camera images of a rosbag2 SQLite
+              recording.
 
 options:
   -h, --help  show this help message and exit
@@ -1777,7 +1778,7 @@ options:
 ## `coperceive ros2 convert`
 
 ```text
-usage: coperceive ros2 convert [-h] --config CONFIG --out OUT bag
+usage: coperceive ros2 convert [-h] --config CONFIG --out OUT [--start SECONDS] [--end SECONDS] bag
 
 positional arguments:
   bag              The recording: one .db3 file, or the rosbag2 folder that holds it. It is opened
@@ -1789,6 +1790,10 @@ options:
                    See docs/guides/ros2-recordings.md.
   --out OUT  The scene folder to write; its name becomes the scene's id. It must be new or
                    empty, and outside the recording's folder.
+  --start SECONDS  Read only messages received this many seconds or more after the recording's
+                   first message (the recording's receive time). Default: from the first message.
+  --end SECONDS  Read only messages received less than this many seconds after the recording's
+                   first message. Default: to the last message.
 ```
 
 ## `coperceive cluster`
