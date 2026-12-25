@@ -1,0 +1,147 @@
+{
+  "_note": "What `coperceive validate --progress-json` prints last for each synthetic scene of tests/test_validate_findings.py::test_each_scene_check_fixture_is_what_the_cli_prints, which holds the CLI to this file; web/src/desktop/sceneCheckView.test.ts groups the same documents as the Library shows them. When the CLI's output changes, change this file with it.",
+  "clean": {
+    "schema": "coperceive-validate-findings-1",
+    "checks": [
+      "time_sync",
+      "cross_sync",
+      "pose",
+      "altitude",
+      "agreement",
+      "coverage"
+    ],
+    "summary": {
+      "scenes_read": 1,
+      "scenes_failed": 0,
+      "missing_frames": 0,
+      "warning_count": 0,
+      "warnings_listed": 0,
+      "hard_failure_count": 0
+    },
+    "findings": []
+  },
+  "gap": {
+    "schema": "coperceive-validate-findings-1",
+    "checks": [
+      "time_sync",
+      "cross_sync",
+      "pose",
+      "altitude",
+      "agreement",
+      "coverage"
+    ],
+    "summary": {
+      "scenes_read": 1,
+      "scenes_failed": 0,
+      "missing_frames": 1,
+      "warning_count": 0,
+      "warnings_listed": 0,
+      "hard_failure_count": 1
+    },
+    "findings": [
+      {
+        "check": "time_sync",
+        "level": "hard_failure",
+        "kind": "missing_frames",
+        "scene_id": "gap",
+        "message": "Missing frames: 1 (vehicle 1)."
+      }
+    ]
+  },
+  "pose_jump": {
+    "schema": "coperceive-validate-findings-1",
+    "checks": [
+      "time_sync",
+      "cross_sync",
+      "pose",
+      "altitude",
+      "agreement",
+      "coverage"
+    ],
+    "summary": {
+      "scenes_read": 1,
+      "scenes_failed": 0,
+      "missing_frames": 0,
+      "warning_count": 3,
+      "warnings_listed": 3,
+      "hard_failure_count": 0
+    },
+    "findings": [
+      {
+        "check": "pose",
+        "level": "warning",
+        "kind": "acceleration",
+        "scene_id": "pose_jump",
+        "message": "Acceleration of 10000.0 m/s\u00b2 is above the limit of 20.0 m/s\u00b2.",
+        "agent_id": "vehicle",
+        "time_us": 200000
+      },
+      {
+        "check": "pose",
+        "level": "warning",
+        "kind": "smoothed_acceleration",
+        "scene_id": "pose_jump",
+        "message": "Acceleration smoothed over 0.5 s is 5000.0 m/s\u00b2, above the limit of 20.0 m/s\u00b2.",
+        "agent_id": "vehicle",
+        "time_us": 200000
+      },
+      {
+        "check": "pose",
+        "level": "warning",
+        "kind": "speed",
+        "scene_id": "pose_jump",
+        "message": "Speed of 1000.0 m/s is above the limit of 40.0 m/s.",
+        "agent_id": "vehicle",
+        "time_us": 200000
+      }
+    ]
+  },
+  "missing_sensor": {
+    "schema": "coperceive-validate-findings-1",
+    "checks": [
+      "time_sync",
+      "cross_sync",
+      "pose",
+      "altitude",
+      "agreement",
+      "coverage"
+    ],
+    "summary": {
+      "scenes_read": 1,
+      "scenes_failed": 0,
+      "missing_frames": 0,
+      "warning_count": 0,
+      "warnings_listed": 0,
+      "hard_failure_count": 0
+    },
+    "findings": []
+  },
+  "unreadable": {
+    "schema": "coperceive-validate-findings-1",
+    "checks": [
+      "time_sync",
+      "cross_sync",
+      "pose",
+      "altitude",
+      "agreement",
+      "coverage"
+    ],
+    "summary": {
+      "scenes_read": 0,
+      "scenes_failed": 1,
+      "missing_frames": 0,
+      "warning_count": 0,
+      "warnings_listed": 0,
+      "hard_failure_count": 1
+    },
+    "findings": [
+      {
+        "check": "read",
+        "level": "hard_failure",
+        "kind": "unreadable_scene",
+        "scene_id": "unreadable",
+        "message": "The scene could not be read: file schema 99 != reader schema 1"
+      }
+    ]
+  }
+}

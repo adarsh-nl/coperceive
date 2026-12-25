@@ -4,25 +4,31 @@
 Poses: ROS axes are x forward, y left, z up, right-handed, which is the scene's body
 convention, so a pose changes only its quaternion order (ROS x, y, z, w; scene qw, qx, qy,
 qz). Times are integer microseconds: ``sec * 1_000_000 + nanosec // 1000``. Point clouds
-are decoded by their own field table. What cannot be converted is counted with its reason
-and left out: nothing is guessed. Rules and limits: ``docs/design/v02-b10-ros2-bridge.md``.
+are decoded by their own field table; camera images become PNG files beside the scene.
+What cannot be converted is counted with its reason and left out: nothing is guessed.
+Rules and limits: ``docs/design/v02-b10-ros2-bridge.md``.
 """
 
 from __future__ import annotations
 
+import io
 import json
 import math
 import os
 import shutil
 import sys
 from array import array
+from bisect import bisect_left
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from decimal import Decimal
 from itertools import compress
 from operator import add
 from pathlib import Path
 from typing import TypeVar
+
+from PIL import Image
 
 from coperceive._version import version
 from coperceive.adapters.naming import display_names
@@ -31,6 +37,7 @@ from coperceive.model import (
     SCHEMA_VERSION,
     Agent,
     Clock,
+    ImageRef,
     Modality,
     PointCloud,
     Scene,
@@ -39,18 +46,37 @@ from coperceive.model import (
 )
 from coperceive.ros2 import cdr
 from coperceive.ros2.bag import MAX_MESSAGE_BYTES, Bag, Topic, open_bag
-from coperceive.ros2.config import BridgeConfig, wxyz_from_ros
-from coperceive.se3 import SE3
+from coperceive.ros2.config import BridgeConfig, SensorTopic, wxyz_from_ros
+from coperceive.se3 import SE3, slerp
 from coperceive.store import write_scene
 
 ADAPTER = "ros2-recording"  # the adapter name COMPLETE.json records
 MAX_SCENE_POINT_BYTES = 4 * 1024**3  # converted sweeps held in memory until the scene is written
+MAX_SCENE_IMAGE_BYTES = 4 * 1024**3  # PNG bytes of the converted images, held the same way
 MAX_POINT_STEP = 4096  # bytes of one point of a PointCloud2
+MAX_IMAGE_SIDE = 16_384  # pixels of an image's width or height
+MAX_IMAGE_PIXELS = 64 * 1024**2  # pixels of one image (width x height)
+MAX_WINDOW_SECONDS = Decimal(10**9)  # --start and --end
+LAST_RECEIVE_NS = 2**63 - 1  # the largest integer SQLite stores, so the largest window bound
 MAX_REASONS = 12  # distinct reasons kept per table; the rest are counted under one label
 POSE_TYPES = ("geometry_msgs/msg/PoseStamped", "nav_msgs/msg/Odometry")
 CLOUD_TYPES = ("sensor_msgs/msg/PointCloud2",)
+IMAGE_TYPES = ("sensor_msgs/msg/Image",)
 CDR = "cdr"  # the one serialization format of a topic that is decoded
+# Image encoding -> (bytes of one pixel, Pillow mode, the source byte of each output byte).
+ENCODINGS: dict[str, tuple[int, str, tuple[int, ...]]] = {
+    "rgb8": (3, "RGB", (0, 1, 2)),
+    "bgr8": (3, "RGB", (2, 1, 0)),
+    "rgba8": (4, "RGBA", (0, 1, 2, 3)),
+    "bgra8": (4, "RGBA", (2, 1, 0, 3)),
+    "mono8": (1, "L", (0,)),
+    "mono16": (2, "I;16", (0, 1)),  # Pillow's I;16 is little-endian: (1, 0) when is_bigendian
+}
 _SAME_TIME = "another message of this topic is at the same time"
+_NEARER = "another message of this topic is at, or nearer to, the same time step"
+_NO_STEP = "no time step within time.frames.tolerance_ms"
+_NO_POSE = "time steps without a pose (outside the recorded poses, or in too wide a gap)"
+_AT_STEPS = "poses written at the time steps (recorded, or interpolated between two recorded)"
 _ZERO_STAMP = "header stamps that are zero (time.stamp: header_or_receive uses the receive time)"
 _STAMP_NOTES = {
     "header": "ROS 2 header stamp, sec * 1 000 000 + nanosec // 1000",
@@ -71,6 +97,7 @@ _COLUMNS: dict[int, Callable[[], array[int] | array[float]]] = {
 _T = TypeVar("_T")
 _Poses = dict[str, list[tuple[int, SE3]]]  # by topic: (time_us, world <- body)
 _Sweeps = dict[str, list[tuple[int, tuple[bytes, int]]]]  # by topic: (time_us, (bytes, points))
+_Pictures = dict[str, list[tuple[int, tuple[bytes, int, int]]]]  # (time_us, (png, width, height))
 
 
 class ConvertError(ValueError):
@@ -79,6 +106,39 @@ class ConvertError(ValueError):
 
 class Unconvertible(ValueError):
     """One decoded message cannot become scene data; it is skipped with this reason."""
+
+
+@dataclass(frozen=True)
+class Window:
+    """Read only the messages received from ``start_s`` up to, not including, ``end_s``
+    seconds after the first message of the recording file. The query leaves the others
+    out, so they are never fetched or decoded."""
+
+    start_s: Decimal = Decimal(0)
+    end_s: Decimal | None = None
+
+    def __post_init__(self) -> None:
+        for value in (self.start_s, self.end_s):
+            if value is not None and not (value.is_finite() and 0 <= value <= MAX_WINDOW_SECONDS):
+                raise ConvertError(
+                    f"A time window bound of {value:f} s is not from 0 to {MAX_WINDOW_SECONDS} "
+                    "s. Give --start and --end as seconds after the recording's first message."
+                )
+        if self.end_s is not None and _ns(self.end_s) <= _ns(self.start_s):
+            raise ConvertError(
+                f"--end ({self.end_s:f} s) is not later than --start ({self.start_s:f} s), to "
+                "the nanosecond. Give an --end after the --start, or leave --end out to read "
+                "to the end."
+            )
+
+    def bounds_ns(self, first_ns: int) -> tuple[int, int | None]:
+        start = first_ns + _ns(self.start_s)
+        return start, None if self.end_s is None else first_ns + _ns(self.end_s)
+
+
+def _ns(seconds: Decimal) -> int:
+    """Seconds as whole nanoseconds; finer digits are rounded to the nearest (half to even)."""
+    return round(seconds * 1_000_000_000)
 
 
 @dataclass
@@ -102,7 +162,11 @@ class Report:
     poses: int = 0
     sweeps: int = 0
     points: int = 0
+    images: int = 0
     unposed: int = 0  # sweeps at a time where their agent has no pose
+    unposed_images: int = 0  # the same for camera images
+    window: str = ""  # the summary's line for a time window, empty without one
+    framed: bool = False  # the configuration has time.frames
 
 
 def _count(table: dict[str, int], reason: str, amount: int = 1, rest: str = "reasons") -> None:
@@ -110,20 +174,39 @@ def _count(table: dict[str, int], reason: str, amount: int = 1, rest: str = "rea
     table[key] = table.get(key, 0) + amount
 
 
-def convert(bag_path: Path, config: BridgeConfig, out: Path) -> Report:
+def convert(
+    bag_path: Path, config: BridgeConfig, out: Path, window: Window | None = None
+) -> Report:
     """Write the scene to ``out`` (new, or an empty folder), whose name becomes the scene's
     id, and say what was converted. Nothing is created before the scene is built."""
     bag = open_bag(bag_path)
     final = out.resolve()
     _check_output(out, final, bag)
-    report = Report(final.name)
-    _plan(config, bag.topics(), bag.message_counts(), report)
-    poses, sweeps = _collect(bag, config, report)
-    _write(_build(config, final.name, poses, sweeps, report), final)
+    report = Report(final.name, framed=config.frames is not None)
+    since: int | None = None
+    until: int | None = None
+    first = bag.first_receive_ns() if window is not None else None
+    if window is not None and first is not None:
+        since, until = window.bounds_ns(first)
+        if (since if until is None else until) > LAST_RECEIVE_NS:  # until > since when set
+            raise ConvertError(
+                "The time window ends after the latest receive time a recording can hold: "
+                f"the first message of {bag.file.name} was received at {first} ns. The file "
+                "may be damaged: copy the recording again from where it was made."
+            )
+        start = (
+            f"{window.start_s:f} s after the recording's first message (receive time {first} ns)"
+        )
+        end = "the end of the file" if window.end_s is None else f"{window.end_s:f} s after it"
+        report.window = f"time window: only messages received from {start} up to {end} are read"
+    _plan(config, bag.topics(), bag.message_counts(since, until), report)
+    poses, sweeps, pictures = _collect(bag, config, report, since, until)
+    scene, files = _build(config, final.name, poses, sweeps, pictures, report)
+    _write(scene, files, final)
     return report
 
 
-def _write(scene: Scene, final: Path) -> None:
+def _write(scene: Scene, files: dict[str, bytes], final: Path) -> None:
     """Write through a sibling staging folder; a failure removes the folders this run made."""
     staging = final.with_name(f"{final.name}.{os.getpid()}.partial")  # hidden from the library
     made = [folder for folder in final.parents if not folder.exists()]  # deepest first
@@ -137,6 +220,9 @@ def _write(scene: Scene, final: Path) -> None:
             ) from None
         try:
             write_scene(scene, staging)
+            for relative, data in files.items():  # paths made by _build from checked ids
+                (staging / relative).parent.mkdir(parents=True, exist_ok=True)
+                (staging / relative).write_bytes(data)
             marker = {
                 "scene_id": scene.scene_id,
                 "schema_version": SCHEMA_VERSION,
@@ -193,6 +279,8 @@ def _plan(
             wanted[agent.pose] = ("pose", POSE_TYPES)
         for entry in agent.point_clouds:
             wanted[entry.topic] = ("point cloud", CLOUD_TYPES)
+        for entry in agent.cameras:
+            wanted[entry.topic] = ("camera", IMAGE_TYPES)
     problems: list[str] = []
     for name, (role, types) in wanted.items():
         topic = available.get(name)
@@ -308,6 +396,46 @@ def _column(rows: bytes, item: cdr.PointField, step: int, count: int, swap: bool
     return array("f", values)  # a float64 beyond the float32 range becomes inf, then left out
 
 
+def image_png(image: cdr.ImageMessage) -> tuple[bytes, int, int]:
+    """``(PNG file bytes, width, height)`` of one image, or :class:`Unconvertible`.
+
+    Every size is checked against the limits and against the bytes the message holds
+    before anything is copied; ``step`` may leave padding after each row."""
+    known = ENCODINGS.get(image.encoding)
+    if known is None:
+        read = ", ".join(ENCODINGS)
+        raise Unconvertible(f"encoding {ascii(image.encoding[:32])} is not read (only {read})")
+    size, mode, order = known
+    width, height = image.width, image.height
+    if width == 0 or height == 0:
+        raise Unconvertible("the image has no pixels (width or height is 0)")
+    if max(width, height) > MAX_IMAGE_SIDE or width * height > MAX_IMAGE_PIXELS:
+        raise Unconvertible(
+            f"the image is larger than the limit ({MAX_IMAGE_SIDE} pixels a side, "
+            f"{MAX_IMAGE_PIXELS} pixels)"
+        )
+    row = width * size
+    if image.step < row:
+        raise Unconvertible("step is less than width times the bytes of one pixel")
+    if image.step * height != len(image.data):
+        raise Unconvertible("height times step is not the size of data")
+    if image.step == row:
+        packed = image.data
+    else:  # padding after each row
+        starts = range(0, height * image.step, image.step)
+        packed = b"".join(image.data[start : start + row] for start in starts)
+    if mode == "I;16" and image.is_bigendian:
+        order = (1, 0)
+    if order != tuple(range(size)):
+        moved = bytearray(len(packed))
+        for target, source in enumerate(order):
+            moved[target::size] = packed[source::size]
+        packed = bytes(moved)
+    buffer = io.BytesIO()
+    Image.frombytes(mode, (width, height), packed).save(buffer, format="PNG")
+    return buffer.getvalue(), width, height
+
+
 def _all_finite(values: array[float]) -> bool:
     try:
         return math.isfinite(math.fsum(values))  # one NaN or inf makes the sum not finite
@@ -315,12 +443,15 @@ def _all_finite(values: array[float]) -> bool:
         return False
 
 
-def _collect(bag: Bag, config: BridgeConfig, report: Report) -> tuple[_Poses, _Sweeps]:
-    """Decode every message of the configured topics."""
+def _collect(
+    bag: Bag, config: BridgeConfig, report: Report, since: int | None, until: int | None
+) -> tuple[_Poses, _Sweeps, _Pictures]:
+    """Decode every message of the configured topics (in the time window, when one is set)."""
     poses: _Poses = {name: [] for name in report.topics}
     sweeps: _Sweeps = {name: [] for name in report.topics}
-    held = 0
-    for record in bag.messages(report.topics.keys()):
+    pictures: _Pictures = {name: [] for name in report.topics}
+    held = held_images = 0
+    for record in bag.messages(report.topics.keys(), since, until):
         row = report.topics[record.topic.name]
         row.read += 1
         try:
@@ -344,6 +475,17 @@ def _collect(bag: Bag, config: BridgeConfig, report: Report) -> tuple[_Poses, _S
                     raise Unconvertible("frame_id is not the world_frame of the configuration")
                 poses[row.name].append((time_us, pose_from_ros(message)))
                 continue
+            if isinstance(message, cdr.ImageMessage):
+                picture = image_png(message)
+                held_images += len(picture[0])
+                if held_images > MAX_SCENE_IMAGE_BYTES:
+                    raise ConvertError(
+                        f"The camera images of this recording need more than "
+                        f"{MAX_SCENE_IMAGE_BYTES} bytes as PNG, and a scene is held in memory "
+                        "until it is written. Convert a part of it with --start and --end."
+                    )
+                pictures[row.name].append((time_us, picture))
+                continue
             blob, kept, dropped = points_from_cloud(message)
         except cdr.CdrError as exc:
             _count(row.skipped, f"not decoded: {exc}")
@@ -358,68 +500,180 @@ def _collect(bag: Bag, config: BridgeConfig, report: Report) -> tuple[_Poses, _S
             raise ConvertError(
                 f"The point clouds of this recording need more than {MAX_SCENE_POINT_BYTES} "
                 "bytes, and a scene is held in memory until it is written. Convert a "
-                "shorter recording: cut this one with ROS 2's own tools first."
+                "shorter recording: choose a part of it with --start and --end."
             )
         sweeps[row.name].append((time_us, (blob, kept)))
-    return poses, sweeps
+    return poses, sweeps, pictures
 
 
-def _place(entries: list[tuple[int, _T]], row: TopicReport) -> list[tuple[int, _T]]:
-    """One entry per time, in time order: the first recorded is kept, the other is counted."""
-    placed: dict[int, _T] = {}
-    for time_us, item in entries:
-        if time_us in placed:
-            _count(row.skipped, _SAME_TIME)
-        else:
-            placed[time_us] = item
+def _nearest(steps: list[int], time_us: int, tolerance_us: int) -> int | None:
+    """The step nearest to ``time_us`` within the tolerance; of two equally near, the earlier."""
+    at = bisect_left(steps, time_us)
+    best: int | None = None
+    for step in steps[max(0, at - 1) : at + 1]:
+        near = abs(step - time_us) <= tolerance_us
+        if near and (best is None or abs(step - time_us) < abs(best - time_us)):
+            best = step
+    return best
+
+
+def _place(
+    entries: list[tuple[int, _T]], steps: list[int] | None, tolerance_us: int, row: TopicReport
+) -> list[tuple[int, _T]]:
+    """Each entry at its final time: its own, or the nearest time step within the tolerance.
+
+    One entry per time. At its own time the first recorded is kept; at a time step the
+    nearest is kept, then the earlier. The other is counted as skipped.
+    """
+    placed: dict[int, tuple[int, _T]] = {}
+    ordered = entries if steps is None else sorted(entries, key=lambda entry: entry[0])
+    for time_us, item in ordered:
+        target = time_us if steps is None else _nearest(steps, time_us, tolerance_us)
+        if target is None:
+            _count(row.skipped, _NO_STEP)
+            continue
+        distance = abs(target - time_us)
+        if target in placed:
+            _count(row.skipped, _SAME_TIME if steps is None else _NEARER)
+            if distance >= placed[target][0]:
+                continue
+        placed[target] = (distance, item)
     row.converted = len(placed)
-    return [(time_us, placed[time_us]) for time_us in sorted(placed)]
+    return [(time_us, placed[time_us][1]) for time_us in sorted(placed)]
+
+
+def _pose_at(times: list[int], poses: list[SE3], time_us: int, max_gap_us: int) -> SE3 | None:
+    """The recorded pose at ``time_us``, or the scene format's own interpolation between
+    its two neighbours when they are at most ``max_gap_us`` apart. Never extrapolated."""
+    at = bisect_left(times, time_us)
+    if at < len(times) and times[at] == time_us:
+        return poses[at]
+    if at == 0 or at == len(times) or times[at] - times[at - 1] > max_gap_us:
+        return None
+    fraction = (time_us - times[at - 1]) / (times[at] - times[at - 1])
+    return slerp(poses[at - 1], poses[at], fraction)
+
+
+def _pictures(
+    agent_id: str,
+    entry: SensorTopic,
+    found: list[tuple[int, tuple[bytes, int, int]]],
+    files: dict[str, bytes],
+) -> tuple[Sensor, list[ImageRef]]:
+    """The camera sensor and its image rows; each PNG goes into ``files`` under its path.
+    The image size is written to the sensor when every image of the topic has the same."""
+    refs: list[ImageRef] = []
+    sizes = {(width, height) for _, (_, width, height) in found}
+    for time_us, (png, _, _) in found:
+        path = f"images/{agent_id}/{entry.sensor_id}/{time_us}.png"
+        files[path] = png
+        refs.append(ImageRef(agent_id, entry.sensor_id, time_us, path))
+    width, height = next(iter(sizes)) if len(sizes) == 1 else (None, None)
+    mount = entry.body_from_sensor
+    sensor = Sensor(entry.sensor_id, agent_id, Modality.CAMERA, mount, width, height)
+    return sensor, refs
 
 
 def _build(
-    config: BridgeConfig, scene_id: str, poses: _Poses, sweeps: _Sweeps, report: Report
-) -> Scene:
+    config: BridgeConfig,
+    scene_id: str,
+    poses: _Poses,
+    sweeps: _Sweeps,
+    pictures: _Pictures,
+    report: Report,
+) -> tuple[Scene, dict[str, bytes]]:
+    """The scene, and the image files to write beside it by their scene-relative paths."""
+    frames = config.frames
+    steps: list[int] | None = None
+    if frames is not None:
+        steps = sorted({time_us for time_us, _ in sweeps[frames.topic]})
+        if not steps:
+            raise ConvertError(
+                f"No message of time.frames.topic {frames.topic} was converted, so there "
+                f"are no time steps. What was read:\n{format_report(report)}\nName another "
+                "point cloud topic, or correct what the skipped lines say." + _wider(report)
+            )
+    tolerance_us = 0 if frames is None else frames.tolerance_us
     agents: list[Agent] = []
     sensors: list[Sensor] = []
     clouds: list[PointCloud] = []
+    images: list[ImageRef] = []
+    files: dict[str, bytes] = {}
     for agent in config.agents:
         mine: list[PointCloud] = []
         for entry in agent.point_clouds:
             mount = entry.body_from_sensor
             sensors.append(Sensor(entry.sensor_id, agent.agent_id, Modality.LIDAR, mount))
             row = report.topics[entry.topic]
-            for time_us, (blob, kept) in _place(sweeps[entry.topic], row):
+            for time_us, (blob, kept) in _place(sweeps[entry.topic], steps, tolerance_us, row):
                 mine.append(PointCloud(agent.agent_id, entry.sensor_id, time_us, kept, blob))
+        seen: list[ImageRef] = []
+        for entry in agent.cameras:
+            row = report.topics[entry.topic]
+            found = _place(pictures[entry.topic], steps, tolerance_us, row)
+            sensor, refs = _pictures(agent.agent_id, entry, found, files)
+            sensors.append(sensor)
+            seen.extend(refs)
         if isinstance(agent.pose, SE3):
-            wanted = sorted({cloud.time_us for cloud in mine})
+            own = {cloud.time_us for cloud in mine} | {image.time_us for image in seen}
+            wanted = steps if steps is not None else sorted(own)
             samples = [(time_us, agent.pose) for time_us in wanted]
         else:
-            samples = _place(poses[agent.pose], report.topics[agent.pose])
+            row = report.topics[agent.pose]
+            samples = _place(poses[agent.pose], None, 0, row)
+            if frames is not None and steps is not None:
+                times = [time_us for time_us, _ in samples]
+                recorded = [pose for _, pose in samples]
+                at_steps: list[tuple[int, SE3]] = []
+                for step in steps:
+                    pose = _pose_at(times, recorded, step, frames.max_pose_gap_us)
+                    if pose is not None:
+                        at_steps.append((step, pose))
+                _count(row.notes, _AT_STEPS, len(at_steps))
+                if len(at_steps) < len(steps):
+                    _count(row.notes, _NO_POSE, len(steps) - len(at_steps))
+                samples = at_steps
         posed = {time_us for time_us, _ in samples}
         report.unposed += sum(1 for cloud in mine if cloud.time_us not in posed)
+        report.unposed_images += sum(1 for image in seen if image.time_us not in posed)
         report.poses += len(samples)
         report.points += sum(cloud.count for cloud in mine)
         clouds.extend(mine)
+        images.extend(seen)
         stamped = tuple(StampedPose(time_us, pose) for time_us, pose in samples)
         agents.append(Agent(agent.agent_id, agent.agent_type, stamped))
     report.sweeps = len(clouds)
+    report.images = len(images)
     if report.poses == 0:
         raise ConvertError(
             "No pose was converted, so the scene would have no time step. What was read:\n"
             f"{format_report(report)}\nCheck world_frame and the pose topics in the "
-            "configuration."
+            "configuration." + _wider(report)
         )
-    return Scene(
+    note = _STAMP_NOTES[config.stamp]
+    if frames is not None:
+        note += (
+            f"; sweeps and images moved to the nearest stamp of {frames.topic} within "
+            f"{frames.tolerance_us} us, poses interpolated at those stamps"
+        )
+    scene = Scene(
         schema_version=SCHEMA_VERSION,
         scene_id=scene_id,
         world_frame=config.world_frame,
-        clock=Clock("us", _STAMP_NOTES[config.stamp]),
+        clock=Clock("us", note),
         agents=display_names(agents),
         sensors=tuple(sensors),
         annotations=(),
         objects=(),
         point_clouds=tuple(clouds),
+        images=tuple(images),
     )
+    return scene, files
+
+
+def _wider(report: Report) -> str:
+    """The last sentence of a refusal for a whole conversion when a time window is set."""
+    return " Or widen the time window: --start and --end." if report.window else ""
 
 
 def format_report(report: Report) -> str:
@@ -439,14 +693,28 @@ def format_report(report: Report) -> str:
     for what, number in report.unread.items():
         messages = report.unread_messages[what]
         lines.append(f"topics not read: {number} ({messages} messages) of {what}")
+    if report.window:
+        lines.append(report.window)
+    images = f", camera images {report.images}" if report.images else ""
     lines.append(
         f"scene {report.scene_id}: poses {report.poses}, point sweeps {report.sweeps}, "
-        f"points {report.points}"
+        f"points {report.points}{images}"
     )
     if report.unposed:
         lines.append(
             f"warning: {report.unposed} point sweeps are at a time where their agent has no "
-            "pose, and the viewer shows a sweep only where it has one. Every message keeps "
-            "its own time: this fits a recording whose poses are stamped with the scan times."
+            "pose, and the viewer shows a sweep only where it has one. "
+            + (
+                "See the counts of time steps without a pose above."
+                if report.framed
+                else "Every message keeps its own time: this fits a recording whose poses are "
+                "stamped with the scan times. For another recording, add time.frames to the "
+                "configuration."
+            )
+        )
+    if report.unposed_images:
+        lines.append(
+            f"warning: {report.unposed_images} camera images are at a time where their agent "
+            "has no pose, and the viewer shows an image only where it has one."
         )
     return "\n".join(lines)

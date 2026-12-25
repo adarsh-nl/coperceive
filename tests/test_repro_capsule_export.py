@@ -889,3 +889,155 @@ def test_a_bundle_capsule_names_a_missing_scenes_listing(run_copy: Path, tmp_pat
     message = str(caught.value)
     assert message.startswith("No listing of the staged scene files for run r1")
     assert f"{RUN}.scenes.txt is missing" in message
+
+
+# -- a run without a job spec (a run the desktop app submitted) -----------------------------------
+
+
+def test_a_run_without_a_job_spec_gets_a_capsule_without_a_job_when_allowed(
+    run_copy: Path, tmp_path: Path
+) -> None:
+    """The desktop app writes no job spec. With --allow-no-job-spec the capsule describes the
+    run, its scores and its code commit included, and cannot be run again (``job`` null)."""
+    slurm = run_copy / "predictions" / ".slurm"
+    for name in (f"{RUN}.job.json", f"{RUN}.scenes.txt"):
+        (slurm / name).unlink()
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    path = run_copy / "predictions" / RUN / "run.json"
+    run = json.loads(path.read_text(encoding="utf-8"))
+    run["provenance"]["git_commit"] = commit
+    path.write_text(json.dumps(run), encoding="utf-8")
+    out = tmp_path / "capsule.json"
+    _cli(run_copy, out, "--allow-no-job-spec", "--time-limit", "01:00:00", "--gpus", "gpu:1")
+    text = out.read_text(encoding="utf-8")
+    capsule: Capsule = json.loads(text)
+    assert capsule["schema_version"] == 2
+    assert capsule["job"] is None
+    assert validate_card(capsule) == []
+    assert _schema_problems(capsule) == []
+    assert check_card(capsule) == []
+    assert check_card(capsule, predictions=run_copy / "predictions", run_id=RUN) == []
+    assert leaks(capsule) == []
+    assert str(run_copy) not in text
+    assert capsule["id"] == card_id(capsule)
+    assert capsule["resources"] == {"gpus": "gpu:1", "time": "01:00:00", "memory": None}
+    assert capsule["experiment"]["split"]["listing_sha256"] is None
+    assert "experiment.split.listing_sha256" in capsule["unknown"]
+    assert "job" in capsule["unknown"]
+    assert "resources.memory" in capsule["unknown"]
+    assert "resources.time" not in capsule["unknown"]
+    # What the app's version 1 card of a built-in run lacked: the scores and the commit.
+    assert capsule["results"]["summary"]["scenes_evaluated"] == 1
+    assert capsule["code"]["git_commit"] == commit
+    assert capsule["run"]["code"]["plugin_commit"] == commit
+    assert capsule["checkpoint"]["sha256"] == _sha256(run_copy / "weights" / "ck.zip")
+
+
+def test_a_job_spec_that_is_there_still_wins_over_allow_no_job_spec(
+    finished_run: Path, tmp_path: Path
+) -> None:
+    """The flag only lets a run without a job spec through: with one, the capsule is the same
+    file as without the flag, and the job spec's request wins over --time-limit."""
+    plain, allowed = tmp_path / "plain.json", tmp_path / "allowed.json"
+    _cli(finished_run, plain)
+    _cli(finished_run, allowed, "--allow-no-job-spec", "--time-limit", "09:59:00")
+    assert allowed.read_bytes() == plain.read_bytes()
+    assert json.loads(allowed.read_text(encoding="utf-8"))["job"] is not None
+
+
+def test_a_job_spec_that_was_named_is_still_needed_with_allow_no_job_spec(
+    run_copy: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = run_copy / "elsewhere" / f"{RUN}.job.json"
+    _refused(run_copy, tmp_path, "--allow-no-job-spec", "--job-spec", str(missing))
+    assert f"No job spec for run {RUN}" in capsys.readouterr().err
+
+
+def test_allow_no_job_spec_is_an_option_of_capsule_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "c.json"
+    err = _refusal(["repro", "export", RUN, "--out", str(out), "--allow-no-job-spec"], capsys)
+    assert "--allow-no-job-spec is used with --capsule" in err
+    assert not out.exists()
+
+
+# -- the desktop app's command, on the folder a job the app submitted leaves ----------------------
+
+APP_COMMAND = Path(__file__).parent / "fixtures" / "capsule_command" / "cases.json"
+
+
+def test_the_app_command_gives_a_run_the_app_submitted_its_scores_and_commit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The command the desktop app runs (the first shared case, with this test's folders) on
+    what a job the app submitted leaves: ``<out>/<plan id>/`` with ``run.json``, each scene's
+    boxes and ``metrics.json`` and the job's ``environment.json``, and ``<out>/work/``, with no
+    ``.slurm`` folder and no job spec. The base refused the command (``--allow-no-job-spec``
+    was unknown), and its version 1 card of such a run had no score and no commit."""
+    case = json.loads(APP_COMMAND.read_text(encoding="utf-8"))["cases"][0]
+    plan_id, expect = case["plan_id"], case["expect"]
+    scenes = tmp_path / "scenes"
+    write_scene(replace(cooperative_scene(), scene_id="coop"), scenes / "coop")
+    weights = tmp_path / "ckpt" / "net.pth"
+    weights.parent.mkdir()
+    weights.write_bytes(b"synthetic checkpoint bytes\n" * 64)
+    out = tmp_path / "results" / "runs" / plan_id
+    # The job's run line and its scoring line, as the app's job script writes them.
+    _main_ok(
+        [
+            *("model", "run", "--manifest", str(CHECKPOINT_MANIFEST), "--scenes", str(scenes)),
+            *("--out", str(out), "--run-id", plan_id, "--option", f"checkpoint={weights}"),
+            *("--work", str(tmp_path / "scratch" / "work")),
+        ]
+    )
+    _main_ok(["eval", "run", plan_id, "--root", str(scenes), "--predictions", str(out)])
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    run_json = out / plan_id / "run.json"
+    run = json.loads(run_json.read_text(encoding="utf-8"))
+    run["provenance"]["git_commit"] = commit
+    run_json.write_text(json.dumps(run), encoding="utf-8")
+    environment = {
+        "schema": "coperceive-environment",
+        "schema_version": 1,
+        "python": "3.12.1",
+        "key_packages": {"numpy": "2.1.0"},
+        "pip_freeze_sha256": "cd" * 32,
+        "modules": [],
+        "container_image_digest": None,
+        "cuda": "12.4",
+        "driver": "550.54",
+    }
+    (out / plan_id / "environment.json").write_text(json.dumps(environment), encoding="utf-8")
+    (out / "work").mkdir()
+    (out / "work" / "worker.log").write_text("synthetic log\n", encoding="utf-8")
+    assert not (out / ".slurm").exists()
+
+    # The app's argv after the profile's coperceive command, with this test's folders.
+    folders: dict[str, str] = {
+        expect["scenes"]: str(scenes),
+        case["output_dir"]: str(out),
+        expect["checkpoint"]: str(weights),
+    }
+    words: list[str] = expect["argv"][len(case["coperceive_command"]) :]
+    argv = [folders.get(word, word) for word in words]
+    assert sorted(set(argv) & set(folders.values())) == sorted(folders.values())
+    before = sorted(path.relative_to(out) for path in out.rglob("*"))
+    capsys.readouterr()
+    main(argv)
+    text = capsys.readouterr().out
+    assert sorted(path.relative_to(out) for path in out.rglob("*")) == before, "writes nothing"
+    capsule: Capsule = json.loads(text)
+    assert capsule["schema_version"] == 2
+    assert capsule["job"] is None
+    assert "job" in capsule["unknown"]
+    assert check_card(capsule) == []
+    assert check_card(capsule, predictions=out, run_id=plan_id) == []
+    assert leaks(capsule) == []
+    assert str(tmp_path) not in text
+    assert capsule["resources"]["time"] == expect["time_limit"]
+    assert capsule["results"]["summary"]["scenes_evaluated"] == 1
+    assert capsule["code"]["git_commit"] == commit
+    assert capsule["run"]["code"]["plugin_commit"] == commit
+    assert capsule["checkpoint"]["sha256"] == _sha256(weights)
+    assert capsule["environment"]["python"] == "3.12.1"

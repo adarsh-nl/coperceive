@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Evaluation view data for the in-app viewer (``docs/spec/predictions.md`` §HTTP).
 
-Four bodies. Three are the ones the page fetches — the runs of a scene, the match
-rows at one sample and the per-sample series — built from ``run.json``,
+Five bodies. Three are the ones the page fetches for a scene — the runs of a scene, the
+match rows at one sample and the per-sample series — built from ``run.json``,
 ``matches.parquet`` and ``metrics.json`` under a predictions root. The fourth is
 the box comparison of two runs on a scene, built from their stored outcomes by
-:mod:`coperceive.evaluation.box_comparison`; the page does not fetch it yet.
+:mod:`coperceive.evaluation.box_comparison`; the page does not fetch it yet. The fifth
+is run-level: the failure groups and lists of ``coperceive eval failures --from-scores``.
 This module does not import a web framework; ``coperceive.app.server`` maps
 :class:`EvalViewError` to an HTTP status. Every directory goes through the confine check of
 :func:`coperceive.evaluation.evaluate.scene_output_dir` after the ``run_id`` and
@@ -16,17 +17,24 @@ scene that has not been evaluated is a 404. Nothing here writes.
 
 The match rows of one ``(run_id, scene_id)`` are kept in a small per-process
 cache keyed by the ``mtime_ns`` of ``matches.parquet``, so scrubbing through a
-scene reads the file once and a re-evaluation is picked up without a restart.
+scene reads the file once and a re-evaluation is picked up without a restart. The
+pose disagreement and timing gap of a scene's frames do not depend on the run; they are
+kept per scene directory, keyed by the modification time and size of the tables they
+are measured on.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
+from coperceive.adapters.paths import PathError, confine
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.box_comparison import build_box_comparison
+from coperceive.evaluation.commands import FailuresRequest, failures_document
+from coperceive.evaluation.contribution import dropped_agent
 from coperceive.evaluation.evaluate import (
     MATCHES_FILE,
     METRICS_FILE,
@@ -36,6 +44,7 @@ from coperceive.evaluation.evaluate import (
     scene_file,
     scene_output_dir,
 )
+from coperceive.evaluation.failure_groups import Measures, scene_measures
 from coperceive.evaluation.predictions import (
     BOXES_FILE,
     RUN_FILE,
@@ -47,10 +56,17 @@ from coperceive.evaluation.predictions import (
 )
 from coperceive.evaluation.report import preset_reference
 from coperceive.se3 import SE3
-from coperceive.viewdata import box_lines
+from coperceive.store import read_scene
+from coperceive.viewdata import box_lines, scene_directories
 
 CACHE_LIMIT = 8
 """How many ``(run_id, scene_id)`` match tables stay in memory; the oldest goes first."""
+
+MEASURE_CACHE_LIMIT = 256
+"""How many scenes' pose and timing measures stay in memory; the oldest goes first."""
+
+MEASURE_TABLES = ("manifest.json", "poses.parquet", "annotations.parquet", "objects.parquet")
+"""The files of a scene that its pose disagreement and timing gap are measured on."""
 
 SERIES_KEYS = ("tp", "fp", "miss", "precision", "recall")
 RUN_OUTPUT_KEYS = ("agent_id", "source", "totals", "ap", "cooperative")
@@ -71,6 +87,8 @@ class _CacheEntry:
 
 
 _cache: dict[tuple[str, str, int], _CacheEntry] = {}
+_measures: dict[Path, tuple[tuple[int, ...], Measures]] = {}
+_measures_lock = threading.Lock()
 
 
 # --- bodies -----------------------------------------------------------------------
@@ -154,12 +172,57 @@ def box_comparison(root: Path, scene_id: str, run_id: str, compare: str) -> dict
     return build_box_comparison(root, scene_id, run_id, compare)
 
 
+def run_failures(scenes_root: Path, root: Path, request: FailuresRequest) -> dict[str, object]:
+    """The ``/api/predictions/{run_id}/failures`` body for the scenes under ``scenes_root``.
+
+    ``failures`` is what ``coperceive eval failures --from-scores`` prints with the same
+    flags, ``notes`` the ``note:`` and ``warning:`` lines it prints on standard error.
+    ``against_without_agent`` names the one agent the ``against`` run leaves out, when its
+    fault spec does only that and this run applied none: the list is then the frames where
+    adding that agent made the run worse. Every run id named passes the name rule (400)
+    and names a run with at least one evaluated scene under ``scenes_root`` (404) first.
+    """
+    others = (request.against, request.latency_run)
+    for run_id in (request.run_id, *(item for item in others if item is not None)):
+        _evaluated_run(scenes_root, root, run_id)
+    notes: list[str] = []
+    document = failures_document(
+        scenes_root,
+        root,
+        replace(request, from_scores=True),
+        say=notes.append,
+        measure=cached_measures,
+    )
+    return {"failures": document, "notes": notes, "against_without_agent": _left_out(root, request)}
+
+
+def cached_measures(scene_dir: Path) -> Measures:
+    """:func:`~coperceive.evaluation.failure_groups.scene_measures` of one scene directory,
+    read again only when one of its :data:`MEASURE_TABLES` has changed."""
+    stamp = _tables_stamp(scene_dir)
+    path = scene_dir.resolve()
+    with _measures_lock:
+        held = _measures.get(path)
+    if held is not None and stamp and held[0] == stamp:
+        return held[1]
+    found = scene_measures(read_scene(scene_dir, points=False))
+    if stamp:
+        with _measures_lock:
+            _measures.pop(path, None)
+            while len(_measures) >= MEASURE_CACHE_LIMIT:
+                del _measures[next(iter(_measures))]
+            _measures[path] = (stamp, found)
+    return found
+
+
 # --- cache ------------------------------------------------------------------------
 
 
 def clear_cache() -> None:
-    """Forget every cached match table (tests, and a server that changes root)."""
+    """Forget every cached match table and scene measure (tests, a server that changes root)."""
     _cache.clear()
+    with _measures_lock:
+        _measures.clear()
 
 
 def cache_keys() -> tuple[tuple[str, str, int], ...]:
@@ -223,6 +286,47 @@ def _evaluated_dir(root: Path, run_id: str, scene_id: str) -> Path:
             status=404,
         )
     return directory
+
+
+def _evaluated_run(scenes_root: Path, root: Path, run_id: str) -> None:
+    """Refuse a run id that fails the name rule (400), and a run that is missing or has no
+    evaluated scene under ``scenes_root`` (404)."""
+    _check(run_id=run_id)
+    try:
+        confine(root, run_id)
+    except PathError as error:
+        raise EvalViewError(str(error), status=400) from error
+    if not (root / run_id / RUN_FILE).is_file():
+        raise EvalViewError(f"no run {run_id!r} under the predictions root", status=404)
+    for scene_dir in scene_directories(scenes_root):
+        if (scene_output_dir(root, run_id, scene_dir.name) / METRICS_FILE).is_file():
+            return
+    raise EvalViewError(
+        f"run {run_id!r} has no evaluated scene in this library: run `coperceive eval run "
+        f"{run_id}` for its scenes",
+        status=404,
+    )
+
+
+def _left_out(root: Path, request: FailuresRequest) -> str | None:
+    if request.against is None:
+        return None
+    if (read_run_meta(root, request.run_id).provenance or {}).get("perturbation") is not None:
+        return None
+    other = read_run_meta(root, request.against).provenance or {}
+    return dropped_agent(other.get("perturbation"))
+
+
+def _tables_stamp(scene_dir: Path) -> tuple[int, ...]:
+    """Modification time and size of each measured table; empty when one cannot be read."""
+    stamp: list[int] = []
+    for name in MEASURE_TABLES:
+        try:
+            info = (scene_dir / name).stat()
+        except OSError:
+            return ()
+        stamp.extend((info.st_mtime_ns, info.st_size))
+    return tuple(stamp)
 
 
 def _frame(root: Path, run_id: str, scene_id: str, time_us: int) -> dict[str, object]:

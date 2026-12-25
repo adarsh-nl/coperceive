@@ -17,7 +17,9 @@
 //! writer ([`save_app_state`]). So the Library's flag and the kept report come from one
 //! run. [`read`] returns a kept check only while the manifest is unchanged and the cache
 //! holds the same answer. A run that was stopped or failed keeps nothing, and leaves an
-//! earlier kept check as it was.
+//! earlier kept check as it was. [`save_report`] copies a kept check's two report files
+//! into a folder the user picked ("Save report"), and [`forget`] removes the kept check
+//! of a scene the Library removed.
 
 use std::collections::HashMap;
 use std::fs;
@@ -85,8 +87,8 @@ pub type SaveState<'a> = &'a dyn Fn(&mut dyn FnMut(&mut AppPersistentState)) -> 
 /// The app's [`SaveState`]: its one coalesced state writer, which every other save of
 /// `state.json` also goes through, so no save overwrites the record with an older copy of
 /// the state. It waits (at most `state::CHECKED_SAVE_TIMEOUT`) for the write, so it is
-/// called off the UI thread only, as the Library's background validation, `check_scene`
-/// and `validate_scene` call [`check`].
+/// called off the UI thread only, as the Library's background validation and
+/// `check_scene` call [`check`].
 pub fn save_app_state(change: &mut dyn FnMut(&mut AppPersistentState)) -> Result<(), String> {
     state::mutate_state_checked(|persistent| {
         change(persistent);
@@ -125,6 +127,149 @@ pub fn read(
         && record.manifest_mtime_ms == mtime
         && record.valid == stored.valid;
     current.then_some(stored)
+}
+
+/// The names "Save report" gives the two files: the CLI's own defaults, the names
+/// `coperceive validate` writes without `--json` and `--markdown`.
+pub const SAVED_JSON: &str = "coperceive-validate.json";
+pub const SAVED_MARKDOWN: &str = "coperceive-validate.md";
+
+const NOT_KEPT: &str = "This scene has no kept check result: it was not checked yet, or it \
+    changed on disk since. Check the scene, then save the report.";
+
+/// Where "Save report" wrote the kept report of a scene.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SavedReport {
+    pub folder: String,
+    pub json: String,
+    pub markdown: String,
+}
+
+/// "Save report": copies the two report files of the scene's kept check, byte for byte,
+/// into `folder` (one the user picked) as [`SAVED_JSON`] and [`SAVED_MARKDOWN`].
+///
+/// The folder must be a full path to a folder that exists, outside the scene folder and
+/// outside the store, as written and with links resolved. Neither file may exist there
+/// yet: nothing is overwritten, and a link in a file's place is refused as well. Both
+/// files are written or neither is. Only a kept check that [`read`] returns (the scene is
+/// unchanged since it was checked) is saved.
+pub fn save_report(
+    store: &Path,
+    scene_path: &str,
+    cache: &HashMap<String, ValidationRecord>,
+    folder: &Path,
+) -> Result<SavedReport, String> {
+    let shown = folder.display();
+    if !folder.is_absolute() {
+        return Err(format!(
+            "{shown} is not a full path, so nothing was saved. Choose the folder again."
+        ));
+    }
+    if !fs::metadata(folder).is_ok_and(|meta| meta.is_dir()) {
+        return Err(format!(
+            "{shown} is not a folder that exists, so nothing was saved. Choose another folder."
+        ));
+    }
+    if is_within(folder, Path::new(scene_path)) {
+        return Err(format!(
+            "{shown} is this scene's folder or inside it, so nothing was saved: the app does \
+             not write into the scene it checked. Choose a folder outside the scene."
+        ));
+    }
+    if is_within(folder, store) {
+        return Err(format!(
+            "{shown} is where the app keeps its check results, so nothing was saved. Choose \
+             another folder."
+        ));
+    }
+    // Read under the lock, so a check of the scene that ends now cannot swap the folder
+    // between the two reads: both files come from one run.
+    let (json, markdown) = {
+        let _keeping = KEEP.lock().unwrap_or_else(PoisonError::into_inner);
+        read(store, scene_path, cache).ok_or_else(|| NOT_KEPT.to_string())?;
+        let entry = store.join(store_key(scene_path));
+        let kept = |name: &str| {
+            fs::read(entry.join(name)).map_err(|error| {
+                format!(
+                    "The kept report could not be read: {error}. Check the scene again, then \
+                     save the report."
+                )
+            })
+        };
+        (kept("report.json")?, kept("report.md")?)
+    };
+    let json_path = folder.join(SAVED_JSON);
+    let markdown_path = folder.join(SAVED_MARKDOWN);
+    for (path, name) in [(&json_path, SAVED_JSON), (&markdown_path, SAVED_MARKDOWN)] {
+        if fs::symlink_metadata(path).is_ok() {
+            return Err(already_there(folder, name));
+        }
+    }
+    write_new(&json_path, SAVED_JSON, &json)?;
+    if let Err(error) = write_new(&markdown_path, SAVED_MARKDOWN, &markdown) {
+        let _ = fs::remove_file(&json_path);
+        return Err(error);
+    }
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    Ok(SavedReport {
+        folder: text(folder),
+        json: text(&json_path),
+        markdown: text(&markdown_path),
+    })
+}
+
+fn already_there(folder: &Path, name: &str) -> String {
+    format!(
+        "{} already holds {name}, so nothing was saved. Choose another folder, or move that \
+         file away and save again.",
+        folder.display()
+    )
+}
+
+/// Writes a file that must not exist yet, so a file or link that appeared since the check
+/// is never written through. A partly written file is removed.
+fn write_new(path: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let parent = path.parent().unwrap_or(path);
+    let failed = |error: std::io::Error| {
+        format!(
+            "{name} could not be written in {}: {error}, so the report was not saved. Make \
+             sure the folder is writable and the disk is not full, then save again.",
+            parent.display()
+        )
+    };
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(already_there(parent, name));
+        }
+        Err(error) => return Err(failed(error)),
+    };
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    written.map_err(|error| {
+        let _ = fs::remove_file(path);
+        failed(error)
+    })
+}
+
+/// Removes the kept check of a scene the Library removed. A scene without one is not an
+/// error. Held under the same lock as a check that ends, so a half-removed folder is never
+/// read; a check of the removed scene that ends later keeps nothing (its manifest is gone).
+pub fn forget(store: &Path, scene_path: &str) -> Result<(), String> {
+    let _keeping = KEEP.lock().unwrap_or_else(PoisonError::into_inner);
+    match fs::remove_dir_all(store.join(store_key(scene_path))) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!(
+            "The kept check of {scene_path} could not be removed from the app's data folder: \
+             {error}."
+        )),
+    }
 }
 
 /// Numbers the working folders of this process's runs.
@@ -171,7 +316,7 @@ pub fn check(
              scene folder from the Library."
         )
     })?;
-    if store_is_inside(store, scene_dir) {
+    if is_within(store, scene_dir) {
         return Err(format!(
             "The app keeps check results in {}, which is inside this scene folder, and it \
              never writes into a scene. Move the scene to another folder, then check it again.",
@@ -300,15 +445,16 @@ pub fn check(
     })
 }
 
-/// True when the store is the scene folder or inside it, as the paths are written or
-/// with links resolved. The store itself may not exist yet, so its parent is resolved.
-fn store_is_inside(store: &Path, scene_dir: &Path) -> bool {
+/// True when `path` is `dir` or inside it, as the paths are written or with links
+/// resolved. `path` may not exist yet (the store before the first check): then its parent
+/// is resolved.
+fn is_within(path: &Path, dir: &Path) -> bool {
     let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let real_store = match (store.parent(), store.file_name()) {
-        (Some(parent), Some(name)) => real(parent).join(name),
-        _ => real(store),
+    let real_path = match (path.exists(), path.parent(), path.file_name()) {
+        (false, Some(parent), Some(name)) => real(parent).join(name),
+        _ => real(path),
     };
-    store.starts_with(scene_dir) || real_store.starts_with(real(scene_dir))
+    path.starts_with(dir) || real_path.starts_with(real(dir))
 }
 
 /// A folder only this user can read (the reports hold full paths).
@@ -1061,6 +1207,162 @@ exec sleep 600
         assert!(!fixture.root.join("argv").exists());
         assert_eq!(listing(Path::new(&fixture.scene)), before);
         assert!(fixture.kept().is_empty());
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    impl Fixture {
+        fn save_to(&self, folder: &Path) -> Result<SavedReport, String> {
+            save_report(&self.store, &self.scene, &self.cache(), folder)
+        }
+    }
+
+    #[test]
+    fn save_report_copies_both_kept_files_byte_for_byte_into_the_picked_folder() {
+        let fixture = fixture("save", FAKE_GOOD);
+        fixture.check(&mut |_| {}).expect("checked");
+        let before = listing(Path::new(&fixture.scene));
+        // A folder name a shell would mangle: no shell is involved, so it is used as it is.
+        let out = fixture.root.join("-out 'x' \"y\" $HOME `id` \u{e9}");
+        fs::create_dir_all(&out).expect("out folder");
+
+        let saved = fixture.save_to(&out).expect("saved");
+        assert_eq!(
+            saved,
+            SavedReport {
+                folder: out.to_string_lossy().into_owned(),
+                json: out.join(SAVED_JSON).to_string_lossy().into_owned(),
+                markdown: out.join(SAVED_MARKDOWN).to_string_lossy().into_owned(),
+            }
+        );
+        assert_eq!(names(&out), [SAVED_JSON, SAVED_MARKDOWN]);
+        // The bytes the CLI wrote, which the store kept.
+        let entry = fixture.store.join(store_key(&fixture.scene));
+        for (saved, kept) in [(SAVED_JSON, "report.json"), (SAVED_MARKDOWN, "report.md")] {
+            assert_eq!(
+                fs::read(out.join(saved)).expect("saved file"),
+                fs::read(entry.join(kept)).expect("kept file"),
+                "{saved}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(out.join(SAVED_JSON)).expect("json"),
+            REPORT
+        );
+        // The scene folder and the kept check are as they were.
+        assert_eq!(listing(Path::new(&fixture.scene)), before);
+        assert_eq!(names(&entry), ["check.json", "report.json", "report.md"]);
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    #[test]
+    fn save_report_refuses_the_scene_folder_the_store_and_a_link_into_either() {
+        let fixture = fixture("save-refused", FAKE_GOOD);
+        fixture.check(&mut |_| {}).expect("checked");
+        let scene = PathBuf::from(&fixture.scene);
+        fs::create_dir_all(scene.join("reports")).expect("a folder inside the scene");
+        let into_scene = fixture.root.join("link-to-scene");
+        std::os::unix::fs::symlink(&scene, &into_scene).expect("link");
+        let into_store = fixture.root.join("link-to-store");
+        std::os::unix::fs::symlink(&fixture.store, &into_store).expect("link");
+        let scene_before = listing(&scene);
+        let store_before = fixture.kept();
+
+        let inside_scene = [scene.clone(), scene.join("reports"), into_scene.clone()];
+        for folder in &inside_scene {
+            let error = fixture.save_to(folder).expect_err("inside the scene");
+            assert!(error.contains("not write into the scene it checked"), "{error}");
+        }
+        let entry = fixture.store.join(store_key(&fixture.scene));
+        for folder in [fixture.store.clone(), entry.clone(), into_store.clone()] {
+            let error = fixture.save_to(&folder).expect_err("the store");
+            assert!(error.contains("keeps its check results"), "{error}");
+        }
+        let error = fixture.save_to(Path::new("reports")).expect_err("relative");
+        assert!(error.contains("not a full path"), "{error}");
+        let error = fixture
+            .save_to(&fixture.root.join("nowhere"))
+            .expect_err("missing folder");
+        assert!(error.contains("not a folder that exists"), "{error}");
+        // Every error says what happened and what to do next.
+        assert!(error.ends_with("Choose another folder."), "{error}");
+
+        // Nothing was written anywhere.
+        assert_eq!(listing(&scene), scene_before);
+        assert!(names(&scene.join("reports")).is_empty());
+        assert_eq!(fixture.kept(), store_before);
+        assert_eq!(names(&entry), ["check.json", "report.json", "report.md"]);
+        assert!(!fixture.root.join("nowhere").exists());
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    #[test]
+    fn save_report_never_overwrites_a_file_or_writes_through_a_link() {
+        let fixture = fixture("save-there", FAKE_GOOD);
+        fixture.check(&mut |_| {}).expect("checked");
+        let out = fixture.root.join("out");
+        fs::create_dir_all(&out).expect("out");
+
+        // An earlier Markdown report: the JSON file is not written either.
+        fs::write(out.join(SAVED_MARKDOWN), "earlier").expect("earlier report");
+        let error = fixture.save_to(&out).expect_err("already there");
+        assert!(
+            error.contains(&format!("already holds {SAVED_MARKDOWN}")),
+            "{error}"
+        );
+        assert_eq!(names(&out), [SAVED_MARKDOWN]);
+        assert_eq!(
+            fs::read_to_string(out.join(SAVED_MARKDOWN)).expect("kept"),
+            "earlier"
+        );
+
+        // A link in the JSON file's place, even one that points nowhere, is not followed.
+        fs::remove_file(out.join(SAVED_MARKDOWN)).expect("remove");
+        let target = fixture.root.join("target.json");
+        std::os::unix::fs::symlink(&target, out.join(SAVED_JSON)).expect("link");
+        let error = fixture.save_to(&out).expect_err("a link");
+        assert!(
+            error.contains(&format!("already holds {SAVED_JSON}")),
+            "{error}"
+        );
+        assert!(!target.exists());
+        assert_eq!(names(&out), [SAVED_JSON]);
+
+        // With the folder clear, both are written.
+        fs::remove_file(out.join(SAVED_JSON)).expect("remove the link");
+        fixture.save_to(&out).expect("saved");
+        assert_eq!(names(&out), [SAVED_JSON, SAVED_MARKDOWN]);
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    #[test]
+    fn save_report_needs_a_kept_check_of_the_scene_as_it_is_now() {
+        let fixture = fixture("save-stale", FAKE_GOOD);
+        let out = fixture.root.join("out");
+        fs::create_dir_all(&out).expect("out");
+        assert_eq!(fixture.save_to(&out).expect_err("never checked"), NOT_KEPT);
+
+        set_manifest_time(&fixture.scene, 1_000_000);
+        fixture.check(&mut |_| {}).expect("checked");
+        set_manifest_time(&fixture.scene, 2_000_000);
+        assert_eq!(fixture.save_to(&out).expect_err("changed since"), NOT_KEPT);
+        assert!(names(&out).is_empty());
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    #[test]
+    fn forget_removes_the_kept_check_of_that_scene_only() {
+        let fixture = fixture("forget", FAKE_GOOD);
+        fixture.check(&mut |_| {}).expect("checked");
+        let other = fixture.store.join(store_key("/data/scenes/other"));
+        fs::create_dir_all(&other).expect("another scene's kept check");
+        fs::write(other.join("check.json"), "{}").expect("check.json");
+
+        forget(&fixture.store, &fixture.scene).expect("forgotten");
+        assert_eq!(fixture.kept(), [store_key("/data/scenes/other")]);
+        assert_eq!(read(&fixture.store, &fixture.scene, &fixture.cache()), None);
+        // Nothing left to remove is not an error, and the scene folder is not touched.
+        forget(&fixture.store, &fixture.scene).expect("nothing to remove");
+        assert!(Path::new(&fixture.scene).join("manifest.json").is_file());
         let _ = fs::remove_dir_all(&fixture.root);
     }
 }

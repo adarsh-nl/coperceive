@@ -43,7 +43,7 @@ SHARED_STEP_MARKERS: list[str] = [
         " old root empty, and updated state.json."
     ),
     "Step 5g verified: Library badge ran in the background and its answer is cached.",
-    "Step 5j verified: Export repro card showed missing fields and saved the card.",
+    "Step 5j verified: Show capsule showed the card's missing fields and saved the card.",
 ]
 
 PLATFORM_PASSED_MARKERS: dict[str, str] = {

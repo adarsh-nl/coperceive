@@ -493,17 +493,21 @@ class OpenCOODEngine:
         allow_partial_weights: bool = False,
         trust_checkpoint_pickle: bool = False,
         log=None,
+        package: str = "opencood",
     ) -> None:
+        # ``package`` is the top-level package with OpenCOOD's layout (``opencood``, or a
+        # registered codebase's, such as ``v2xvit``); the worker has already checked where
+        # it was imported from when it came from a code folder (``opencood_codebase``).
         self._log = log or (lambda text: None)
         self._torch = _module("torch")
         self._numpy = _module("numpy")
-        datasets = _module("opencood.data_utils.datasets")
-        yaml_utils = _module("opencood.hypes_yaml.yaml_utils")
-        self._train_utils = _module("opencood.tools.train_utils")
+        datasets = _module(f"{package}.data_utils.datasets")
+        yaml_utils = _module(f"{package}.hypes_yaml.yaml_utils")
+        self._train_utils = _module(f"{package}.tools.train_utils")
         if not callable(getattr(yaml_utils, "load_yaml", None)):
-            raise EngineError("opencood.hypes_yaml.yaml_utils.load_yaml is not available")
+            raise EngineError(f"{package}.hypes_yaml.yaml_utils.load_yaml is not available")
         if not callable(getattr(self._train_utils, "create_model", None)):
-            raise EngineError("opencood.tools.train_utils.create_model is not available")
+            raise EngineError(f"{package}.tools.train_utils.create_model is not available")
         loaded, self.config_loader = _read_config(
             yaml_utils, config_path, trust=bool(trust_checkpoint_pickle), log=self._log
         )
@@ -522,7 +526,7 @@ class OpenCOODEngine:
         )
         com_range = getattr(datasets, "COM_RANGE", None)
         if not isinstance(com_range, (int, float)):
-            raise EngineError("opencood.data_utils.datasets.COM_RANGE is not available")
+            raise EngineError(f"{package}.data_utils.datasets.COM_RANGE is not available")
         self.com_range = float(com_range)
         if score_threshold >= 0.0:
             postprocess = config["postprocess"]
@@ -535,7 +539,7 @@ class OpenCOODEngine:
             self.score_threshold = -1.0
         dataset_class = getattr(datasets, self.fusion, None)
         if dataset_class is None:
-            raise EngineError(f"opencood.data_utils.datasets has no {self.fusion}")
+            raise EngineError(f"{package}.data_utils.datasets has no {self.fusion}")
         # The dataset's __init__ enumerates its roots even in test mode: give it empty ones,
         # and remove them again once it has built its (empty) bookkeeping. Nothing reads them
         # afterwards because only retrieve_base_data is used.

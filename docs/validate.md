@@ -13,7 +13,7 @@ Hard failures are an unreadable scene, a missing frame, or a cross-agent pose mi
 
 ## Progress lines and findings
 
-`--progress-json` is for a program that runs the command and shows its progress, as the desktop app does. Stdout then carries one JSON object per line and none of the plain lines. The two report files are byte for byte the same as without it, and the exit codes do not change.
+`--progress-json` is for a program that runs the command and shows its progress, as the desktop app does when you [check a scene](guides/check-a-scene.md) in its Library. Stdout then carries one JSON object per line and none of the plain lines. The two report files are byte for byte the same as without it, and the exit codes do not change.
 
 ```bash
 coperceive validate /path/scenes/Town03-000 --progress-json --json report.json --markdown report.md

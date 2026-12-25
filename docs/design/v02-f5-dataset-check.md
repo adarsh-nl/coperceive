@@ -1,6 +1,6 @@
 # v0.2 F5: dataset check inside the app (local scenes)
 
-Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`. Reference for the command-line side: [Validate](../validate.md#progress-lines-and-findings).
+Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; part f5b's sections added on 2026-12-25 against `7384023`. Reference for the command-line side: [Validate](../validate.md#progress-lines-and-findings).
 
 ## What the feature is
 
@@ -62,10 +62,10 @@ Consequences, stated rather than papered over:
 
 - **Not in `state.json`:** that file is rewritten whole on every save, and it would grow by one full report per scene.
 - **Not in the scene folder:** the app never writes into a scene. A store that would lie inside the scene folder is refused before anything is created.
-- **The command's own files:** the child writes both reports into a working folder inside the store, and that folder is renamed into place. "Save report" in part f5b is then a copy, and equality with the command line holds by construction.
+- **The command's own files:** the child writes both reports into a working folder inside the store, and that folder is renamed into place. "Save report" (part f5b) is then a copy, and equality with the command line holds by construction.
 - **Keyed like the cache:** the folder name comes from the scene path; `check.json` records the manifest's modification time, read before the run. If it differs when the run ends, nothing is kept.
-- **One run, two records.** The same function writes the report folder and then the cache record under one lock. The record has the fields the Library already reads: `valid`, the same manifest time, and the frame count and pose time range from `report.json` (the most samples any agent has, and `time_range_us`), from which the Library shows a scene's sample count and duration when `COMPLETE.json` does not record them. The background validation, "Re-check" and the new command all go through it, so there is no second validation path. Reading a kept check also requires the cache record to carry the same manifest time and the same `valid`; otherwise there is no kept check. The two can therefore not be shown disagreeing.
-- **Through the app's state writer.** The record is saved through the app's one coalesced state writer, as every other change to `state.json` is, and the engine waits for that write; a direct write of the file would be overwritten by the writer's next save of anything else. Because of that wait, every caller runs off the UI thread ("Re-check" is an async command). If the write fails, the earlier record is put back in the writer's state as well, so the app's state matches the folder.
+- **One run, two records.** The same function writes the report folder and then the cache record under one lock. The record has the fields the Library already reads: `valid`, the same manifest time, and the frame count and pose time range from `report.json` (the most samples any agent has, and `time_range_us`), from which the Library shows a scene's sample count and duration when `COMPLETE.json` does not record them. The background validation and "Check this scene" (`check_scene`) both go through it, so there is no second validation path. Reading a kept check also requires the cache record to carry the same manifest time and the same `valid`; otherwise there is no kept check. The two can therefore not be shown disagreeing.
+- **Through the app's state writer.** The record is saved through the app's one coalesced state writer, as every other change to `state.json` is, and the engine waits for that write; a direct write of the file would be overwritten by the writer's next save of anything else. Because of that wait, every caller runs off the UI thread (`check_scene` is an async command). If the write fails, the earlier record is put back in the writer's state as well, so the app's state matches the folder.
 - **Stopped or failed:** the working folder is removed and the earlier kept check, if any, stays.
 - **Replacing a kept check** is done by renames only: the earlier folder moves aside, the new one moves in, then the earlier one is deleted. If the new folder cannot be moved in or its record cannot be written, the earlier one is put back, so a scene's folder always holds the three files of one run.
 - **Scenes validated by an earlier version** have a flag in the cache and no kept check until they are checked again; `read_scene_check` answers "none" for them.
@@ -80,18 +80,49 @@ Consequences, stated rather than papered over:
 - Commands: `check_scene(scene_path, request_id)` (async; emits `scene-check-progress`) and `read_scene_check(scene_path)`. No new permission or capability: they are app commands of the main window, like the existing ones.
 - Cancel is the existing `cancel_cluster_command(request_id)`: a scene check registers its request id in the registry the cluster commands use, so one command stops either kind and the two share one space of ids (the web makes a fresh id per request).
 - The engine forwards every progress line except `written` and `result`. The two paths of `written` are inside the run's working folder, which is renamed or removed before the command returns; `result` is the command's return value.
-- Web: `checkScene`, `cancelSceneCheck`, `readSceneCheck`, `onSceneCheckProgress` and `sceneCheckProgressText` in `web/src/desktop/local.ts`. No screen uses them yet.
+- Web: `checkScene`, `cancelSceneCheck`, `readSceneCheck`, `onSceneCheckProgress` and `sceneCheckProgressText` in `web/src/desktop/local.ts`, used by the result view of part f5b.
 - "Runs in the sidecar" is read as "in the bundled Python, as a child process": it reuses the command line byte for byte, adds no HTTP route, and works when no local session is running.
 
-## Part f5b (not in this part)
+## Parts
 
-The result view in the Library inspector, grouping and wording of levels, "Go to" (through the shared open-the-viewer-at-a-time action, built separately), "Save report" with the folder checks, the user guide section "Checking a scene", and browser tests. Cluster scenes may follow as jobs with a confirmation dialog; they are not part of F5's acceptance.
+| Part | What | State |
+| --- | --- | --- |
+| f5a | Findings model, progress lines, `--progress-json`, the app's engine and commands, the kept check, web wrappers | merged |
+| f5b | The result view in the Library, "Go to", "Save report", pruning kept checks of removed scenes, the guide page | this part |
+
+Cluster scenes may follow as jobs with a confirmation dialog; they are not part of F5's acceptance.
+
+## The result view (part f5b)
+
+A "Dataset check" section in the Library's inspector (`SceneCheckSection.tsx`), shown in the desktop app only (the check runs the bundled Python; a page served by `coperceive serve` has none). Its data model is `sceneCheckView.ts`, pure functions of the findings document:
+
+- **Grouping.** One group per check that has findings, in the order the checks run: `read` first, then the document's `checks`, then any check name the document does not list, in the order it first appears. Within a group the document's order is kept (pose warnings: largest value first). The checks of the document that listed nothing are named in one line, "No findings from …"; for a scene that could not be read that line is left out, because no check ran.
+- **Words.** A level is shown as the report's word made into a label (`hard_failure` is "Hard failure", `warning` is "Warning", an unknown word is shown as it is). A hard failure also has a heavier, solid outline, so colour is never the only sign. Check names have labels that follow the words of the validate page's "What the report contains" ("Time sync and gaps", "Cross-agent sync", "Pose sanity", "Altitude", "Cross-agent boxes", "Coverage", and "Reading the scene" for `read`); an unknown check shows its name.
+- **Capped pose warnings.** When `warnings_listed` is below `warning_count`, the pose group says "20 of 57 pose warnings are listed, the largest first."
+- **Go to.** A finding with `time_us` has a "Go to 3.7 s" button, with the time in the viewer's own clock (`formatClock`). It calls the Library's `onOpenScene(path, {timeUs})`, the shared open-at-a-place action: the desktop shell opens the viewer window on that one scene at that time, so the place carries no scene id (as the scene search's hits do for a Library row).
+- **One button for Check and Cancel.** The same button reads "Check this scene" and, while a check runs, "Cancel", so the keyboard stays on it. The listener for progress is in place before the check is asked for. A stopped check is a note, not an alert; a failed one is an alert. In both cases an earlier result stays as it was, as the engine keeps it.
+- **State per scene.** The section keeps what it knows per scene path while the Library is open, so a check that runs on while another scene is selected is shown again when its scene is selected. The kept check is read with `read_scene_check` the first time a scene is shown, and again when the Library's cached answer for the scene changes (for example when the background validation of a changed scene ends), so the section never keeps showing an answer the Library has replaced.
+- "Re-check" and the `validate_scene` command are gone: "Check this scene" is the same run (the engine), with progress and Cancel.
+
+## Save report (part f5b)
+
+`save_scene_check_report(scene_path)` (Tauri) asks for the folder in the native dialog itself, so the page never names a folder to write into, and `scene_check::save_report` copies the kept `report.json` and `report.md`:
+
+- **Names:** `coperceive-validate.json` and `coperceive-validate.md`, the CLI's defaults. The bytes are the kept files, which are the CLI's own; so the saved files equal what `coperceive validate <full path of the scene folder>` writes for the scene as it was checked (the reports name the scene by the path the command was given, so a relative path gives other bytes).
+- **Folder checks:** a full path to a folder that exists; not the checked scene's folder or inside it, and not the app's store or inside it, both as written and with links resolved. Only the checked scene is refused: a folder of another scene is not recognised as one.
+- **No overwrite:** if either name exists in the folder (a link counts, even a dangling one), nothing is written. Each file is created with "create new", so a file or link that appears after that check is never written through. If the second file cannot be written, the first is removed: both or neither.
+- **Current only:** only a check that `read` returns (the scene unchanged since) is saved; the two files are read under the engine's lock, so a check that ends at the same moment cannot mix two runs.
+- The saved files have the folder's normal permissions (the user chose where they go); the reports name the scene by its full path, which the guide says.
+
+## Pruning kept checks (part f5b)
+
+"Remove…" in the Library (`delete_library_scene`) removes the scene's kept check (`scene_check::forget`) once the scene is in the Trash, under the engine's lock. A check of that scene that ends later keeps nothing, because its manifest is gone. Kept checks of scenes removed outside the app, or of a library folder that was moved, stay in the store: each is small, nothing reads them again, and deciding that a scene is gone from a folder that may only be unmounted is not safe.
 
 ## Risks and limits
 
 - The time a check takes on a long real scene is not known yet; the 30 minute cap is a guess until measured. A scene above it must be checked from a terminal, and the error says so.
 - A report with a non-finite number (two samples with the same time give an infinite speed) is not JSON to a strict reader; on the base such a scene could not be validated in the app at all. The engine does not need to parse the report: the flag comes from the findings document, whose messages spell such a value as a word, and the report is kept as the command wrote it. Only the frame count and time range that the Library takes from the report are then left unset: unless the scene's `COMPLETE.json` records them, the Library row of such a scene shows its flag without a sample count and a duration, and the Library's existing fill-in of a missing duration validates the scene once more each time the app is started, with the same result.
 - The findings document holds none of the report's paths (the `written` line carries the two output paths), but the message of an unreadable scene repeats the read error's text, which can name a file inside the scene folder by its full path. `check.json` and whatever part f5b shows or saves from it can therefore hold such a path. The text is kept, because the user needs it to see what is wrong.
-- Kept checks of scenes that were removed stay in the store until the user clears the app's data; each is small. Part f5b can prune them when a scene is removed from the Library.
+- Kept checks of scenes removed outside the app stay in the store until the user clears the app's data; each is small. "Remove…" in the Library removes the scene's kept check (part f5b).
 - An app that is killed mid-run leaves one working folder (`.run-…`) in the store, and nothing removes it later. The same holds for a moved-aside folder (`.old-…`) that could not be deleted, for example while one of its files is open on Windows. Both are small and neither is ever read.
 - The reports hold full paths, so the store is readable by the user only (0700 on Unix, and the app's data folder too when a check is the first thing that creates it) and nothing from it goes into documentation or tests.

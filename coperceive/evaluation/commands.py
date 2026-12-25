@@ -13,8 +13,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Callable, Sequence
-from dataclasses import replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import cast
@@ -35,6 +35,8 @@ from coperceive.evaluation.failure_groups import (
     CAUSES,
     LIST_HELP,
     SCENE_CAUSES,
+    GroupEdges,
+    Measures,
     check_request,
     load_measures,
     mine_failure_groups,
@@ -112,6 +114,15 @@ EVAL_USER_ERRORS = (
     OSError,
 )
 IMPORTED_NOTE = "imported"
+
+
+# The bin flags of `eval failures`: flag word, the cause it bins, its GroupEdges field, its edges.
+_FAILURE_BINS = (
+    ("distance", "distance", "distance_m", "metres from 0, ascending. Default: 0,30,50"),
+    ("visibility", "occlusion", "visibility", "fractions inside (0, 1). Default: 0.2,0.6"),
+    ("pose", "pose_disagreement", "pose_m", "metres from 0, ascending. Default: 0,0.1,1"),
+    ("timing", "timing_gap", "timing_ms", "milliseconds from 0, ascending. Default: 0,1,50"),
+)
 
 
 def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:  # type: ignore[type-arg]
@@ -319,6 +330,13 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
             "under one protocol. To see what adding an agent changed, pass the run without it."
         ),
     )
+    for flag, cause, _name, edges in _FAILURE_BINS:
+        failures.add_argument(
+            f"--{flag}-bins",
+            default=None,
+            metavar="EDGES",
+            help=f"Edges of the {cause} buckets: {edges}. Needs {cause} in --group-by.",
+        )
     failures.set_defaults(func=failures_command)
     contribution = eval_commands.add_parser(
         "contribution", help="What each agent adds to the ego's result: leave one agent out."
@@ -795,52 +813,111 @@ def failures_command(args: argparse.Namespace) -> None:
     _guarded(_failures, args)
 
 
+@dataclass(frozen=True)
+class FailuresRequest:
+    """One ``eval failures`` request, from the command line or from the app's route.
+
+    The fields are the command's flags. ``group_by`` is None without ``--group-by``: with
+    no groups and no list the document is version 1. ``bins`` holds the text of each
+    ``--<word>-bins`` flag by its word (``distance``, ``visibility``, ``pose``, ``timing``).
+    """
+
+    run_id: str
+    top: int = 50
+    weights: FailureWeights = field(default_factory=FailureWeights)
+    latency_run: str | None = None
+    from_scores: bool = False
+    group_by: str | None = None
+    named_list: str | None = None
+    against: str | None = None
+    bins: Mapping[str, str | None] = field(default_factory=lambda: dict[str, str | None]())
+
+
+def failure_weights(text: str, name: str) -> FailureWeights:
+    """The weights of a ``--weights`` file's text; ``name`` says where it came from."""
+    try:
+        loaded: object = json.loads(text)
+    except ValueError as error:
+        raise PredictionError(f"{name}: {error}") from error
+    if not isinstance(loaded, dict):
+        raise PredictionError(f"{name} must be a JSON object")
+    return weights_from_json(cast(dict[str, object], loaded))
+
+
+def failures_document(
+    root: Path,
+    predictions: Path,
+    request: FailuresRequest,
+    *,
+    say: Callable[[str], None],
+    measure: Callable[[Path], Measures] | None = None,
+) -> dict[str, object]:
+    """The ``failures.json`` of one request, as ``coperceive eval failures --json`` prints it.
+
+    ``say`` receives every ``note:`` and ``warning:`` line, which the command prints on
+    standard error. ``measure`` gives the scene-table measures of one scene directory in
+    place of reading them (the app's route keeps them per scene).
+    """
+    if isinstance(request.top, bool) or request.top < 1:
+        raise PredictionError("--top must be at least 1")
+    run_id = request.run_id
+    rows = _evaluated_rows(root, predictions, run_id)
+    weights = request.weights
+    by = tuple(_split(request.group_by) or ())
+    named = request.named_list
+    reference = request.against
+    extended = request.group_by is not None or named is not None or reference is not None
+    if extended:
+        # Every refusal that needs no record comes before the records are read.
+        check_request(by, named, against=reference is not None)
+        if reference is not None:
+            _check_comparable(root, predictions, run_id, rows, reference, say)
+    edges = _group_edges(request.bins, by)
+    records, origin = load_run_records(root, predictions, run_id, from_scores=request.from_scores)
+    latency: tuple[OutcomeRecord, ...] | None = None
+    if isinstance(request.latency_run, str):
+        if not _declares_latency(predictions, request.latency_run):
+            raise PredictionError(
+                f"run {request.latency_run!r} has no latency perturbation "
+                "(latency_frames or latency_ms in perturbation.json or provenance)"
+            )
+        _evaluated_rows(root, predictions, request.latency_run)
+        latency, _latency_origin = load_run_records(
+            root, predictions, request.latency_run, from_scores=request.from_scores
+        )
+    if not extended:
+        return mine_failures(
+            records, run_id=run_id, weights=weights, top=request.top, latency_records=latency
+        )
+    return _failure_groups(
+        request, root, predictions, rows, (records, origin), latency, by, edges, say, measure
+    )
+
+
 def _failures(args: argparse.Namespace) -> None:
     if not isinstance(args.top, int) or isinstance(args.top, bool) or args.top < 1:
         raise PredictionError("--top must be at least 1")
     root = _scenes_root(args)
     predictions = _existing_predictions_root(args)
-    rows = _evaluated_rows(root, predictions, args.run_id)
     weights = FailureWeights()
     if isinstance(args.weights, str):
         try:
-            loaded: object = json.loads(Path(args.weights).read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
+            text = Path(args.weights).read_text(encoding="utf-8")
+        except OSError as error:
             raise PredictionError(f"--weights: {error}") from error
-        if not isinstance(loaded, dict):
-            raise PredictionError("--weights must be a JSON object")
-        weights = weights_from_json(cast(dict[str, object], loaded))
-    by = tuple(_split(args.group_by) or ())
-    named = args.list if isinstance(args.list, str) else None
-    reference = args.against if isinstance(args.against, str) else None
-    extended = args.group_by is not None or named is not None or reference is not None
-    if extended:
-        # Every refusal that needs no record comes before the records are read.
-        check_request(by, named, against=reference is not None)
-        if reference is not None:
-            _check_comparable(root, predictions, args.run_id, rows, reference)
-    records, origin = load_run_records(
-        root, predictions, args.run_id, from_scores=bool(args.from_scores)
+        weights = failure_weights(text, "--weights")
+    request = FailuresRequest(
+        run_id=str(args.run_id),
+        top=args.top,
+        weights=weights,
+        latency_run=_text(args.latency_run),
+        from_scores=bool(args.from_scores),
+        group_by=_text(args.group_by),
+        named_list=_text(args.list),
+        against=_text(args.against),
+        bins={flag: _text(getattr(args, f"{flag}_bins")) for flag, *_rest in _FAILURE_BINS},
     )
-    latency: tuple[OutcomeRecord, ...] | None = None
-    if isinstance(args.latency_run, str):
-        if not _declares_latency(predictions, args.latency_run):
-            raise PredictionError(
-                f"run {args.latency_run!r} has no latency perturbation "
-                "(latency_frames or latency_ms in perturbation.json or provenance)"
-            )
-        _evaluated_rows(root, predictions, args.latency_run)
-        latency, _latency_origin = load_run_records(
-            root, predictions, args.latency_run, from_scores=bool(args.from_scores)
-        )
-    if not extended:
-        document = mine_failures(
-            records, run_id=args.run_id, weights=weights, top=args.top, latency_records=latency
-        )
-    else:
-        document = _failure_groups(
-            args, root, predictions, rows, (records, origin), weights, latency, by
-        )
+    document = failures_document(root, predictions, request, say=_stderr)
     if args.json == "-":
         print(json.dumps(document, indent=2, allow_nan=False))
         return
@@ -854,7 +931,12 @@ def _failures(args: argparse.Namespace) -> None:
 
 
 def _check_comparable(
-    root: Path, predictions: Path, run_id: str, rows: Sequence[Row], reference: str
+    root: Path,
+    predictions: Path,
+    run_id: str,
+    rows: Sequence[Row],
+    reference: str,
+    say: Callable[[str], None],
 ) -> None:
     """The refusals of `eval compare`: badness under other rules is another quantity.
 
@@ -877,55 +959,59 @@ def _check_comparable(
         )
     difference = config_note(run_id, rows, reference, other)
     if difference:
-        print(difference, file=sys.stderr)
+        say(difference)
     # The warning of `eval compare`, from the same function: one rule and one wording.
     warning = preset_warning(run_id, rows, reference, other)
     if warning is not None:
-        print(warning["message"], file=sys.stderr)
+        say(str(warning["message"]))
 
 
 def _failure_groups(
-    args: argparse.Namespace,
+    request: FailuresRequest,
     root: Path,
     predictions: Path,
     rows: Sequence[Row],
     loaded: tuple[Sequence[OutcomeRecord], str],
-    weights: FailureWeights,
     latency: Sequence[OutcomeRecord] | None,
     by: tuple[str, ...],
+    edges: GroupEdges,
+    say: Callable[[str], None],
+    measure: Callable[[Path], Measures] | None,
 ) -> dict[str, object]:
     """Version 2 of ``failures.json``: ``--group-by``, ``--list`` and ``--against``."""
     records, origin = loaded
-    run_id = str(args.run_id)
+    run_id = request.run_id
     scene_causes = any(cause in SCENE_CAUSES for cause in by)
     against: tuple[str, tuple[OutcomeRecord, ...]] | None = None
-    if isinstance(args.against, str):
+    if isinstance(request.against, str):
         # A run read from its match table alone has no distances: a box both runs miss
         # would weigh differently on the two sides and show up as a difference.
         _refuse_without_distances(run_id, origin)
         other, other_origin = load_run_records(
-            root, predictions, args.against, from_scores=bool(args.from_scores)
+            root, predictions, request.against, from_scores=request.from_scores
         )
-        _refuse_without_distances(args.against, other_origin)
-        against = (args.against, other)
+        _refuse_without_distances(request.against, other_origin)
+        against = (request.against, other)
     elif origin == "unavailable":
-        print(
+        say(
             f"note: run {run_id!r} has no stored outcomes.json for every evaluated scene, so "
             "with --from-scores some distances are unknown: those failures are in the distance "
             "bucket unknown, their agents bucket is 1, 2+ or unknown, and their badness uses "
             f"the unknown-distance weight; run `coperceive eval run {run_id}` again or drop "
-            "--from-scores",
-            file=sys.stderr,
+            "--from-scores"
         )
     document = mine_failure_groups(
         records,
         run_id=run_id,
-        weights=weights,
-        top=args.top,
+        weights=request.weights,
+        top=request.top,
         latency_records=latency,
         group_by=by,
-        measures=load_measures(root, predictions, run_id) if scene_causes else None,
-        named_list=args.list if isinstance(args.list, str) else None,
+        measures=(
+            load_measures(root, predictions, run_id, measure=measure) if scene_causes else None
+        ),
+        edges=edges,
+        named_list=request.named_list,
         against=against,
         run_perturbation=_perturbation(predictions, run_id) if scene_causes else None,
         distance_source=origin,
@@ -936,13 +1022,39 @@ def _failure_groups(
     counted = (totals["misses"], totals["false_positives"])
     scored = tuple(sum(_count(row.values.get(key)) for row in rows) for key in ("miss", "fp"))
     if counted != scored:
-        print(
+        say(
             f"warning: run {run_id!r} counts {counted[0]} misses and {counted[1]} false "
             f"positives here but {scored[0]} and {scored[1]} in metrics.json; run "
-            f"`coperceive eval run {run_id}` again so both read one evaluation",
-            file=sys.stderr,
+            f"`coperceive eval run {run_id}` again so both read one evaluation"
         )
     return document
+
+
+def _group_edges(bins: Mapping[str, str | None], by: Sequence[str]) -> GroupEdges:
+    """The bucket edges the ``--<word>-bins`` flags ask for; each needs its cause grouped."""
+    edges = GroupEdges()
+    for flag, cause, name, _help in _FAILURE_BINS:
+        value = bins.get(flag)
+        if value is None:
+            continue
+        if cause not in by:
+            raise PredictionError(f"--{flag}-bins needs --group-by {cause}")
+        upper = 1.0 if flag == "visibility" else None
+        default = cast(tuple[float, ...], getattr(edges, name))
+        chosen = _edges(value, default, f"{flag}-bins", upper=upper)
+        if upper is None and chosen[0] != 0.0:
+            # Below the first edge a value would be in the bucket unknown, which means "none".
+            raise PredictionError(f"--{flag}-bins must start at 0, so every value has a bucket")
+        edges = replace(edges, **{name: chosen})
+    return edges
+
+
+def _stderr(line: str) -> None:
+    print(line, file=sys.stderr)
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 def _refuse_without_distances(run_id: str, origin: str) -> None:

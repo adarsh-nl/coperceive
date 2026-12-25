@@ -1,7 +1,7 @@
 # B2: failure miner
 
-Design note for v0.2 item B2, against `release/v0.2.0` at `d5ea9b5`. It is kept up to date
-by each part. User documentation: [Evaluate, "Failure groups and lists"](../eval.md#failure-groups-and-lists).
+Design note for v0.2 item B2, against `release/v0.2.0` at `d5ea9b5` (b2c: at `7384023`). It is
+kept up to date by each part. User documentation: [Evaluate, "Failure groups and lists"](../eval.md#failure-groups-and-lists).
 
 ## Why
 
@@ -135,11 +135,11 @@ as it is and keeps the list, the totals and the groups of one request in one obj
 - No path reads point data. `load_run_records` now opens scenes without their sweeps.
 - Stored-score causes: one pass over the records. With `--from-scores` the records come
   from `outcomes.json` and no scene is opened, so a route can serve these causes from the
-  stored files alone (their size on real runs: unverified until measured).
+  stored files alone (b2c's route does; their size on real runs: unverified until measured).
 - Scene-table causes: one more read of each evaluated scene's pose and annotation tables
   (the only read with `--from-scores`) and one linear pass (a dictionary of poses, one of
   shared boxes per time, a binary search per pose time). They do not depend on the run, so
-  the app part can cache them per scene.
+  the app part caches them per scene.
 - The agent count is computed when `eval run` writes `outcomes.json`, and again by this
   command without `--from-scores`; it is quadratic in a scene's annotations: never in a route.
 - Size: `failing_frames` and the `frame_ids` grow with the run's failing frames. Measured
@@ -148,13 +148,51 @@ as it is and keeps the list, the totals and the groups of one request in one obj
 ## Parts
 
 - **b2a**: the open-viewer-at-a-place action, described in `docs/design/v02-b2a-open-at-frame.md`.
-- **b2b (this part)**: cause buckets, group document, named lists, the two-run delta, the
+- **b2b**: cause buckets, group document, named lists, the two-run delta, the
   `--group-by`, `--list` and `--against` flags, schema version 2, docs.
-- **b2c**: the app part: run-level routes that serve the stored-score causes without
-  opening scenes, the viewer's Failures section with cause filters and the named lists,
-  rows that open the frame through b2a's action, and CSV export of the list and the
-  grouping. Bins and weights chosen there are per request and echoed in the document,
-  never a global setting.
+- **b2c (this part)**: the run-level route, the viewer's Failures section, rows that open
+  the frame through b2a's action, and per-request bin flags on the command (below).
+- **b2c2**: CSV export of the list and of the grouping from the Failures section (split off
+  to keep b2c's size; it adds two pure functions and two buttons).
+
+## The app part (b2c)
+
+**One code path.** The command's body is `failures_document(root, predictions, request,
+say=…, measure=…)` in `coperceive/evaluation/commands.py`. The command passes its flags as
+a `FailuresRequest` and prints what `say` receives on standard error; the route
+`GET /api/predictions/{run_id}/failures` passes its query, always with `--from-scores`, and
+answers `{failures, notes, against_without_agent}`. A test holds the route's document and
+notes equal to the command's output, request by request. Options were a second
+implementation in the app (two places to keep equal) or a subprocess per request (text
+parsing); one function is the smallest and the easiest to check.
+
+**Ids and statuses.** Every run id named (the run, `against`, `latency_run`) passes
+`check_run_id` and the predictions-root confinement (400), and must name a run with
+`run.json` and an evaluated scene of the library (404), before a record is read. A request
+the command refuses is 400 with the command's words; an unknown query parameter is 422.
+
+**Scene tables cached per scene.** `load_measures` takes an optional `measure` for one scene
+directory. The app's cache holds a scene's measures while the modification time and size
+of `manifest.json`, `poses.parquet`, `annotations.parquet` and `objects.parquet` are
+unchanged (at most 256 scenes, oldest out first). The measures do not depend on the run.
+
+**Bins and weights per request.** The command gains `--distance-bins`, `--visibility-bins`,
+`--pose-bins` and `--timing-bins`, so every request the app sends has a command that prints
+the same document. Each needs its cause in `--group-by`; distance, pose and timing edges
+start at 0, because a value below the first edge would land in `unknown` ("no value").
+Weights come as the JSON text of a weights file. The document echoes both; nothing keeps them.
+
+**Where adding agent k made it worse** is the delta of the run with k against the run
+without k (A9's leave-one-out run). The route names k (`against_without_agent`) when the
+reference run's recorded fault spec leaves out exactly one agent (`dropped_agent`) and this
+run recorded none. It is a label from `run.json`; `eval contribution report` is what checks
+that the two runs share model, checkpoint and options.
+
+**The viewer.** `web/src/viewer/failures.ts` is pure (request, query, rows, where a row
+opens); `FailuresPanel.tsx` is a right-panel section, closed until asked. A row calls
+`goToViewLocation` with its scene, time, run and output, and for a two-run list the other
+run as the compared run: one history entry. The section keeps its request and answer while
+another scene's run list loads, and each Show list sends its request, also an unchanged one.
 
 ## Risks
 
