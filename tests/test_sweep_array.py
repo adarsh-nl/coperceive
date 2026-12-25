@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -916,14 +917,36 @@ def test_the_schema_takes_documents_with_and_without_the_block_and_refuses_a_wro
         ("CANCELLED", JobState.CANCELLED),
         ("CANCELLED by 1000", JobState.CANCELLED),
         ("CANCELLED+", JobState.CANCELLED),
-        ("COMPLETING", JobState.UNKNOWN),
-        ("OUT_OF_MEMORY", JobState.UNKNOWN),
+        ("COMPLETING", JobState.RUNNING),
+        ("OUT_OF_MEMORY", JobState.FAILED),
         ("SOMETHING_NEW", JobState.UNKNOWN),
     ],
 )
 def test_a_task_is_in_the_state_the_scheduler_wrote(word: str, state: JobState) -> None:
     found = parse_array_task_states(f"77_2|{word}\n", "77", 4)
     assert found == {2: (state, word.split()[0].rstrip("+"))}
+
+
+def test_a_task_and_a_whole_job_share_one_mapping_of_slurm_states() -> None:
+    """An array task's state word maps as experiment status maps a whole job's: every word
+    of the app's ``map_slurm_state``, and a word it does not list, gives the same state."""
+    rust = Path(__file__).parents[1] / "src-tauri" / "src" / "slurm_adapter.rs"
+    source = rust.read_text(encoding="utf-8")
+    body = source[source.index("pub fn map_slurm_state") :]
+    body = body[: body.index("\n}\n")]
+    words = re.findall(r'"([a-z_]+)"', body)
+    assert len(words) >= 19 and "completing" in words and "out_of_memory" in words
+
+    def whole_job(word: str) -> JobState:
+        def runner(argv: Sequence[str], *, stdin: str | None = None) -> str:
+            return f"{word}\n"
+
+        return SlurmAdapter(runner).job_state("77")[0]
+
+    for word in [*words, "revoked"]:
+        for written in (word.upper(), f"{word.upper()}+", f"{word.upper()} by 1000"):
+            task = parse_array_task_states(f"77_1|{written}\n", "77", 2)[1][0]
+            assert task is whole_job(written), written
 
 
 def test_only_this_arrays_own_task_lines_count() -> None:
@@ -1000,7 +1023,7 @@ def test_the_queue_wins_over_the_accounting_and_either_may_be_silent() -> None:
     answer = SlurmAdapter(both).array_task_states("77", 5)
     assert answer.states == {
         0: (JobState.COMPLETED, "COMPLETED"),
-        1: (JobState.UNKNOWN, "COMPLETING"),
+        1: (JobState.RUNNING, "COMPLETING"),
         2: (JobState.RUNNING, "RUNNING"),
         3: (JobState.PENDING, "PENDING"),
     }
@@ -1066,8 +1089,8 @@ def test_status_prints_the_schedulers_state_of_every_cell(
         "squeue -h -r -j 4242 -o %i|%T",
     ]
 
-    # A task the scheduler does not list, and words outside the five states: unknown, with
-    # the scheduler's own word; a word that maps to "failed" is shown beside it.
+    # Words map as experiment status maps a whole job's, and a word that is not the state's
+    # own name is shown beside it; a task the scheduler does not list is unknown.
     scheduler.answer("sacct", ["4242_0|TIMEOUT", "4242_1|OUT_OF_MEMORY", "4242_2|COMPLETED"])
     scheduler.answer("squeue", ["4242_3|COMPLETING"], status=0)
     code, lines, error = _status(root, capsys)
@@ -1075,12 +1098,22 @@ def test_status_prints_the_schedulers_state_of_every_cell(
     assert lines == [
         "array job 4242: 6 cells",
         f"cell 0: failed {run_ids[0]} (the scheduler says TIMEOUT)",
-        f"cell 1: unknown {run_ids[1]} (the scheduler says OUT_OF_MEMORY)",
+        f"cell 1: failed {run_ids[1]} (the scheduler says OUT_OF_MEMORY)",
         f"cell 2: completed {run_ids[2]}",
-        f"cell 3: unknown {run_ids[3]} (the scheduler says COMPLETING)",
+        f"cell 3: running {run_ids[3]} (the scheduler says COMPLETING)",
         f"cell 4: unknown {run_ids[4]} (the scheduler lists no such task)",
         f"cell 5: unknown {run_ids[5]} (the scheduler lists no such task)",
-        "completed 1, failed 1, unknown 4",
+        "running 1, completed 1, failed 2, unknown 2",
+    ]
+
+    # A word the mapping does not list: unknown, with the scheduler's own word.
+    scheduler.answer("sacct", ["4242_0|REVOKED", "4242_1|COMPLETED"])
+    scheduler.answer("squeue", [], status=0)
+    code, lines, error = _status(root, capsys)
+    assert (code, error) == (0, "")
+    assert lines[1:3] == [
+        f"cell 0: unknown {run_ids[0]} (the scheduler says REVOKED)",
+        f"cell 1: completed {run_ids[1]}",
     ]
 
 

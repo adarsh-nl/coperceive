@@ -368,8 +368,8 @@ def run_scheduler(argv: Sequence[str], *, stdin: str | None = None) -> str:
 def array_status(out: Path, run_id: str, adapter: SlurmAdapter | None = None) -> ArrayStatus:
     """Ask the scheduler for the state of every cell of the array recorded for ``run_id``.
 
-    A cell is pending, running, completed, failed or cancelled only when the scheduler says
-    so; any other answer, and no answer, is ``unknown`` with the scheduler's word beside it.
+    A cell's state is the scheduler's word for its task, mapped as ``experiment status`` maps
+    a whole job's; a word outside that mapping, and no answer, is ``unknown``.
     """
     check_no_open_submission(out, run_id)
     record = read_array_record(out, run_id)

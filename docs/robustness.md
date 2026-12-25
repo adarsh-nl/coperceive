@@ -361,11 +361,14 @@ cell's run came from the array:
 **Status.** `coperceive robustness status --out /data/sweeps --run-id noise` asks the
 scheduler (`sacct` and `squeue`, read only) and prints one line per cell, such as
 `cell 1: failed noise-<digest> (the scheduler says TIMEOUT)`, then the count per state.
-A cell is `pending`, `running`, `completed`, `failed` or `cancelled` only when the
-scheduler reports that state for its task. Any other answer is `unknown` with the
-scheduler's own word, and a task the scheduler does not list is `unknown` too; nothing is
-inferred from files. Run it on the machine the array was submitted from. If the site keeps
-no accounting, a task that has left the queue shows as `unknown`, and the output says so.
+Slurm's word for each task maps to `pending`, `running`, `completed`, `failed` or
+`cancelled` exactly as `coperceive experiment status` maps a whole job's: for example
+`COMPLETING` is `running` (the task has not ended), `TIMEOUT` and `OUT_OF_MEMORY` are
+`failed`, and Slurm's word is shown beside the state when it differs. A word outside that
+mapping is `unknown` with the scheduler's own word, and a task the scheduler does not list
+is `unknown` too; nothing is inferred from files. Run it on the machine the array was
+submitted from. If the site keeps no accounting, a task that has left the queue shows as
+`unknown`, and the output says so.
 
 Start the scoring run (the sweep command without the Slurm flags) only when `status` shows
 every cell `completed`. Like any sweep without `--slurm`, it runs the model itself, on the

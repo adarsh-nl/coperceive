@@ -161,10 +161,13 @@ an array plan.
 `coperceive robustness status --out <out> [--run-id <id>]` asks the scheduler twice, read
 only: the accounting (`sacct -j <id> -n -X -P -o JobID,State`) and the queue
 (`squeue -h -r -j <id> -o "%i|%T"`); the queue wins for a task both list. Each cell is
-printed with its run id as pending, running, completed, failed or cancelled by the existing
-table (`_slurm_state`); any other word, and a task neither lists, is `unknown` with the
-scheduler's word beside it. Nothing is inferred from files or from other tasks. (`sweep
-status` was not possible as a name: `sweep` takes the definition as its first word.)
+printed with its run id as pending, running, completed, failed or cancelled by the one
+shared table (`_slurm_state`, which `experiment status` uses too; the desktop app's
+`map_slurm_state` lists the same words, and a test holds the two equal: `COMPLETING` is
+running, `OUT_OF_MEMORY` failed); any other word, and a task
+neither lists, is `unknown` with the scheduler's word beside it. Nothing is inferred from
+files or from other tasks. (`sweep status` was not possible as a name: `sweep` takes the
+definition as its first word.)
 
 ## Decisions
 
@@ -176,8 +179,9 @@ status` was not possible as a name: `sweep` takes the definition as its first wo
 - **`--slurm-gres`, `--slurm-constraint` and `--plugin-python` on the sweep** (both forms,
   flags only, as `model run`): without them no GPU array can be written where the model's
   environment needs a GPU type or its own interpreter. Scripts without them are unchanged.
-- **States are not extended.** A word outside the existing table is `unknown` and shown; a
-  wider table would change the adapter's other callers.
+- **One mapping of Slurm states.** A task's word maps by the same table as a whole job's
+  (`_slurm_state`): an array task is a job allocation of its own with the same state words,
+  so nothing calls for a different reading. A word outside the table is `unknown` and shown.
 
 ## Risks
 
