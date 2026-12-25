@@ -101,6 +101,12 @@ export interface RunPlanRequest {
   environment_override: EnvironmentSetup | null;
   /** "Score the run after it finishes" (built-in models): the job runs eval run after the model. */
   evaluate?: boolean;
+  /** An experiment's selected scenes (`--scene-ids`); absent for every scene of the folder. */
+  scene_ids?: string[];
+  /** An experiment's fault spec, exactly as coperceive wrote it (`--perturb`). */
+  perturb?: string;
+  /** The run line names the default protocol too, as an experiment that names it does. */
+  record_protocol?: boolean;
 }
 
 export interface PlanArtifact {
@@ -608,6 +614,8 @@ export interface EvalPresetChoice {
   /** The preset's locked protocol keys. */
   ranking_scope: string;
   gt_scope: string;
+  /** The sha256 of the preset's config as a result records it; null when not listed. */
+  config_sha256?: string | null;
 }
 
 /** The cluster's presets, or none and why (`unavailable`, an older coperceive). */

@@ -1,8 +1,15 @@
 {
-  "about": "Plan parity (ADR 0018, ported to release/v0.1.1): one logical input set per case for the Griffin vehicle-side run. src-tauri/tests/plan_parity.rs renders the app's job script into app/<case>.sbatch; tests/test_plan_parity.py renders `coperceive model run --slurm` for the same inputs and compares the two whole scripts line by line against allowed_differences.json. Paths are logical: the CLI builds them under a temporary directory and maps it back. Each case's `python` is the interpreter that runs `model run` (the CLI's --slurm-python, and the interpreter both sides record environment.json with). Each case's `pyvenv_cfg` is the pyvenv.cfg of the venv that holds `python`, on this cluster's /software/python/<version> base: the CLI reads it locally (slurm.py interpreter_module), the app over the plan's read-only interpreter check, and both load that python module after module purge. A `pyvenv_cfg` whose home is not on that base names the Python by its version line; an empty one names none, and then neither side loads a python module. Each case's `coperceive_root` and `samples` are what the run's python reports on the cluster (the app's read-only plan-python check): the root of the coperceive it imports (the job's PYTHONPATH; the CLI exports the root of the checkout that emitted the job, mapped to code_root) and the pose times of the fixture's 10 scenes x 149 poses, which the CLI counts locally for its --time estimate. A case may also give its own `code_root` (the manifest's folder and PYTHONPATH; the CLI copies the plugin there), `extras` (the model's options: the app's extras, the CLI's --option k=v), `ckpt_root` (Griffin's required released-checkpoints folder; default `<root>/ckpts`) and `media_root: false` (no media root). A profile's `proxy_jump` and `port` are the SSH settings the app reaches the cluster with; plan_parity.rs checks they reach the SSH arguments and leave the script byte-identical. A case's `slurm` holds the run's own GPU request (`gres`) and node features (`constraint`): the CLI's --slurm-gres and --slurm-constraint, the app's Advanced fields; without it the manifest decides both. `refusals` are inputs the app refuses: plan_parity.rs holds the app to the exact `refused` message (`<stage>: <message>`) and tests/test_plan_parity.py checks that `model run --slurm` takes the same input; `why` and `cite` say why the difference stays.",
+  "about": "Plan parity (ADR 0018, ported to release/v0.1.1): one logical input set per case for the Griffin vehicle-side run. src-tauri/tests/plan_parity.rs renders the app's job script into app/<case>.sbatch; tests/test_plan_parity.py renders `coperceive model run --slurm` for the same inputs and compares the two whole scripts line by line against allowed_differences.json. Paths are logical: the CLI builds them under a temporary directory and maps it back. Each case's `python` is the interpreter that runs `model run` (the CLI's --slurm-python, and the interpreter both sides record environment.json with). Each case's `pyvenv_cfg` is the pyvenv.cfg of the venv that holds `python`, on this cluster's /software/python/<version> base: the CLI reads it locally (slurm.py interpreter_module), the app over the plan's read-only interpreter check, and both load that python module after module purge. A `pyvenv_cfg` whose home is not on that base names the Python by its version line; an empty one names none, and then neither side loads a python module. Each case's `coperceive_root` and `samples` are what the run's python reports on the cluster (the app's read-only plan-python check): the root of the coperceive it imports (the job's PYTHONPATH; the CLI exports the root of the checkout that emitted the job, mapped to code_root) and the pose times of the fixture's 10 scenes x 149 poses, which the CLI counts locally for its --time estimate. A case may also give its own `code_root` (the manifest's folder and PYTHONPATH; the CLI copies the plugin there), `extras` (the model's options: the app's extras, the CLI's --option k=v), `ckpt_root` (Griffin's required released-checkpoints folder; default `<root>/ckpts`) and `media_root: false` (no media root). A profile's `proxy_jump` and `port` are the SSH settings the app reaches the cluster with; plan_parity.rs checks they reach the SSH arguments and leave the script byte-identical. A case's `slurm` holds the run's own GPU request (`gres`) and node features (`constraint`): the CLI's --slurm-gres and --slurm-constraint, the app's Advanced fields; without it the manifest decides both. `refusals` are inputs the app refuses: plan_parity.rs holds the app to the exact `refused` message (`<stage>: <message>`) and tests/test_plan_parity.py checks that `model run --slurm` takes the same input; `why` and `cite` say why the difference stays. A case with an `experiment` is an experiment-derived plan: the app maps the experiment with its bindings (the case's scenes, raw and media roots, checkpoint, ckpt_root and plugin interpreter) through src-tauri/src/experiment_plan.rs, its `perturbation` is the recorded fault spec text and `eval_presets` the presets the cluster lists (id, sha256 and config sha256); the CLI side is `coperceive experiment plan` with the same bindings and flags, and `extra_agent` adds a second agent to every fixture scene.",
   "run_id": "plan-1790000000-aabbccddeeff",
   "code_root": "/opt/coperceive",
   "model_list": "model_list.json",
+  "eval_presets": [
+    {
+      "id": "coperceive-default-v1",
+      "sha256": "fbba943623807aaf9649fbc96efe97eb1a871973fbfb5f66dcf85dbc8fb57dac",
+      "config_sha256": "18da13b42a31572f82eb9597c8b99e6888d909d5805b70a563e654bd95886302"
+    }
+  ],
   "cases": [
     {
       "name": "base",
@@ -598,6 +605,199 @@
         "gres": "gpu:typea:1",
         "constraint": "feata|featb"
       }
+    },
+    {
+      "name": "experiment_preset_own_request",
+      "about": "An experiment (the experiment block of a capsule) mapped by the app's experiment builder (src-tauri/src/experiment_plan.rs) onto the plan request of the own_gres_and_constraint case: OpenCOOD CoBEVT on two of the scenes (split.scene_ids), the evaluation preset coperceive-default-v1 with the default protocol named and the hash of the preset's evaluation config (as an exported capsule states it), a model option that names no path (trust_checkpoint_pickle=true) beside the checkpoint binding, and the run's own GPU request and node features. The CLI side is `coperceive experiment plan` with the same bindings. Both run lines select the two scenes with --scene-ids and record --protocol default; both scoring steps pass --protocol default --preset coperceive-default-v1, and the app's also names the two scenes (it scores the scenes folder in place, the CLI the copy that holds only them). The names are placeholders.",
+      "root": "/data/v2xset",
+      "model": "cobevt-lidar-v2xset",
+      "plugin": "opencood",
+      "manifest": "plugins/opencood/coperceive_opencood_model/model.yaml",
+      "model_list": "model_list_no_raw.json",
+      "profile": {
+        "partition": "gpu-typea",
+        "discovered_gpu_types": [
+          "typea"
+        ],
+        "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+        "results_root": "/home/tester/results",
+        "modules": [
+          "python/3.9.18"
+        ],
+        "coperceive_command": [
+          "/opt/venv/bin/python",
+          "-m",
+          "coperceive"
+        ],
+        "kind": "modules"
+      },
+      "cli_logs": "/home/tester/logs",
+      "python": "/opt/venv/bin/python",
+      "pyvenv_cfg": "home = /opt/python/3.9.18/bin\ninclude-system-site-packages = false\nversion = 3.9.18\n",
+      "coperceive_root": "/opt/coperceive",
+      "samples": 298,
+      "raw_root": false,
+      "media_root": false,
+      "ckpt_root": false,
+      "checkpoint": "/data/v2xset/checkpoints/cobevt.zip",
+      "slurm": {
+        "gres": "gpu:typea:1",
+        "constraint": "feata|featb"
+      },
+      "extras": [
+        "trust_checkpoint_pickle=true"
+      ],
+      "experiment": {
+        "dataset": {
+          "id": null,
+          "version": null,
+          "manifest_sha256": null,
+          "adapter": null
+        },
+        "split": {
+          "name": "test",
+          "scene_count": 2,
+          "scene_ids": [
+            "val03",
+            "val07"
+          ],
+          "scene_ids_sha256": null,
+          "listing_sha256": null
+        },
+        "model": {
+          "plugin": "opencood",
+          "plugin_version": null,
+          "key": "cobevt-lidar-v2xset",
+          "manifest_sha256": null,
+          "code": null
+        },
+        "checkpoint": {
+          "file_name": "cobevt.zip",
+          "sha256": null,
+          "md5": null,
+          "size_bytes": null
+        },
+        "config": {
+          "base_sha256": null,
+          "overrides": []
+        },
+        "eval": {
+          "preset": {
+            "id": "coperceive-default-v1",
+            "sha256": "fbba943623807aaf9649fbc96efe97eb1a871973fbfb5f66dcf85dbc8fb57dac"
+          },
+          "protocol": "default",
+          "config_sha256": "18da13b42a31572f82eb9597c8b99e6888d909d5805b70a563e654bd95886302"
+        },
+        "fault": null,
+        "seeds": {
+          "fault": null,
+          "model": null
+        }
+      }
+    },
+    {
+      "name": "experiment_fault_v2",
+      "about": "An experiment with a version 2 fault spec: a fixed pose offset of one cooperating agent whose id has quotes, $, a backtick, a leading '-' and a non-ASCII letter (`extra_agent`, added to every fixture scene after the ego vehicle). The app takes the fault spec only as the text coperceive wrote for it (`perturbation`, a capsule's job.perturbation; tests/test_plan_parity.py holds it equal to the CLI's own canonical text for `experiment.fault`) and passes it unchanged as one word; the CLI writes the same text from the fault object. Two scenes are selected, no preset or protocol is named, the checkpoint's size is stated, and the run's own GPU request and node features are set. The names are placeholders.",
+      "root": "/data/v2xset",
+      "model": "cobevt-lidar-v2xset",
+      "plugin": "opencood",
+      "manifest": "plugins/opencood/coperceive_opencood_model/model.yaml",
+      "model_list": "model_list_no_raw.json",
+      "profile": {
+        "partition": "gpu-typea",
+        "discovered_gpu_types": [
+          "typea"
+        ],
+        "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+        "results_root": "/home/tester/results",
+        "modules": [
+          "python/3.9.18"
+        ],
+        "coperceive_command": [
+          "/opt/venv/bin/python",
+          "-m",
+          "coperceive"
+        ],
+        "kind": "modules"
+      },
+      "cli_logs": "/home/tester/logs",
+      "python": "/opt/venv/bin/python",
+      "pyvenv_cfg": "home = /opt/python/3.9.18/bin\ninclude-system-site-packages = false\nversion = 3.9.18\n",
+      "coperceive_root": "/opt/coperceive",
+      "samples": 298,
+      "raw_root": false,
+      "media_root": false,
+      "ckpt_root": false,
+      "checkpoint": "/data/v2xset/checkpoints/cobevt.zip",
+      "slurm": {
+        "gres": "gpu:typea:1",
+        "constraint": "feata|featb"
+      },
+      "extra_agent": "-rsu 'a' \"b\" $HOME `id` \u00e9",
+      "experiment": {
+        "dataset": {
+          "id": null,
+          "version": null,
+          "manifest_sha256": null,
+          "adapter": null
+        },
+        "split": {
+          "name": "test",
+          "scene_count": 2,
+          "scene_ids": [
+            "val00",
+            "val01"
+          ],
+          "scene_ids_sha256": null,
+          "listing_sha256": null
+        },
+        "model": {
+          "plugin": "opencood",
+          "plugin_version": null,
+          "key": "cobevt-lidar-v2xset",
+          "manifest_sha256": null,
+          "code": null
+        },
+        "checkpoint": {
+          "file_name": "cobevt.zip",
+          "sha256": null,
+          "md5": null,
+          "size_bytes": 11
+        },
+        "config": {
+          "base_sha256": null,
+          "overrides": []
+        },
+        "eval": {
+          "preset": null,
+          "protocol": null,
+          "config_sha256": null
+        },
+        "fault": {
+          "format": "coperceive-fault-spec",
+          "format_version": 2,
+          "seed": 7,
+          "latency_frames": null,
+          "latency_ms": null,
+          "packet_loss": null,
+          "pose_noise_xy": null,
+          "pose_noise_yaw": null,
+          "max_agents": null,
+          "agent_dropout": null,
+          "agents": {
+            "-rsu 'a' \"b\" $HOME `id` \u00e9": {
+              "pose_offset_x": 0.5,
+              "pose_offset_yaw": 10.0
+            }
+          }
+        },
+        "seeds": {
+          "fault": 7,
+          "model": null
+        }
+      },
+      "perturbation": "{\"agents\":{\"-rsu 'a' \\\"b\\\" $HOME `id` \\u00e9\":{\"pose_offset_x\":0.5,\"pose_offset_yaw\":10.0}},\"format\":\"coperceive-fault-spec\",\"format_version\":2,\"seed\":7}"
     }
   ],
   "refusals": [

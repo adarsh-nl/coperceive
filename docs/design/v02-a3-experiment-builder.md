@@ -43,7 +43,8 @@ that is off until the last part turns it on.
 | a3b | Scheduler resources for one run: GPU type (GRES) and constraint, validated, on the CLI and in the app with parity cases. A guard so the job script does not fail where the shell that runs it has no `module` command. | nothing |
 | a3c | One confirm-command dialog (exact command shown, focus starts on Cancel, Escape cancels, keyboard reachable) used by every action that runs something on the cluster, starting with New evaluation's submit. | nothing |
 | a3d | `coperceive experiment plan|submit|status|fetch`: an experiment file in the capsule format of item A1 is turned into the same plan `model run --slurm` renders; submit asks for confirmation; status reads the scheduler through the existing adapter; fetch writes the run record. Done: see "a3d in detail". | A1's experiment and run format, a3b |
-| a3e | The app's builder: the chooser chain fed by `model list --json` and the dataset index, presets (A2) and faults (A6) as fields, the shared dialog, results fetched into a run record. Turns the setting on. | a3a, a3c, a3d |
+| a3e | The app's side of an experiment, without a screen: an experiment (or a capsule) and its bindings mapped onto the plan request New evaluation sends (`src-tauri/src/experiment_plan.rs`), the scene selection, fault spec text and named protocol in the app's plans, parity cases for experiment-derived plans, and the setting, off. Done: see "a3e in detail". | a3a, a3c, a3d |
+| a3e2 | The builder's screen: the chooser data (the zoo models of the cluster's model list grouped by the dataset they were trained on, the prepared scenes of a Library scene index) and the chooser chain on it (dataset, split, model, checkpoint, preset, faults), the plan's notes and the shared dialog before submit, results fetched into a run record. | a3e |
 | a3f | Config overrides: read the checkpoint's own base config safely, validate each override against it, pass them to the plugin as one option, show a diff against the base in the app and the CLI. | a3d |
 
 ## Decisions
@@ -174,7 +175,107 @@ Written on `2a31511`, which contains A1a, A1b, A2a, A3a, A3b, A3c and A6a, and m
   `unknown`.
 - **The app has no experiment screen yet.** Its builder (a3e) maps an experiment to its
   plan request; the app-side parity cases for experiments come with it. The CLI renderer
-  stays the reference (ADR 0021).
+  stays the reference (ADR 0021). a3e changed one thing here: the options that name a path
+  (the `option-<name>` bindings) now come before the other `--option` values, in one fixed
+  order (the checkpoint, then `ckpt_root`, then the others by name) whatever the binding
+  order, the order the app writes them in.
+
+## a3e in detail
+
+Written on `2916ccf`, which contains, among others, A1a and A1b, A2a to A2c, A3a to A3d, A6a and A6b.
+
+- **One mapping, no third renderer.** `experiment_plan_request` (in
+  `src-tauri/src/experiment_plan.rs`) takes the experiment block with its recorded fault spec
+  text, or a capsule (it then uses the capsule's experiment block and `job.perturbation`),
+  the bindings by the job spec's names (`scenes`, `raw`, `media-1`, `plugin_python`,
+  `option-<name>`), the options that name no path, the run's own GPU request and node
+  features, the cluster's built-in plugin entry and its evaluation presets, and returns the
+  `RunPlanRequest` New evaluation would send, the two resources for the submission and one
+  note per fact it does not check. `build_run_plan`, `save_run_plan` and `render_run_script`
+  then do what they do for any plan.
+- **What maps where.** `model.plugin` and `model.key` choose the plugin entry and its model
+  (the cluster's listing is the authority); `option-checkpoint` and `option-ckpt_root` are
+  the request's checkpoint and `ckpt_root`; the other path options by name and then the other
+  options are its extras; `eval.preset` is `eval_preset` once the cluster lists a preset of
+  that id and sha256; `eval.protocol` is `eval_protocol`, and a named one sets
+  `record_protocol` so the run line writes `--protocol` for the default too, as the CLI does;
+  `split.scene_ids` is the new `scene_ids` (`--scene-ids`); the job is always scored. The
+  partition is the server profile's, as for New evaluation; on the CLI it is
+  `--slurm-partition` with the same value. The app passes a checkpoint only as the model
+  option named `checkpoint` (the cluster's model listing does not say which option a
+  manifest's checkpoint is), so it plans only models whose checkpoint option has that name;
+  for any other model an experiment that names a checkpoint file or size is refused.
+- **The selected scenes.** The plan's facts probe (the run's python on the login node) is
+  given the selection: the `--time` estimate counts only those scenes' samples, and an id
+  that names no scene folder is refused when the plan is built, as `coperceive experiment
+  plan` refuses it. The probe reports such ids by their position in the selection, so no id
+  has to survive the cluster's output encoding. Where the probe does not run (a container
+  environment, or an interpreter the app cannot know before the job), the app does not read
+  the scenes folder: there is no estimate, and `coperceive model run` refuses a missing scene
+  in the job before any model runs.
+- **The fault spec is text the app does not write.** A fault spec travels as the text
+  coperceive wrote for it: a capsule's `job.perturbation`, the canonical text of a6a. The
+  app reads that text (version 2 JSON, or the version 1 `key=value` pairs) without writing
+  anything. It takes only coperceive's canonical layout (no spaces, the keys of every JSON
+  object sorted and so each written once; version 1 keys in coperceive's order with the seed
+  last) and holds the values against the experiment's `fault` object, with null fields left
+  out and numbers compared by value. When they agree the text goes into the request's new
+  `perturb` field unchanged, and the job script quotes it as one word with the app's quoting
+  helper. An experiment with a fault spec and no text, a text without a fault spec, a text
+  that is not the canonical one or that says something else is refused. A fault on a model
+  that reads nothing from its frames (Griffin) is refused by `model run` in the job, with
+  the CLI's message: the cluster's model listing does not say which models read their frames
+  (noticed, for a3e2).
+- **The evaluation config's hash.** An exported capsule always names the protocol its run
+  was scored under and the hash of that config (`eval.config_sha256`). With a preset, the job
+  scores under the preset's own config, whose hash the cluster's preset list states: a
+  different hash is refused, as the CLI refuses it. With only a protocol, the app cannot read
+  that config's hash, so the hash is a note and `coperceive experiment plan` checks it. A
+  hash with neither a preset nor a protocol (an experiment scored under a config file) is
+  refused: the app does not take the `eval_config` binding.
+- **Refused, with the CLI's reason where the CLI has one:** config overrides (a3f), an
+  evaluation config named only by its hash, a preset the cluster does not list or lists with
+  another hash or another config hash, an unknown protocol, an empty scene list, a scene id
+  with a comma, a scene count that is not the list's, a selected scene with no folder,
+  `seeds.fault` that is not the fault spec's seed, a checkpoint file name that is not the
+  bound file's, a checkpoint file or size for a model without a `checkpoint` option, a path
+  option given as a plain option, an option given twice, and the bindings the app takes from
+  the server profile (`out`, `manifest`, `python`, `logs`, `results`) or does not take
+  (`artifacts`, `eval_config`, a second media root).
+- **Notes, not refusals:** `dataset.manifest_sha256`, `split.scene_count` without a scene
+  list, `split.scene_ids_sha256`, `split.listing_sha256`, the checkpoint's size and hashes,
+  `config.base_sha256`, `eval.config_sha256` when it is not held against a preset,
+  `model.plugin_version`, `model.manifest_sha256` and `model.code`. The app does not read the
+  bound files to check them; `coperceive experiment plan` does, or notes them. a3e2 shows the
+  notes in the confirmation.
+- **A saved plan is checked again.** `render_run_script` refuses a saved plan whose scene
+  ids or fault text the app would not write, and one whose run line does not carry exactly
+  the plan's `--scene-ids`, `--perturb` and `--protocol` words (each at most once, the plan's
+  value, absent when the plan records none), because the scoring step is built from the
+  plan's fields.
+- **Parity.** Two cases, `experiment_preset_own_request` (two of the scenes, the preset
+  `coperceive-default-v1` with the default protocol and the preset's config hash named, as
+  an exported capsule names them, a path option beside a plain option, the run's own GPU
+  request and node features) and `experiment_fault_v2` (a version 2 fault spec on an agent
+  whose id has quotes, `$`, a backtick, a leading `-` and a non-ASCII letter). The CLI side
+  is `coperceive experiment plan` with the same bindings (`tests/test_plan_parity.py`), the
+  app side the mapping (`src-tauri/tests/plan_parity.rs`, whose fake cluster also checks that
+  the facts probe was asked about exactly the selected scenes). The run lines are equal field
+  by field. The scoring step differs by one listed row: the app names the selected scenes,
+  because it scores the scenes folder in place and the CLI scores the staged copy
+  ([ADR 0029](../adr/0029-experiment-plans-score-their-selected-scenes.md)). The cases' fault
+  text and preset hashes are held equal to the CLI's own values.
+- **The setting.** `experiment_builder` in the app's state, off by default, changed only
+  from the main window. While it is off, the command `experiment_plan_request` refuses, and
+  so do the plan commands (`build_run_plan`, `save_run_plan`) for a request that selects
+  scenes, carries a fault spec or records its protocol: New evaluation's requests carry none
+  of these and plan as before. The screen and its Settings row come with a3e2; the last part
+  of A3 turns it on.
+- **Chooser data (a3e2).** The models listed will be the entries the manifest ships (see the
+  zoo note), grouped by the dataset they were trained on (`zoo.dataset`); within a group they
+  are sorted by title. The scenes come from a Library scene index (its ready scenes), and the
+  presets from a2c's chooser (`list_eval_presets`). This moved from a3e to a3e2, where the
+  screen that uses it is, so that a3e ships no code without a caller.
 
 ## Risks
 
@@ -216,8 +317,10 @@ In general terms; job ids, dates, hardware and measured values go into the pull 
 2. a3d: plan, submit, status and fetch of the registered V2XSet LiDAR model on a two-scene
    subset of prepared test scenes, on one GPU, scored in the same job. It is the item's first
    real target: prepared scenes for it exist and A1's smoke runs used the same model and subset.
-3. a3e: the same experiment through the app's code path (the test-mode controller or the
-   CLI on the same request), compared with the CLI's script by the parity harness. A submit
-   from the desktop app on a Mac stays **unverified** here, with steps for the maintainer.
+3. a3e: the same experiment through the app's code path (the mapping, then
+   `build_run_plan`, `save_run_plan` and `render_run_script` against the cluster), compared
+   with the CLI's script as the parity harness compares them, then that app script submitted
+   on one GPU and its results read back. A submit from the desktop app on a Mac stays
+   **unverified** here, with steps for the maintainer.
 4. a3f: one override (for example the score threshold through the general mechanism) on the
    same subset, with the diff shown and the changed value visible in the run record.

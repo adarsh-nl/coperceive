@@ -223,6 +223,22 @@ pub struct RunPlanRequest {
     /// `model run --evaluate --slurm` job does. Absent (an older client) = off.
     #[serde(default)]
     pub evaluate: bool,
+    /// The scenes of the scenes folder the run covers (`model run --scene-ids`), in the
+    /// order given. Empty: every scene of the folder, as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scene_ids: Vec<String>,
+    /// The fault spec as `model run --perturb` text, exactly as coperceive wrote it (a
+    /// capsule's `job.perturbation`). Empty: no fault. The app never writes this text.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub perturb: String,
+    /// Write `--protocol` on the run line for the default protocol too, as the job of an
+    /// experiment that names its protocol does (`coperceive experiment plan`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub record_protocol: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// A path recorded in the plan, with the sha256 read over SSH when it is a file.
@@ -332,6 +348,16 @@ pub struct RunPlan {
     /// completed but scoring failed). Built-in models only; false on older plans.
     #[serde(default)]
     pub evaluate: bool,
+    /// The scenes the run covers (`--scene-ids`), empty for every scene of the folder;
+    /// the scoring step scores exactly these. Not written when empty, as on older plans.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scene_ids: Vec<String>,
+    /// The `--perturb` text of the run line, as given; empty for no fault.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub perturb: String,
+    /// The run line and the scoring step name the default protocol too.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub record_protocol: bool,
     /// The plugin's interpreter the run line passes as `--plugin-python`, exactly as
     /// given; empty when the manifest's `environment` decides (and on older plans).
     #[serde(default)]
@@ -783,6 +809,93 @@ pub fn push_plugin_python(argv: &mut Vec<String>, plugin_python: &str) -> Result
         argv.push(plugin_python.to_string());
     }
     Ok(())
+}
+
+/// The scene ids a request selects, checked as `coperceive model run --scene-ids` reads
+/// them: one comma-separated word, so no id may be empty, hold a comma or a control
+/// character, or be named twice. An empty list selects every scene of the folder.
+pub fn requested_scene_ids(ids: &[String]) -> Result<Vec<String>, String> {
+    for (at, id) in ids.iter().enumerate() {
+        if id.is_empty() || id.contains(',') || id.chars().any(char::is_control) {
+            return Err(format!(
+                "The scene id {id:?} cannot be selected: coperceive model run reads the scene \
+                 ids as one comma-separated list, so an id may not be empty or hold a comma or \
+                 a line break. Select the scenes by their folder names."
+            ));
+        }
+        if ids[..at].contains(id) {
+            return Err(format!(
+                "The scene {id} is selected twice; select each scene once."
+            ));
+        }
+    }
+    Ok(ids.to_vec())
+}
+
+/// The `--perturb` text a request passes. It must be coperceive's own text for a fault
+/// spec (one line of printable ASCII that does not start with `-`), which the app passes
+/// unchanged: it never writes or rewrites a fault spec (coperceive's canonical text has
+/// one producer, docs/design/v02-a6-fault-spec.md).
+pub fn requested_perturb(text: &str) -> Result<String, String> {
+    if text.is_empty() {
+        return Ok(String::new());
+    }
+    if text.starts_with('-') || !text.bytes().all(|b| (0x20u8..0x7f).contains(&b)) {
+        return Err(
+            "The fault spec is not coperceive's text for one (a capsule's job.perturbation): \
+             that text is one line of printable ASCII. Export the capsule again with \
+             coperceive, or plan the experiment with coperceive experiment plan."
+                .to_string(),
+        );
+    }
+    Ok(text.to_string())
+}
+
+/// A request's scene selection, fault spec and recorded protocol, checked.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Selection {
+    scene_ids: Vec<String>,
+    perturb: String,
+    record_protocol: bool,
+}
+
+/// [`Selection`] of a request: built-in models only (a custom pipeline has no such flags).
+fn builtin_selection(request: &RunPlanRequest, builtin: bool) -> Result<Selection, String> {
+    let given = !request.scene_ids.is_empty() || !request.perturb.is_empty();
+    if !builtin && (given || request.record_protocol) {
+        return Err(
+            "A scene selection, a fault spec or a recorded protocol is for a built-in model's \
+             run; a custom pipeline takes its inputs from its own arguments."
+                .to_string(),
+        );
+    }
+    Ok(Selection {
+        scene_ids: requested_scene_ids(&request.scene_ids)?,
+        perturb: requested_perturb(&request.perturb)?,
+        record_protocol: request.record_protocol,
+    })
+}
+
+/// The words a request's scene selection, fault spec and recorded protocol add to the
+/// run line, as `plan_sbatch` writes them for `--scene-ids`, `--perturb` and `--protocol`
+/// (coperceive/models/slurm.py). Called before [`push_plugin_python`], which stays last.
+/// `build_builtin_argv` already writes `--protocol legacy`; `default_protocol` adds
+/// `--protocol default`.
+fn push_selection(
+    argv: &mut Vec<String>,
+    scene_ids: &[String],
+    perturb: &str,
+    default_protocol: bool,
+) {
+    if default_protocol {
+        argv.extend(["--protocol".to_string(), DEFAULT_EVAL_PROTOCOL.to_string()]);
+    }
+    if !scene_ids.is_empty() {
+        argv.extend(["--scene-ids".to_string(), scene_ids.join(",")]);
+    }
+    if !perturb.is_empty() {
+        argv.extend(["--perturb".to_string(), perturb.to_string()]);
+    }
 }
 
 /// Built-in argv for an installed model plugin: `coperceive model run` with its own
@@ -1548,7 +1661,11 @@ pub(crate) fn dropped_python_modules<'a>(
 /// What the run's own python reports on the cluster (read-only): `ROOT=`, the parent of
 /// the coperceive package it imports (`coperceive_root` in coperceive/models/slurm.py
 /// resolves it the same way), and `SAMPLES=`, the pose times of every scene under the
-/// scenes folder, which `plan_sbatch` counts for its `--time` estimate.
+/// scenes folder, or of the scenes the run selects (`argv[2]`, comma-separated), which
+/// `plan_sbatch` counts for its `--time` estimate. With a selection it first prints
+/// `MISSING=`, the positions in the selection of the ids that name no scene folder there
+/// (`plan_scenes` refuses those), as numbers so that no id has to survive the cluster's
+/// output encoding.
 const PYTHON_FACTS_CODE: &str = r#"import os, sys
 import coperceive
 print("ROOT=" + os.path.dirname(os.path.dirname(os.path.realpath(coperceive.__file__))))
@@ -1556,11 +1673,19 @@ sys.stdout.flush()
 from pathlib import Path
 from coperceive.store import read_scene
 from coperceive.viewdata import pose_times, scene_directories
-print("SAMPLES=%d" % sum(len(pose_times(read_scene(d))) for d in scene_directories(Path(sys.argv[1]))))
+ids = sys.argv[2].split(",") if len(sys.argv) > 2 and sys.argv[2] else None
+dirs = scene_directories(Path(sys.argv[1]))
+if ids is not None:
+    names = set(d.name for d in dirs)
+    print("MISSING=" + ",".join(str(at) for at, name in enumerate(ids) if name not in names))
+    sys.stdout.flush()
+    dirs = [d for d in dirs if d.name in ids]
+print("SAMPLES=%d" % sum(len(pose_times(read_scene(d))) for d in dirs))
 "#;
 
 /// `$1` the python, `$2` its module (loaded first when the shared module probe finds
-/// `module`, as the job loads it), `$3` the scenes folder, `$4` the code: every value a
+/// `module`, as the job loads it), `$3` the scenes folder, `$4` the code, `$5` the
+/// selected scene ids (empty for every scene): every value a
 /// positional parameter quoted outside the static single-quoted script body via
 /// [`shell_quote`]. Shares [`crate::ssh::bash_or_sh_module_script`] with the other
 /// module probes so non-login `bash` runs before `sh`, selecting the shell via
@@ -1570,19 +1695,20 @@ print("SAMPLES=%d" % sum(len(pose_times(read_scene(d))) for d in scene_directori
 /// Read-only on the login node: `-B` writes no bytecode next to the cluster's coperceive,
 /// and the code only imports and reads. It runs under `LISTING_TIMEOUT`, the limit of
 /// the other login-node probe that reads the whole scenes tree (the split listing).
-fn python_facts_script(python: &str, module: &str, scenes: &str) -> String {
+fn python_facts_script(python: &str, module: &str, scenes: &str, scene_ids: &[String]) -> String {
     let quoted_args = format!(
-        "{} {} {} {}",
+        "{} {} {} {} {}",
         shell_quote(python),
         shell_quote(module),
         shell_quote(scenes),
-        shell_quote(PYTHON_FACTS_CODE)
+        shell_quote(PYTHON_FACTS_CODE),
+        shell_quote(&scene_ids.join(","))
     );
     crate::ssh::bash_or_sh_module_script(
         "# coperceive-check:plan-python",
         "if [ -n \"$2\" ] && [ -n \"$MOD\" ]; then \"$MOD\" load \"$2\" >/dev/null 2>&1 || true; fi\n\
          printf \"\\n\"\n\
-         \"$1\" -B -c \"$4\" \"$3\"",
+         \"$1\" -B -c \"$4\" \"$3\" \"$5\"",
         &quoted_args,
         true,
     )
@@ -1662,6 +1788,45 @@ fn partition_max_time(entry: &ServerEntry) -> Option<String> {
         .filter(|text| slurm_seconds(text).is_some())
 }
 
+/// The selected scenes the run's python found no folder for (`MISSING=`, positions in
+/// `scene_ids`), refused as `coperceive model run` refuses them when it plans the job
+/// (`plan_scenes`). Nothing reported (no selection, or an answer without the line) is no
+/// refusal: `model run` then refuses such an id in the job, before any model runs.
+fn refuse_missing_scenes(
+    scenes: &str,
+    scene_ids: &[String],
+    reported: Option<&String>,
+) -> Result<(), String> {
+    let Some(reported) = reported
+        .map(|text| text.trim())
+        .filter(|text| !text.is_empty())
+    else {
+        return Ok(());
+    };
+    let missing: Option<Vec<&str>> = reported
+        .split(',')
+        .map(|at| {
+            at.parse::<usize>()
+                .ok()
+                .and_then(|at| scene_ids.get(at))
+                .map(String::as_str)
+        })
+        .collect();
+    match missing {
+        Some(missing) => Err(format!(
+            "The scenes folder {scenes} holds no scene {}, which the plan selects, so coperceive \
+             model run would refuse the job. Prepare those scenes in the Library, or choose the \
+             scenes folder that holds them.",
+            missing.join(", ")
+        )),
+        None => Err(format!(
+            "The cluster's python reported the selected scenes it did not find as {reported:?}, \
+             which is not a list of positions in the selection. Check the server profile's \
+             coperceive command."
+        )),
+    }
+}
+
 /// Reads the run's python on the cluster for a built-in plan: sets the interpreter's
 /// `package_root` (refused with control characters) and returns the CLI's `--time`
 /// estimate (None, said in the check, when it cannot be computed), with the plan check.
@@ -1670,6 +1835,7 @@ fn read_python_facts(
     choice: &BuiltinChoice,
     interpreter: &mut RunInterpreter,
     scenes: &str,
+    scene_ids: &[String],
 ) -> Result<(Option<String>, PlanCheck), String> {
     let Some(python) = interpreter.python.clone() else {
         return Ok((
@@ -1688,7 +1854,11 @@ fn read_python_facts(
     };
     let module = interpreter.module.clone().unwrap_or_default();
     let result = runner
-        .run(&python_facts_script(&python, &module, scenes), LISTING_TIMEOUT, None)
+        .run(
+            &python_facts_script(&python, &module, scenes, scene_ids),
+            LISTING_TIMEOUT,
+            None,
+        )
         .map_err(|error| format!("Could not run {python} on the cluster: {error}"))?;
     let values = parse_key_values(&result.stdout);
     let root = values.get("ROOT").map(|root| root.trim().to_string()).unwrap_or_default();
@@ -1705,6 +1875,7 @@ fn read_python_facts(
              without control characters, so it cannot be written as the job's PYTHONPATH."
         ));
     }
+    refuse_missing_scenes(scenes, scene_ids, values.get("MISSING"))?;
     interpreter.package_root = Some(root.clone());
     let samples = values.get("SAMPLES").and_then(|text| text.trim().parse::<u64>().ok());
     let mut order: Vec<String> = Vec::new();
@@ -2396,6 +2567,7 @@ pub fn build_run_plan(
     };
     let plugin_python = if builtin { requested_plugin_python(&request.plugin_python)? } else { String::new() };
     let eval_preset = requested_eval_preset(&request.eval_preset, builtin && request.evaluate)?;
+    let selection = builtin_selection(request, builtin)?;
     if builtin {
         let eval_protocol = request.eval_protocol.trim();
         if !EVAL_PROTOCOLS.contains(&eval_protocol) {
@@ -2647,7 +2819,13 @@ pub fn build_run_plan(
         Some(choice) if environment.kind != EnvironmentKind::Container => {
             let mut found = read_run_interpreter(runner, profile, &environment)?;
             checks.push(interpreter_plan_check(&found));
-            let (estimate, facts) = read_python_facts(runner, choice, &mut found, &request.split)?;
+            let (estimate, facts) = read_python_facts(
+                runner,
+                choice,
+                &mut found,
+                &request.split,
+                &selection.scene_ids,
+            )?;
             checks.push(facts);
             (with_interpreter_module(environment, &found), Some(found), estimate)
         }
@@ -2923,7 +3101,17 @@ pub fn build_run_plan(
                 request.eval_protocol.trim(),
                 WORK_IN_SCRATCH,
             )
-            .and_then(|mut argv| push_plugin_python(&mut argv, &plugin_python).map(|()| argv))?
+            .and_then(|mut argv| {
+                let default_protocol = selection.record_protocol
+                    && request.eval_protocol.trim() == DEFAULT_EVAL_PROTOCOL;
+                push_selection(
+                    &mut argv,
+                    &selection.scene_ids,
+                    &selection.perturb,
+                    default_protocol,
+                );
+                push_plugin_python(&mut argv, &plugin_python).map(|()| argv)
+            })?
         }
         _ => build_pipeline_argv(&pipeline, &request.values, &output_dir)?,
     };
@@ -2987,6 +3175,9 @@ pub fn build_run_plan(
         model_options: builtin_choice.as_ref().map(|choice| choice.model.options.clone()).unwrap_or_default(),
         eval_protocol: if builtin { request.eval_protocol.trim().to_string() } else { DEFAULT_EVAL_PROTOCOL.to_string() },
         eval_preset,
+        scene_ids: selection.scene_ids,
+        perturb: selection.perturb,
+        record_protocol: selection.record_protocol,
         plugin_python,
         work_dir: if builtin { WORK_IN_SCRATCH.to_string() } else { String::new() },
         evaluate: builtin && request.evaluate,
@@ -3111,6 +3302,9 @@ pub struct EvalPresetChoice {
     pub approximates: Option<String>,
     pub ranking_scope: String,
     pub gt_scope: String,
+    /// The sha256 of the preset's config as a result records it (a result's
+    /// `config_sha256`); None from a list that does not state it.
+    pub config_sha256: Option<String>,
 }
 
 /// The chooser's choices: the cluster's presets, or none and the reason (`unavailable`).
@@ -3136,6 +3330,8 @@ struct ListedPreset {
     sha256: String,
     #[serde(default)]
     approximates: Option<String>,
+    #[serde(default)]
+    config_sha256: Option<String>,
     config: ListedPresetConfig,
 }
 
@@ -3225,6 +3421,7 @@ pub fn read_eval_presets(
             approximates: preset.approximates,
             ranking_scope: preset.config.ranking_scope,
             gt_scope: preset.config.gt_scope,
+            config_sha256: preset.config_sha256,
         });
     }
     Ok(EvalPresetChoices {
@@ -4110,6 +4307,7 @@ pub fn save_run_plan(
     // From the request, never from the client's plan, and checked again before saving.
     let eval_preset =
         requested_eval_preset(&request.eval_preset, save_pipeline.builtin.is_some() && request.evaluate)?;
+    let selection = builtin_selection(request, save_pipeline.builtin.is_some())?;
     let argv: Vec<String> = if let Some(choice) = &save_pipeline.builtin {
         let model = request.model.trim();
         let raw = request.raw_root.trim();
@@ -4152,7 +4350,17 @@ pub fn save_run_plan(
             eval_protocol,
             WORK_IN_SCRATCH,
         )
-        .and_then(|mut argv| push_plugin_python(&mut argv, &plugin_python).map(|()| argv))?
+        .and_then(|mut argv| {
+            let default_protocol =
+                selection.record_protocol && eval_protocol == DEFAULT_EVAL_PROTOCOL;
+            push_selection(
+                &mut argv,
+                &selection.scene_ids,
+                &selection.perturb,
+                default_protocol,
+            );
+            push_plugin_python(&mut argv, &plugin_python).map(|()| argv)
+        })?
     } else {
         // A custom pipeline follows the output contract: force the output directory
         // pair to the recomputed value.
@@ -4261,6 +4469,9 @@ pub fn save_run_plan(
     };
     validated.evaluate = save_pipeline.source == "builtin" && request.evaluate;
     validated.eval_preset = eval_preset;
+    validated.scene_ids = selection.scene_ids;
+    validated.perturb = selection.perturb;
+    validated.record_protocol = selection.record_protocol;
     validated.plugin_python = plugin_python;
     validated.work_dir = if save_pipeline.source == "builtin" {
         WORK_IN_SCRATCH.to_string()
@@ -4276,7 +4487,13 @@ pub fn save_run_plan(
     if let Some(found) = run_interpreter.as_mut() {
         checks.push(interpreter_plan_check(found));
         if let Some(choice) = &save_pipeline.builtin {
-            let (estimate, facts) = read_python_facts(runner, choice, found, &validated.split.path)?;
+            let (estimate, facts) = read_python_facts(
+                runner,
+                choice,
+                found,
+                &validated.split.path,
+                &validated.scene_ids,
+            )?;
             checks.push(facts);
             time_estimate = estimate;
         }
@@ -4571,6 +4788,9 @@ mod tests {
             plugin_python: String::new(),
             environment_override: None,
             evaluate: false,
+            scene_ids: Vec::new(),
+            perturb: String::new(),
+            record_protocol: false,
         }
     }
 
@@ -5130,6 +5350,7 @@ mod tests {
                     approximates: None,
                     ranking_scope: "per_frame".to_string(),
                     gt_scope: "connected_union".to_string(),
+                    config_sha256: Some("ab12".to_string()),
                 },
                 EvalPresetChoice {
                     id: "preset-older-v2".to_string(),
@@ -5139,6 +5360,7 @@ mod tests {
                     approximates: Some("Another toolkit's protocol".to_string()),
                     ranking_scope: "pooled".to_string(),
                     gt_scope: "ego_only".to_string(),
+                    config_sha256: None,
                 },
             ]
         );
@@ -7744,6 +7966,7 @@ mod tests {
             "/opt/py bin/python'3",
             "python/3.13; touch /tmp/x",
             "/data/scenes val",
+            &[],
         );
         assert!(script.starts_with(
             "if command -v bash >/dev/null 2>&1; then bash -c '# coperceive-check:plan-python\n"
@@ -7759,6 +7982,183 @@ mod tests {
         assert!(script.ends_with("; fi"));
         assert!(!script.contains("-lc"));
         assert!(!script.contains("MODULESHOME"));
+    }
+
+    /// The selected scene ids are the fifth positional argument, one quoted word after the
+    /// code, whatever they hold; no selection is an empty word, which the code reads as
+    /// every scene.
+    #[test]
+    fn python_facts_script_passes_the_selected_scenes_as_one_quoted_fifth_argument() {
+        let ids = ["a b", "it's", "$HOME`id`", "sc\u{e9}ne"].map(str::to_string);
+        let script = python_facts_script("/opt/py/bin/python", "", "/data/scenes", &ids);
+        assert!(script.contains("\"$1\" -B -c \"$4\" \"$3\" \"$5\""), "{script}");
+        let quoted = shell_quote("a b,it's,$HOME`id`,sc\u{e9}ne");
+        assert_eq!(quoted, "'a b,it'\\''s,$HOME`id`,sc\u{e9}ne'");
+        for shell in [" bash ", " sh "] {
+            let tail = format!(" {} {quoted}", shell_quote(PYTHON_FACTS_CODE));
+            let at = script.find(&format!("'{shell}")).expect(shell);
+            assert!(script[at..].contains(&tail), "{shell}: {script}");
+        }
+        let every = python_facts_script("/opt/py/bin/python", "", "/data/scenes", &[]);
+        assert!(every.contains(&format!("{} ''", shell_quote(PYTHON_FACTS_CODE))), "{every}");
+    }
+
+    /// The probe's code, run by the machine's python3 over a fake coperceive: it counts
+    /// only the selected scenes and reports, by position, the selected ids that name no
+    /// scene folder.
+    #[test]
+    #[cfg(unix)]
+    fn the_python_facts_code_counts_the_selected_scenes_and_reports_the_missing_ones() {
+        let root = std::env::temp_dir().join(format!("cp-plan-python-code-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let package = root.join("site/coperceive");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("__init__.py"), "").unwrap();
+        // A scene reads as its folder; it has as many pose times as its `n` file says.
+        std::fs::write(package.join("store.py"), "def read_scene(d):\n    return d\n").unwrap();
+        std::fs::write(
+            package.join("viewdata.py"),
+            "def pose_times(d):\n    return range(int((d / \"n\").read_text()))\n\
+             def scene_directories(root):\n    return sorted(p for p in root.iterdir() if p.is_dir())\n",
+        )
+        .unwrap();
+        let scenes = root.join("scenes");
+        for (name, count) in [("a b", 3), ("$x", 5), ("c", 7)] {
+            std::fs::create_dir_all(scenes.join(name)).unwrap();
+            std::fs::write(scenes.join(name).join("n"), count.to_string()).unwrap();
+        }
+        let run = |ids: &str| {
+            let out = std::process::Command::new("python3")
+                .args(["-B", "-c", PYTHON_FACTS_CODE, scenes.to_str().unwrap(), ids])
+                .env("PYTHONPATH", root.join("site"))
+                .output()
+                .expect("python3 on PATH");
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            parse_key_values(&String::from_utf8(out.stdout).unwrap())
+        };
+        let every = run("");
+        assert_eq!(every.get("SAMPLES").map(String::as_str), Some("15"));
+        assert_eq!(every.get("MISSING"), None, "no selection, no MISSING line");
+        let selected = run("$x,gone,a b,also gone");
+        assert_eq!(selected.get("SAMPLES").map(String::as_str), Some("8"));
+        assert_eq!(selected.get("MISSING").map(String::as_str), Some("1,3"));
+        let ids: Vec<String> = ["$x", "gone", "a b", "also gone"].map(str::to_string).to_vec();
+        let error = refuse_missing_scenes("/data/scenes", &ids, selected.get("MISSING"))
+            .expect_err("refused");
+        assert!(
+            error.contains("holds no scene gone, also gone, which the plan selects"),
+            "{error}"
+        );
+        let none = run("c");
+        assert_eq!(refuse_missing_scenes("/data/scenes", &ids, none.get("MISSING")), Ok(()));
+        let odd = "1,x".to_string();
+        let error = refuse_missing_scenes("/s", &ids, Some(&odd)).expect_err("odd");
+        assert!(error.contains("not a list of positions"), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The fields an experiment adds to a request: checked when the plan is built and
+    /// saved, written on the run line before `--plugin-python`, passed to the facts probe,
+    /// and refused for a custom pipeline.
+    #[test]
+    fn a_scene_selection_fault_text_and_named_protocol_reach_the_run_line_on_build_and_save() {
+        let cluster = GriffinCluster::new();
+        let mut req = griffin_request();
+        req.scene_ids = vec!["val 1".to_string(), "val-2".to_string()];
+        req.perturb = "{\"agents\":{\"a'$`b\":{\"drop\":true}},\"seed\":3}".to_string();
+        req.record_protocol = true;
+        req.plugin_python = "/opt/envs/x/bin/python".to_string();
+        let built = build_run_plan(&cluster, &entry(), &req).expect("build");
+        let saved = save_run_plan(&cluster, &entry(), &built, &req).expect("save");
+        for plan in [&built, &saved] {
+            assert_eq!(plan.scene_ids, req.scene_ids);
+            assert_eq!(plan.perturb, req.perturb);
+            assert!(plan.record_protocol);
+            let n = plan.argv.len();
+            assert_eq!(
+                &plan.argv[n - 8..],
+                [
+                    "--protocol",
+                    "default",
+                    "--scene-ids",
+                    "val 1,val-2",
+                    "--perturb",
+                    req.perturb.as_str(),
+                    "--plugin-python",
+                    "/opt/envs/x/bin/python",
+                ]
+            );
+        }
+        let calls = cluster.calls.lock().unwrap();
+        let probes: Vec<&String> =
+            calls.iter().filter(|call| call.contains("coperceive-check:plan-python")).collect();
+        assert_eq!(probes.len(), 2, "build and save each read the facts");
+        for probe in probes {
+            assert!(probe.ends_with(&format!(" {}; fi", shell_quote("val 1,val-2"))), "{probe}");
+        }
+        drop(calls);
+        // A legacy protocol is written once, as before; a selection of no scenes, no fault
+        // and no named protocol leaves the run line as New evaluation's.
+        req.eval_protocol = "legacy".to_string();
+        let legacy = build_run_plan(&cluster, &entry(), &req).expect("legacy");
+        assert_eq!(legacy.argv.iter().filter(|word| *word == "--protocol").count(), 1);
+        let plain = build_run_plan(&cluster, &entry(), &griffin_request()).expect("plain");
+        for flag in ["--scene-ids", "--perturb", "--protocol"] {
+            assert!(!plain.argv.iter().any(|word| word == flag), "{flag}: {:?}", plain.argv);
+        }
+    }
+
+    #[test]
+    fn a_selected_scene_the_scenes_folder_does_not_hold_is_refused_when_the_plan_is_built() {
+        let mut cluster = GriffinCluster::new();
+        cluster.python_facts = "ROOT=/data/code/coperceive\nMISSING=1\nSAMPLES=149\n".to_string();
+        let mut req = griffin_request();
+        req.scene_ids = vec!["val00".to_string(), "val99".to_string()];
+        let error = build_run_plan(&cluster, &entry(), &req).expect_err("refused");
+        assert!(
+            error.contains("/data/scenes/val holds no scene val99, which the plan selects"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn scene_ids_and_fault_texts_the_app_cannot_pass_are_refused_with_what_to_do() {
+        fn ids(list: &[&str]) -> Vec<String> {
+            list.iter().map(|id| id.to_string()).collect()
+        }
+        assert_eq!(requested_scene_ids(&ids(&["a", "b c"])), Ok(ids(&["a", "b c"])));
+        for (given, expected) in [
+            (ids(&["a", ""]), "may not be empty or hold a comma or a line break"),
+            (ids(&["a,b"]), "may not be empty or hold a comma or a line break"),
+            (ids(&["a\nb"]), "may not be empty or hold a comma or a line break"),
+            (ids(&["a\u{7}"]), "may not be empty or hold a comma or a line break"),
+            (ids(&["a", "b", "a"]), "The scene a is selected twice"),
+        ] {
+            let error = requested_scene_ids(&given).expect_err("refused");
+            assert!(error.contains(expected), "{given:?}: {error}");
+            assert!(error.ends_with('.'), "{error}");
+        }
+        assert_eq!(requested_perturb(""), Ok(String::new()));
+        let text = "seed=0,latency_frames=1";
+        assert_eq!(requested_perturb(text), Ok(text.to_string()));
+        for text in ["-seed=0", "seed=0\n", "seed=0\tx", "{\"agents\":{\"\u{e9}\":{}}}"] {
+            let error = requested_perturb(text).expect_err(text);
+            assert!(error.contains("one line of printable ASCII"), "{text:?}: {error}");
+        }
+        // A custom pipeline takes none of the three.
+        let changes: [fn(&mut RunPlanRequest); 3] = [
+            |r| r.scene_ids = vec!["a".to_string()],
+            |r| r.perturb = "seed=0".to_string(),
+            |r| r.record_protocol = true,
+        ];
+        for change in changes {
+            let mut custom = request();
+            change(&mut custom);
+            let error = builtin_selection(&custom, false).expect_err("custom");
+            assert!(error.contains("a custom pipeline takes its inputs"), "{error}");
+            let error = build_run_plan(&checked_runner(), &entry(), &custom).expect_err("build");
+            assert!(error.contains("a custom pipeline takes its inputs"), "{error}");
+        }
     }
 
     #[test]
@@ -7805,7 +8205,8 @@ mod tests {
             String::from_utf8(out.stdout).unwrap()
         };
 
-        let script = python_facts_script(fake_python.to_str().unwrap(), "python/3.13", "/scenes");
+        let script =
+            python_facts_script(fake_python.to_str().unwrap(), "python/3.13", "/scenes", &[]);
 
         // 1. Exported bash function under bash.
         let out = run_script(
@@ -7883,8 +8284,12 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&failing_python, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let fail_script =
-            python_facts_script(failing_python.to_str().unwrap(), "python/3.13", "/scenes");
+        let fail_script = python_facts_script(
+            failing_python.to_str().unwrap(),
+            "python/3.13",
+            "/scenes",
+            &[],
+        );
         for extra in [&[][..], &[("SHELLOPTS", "errexit")][..]] {
             let _ = std::fs::remove_file(&count_file);
             let mut cmd = std::process::Command::new("/bin/sh");
