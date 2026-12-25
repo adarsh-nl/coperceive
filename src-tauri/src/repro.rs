@@ -7,17 +7,28 @@
 //! predictions file is hashed on the server with one bounded `sha256sum`; the
 //! bytes are not pulled to the laptop. A test launch can point
 //! `COPERCEIVE_TEST_REPRO_DIR` at a local fixture instead of SSH.
+//!
+//! A built-in model run gets a capsule (repro card version 2) instead, and the capsule is
+//! not built here: its exporter hashes the run's box files and the checkpoint and reads the
+//! match files, which stay on the cluster. The app runs the cluster's own
+//! `coperceive repro export --capsule ... --stdout` there, once, after the user confirmed the
+//! exact command, and keeps the text it printed. There is no second capsule writer.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::hpc::ServerProfile;
+use serde::Serialize;
+
+use crate::hpc::{coperceive_argv, ServerProfile};
 use crate::job_submit::load_saved_plan;
 use crate::run_plan::RunPlan;
 use crate::slurm_adapter::RemoteRunner;
-use crate::ssh::shell_quote;
+use crate::ssh::{quote_remote_argv, shell_quote};
 use crate::test_seams::test_env_active;
 
+/// How long the cluster may take to build a capsule. The exporter reads the checkpoint once
+/// to hash it, which for a file of several GB on a shared file system takes tens of seconds.
+pub const CAPSULE_TIMEOUT: Duration = Duration::from_secs(120);
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
 const HASH_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_FILE_BYTES: usize = 256 * 1024;
@@ -46,22 +57,7 @@ pub fn card_from_profile(
     gpus: Option<&str>,
     memory: Option<&str>,
 ) -> Result<serde_json::Value, String> {
-    if run_id.contains('/') || run_id.contains('\\') || run_id.contains('\0') || run_id.is_empty() {
-        return Err("That run id is not a file name.".to_string());
-    }
-    let mut args = vec![
-        "-m".to_string(),
-        "coperceive".to_string(),
-        "repro".to_string(),
-        "export".to_string(),
-        run_id.to_string(),
-        "--profile".to_string(),
-        profile.display().to_string(),
-        "--stdout".to_string(),
-    ];
-    push_plain(&mut args, "--time-limit", time_limit);
-    push_plain(&mut args, "--gpus", gpus);
-    push_plain(&mut args, "--memory", memory);
+    let args = card_args(run_id, profile, time_limit, gpus, memory)?;
     let output = crate::platform::python_command(python)
         .args(&args)
         .output()
@@ -76,6 +72,37 @@ pub fn card_from_profile(
     }
     serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("The repro card was not valid JSON: {error}"))
+}
+
+/// The arguments of the bundled `python -m coperceive repro export` for a version 1 card.
+/// The time limit comes from the page as it does for a capsule (sacct's limit in Run history,
+/// the walltime as typed in Job watch), so it is written the same way, by `card_time_limit`:
+/// one run gets one card from either place.
+fn card_args(
+    run_id: &str,
+    profile: &Path,
+    time_limit: Option<&str>,
+    gpus: Option<&str>,
+    memory: Option<&str>,
+) -> Result<Vec<String>, String> {
+    if run_id.contains('/') || run_id.contains('\\') || run_id.contains('\0') || run_id.is_empty() {
+        return Err("That run id is not a file name.".to_string());
+    }
+    let mut args = vec![
+        "-m".to_string(),
+        "coperceive".to_string(),
+        "repro".to_string(),
+        "export".to_string(),
+        run_id.to_string(),
+        "--profile".to_string(),
+        profile.display().to_string(),
+        "--stdout".to_string(),
+    ];
+    let time_limit = time_limit.and_then(card_time_limit);
+    push_plain(&mut args, "--time-limit", time_limit.as_deref());
+    push_plain(&mut args, "--gpus", gpus);
+    push_plain(&mut args, "--memory", memory);
+    Ok(args)
 }
 
 /// Copy the plan and the small run files into `dest` and return a profile whose
@@ -131,6 +158,246 @@ pub fn stage_remote_run(
     std::fs::write(&profile_path, profile_bytes)
         .map_err(|error| format!("Could not store the profile for the card: {error}"))?;
     Ok(profile_path)
+}
+
+/// What "Show capsule" does for one saved plan. Nothing has run on the cluster yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CapsuleCommand {
+    /// A built-in model run (`coperceive model run`): its capsule is built on the cluster.
+    pub builtin: bool,
+    /// The exact line sent over SSH, for the confirmation dialog. `None` for a custom
+    /// pipeline: it writes no `run.json`, so it gets the version 1 card built on this computer.
+    pub command: Option<String>,
+}
+
+/// A capsule as the cluster's exporter printed it. `text` is kept byte for byte, so a saved
+/// capsule is the file `repro export --capsule --out` writes and its ids still match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CapsulePreview {
+    pub text: String,
+    pub schema_version: u64,
+}
+
+const CAPSULE_TOO_OLD: &str = "The cluster's coperceive cannot build a capsule for a run \
+     submitted from the app: it has no `repro export --capsule --allow-no-job-spec`. Update \
+     coperceive on the cluster (the profile's coperceive command) to 0.2.0 or later, then choose \
+     Show capsule again.";
+
+/// The argv of `coperceive repro export --capsule` for a built-in plan, run with the
+/// profile's coperceive command as `model list --json` is. The scenes, the predictions root
+/// and the checkpoint are the ones the run was given (`--scenes`, the plan's output folder and
+/// its `--option checkpoint=`). The app writes no job spec, so `--allow-no-job-spec` lets the
+/// exporter describe the run with `job` null. `time_limit` comes from the page (sacct's limit in
+/// Run history, the submitted walltime in Job watch); it is passed only when it is a Slurm
+/// duration, and always in sacct's form (`card_time_limit`), so one run gets one capsule
+/// from either place.
+pub fn capsule_argv(
+    profile: &ServerProfile,
+    plan: &RunPlan,
+    time_limit: Option<&str>,
+) -> Result<Vec<String>, String> {
+    if plan.pipeline.source != "builtin" {
+        return Err(
+            "Only a built-in model run has a capsule. A custom pipeline's run has a version 1 \
+             repro card."
+                .to_string(),
+        );
+    }
+    let start = plan
+        .argv
+        .windows(2)
+        .position(|pair| pair[0] == "model" && pair[1] == "run")
+        .ok_or_else(|| "This saved built-in plan does not run coperceive model run.".to_string())?;
+    let rest = &plan.argv[start + 2..];
+    let scenes = rest
+        .windows(2)
+        .find(|pair| pair[0] == "--scenes")
+        .map(|pair| pair[1].clone())
+        .ok_or_else(|| {
+            "This saved built-in plan names no --scenes, so its capsule has no scenes to read. \
+             Rebuild the plan in New evaluation."
+                .to_string()
+        })?;
+    let checkpoint = rest
+        .windows(2)
+        .find_map(|pair| match pair[0].as_str() {
+            "--option" => pair[1].strip_prefix("checkpoint="),
+            _ => None,
+        })
+        .map(str::to_string);
+    let mut args: Vec<String> = ["repro", "export", plan.id.as_str(), "--capsule"]
+        .map(str::to_string)
+        .to_vec();
+    let mut valued = vec![
+        ("--root", scenes),
+        ("--predictions", plan.output_dir.clone()),
+    ];
+    if let Some(path) = checkpoint {
+        valued.push(("--checkpoint", path));
+    }
+    if let Some(limit) = time_limit.and_then(card_time_limit) {
+        valued.push(("--time-limit", limit));
+    }
+    for (flag, value) in valued {
+        if value.is_empty() || value.starts_with('-') || value.contains(['\n', '\r', '\0']) {
+            return Err(format!(
+                "The saved plan's value for {flag} ({value:?}) cannot be passed to the \
+                 exporter. Rebuild the plan in New evaluation."
+            ));
+        }
+        args.push(flag.to_string());
+        args.push(value);
+    }
+    args.extend(["--allow-no-job-spec", "--stdout"].map(str::to_string));
+    Ok(coperceive_argv(profile, &args))
+}
+
+/// `[D-]HH:MM:SS` and the shorter forms Slurm accepts; never `UNLIMITED` or a word. At most
+/// 12 characters, so no number in it is large enough to overflow when counted in seconds.
+fn is_slurm_duration(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 12
+        && text
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ch == ':' || ch == '-')
+        && text.starts_with(|ch: char| ch.is_ascii_digit())
+}
+
+/// The time limit as a repro card records it, a capsule or a version 1 card: `HH:MM:SS`, or
+/// `D-HH:MM:SS` from one day on, the form sacct prints. The walltime typed in New evaluation
+/// (`240`, `4:00:00`) and sacct's `04:00:00` are the same limit, so they give the same card
+/// and the same id. `None` for anything that is not a Slurm duration, and for zero, which Slurm
+/// reads as no limit.
+fn card_time_limit(text: &str) -> Option<String> {
+    let text = text.trim();
+    if !is_slurm_duration(text) {
+        return None;
+    }
+    let seconds = crate::run_plan::slurm_seconds(text).filter(|seconds| *seconds > 0)?;
+    let (days, rest) = (seconds / 86_400, seconds % 86_400);
+    let clock = format!(
+        "{:02}:{:02}:{:02}",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    );
+    Some(if days > 0 {
+        format!("{days}-{clock}")
+    } else {
+        clock
+    })
+}
+
+/// Reads the saved plan and says what "Show capsule" will do, without running it.
+pub fn capsule_command(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    plan_id: &str,
+    time_limit: Option<&str>,
+) -> Result<CapsuleCommand, String> {
+    let plan = load_saved_plan(runner, profile, plan_id)?;
+    if plan.pipeline.source != "builtin" {
+        return Ok(CapsuleCommand {
+            builtin: false,
+            command: None,
+        });
+    }
+    let argv = capsule_argv(profile, &plan, time_limit)?;
+    Ok(CapsuleCommand {
+        builtin: true,
+        command: Some(quote_remote_argv(&argv)),
+    })
+}
+
+/// Runs the confirmed command on the cluster and returns the capsule it printed. The
+/// command is built again from the saved plan and must be the one the user confirmed.
+pub fn capsule_from_cluster(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    plan_id: &str,
+    time_limit: Option<&str>,
+    confirmed: &str,
+) -> Result<CapsulePreview, String> {
+    let plan = load_saved_plan(runner, profile, plan_id)?;
+    let command = quote_remote_argv(&capsule_argv(profile, &plan, time_limit)?);
+    if command != confirmed {
+        return Err(
+            "The command that builds the capsule changed after it was shown (the saved plan or \
+             the server profile was edited). Nothing was run. Choose Show capsule again to see \
+             the new command."
+                .to_string(),
+        );
+    }
+    let result = runner
+        .run(&command, CAPSULE_TIMEOUT, None)
+        .map_err(|error| capsule_run_failed(&error))?;
+    if !result.success {
+        if result.stderr.contains("unrecognized arguments")
+            || result.stderr.contains("invalid choice: 'repro'")
+        {
+            return Err(CAPSULE_TOO_OLD.to_string());
+        }
+        // The last line: argparse and the exporter print their refusal last, after any text
+        // the login shell printed on start.
+        let line = result
+            .stderr
+            .lines()
+            .map(str::trim)
+            .rev()
+            .find(|line| !line.is_empty())
+            .unwrap_or("it stopped without a message");
+        return Err(format!(
+            "The cluster's coperceive did not build the capsule: {line}"
+        ));
+    }
+    parse_capsule(&result.stdout)
+}
+
+/// Why the capsule command could not run. Only its time limit gets the advice for a large
+/// checkpoint; any other failure (ssh could not start, for example) keeps its own words and
+/// points to Test connection.
+fn capsule_run_failed(error: &str) -> String {
+    if error == crate::ssh::no_answer_within(CAPSULE_TIMEOUT) {
+        return format!(
+            "The cluster did not finish building the capsule within {} seconds. Hashing a large \
+             checkpoint can take longer than that: run the same command in a short batch job \
+             with --out capsule.json instead of --stdout; that file is the capsule.",
+            CAPSULE_TIMEOUT.as_secs()
+        );
+    }
+    format!(
+        "Could not build the capsule on the cluster: {}. Run Test connection for this server, \
+         then choose Show capsule again.",
+        error.trim_end_matches('.')
+    )
+}
+
+/// The capsule in `stdout`, which must be one repro card of version 2 and nothing else.
+pub fn parse_capsule(stdout: &str) -> Result<CapsulePreview, String> {
+    let not_a_capsule = |why: &str| {
+        format!(
+            "The cluster's command printed something that is not a capsule ({why}). If your \
+             login shell prints text when it starts, remove that from its start-up files; \
+             otherwise update coperceive on the cluster to the app's version. Then choose Show \
+             capsule again."
+        )
+    };
+    let value: serde_json::Value =
+        serde_json::from_str(stdout).map_err(|error| not_a_capsule(&error.to_string()))?;
+    if value.get("schema").and_then(|schema| schema.as_str()) != Some("coperceive-repro-card") {
+        return Err(not_a_capsule("it is not a repro card"));
+    }
+    match value
+        .get("schema_version")
+        .and_then(|version| version.as_u64())
+    {
+        Some(2) => Ok(CapsulePreview {
+            text: stdout.to_string(),
+            schema_version: 2,
+        }),
+        Some(version) => Err(not_a_capsule(&format!("it is a card of version {version}"))),
+        None => Err(not_a_capsule("it has no version")),
+    }
 }
 
 fn push_plain(args: &mut Vec<String>, flag: &str, value: Option<&str>) {
@@ -368,5 +635,380 @@ mod tests {
         let environment = dest.join("results").join("runs").join(TEST_PLAN_ID).join("environment.json");
         assert!(environment.is_file(), "{:?}", runner.calls.lock().unwrap());
         let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    // -- the capsule of a built-in run ------------------------------------------------------
+
+    fn vectors() -> Vec<serde_json::Value> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/capsule_command/cases.json");
+        let text = std::fs::read_to_string(&path).expect("capsule command vectors");
+        let parsed: serde_json::Value = serde_json::from_str(&text).expect("vectors JSON");
+        parsed["cases"].as_array().expect("cases").clone()
+    }
+
+    fn strings(value: &serde_json::Value) -> Vec<String> {
+        value
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|item| item.as_str().expect("text").to_string())
+            .collect()
+    }
+
+    /// The saved plan and the profile of one vector case.
+    fn case_plan(case: &serde_json::Value) -> (ServerProfile, RunPlan) {
+        let mut profile = profile();
+        profile.environment.coperceive_command = strings(&case["coperceive_command"]);
+        let mut argv = strings(&case["coperceive_command"]);
+        argv.extend(strings(&case["run_line"]));
+        let plan = serde_json::json!({
+            "schema": "coperceive-run-plan-1",
+            "id": case["plan_id"],
+            "created_unix": 1,
+            "profile_id": "fixture",
+            "profile_name": "Fixture",
+            "pipeline": {"id": "fake", "name": "fake", "source": "builtin"},
+            "argv": argv,
+            "environment": {"kind": "none"},
+            "checkpoint": {"path": "", "kind": ""},
+            "split": {"path": "", "kind": ""},
+            "output_dir": case["output_dir"],
+            "scratch_dir": "/scratch/$USER/$SLURM_JOB_ID",
+            "checks": [],
+            "contract_check_script": "",
+            "nothing_submitted": true
+        });
+        (profile, serde_json::from_value(plan).expect("plan"))
+    }
+
+    #[test]
+    fn the_capsule_command_is_the_one_in_the_shared_vectors() {
+        let cases = vectors();
+        assert_eq!(cases.len(), 3);
+        for case in &cases {
+            let (profile, plan) = case_plan(case);
+            let argv = capsule_argv(&profile, &plan, case["time_limit"].as_str()).expect("argv");
+            assert_eq!(argv, strings(&case["expect"]["argv"]), "{}", case["name"]);
+            assert_eq!(
+                quote_remote_argv(&argv),
+                case["expect"]["line"].as_str().unwrap(),
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_gets_back_every_word_of_the_capsule_command() {
+        for case in &vectors() {
+            let (mut profile, plan) = case_plan(case);
+            profile.environment.coperceive_command = vec!["printf".into(), "%s\\n".into()];
+            let argv = capsule_argv(&profile, &plan, case["time_limit"].as_str()).expect("argv");
+            let output = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(quote_remote_argv(&argv))
+                .output()
+                .expect("sh");
+            let words: Vec<String> = String::from_utf8(output.stdout)
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            assert_eq!(words, argv[2..].to_vec(), "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn a_value_a_flag_would_swallow_or_a_line_break_is_refused() {
+        let case = &vectors()[0];
+        for bad in ["-x", "/data/a\nb", ""] {
+            let (profile, mut plan) = case_plan(case);
+            let at = plan
+                .argv
+                .iter()
+                .position(|item| item == "--scenes")
+                .unwrap();
+            plan.argv[at + 1] = bad.to_string();
+            let error = capsule_argv(&profile, &plan, None).unwrap_err();
+            assert!(
+                error.contains("--root") && error.contains("Rebuild the plan"),
+                "{error}"
+            );
+        }
+        let (profile, mut plan) = case_plan(case);
+        plan.pipeline.source = "custom".into();
+        assert!(capsule_argv(&profile, &plan, None)
+            .unwrap_err()
+            .contains("version 1"));
+    }
+
+    /// Answers the plan read with a vector case's plan and the capsule command with `answer`,
+    /// or with `error` when the command could not run (as the SSH runner reports it).
+    struct CapsuleRunner {
+        plan: String,
+        answer: CommandResult,
+        error: Option<String>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl CapsuleRunner {
+        fn new(plan: &RunPlan, success: bool, stdout: &str, stderr: &str) -> Self {
+            Self {
+                plan: serde_json::to_string(plan).unwrap(),
+                answer: CommandResult {
+                    success,
+                    stdout: stdout.to_string(),
+                    stderr: stderr.to_string(),
+                },
+                error: None,
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn exports(&self) -> usize {
+            let calls = self.calls.lock().unwrap();
+            calls
+                .iter()
+                .filter(|call| call.contains(" repro export "))
+                .count()
+        }
+    }
+
+    impl RemoteRunner for CapsuleRunner {
+        fn run(
+            &self,
+            command: &str,
+            _: Duration,
+            _: Option<&str>,
+        ) -> Result<CommandResult, String> {
+            self.calls.lock().unwrap().push(command.to_string());
+            if command.contains("/plans/") {
+                return Ok(CommandResult {
+                    success: true,
+                    stdout: self.plan.clone(),
+                    stderr: String::new(),
+                });
+            }
+            if let Some(error) = &self.error {
+                return Err(error.clone());
+            }
+            Ok(self.answer.clone())
+        }
+    }
+
+    /// A capsule as the exporter prints it: sorted keys, indented, one final line feed.
+    const CAPSULE_TEXT: &str = "{\n  \"id\": \"card-0123456789ab\",\n  \"results\": {\n    \
+        \"summary\": {\n      \"scenes_evaluated\": 2\n    }\n  },\n  \"run\": {\n    \"code\": \
+        {\n      \"plugin_commit\": \"0123456789abcdef0123456789abcdef01234567\"\n    }\n  },\n  \
+        \"schema\": \"coperceive-repro-card\",\n  \"schema_version\": 2\n}\n";
+
+    #[test]
+    fn a_builtin_run_gets_its_capsule_from_its_own_run_folder_once_confirmed() {
+        // This checks the round trip only: the command shown, run once, its text kept. That
+        // the exporter gives an app run its scores and commit is checked in Python, on the
+        // folder an app job leaves (tests/test_repro_capsule_export.py).
+        let case = &vectors()[0];
+        let (profile, plan) = case_plan(case);
+        let runner = CapsuleRunner::new(&plan, true, CAPSULE_TEXT, "");
+        let id = plan.id.as_str();
+        let shown = capsule_command(&runner, &profile, id, Some("01:00:00")).expect("command");
+        assert!(shown.builtin);
+        let command = shown.command.expect("a command for a built-in run");
+        assert_eq!(command, case["expect"]["line"].as_str().unwrap());
+        assert_eq!(runner.exports(), 0, "showing the command runs nothing");
+
+        let preview =
+            capsule_from_cluster(&runner, &profile, id, Some("01:00:00"), &command).expect("ok");
+        assert_eq!(preview.text, CAPSULE_TEXT, "kept byte for byte");
+        assert_eq!(preview.schema_version, 2);
+        assert_eq!(runner.exports(), 1);
+        let last = runner.calls.lock().unwrap().last().cloned().unwrap();
+        assert!(
+            last.contains(&format!("--predictions {}", plan.output_dir)),
+            "{last}"
+        );
+
+        let edited = format!("{command} --force");
+        let error =
+            capsule_from_cluster(&runner, &profile, id, Some("01:00:00"), &edited).unwrap_err();
+        assert!(error.contains("changed after it was shown") && error.contains("Nothing was run"));
+        assert_eq!(
+            runner.exports(),
+            1,
+            "a command that is not the one shown never runs"
+        );
+    }
+
+    #[test]
+    fn a_custom_pipeline_gets_no_cluster_command() {
+        let case = &vectors()[0];
+        let (profile, mut plan) = case_plan(case);
+        plan.pipeline.source = "custom".into();
+        let runner = CapsuleRunner::new(&plan, true, CAPSULE_TEXT, "");
+        let shown = capsule_command(&runner, &profile, &plan.id, None).expect("command");
+        assert_eq!(
+            shown,
+            CapsuleCommand {
+                builtin: false,
+                command: None
+            }
+        );
+        assert_eq!(runner.exports(), 0);
+    }
+
+    #[test]
+    fn a_refusal_an_old_cluster_and_a_version_1_answer_are_explained() {
+        let case = &vectors()[0];
+        let (profile, plan) = case_plan(case);
+        let line = case["expect"]["line"].as_str().unwrap();
+        let limit = Some("01:00:00");
+        let old = "coperceive: error: unrecognized arguments: --allow-no-job-spec";
+        let runner = CapsuleRunner::new(&plan, false, "", old);
+        let error = capsule_from_cluster(&runner, &profile, &plan.id, limit, line).unwrap_err();
+        assert!(error.contains("Update coperceive on the cluster") && error.contains("0.2.0"));
+
+        // A line the login shell printed comes first; the exporter's refusal is the last line.
+        let refused = "Welcome\n\nThe checkpoint the run loaded is not at /x. Pass --checkpoint.\n";
+        let runner = CapsuleRunner::new(&plan, false, "", refused);
+        let error = capsule_from_cluster(&runner, &profile, &plan.id, limit, line).unwrap_err();
+        assert_eq!(
+            error,
+            "The cluster's coperceive did not build the capsule: The checkpoint the run loaded \
+             is not at /x. Pass --checkpoint."
+        );
+
+        let version_1 = "{\"schema\": \"coperceive-repro-card\", \"schema_version\": 1}\n";
+        let runner = CapsuleRunner::new(&plan, true, version_1, "");
+        let error = capsule_from_cluster(&runner, &profile, &plan.id, limit, line).unwrap_err();
+        assert!(error.contains("a card of version 1"), "{error}");
+        let answers = [
+            ("Welcome\n{}", "expected value"),
+            ("{}", "not a repro card"),
+        ];
+        for (stdout, why) in answers {
+            let error = parse_capsule(stdout).unwrap_err();
+            assert!(error.contains(why), "{stdout}: {error}");
+            // Text before the JSON may be the login shell's, not an old coperceive.
+            assert!(error.contains("login shell prints text"), "{error}");
+        }
+    }
+
+    #[test]
+    fn run_history_and_job_watch_give_one_run_the_same_time_limit() {
+        // Run history passes sacct's limit, Job watch the walltime as it was typed.
+        let case = &vectors()[0];
+        let (profile, plan) = case_plan(case);
+        let from_sacct = capsule_argv(&profile, &plan, Some("04:00:00")).expect("argv");
+        for typed in ["240", "4:00:00", " 04:00:00 ", "0-4", "240:00"] {
+            let argv = capsule_argv(&profile, &plan, Some(typed)).expect("argv");
+            assert_eq!(argv, from_sacct, "{typed}");
+        }
+        let at = from_sacct
+            .iter()
+            .position(|word| word == "--time-limit")
+            .unwrap();
+        assert_eq!(from_sacct[at + 1], "04:00:00");
+        for (given, recorded) in [
+            ("30:00", Some("00:30:00")),
+            ("1-12", Some("1-12:00:00")),
+            ("48:00:00", Some("2-00:00:00")),
+            ("1-12:00:00", Some("1-12:00:00")),
+            ("0", None),
+            ("00:00:00", None),
+            ("UNLIMITED", None),
+        ] {
+            assert_eq!(card_time_limit(given).as_deref(), recorded, "{given}");
+        }
+    }
+
+    #[test]
+    fn only_the_time_limit_gets_the_advice_for_a_large_checkpoint() {
+        let case = &vectors()[0];
+        let (profile, plan) = case_plan(case);
+        let line = case["expect"]["line"].as_str().unwrap();
+        let limit = Some("01:00:00");
+        let failing = |error: String| CapsuleRunner {
+            error: Some(error),
+            ..CapsuleRunner::new(&plan, true, "", "")
+        };
+
+        let runner = failing(crate::ssh::no_answer_within(CAPSULE_TIMEOUT));
+        let error = capsule_from_cluster(&runner, &profile, &plan.id, limit, line).unwrap_err();
+        assert_eq!(
+            error,
+            "The cluster did not finish building the capsule within 120 seconds. Hashing a \
+             large checkpoint can take longer than that: run the same command in a short batch \
+             job with --out capsule.json instead of --stdout; that file is the capsule."
+        );
+        assert_eq!(runner.exports(), 1);
+
+        // Any other failure keeps its own words and says what to do, without the advice.
+        let other = "No such file or directory (os error 2)";
+        let runner = failing(other.to_string());
+        let error = capsule_from_cluster(&runner, &profile, &plan.id, limit, line).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "Could not build the capsule on the cluster: {other}. Run Test connection for \
+                 this server, then choose Show capsule again."
+            )
+        );
+        assert!(!error.contains("batch job"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_ssh_runner_reports_its_time_limit_in_the_words_the_capsule_checks() {
+        let limit = Duration::from_millis(150);
+        let error = crate::ssh::run_local_command("sleep", &["30".to_string()], limit, None)
+            .expect_err("must time out")
+            .to_string();
+        assert_eq!(error, crate::ssh::no_answer_within(limit));
+    }
+
+    #[test]
+    fn job_watch_and_run_history_give_a_custom_run_the_same_card() {
+        // A custom pipeline's version 1 card is built on this computer. Run history passes
+        // sacct's limit, Job watch the walltime as it was typed: the exporter gets one value.
+        fn args(limit: &str) -> Vec<String> {
+            let profile = Path::new("/data/cards/profile.json");
+            card_args(TEST_PLAN_ID, profile, Some(limit), None, None).expect("card args")
+        }
+        let from_sacct = args("04:00:00");
+        for typed in ["240", "4:00:00", " 04:00:00 ", "0-4", "240:00"] {
+            assert_eq!(args(typed), from_sacct, "{typed}");
+        }
+        let at = from_sacct
+            .iter()
+            .position(|word| word == "--time-limit")
+            .unwrap();
+        assert_eq!(from_sacct[at + 1], "04:00:00");
+        // What the capsule leaves out, the card leaves out too.
+        for dropped in ["0", "UNLIMITED", "Partition_Limit"] {
+            let words = args(dropped);
+            assert!(
+                !words.iter().any(|word| word == "--time-limit"),
+                "{dropped}: {words:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_slurm_duration_is_passed_as_the_time_limit() {
+        for good in ["01:00:00", "1-12:00:00", "30:00"] {
+            assert!(is_slurm_duration(good), "{good}");
+        }
+        for bad in [
+            "",
+            "UNLIMITED",
+            "Partition_Limit",
+            "-1",
+            "01:00:00 --force",
+            "1;id",
+        ] {
+            assert!(!is_slurm_duration(bad), "{bad}");
+        }
     }
 }

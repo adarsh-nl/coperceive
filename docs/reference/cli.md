@@ -1378,7 +1378,8 @@ options:
 ```text
 usage: coperceive repro export [-h] [--out OUT] [--stdout] [--root ROOT] [--predictions PREDICTIONS]
        [--profile PROFILE] [--markdown MARKDOWN] [--time-limit TIME_LIMIT] [--gpus GPUS] [--memory
-       MEMORY] [--capsule] [--job-spec JOB_SPEC] [--checkpoint CHECKPOINT] run_id
+       MEMORY] [--capsule] [--job-spec JOB_SPEC] [--checkpoint CHECKPOINT] [--allow-no-job-spec]
+       run_id
 
 positional arguments:
   run_id                Predictions run id, or the saved plan id.
@@ -1399,8 +1400,9 @@ options:
   --capsule  Write a capsule (repro card version 2) instead: the run, the job spec
                         planning wrote beside its job script, fingerprints of its boxes, scenes
                         listing and checkpoint, and its pooled scores. Needs --root; the scheduler
-                        request comes from the job spec. Nothing is written when the capsule fails
-                        its own check.
+                        request comes from the job spec, unless --allow-no-job-spec is given and
+                        the run has no job spec. Nothing is written when the capsule fails its own
+                        check.
   --job-spec JOB_SPEC  With --capsule: the job spec, when it is not
                         PREDICTIONS/.slurm/RUN_ID.job.json. The scenes listing is read from beside
                         it.
@@ -1408,6 +1410,12 @@ options:
                         With --capsule: a copy of the checkpoint file the run loaded, when it is
                         not at the path the run recorded (a cluster job loads a copy in its
                         scratch folder). Its md5 must equal the one the run recorded.
+  --allow-no-job-spec  With --capsule: when the run has no job spec beside its job script (a run
+                        the desktop app submitted, or one planned before job specs existed), write
+                        the capsule with job set to null instead of refusing. Such a capsule
+                        describes the run and cannot be run again. --time-limit, --gpus and
+                        --memory then record the scheduler request; a job spec that is there is
+                        still used and its request wins.
 ```
 
 ## `coperceive repro check`

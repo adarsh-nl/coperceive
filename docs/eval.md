@@ -315,7 +315,19 @@ coperceive repro check capsule.json --predictions /path/scenes/predictions --run
 
 `coperceive bundle export ... --capsule` puts the same capsule, byte for byte, into a result bundle instead of the version 1 card (see [Result bundles](guides/bundles.md)).
 
-A run without a job spec (a run on this machine, or one planned before job specs existed) has no capsule: export a version 1 card without `--capsule`.
+A run without a job spec (a run on this machine, a run the desktop app submitted, or one planned before job specs existed) is refused, with what to do. Add `--allow-no-job-spec` to export its capsule anyway: `job` is then `null`, so the capsule describes the run (scores, fingerprints, commits) but cannot make its job again, and `--time-limit`, `--gpus` and `--memory` record what the job asked the scheduler for. A job spec that is there is still used, and its values win. Or export a version 1 card without `--capsule`.
+
+```bash
+coperceive repro export plan-1790000000-aabbccddeeff --capsule --allow-no-job-spec \
+    --root /path/scenes --predictions /path/results/runs/plan-1790000000-aabbccddeeff \
+    --time-limit 01:00:00 --out capsule.json
+```
+
+### Capsule in the desktop app
+
+In Run history, and in Job watch once a job has finished, **Show capsule** shows the run's capsule in plain language: what ran, on what data, which code, the fingerprints, the scores, whether it can run again, and every field it does not record. **Save capsule** writes the exporter's text unchanged, so the file is the one the command writes and its ids still match.
+
+The app does not build the capsule itself. For a built-in model run it runs the cluster's own `coperceive repro export --capsule --allow-no-job-spec ... --stdout` over SSH, with the profile's coperceive command, on the run's own folder, scenes and checkpoint. The exact command is shown first in a confirmation dialog, with the focus on Cancel, and nothing runs until you choose **Build capsule**. The command reads the run's files, hashes the checkpoint, prints the capsule and writes nothing on the server. It may take up to two minutes; for a very large checkpoint, run the same command in a short batch job with `--out` instead. The cluster's coperceive must be 0.2.0 or later. A custom pipeline's run writes no `run.json`, so it gets its version 1 card, built on your computer as before (no command runs on the cluster), and **Save repro card**.
 
 ### Run a capsule's job again
 

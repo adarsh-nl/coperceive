@@ -294,8 +294,10 @@ def _read_capsule(path: Path) -> dict[str, object]:
         raise ReproError(f"The capsule {path} does not pass its check: {problems[0]}")
     if document["job"] is None:
         raise ReproError(
-            f"The capsule {path} records no job: its run was made on one machine, or planned "
-            "before job specs were written, so there is no job script to write again."
+            f"The capsule {path} records no job, so there is no job script to write again. "
+            "The common cause is a run submitted from the desktop app, which writes no job "
+            "spec; a run made on one machine, or planned before job specs were written, has "
+            "none either. To run it again, plan it with coperceive model run --slurm."
         )
     return document
 

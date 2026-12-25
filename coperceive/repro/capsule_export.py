@@ -67,13 +67,22 @@ _NO_SPEC = (
 @dataclass(frozen=True)
 class CapsuleRequest:
     """What ``repro export --capsule`` was given. ``job_spec`` defaults to the file beside
-    the job script; ``checkpoint`` to the path the run recorded."""
+    the job script; ``checkpoint`` to the path the run recorded.
+
+    With ``allow_no_job_spec``, a run that has no job spec at the default place gets a
+    capsule whose ``job`` is ``null`` (it describes the run and cannot be run again), and
+    ``time_limit``, ``gpus`` and ``memory`` record the scheduler request, as for a version 1
+    card. A job spec that is there is still used, and its request wins."""
 
     run_id: str
     scenes_root: Path
     predictions_root: Path | None = None
     job_spec: Path | None = None
     checkpoint: Path | None = None
+    allow_no_job_spec: bool = False
+    time_limit: str | None = None
+    gpus: str | None = None
+    memory: str | None = None
 
 
 @dataclass(frozen=True)
@@ -185,22 +194,39 @@ def export_capsule(request: CapsuleRequest) -> dict[str, object]:
             "coperceive model run and has no job to describe. " + _NO_SPEC
         )
     spec_path = request.job_spec or store / SLURM_FOLDER / f"{meta.run_id}.job.json"
-    job = _job(spec_path, meta.run_id, provenance)
+    described_only = (
+        request.allow_no_job_spec and request.job_spec is None and not spec_path.exists()
+    )
+    job = None if described_only else _job(spec_path, meta.run_id, provenance)
     scored = _scored_metrics(run_dir)
     unknown: list[str] = []
     checkpoint = _checkpoint(provenance, request.checkpoint, unknown)
-    listing = _listing(spec_path.parent, meta.run_id, "scenes.txt")
-    _fill_bindings(job, checkpoint, listing, spec_path.parent, meta.run_id)
-    slurm = cast(dict[str, object], job["slurm"])
+    listing: str | None = None
+    known: set[str] = set()
+    if job is None:
+        # No job recorded: the scheduler request is what the caller knows, and the scenes have
+        # no listing of staged files to be fingerprinted by. Both nulls are listed as unknown.
+        time_limit, gpus, memory = request.time_limit, request.gpus, request.memory
+        unknown.extend(["job", "experiment.split.listing_sha256"])
+    else:
+        listing = _listing(spec_path.parent, meta.run_id, "scenes.txt")
+        _fill_bindings(job, checkpoint, listing, spec_path.parent, meta.run_id)
+        slurm = cast(dict[str, object], job["slurm"])
+        time_limit = cast(str, slurm["time"])
+        gpus = cast("str | None", slurm["gres"])
+        memory = f"{slurm['mem_gb']}G"
+        known = {"resources.time", "resources.memory"}
+        if gpus is not None:
+            known.add("resources.gpus")
     card = export_card(
         ExportRequest(
             run_id=meta.run_id,
             scenes_root=request.scenes_root,
             predictions_root=store,
             created_utc=_created(meta, provenance, scored),
-            time_limit=cast(str, slurm["time"]),
-            gpus=cast("str | None", slurm["gres"]),
-            memory=f"{slurm['mem_gb']}G",
+            time_limit=time_limit,
+            gpus=gpus,
+            memory=memory,
         )
     )
     summary = build_summary(store, meta.run_id)
@@ -241,10 +267,7 @@ def export_capsule(request: CapsuleRequest) -> dict[str, object]:
         ]
     )
     experiment = {"id": experiment_id(experiment), **experiment}
-    known = {"resources.time", "resources.memory"}
     known |= {f"checkpoint.{key}" for key, value in checkpoint.items() if value is not None}
-    if slurm["gres"] is not None:
-        known.add("resources.gpus")
     previous = [
         item
         for item in cast(list[str], card["unknown"])
