@@ -35,7 +35,7 @@ Standard library, PyYAML and numpy only, all present in an OpenCOOD environment.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import yaml
@@ -230,7 +230,8 @@ CheckpointConfigLoader.yaml_implicit_resolvers = {
 CheckpointConfigLoader.add_implicit_resolver(
     "tag:yaml.org,2002:float", _OPENCOOD_FLOAT, list("-+0123456789.")
 )
-CheckpointConfigLoader.add_constructor(None, _construct_undefined)
+# PyYAML documents None as the tag of the fallback constructor; its type stubs declare str.
+CheckpointConfigLoader.add_constructor(cast(str, None), _construct_undefined)
 CheckpointConfigLoader.add_constructor(_TUPLE, _construct_tuple)
 CheckpointConfigLoader.add_constructor(_APPLY + "numpy.dtype", _construct_dtype)
 for _module in _NUMPY_MODULES:
