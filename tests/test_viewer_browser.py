@@ -40,6 +40,10 @@ from coperceive.adapters.ingest import ingest
 from coperceive.adapters.naming import display_names
 from coperceive.app.server import create_app
 from coperceive.cli import main
+from coperceive.dataset_stats.compare import compare_stats, load_stats
+from coperceive.dataset_stats.compute import dataset_stats
+from coperceive.dataset_stats.report import render_html
+from coperceive.dataset_stats.spec import SIDECAR, dump_stats, write_text
 from coperceive.diagnostics import shared_objects
 from coperceive.evaluation.config import DEFAULT_CONFIG
 from coperceive.evaluation.evaluate import evaluate_run
@@ -66,7 +70,12 @@ from coperceive.repro.export import card_text
 from coperceive.se3 import SE3
 from coperceive.store import write_scene
 
+from tests.contribution_fixture import CLEAN as CONTRIBUTION_CLEAN
+from tests.contribution_fixture import RUNS as CONTRIBUTION_RUNS
+from tests.contribution_fixture import SCENE as SCENE_CONTRIBUTION
+from tests.contribution_fixture import write_set as write_contribution_set
 from tests.cooperative import cooperative_scene
+from tests.dataset_stats_fixture import agreeing_scene, known_scene, write_root
 from tests.disagreement_fixture import disagreement_scene
 from tests.eval_fixture import synthetic_predictions
 from tests.test_hdmap import _straight  # pyright: ignore[reportPrivateUsage]
@@ -4369,6 +4378,176 @@ def test_a_scene_switch_while_the_disagreement_answer_is_on_its_way_shows_the_ne
     assert page.locator(".marker-disagree").count() == 0  # no scored sample in that scene
 
 
+# ---- Agent contribution ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _ContributionViewer:
+    url: str
+    document: dict[str, Any]
+    csv: bytes
+
+
+@pytest.fixture(scope="module")
+def contribution_viewer(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_ContributionViewer]:
+    """tests/contribution_fixture.py: the clean run, a run without car-b and one without
+    rsu, and the document of `eval contribution report` beside the clean run."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    base = tmp_path_factory.mktemp("contribution")
+    document = write_contribution_set(base / "scenes", base / "contribution.csv")
+    app = create_app(root=base / "scenes", token=None, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-contribution-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    loaded = cast(dict[str, Any], json.loads(document.read_text(encoding="utf-8")))
+    csv_bytes = (base / "contribution.csv").read_bytes()
+    yield _ContributionViewer(f"http://127.0.0.1:{port}", loaded, csv_bytes)
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+@pytest.fixture
+def contributing(browser: Browser, contribution_viewer: _ContributionViewer) -> Iterator[_Session]:
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    try:
+        session = _Session(page, contribution_viewer.url)
+        page.goto(f"{session.base}/#/viewer", wait_until="networkidle")
+        session.wait_status(f"{SCENE_CONTRIBUTION} at 0 µs")
+        yield session
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def _contribution_rows(session: _Session) -> list[str]:
+    rows = session.page.locator("ol.contribution-list > li")
+    return [rows.nth(i).get_attribute("data-change") or "" for i in range(rows.count())]
+
+
+def _contribution_marks(session: _Session) -> list[list[object]]:
+    """[change, part, material type, dash size, key] of each drawn mark, while shown."""
+    return cast(
+        list[list[object]],
+        session.page.evaluate(
+            """() => {
+                const group = window.__COPERCEIVE_STAGE__.contribution;
+                if (!group.visible) return [];
+                return group.children.map((line) => [
+                    line.userData.change, line.userData.part, line.material.type,
+                    line.material.dashSize ?? null, group.userData.key,
+                ]);
+            }"""
+        ),
+    )
+
+
+def _turn_contribution_on(session: _Session) -> None:
+    toggle = session.page.get_by_role("switch", name="Show agent contribution")
+    assert toggle.get_attribute("aria-checked") == "false"
+    assert not any("/contribution" in url for url in session.requests), session.requests
+    toggle.focus()
+    session.page.keyboard.press("Enter")
+    assert toggle.get_attribute("aria-checked") == "true"
+
+
+def test_agent_contribution_table_equals_the_document_and_a_change_jumps_to_its_box(
+    contributing: _Session, contribution_viewer: _ContributionViewer
+) -> None:
+    """Off until asked. On, the table holds the document's numbers per agent (N_k, V_k,
+    the box counts and the mAP differences), the measure is stated with its formula, the
+    changes at the sample are listed and marked by pattern, a row's button marks its box and
+    centres the view on it, and Export CSV saves the report's table byte for byte."""
+    page = contributing.page
+    document = contribution_viewer.document
+    _turn_contribution_on(contributing)
+    table = page.locator("table.contribution-table tbody tr")
+    contributing.wait_for(lambda: table.count() == 2, "the per-agent table")
+    keys = ["0.5", "0.7"]
+    for index, agent in enumerate(document["agents"]):
+        row = table.nth(index)
+        assert row.get_attribute("data-agent") == agent["agent_id"]
+        cells = row.locator("td")
+        values = [cells.nth(i).get_attribute("data-value") for i in range(cells.count())]
+        wanted = [agent["frames_with_agent"], agent["net_detections"], agent["measure"]]
+        wanted += [agent["counts"][kind] for kind in ("kept", "moved", "lost", "gained")]
+        wanted += [agent["difference"]["ap"][key] for key in keys]
+        assert [None if v == "" else float(v or "nan") for v in values] == wanted
+    measure = page.locator(".contribution .panel-note", has_text="net detections added")
+    assert document["measure"]["formula"] in measure.inner_text()
+    assert "detections per frame" in measure.inner_text()
+
+    key = f"{SCENE_CONTRIBUTION}|0"
+    contributing.wait_for(
+        lambda: _contribution_rows(contributing) == ["moved", "lost", "gained"], "the changes"
+    )
+    contributing.wait_for(lambda: len(_contribution_marks(contributing)) == 4, "the marks")
+    assert _contribution_marks(contributing) == [
+        ["moved", "outline", "LineBasicMaterial", None, key],
+        ["lost", "outline", "LineDashedMaterial", 0.9, key],
+        ["gained", "outline", "LineDashedMaterial", 0.08, key],
+        ["moved", "link", "LineBasicMaterial", None, key],
+    ]
+    # Each legend row reads as words with a space between the name and its pattern.
+    lost_row = page.locator("ul[aria-label='Contribution legend'] > li").nth(2)
+    assert "Lost without the agent double outline in long dashes" in (lost_row.text_content() or "")
+    page.get_by_role("button", name="Go to box 2: Lost without the agent").click()
+    chosen = page.locator("ol.contribution-list > li[aria-current=true]")
+    contributing.wait_for(lambda: chosen.get_attribute("data-change") == "lost", "the chosen row")
+
+    def placed() -> object:
+        return page.evaluate(
+            """() => {
+                const stage = window.__COPERCEIVE_STAGE__;
+                const at = stage.highlight.position;
+                return [stage.highlight.visible, at.x, at.y, stage.controls.target.x];
+            }"""
+        )
+
+    # The lost box is B of the clean run, at (20, 0): marked, and the orbit centred on it.
+    contributing.wait_for(lambda: placed() == [True, 20, 0, 20], "the box to be marked")
+
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Export CSV of the agent contribution table").click()
+    assert download.value.suggested_filename == f"contribution-{CONTRIBUTION_CLEAN}.csv"
+    assert Path(download.value.path()).read_bytes() == contribution_viewer.csv
+
+
+def test_agent_contribution_follows_the_agent_and_the_sample_and_names_a_run_without_one(
+    contributing: _Session,
+) -> None:
+    """Choosing rsu shows its changes; Next change goes to the sample where the clean run's
+    box C is lost although rsu was not left out there, and says so. A run with no document
+    beside it gets the sentence that says how to write one."""
+    page = contributing.page
+    _turn_contribution_on(contributing)
+    choose = page.get_by_label("Boxes that change without")
+    contributing.wait_for(lambda: choose.count() == 1, "the agent choice")
+    choose.select_option("rsu")
+    contributing.wait_for(lambda: _contribution_rows(contributing) == ["lost"], "rsu's change")
+    assert page.get_by_role("button", name="Previous change").is_disabled()
+    page.get_by_role("button", name="Next change").click()
+    contributing.wait_status(f"{SCENE_CONTRIBUTION} at 100000 µs")
+    late = page.locator("ol.contribution-list > li")
+    said = "was not left out at this sample"
+    contributing.wait_for(lambda: said in late.inner_text(), "the note on the late change")
+    assert page.get_by_role("button", name="Next change").is_disabled()
+
+    run = page.locator("#prediction-run")
+    run.click()
+    page.get_by_role("option", name=CONTRIBUTION_RUNS["rsu"], exact=True).click()
+    note = page.locator(".contribution [role=status]")
+    contributing.wait_for(lambda: "has no contribution document" in note.inner_text(), "the note")
+    assert f"--json PREDICTIONS/{CONTRIBUTION_RUNS['rsu']}/contribution.json" in note.inner_text()
+    assert _contribution_marks(contributing) == []
+
+
 @pytest.fixture
 def search_viewer_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """A server of its own on its own copy of the scenes, for each test that uses it: the
@@ -4975,6 +5154,145 @@ def test_cancel_stops_a_running_check_and_keeps_nothing(
         assert focused == "Check this scene"
         serious = _serious_axe(page, ".c-scene-check")
         assert serious == [], f"dataset check axe violations in the light theme: {serious}"
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+@pytest.fixture
+def report_viewer_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, Path]]:
+    """A server of its own on a library folder with two dataset folders and their statistics
+    (one label holds markup), and the folder."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    root = tmp_path_factory.mktemp("report")
+    for folder, label, scenes in (
+        ("north", "north set", (known_scene(), agreeing_scene())),
+        ("south", "south <b>set</b>", (known_scene(last_height=2.6),)),
+    ):
+        write_root(root / folder, *scenes)
+        write_text(root / folder / SIDECAR, dump_stats(dataset_stats(root / folder, label=label)))
+    app = create_app(root=root, token=None, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-report-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield f"http://127.0.0.1:{port}", root
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def test_the_library_shows_the_dataset_report_in_a_frame_that_may_run_nothing_and_exports_it(
+    browser: Browser, report_viewer_url: tuple[str, Path]
+) -> None:
+    """Compare datasets in the Library of a served page, by keyboard and in the dark theme:
+    open the section, tick two documents (the first is the reference), show the report, and
+    export it. The frame holds the page `coperceive dataset diff --html` writes, is sandboxed
+    with no permission at all, and the app cannot reach into it."""
+    axe_file = (
+        Path(__file__).resolve().parents[1] / "web" / "node_modules" / "axe-core" / "axe.min.js"
+    )
+    if not axe_file.is_file():
+        _unavailable(f"no axe-core at {axe_file}: run npm ci in web/")
+    url, root = report_viewer_url
+    expected = render_html(compare_stats([load_stats(root / "south"), load_stats(root / "north")]))
+    # The frame's copy: its section links name the frame's own address; nothing else differs.
+    sections = re.findall(r'href="#(s[0-9]+)"', expected)
+    assert sections, "the report links to its sections"
+    framed = expected.replace('href="#', 'href="about:srcdoc#')
+    page = browser.new_page(viewport={"width": 1400, "height": 900}, color_scheme="dark")
+    session = _Session(page, url)
+    section = page.locator(".c-dataset-report")
+    try:
+        page.goto(f"{url}/#/connect", wait_until="networkidle")
+        toggle = section.get_by_role("button", name="Show", exact=True)
+        toggle.wait_for(state="visible", timeout=10000)
+        assert "/api/dataset-stats" not in session.requests, "nothing is asked before it opens"
+        toggle.focus()
+        page.keyboard.press("Enter")
+        documents = section.locator(".c-dataset-doc")
+        documents.nth(1).wait_for(timeout=10000)
+        assert documents.count() == 2
+        assert "south <b>set</b>" in documents.nth(1).inner_text(), "a label is text, not markup"
+        assert section.locator(".c-dataset-doc b").count() == 0
+        boxes = section.locator(".c-dataset-doc input[type=checkbox]")
+        # By keyboard: south first, so it is the reference.
+        boxes.nth(1).focus()
+        page.keyboard.press("Space")
+        focused = cast(
+            dict[str, str],
+            page.evaluate(
+                """() => {
+                    const style = getComputedStyle(document.activeElement);
+                    return {outline: style.outlineStyle, width: style.outlineWidth};
+                }"""
+            ),
+        )
+        assert focused["outline"] != "none" and focused["width"] != "0px", focused
+        boxes.nth(0).focus()
+        page.keyboard.press("Space")
+        assert "Reference" in documents.nth(1).inner_text()
+        assert "Compared, 2 of 2" in documents.nth(0).inner_text()
+        section.get_by_role("button", name="Show report").click()
+        frame = section.locator("iframe.c-dataset-report-frame")
+        frame.wait_for(timeout=10000)
+        assert frame.get_attribute("sandbox") == ""
+        assert frame.get_attribute("src") is None
+        assert frame.get_attribute("srcdoc") == framed
+        inside = page.frame_locator("iframe.c-dataset-report-frame")
+        inside.get_by_role("heading", name="Dataset comparison", level=1).wait_for(timeout=10000)
+        assert inside.locator("b").count() == 0, "markup in a label stays text in the report"
+        assert "south <b>set</b>" in inside.locator("body").inner_text()
+        # An opaque origin of its own: the app's page cannot reach the frame's document.
+        reach = "document.querySelector('.c-dataset-report-frame').contentDocument === null"
+        assert page.evaluate(reach)
+        # A link of "Where they differ most" scrolls the frame to its section and the frame
+        # stays on the report: the deepest section, out of view until the click.
+        content = frame.element_handle().content_frame()
+        assert content is not None and content.url == "about:srcdoc", content
+        last = max(sections, key=lambda anchor: int(anchor[1:]))
+        target = inside.locator(f"h3#{last}")
+
+        def in_view() -> bool:
+            outer, box = frame.bounding_box(), target.bounding_box()
+            assert outer is not None and box is not None
+            return 0 <= box["y"] - outer["y"] < outer["height"]
+
+        assert not in_view(), "the section starts out of view"
+        inside.locator(f'a[href="about:srcdoc#{last}"]').click()
+        deadline = time.monotonic() + 10
+        while not (in_view() and content.url != "about:srcdoc") and time.monotonic() < deadline:
+            page.wait_for_timeout(100)
+        assert in_view(), "the link did not scroll the frame to its section"
+        assert content.url == f"about:srcdoc#{last}", content.url
+        assert inside.get_by_role("heading", name="Dataset comparison", level=1).count() == 1
+        summary = "north set compared with south <b>set</b>, the reference."
+        assert summary in section.locator(".c-dataset-report-summary").inner_text()
+
+        with page.expect_download() as download:
+            section.get_by_role("button", name="Export report…").click()
+        saved = download.value
+        assert saved.suggested_filename == "dataset-comparison.html"
+        assert Path(saved.path()).read_bytes() == expected.encode("utf-8")
+
+        page.evaluate(axe_file.read_text(encoding="utf-8"))
+        results = page.evaluate(
+            """axe.run(document.querySelector('.c-dataset-report'), {
+                iframes: false,
+                runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']}
+            })"""
+        )
+        serious = [
+            item
+            for item in results.get("violations", [])
+            if item.get("impact") in ("serious", "critical")
+        ]
+        assert serious == [], f"dataset report axe violations in the dark theme: {serious}"
         assert session.errors == [], session.errors
     finally:
         page.close()

@@ -764,6 +764,58 @@ export async function askQueryTranslation(
   return (await res.json()) as SceneQueryTranslation;
 }
 
+export type DatasetStatsList = components["schemas"]["DatasetStatsList"];
+export type DatasetReport = components["schemas"]["DatasetReport"];
+
+/**
+ * One answer for the Library's dataset report (docs/guides/compare-datasets.md): with `folders`
+ * null, the statistics documents of the library folder and of each folder directly in it; with
+ * folders, the report of those documents in that order. The desktop app runs
+ * `coperceive dataset app` on the library folder; a page served by `coperceive serve` asks that
+ * server's dataset-stats routes. Both give the same document.
+ */
+async function datasetReportAnswer(folders: readonly string[] | null): Promise<unknown> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke("library_dataset_report", { folders: folders === null ? null : [...folders] });
+  }
+  const token = typeof sessionStorage !== "undefined" ? sessionStorage.getItem("coperceive-token") || "" : "";
+  const headers: Record<string, string> = authHeaders(token);
+  if (folders !== null) {
+    headers["X-Coperceive-Request"] = "1";
+    headers["Content-Type"] = "application/json";
+  }
+  let res: Response;
+  try {
+    res = await fetch(`${apiBase()}/api/dataset-stats${folders === null ? "" : "/report"}`, {
+      method: folders === null ? "GET" : "POST",
+      headers,
+      body: folders === null ? undefined : JSON.stringify({ folders }),
+    });
+  } catch {
+    throw new Error("The local server cannot be reached. Check that it is still running, then try again.");
+  }
+  if (!res.ok) {
+    const detail = await errorDetail(res);
+    throw new Error(
+      detail.startsWith("HTTP ")
+        ? `The local server did not answer the dataset report (${detail}). Try again; if it keeps happening, restart the server.`
+        : detail,
+    );
+  }
+  return (await res.json()) as unknown;
+}
+
+/** The statistics documents the Library's folder holds. */
+export async function listDatasetStats(): Promise<DatasetStatsList> {
+  return (await datasetReportAnswer(null)) as DatasetStatsList;
+}
+
+/** The report of the documents of `folders`, in that order (the first is the reference). */
+export async function makeDatasetReport(folders: readonly string[]): Promise<DatasetReport> {
+  return (await datasetReportAnswer(folders)) as DatasetReport;
+}
+
 /**
  * What the desktop shell hands over for a shared link (`coperceive://open?…`): the query of
  * the place a link names, or the bare fact that a link was refused.
