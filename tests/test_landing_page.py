@@ -9,12 +9,14 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, NoReturn, cast
+from typing import Any, Literal, NoReturn, cast
 
 import pytest
 
@@ -595,6 +597,228 @@ def test_site_csp_zero_violations_and_download_button(site_server: str) -> None:
                 assert _axe_serious(page) == [], "axe serious/critical violations on tour.html"
             page.close()
         browser.close()
+
+
+# The leaderboard page (site/vite-leaderboard.ts renders site/leaderboard/board.json).
+LEADERBOARD_BOARD = ROOT / "site" / "leaderboard" / "board.json"
+LEADERBOARD_RENDER = ROOT / "site" / "src" / "leaderboard" / "render.ts"
+
+
+def _leaderboard_checks(page: Page, url: str, tables: list[dict[str, object]]) -> None:
+    """What every leaderboard page must show, in light and in dark: no request but the page
+    itself, a caption naming the preset on every table, every value labelled in words."""
+    requested: list[str] = []
+    page.on("request", lambda req: requested.append(req.url))
+    schemes: tuple[Literal["light", "dark"], ...] = ("light", "dark")
+    for scheme in schemes:
+        page.emulate_media(color_scheme=scheme)
+        requested.clear()
+        page.goto(url, wait_until="networkidle")
+        others = [item for item in requested if item != url and not item.endswith("/favicon.ico")]
+        assert others == [], f"the leaderboard page requested {others}"
+        assert page.locator("h1").inner_text() == "Leaderboard"
+        assert page.locator("script").count() == 0
+        assert page.locator("table").count() == len(tables)
+        for index, table in enumerate(tables):
+            preset = cast(dict[str, object], table["preset"])
+            caption = page.locator("caption").nth(index).inner_text()
+            assert caption == f"Results scored under the evaluation preset {preset['id']} only"
+            rows = page.locator("table").nth(index).locator("tbody tr")
+            count = len(cast(list[object], table["rows"]))
+            assert rows.count() == count
+            assert rows.filter(has_text="Measured").count() == count
+        if not tables:
+            assert page.get_by_role("heading", name="No results yet").is_visible()
+        submit = page.get_by_role("link", name="How to submit a result")
+        assert submit.get_attribute("href") == "../docs/guides/leaderboard/"
+        assert _axe_serious(page) == [], f"axe serious/critical violations ({scheme})"
+
+
+def test_leaderboard_page_is_static_and_shows_the_committed_board(site_server: str) -> None:
+    page_file = DIST_DIR / "leaderboard" / "index.html"
+    assert page_file.is_file(), "the site build did not write leaderboard/index.html"
+    html = page_file.read_text(encoding="utf-8")
+    directives = _parse_meta_csp(html)
+    assert directives.get("default-src") == ["'none'"]
+    assert directives.get("style-src") == ["'unsafe-inline'"]
+    assert "script-src" not in directives and "connect-src" not in directives
+    assert "<script" not in html.lower()
+    board = json.loads(LEADERBOARD_BOARD.read_text(encoding="utf-8"))
+    with sync_playwright() as playwright:
+        browser = _launch(playwright)
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        _leaderboard_checks(page, f"{site_server}leaderboard/", board["tables"])
+        browser.close()
+
+
+def test_leaderboard_tables_rank_within_one_preset_and_label_every_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Synthetic capsules, checked and grouped by coperceive and rendered by the site's own
+    renderer, as the site build does."""
+    from coperceive.repro.leaderboard import board_text, build_board, check_folder
+
+    from tests.test_repro_leaderboard import pin_runtime_markers, submitted, write
+
+    node = shutil.which("node")
+    if node is None:
+        _unavailable("node is not installed; the site build needs it too")
+    if not AXE_PATH.is_file():
+        _unavailable(f"axe-core missing at {AXE_PATH}. Run npm ci in site/.")
+    pin_runtime_markers(monkeypatch)
+    for card in (
+        submitted(key="fusion-a", ap=0.61),
+        submitted(key="fusion-b", ap=0.71),
+        submitted("opencood-style-v1", key="fusion-c", ap=0.9),
+    ):
+        write(tmp_path, card)
+    entries, problems = check_folder(tmp_path)
+    assert problems == []
+    board = build_board(entries)
+    (tmp_path / "board.json").write_text(board_text(board), encoding="utf-8")
+    out = tmp_path / "page" / "index.html"
+    out.parent.mkdir()
+    source = json.dumps(str(tmp_path / "board.json"))
+    script = (
+        "import { readFileSync, writeFileSync } from 'node:fs';"
+        f"import {{ parseBoard, renderBoard }} from {json.dumps(LEADERBOARD_RENDER.as_uri())};"
+        f"const board = JSON.parse(readFileSync({source}, 'utf8'));"
+        f"writeFileSync({json.dumps(str(out))}, renderBoard(parseBoard(board)));"
+    )
+    rendered = subprocess.run(
+        [node, "--experimental-strip-types", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert rendered.returncode == 0, f"the site's renderer failed: {rendered.stderr}"
+    tables = cast(list[dict[str, object]], board["tables"])
+    assert [cast(dict[str, object], t["preset"])["id"] for t in tables] == [
+        "coperceive-default-v1",
+        "opencood-style-v1",
+    ]
+    with sync_playwright() as playwright:
+        browser = _launch(playwright)
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        _leaderboard_checks(page, out.as_uri(), tables)
+        first = page.locator("table").nth(0).locator("tbody tr")
+        assert first.nth(0).locator("td").nth(0).inner_text() == "1"
+        assert "fusion-b" in first.nth(0).inner_text()
+        assert "fusion-a" in first.nth(1).inner_text()
+        assert page.locator("table").nth(0).locator("thead th").all_inner_texts() == [
+            "Rank",
+            "Model",
+            "mAP at IoU 0.5",
+            "mAP at IoU 0.7",
+            "Value",
+            "Scenes scored",
+            "GPU",
+            "Capsule",
+        ]
+        browser.close()
+
+
+# Builds of a copy of site/ (vite through node, without tsc), so a test can change its inputs.
+SITE_DIR = ROOT / "site"
+VITE_BIN = Path("node_modules") / "vite" / "bin" / "vite.js"
+
+
+def _site_copy(tmp_path: Path) -> Path:
+    """A copy of site/ without its packages and build output, using the checkout's packages."""
+    node = shutil.which("node")
+    if node is None:
+        _unavailable("node is not installed; the site build needs it")
+    if not (SITE_DIR / VITE_BIN).is_file():
+        _unavailable(f"vite missing at {SITE_DIR / VITE_BIN}. Run npm ci in site/.")
+
+    def _skip(folder: str, names: list[str]) -> set[str]:
+        return {"node_modules", "dist"} & set(names) if Path(folder) == SITE_DIR else set()
+
+    copy = tmp_path / "site"
+    shutil.copytree(SITE_DIR, copy, ignore=_skip)
+    (copy / "node_modules").symlink_to(SITE_DIR / "node_modules", target_is_directory=True)
+    return copy
+
+
+def _vite_build(site: Path) -> subprocess.CompletedProcess[str]:
+    node = shutil.which("node")
+    assert node is not None
+    env = {key: value for key, value in os.environ.items() if key != "FORCE_COLOR"}
+    env["NO_COLOR"] = "1"
+    return subprocess.run(
+        [node, str(site / VITE_BIN), "build"],
+        cwd=site,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+
+def _boarded_site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """A site copy with one synthetic capsule, checked and put on the board by coperceive."""
+    from coperceive.repro.leaderboard import board_text, build_board, check_folder
+
+    from tests.test_repro_leaderboard import pin_runtime_markers, submitted, write
+
+    site = _site_copy(tmp_path)
+    pin_runtime_markers(monkeypatch)
+    folder = site / "leaderboard"
+    capsule = write(folder, submitted(key="fusion-a", ap=0.61))
+    entries, problems = check_folder(folder)
+    assert problems == []
+    (folder / "board.json").write_text(board_text(build_board(entries)), encoding="utf-8")
+    return site, capsule
+
+
+def _assert_refused(site: Path, refusal: str) -> None:
+    built = _vite_build(site)
+    output = built.stdout + built.stderr
+    assert built.returncode != 0, output
+    assert refusal in output, output
+    assert "ENOENT" not in output, output
+    assert "404.html" not in output, output
+    assert not (site / "dist" / "404.html").exists()
+
+
+def test_site_build_stops_with_the_leaderboard_message_for_a_changed_capsule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capsule changed after ``coperceive repro leaderboard build``: the site build stops
+    with the leaderboard's own refusal, and no later hook replaces it with another error
+    (it once ended with ENOENT from the step that copies dist/index.html to dist/404.html)."""
+    site, capsule = _boarded_site(tmp_path, monkeypatch)
+    capsule.write_bytes(capsule.read_bytes() + b"\n")
+    _assert_refused(site, f"site/leaderboard/capsules/{capsule.name} is not on the board as it is.")
+
+
+@pytest.mark.parametrize("problem", ["unlisted file", "listed file missing", "not a file"])
+def test_site_build_stops_with_the_leaderboard_message_for_each_folder_problem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    """The other problems of the capsules folder stop the build with their own refusal too."""
+    site, capsule = _boarded_site(tmp_path, monkeypatch)
+    if problem == "unlisted file":
+        (capsule.parent / "card-000000000000.json").write_text("{}", encoding="utf-8")
+        refusal = "site/leaderboard/capsules/card-000000000000.json is not on the board as it is."
+    elif problem == "listed file missing":
+        capsule.unlink()
+        refusal = f"site/leaderboard/board.json lists {capsule.name}, which is not in capsules/."
+    else:
+        (capsule.parent / "notes").mkdir()
+        refusal = "site/leaderboard/capsules/notes is not a file."
+    _assert_refused(site, refusal)
+
+
+def test_site_build_writes_the_pages_404_copy_and_nojekyll(tmp_path: Path) -> None:
+    """A build of the committed site still writes the two GitHub Pages files."""
+    site = _site_copy(tmp_path)
+    built = _vite_build(site)
+    assert built.returncode == 0, built.stdout + built.stderr
+    dist = site / "dist"
+    assert (dist / "404.html").read_bytes() == (dist / "index.html").read_bytes()
+    assert (dist / ".nojekyll").read_bytes() == b""
+    assert (dist / "leaderboard" / "index.html").is_file()
 
 
 # Lighthouse 13's errors-in-console audit leaves out, by default, only lines that contain

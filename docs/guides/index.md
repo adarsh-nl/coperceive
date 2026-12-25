@@ -20,3 +20,4 @@ Short task pages. Each one links to the longer note that already lived in the re
 - [Annotation patches](annotation-patches.md)
 - [Compare datasets](compare-datasets.md)
 - [What agents send](what-agents-send.md)
+- [Submit to the leaderboard](leaderboard.md)
