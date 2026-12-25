@@ -8028,6 +8028,7 @@ mod tests {
             std::fs::write(scenes.join(name).join("n"), count.to_string()).unwrap();
         }
         let run = |ids: &str| {
+            // spawn-guard: allowed (test-only: the system `python3` runs the cluster probe's code, not the bundled interpreter)
             let out = std::process::Command::new("python3")
                 .args(["-B", "-c", PYTHON_FACTS_CODE, scenes.to_str().unwrap(), ids])
                 .env("PYTHONPATH", root.join("site"))

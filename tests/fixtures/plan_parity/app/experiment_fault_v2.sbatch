@@ -37,7 +37,7 @@ export PYTHONPATH=/opt/coperceive  # the coperceive the run's python imports, as
 echo "Starting run for plan plan-1790000000-aabbccddeeff on $(hostname)"
 # The run's exit status is kept: its logs and artefacts come home below either way.
 set +e
-/opt/venv/bin/python -m coperceive model run --manifest /opt/coperceive/plugins/opencood/coperceive_opencood_model/model.yaml --scenes /data/v2xset/scenes --out /home/tester/results/runs/plan-1790000000-aabbccddeeff --run-id plan-1790000000-aabbccddeeff --option checkpoint=/data/v2xset/checkpoints/cobevt.zip --model cobevt-lidar-v2xset --work "$SCRATCH_DIR/work" --scene-ids val00,val01 --perturb '{"agents":{"-rsu '\''a'\'' \"b\" $HOME `id` \u00e9":{"pose_offset_x":0.5,"pose_offset_yaw":10.0}},"format":"coperceive-fault-spec","format_version":2,"seed":7}'
+/opt/venv/bin/python -m coperceive model run --manifest /opt/coperceive/plugins/opencood/coperceive_opencood_model/model.yaml --scenes /data/v2xset/scenes --out /home/tester/results/runs/plan-1790000000-aabbccddeeff --run-id plan-1790000000-aabbccddeeff --option checkpoint=/data/v2xset/checkpoints/cobevt.zip --model cobevt-lidar-v2xset --work "$SCRATCH_DIR/work" --scene-ids val00,val01 --perturb '{"agents":{"-rsu '\''a'\'' $HOME `id`":{"pose_offset_x":0.5,"pose_offset_yaw":10.0}},"format":"coperceive-fault-spec","format_version":2,"seed":7}'
 RC=$?
 set -e
 echo "model run exit $RC"

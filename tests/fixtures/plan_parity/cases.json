@@ -698,7 +698,7 @@
     },
     {
       "name": "experiment_fault_v2",
-      "about": "An experiment with a version 2 fault spec: a fixed pose offset of one cooperating agent whose id has quotes, $, a backtick, a leading '-' and a non-ASCII letter (`extra_agent`, added to every fixture scene after the ego vehicle). The app takes the fault spec only as the text coperceive wrote for it (`perturbation`, a capsule's job.perturbation; tests/test_plan_parity.py holds it equal to the CLI's own canonical text for `experiment.fault`) and passes it unchanged as one word; the CLI writes the same text from the fault object. Two scenes are selected, no preset or protocol is named, the checkpoint's size is stated, and the run's own GPU request and node features are set. The names are placeholders.",
+      "about": "An experiment with a version 2 fault spec: a fixed pose offset of one cooperating agent whose id has single quotes, spaces, $, a backtick and a leading '-' (`extra_agent`, added to every fixture scene after the ego vehicle). The id has no double quote and no non-ASCII letter: coperceive's canonical text escapes both with a backslash, and a job spec holds no backslash, so such a job has no job spec and no capsule, and this case is also replayed from a capsule (rerun_cases.json). The app takes the fault spec only as the text coperceive wrote for it (`perturbation`, a capsule's job.perturbation; tests/test_plan_parity.py holds it equal to the CLI's own canonical text for `experiment.fault`) and passes it unchanged as one word; the CLI writes the same text from the fault object. Two scenes are selected, no preset or protocol is named, the checkpoint's size is stated, and the run's own GPU request and node features are set. The names are placeholders.",
       "root": "/data/v2xset",
       "model": "cobevt-lidar-v2xset",
       "plugin": "opencood",
@@ -734,7 +734,7 @@
         "gres": "gpu:typea:1",
         "constraint": "feata|featb"
       },
-      "extra_agent": "-rsu 'a' \"b\" $HOME `id` \u00e9",
+      "extra_agent": "-rsu 'a' $HOME `id`",
       "experiment": {
         "dataset": {
           "id": null,
@@ -786,7 +786,7 @@
           "max_agents": null,
           "agent_dropout": null,
           "agents": {
-            "-rsu 'a' \"b\" $HOME `id` \u00e9": {
+            "-rsu 'a' $HOME `id`": {
               "pose_offset_x": 0.5,
               "pose_offset_yaw": 10.0
             }
@@ -797,7 +797,7 @@
           "model": null
         }
       },
-      "perturbation": "{\"agents\":{\"-rsu 'a' \\\"b\\\" $HOME `id` \\u00e9\":{\"pose_offset_x\":0.5,\"pose_offset_yaw\":10.0}},\"format\":\"coperceive-fault-spec\",\"format_version\":2,\"seed\":7}"
+      "perturbation": "{\"agents\":{\"-rsu 'a' $HOME `id`\":{\"pose_offset_x\":0.5,\"pose_offset_yaw\":10.0}},\"format\":\"coperceive-fault-spec\",\"format_version\":2,\"seed\":7}"
     }
   ],
   "refusals": [

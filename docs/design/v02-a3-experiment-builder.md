@@ -257,7 +257,11 @@ Written on `2916ccf`, which contains, among others, A1a and A1b, A2a to A2c, A3a
   `coperceive-default-v1` with the default protocol and the preset's config hash named, as
   an exported capsule names them, a path option beside a plain option, the run's own GPU
   request and node features) and `experiment_fault_v2` (a version 2 fault spec on an agent
-  whose id has quotes, `$`, a backtick, a leading `-` and a non-ASCII letter). The CLI side
+  whose id has single quotes, spaces, `$`, a backtick and a leading `-`; no double quote or
+  non-ASCII letter, because the canonical fault text escapes those with a backslash, a job
+  spec cannot hold one, and a job without a job spec has no capsule to be run again from;
+  the mapping's unit tests keep both in the fault text). Both cases are also rerun parity
+  cases: a capsule of each is run again into the same script. The CLI side
   is `coperceive experiment plan` with the same bindings (`tests/test_plan_parity.py`), the
   app side the mapping (`src-tauri/tests/plan_parity.rs`, whose fake cluster also checks that
   the facts probe was asked about exactly the selected scenes). The run lines are equal field

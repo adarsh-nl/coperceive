@@ -939,11 +939,12 @@ def test_the_experiment_cases_hold_coperceives_own_fault_text_and_preset_hashes(
 def test_an_experiment_fault_spec_reaches_both_jobs_as_one_unchanged_word(
     tmp_path: Path,
 ) -> None:
-    """``experiment_fault_v2``: the agent id has quotes, ``$``, a backtick, a leading ``-``
-    and a non-ASCII letter. Both run lines carry the recorded text as the one word after
-    ``--perturb``, select the two scenes, and nothing else of the job differs from the
-    case without the fault but the scoring step's selection (the field comparison of the
-    main test holds the rest)."""
+    """``experiment_fault_v2``: the agent id has single quotes, spaces, ``$``, a backtick
+    and a leading ``-`` (no double quote or non-ASCII letter, which the canonical text
+    escapes with a backslash that a job spec cannot hold). Both run lines carry the
+    recorded text as the one word after ``--perturb``, select the two scenes, and nothing
+    else of the job differs from the case without the fault but the scoring step's
+    selection (the field comparison of the main test holds the rest)."""
     case = _case("experiment_fault_v2")
     sides = {"cli": _cli_script(case, tmp_path), "app": _app_script(case["name"])}
     for side, text in sides.items():
