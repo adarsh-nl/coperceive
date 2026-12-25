@@ -27,7 +27,7 @@ import {
   type SweepArrayPlan,
   type SweepArrayRequest,
   type SweepForm,
-} from "./sweepArray";
+} from "./sweepArrayPlan";
 
 const EMPTY_FORM: SweepForm = {
   manifest: "",

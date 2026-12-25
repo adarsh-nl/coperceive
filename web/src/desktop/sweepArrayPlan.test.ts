@@ -15,7 +15,7 @@ import {
   statusCommand,
   type ArrayLimits,
   type SweepForm,
-} from "./sweepArray";
+} from "./sweepArrayPlan";
 
 const FORM: SweepForm = {
   manifest: "/data/code/fake_model_plugin/model.yaml",
