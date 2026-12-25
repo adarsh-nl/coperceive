@@ -71,6 +71,7 @@ nav:
   - Guides:
       - guides/index.md
       - View a scene: guides/view-a-scene.md
+      - Check a scene: guides/check-a-scene.md
       - Open a dataset on a cluster: guides/cluster.md
       - Evaluate predictions: guides/evaluate.md
       - Evaluate a model on the HPC from the app: guides/evaluate-on-hpc.md

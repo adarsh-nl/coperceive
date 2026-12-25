@@ -323,6 +323,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/predictions/{run_id}/failures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Run Failures View
+         * @description ``coperceive eval failures RUN --from-scores`` with the query's flags, over the
+         *     scenes of this library: the ranking, and with ``group_by``, ``named_list`` or
+         *     ``against`` the failure groups and the named list. Scenes are opened only for
+         *     the causes pose_disagreement and timing_gap, and then only their pose and box
+         *     tables, kept per scene.
+         */
+        get: operations["run_failures_view_api_predictions__run_id__failures_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scenes/{scene_id}/payload-sizes": {
         parameters: {
             query?: never;
@@ -1186,6 +1210,263 @@ export interface components {
             records_omitted: number;
             /** Max Records */
             max_records: number;
+        };
+        /** FailingFrame */
+        FailingFrame: {
+            /** Scene Id */
+            scene_id: string;
+            /** Time Us */
+            time_us: number;
+            /** Agent Id */
+            agent_id: string;
+            /** Source */
+            source: string;
+            /** Frame Id */
+            frame_id: string;
+            /** Rank */
+            rank: number | null;
+            /** Badness */
+            badness: number;
+            /** Misses */
+            misses: number;
+            /** False Positives */
+            false_positives: number;
+            /** Pose Disagreement M */
+            pose_disagreement_m: number | null;
+            /** Timing Gap Ms */
+            timing_gap_ms: number | null;
+        };
+        /** FailureBucket */
+        FailureBucket: {
+            /** Bucket */
+            bucket: string;
+            /** Misses */
+            misses: number;
+            /** False Positives */
+            false_positives: number;
+            /** Badness */
+            badness: number;
+            /** Frames */
+            frames: number;
+            /** Frame Ids */
+            frame_ids: string[];
+        };
+        /** FailureCause */
+        FailureCause: {
+            /**
+             * Needs
+             * @enum {string}
+             */
+            needs: "stored scores" | "scene tables";
+            /** Unit */
+            unit: string | null;
+            /** Edges */
+            edges: number[] | null;
+            /** Buckets */
+            buckets: components["schemas"]["FailureBucket"][];
+        };
+        /** FailureEvidence */
+        FailureEvidence: {
+            /** Count */
+            count: number;
+            /** Object Ids */
+            object_ids: string[];
+            /** Distances M */
+            distances_m: (number | null)[];
+            /** Centre Errors M */
+            centre_errors_m: (number | null)[];
+            /** Yaw Errors Deg */
+            yaw_errors_deg: (number | null)[];
+        };
+        /** FailureFrame */
+        FailureFrame: {
+            /** Scene Id */
+            scene_id: string;
+            /** Time Us */
+            time_us: number;
+            /** Agent Id */
+            agent_id: string;
+            /** Source */
+            source: string;
+            /** Rank */
+            rank: number;
+            /** Badness */
+            badness: number;
+            /** Tags */
+            tags: string[];
+            /** Object Ids */
+            object_ids: string[];
+            /** Evidence */
+            evidence: {
+                [key: string]: components["schemas"]["FailureEvidence"];
+            };
+        };
+        /** FailureGroups */
+        FailureGroups: {
+            /** Unit */
+            unit: string;
+            /** By */
+            by: string[];
+            /** Run Perturbation */
+            run_perturbation: {
+                [key: string]: unknown;
+            } | null;
+            /** Causes */
+            causes: {
+                [key: string]: components["schemas"]["FailureCause"];
+            };
+            /** Failing Frames */
+            failing_frames: components["schemas"]["FailingFrame"][];
+        };
+        /** FailureList */
+        FailureList: {
+            /**
+             * Name
+             * @enum {string}
+             */
+            name: "tag" | "bucket" | "fusion-worse" | "run-delta";
+            /** Selector */
+            selector: string | null;
+            /** Description */
+            description: string;
+            /** Against */
+            against: string | null;
+            /** Total */
+            total: number;
+            summary: components["schemas"]["FailureListSummary"] | null;
+            /** Rows */
+            rows: components["schemas"]["FailureListRow"][];
+        };
+        /** FailureListRow */
+        FailureListRow: {
+            /** Scene Id */
+            scene_id: string;
+            /** Time Us */
+            time_us: number;
+            /** Agent Id */
+            agent_id: string;
+            /** Source */
+            source: string;
+            /** Rank */
+            rank: number;
+            /** Frame Id */
+            frame_id: string;
+            /** Value */
+            value: number;
+            /** Badness */
+            badness: number;
+            /** Reference */
+            reference: number | null;
+            /** Tags */
+            tags: string[];
+            /** Object Ids */
+            object_ids: string[];
+        };
+        /** FailureListSummary */
+        FailureListSummary: {
+            /** Compared Frames */
+            compared_frames: number;
+            /** Worse */
+            worse: number;
+            /** Better */
+            better: number;
+            /** Unchanged */
+            unchanged: number;
+            /** Outputs Only Here */
+            outputs_only_here: number;
+            /** Outputs Only In Reference */
+            outputs_only_in_reference: number;
+        };
+        /**
+         * FailureMinerView
+         * @description The document, the ``note:`` and ``warning:`` lines the command prints beside it, and
+         *     the agent the ``against`` run leaves out (see ``coperceive.evalview.run_failures``).
+         */
+        FailureMinerView: {
+            failures: components["schemas"]["FailuresDocument"];
+            /** Notes */
+            notes: string[];
+            /** Against Without Agent */
+            against_without_agent: string | null;
+        };
+        /** FailureTotals */
+        FailureTotals: {
+            /** Frames */
+            frames: number;
+            /** Failing Frames */
+            failing_frames: number;
+            /** Misses */
+            misses: number;
+            /** False Positives */
+            false_positives: number;
+            /** Badness */
+            badness: number;
+        };
+        /** FailureWeightsModel */
+        FailureWeightsModel: {
+            /** Class Weights */
+            class_weights: {
+                [key: string]: number;
+            };
+            /** Default Class Weight */
+            default_class_weight: number;
+            /** Vru Classes */
+            vru_classes: string[];
+            /** Vru Weight */
+            vru_weight: number;
+            /** Near M */
+            near_m: number;
+            /** Mid M */
+            mid_m: number;
+            /** Near Weight */
+            near_weight: number;
+            /** Mid Weight */
+            mid_weight: number;
+            /** Far Weight */
+            far_weight: number;
+            /** Unknown Distance Weight */
+            unknown_distance_weight: number;
+            /** Vru Within M */
+            vru_within_m: number;
+            /** Ghost M */
+            ghost_m: number;
+            /** Duplicate Iou */
+            duplicate_iou: number;
+            /** Loc Centre M */
+            loc_centre_m: number;
+            /** Loc Yaw Deg */
+            loc_yaw_deg: number;
+            /** Far Miss M */
+            far_miss_m: number;
+            /** Occluded Visibility Below */
+            occluded_visibility_below: number;
+        };
+        /** FailuresDocument */
+        FailuresDocument: {
+            /**
+             * Format
+             * @constant
+             */
+            format: "coperceive-failures";
+            /**
+             * Format Version
+             * @enum {integer}
+             */
+            format_version: 1 | 2;
+            /** Run Id */
+            run_id: string;
+            /** Formula */
+            formula: string;
+            weights: components["schemas"]["FailureWeightsModel"];
+            /** Latency Compared */
+            latency_compared: boolean;
+            /** Frames */
+            frames: components["schemas"]["FailureFrame"][];
+            /** Distance Source */
+            distance_source?: ("scene" | "outcomes" | "unavailable") | null;
+            totals?: components["schemas"]["FailureTotals"] | null;
+            groups?: components["schemas"]["FailureGroups"] | null;
+            list?: components["schemas"]["FailureList"] | null;
         };
         /** GeometryRecord */
         GeometryRecord: {
@@ -2306,6 +2587,48 @@ export interface operations {
                 };
                 content: {
                     "text/csv": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_failures_view_api_predictions__run_id__failures_get: {
+        parameters: {
+            query?: {
+                group_by?: string | null;
+                named_list?: string | null;
+                against?: string | null;
+                top?: number;
+                weights?: string | null;
+                latency_run?: string | null;
+                distance_bins?: string | null;
+                visibility_bins?: string | null;
+                pose_bins?: string | null;
+                timing_bins?: string | null;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureMinerView"];
                 };
             };
             /** @description Validation Error */

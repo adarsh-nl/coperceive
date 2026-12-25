@@ -29,6 +29,7 @@ from coperceive.hpc.profile import (
     ServerProfile,
 )
 from coperceive.hpc.scheduler import (
+    ArrayTaskStates,
     Discovery,
     JobRequest,
     JobState,
@@ -37,6 +38,7 @@ from coperceive.hpc.scheduler import (
     SchedulerAdapter,
     SchedulerError,
     SlurmAdapter,
+    parse_array_task_states,
     parse_scontrol_partition,
     parse_sinfo,
     quote_remote_argv,
@@ -46,6 +48,7 @@ __all__ = [
     "ArgumentKind",
     "ArgumentRole",
     "ArgumentSpec",
+    "ArrayTaskStates",
     "Discovery",
     "EnvironmentKind",
     "EnvironmentSetup",
@@ -63,6 +66,7 @@ __all__ = [
     "SchedulerKind",
     "ServerProfile",
     "SlurmAdapter",
+    "parse_array_task_states",
     "parse_scontrol_partition",
     "load_pipeline_registration",
     "parse_sinfo",

@@ -26,7 +26,7 @@ from __future__ import annotations
 import bisect
 import math
 import statistics
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
@@ -164,9 +164,17 @@ def scene_measures(scene: Scene) -> dict[tuple[str, str, int], Measure]:
 
 
 def load_measures(
-    scenes_root: Path, predictions_root: Path, run_id: str
+    scenes_root: Path,
+    predictions_root: Path,
+    run_id: str,
+    *,
+    measure: Callable[[Path], Measures] | None = None,
 ) -> dict[tuple[str, str, int], Measure]:
-    """:func:`scene_measures` of every scene ``run_id`` has evaluated. Points are never read."""
+    """:func:`scene_measures` of every scene ``run_id`` has evaluated. Points are never read.
+
+    ``measure`` gives the measures of one scene directory instead (the app keeps them per
+    scene: they do not depend on the run).
+    """
     from coperceive.evaluation.evaluate import METRICS_FILE, scene_output_dir
     from coperceive.store import read_scene
     from coperceive.viewdata import scene_directories
@@ -174,8 +182,12 @@ def load_measures(
     found: dict[tuple[str, str, int], Measure] = {}
     for scene_dir in scene_directories(scenes_root):
         directory = scene_output_dir(predictions_root, run_id, scene_dir.name)
-        if (directory / METRICS_FILE).is_file():
+        if not (directory / METRICS_FILE).is_file():
+            continue
+        if measure is None:
             found.update(scene_measures(read_scene(scene_dir, points=False)))
+        else:
+            found.update(measure(scene_dir))
     return found
 
 

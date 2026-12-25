@@ -3960,6 +3960,208 @@ def test_what_agents_send_follows_a_scene_switch_while_the_route_answers(
         page.close()
 
 
+# ---- Failures ----------------------------------------------------------------------------
+
+
+def test_a_failure_row_opens_its_frame_at_its_time_in_one_history_entry(session: _Session) -> None:
+    """The side panel's "Failures" on the evaluated run of the cooperative scene. Closed it
+    asks for nothing. Open, it asks the route for the four stored-score causes and the 20
+    worst frames, and shows one table per cause. Choosing a row whose time is not the
+    sample shown lands the viewer on that sample with the run and the row's output chosen,
+    in one history entry: Back returns to the sample before."""
+    page = session.page
+    card = page.locator(".failures-card")
+    card.scroll_into_view_if_needed()
+    run = page.locator("#prediction-run")
+    session.wait_for(lambda: run.count() == 1, "the run list")
+    assert not [url for url in session.requests if "/failures" in url], "closed: no request"
+    card.get_by_role("button", name="Show").click()
+    rows = card.locator(".failures-rows button")
+    session.wait_for(lambda: rows.count() > 0, "the failure rows")
+    asked = [url for url in session.requests if "/failures" in url]
+    assert asked == [
+        "/api/predictions/synthetic/failures?top=20&group_by=distance%2Cocclusion%2Cagents%2Cclass"
+    ], asked
+    assert card.locator(".failures-groups").count() == 4
+
+    before = session.slider("aria-valuenow")
+    status = session.status()
+    places = [
+        (
+            str(rows.nth(i).get_attribute("data-scene")),
+            int(str(rows.nth(i).get_attribute("data-time-us"))),
+            str(rows.nth(i).get_attribute("data-output")),
+        )
+        for i in range(rows.count())
+    ]
+    choice = next(i for i, place in enumerate(places) if f"at {place[1]} µs" not in status)
+    scene, time_us, output = places[choice]
+    assert scene == SCENE_FULL
+    entries = page.evaluate("window.history.length")
+    rows.nth(choice).click()
+    session.wait_status(f"{SCENE_FULL} at {time_us} µs")
+    assert "No sample" not in session.status()
+    agent_id, source = output.split("|")
+    chosen = page.locator("#prediction-output")
+    session.wait_for(
+        lambda: chosen.inner_text().strip() == f"{agent_id} · {source}", "the row's output"
+    )
+    landed = _hash(page)
+    assert f"time_us={time_us}" in landed and "predictions=synthetic" in landed, landed
+    assert f"output={agent_id}%7C{source}" in landed, landed
+    assert page.evaluate("window.history.length") == entries + 1
+    page.go_back()
+    session.wait_for(lambda: session.slider("aria-valuenow") == before, "Back to the sample before")
+
+
+def test_show_list_asks_again_after_a_failed_request(session: _Session) -> None:
+    """Show list with the request unchanged asks the route again: after a failed answer
+    the same request can be sent once more, and its answer replaces the note."""
+    page = session.page
+    card = page.locator(".failures-card")
+    card.scroll_into_view_if_needed()
+    session.wait_for(lambda: page.locator("#prediction-run").count() == 1, "the run list")
+    answered: list[str] = []
+
+    def answer(route: Route) -> None:
+        answered.append(route.request.url)
+        if len(answered) == 1:
+            route.fulfill(
+                status=503,
+                content_type="application/json",
+                body=json.dumps({"detail": "the test turned this request away"}),
+            )
+        else:
+            route.continue_()
+
+    page.route(lambda url: "/failures" in url, answer)
+    card.get_by_role("button", name="Show", exact=True).click()
+    alert = card.get_by_role("alert")
+    session.wait_for(
+        lambda: alert.count() == 1 and "the test turned this request away" in alert.inner_text(),
+        "the note of the failed request",
+    )
+    assert "Choose Show list to ask again" in alert.inner_text()
+    card.get_by_role("button", name="Show list", exact=True).click()
+    rows = card.locator(".failures-rows button")
+    session.wait_for(lambda: rows.count() > 0, "the rows of the second request")
+    assert alert.count() == 0
+    asked = [url for url in session.requests if "/failures" in url]
+    assert len(asked) == 2 and asked[0] == asked[1], asked
+
+
+SCENE_FULL_OTHER = "Town03-001"  # the full scene again under another id, without images
+FEWER_RUN = "fewer-boxes"  # both full scenes; the vehicle's single output finds nothing
+REFERENCE_RUN = "reference"  # both full scenes; every box of the synthetic run
+
+
+@pytest.fixture(scope="module")
+def failures_viewer_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """The usual roots plus a second full scene and two runs evaluated on both full scenes,
+    one worse than the other in every frame of the vehicle's single output, so a list of
+    the frames where it is worse has rows in both scenes. Its own server, so the module's
+    scenes and runs stay as the other tests expect them."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    scenes, maps, predictions = _write_roots(tmp_path_factory.mktemp("failures"))
+    other = replace(_full_scene(), scene_id=SCENE_FULL_OTHER, images=())
+    write_scene(other, scenes / SCENE_FULL_OTHER)
+    (scenes / SCENE_FULL_OTHER / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
+    meta, _ = synthetic_predictions(other)
+    boxes = [box for scene in (_full_scene(), other) for box in synthetic_predictions(scene)[1]]
+    fewer = [
+        box
+        for box in boxes
+        if not (box.agent_id == "vehicle" and box.source == "single" and box.track_id is not None)
+    ]
+    for run_id, rows in ((REFERENCE_RUN, boxes), (FEWER_RUN, fewer)):
+        write_run(predictions, run_id, replace(meta, run_id=run_id), tuple(rows))
+        report = evaluate_run(
+            scenes, predictions, run_id, DEFAULT_CONFIG, created_utc="2026-10-17T00:00:00Z"
+        )
+        assert set(report.evaluated) == {SCENE_FULL, SCENE_FULL_OTHER}, report
+    app = create_app(root=scenes, token=None, maps=maps, predictions=predictions, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-failures-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def test_a_failure_row_in_another_scene_keeps_the_list_it_was_chosen_from(
+    browser: Browser, failures_viewer_url: str
+) -> None:
+    """A list of the frames where one run is worse than another covers every scene both
+    evaluated. Choosing a row in another scene opens that scene at the row's time with both
+    runs chosen, and the section keeps its request and its rows meanwhile: the list, the
+    run compared with and the row count stay, and nothing is asked of the route again."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, failures_viewer_url)
+    try:
+        page.goto(
+            f"{failures_viewer_url}/#/viewer?scene={SCENE_FULL}&predictions={FEWER_RUN}",
+            wait_until="networkidle",
+        )
+        session.wait_status(SCENE_FULL)
+        run = page.locator("#prediction-run")
+        session.wait_for(
+            lambda: run.count() == 1 and run.inner_text().strip() == FEWER_RUN, "the run"
+        )
+        card = page.locator(".failures-card")
+        card.scroll_into_view_if_needed()
+        card.get_by_role("button", name="Show", exact=True).click()
+        rows = card.locator(".failures-rows button")
+        session.wait_for(lambda: rows.count() > 0, "the worst frames")
+
+        card.get_by_label("List", exact=True).select_option("run-delta")
+        card.get_by_label("Compared with run", exact=True).select_option(REFERENCE_RUN)
+        card.get_by_label("Rows", exact=True).fill("30")
+        card.get_by_role("button", name="Show list", exact=True).click()
+        head = card.locator(".failures-list-head").first
+        session.wait_for(
+            lambda: head.count() == 1 and "worse than run" in head.inner_text(),
+            "the two-run list",
+        )
+        asked = [url for url in session.requests if "/failures" in url]
+        assert len(asked) == 2 and f"against={REFERENCE_RUN}" in asked[1], asked
+        assert "top=30" in asked[1], asked
+        texts = [rows.nth(i).inner_text() for i in range(rows.count())]
+        scenes = [str(rows.nth(i).get_attribute("data-scene")) for i in range(rows.count())]
+        assert set(scenes) == {SCENE_FULL, SCENE_FULL_OTHER}, scenes
+
+        choice = scenes.index(SCENE_FULL_OTHER)
+        time_us = int(str(rows.nth(choice).get_attribute("data-time-us")))
+        rows.nth(choice).click()
+        session.wait_status(f"{SCENE_FULL_OTHER} at {time_us} µs")
+        session.wait_for(
+            lambda: f"/api/scenes/{SCENE_FULL_OTHER}/predictions" in session.requests,
+            "the run list of the other scene",
+        )
+        session.wait_for(lambda: run.inner_text().strip() == FEWER_RUN, "the run, kept")
+        compare = page.locator("#prediction-compare")
+        session.wait_for(
+            lambda: compare.inner_text().strip() == f"B: {REFERENCE_RUN}", "the compared run"
+        )
+        landed = _hash(page)
+        assert f"compare={REFERENCE_RUN}" in landed, landed
+        page.wait_for_timeout(500)
+        assert card.get_by_label("List", exact=True).input_value() == "run-delta"
+        assert card.get_by_label("Compared with run", exact=True).input_value() == REFERENCE_RUN
+        assert card.get_by_label("Rows", exact=True).input_value() == "30"
+        assert [rows.nth(i).inner_text() for i in range(rows.count())] == texts
+        assert [url for url in session.requests if "/failures" in url] == asked
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
 # ---- Agent disagreement ------------------------------------------------------------------
 
 SCENE_DISAGREE = "disagree-000"  # tests/disagreement_fixture.py: one record kind per sample
@@ -4544,6 +4746,407 @@ def test_plain_english_puts_the_model_query_in_the_box_and_searches_only_on_requ
     finally:
         page.close()
         model.close()
+
+
+# The dataset check in the Library (SceneCheckSection.tsx), in a page that plays the desktop
+# app: the backend's commands and its progress event are answered by the script below, and
+# the scene, the findings and the progress lines are the real CLI's for a scene on disk.
+SCENE_CHECKED = "Town05-003"  # ten samples at 10 Hz; the vehicle jumps 100 m at sample 5
+CHECK_TIMES = tuple(index * 100_000 for index in range(10))
+CHECK_STOPPED = "The check was stopped. Nothing was saved."
+SCENE_CHECK_DESKTOP_JS = r"""
+(() => {
+  const fixture = window.__SCENE_CHECK_FIXTURE__;
+  const callbacks = new Map();
+  const listeners = [];
+  const invocations = [];
+  const held = new Map();
+  let nextId = 1;
+  const emit = (event, payload) => {
+    for (const listener of listeners.slice()) {
+      const callback = callbacks.get(listener.handler);
+      if (listener.event === event && callback) callback({ event, id: listener.id, payload });
+    }
+  };
+  window.__SCENE_CHECK_TEST__ = { invocations };
+  window.__COPERCEIVE_DESKTOP__ = true;
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener: (_event, id) => {
+      const index = listeners.findIndex((listener) => listener.id === id);
+      if (index >= 0) listeners.splice(index, 1);
+    },
+  };
+  window.__TAURI_INTERNALS__ = {
+    transformCallback: (callback) => {
+      const id = nextId++;
+      callbacks.set(id, callback);
+      return id;
+    },
+    unregisterCallback: (id) => callbacks.delete(id),
+    metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+    invoke: async (cmd, args) => {
+      invocations.push({ cmd, args: args ?? null });
+      if (cmd === "plugin:event|listen") {
+        const id = nextId++;
+        listeners.push({ id, event: args.event, handler: args.handler });
+        return id;
+      }
+      if (cmd === "plugin:app|version") return "0.2.0";
+      if (cmd === "get_persistent_state") {
+        return {
+          library_root: fixture.libraryRoot,
+          welcome_card_dismissed: true,
+          auto_download_updates: false,
+          theme_override: fixture.theme,
+        };
+      }
+      if (cmd === "get_storage_info") {
+        return {
+          library_root: fixture.libraryRoot,
+          is_configured: true,
+          volume_name: "Test",
+          total_bytes: 50000000000,
+          free_bytes: 25000000000,
+          used_bytes: 1000000,
+          scene_count: 1,
+        };
+      }
+      if (cmd === "get_library_scenes") return [fixture.scene];
+      // Lists the other screens read when the app starts: empty, as in test_desktop_a11y.py.
+      if (["list_server_profiles", "dataset_catalog", "list_run_history"].includes(cmd)) return [];
+      if (cmd === "list_pipeline_options") return [];
+      if (cmd === "list_carla_maps") return { maps: [], root: fixture.libraryRoot };
+      if (cmd === "library_scene_search" && args.request === "state") {
+        // The search box asks for the index state: the served page's own answer.
+        return await (await fetch(`${fixture.origin}/api/scene-search/index`)).json();
+      }
+      if (cmd === "read_scene_check") return fixture.kept;
+      if (cmd === "check_scene") {
+        const requestId = args.requestId;
+        const holding = fixture.holdAfter !== null;
+        const lines = holding ? fixture.lines.slice(0, fixture.holdAfter) : fixture.lines;
+        for (const line of lines) {
+          // One line at a time, as the app forwards them.
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          emit("scene-check-progress", { ...line, requestId, kind: "scene-check", elapsedMs: 0 });
+        }
+        if (holding) {
+          return await new Promise((_resolve, reject) => held.set(requestId, reject));
+        }
+        fixture.kept = {
+          schema: "coperceive-scene-check-1",
+          scene_path: args.scenePath,
+          manifest_mtime_ms: 1,
+          valid: fixture.valid,
+          document: fixture.document,
+        };
+        return fixture.kept;
+      }
+      if (cmd === "cancel_cluster_command") {
+        const reject = held.get(args.requestId);
+        held.delete(args.requestId);
+        if (reject) reject(fixture.stopped);
+        return null;
+      }
+      if (cmd === "save_scene_check_report") {
+        const folder = fixture.saveFolder;
+        return {
+          folder,
+          json: `${folder}/coperceive-validate.json`,
+          markdown: `${folder}/coperceive-validate.md`,
+        };
+      }
+      if (cmd === "start_local") {
+        return {
+          origin: fixture.origin,
+          token: "",
+          server_version: "0.2.0",
+          data_root: args.dataRoot,
+          target_type: "local",
+        };
+      }
+      return null;
+    },
+  };
+})();
+"""
+
+
+def _check_scene() -> Scene:
+    """A vehicle that stands still for five samples and then is 100 m further on."""
+    poses = tuple(
+        StampedPose(time_us, SE3.identity().translation(0.0 if index < 5 else 100.0, 0.0, 0.0))
+        for index, time_us in enumerate(CHECK_TIMES)
+    )
+    box = SE3.identity()
+    annotations = tuple(
+        Annotation("vehicle", time_us, "1", "car", (8.0, 0.0, 0.8), (4.0, 2.0, 1.6), box, 1.0)
+        for time_us in CHECK_TIMES
+    )
+    return Scene(
+        schema_version=SCHEMA_VERSION,
+        scene_id=SCENE_CHECKED,
+        world_frame="ENU",
+        clock=Clock("us", "scene check fixture, 10 Hz"),
+        agents=(Agent("vehicle", AgentType.VEHICLE, poses),),
+        sensors=(),
+        annotations=annotations,
+        objects=(),
+    )
+
+
+class _CheckedScene:
+    """The served scene, and what the real CLI printed for it."""
+
+    def __init__(self, url: str, folder: Path, lines: list[dict[str, Any]]) -> None:
+        self.url = url
+        self.folder = folder
+        # Every progress line the app forwards: not `written` (its paths are gone when the
+        # app's check returns) nor `result` (the check's return value), and no heartbeat.
+        self.lines = [
+            line
+            for line in lines
+            if line["event"] not in {"written", "result", "loading", "working"}
+        ]
+        self.document: dict[str, Any] = lines[-1]["document"]
+
+
+@pytest.fixture(scope="module")
+def checked_scene(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_CheckedScene]:
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    base = tmp_path_factory.mktemp("check")
+    scenes = base / "scenes"
+    folder = scenes / SCENE_CHECKED
+    write_scene(_check_scene(), folder)
+    (folder / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
+    # The command the app runs, with its reports written outside the scene.
+    printed = io.StringIO()
+    outputs = ["--json", str(base / "report.json"), "--markdown", str(base / "report.md")]
+    with contextlib.redirect_stdout(printed):
+        main(["validate", str(folder), "--progress-json", *outputs])
+    lines = [json.loads(line) for line in printed.getvalue().splitlines()]
+    assert lines[-1]["event"] == "result", lines[-1]
+    app = create_app(root=scenes, token=None, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-check-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield _CheckedScene(f"http://127.0.0.1:{port}", folder, lines)
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def _open_checking_library(
+    browser: Browser,
+    checked: _CheckedScene,
+    theme: Literal["dark", "light"],
+    hold_after: int | None,
+    save_folder: Path,
+) -> _Session:
+    """The desktop Library on the checked scene, its kept check not there yet."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900}, color_scheme=theme)
+    fixture = {
+        "libraryRoot": str(checked.folder.parent),
+        "theme": theme,
+        "origin": checked.url,
+        "scene": {
+            "scene_id": SCENE_CHECKED,
+            "path": str(checked.folder),
+            "dataset": "synthetic",
+            "size_bytes": 1000000,
+            "agent_count": 1,
+            "has_images": "none",
+            "has_map": False,
+            "is_complete": True,
+            "is_valid": None,
+            "has_thumbnail": False,
+        },
+        "kept": None,
+        "lines": checked.lines,
+        "holdAfter": hold_after,
+        "document": checked.document,
+        "valid": checked.document["summary"]["hard_failure_count"] == 0,
+        "stopped": CHECK_STOPPED,
+        "saveFolder": str(save_folder),
+    }
+    # One script: the order in which separate init scripts run is not defined.
+    page.add_init_script(
+        f"window.__SCENE_CHECK_FIXTURE__ = {json.dumps(fixture)};\n{SCENE_CHECK_DESKTOP_JS}"
+    )
+    session = _Session(page, checked.url)
+    page.goto(f"{checked.url}/#/connect", wait_until="networkidle")
+    try:
+        page.locator(".c-scene-check").get_by_text("No kept result for the scene").wait_for(
+            timeout=10000
+        )
+    except PlaywrightError as error:
+        seen = page.evaluate(
+            """() => ({
+                hash: location.hash,
+                mock: Boolean(window.__SCENE_CHECK_TEST__),
+                calls: (window.__SCENE_CHECK_TEST__?.invocations ?? []).map((call) => call.cmd),
+                body: document.body.innerText.slice(0, 1500),
+            })"""
+        )
+        raise AssertionError(
+            f"no dataset check section: {error}; page errors {session.errors}; page {seen}"
+        ) from error
+    return session
+
+
+def _invocations(page: Page, command: str) -> list[dict[str, Any]]:
+    calls = cast(list[dict[str, Any]], page.evaluate("window.__SCENE_CHECK_TEST__.invocations"))
+    return [call["args"] for call in calls if call["cmd"] == command]
+
+
+def _serious_axe(page: Page, selector: str) -> list[object]:
+    axe_file = (
+        Path(__file__).resolve().parents[1] / "web" / "node_modules" / "axe-core" / "axe.min.js"
+    )
+    if not axe_file.is_file():
+        _unavailable(f"no axe-core at {axe_file}: run npm ci in web/")
+    page.evaluate(axe_file.read_text(encoding="utf-8"))
+    results = cast(
+        dict[str, list[dict[str, object]]],
+        page.evaluate(
+            f"""axe.run(document.querySelector({json.dumps(selector)}), {{
+                runOnly: {{type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']}}
+            }})"""
+        ),
+    )
+    return [
+        item
+        for item in results.get("violations", [])
+        if item.get("impact") in ("serious", "critical")
+    ]
+
+
+def test_checking_a_scene_shows_the_clis_findings_by_check_saves_and_goes_to_a_warning(
+    browser: Browser, checked_scene: _CheckedScene, tmp_path: Path
+) -> None:
+    """Check this scene by keyboard, in the dark theme: the result view lists exactly the
+    findings of the CLI's document under its checks, the Library's flag follows, Save report
+    asks the app for the files, and Go to opens the viewer at the warning's sample."""
+    reports = tmp_path / "reports"
+    session = _open_checking_library(browser, checked_scene, "dark", None, reports)
+    page = session.page
+    section = page.locator(".c-scene-check")
+    try:
+        save = section.get_by_role("button", name="Save report…")
+        assert save.is_disabled(), "nothing to save before a check"
+        check = section.get_by_role("button", name="Check this scene")
+        check.focus()
+        page.keyboard.press("Enter")
+        findings = checked_scene.document["findings"]
+        pose = [row for row in findings if row["check"] == "pose"]
+        assert pose and len(pose) == len(findings), "the jump gives pose warnings only"
+        heading = section.locator(".c-scene-check-heading")
+        heading.first.wait_for(timeout=10000)
+        assert [heading.nth(i).inner_text() for i in range(heading.count())] == [
+            f"Pose sanity · {len(pose)}"
+        ]
+        # The listing is the CLI's document: its messages in its order, each with its level.
+        messages = section.locator(".c-scene-check-message")
+        assert [messages.nth(i).inner_text() for i in range(messages.count())] == [
+            row["message"] for row in findings
+        ]
+        levels = section.locator(".c-scene-check-level")
+        assert {levels.nth(i).inner_text() for i in range(levels.count())} == {"Warning"}
+        quiet = section.locator(".c-scene-check-quiet").inner_text()
+        assert quiet == (
+            "No findings from Time sync and gaps, Cross-agent sync, Altitude, "
+            "Cross-agent boxes, Coverage."
+        )
+        status = section.locator(".c-scene-check-status").inner_text()
+        assert status == f"{len(pose)} warnings.", status
+        # The app was listening before it asked for the check, and asked for this scene.
+        calls = cast(list[dict[str, Any]], page.evaluate("window.__SCENE_CHECK_TEST__.invocations"))
+        listens = [i for i, call in enumerate(calls) if call["cmd"] == "plugin:event|listen"]
+        progress = [i for i in listens if calls[i]["args"]["event"] == "scene-check-progress"]
+        asking = [i for i, call in enumerate(calls) if call["cmd"] == "check_scene"]
+        assert progress and asking and progress[0] < asking[0], (progress, asking)
+        (asked,) = _invocations(page, "check_scene")
+        assert asked["scenePath"] == str(checked_scene.folder)
+        assert isinstance(asked["requestId"], str) and asked["requestId"]
+        page.locator(".library-badge", has_text="Valid ✓").wait_for(timeout=5000)
+
+        # Save report names only the scene: the folder comes from the app's own dialog.
+        save.focus()
+        page.keyboard.press("Enter")
+        section.get_by_text(
+            f"Saved coperceive-validate.json and coperceive-validate.md in {reports}."
+        ).wait_for(timeout=5000)
+        assert _invocations(page, "save_scene_check_report") == [
+            {"scenePath": str(checked_scene.folder)}
+        ]
+
+        serious = _serious_axe(page, ".c-scene-check")
+        assert serious == [], f"dataset check axe violations in the dark theme: {serious}"
+
+        # Go to the first listed warning: the viewer opens at its sample.
+        time_us = int(pose[0]["time_us"])
+        go = section.locator(".c-scene-check-goto").first
+        assert go.inner_text() == f"Go to {time_us / 1_000_000:.1f} s"
+        go.focus()
+        page.keyboard.press("Enter")
+        session.wait_for(
+            lambda: len(_invocations(page, "start_local")) == 1, "the viewer to be started"
+        )
+        (started,) = _invocations(page, "start_local")
+        assert started["dataRoot"] == str(checked_scene.folder)
+        assert started["viewQuery"] == f"time_us={time_us}"
+        session.wait_status(f"{SCENE_CHECKED} at {time_us} µs")
+        assert session.slider("aria-valuenow") == CHECK_TIMES.index(time_us)
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_cancel_stops_a_running_check_and_keeps_nothing(
+    browser: Browser, checked_scene: _CheckedScene, tmp_path: Path
+) -> None:
+    """In the light theme: a check that is stopped at its third check is gone, the keyboard
+    stays on the button, which turns back into Check this scene, and there is nothing to
+    save."""
+    # Every line up to the one that starts the third of the six checks.
+    third = next(
+        index
+        for index, line in enumerate(checked_scene.lines)
+        if line["event"] == "check" and line["index"] == 3
+    )
+    session = _open_checking_library(browser, checked_scene, "light", third + 1, tmp_path)
+    page = session.page
+    section = page.locator(".c-scene-check")
+    try:
+        button = section.get_by_role("button", name="Check this scene")
+        button.focus()
+        page.keyboard.press("Enter")
+        section.get_by_text("Checking 3 of 6 checks…").wait_for(timeout=10000)
+        focused = cast(str, page.evaluate("document.activeElement.textContent"))
+        assert focused == "Cancel", "the keyboard stays on the button that turned into Cancel"
+        assert section.get_by_role("button", name="Save report…").is_disabled()
+        page.keyboard.press("Enter")
+        section.get_by_text(CHECK_STOPPED).wait_for(timeout=5000)
+        (asked,) = _invocations(page, "check_scene")
+        assert _invocations(page, "cancel_cluster_command") == [{"requestId": asked["requestId"]}]
+        assert section.get_by_role("alert").count() == 0, "a stop the user asked for is no error"
+        assert section.locator(".c-scene-check-group").count() == 0
+        status = section.locator(".c-scene-check-status").inner_text()
+        assert status.startswith("No kept result for the scene as it is now"), status
+        assert section.get_by_role("button", name="Save report…").is_disabled()
+        focused = cast(str, page.evaluate("document.activeElement.textContent"))
+        assert focused == "Check this scene"
+        serious = _serious_axe(page, ".c-scene-check")
+        assert serious == [], f"dataset check axe violations in the light theme: {serious}"
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
 
 
 LINK_PREFIX = "coperceive://open?"

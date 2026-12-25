@@ -11,6 +11,7 @@ that the layouts match what a real ROS 2 system records.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
@@ -20,6 +21,7 @@ import struct
 import subprocess
 import sys
 from contextlib import closing
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -40,8 +42,10 @@ from coperceive.ros2.convert import (
     MAX_POINT_STEP,
     ConvertError,
     Unconvertible,
+    Window,
     convert,
     format_report,
+    image_png,
     points_from_cloud,
     pose_from_ros,
     stamp_us,
@@ -49,12 +53,16 @@ from coperceive.ros2.convert import (
 from coperceive.se3 import SE3
 from coperceive.store import read_scene
 from coperceive.validate import validate_root
+from coperceive.viewdata import image_path
+from PIL import Image
 
 from tests.ros2_recording import (
+    IMAGE,
     ODOMETRY,
     POINT_CLOUD2,
     POSE_STAMPED,
     Writer,
+    image_writer,
     odometry,
     point_cloud2_writer,
     pose_stamped,
@@ -123,6 +131,11 @@ def _config() -> dict[str, Any]:
             },
         ],
     }
+
+
+def _frames(topic: str, tolerance_ms: float, max_pose_gap_ms: float) -> dict[str, Any]:
+    frames = {"topic": topic, "tolerance_ms": tolerance_ms, "max_pose_gap_ms": max_pose_gap_ms}
+    return {"frames": frames}
 
 
 def _standard_rows() -> list[Row]:
@@ -262,7 +275,8 @@ def _valid_messages() -> list[tuple[str, Writer]]:
     odom.doubles([0.5] * 85)
     data = b"".join(struct.pack("<4f", *point) for point in POINTS)
     cloud = point_cloud2_writer(1, 2, "lidar", data, width=3)
-    return [(POSE_STAMPED, pose), (ODOMETRY, odom), (POINT_CLOUD2, cloud)]
+    picture = image_writer(1, 2, "camera", bytes(range(18)), width=2, height=3, little=False)
+    return [(POSE_STAMPED, pose), (ODOMETRY, odom), (POINT_CLOUD2, cloud), (IMAGE, picture)]
 
 
 @pytest.mark.parametrize(("type_name", "writer"), _valid_messages())
@@ -572,7 +586,7 @@ def test_random_field_tables_are_converted_or_refused_and_nothing_else() -> None
 
 def test_a_configuration_is_read_into_its_parts() -> None:
     raw = _config()
-    raw["time"] = {"stamp": "header_or_receive"}
+    raw["time"] = {**_frames("/car2/points", 20, 150.5), "stamp": "header_or_receive"}
     raw["agents"].append(
         {
             "id": "rsu-1",
@@ -587,6 +601,9 @@ def test_a_configuration_is_read_into_its_parts() -> None:
     config = parse_config(raw)
     assert config.world_frame == "map"
     assert config.stamp == "header_or_receive"
+    assert config.frames is not None
+    assert (config.frames.topic, config.frames.tolerance_us) == ("/car2/points", 20_000)
+    assert config.frames.max_pose_gap_us == 150_500
     car1, car2, rsu = config.agents
     assert (car1.agent_id, car1.agent_type, car1.pose) == ("car1", AgentType.VEHICLE, "/car1/odom")
     assert car1.point_clouds[0].body_from_sensor == SE3(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.8)
@@ -596,7 +613,7 @@ def test_a_configuration_is_read_into_its_parts() -> None:
     assert [entry.topic for entry in rsu.point_clouds] == ["/rsu/points"]
     assert isinstance(rsu.pose, SE3)
     assert rsu.pose.almost_equal(SE3(S, 0.0, 0.0, S, 5.0, 6.0, 7.0), abs_tol=1e-12)
-    assert parse_config(_config()).stamp == "header"
+    assert parse_config(_config()).stamp == "header" and parse_config(_config()).frames is None
 
 
 def _changed(path: tuple[str | int, ...], value: object) -> dict[str, Any]:
@@ -615,6 +632,15 @@ def _changed(path: tuple[str | int, ...], value: object) -> dict[str, Any]:
 _CLOUD = ("agents", 0, "point_clouds", 0)
 _FIXED: dict[str, Any] = {"translation": [5, 6, 7], "rotation_xyzw": [0, 0, 0, 1]}
 _RSU_ALONE = {"id": "rsu", "type": "infrastructure", "pose": {"fixed": _FIXED, "frame": "world"}}
+_FRAMES: dict[str, Any] = {"topic": "/car1/points", "tolerance_ms": 20, "max_pose_gap_ms": 100}
+_CAMERA: dict[str, Any] = {
+    "topic": "/car1/camera",
+    "sensor": "front",
+    "frame": "optical",
+    "body_from_sensor": _FIXED,
+}
+_CAM = ("agents", 0, "cameras")
+_CAMERA_ONLY_TOPIC = {"topic": "/car1/camera"}
 
 
 @pytest.mark.parametrize(
@@ -659,6 +685,18 @@ _RSU_ALONE = {"id": "rsu", "type": "infrastructure", "pose": {"fixed": _FIXED, "
         ((*_CLOUD, "body_from_sensor", "translation"), [0, True, 2], "must be a number"),
         (("agents", 0, "point_clouds"), "/car1/points", "point_clouds must be a list"),
         (("time",), {"stamp": "bag"}, "time.stamp must be one of: header, header_or_receive"),
+        (("time",), {"frames": {**_FRAMES, "rate_hz": 10}}, "time.frames has the unknown key"),
+        (("time",), {"frames": {**_FRAMES, "topic": "/car1/odom"}}, "not one of the point cloud"),
+        (("time",), {"frames": {**_FRAMES, "tolerance_ms": -1}}, "tolerance_ms must be a number"),
+        (("time",), {"frames": {"topic": "/car1/points"}}, "needs the key tolerance_ms"),
+        (_CAM, [{**_CAMERA, "intrinsics": 1}], r"cameras\[0\] has the unknown key"),
+        (_CAM, [{**_CAMERA, "frame": "body"}], r"cameras\[0\].frame must be one of: optical, link"),
+        (_CAM, [_CAMERA_ONLY_TOPIC], r"cameras\[0\] needs the key sensor"),
+        (_CAM, [{**_CAMERA, "sensor": "lidar"}], "the sensor id lidar is used twice"),
+        (_CAM, [{**_CAMERA, "topic": "/car1/points"}], "'/car1/points' is already used"),
+        (_CAM, [{**_CAMERA, "topic": "camera"}], "must be a full topic name"),
+        (_CAM, {"front": _CAMERA}, "cameras must be a list"),
+        (_CAM, [_CAMERA, {**_CAMERA, "topic": "/c2", "sensor": "Front"}], "car1/front and car1/F"),
     ],
 )
 def test_the_configuration_validator_names_the_key(
@@ -1119,7 +1157,7 @@ def test_a_recording_becomes_a_scene_that_reads_back_and_validates(tmp_path: Pat
     assert (report.poses, report.sweeps, report.points, report.unposed) == (10, 10, 25, 0)
     assert report.unread == {
         "type 'tf2_msgs/msg/TFMessage' (type not read by this converter)": 1,
-        "type 'sensor_msgs/msg/Image' (type not read by this converter)": 1,
+        "type 'sensor_msgs/msg/Image' (not in the configuration)": 1,
         "type 'nav_msgs/msg/Odometry' (not in the configuration)": 1,
     }
     assert report.unread_messages == report.unread  # one message on each of the three
@@ -1159,6 +1197,67 @@ def test_each_message_keeps_its_own_time_and_unposed_sweeps_are_counted(tmp_path
     _balanced(report)
 
 
+def test_time_frames_put_poses_and_sweeps_on_one_topics_stamps(tmp_path: Path) -> None:
+    raw = _config()
+    raw["time"] = _frames("/car1/points", 20, 150)
+    folder, config, out = _run(tmp_path, _own_stamp_rows(), raw)
+    report = convert(folder, config, out)
+    scene = read_scene(out)
+    car1 = scene.agent("car1").poses
+    assert [pose.time_us for pose in car1] == [_us(50), _us(150), _us(250)]  # 350: after the last
+    half_turn = SE3.from_rpy_deg(0.0, 0.0, 45.0).translation(0.5, 0.0, 0.0)
+    assert car1[0].world_from_body.almost_equal(half_turn, abs_tol=1e-12)  # the format's slerp
+    assert car1[1].world_from_body.almost_equal(SE3(S, 0.0, 0.0, S, 1.5, 0.0, 0.0), abs_tol=1e-12)
+    car2 = scene.agent("car2").poses
+    assert [pose.time_us for pose in car2] == [_us(50)]  # 150 and 250 lie in the wide gap
+    assert car2[0].world_from_body.almost_equal(SE3(1.0, 0.0, 0.0, 0.0, 10.0, 0.5, 0.0))
+    moved = sorted(cloud.time_us for cloud in scene.point_clouds if cloud.agent_id == "car2")
+    assert moved == [_us(50), _us(250)]  # 60 -> 50; 245 and 255 -> 250, the earlier one kept
+    assert report.topics["/car2/points"].skipped == {
+        "no time step within time.frames.tolerance_ms": 1,
+        "another message of this topic is at, or nearer to, the same time step": 1,
+    }
+    gap_note = "time steps without a pose (outside the recorded poses, or in too wide a gap)"
+    written = "poses written at the time steps (recorded, or interpolated between two recorded)"
+    assert report.topics["/car1/odom"].notes == {written: 3, gap_note: 1}
+    assert report.topics["/car2/pose"].notes == {written: 1, gap_note: 3}
+    assert (report.poses, report.sweeps, report.unposed) == (4, 6, 2)
+    text = format_report(report)  # "converted" counts recorded poses; the scene holds 3 and 1
+    assert "pose /car1/odom (nav_msgs/msg/Odometry): read 4, converted 4, skipped 0" in text
+    assert f"  {written}: 3" in text and f"  {written}: 1" in text
+    assert "no pose, and the viewer shows a sweep only where it has one. See the counts" in text
+    assert "sweeps and images moved to the nearest stamp of /car1/points" in scene.clock.scale_note
+    _balanced(report)
+
+
+def test_the_nearest_step_and_the_tolerance_hold_at_their_exact_values(tmp_path: Path) -> None:
+    rows = [_odom(ms, (float(ms), 0.0, 0.0)) for ms in (0, 100, 200)]
+    rows += [_cloud("/car1/points", ms) for ms in (0, 100, 200)]
+    rows += [_cloud("/car2/points", ms, POINTS[:1]) for ms in (50, 119, 121, 180)]
+    rows += [_pose2(ms, (10.0, 0.0, 0.0)) for ms in (0, 200)]
+    raw = _config()
+    raw["time"] = _frames("/car1/points", 20, 200)
+    folder, config, out = _run(tmp_path, rows, raw)
+    report = convert(folder, config, out)
+    scene = read_scene(out)
+    car2 = sorted(cloud.time_us for cloud in scene.point_clouds if cloud.agent_id == "car2")
+    assert car2 == [_us(100), _us(200)]  # 119 -> 100 (121 is outside), 180 -> 200 (exactly 20)
+    assert report.topics["/car2/points"].skipped == {
+        "no time step within time.frames.tolerance_ms": 2  # 50 is 50 from both; 121 is 21 off
+    }
+    poses = scene.agent("car2").poses  # a gap of exactly max_pose_gap_ms is interpolated
+    assert [pose.time_us for pose in poses] == [_us(0), _us(100), _us(200)]
+    assert poses[1].world_from_body.almost_equal(SE3(1.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0))
+    raw["time"] = _frames("/car1/points", 20, 199.999)
+    convert(folder, parse_config(raw), tmp_path / "narrower")
+    narrower = read_scene(tmp_path / "narrower").agent("car2").poses
+    assert [pose.time_us for pose in narrower] == [_us(0), _us(200)]
+    raw["time"] = _frames("/car1/points", 50, 200)  # 50 is as near to 0 as to 100: the earlier
+    convert(folder, parse_config(raw), tmp_path / "wider")
+    wider = read_scene(tmp_path / "wider").point_clouds
+    assert sorted(c.time_us for c in wider if c.agent_id == "car2") == [_us(0), _us(100), _us(200)]
+
+
 def test_an_agent_with_a_fixed_pose_gets_it_at_its_own_sweep_times(tmp_path: Path) -> None:
     raw = _config()
     raw["agents"][1] = {
@@ -1182,6 +1281,19 @@ def test_an_agent_with_a_fixed_pose_gets_it_at_its_own_sweep_times(tmp_path: Pat
     want = SE3(S, 0.0, 0.0, S, 5.0, 6.0, 7.0)
     assert all(pose.world_from_body.almost_equal(want, abs_tol=1e-12) for pose in rsu.poses)
     assert report.unposed == 0
+    raw["time"] = _frames("/car1/points", 10, 100)
+    report = convert(folder, parse_config(raw), tmp_path / "framed")
+    assert read_scene(tmp_path / "framed").scene_id == "framed"
+    framed = read_scene(tmp_path / "framed").agent("rsu-1")
+    assert [pose.time_us for pose in framed.poses] == [_us(0), _us(100), _us(200)]
+    skipped = report.topics["/rsu/points"].skipped
+    assert skipped == {"no time step within time.frames.tolerance_ms": 1}
+    alone = _config()  # with time.frames, a fixed pose needs no sensor of its own
+    alone["agents"][1] = {**raw["agents"][1], "point_clouds": []}
+    alone["time"] = _frames("/car1/points", 10, 100)
+    convert(folder, parse_config(alone), tmp_path / "alone")
+    rsu = read_scene(tmp_path / "alone").agent("rsu-1")
+    assert [pose.time_us for pose in rsu.poses] == [_us(0), _us(100), _us(200)]
 
 
 def test_what_cannot_be_converted_is_counted_with_its_reason(
@@ -1336,6 +1448,12 @@ def test_a_failed_conversion_leaves_no_folder_behind(
     assert "No pose was converted" in str(none.value)
     assert "skipped 3: frame_id is not the world_frame of the configuration" in str(none.value)
     assert "not decoded: encapsulation 0x0009 is not plain CDR" in str(none.value)
+    framed = _config()
+    framed["time"] = _frames("/car2/points", 1, 100)
+    with pytest.raises(ConvertError) as no_steps:
+        convert(folder, parse_config(framed), tmp_path / "scene")
+    assert "No message of time.frames.topic /car2/points was converted" in str(no_steps.value)
+    assert "not decoded: encapsulation 0x0009 is not plain CDR" in str(no_steps.value)
     assert sorted(path.name for path in tmp_path.iterdir()) == ["recording"]
     deep = tmp_path / "new" / "library" / "scene"  # neither parent exists
     with pytest.raises(ConvertError, match="No pose was converted"):
@@ -1423,6 +1541,336 @@ def test_the_guides_example_configuration_is_valid() -> None:
     assert [agent.agent_id for agent in config.agents] == ["car1", "rsu1"]
     assert isinstance(config.agents[1].pose, SE3) and config.stamp == "header"
     assert [entry.topic for entry in config.agents[1].point_clouds] == ["/rsu1/points"]
+    assert config.frames is not None and config.frames.topic == "/car1/points"
+    assert (config.frames.tolerance_us, config.frames.max_pose_gap_us) == (50_000, 200_000)
+    front = config.agents[0].cameras[0]
+    assert (front.topic, front.sensor_id) == ("/car1/camera/image_raw", "front")
+    assert _near(front.body_from_sensor.apply((0.0, 0.0, 1.0)), (2.5, 0.0, 1.5))  # depth: ahead
+
+
+# --- camera images -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("little", [True, False])
+def test_an_image_decodes_field_by_field(little: bool) -> None:
+    writer = image_writer(
+        7,
+        8,
+        "camera_optical",
+        bytes(range(30)),
+        width=2,
+        height=3,
+        encoding="bgr8",
+        step=10,
+        is_bigendian=True,
+        little=little,
+    )
+    message = cdr.decode(IMAGE, writer.done())
+    assert isinstance(message, cdr.ImageMessage)
+    assert message.header == cdr.Header(7, 8, "camera_optical")
+    assert (message.height, message.width, message.encoding) == (3, 2, "bgr8")
+    assert (message.is_bigendian, message.step, message.data) == (True, 10, bytes(range(30)))
+
+
+def _picture(
+    encoding: str, data: bytes, *, width: int = 2, height: int = 2, **more: Any
+) -> cdr.ImageMessage:
+    writer = image_writer(
+        1, 2, "camera", data, width=width, height=height, encoding=encoding, **more
+    )
+    message = cdr.decode(IMAGE, writer.done())
+    assert isinstance(message, cdr.ImageMessage)
+    return message
+
+
+def _pixels(png: bytes) -> tuple[str, list[Any]]:
+    with Image.open(io.BytesIO(png), formats=["PNG"]) as opened:
+        width, height = opened.size
+        return opened.mode, [opened.getpixel((x, y)) for y in range(height) for x in range(width)]
+
+
+RGB: list[tuple[int, ...]] = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (10, 20, 30)]  # row by row
+
+
+def _flat(pixels: list[tuple[int, ...]]) -> bytes:
+    return bytes(value for pixel in pixels for value in pixel)
+
+
+@pytest.mark.parametrize(
+    ("encoding", "data", "options", "mode", "want"),
+    [
+        ("rgb8", _flat(RGB), {}, "RGB", RGB),
+        ("bgr8", _flat([pixel[::-1] for pixel in RGB]), {}, "RGB", RGB),
+        ("rgba8", _flat([(*pixel, 128) for pixel in RGB]), {}, "RGBA", None),
+        ("bgra8", _flat([(*pixel[::-1], 128) for pixel in RGB]), {}, "RGBA", None),
+        ("mono8", bytes([0, 1, 254, 255]), {}, "L", [0, 1, 254, 255]),
+        ("mono16", struct.pack("<4H", 1, 256, 4660, 65535), {}, None, [1, 256, 4660, 65535]),
+        ("mono16", struct.pack(">4H", 1, 256, 4660, 65535), {"is_bigendian": True}, None, None),
+    ],
+)
+def test_each_read_encoding_becomes_the_same_pixels_in_a_png(
+    encoding: str, data: bytes, options: dict[str, Any], mode: str | None, want: list[Any] | None
+) -> None:
+    png, width, height = image_png(_picture(encoding, data, **options))
+    assert (width, height) == (2, 2) and png.startswith(b"\x89PNG\r\n\x1a\n")
+    got_mode, pixels = _pixels(png)
+    if mode is not None:
+        assert got_mode == mode
+    if want is None:  # the alpha cases and big-endian mono16 compare with their twins
+        want = [(*pixel, 128) for pixel in RGB] if mode == "RGBA" else [1, 256, 4660, 65535]
+    assert pixels == want
+
+
+def test_padding_after_each_row_is_left_out() -> None:
+    rows = bytes([1, 2, 3, 4, 5, 6, 99, 99]) + bytes([7, 8, 9, 10, 11, 12, 99, 99])
+    png, _, _ = image_png(_picture("rgb8", rows, step=8))
+    assert _pixels(png) == ("RGB", [(1, 2, 3), (4, 5, 6), (7, 8, 9), (10, 11, 12)])
+
+
+@pytest.mark.parametrize(
+    ("encoding", "data", "options", "reason"),
+    [
+        ("bayer_rggb8", bytes(4), {}, "encoding 'bayer_rggb8' is not read (only rgb8, bgr8,"),
+        ("yuv422", bytes(8), {}, "encoding 'yuv422' is not read"),
+        ("8UC3", bytes(12), {}, "encoding '8UC3' is not read"),
+        ("\x1b[31m" + "x" * 50, bytes(4), {}, "encoding '\\x1b[31m" + "x" * 27 + "' is not"),
+        ("mono8", b"", {"width": 0, "step": 0}, "the image has no pixels"),
+        ("mono8", b"", {"height": 0, "step": 2}, "the image has no pixels"),
+        ("mono8", bytes(16_385), {"width": 16_385, "height": 1}, "larger than the limit (16384"),
+        ("mono8", bytes(16_385), {"width": 1, "height": 16_385}, "larger than the limit"),
+        ("rgb8", bytes(10), {"step": 5}, "step is less than width times the bytes of one pixel"),
+        ("rgb8", bytes(11), {"step": 6}, "height times step is not the size of data"),
+        ("rgb8", bytes(13), {"step": 6}, "height times step is not the size of data"),
+        ("mono16", bytes(6), {"step": 3}, "step is less than width times the bytes of one pixel"),
+    ],
+)
+def test_an_image_that_does_not_fit_is_refused_with_its_reason(
+    encoding: str, data: bytes, options: dict[str, Any], reason: str
+) -> None:
+    with pytest.raises(Unconvertible) as refused:
+        image_png(_picture(encoding, data, **options))
+    assert reason in str(refused.value)
+
+
+def test_the_image_limits_hold_at_their_exact_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert image_png(_picture("mono8", bytes(16_384), width=16_384, height=1))[1:] == (16_384, 1)
+    monkeypatch.setattr("coperceive.ros2.convert.MAX_IMAGE_PIXELS", 6)
+    assert image_png(_picture("mono8", bytes(6), width=3, height=2))[1:] == (3, 2)
+    with pytest.raises(Unconvertible, match="larger than the limit"):
+        image_png(_picture("mono8", bytes(7), width=7, height=1))
+
+
+def _camera_rows(times: tuple[int, ...], size: tuple[int, int] = (2, 2)) -> list[Row]:
+    width, height = size
+    rows: list[Row] = []
+    for ms in times:
+        data = bytes([ms % 256, 0, 255 - ms % 256]) * (width * height)
+        picture = image_writer(*_stamp(ms), "camera_optical", data, width=width, height=height)
+        rows.append(("/car1/camera", IMAGE, _receive(ms), picture.done()))
+    return rows
+
+
+def _camera_config(frame: str = "optical") -> dict[str, Any]:
+    raw = _config()
+    mount = {"translation": [1.0, 0.0, 1.5], "rotation_xyzw": [0.0, 0.0, 0.0, 1.0]}
+    camera = {"topic": "/car1/camera", "sensor": "front", "frame": frame, "body_from_sensor": mount}
+    raw["agents"][0]["cameras"] = [camera]
+    return raw
+
+
+def test_camera_images_become_png_files_beside_the_scene(tmp_path: Path) -> None:
+    rows = [row for row in _standard_rows() if row[0] != "/car1/image"]
+    rows += _camera_rows((0, 100, 200, 300))
+    rows += _camera_rows((400,), (3, 1))  # another size: the sensor then has none
+    rows += _camera_rows((450,))  # car1 has no pose at 450 ms
+    bad = image_writer(*_stamp(500), "camera_optical", bytes(4), width=2, height=2, step=6)
+    rows.append(("/car1/camera", IMAGE, _receive(500), bad.done()))  # rgb8 needs 12 bytes
+    folder, config, out = _run(tmp_path, rows, _camera_config())
+    before = _digest(folder)
+    report = convert(folder, config, out)
+    assert _digest(folder) == before
+    scene = read_scene(out)
+    front = scene.sensor("car1", "front")
+    assert front.modality is Modality.CAMERA
+    assert (front.image_width_px, front.image_height_px, front.fx) == (None, None, None)
+    assert front.body_from_sensor == SE3(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.5)  # optical: as given
+    times = [_us(ms) for ms in (0, 100, 200, 300, 400, 450)]
+    assert [image.time_us for image in scene.images] == times
+    for image in scene.images:
+        assert image.path == f"images/car1/front/{image.time_us}.png"
+        assert image_path(scene, image.time_us, "car1", "front") == image.path
+        mode, pixels = _pixels((out / image.path).read_bytes())
+        ms = (image.time_us - _us(0)) // 1000
+        assert mode == "RGB" and set(pixels) == {(ms % 256, 0, 255 - ms % 256)}
+    row = report.topics["/car1/camera"]
+    assert (row.role, row.read, row.converted) == ("camera", 7, 6)
+    assert row.skipped == {"height times step is not the size of data": 1}
+    assert row.frame_ids == {"camera_optical"}
+    assert (report.images, report.unposed_images) == (6, 1)
+    text = format_report(report)
+    assert "camera /car1/camera (sensor_msgs/msg/Image): read 7, converted 6, skipped 1" in text
+    assert "scene yard-run: poses 10, point sweeps 10, points 25, camera images 6" in text
+    assert "warning: 1 camera images are at a time where their agent has no pose" in text
+    _balanced(report)
+    aggregate: Any = validate_root(out)["aggregate"]
+    assert (aggregate["scenes_read"], aggregate["hard_failure_count"]) == (1, 0)
+    same = tmp_path / "same-size"
+    kept = [entry for entry in rows if entry[2] < _receive(400)]
+    convert(write_bag(tmp_path / "second", kept), config, same)
+    sized = read_scene(same).sensor("car1", "front")
+    assert (sized.image_width_px, sized.image_height_px) == (2, 2)
+
+
+def test_camera_folders_that_differ_only_in_case_are_refused() -> None:
+    raw = _camera_config()
+    raw["agents"][1]["id"] = "CAR1"
+    raw["agents"][1]["cameras"] = [{**raw["agents"][0]["cameras"][0], "topic": "/car2/camera"}]
+    with pytest.raises(ConfigError, match="the cameras car1/front and CAR1/front"):
+        parse_config(raw)
+
+
+def test_a_camera_link_frame_is_turned_into_the_optical_frame() -> None:
+    link = parse_config(_camera_config("link")).agents[0].cameras[0].body_from_sensor
+    assert _near(link.apply((0.0, 0.0, 1.0)), (2.0, 0.0, 1.5))  # depth: ahead of the car
+    assert _near(link.apply((1.0, 0.0, 0.0)), (1.0, -1.0, 1.5))  # image right: to the right
+    assert _near(link.apply((0.0, 1.0, 0.0)), (1.0, 0.0, 0.5))  # image down: down
+    optical = parse_config(_camera_config()).agents[0].cameras[0].body_from_sensor
+    assert _near(optical.apply((0.0, 0.0, 1.0)), (1.0, 0.0, 2.5))
+
+
+def test_a_fixed_pose_agent_with_a_camera_only_and_images_on_time_steps(tmp_path: Path) -> None:
+    raw = _camera_config()
+    raw["agents"][0]["pose"] = {"fixed": _FIXED, "frame": "world"}
+    raw["agents"][0]["point_clouds"] = []
+    del raw["agents"][1]
+    rows = _camera_rows((0, 130))
+    folder, config, out = _run(tmp_path, rows, raw)
+    convert(folder, config, out)
+    assert read_scene(out).pose_times("car1") == (_us(0), _us(130))
+    framed = _camera_config()
+    framed["time"] = _frames("/car1/points", 20, 200)
+    rows = [_odom(ms, (0.0, 0.0, 0.0)) for ms in (0, 200)] + [_pose2(0, (1.0, 0.0, 0.0))]
+    rows += [_cloud("/car1/points", ms) for ms in (0, 100, 200)] + [_cloud("/car2/points", 0)]
+    rows += _camera_rows((5, 15, 50, 210))
+    folder = write_bag(tmp_path / "framed-recording", rows)
+    report = convert(folder, parse_config(framed), tmp_path / "framed")
+    scene = read_scene(tmp_path / "framed")
+    assert [image.time_us for image in scene.images] == [_us(0), _us(200)]  # 5 and 210 moved
+    mode, pixels = _pixels((tmp_path / "framed" / scene.images[0].path).read_bytes())
+    assert (mode, set(pixels)) == ("RGB", {(5, 0, 250)})  # the nearer of 5 and 15 was kept
+    assert report.topics["/car1/camera"].skipped == {
+        "another message of this topic is at, or nearer to, the same time step": 1,
+        "no time step within time.frames.tolerance_ms": 1,
+    }
+    assert "sweeps and images moved to the nearest stamp" in scene.clock.scale_note
+    _balanced(report)
+
+
+def test_camera_images_have_their_own_memory_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = [row for row in _standard_rows() if row[0] != "/car1/image"] + _camera_rows((0,))
+    folder, config, out = _run(tmp_path, rows, _camera_config())
+    one = len(image_png(_picture("rgb8", bytes([0, 0, 255]) * 4))[0])  # the PNG of _camera_rows
+    monkeypatch.setattr("coperceive.ros2.convert.MAX_SCENE_IMAGE_BYTES", one - 1)
+    with pytest.raises(ConvertError, match="camera images of this recording need more than"):
+        convert(folder, config, out)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["recording"]
+    monkeypatch.setattr("coperceive.ros2.convert.MAX_SCENE_IMAGE_BYTES", one + 1000)
+    assert convert(folder, config, out).images == 1
+
+
+# --- time window ---------------------------------------------------------------------
+
+
+def _window_rows() -> list[Row]:
+    rows = [row for row in _standard_rows() if row[2] >= _receive(0)]  # the first is _receive(0)
+    damaged = ("/car1/odom", ODOMETRY, _receive(450), b"\x00\x09\x00\x00")  # outside 0.1-0.3 s
+    other = ("/car3/odom", ODOMETRY, _receive(450), odometry(0, 0, "map", (0.0, 0.0, 0.0)))
+    return [*rows, damaged, other]
+
+
+def test_a_time_window_reads_only_the_messages_received_in_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder, config, out = _run(tmp_path, _window_rows())
+    statements: list[str] = []
+
+    def traced(file: Path) -> sqlite3.Connection:
+        connection = connect(file)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr("coperceive.ros2.bag.connect", traced)
+    report = convert(folder, config, out, Window(Decimal("0.1"), Decimal("0.3")))
+    scene = read_scene(out)
+    assert scene.pose_times("car1") == (_us(100), _us(200))  # 300 ms is the end: not included
+    assert sorted({cloud.time_us for cloud in scene.point_clouds}) == [_us(100), _us(200)]
+    assert [(row.read, row.converted) for row in report.topics.values()] == [(2, 2)] * 4
+    assert report.topics["/car1/odom"].skipped == {}  # the damaged one is outside: not read
+    assert report.unread == {"type 'nav_msgs/msg/Odometry' (not in the configuration)": 1}
+    assert report.unread_messages == {"type 'nav_msgs/msg/Odometry' (not in the configuration)": 0}
+    fetching = [text for text in statements if "CASE WHEN typeof(data)" in text]
+    assert len(fetching) == 1 and "timestamp >= " in fetching[0] and "timestamp < " in fetching[0]
+    window = (
+        "time window: only messages received from 0.1 s after the recording's first message "
+        f"(receive time {_receive(0)} ns) up to 0.3 s after it are read"
+    )
+    assert window in format_report(report)
+    report = convert(folder, config, tmp_path / "open-end", Window(Decimal("0.35")))
+    assert read_scene(tmp_path / "open-end").pose_times("car1") == (_us(400),)
+    assert report.topics["/car1/odom"].skipped == {
+        "not decoded: encapsulation 0x0009 is not plain CDR (0x0000 big-endian, 0x0001 little)": 1
+    }
+    assert "up to the end of the file are read" in format_report(report)
+
+
+def test_a_window_without_a_pose_and_a_damaged_time_in_it_are_refused(tmp_path: Path) -> None:
+    folder, config, out = _run(tmp_path, _window_rows())
+    with pytest.raises(ConvertError) as empty:
+        convert(folder, config, out, Window(Decimal(5), Decimal(6)))
+    assert "No pose was converted" in str(empty.value) and "time window: only" in str(empty.value)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["recording"]
+    _drop(
+        folder,
+        "INSERT INTO messages(topic_id, timestamp, data) "
+        "SELECT id, 'soon', x'00010000' FROM topics WHERE name = '/car1/odom';",
+    )
+    with pytest.raises(BagError, match="a row of the messages table has no integer topic or time"):
+        convert(folder, config, out, Window(Decimal(0), Decimal("0.2")))
+    real = "SELECT id, -1.5, x'00010000' FROM topics WHERE name = '/car1/odom';"
+    _drop(folder, f"INSERT INTO messages(topic_id, timestamp, data) {real}")  # the first time
+    with pytest.raises(BagError, match="has no integer topic or time"):
+        open_bag(folder).first_receive_ns()
+    late = [(topic, kind, 2**63 - 10, data) for topic, kind, _, data in _window_rows()]
+    with pytest.raises(ConvertError, match="ends after the latest receive time a recording"):
+        convert(write_bag(tmp_path / "late", late), config, out, Window(end_s=Decimal(10)))
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "match"),
+    [
+        (Decimal(2), Decimal(1), r"--end \(1 s\) is not later than --start \(2 s\)"),
+        (Decimal(2), Decimal(2), "is not later than --start"),
+        (Decimal(-1), None, "A time window bound of -1 s is not from 0 to 1000000000 s"),
+        (Decimal(0), Decimal("NaN"), "A time window bound of NaN s"),
+        (Decimal("Infinity"), None, "A time window bound of Infinity s"),
+        (Decimal(0), Decimal("1000000000.1"), "is not from 0 to 1000000000 s"),
+        (Decimal("0.5"), Decimal("0.5000000001"), r"later than --start \(0.5 s\), to the nano"),
+        (Decimal("1e1"), Decimal(2), r"--end \(2 s\) is not later than --start \(10 s\)"),
+    ],
+)
+def test_a_window_is_checked_before_anything_is_read(
+    start: Decimal, end: Decimal | None, match: str
+) -> None:
+    with pytest.raises(ConvertError, match=match):
+        Window(start, end)
+
+
+def test_the_window_bounds_are_exact_nanoseconds() -> None:
+    assert Window(Decimal("0.000000001"), Decimal("1.5")).bounds_ns(10) == (11, 1_500_000_010)
+    assert Window(Decimal(10**9)).bounds_ns(0) == (10**18, None)
 
 
 # --- the command ---------------------------------------------------------------------
@@ -1500,3 +1948,29 @@ def test_a_conversion_imports_nothing_of_ros(tmp_path: Path) -> None:
     ros = ("rclpy", "rosbag2_py", "rosidl_runtime_py", "rosidl_parser", "rosbags", "mcap")
     assert not {name for name in loaded if name.split(".")[0] in ros}
     assert (tmp_path / "s" / "manifest.json").is_file()
+
+
+def test_the_command_reads_a_time_window_and_refuses_a_bad_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = write_bag(tmp_path / "recording", _window_rows())
+    config = tmp_path / "topics.yaml"
+    config.write_text(yaml.safe_dump(_config()), encoding="utf-8")
+    command = ["ros2", "convert", str(folder), "--config", str(config), "--out"]
+    main([*command, str(tmp_path / "part"), "--start", "0.1", "--end", "0.3"])
+    assert "time window: only messages received from 0.1 s" in capsys.readouterr().out
+    assert read_scene(tmp_path / "part").pose_times("car1") == (_us(100), _us(200))
+    main([*command, str(tmp_path / "tail"), "--start", "0.35"])
+    assert read_scene(tmp_path / "tail").pose_times("car1") == (_us(400),)
+    main([*command, str(tmp_path / "head"), "--end", "0.1"])
+    assert read_scene(tmp_path / "head").pose_times("car1") == (_us(0),)
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as wrong:
+        main([*command, str(tmp_path / "x"), "--start", "3", "--end", "2"])
+    assert wrong.value.code == 1
+    assert "--end (2 s) is not later than --start (3 s)" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as typed:
+        main([*command, str(tmp_path / "x"), "--start", "soon"])
+    assert typed.value.code == 2
+    assert "'soon' is not a number of seconds" in capsys.readouterr().err
+    assert not (tmp_path / "x").exists()

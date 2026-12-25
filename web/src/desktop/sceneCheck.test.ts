@@ -15,7 +15,9 @@ import {
   checkScene,
   onSceneCheckProgress,
   readSceneCheck,
+  saveSceneCheckReport,
   sceneCheckProgressText,
+  type SavedSceneReport,
   type SceneCheck,
   type SceneCheckProgress,
 } from "./local.ts";
@@ -133,6 +135,39 @@ test("readSceneCheck returns the kept check, or null when the backend has none",
   assert.strictEqual(calls.length, 2);
 });
 
+test("saveSceneCheckReport names only the scene: the app asks for the folder itself", async () => {
+  const saved: SavedSceneReport = {
+    folder: "/home/user/reports",
+    json: "/home/user/reports/coperceive-validate.json",
+    markdown: "/home/user/reports/coperceive-validate.md",
+  };
+  const answers: Array<SavedSceneReport | null> = [saved, null];
+  const results: Array<SavedSceneReport | null> = [];
+  const calls = await inDesktopApp(
+    () => answers.shift(),
+    async () => {
+      results.push(await saveSceneCheckReport(SCENE));
+      // The dialog was closed without a choice.
+      results.push(await saveSceneCheckReport(SCENE));
+    },
+  );
+  assert.deepStrictEqual(results, [saved, null]);
+  assert.deepStrictEqual(calls, [
+    { cmd: "save_scene_check_report", args: { scenePath: SCENE } },
+    { cmd: "save_scene_check_report", args: { scenePath: SCENE } },
+  ]);
+});
+
+test("a refused save rejects with the app's words", async () => {
+  const refused = "/data/scenes/demo-junction is this scene's folder or inside it, so nothing was saved: the app does not write into the scene it checked. Choose a folder outside the scene.";
+  await inDesktopApp(
+    () => Promise.reject(refused),
+    async () => {
+      await assert.rejects(saveSceneCheckReport(SCENE), (reason: unknown) => reason === refused);
+    },
+  );
+});
+
 test("outside the desktop app a check says so, and there is nothing to read or cancel", async () => {
   const globals = globalThis as unknown as { window?: unknown };
   const previous = globals.window;
@@ -144,6 +179,7 @@ test("outside the desktop app a check says so, and there is nothing to read or c
   });
   try {
     await assert.rejects(checkScene(SCENE), /only available in the desktop app/);
+    await assert.rejects(saveSceneCheckReport(SCENE), /only available in the desktop app/);
     assert.strictEqual(await readSceneCheck(SCENE), null);
     await cancelSceneCheck("request-3");
   } finally {

@@ -20,6 +20,7 @@ import yaml
 POSE_STAMPED = "geometry_msgs/msg/PoseStamped"
 ODOMETRY = "nav_msgs/msg/Odometry"
 POINT_CLOUD2 = "sensor_msgs/msg/PointCloud2"
+IMAGE = "sensor_msgs/msg/Image"
 IDENTITY_XYZW = (0.0, 0.0, 0.0, 1.0)
 # (name, offset, datatype, count) rows of a PointCloud2 field table; 7 is FLOAT32.
 XYZI_FIELDS = (("x", 0, 7, 1), ("y", 4, 7, 1), ("z", 8, 7, 1), ("intensity", 12, 7, 1))
@@ -148,6 +149,31 @@ def xyzi_cloud(
     data = b"".join(struct.pack("<4f", *point) for point in points)
     writer = point_cloud2_writer(sec, nanosec, frame_id, data, width=len(points), little=little)
     return writer.done()
+
+
+def image_writer(
+    sec: int,
+    nanosec: int,
+    frame_id: str,
+    data: bytes,
+    *,
+    width: int,
+    height: int,
+    encoding: str = "rgb8",
+    step: int | None = None,
+    is_bigendian: bool = False,
+    little: bool = True,
+) -> Writer:
+    """A sensor_msgs/msg/Image; ``step`` defaults to the bytes of one row of ``data``."""
+    writer = Writer(little)
+    writer.header(sec, nanosec, frame_id)
+    writer.put("I", height)
+    writer.put("I", width)
+    writer.string(encoding)
+    writer.put("B", int(is_bigendian))
+    writer.put("I", len(data) // max(height, 1) if step is None else step)
+    writer.octets(data)
+    return writer
 
 
 def write_bag(
