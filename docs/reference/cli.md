@@ -2162,10 +2162,10 @@ options:
 
 ```text
 usage: coperceive dataset [-h]
-       {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,download} ...
+       {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,app,download} ...
 
 positional arguments:
-  {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,download}
+  {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,app,download}
     catalog             Print dataset catalog as JSON.
     dry-run             Dry run dataset preset download.
     prepare             Prepare selected scenes into the cluster cache (CPU-only).
@@ -2177,6 +2177,8 @@ positional arguments:
     index               List every scene of a raw cluster dataset (metadata only).
     stats               Write the statistics of a folder of prepared scenes as JSON.
     diff                Compare statistics documents: tables and bin-by-bin differences.
+    app                 Print one answer for the dataset report of the app's Library as JSON (for
+                        the desktop app). To compare yourself, use `dataset diff`.
     download            Download and convert dataset preset.
 
 options:
@@ -2337,6 +2339,26 @@ options:
   -h, --help  show this help message and exit
   --html FILE  Write the HTML report to FILE.
   --json FILE  Write the comparison as JSON to FILE.
+```
+
+## `coperceive dataset app`
+
+```text
+usage: coperceive dataset app [-h] [--folder FOLDER] ROOT REQUEST
+
+list: the statistics documents of ROOT and of each folder directly in it, with their labels and
+totals, or what is wrong with them. report: the HTML report of the documents of the --folder names
+given, in that order (the first is the reference): the page `dataset diff --html` writes for them,
+or the reason there is none. Reads only the documents; writes nothing.
+
+positional arguments:
+  ROOT             The library folder.
+  REQUEST          list or report.
+
+options:
+  -h, --help  show this help message and exit
+  --folder FOLDER  A folder directly in ROOT that holds a statistics document, or . for ROOT
+                   itself, as `list` names it. Give it once per document of a report.
 ```
 
 ## `coperceive dataset download`

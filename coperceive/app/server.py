@@ -29,6 +29,11 @@ from starlette.datastructures import Headers
 
 from coperceive.app import bundle_jobs
 from coperceive.app.box_comparison_models import BoxComparison
+from coperceive.app.dataset_report_models import (
+    DatasetReport,
+    DatasetReportRequest,
+    DatasetStatsList,
+)
 from coperceive.app.failure_models import FailureMinerView
 from coperceive.app.jobs import (
     CSRF_HEADER,
@@ -43,6 +48,8 @@ from coperceive.app.lease import ViewerLease
 from coperceive.app.lease import renews as lease_renews
 from coperceive.app.payload_models import PayloadSizes
 from coperceive.camera_images import served_candidates
+from coperceive.dataset_stats.app import answer as dataset_report_answer
+from coperceive.dataset_stats.spec import DatasetStatsError
 from coperceive.disagreement import DisagreementError, DisagreementThresholds, SceneView
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.commands import FailuresRequest, failure_weights
@@ -1369,6 +1376,18 @@ def create_app(
 
         return translation(body.sentence, body.endpoint, body.model).to_json()
 
+    @app.get("/api/dataset-stats", response_model=DatasetStatsList)
+    def dataset_stats_list() -> dict[str, object]:
+        """The statistics documents of the served folder and of each folder directly in it:
+        what ``coperceive dataset app ROOT list`` prints. Changes nothing."""
+        return _dataset_report(app, "list", [])
+
+    @app.post("/api/dataset-stats/report", response_model=DatasetReport)
+    def dataset_stats_report(body: DatasetReportRequest) -> dict[str, object]:
+        """The report of the chosen documents, or why there is none: what ``coperceive
+        dataset app ROOT report --folder=...`` prints. Reads the documents only."""
+        return _dataset_report(app, "report", body.folders)
+
     @app.get("/api/files")
     def files(path: str) -> FileResponse:
         try:
@@ -1755,6 +1774,23 @@ def _scene_search(app: FastAPI, request: str, query: str = "") -> dict[str, obje
     if lock.locked() and isinstance(index, dict):
         body["index"] = {**index, "state": "building"}
     return body
+
+
+def _dataset_report(app: FastAPI, request: str, folders: list[str]) -> dict[str, object]:
+    """One answer of ``coperceive.dataset_stats.app`` about the served folder."""
+    if app.state.remote is not None or app.state.bundle_info is not None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "The dataset report reads statistics documents in a folder on this computer. "
+                "A cluster dataset viewed over SSH and an opened result bundle have none; run "
+                "`coperceive dataset stats` where the scenes are and open that folder."
+            ),
+        )
+    try:
+        return dataset_report_answer(app.state.root, request, folders)
+    except DatasetStatsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _payload_dirs(app: FastAPI, scene_id: str) -> tuple[Path, Path]:

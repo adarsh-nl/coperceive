@@ -38,6 +38,19 @@ Memory grows with the number of boxes and poses, because every measured value is
 
 Neither document holds a path, a user name or a host name, and neither does the report. They do hold scene ids, class names and the folder names of scenes that could not be read. Check the dataset's licence before you publish a document or a report made from it.
 
+## In the app
+
+The Library has a **Compare datasets** section under the list of scenes. It reads the statistics that `coperceive dataset stats` wrote; it does not compute them. So run step 1 first, on each dataset folder in your library folder (the Library keeps one folder per dataset), or on the library folder itself.
+
+1. Choose **Show** next to Compare datasets. The section lists every statistics document it finds: the one in the library folder itself, and the one in each folder directly in it, at `.coperceive-index/dataset-stats.json`. Each row names its folder, its label and what it counts. A document that cannot be used, for example one from an older version of coperceive, is listed with what is wrong and cannot be ticked.
+2. Tick two or more. The first one you tick is the reference: its row says **Reference**, and the others say where they come in the comparison. To choose another reference, untick it and tick it again later.
+3. Choose **Show report**. The report is the page that `coperceive dataset diff --html` writes for the same documents in the same order, shown inside the app. It sits in a frame that may not run anything, send a form or open a link in the app, and the app cannot reach into it; the page itself has no script and loads nothing. A link under "Where they differ most" scrolls the frame to its section. If the documents cannot be compared, for example because they were computed with other timing limits, the section says why instead.
+4. Choose **Export report…** to save that page as an HTML file. The desktop app asks where; a browser saves it as `dataset-comparison.html`. The file is the same, byte for byte, as the one `dataset diff --html` writes.
+
+Changing what is ticked takes the report away, so what is shown always matches the ticks. **Look again** reads the list again after you have written new statistics. The exported file follows your system's light or dark setting. Inside the app, the report may follow the app's theme or your system's setting, depending on the platform.
+
+The desktop app runs `coperceive dataset app` on the library folder to answer the section; a page served by `coperceive serve` asks that server instead (`GET /api/dataset-stats` and `POST /api/dataset-stats/report`). Both give the same answer. Neither reads a scene or writes anything. A cluster dataset viewed over SSH, or an opened result bundle, has no statistics here: run `dataset stats` where the scenes are.
+
 ## What is counted
 
 A **sample** is one distinct pose time of a scene. **Agents** are counted once per scene. **Boxes** are counted per agent, so an object that two agents have a box for counts twice. The document says this itself, under `definitions`, so a person you send it to does not need this page.
