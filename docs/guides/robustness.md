@@ -58,6 +58,15 @@ A perturbation changes the frames a model is sent. A model that reads the raw fi
 
 [Perturbations](../spec/perturbations.md#models-and-faults) has the rule.
 
+## Preview a fault before you run it
+
+The app's server answers what a fault spec does to one sample of a scene without running a model: which agents are left out, delayed or lost, the pose each one sends next to its recorded pose, and where each sweep lands under the sent pose. The viewer has no panel for it in this version: call the two routes directly. They are described under [Fault preview](../viewer.md#fault-preview):
+
+- `POST /api/scenes/{scene_id}/fault-preview` with the frame time and the same spec text as `--perturb`. Name a model (`plugin`, `model`) to get that model's ego.
+- `GET /api/fault-studio/models` says, model by model, whether a fault can be applied and where a faulted run runs. The OpenCOOD models say "Runs as a cluster job"; the Griffin models say "Faults cannot be applied to this model", with the reason above.
+
+The preview is computed at once and needs no model. In this version the fault studio recomputes detections under a fault only through a cluster job (`recompute: cluster_job`), whatever the model's `gpu` says; `coperceive model run --perturb` still runs wherever the model's plugin runs.
+
 ## More detail
 
 - [Robustness sweeps](../robustness.md)

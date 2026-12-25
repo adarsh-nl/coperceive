@@ -35,6 +35,7 @@ from coperceive.app.dataset_report_models import (
     DatasetStatsList,
 )
 from coperceive.app.failure_models import FailureMinerView
+from coperceive.app.fault_preview_models import FaultModels, FaultPreview, FaultPreviewRequest
 from coperceive.app.jobs import (
     CSRF_HEADER,
     JobsDatabaseError,
@@ -66,6 +67,9 @@ from coperceive.evalview import (
 from coperceive.hdmap.store import HdMap, find_map, load_map, scene_map_name
 from coperceive.images import open_image
 from coperceive.model import PointCloud, Scene
+from coperceive.models.faults import fault_models, installed_manifest
+from coperceive.models.registry import RegistryError
+from coperceive.models.spec import ModelSpecError
 from coperceive.paper_export import (
     PaperExportError,
     PaperFrame,
@@ -89,6 +93,8 @@ from coperceive.remote_view.client import StreamRefused, StreamUnavailable
 from coperceive.remote_view.scenes import RemoteScenes
 from coperceive.remote_view.stats import DEFAULT_CAPACITY, SampleStats
 from coperceive.rerun_export import RerunUnavailable, export_rerun
+from coperceive.robustness.preview import PreviewError, Sweeps, choose_ego, fault_preview
+from coperceive.robustness.spec import PerturbationError, load_perturbation
 from coperceive.search.service import answer as scene_search_answer
 from coperceive.seen_by import adapter_name, seen_by_for_scene
 from coperceive.sequence_export import (
@@ -1046,6 +1052,37 @@ def create_app(
         except PayloadError as exc:
             raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
+    @app.get("/api/fault-studio/models", response_model=FaultModels)
+    def fault_studio_models() -> dict[str, object]:
+        """Every installed model plugin with each model's answer to "can a fault be applied
+        to it, and where does a faulted run of it run", read from the manifests
+        (``inputs.frame_inputs``, ``inputs.ego``, ``resources.gpu``). Runs nothing."""
+        return fault_models()
+
+    @app.post("/api/scenes/{scene_id}/fault-preview", response_model=FaultPreview)
+    def scene_fault_preview(scene_id: str, body: FaultPreviewRequest) -> dict[str, object]:
+        """What a fault spec does to each agent at one sample of a scene, with no model run:
+        the decisions of the fault application (left out, delayed, packet lost, sent), the
+        recorded and sent poses, and for each sensor where its data lies and where the sent
+        pose puts it. The spec is read by the spec's own loader and echoed as its canonical
+        text. A scene folder, or a table in it, that is a link is refused."""
+        scene, sweeps = _preview_scene(app, scene_id)
+        try:
+            spec = load_perturbation(body.spec)
+            manifest = None
+            if body.plugin is not None:
+                manifest = installed_manifest(body.plugin)
+            ego = choose_ego(
+                scene, manifest=manifest, model_key=body.model, ego_agent=body.ego_agent
+            )
+            return fault_preview(scene, body.time_us, spec, ego, sweeps)
+        except (PerturbationError, PreviewError, RegistryError, ModelSpecError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RecursionError as exc:
+            raise HTTPException(status_code=400, detail=_NESTED_SPEC) from exc
+        except OverflowError as exc:  # the spec loader cannot turn the number into a float
+            raise HTTPException(status_code=400, detail=_HUGE_SPEC) from exc
+
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon() -> FileResponse:
         svg = static_dir / "favicon.svg"
@@ -1791,6 +1828,59 @@ def _dataset_report(app: FastAPI, request: str, folders: list[str]) -> dict[str,
         return dataset_report_answer(app.state.root, request, folders)
     except DatasetStatsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+_NESTED_SPEC = (
+    "The fault spec is nested too deeply to read. Write it as one JSON object whose agents "
+    "block holds one object per agent, as in the perturbation spec."
+)
+_HUGE_SPEC = (
+    "The fault spec holds a number too large to use (beyond the range of floating-point "
+    "numbers). Use smaller values."
+)
+
+# The files of a scene folder the fault preview reads, by suffix (manifest.json and the other
+# JSON files, the parquet tables, points.bin): none of them may be a link.
+_PREVIEW_TABLE_SUFFIXES = (".json", ".parquet", ".bin")
+
+
+def _preview_scene(app: FastAPI, scene_id: str) -> tuple[Scene, Sweeps]:
+    """The scene of a fault preview and the point count of each of its recorded sweeps.
+
+    A local scene is one of the served folder's own: the scene folder, and the files of it
+    the preview reads, must not be links (a link is refused even when it points inside the
+    served folder). A cluster scene viewed over SSH is read from its mirror, and its sweeps
+    from the stream's point index.
+    """
+    remote = app.state.remote
+    if remote is not None:
+        scene = _cached_scene(app, scene_id)
+        index = _remote_call(lambda: remote.sweeps(scene_id))
+        return scene, {key: sweep.count for key, sweep in index.items()}
+    root: Path = app.state.root
+    directory = _scene_dir(root, scene_id)
+    named = root / scene_id
+    try:
+        linked = directory != root and named.is_symlink()
+        if not linked:
+            linked = any(
+                child.is_symlink() and child.suffix in _PREVIEW_TABLE_SUFFIXES
+                for child in directory.iterdir()
+            )
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail="bad scene id") from exc
+    if linked:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"scene {scene_id!r} is reached through a link, or a table in it is a link. "
+                "The fault preview reads only scene folders that lie in the served folder "
+                "itself: replace the link with the folder or file, or serve the folder it "
+                "points to."
+            ),
+        )
+    scene, _local = _view_scene(app, scene_id)
+    return scene, {(c.agent_id, c.sensor_id, c.time_us): c.count for c in scene.point_clouds}
 
 
 def _payload_dirs(app: FastAPI, scene_id: str) -> tuple[Path, Path]:
