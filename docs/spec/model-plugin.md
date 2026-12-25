@@ -211,7 +211,7 @@ The file is the checkpoint the worker hashes: `hello.environment.checkpoint_path
 
 ### Training
 
-Optional. A plugin that can train declares it in a top-level `train` block. `coperceive model train` then starts the block's command as a child process. The training process does not speak the frame protocol of §Protocol: it gets arguments, writes files into the run folder, and its output is its own log. A run is limited in epochs (`--epochs`); a limit in training steps is not part of this version.
+Optional. A plugin that can train declares it in a top-level `train` block. `coperceive model train` then starts the block's command as a child process, and `coperceive model checkpoints` lists what it wrote. The training process does not speak the frame protocol of §Protocol: it gets arguments, writes files into the run folder, and its output is its own log. A run is limited in epochs (`--epochs`); a limit in training steps is not part of this version.
 
 | Key | Type | Required | Default | Meaning |
 | --- | --- | --- | --- | --- |
@@ -219,7 +219,21 @@ Optional. A plugin that can train declares it in a top-level `train` block. `cop
 | `needs` | list str | no | `[]` | Which of `config`, `train_root`, `validate_root` the entry needs. A named one must be given on the command line; one that is not named is refused when given. |
 | `overrides` | list str | no | `[]` | Top-level sections of the training config that a run may change with `--override`. Names are `[A-Za-z0-9_]+`. |
 | `resources` | map | yes | | `gpu` (bool, required), `cpus` (int, default 1), `memory_gb` (int, default 2): what the Slurm job asks for. The model's `resources.slurm_constraint` applies to the training job too. |
-| `writes` | map | yes | | `checkpoints`: the file name of a checkpoint with `{epoch}` once, for example `net_epoch{epoch}.pth`, of `[A-Za-z0-9_.-]` characters. Checkpoints are plain files directly inside the run folder, each written after that epoch. |
+| `writes` | map | yes | | `checkpoints` and `curve`, below. |
+
+`writes`:
+
+| Key | Type | Required | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `checkpoints` | str | yes | | The file name of a checkpoint with `{epoch}` once, for example `net_epoch{epoch}.pth`, of `[A-Za-z0-9_.-]` characters: plain files directly inside the run folder, each written after that epoch. |
+| `curve.train_line` | str | yes | | A regular expression (Python `re`, searched in each log line) for a training step, with the named groups `epoch` and `iteration` and, optionally, `of` (steps per epoch), each matching digits. Steps count from 1 within an epoch: a line whose step is 0 gives no point. |
+| `curve.term` | str | yes | | A regular expression with the groups `name` and `value`, searched repeatedly in the rest of a step line: one named value per match. |
+| `curve.validation_line` | str | no | null | A regular expression for a validated epoch, with the groups `epoch` and `value`. Without it the curve has no validation points and no checkpoint is called best. |
+| `curve.validation_metric` | str | no | `loss` | `[a-z0-9_]+`. The name under which the validation value is written. |
+| `curve.better` | str | no | `lower` | `lower` or `higher`: which validation value is better. |
+| `curve.epoch_base` | int | no | `1` | `0` or `1`: what the log counts its first epoch as. The [curve file](training-curve.md) always counts from 1. |
+
+A log line is the text between two line ends or carriage returns; a line over 8 KiB is skipped. The expressions are compiled when the manifest is read; one that does not compile or lacks a group is a manifest error.
 
 The parent appends these arguments to `command`, in this order, each value as one argv element (paths are absolute):
 
@@ -249,6 +263,13 @@ train:
   resources: {gpu: true, cpus: 8, memory_gb: 32}
   writes:
     checkpoints: "net_epoch{epoch}.pth"
+    curve:
+      train_line: '\[epoch (?P<epoch>[0-9]+)\]\[(?P<iteration>[0-9]+)/(?P<of>[0-9]+)\]'
+      term: '\|\| (?P<name>[A-Za-z][A-Za-z0-9 _]{0,40}): (?P<value>[-+0-9.eE]+|nan|inf)'
+      validation_line: 'At epoch (?P<epoch>[0-9]+), the validation loss is (?P<value>\S+)'
+      validation_metric: loss
+      better: lower
+      epoch_base: 0
 ```
 
 ## Protocol
@@ -446,6 +467,7 @@ coperceive model train <plugin> --out RUNS --run-id ID [--manifest FILE] [--mode
     [--config FILE] [--train-root DIR] [--validate-root DIR] [--epochs N] [--seed N]
     [--override KEY=VALUE ...] [--option k=v ...] [--resume-from CHECKPOINT]
     [--slurm --slurm-time HH:MM:SS [--stage-data] [--submit]]
+coperceive model checkpoints <plugin> --out RUNS --run-id ID [--manifest FILE] [--json]
 coperceive model cache prune --out ROOT [--run-id ID] [--plugin NAME] [--model NAME]
 coperceive serve ... --model <plugin> [--model-name NAME] [--manifest FILE] [--eval-config FILE]
 ```
@@ -456,7 +478,7 @@ coperceive serve ... --model <plugin> [--model-name NAME] [--manifest FILE] [--e
 
 `inspect` prints the validated manifest as YAML plus the resolved interpreter path, or the reason it cannot be resolved. `run` prints one line per scene (`scene <id>: <frames> frames, <hits> cached, <boxes> boxes`), then `wrote <out>/<run_id>` and `scenes N frames M cached C boxes B`. `--slurm` prints the sbatch path and its text; `--submit` runs `sbatch` and prints the job id. `--model` is required when the plugin has more than one model, unless one of them is keyed `default`, which is then chosen (the convention of ADR 0011 decision 1; the maintainer, 2026-10-18). For a model with `depends_on`, the dependency model is run first, as a run of its own named `<run_id>-<model>` (its own boxes and provenance) in the same work directory, and its artefacts stay under `<work_dir>/artifacts/<model>/<name>/` unless `--artifacts DIR` names an earlier run or `--no-auto-dependencies` turns the missing artefact into an error. A resumed run whose stored `provenance.manifest_sha256` differs from the current manifest is refused without `--force`. The dependency is resolved only when the run needs a child: a run served entirely from the cache runs no dependency. A path reaches the child only through `configure.artifacts` (`{model: {name: path}}`), never through a directory the two children happen to share; a cached dependency whose transient artefact is gone is run again with the cache bypassed. The Slurm emitter stages the dependency's raw files, adds its time (the sum of each model's staging, conversion and per-sample time) and keeps transient artefacts out of the copy home.
 
-`train` (§Training) prints the run folder and the log path, then `training exit <code>: <k> checkpoints` (`training ended by signal <NAME>: ...` when a signal ended the training process). It exits 0 when the training process did, 1 for a refused request, 3 when the training process ended with an error (the end of its log is printed to stderr) and 4 when the command was stopped by an interrupt or `SIGTERM`. A run id that starts with `-` is refused. A run folder that already holds checkpoints is refused unless `--resume-from` is given, with `--slurm` before a script is written; a folder that holds only the `train.log` of a start that wrote no checkpoint is used again and the log appended to. `--resume-from` reaches the entry as an absolute path that keeps the given file name (a link is not resolved). With `--slurm` it prints the script path, where `--time` came from and the script, as `run --slurm` does, writes `<out>/.slurm/<run-id>.train.sbatch`, and refuses a job without `--slurm-time`; the job runs the same `model train` without the Slurm options and exits with its code. The script sets a TERM trap before that line, so at the time limit, when the scheduler sends TERM to the job's shell as well, the shell waits for `model train` and the job ends with 4 (stopping the training takes up to about 10 s; a site that kills the job sooner ends it without that status). Without `--slurm`, `--submit`, `--stage-data` and `--slurm-time` are refused (exit 1), and the other `--slurm-*` options are ignored, as by `run`.
+`train` (§Training) prints the run folder and the log path, then `training exit <code>: <n> curve points, <k> checkpoints` (`training ended by signal <NAME>: ...` when a signal ended the training process). It exits 0 when the training process did, 1 for a refused request, 3 when the training process ended with an error (the end of its log is printed to stderr) and 4 when the command was stopped by an interrupt or `SIGTERM`. A run id that starts with `-` is refused. A run folder that already holds checkpoints is refused unless `--resume-from` is given, with `--slurm` before a script is written; a folder that holds no checkpoint (only the `train.log` and `curves.jsonl` of a refused or failed start) is used again, and both are appended to. A `curves.jsonl` there that is not a curve file this coperceive can continue (another format or version, or one whose header names another plugin or model) refuses the start (exit 1, nothing started): move it away or choose another run id. When the curve file cannot be written while the training runs (a full disk or a quota), the following stops with one message on stderr and the training goes on; `train.log` keeps the whole output, and a resume fills the curve file in from it. `--resume-from` reaches the entry as an absolute path that keeps the given file name (a link is not resolved). With `--slurm` it prints the script path, where `--time` came from and the script, as `run --slurm` does, writes `<out>/.slurm/<run-id>.train.sbatch`, and refuses a job without `--slurm-time`; the job runs the same `model train` without the Slurm options and exits with its code. The script sets a TERM trap before that line, so at the time limit, when the scheduler sends TERM to the job's shell as well, the shell waits for `model train` and the job ends with 4 (stopping the training takes up to about 10 s; a site that kills the job sooner ends it without that status). Without `--slurm`, `--submit`, `--stage-data` and `--slurm-time` are refused (exit 1), and the other `--slurm-*` options are ignored, as by `run`. `checkpoints` prints one line per checkpoint (epoch, file, bytes, modification time), then `best: <file> (<reason>)` or `best: none (<reason>)`, then the resume hint. `checkpoints --json` prints `{"format": "coperceive-training-checkpoints", "format_version": 1, "run_id", "metric", "better", "checkpoints": [{"epoch", "name", "size_bytes", "modified_utc"}], "best", "reason"}`; it holds no path.
 
 ## Exit codes
 

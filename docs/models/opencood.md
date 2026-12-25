@@ -716,10 +716,11 @@ coperceive model train opencood --model fcooper-lidar-opv2v \
   `train_params.epoches` limits the run. One epoch is the number of training frames
   divided by the batch size; choose the data and `--epochs` to bound a run. A validation
   folder with fewer frames than one batch makes OpenCOOD's validation fail.
-- **The log.** `train.log` in the run folder is OpenCOOD's own output: its progress text
-  with the loss terms of each step, and one validation loss per validated epoch. OpenCOOD
-  computes no accuracy during training. Its binary event files are written as usual and
-  are not read.
+- **Curves.** `curves.jsonl` has the loss terms of each step, as the progress text names
+  them (`loss`, `conf_loss`, `loc_loss` for the PointPillar losses), and one validation
+  `loss` per validated epoch. OpenCOOD computes no accuracy during training, so the best
+  checkpoint is the one with the lowest validation loss. Its binary event files are written
+  as usual and are not read.
 - **Checkpoints** are `net_epoch<N>.pth` in the run folder. A folder that already holds
   checkpoints, or a `latest.pth`, is refused, because OpenCOOD would continue or skip by
   itself. So is a folder with any other file named like `*epoch*.pth`: OpenCOOD searches

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``coperceive model list|inspect|check|run|train|clone`` and ``model cache prune``
-(spec §CLI)."""
+"""``coperceive model list|inspect|check|run|train|checkpoints|clone`` and
+``model cache prune`` (spec §CLI)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import dataclasses
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -38,6 +39,13 @@ from coperceive.models.cache import CacheError, prune
 from coperceive.models.capture import DEFAULT_MAX_BYTES
 from coperceive.models.check import check_plugin, render_check
 from coperceive.models.codebase import CLONE_SECONDS, CodeError, plan_clone
+from coperceive.models.curve import (
+    CURVE_FILE,
+    CurveError,
+    best_checkpoint,
+    list_checkpoints,
+    read_curve,
+)
 from coperceive.models.faults import FaultRefused, check_fault_target
 from coperceive.models.inputs import InputError
 from coperceive.models.registry import (
@@ -103,6 +111,7 @@ _USER_ERRORS = (
     CacheError,
     SlurmError,
     TrainError,
+    CurveError,
     PathError,
     CodeError,
     OSError,
@@ -395,13 +404,14 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
 def _add_train_parsers(new_parser: Callable[..., argparse.ArgumentParser]) -> None:
     train = new_parser(
         "train",
-        help="Train a model through a plugin that declares training; keep its log.",
+        help="Train a model through a plugin that declares training; keep its log and curves.",
         description=(
             "Start the training entry of a plugin whose manifest has a train block, in the "
             "plugin's interpreter. The run folder <out>/<run-id> gets the training's own "
-            "log (train.log) and its checkpoints. With --slurm the job script is written "
-            "and printed instead and nothing runs; --submit also submits it. Resume is the "
-            "same command with --resume-from."
+            "log (train.log), the curve file (curves.jsonl: one JSON object per training "
+            "step and per validated epoch) and the checkpoints. With --slurm the job script "
+            "is written and printed instead and nothing runs; --submit also submits it. "
+            "Resume is the same command with --resume-from."
         ),
     )
     _plugin_arguments(train)
@@ -431,8 +441,8 @@ def _add_train_parsers(new_parser: Callable[..., argparse.ArgumentParser]) -> No
         "--resume-from",
         metavar="CHECKPOINT",
         help=(
-            "Continue from this checkpoint file of a run folder; the rest of the command "
-            "stays the same. Pass a larger --epochs to train further."
+            "Continue from this checkpoint file ('model checkpoints' lists them); the rest of "
+            "the command stays the same. Pass a larger --epochs to train further."
         ),
     )
     _add_plugin_python(train)
@@ -465,6 +475,23 @@ def _add_train_parsers(new_parser: Callable[..., argparse.ArgumentParser]) -> No
     train.add_argument("--slurm-logs", help="Slurm log directory; default ~/logs.")
     train.add_argument("--slurm-scratch-template", help=f"Scratch template (required), {same}")
     train.set_defaults(func=train_command)
+
+    checkpoints = new_parser(
+        "checkpoints",
+        help="List a training run's checkpoints and name the best one.",
+        description=(
+            "The checkpoint files of the run folder <out>/<run-id> with epoch, size and "
+            "time, and the best one: the checkpoint whose epoch has the best validation "
+            "value in the run's curve file (of equal values the earliest). Without a "
+            "validation value for any listed checkpoint none is called best, and the reason "
+            "is printed."
+        ),
+    )
+    _plugin_arguments(checkpoints)
+    checkpoints.add_argument("--out", required=True, help="Folder that holds training runs.")
+    checkpoints.add_argument("--run-id", required=True, help="The run id given to model train.")
+    checkpoints.add_argument("--json", action="store_true", help="One JSON document; no paths.")
+    checkpoints.set_defaults(func=checkpoints_command)
 
 
 def _plugin_arguments(parser: argparse.ArgumentParser) -> None:
@@ -1009,7 +1036,10 @@ def _train(args: argparse.Namespace) -> None:
     report = run_training(manifest, spec, request, parent_env=dict(os.environ))
     code, count = report.exit_code, len(report.checkpoints)
     ended = f"exit {code}" if code >= 0 else f"ended by signal {_signal_name(code)}"
-    print(f"training {ended}: {count} checkpoint{'' if count == 1 else 's'}")
+    print(
+        f"training {ended}: {report.points} curve point{'' if report.points == 1 else 's'}, "
+        f"{count} checkpoint{'' if count == 1 else 's'}"
+    )
     if report.stopped:
         print(
             "Training was stopped before it ended. Finished epochs are in the run folder; the "
@@ -1064,6 +1094,57 @@ def _emit_train_slurm(
     print(plan.script, end="")
     if args.submit:
         print(f"job {submit(path)}")
+
+
+CHECKPOINTS_FORMAT = "coperceive-training-checkpoints"
+
+
+def checkpoints_command(args: argparse.Namespace) -> None:
+    _guarded(_checkpoints, args)
+
+
+def _checkpoints(args: argparse.Namespace) -> None:
+    manifest = _manifest(args)
+    train = manifest.train
+    if train is None:
+        raise TrainError(
+            f"The {manifest.name} plugin does not declare training (its manifest has no "
+            "train block), so it has no checkpoints to list."
+        )
+    run_id = _check_run_id(str(args.run_id))
+    run_dir = Path(args.out).resolve() / run_id
+    if not run_dir.is_dir():
+        raise TrainError(
+            f"{run_dir} is not a folder, so it holds no training run. Check --out and "
+            "--run-id: model train writes its run into <out>/<run-id>."
+        )
+    found = list_checkpoints(run_dir, train.checkpoints)
+    curve_path = run_dir / CURVE_FILE
+    points = read_curve(curve_path).points if curve_path.is_file() else ()
+    metric = train.curve.validation_metric
+    best, reason = best_checkpoint(found, points, metric, train.curve.better)
+    if args.json:
+        document = {
+            "format": CHECKPOINTS_FORMAT,
+            "format_version": 1,
+            "run_id": run_id,
+            "metric": metric,
+            "better": train.curve.better,
+            "checkpoints": [dataclasses.asdict(item) for item in found],
+            "best": None if best is None else best.name,
+            "reason": reason,
+        }
+        print(json.dumps(document, indent=2, sort_keys=True))
+        return
+    width = max((len(item.name) for item in found), default=4)
+    print(f"epoch  {'file'.ljust(width)}  {'bytes':>12}  modified (UTC)")
+    for item in found:
+        size = f"{item.size_bytes:>12}"
+        print(f"{item.epoch:>5}  {item.name.ljust(width)}  {size}  {item.modified_utc}")
+    print(f"best: {best.name} ({reason})" if best is not None else f"best: none ({reason})")
+    if found:
+        newest = shlex.quote(str(run_dir / found[-1].name))  # ready to paste into a shell
+        print(f"resume: the same model train command with --resume-from {newest}")
 
 
 def _slurm_override(flag_value: str | None, flag: str, variable: str) -> tuple[str | None, str]:

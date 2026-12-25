@@ -111,6 +111,7 @@ nav:
       - Perturbations: spec/perturbations.md
       - Model plugin: spec/model-plugin.md
       - Feature capture: spec/feature-capture.md
+      - Training curve file: spec/training-curve.md
       - JSON schemas: reference/schemas.md
       - CLI: reference/cli.md
   - Notes:

@@ -53,6 +53,8 @@ _ARTIFACT_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 _MODULE_NAME = re.compile(r"[A-Za-z0-9_.+/@:-]+")
 # `train.overrides` entries are top-level keys of a training config.
 _CONFIG_SECTION = re.compile(r"[A-Za-z0-9_]+")
+# `train.writes.curve.validation_metric` is a key of the curve file's `values`.
+_METRIC_NAME = re.compile(r"[a-z0-9_]+")
 _ARGV_FIELD = re.compile(r"\{([^{}]*)\}")
 # ``{option:NAME}`` in ``commands.batch``/``commands.live``: the validated effective value of
 # the model's option NAME, which lets a child that needs a file to hash at ``hello`` receive
@@ -211,6 +213,19 @@ class Commands:
 
 
 @dataclass(frozen=True)
+class TrainCurve:
+    """How a training entry's log lines become curve points (spec §Training): regular
+    expressions with named groups, searched in each line of the log."""
+
+    train_line: str  # groups: epoch, iteration and, optionally, of
+    term: str  # groups: name, value; searched in the rest of a train line
+    validation_line: str | None  # groups: epoch, value
+    validation_metric: str
+    better: str  # lower | higher
+    epoch_base: int  # 0 or 1: what the log counts its first epoch as
+
+
+@dataclass(frozen=True)
 class TrainSpec:
     """The optional ``train`` block: a plugin that can train says how its entry is started,
     what it needs and what it writes into the run folder (spec §Training)."""
@@ -222,6 +237,7 @@ class TrainSpec:
     cpus: int
     memory_gb: int
     checkpoints: str  # a checkpoint's file name with {epoch} once
+    curve: TrainCurve
 
 
 @dataclass(frozen=True)
@@ -1034,6 +1050,7 @@ def _train(node: _Node | None) -> TrainSpec | None:
             f"{writes.at('checkpoints')}: expected a file name of [A-Za-z0-9_.-] characters "
             "with {epoch} once, for example ckpt-{epoch}.bin"
         )
+    curve = _train_curve(writes.sub("curve"))
     writes.done()
     node.done()
     return TrainSpec(
@@ -1044,7 +1061,49 @@ def _train(node: _Node | None) -> TrainSpec | None:
         cpus=cpus,
         memory_gb=memory_gb,
         checkpoints=checkpoints,
+        curve=curve,
     )
+
+
+def _train_curve(node: _Node | None) -> TrainCurve:
+    assert node is not None
+    patterns: dict[str, str | None] = {}
+    for key, groups, required in (
+        ("train_line", ("epoch", "iteration"), True),
+        ("term", ("name", "value"), True),
+        ("validation_line", ("epoch", "value"), False),
+    ):
+        text = node.str(key) if required else node.opt_str(key)
+        patterns[key] = text
+        if text is None:
+            continue
+        try:
+            named = re.compile(text).groupindex
+        except re.error as exc:
+            raise ModelSpecError(f"{node.at(key)}: not a regular expression: {exc}") from None
+        for group in groups:
+            if group not in named:
+                raise ModelSpecError(
+                    f"{node.at(key)}: needs a named group {group!r}, (?P<{group}>...)"
+                )
+    metric = node.opt_str("validation_metric") or "loss"
+    if _METRIC_NAME.fullmatch(metric) is None:
+        raise ModelSpecError(f"{node.at('validation_metric')}: expected [a-z0-9_]+")
+    epoch_base = node.opt_int("epoch_base", 1)
+    if epoch_base not in (0, 1):
+        raise ModelSpecError(f"{node.at('epoch_base')}: expected 0 or 1")
+    train_line, term = patterns["train_line"], patterns["term"]
+    assert train_line is not None and term is not None
+    curve = TrainCurve(
+        train_line=train_line,
+        term=term,
+        validation_line=patterns["validation_line"],
+        validation_metric=metric,
+        better=node.opt_str("better", ("lower", "higher")) or "lower",
+        epoch_base=epoch_base,
+    )
+    node.done()
+    return curve
 
 
 def _option_refs(command: str, argv: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
@@ -1103,6 +1162,7 @@ __all__ = [
     "OptionSpec",
     "Outputs",
     "Resources",
+    "TrainCurve",
     "TrainSpec",
     "ZooEntry",
     "check_artifact_name",

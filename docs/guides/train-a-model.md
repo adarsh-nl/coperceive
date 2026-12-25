@@ -1,8 +1,9 @@
 # Train a model
 
-`coperceive model train` starts a training through a model plugin that declares one and
-keeps its log and checkpoints in a run folder. With `--slurm` it writes the job script
-instead of training here. The OpenCOOD plugin trains with your own OpenCOOD installation
+`coperceive model train` starts a training through a model plugin that declares one, keeps
+its log, writes its loss and validation curves to a small file you can read while it runs,
+and lists its checkpoints. With `--slurm` it writes the job script instead of training here.
+The OpenCOOD plugin trains with your own OpenCOOD installation
 ([OpenCOOD plugin](../models/opencood.md#train)). The desktop app has no training screen
 yet; this page is about the command line.
 
@@ -34,12 +35,24 @@ yet; this page is about the command line.
 
     This prints the script and writes it to `<out>/.slurm/<run-id>.train.sbatch`. Nothing
     is submitted until you add `--submit`. Read the script first.
-3. Watch it: `<out>/<run-id>/train.log` is the training's own output and grows while it
-   runs (`tail -f`). The checkpoint files appear beside it.
-4. Resume, if you want more epochs: the same command with `--resume-from CHECKPOINT` and a
-   larger `--epochs`. The OpenCOOD plugin also needs `--option trust_checkpoint_pickle=true`
-   for a resume, because OpenCOOD unpickles the checkpoint; without it the resume stops with
-   exit code 3 and says so.
+3. Watch it. `<out>/<run-id>/train.log` is the training's own output, and
+   `<out>/<run-id>/curves.jsonl` holds one JSON object per training step and per validated
+   epoch ([format](../spec/training-curve.md)):
+
+    ```bash
+    tail -f /results/training/fcooper-a/curves.jsonl
+    ```
+
+4. List the checkpoints and the best one:
+
+    ```bash
+    coperceive model checkpoints opencood --out /results/training --run-id fcooper-a
+    ```
+
+5. Resume, if you want more epochs: the same command with `--resume-from` and a larger
+   `--epochs`. The last line of step 4 gives the path. The OpenCOOD plugin also needs
+   `--option trust_checkpoint_pickle=true` for a resume, because OpenCOOD unpickles the
+   checkpoint; without it the resume stops with exit code 3 and says so.
 
 ## What the options do
 
@@ -70,10 +83,11 @@ yet; this page is about the command line.
   `--slurm-constraint`, `--slurm-logs`, `--slurm-python`, `--slurm-scratch-template`) are
   ignored, as `model run` ignores them without `--slurm`.
 
-## Resume
+## Resume and the best checkpoint
 
 - **Resume is the same command plus `--resume-from CHECKPOINT`.** Nothing else in the
-  training's arguments or in the job script changes, and the log is appended to.
+  training's arguments or in the job script changes. The curve file is appended to; a step
+  that is trained again keeps the value it already has there, so no point appears twice.
 - **The OpenCOOD plugin needs `--option trust_checkpoint_pickle=true` to resume**, and
   resumes only from the newest checkpoint of a run folder
   ([details](../models/opencood.md#train)).
@@ -81,8 +95,21 @@ yet; this page is about the command line.
   planned: no script is written. Pass `--resume-from`, or choose another run id.
 - **A start that wrote no checkpoint does not use up its run id.** If the training was
   refused or failed before its first checkpoint, correct the command and run it again: the
-  run folder is used again and `train.log` keeps both attempts. Do not start a second
-  training in a folder where one is still in its first epoch; nothing checks for that.
+  run folder is used again and `train.log` keeps both attempts. So does the curve file: if
+  the first attempt had already trained some steps, those steps keep the first attempt's
+  values. Choose another run id if you want a curve of the second attempt alone. Do not
+  start a second training in a folder where one is still in its first epoch; nothing checks
+  for that.
+- **If the curve file cannot be written** while the training runs (the disk is full, or a
+  quota is reached), the command says so once and stops following; the training goes on and
+  `train.log` keeps its whole output. After freeing space, a resume fills the curve file in
+  from that log. A `curves.jsonl` in the run folder that is not a curve file this coperceive
+  can continue, or one started for another model, refuses the start: move it away, or
+  choose another run id.
+- **The best checkpoint** is the one whose epoch has the best validation value in the curve
+  file (for OpenCOOD the lowest validation loss; it reports no accuracy during training).
+  If two epochs have the same value, the earlier one is chosen. If no listed checkpoint has
+  a validation value, none is called best and the command says why.
 
 ## Exit codes
 
@@ -96,5 +123,6 @@ yet; this page is about the command line.
 ## More detail
 
 - [OpenCOOD plugin: train](../models/opencood.md#train)
+- [Training curve file](../spec/training-curve.md)
 - [Model plugin contract: training](../spec/model-plugin.md#training)
 - The design note, `docs/design/v02-a4-training-runs.md` in the repository
