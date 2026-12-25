@@ -2016,6 +2016,62 @@ button.c-scene-hit:focus-visible { outline-offset: -2px; }
 }
 .c-scene-translate-form label { font-size: 12px; color: var(--text); }
 .c-scene-translate-form .c-scene-translate-field { flex: 1 1 200px; }
+/* Library: the dataset check of the selected scene (SceneCheckSection.tsx). Tokens only. */
+.c-scene-check p { margin: 0; }
+.c-scene-check-status { color: var(--text); }
+.c-scene-check-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.c-scene-check-problem {
+  padding: 8px 10px;
+  border: 1px solid var(--line-elevated);
+  border-left: 3px solid var(--danger);
+  border-radius: 6px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.c-scene-check-note, .c-scene-check-quiet { color: var(--text-secondary); overflow-wrap: anywhere; }
+.c-scene-check-result { display: flex; flex-direction: column; gap: 12px; }
+.c-scene-check-group { display: flex; flex-direction: column; gap: 6px; }
+.c-scene-check-heading { margin: 0; font-size: 12px; font-weight: 600; color: var(--text); }
+.c-scene-check-count { font-weight: 400; color: var(--text-secondary); }
+.c-scene-check-findings { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 6px; }
+.c-scene-check-findings li + li { border-top: 1px solid var(--line); }
+.c-scene-check-finding { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 7px 10px; }
+.c-scene-check-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* A hard failure is told apart by its word and a solid, heavier border, not by colour alone. */
+.c-scene-check-level.is-hard { border: 2px solid var(--danger); color: var(--text); font-weight: 600; }
+.c-scene-check-agent { color: var(--text-secondary); font-size: 11.5px; }
+.c-scene-check-message { color: var(--text); overflow-wrap: anywhere; }
+.c-scene-check-goto { color: var(--text); text-decoration: underline; }
+/* Library: compare datasets (DatasetReport.tsx). The report itself styles itself in its frame. */
+.c-dataset-report {
+  padding: 12px 24px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.c-dataset-report p { margin: 8px 0 0; }
+.c-dataset-report-head { display: flex; align-items: center; gap: 12px; }
+.c-dataset-report-title { margin: 0; font-size: 13px; font-weight: 500; color: var(--text); }
+.c-dataset-report-help a { color: var(--text); text-decoration: underline; }
+.c-dataset-docs { list-style: none; margin: 8px 0 0; padding: 0; border: 1px solid var(--line); border-radius: 6px; }
+.c-dataset-docs li + li { border-top: 1px solid var(--line); }
+.c-dataset-doc { padding: 7px 10px; }
+.c-dataset-doc label { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.c-dataset-doc input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.c-dataset-doc-label, .c-dataset-doc-place, .c-dataset-report-summary { color: var(--text); }
+.c-dataset-doc-place { margin-left: auto; font-weight: 500; }
+.c-dataset-doc .c-dataset-doc-problem { margin: 4px 0 0 24px; padding-left: 8px; border-left: 3px solid var(--danger); color: var(--text); }
+.c-dataset-report-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.c-dataset-report-frame {
+  display: block;
+  width: 100%;
+  height: 70vh;
+  min-height: 420px;
+  margin-top: 10px;
+  border: 1px solid var(--line-elevated);
+  border-radius: 6px;
+  background: var(--sunken);
+}
 .c-agent-row {
   display: flex;
   align-items: baseline;

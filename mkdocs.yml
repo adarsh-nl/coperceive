@@ -71,6 +71,7 @@ nav:
   - Guides:
       - guides/index.md
       - View a scene: guides/view-a-scene.md
+      - Check a scene: guides/check-a-scene.md
       - Open a dataset on a cluster: guides/cluster.md
       - Evaluate predictions: guides/evaluate.md
       - Evaluate a model on the HPC from the app: guides/evaluate-on-hpc.md
@@ -109,6 +110,7 @@ nav:
       - Repro card: spec/repro-card.md
       - Paper export: spec/paper-export.md
       - Perturbations: spec/perturbations.md
+      - Repair methods: spec/repair-plugin.md
       - Model plugin: spec/model-plugin.md
       - Feature capture: spec/feature-capture.md
       - JSON schemas: reference/schemas.md
@@ -154,4 +156,5 @@ nav:
           - Evaluation presets (proposed): adr/0025-evaluation-presets.md
           - Fault spec version 2 (proposed): adr/0026-fault-spec-v2.md
           - Plan parity, own resources and module lines (proposed): adr/0027-plan-parity-own-resources-and-module-lines.md
+          - Repair methods (proposed): adr/0028-repair-extension-point.md
           - Plan parity for experiments (proposed): adr/0029-experiment-plans-score-their-selected-scenes.md

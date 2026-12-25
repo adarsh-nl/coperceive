@@ -764,6 +764,58 @@ export async function askQueryTranslation(
   return (await res.json()) as SceneQueryTranslation;
 }
 
+export type DatasetStatsList = components["schemas"]["DatasetStatsList"];
+export type DatasetReport = components["schemas"]["DatasetReport"];
+
+/**
+ * One answer for the Library's dataset report (docs/guides/compare-datasets.md): with `folders`
+ * null, the statistics documents of the library folder and of each folder directly in it; with
+ * folders, the report of those documents in that order. The desktop app runs
+ * `coperceive dataset app` on the library folder; a page served by `coperceive serve` asks that
+ * server's dataset-stats routes. Both give the same document.
+ */
+async function datasetReportAnswer(folders: readonly string[] | null): Promise<unknown> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke("library_dataset_report", { folders: folders === null ? null : [...folders] });
+  }
+  const token = typeof sessionStorage !== "undefined" ? sessionStorage.getItem("coperceive-token") || "" : "";
+  const headers: Record<string, string> = authHeaders(token);
+  if (folders !== null) {
+    headers["X-Coperceive-Request"] = "1";
+    headers["Content-Type"] = "application/json";
+  }
+  let res: Response;
+  try {
+    res = await fetch(`${apiBase()}/api/dataset-stats${folders === null ? "" : "/report"}`, {
+      method: folders === null ? "GET" : "POST",
+      headers,
+      body: folders === null ? undefined : JSON.stringify({ folders }),
+    });
+  } catch {
+    throw new Error("The local server cannot be reached. Check that it is still running, then try again.");
+  }
+  if (!res.ok) {
+    const detail = await errorDetail(res);
+    throw new Error(
+      detail.startsWith("HTTP ")
+        ? `The local server did not answer the dataset report (${detail}). Try again; if it keeps happening, restart the server.`
+        : detail,
+    );
+  }
+  return (await res.json()) as unknown;
+}
+
+/** The statistics documents the Library's folder holds. */
+export async function listDatasetStats(): Promise<DatasetStatsList> {
+  return (await datasetReportAnswer(null)) as DatasetStatsList;
+}
+
+/** The report of the documents of `folders`, in that order (the first is the reference). */
+export async function makeDatasetReport(folders: readonly string[]): Promise<DatasetReport> {
+  return (await datasetReportAnswer(folders)) as DatasetReport;
+}
+
 /**
  * What the desktop shell hands over for a shared link (`coperceive://open?…`): the query of
  * the place a link names, or the bare fact that a link was refused.
@@ -1153,16 +1205,6 @@ export async function onDatasetProgress(
   return () => {};
 }
 
-export async function validateScene(
-  scenePath: string,
-): Promise<{ scene_path: string; valid: boolean; stdout: string; stderr: string }> {
-  if (isTauriEnvironment()) {
-    const { invoke } = await import("@tauri-apps/api/core");
-    return await invoke("validate_scene", { scenePath });
-  }
-  return { scene_path: scenePath, valid: true, stdout: "", stderr: "" };
-}
-
 /** One finding of a scene check: a row the validate report itself calls a finding. */
 export interface SceneFinding {
   /** "read" (the scene could not be read), or one of the document's `checks`. */
@@ -1264,6 +1306,26 @@ export async function cancelSceneCheck(requestId: string): Promise<void> {
 export async function readSceneCheck(scenePath: string): Promise<SceneCheck | null> {
   if (!isTauriEnvironment()) return null;
   return await invokeTauri<SceneCheck | null>("read_scene_check", { scenePath });
+}
+
+/** Where "Save report" wrote the kept report of a scene: the CLI's two files, by full path. */
+export interface SavedSceneReport {
+  folder: string;
+  json: string;
+  markdown: string;
+}
+
+/**
+ * "Save report": the app asks for a folder (its own dialog, so the page never names one)
+ * and copies the scene's kept report there as `coperceive-validate.json` and
+ * `coperceive-validate.md`, the bytes the CLI wrote. It refuses a folder inside the scene
+ * and never overwrites a file. Resolves to null when the dialog was closed without a choice.
+ */
+export async function saveSceneCheckReport(scenePath: string): Promise<SavedSceneReport | null> {
+  if (!isTauriEnvironment()) {
+    throw new Error("Saving a check report is only available in the desktop app.");
+  }
+  return await invokeTauri<SavedSceneReport | null>("save_scene_check_report", { scenePath });
 }
 
 /** Calls `callback` for each progress event of one `checkScene`; returns the unsubscribe. */
@@ -1382,6 +1444,46 @@ export async function previewReproCard(
     });
   }
   throw new Error("Exporting a repro card is only available in the desktop app.");
+}
+
+/** What "Show capsule" will do for a run; nothing runs on the cluster yet. */
+export interface CapsuleCommand {
+  /** A built-in model run: its capsule is built on the cluster by `command`. */
+  builtin: boolean;
+  /** The exact SSH command, shown for confirmation; null for a custom pipeline. */
+  command: string | null;
+}
+
+/** A capsule exactly as the cluster's `coperceive repro export --capsule` printed it. */
+export interface CapsulePreview {
+  text: string;
+  schema_version: number;
+}
+
+export async function capsuleCommand(
+  profileId: string,
+  planId: string,
+  timeLimit: string | null,
+): Promise<CapsuleCommand> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<CapsuleCommand>("capsule_command", { profileId, planId, timeLimit });
+  }
+  throw new Error("A run's capsule is only available in the desktop app.");
+}
+
+/** Runs the confirmed `command` on the cluster; the app checks it is still the same command. */
+export async function previewCapsule(
+  profileId: string,
+  planId: string,
+  timeLimit: string | null,
+  command: string,
+): Promise<CapsulePreview> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<CapsulePreview>("preview_capsule", { profileId, planId, timeLimit, command });
+  }
+  throw new Error("A run's capsule is only available in the desktop app.");
 }
 
 /** The app's submitted runs from Slurm accounting, newest first. */

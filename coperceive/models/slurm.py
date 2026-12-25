@@ -19,7 +19,9 @@ nodes install nothing and reach no index.
 
 from __future__ import annotations
 
+import contextlib
 import math
+import os
 import re
 import shlex
 import subprocess
@@ -49,11 +51,14 @@ from coperceive.models.spec import (
 )
 from coperceive.repro.environment import environment_capture_lines
 from coperceive.robustness.apply import check_agents
+from coperceive.robustness.repair import RepairError, activate
 from coperceive.store import read_scene
 from coperceive.viewdata import pose_times, scene_directories
 
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
 SLURM_DIR = ".slurm"
+# `<run id>.array.*` under SLURM_DIR are the files of a sweep's job array.
+ARRAY_SUFFIX = ".array"
 # What of the work directory comes home: every *.log at any depth and the artefacts, not the
 # inputs or a toolkit copy. `--include='*/'` keeps directories traversable (an `--exclude='*'`
 # alone would drop them) and `--prune-empty-dirs` drops the ones that end up empty.
@@ -289,6 +294,18 @@ def validate_run_id(run_id: str) -> str:
         raise SlurmError(
             f"run id {run_id!r} cannot go into a job script; a run id may contain only "
             "letters, digits, '.', '_' and '-'."
+        )
+    return run_id
+
+
+def check_single_run_id(run_id: str) -> str:
+    """Refuse a single job whose files under ``.slurm`` would be those of a job array:
+    ``<run id>.array.sbatch`` and its lists belong to the array of the sweep ``<run id>``."""
+    if run_id.endswith(ARRAY_SUFFIX):
+        raise SlurmError(
+            f"run id {run_id!r} ends in {ARRAY_SUFFIX!r}, and the job script of such a run "
+            "would take the file names of a sweep's job array. Choose a run id that does not "
+            f"end in {ARRAY_SUFFIX!r}."
         )
     return run_id
 
@@ -594,6 +611,7 @@ class SlurmPlan:
     # The text of `<run_id>.job.json`, the job spec `write_plan` puts beside the script
     # (docs/spec/repro-card.md, `job`). None when a value of the job does not fit that
     # format; `job_spec_note` is then the one line that says which. The script is the same.
+    # A job array has none and no note: the format describes one run (see `plan_sbatch`).
     job_spec: str | None = None
     job_spec_note: str = ""
     # What the opening comment of the script was written from: the sample count and one
@@ -606,6 +624,197 @@ class SlurmPlan:
     # and `constraint` alone cannot say whether that line is there. The job spec records both.
     own_gres: bool = False
     own_constraint: bool = False
+    # Set when the script is one job array: `write_plan` then writes the task map too.
+    array: ArrayJob | None = None
+
+
+# --- one job array instead of one job per run ---------------------------------------------
+# The array's script is the script of one run with an `#SBATCH --array` line, log names per
+# task, and a run id and arguments that each task reads from a task map beside the script:
+# plain text, one value per line, read by the shell with `read -r` and never evaluated.
+
+ARRAY_TASKS_HEADER = "coperceive-array-tasks 1"
+ARRAY_LIMIT_MAX = 8
+_CLOCK = re.compile(r"([0-9]{2,5}):([0-5][0-9]):([0-5][0-9])")
+_TASK_LINE = re.compile(r"task\t(0|[1-9][0-9]{0,5})\t([^\t]+)\t([1-9][0-9]{0,3})")
+
+
+@dataclass(frozen=True)
+class ArrayTask:
+    """One task of a job array: the run id of its run and the arguments only its run takes."""
+
+    run_id: str
+    argv: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ArrayJob:
+    """The tasks of one job array in task order, how many of them may run at once, and the
+    ``--time`` every task gets (None: the plan's own estimate)."""
+
+    tasks: tuple[ArrayTask, ...]
+    limit: int
+    time: str | None = None
+
+
+def clock_seconds(text: str) -> int:
+    """The seconds of an ``HH:MM:SS`` time limit, the form ``time_limit`` writes."""
+    match = _CLOCK.fullmatch(text)
+    if match is None:
+        raise SlurmError(f"time limit {text!r} is not HH:MM:SS")
+    hours, minutes, seconds = (int(part) for part in match.groups())
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def check_array(array: ArrayJob) -> None:
+    """Refuse an array that the script or its task map cannot carry, before either is written."""
+    if not array.tasks:
+        raise SlurmError("a job array needs at least one task")
+    if not 1 <= array.limit <= ARRAY_LIMIT_MAX:
+        raise SlurmError(
+            f"a job array runs 1 to {ARRAY_LIMIT_MAX} tasks at once, not {array.limit}; "
+            "choose a limit in that range"
+        )
+    if array.time is not None:
+        clock_seconds(array.time)
+    seen: set[str] = set()
+    for index, task in enumerate(array.tasks):
+        validate_run_id(task.run_id)
+        if task.run_id in seen:
+            raise SlurmError(
+                f"array task {index} repeats the run id {task.run_id!r}; two tasks would "
+                "write one run directory"
+            )
+        seen.add(task.run_id)
+        if not task.argv:
+            raise SlurmError(f"array task {index} has no arguments of its own")
+        for value in task.argv:
+            if _has_control_character(value):
+                raise SlurmError(
+                    f"argument {value!r} of array task {index} has a line break or a control "
+                    "character; the task map holds one argument per line"
+                )
+
+
+def _faulted_tasks(array: ArrayJob | None) -> bool:
+    """Whether every task of ``array`` takes a fault spec of its own (``--perturb=<spec>``),
+    as each cell of a sweep's array does: the arguments every task shares then have none, yet
+    every run of the array is a faulted one, so a ``--repair`` they share has its fault."""
+    return array is not None and all(
+        any(word.startswith("--perturb=") for word in task.argv) for task in array.tasks
+    )
+
+
+def array_task_map(array: ArrayJob) -> str:
+    """The task map: the header line, then per task one ``task<TAB>index<TAB>run id<TAB>count``
+    line followed by ``count`` lines, each one argument exactly as the run receives it."""
+    check_array(array)
+    lines = [ARRAY_TASKS_HEADER]
+    for index, task in enumerate(array.tasks):
+        lines.append(f"task\t{index}\t{task.run_id}\t{len(task.argv)}")
+        lines.extend(task.argv)
+    return "".join(f"{line}\n" for line in lines)
+
+
+def read_array_task_map(text: str) -> tuple[ArrayTask, ...]:
+    """The tasks of a task map, in task order; a SlurmError for any text ``array_task_map``
+    does not write. This reader is stricter than the job's shell (``array_select_lines``):
+    it also refuses extra tabs in a task line, indices that are not 0, 1, 2, ..., a repeated
+    run id and a control character in an argument. The shell stops on a damaged header, task
+    line, number or run id and on a missing line, and evaluates nothing it reads."""
+    damaged = SlurmError(
+        "the task map is not what coperceive writes; emit the job again and leave the file as it is"
+    )
+    # Only "\n" ends a line, as for the shell's `read`: an argument may hold other separators.
+    lines = text.split("\n")
+    if lines[0] != ARRAY_TASKS_HEADER or lines[-1] != "":
+        raise damaged
+    tasks: list[ArrayTask] = []
+    position, end = 1, len(lines) - 1
+    while position < end:
+        match = _TASK_LINE.fullmatch(lines[position])
+        if match is None or int(match.group(1)) != len(tasks):
+            raise damaged
+        first = position + 1
+        position = first + int(match.group(3))
+        if position > end:
+            raise damaged
+        tasks.append(ArrayTask(match.group(2), tuple(lines[first:position])))
+    try:
+        check_array(ArrayJob(tuple(tasks), 1))
+    except SlurmError:
+        raise damaged from None
+    return tuple(tasks)
+
+
+def array_select_lines(task_map: Path, tasks: int, record: Path) -> list[str]:
+    """The script lines with which one array task finds its run id and its own arguments.
+
+    They stand where a single job has its ``RUN_ID=`` line, before the scratch directory is
+    made, so a task that cannot be found creates nothing. Every value of the map reaches a
+    variable through ``read -r`` and is used only inside double quotes; the two numbers and the
+    run id are matched against fixed patterns before they are compared or used in a path.
+
+    ``record`` is the array's record (``<run-id>.array.json``). A submitted array's files are
+    not written again while the record holds its job id, so a task that cannot use its map
+    says to delete the record, once no task of the array is waiting or running, and emit
+    the job again.
+    """
+    damaged = "the task map $TASK_MAP is not what coperceive wrote; do not edit it by hand. $AGAIN"
+    return [
+        "# One task of a job array. Its run id and the arguments only its run takes come from",
+        "# the task map beside this script, read line by line with `read -r`: a line is kept",
+        "# as one word and is never evaluated, expanded or split.",
+        f"TASK_MAP={shlex.quote(str(task_map))}",
+        f"TASK_RECORD={shlex.quote(str(record))}",
+        'TASK="${SLURM_ARRAY_TASK_ID:-}"',
+        'RUN_ID=""',
+        "CELL_ARGV=()",
+        "cell_stop() {",
+        "  printf 'coperceive: %s Nothing was run.\\n' \"$1\" >&2",
+        "  exit 1",
+        "}",
+        'AGAIN="Once no task of this job array is waiting or running, delete its record '
+        '$TASK_RECORD and emit the job again."',
+        f'MAP_DAMAGED="{damaged}"',
+        'case "$TASK" in',
+        "  '' | *[!0-9]*)",
+        '    cell_stop "this script is one task of a job array, but SLURM_ARRAY_TASK_ID is not '
+        'a task number. Submit it with sbatch, which reads its --array line."',
+        "    ;;",
+        "esac",
+        '[ -r "$TASK_MAP" ] || cell_stop "the task map $TASK_MAP cannot be read. $AGAIN"',
+        "{",
+        '  IFS= read -r LINE || LINE=""',
+        f'  [ "$LINE" = "{ARRAY_TASKS_HEADER}" ] || cell_stop "$MAP_DAMAGED"',
+        "  while IFS=$'\\t' read -r WORD INDEX NAME COUNT; do",
+        '    [ "$WORD" = task ] || cell_stop "$MAP_DAMAGED"',
+        '    case "$INDEX" in \'\' | *[!0-9]*) cell_stop "$MAP_DAMAGED" ;; esac',
+        '    case "$COUNT" in \'\' | *[!0-9]*) cell_stop "$MAP_DAMAGED" ;; esac',
+        "    ARGS=()",
+        "    N=0",
+        '    while [ "$N" -lt "$COUNT" ]; do',
+        '      IFS= read -r LINE || cell_stop "$MAP_DAMAGED"',
+        '      ARGS+=("$LINE")',
+        "      N=$((N + 1))",
+        "    done",
+        '    [ "${#ARGS[@]}" -ge 1 ] || cell_stop "$MAP_DAMAGED"',
+        '    if [ "$INDEX" = "$TASK" ]; then',
+        '      RUN_ID="$NAME"',
+        '      CELL_ARGV=("${ARGS[@]}")',
+        "      break",
+        "    fi",
+        "  done",
+        '} < "$TASK_MAP"',
+        'case "$RUN_ID" in',
+        "  '')",
+        f'    cell_stop "array task $TASK is not in the task map $TASK_MAP, which lists tasks 0 '
+        f"to {tasks - 1}. Submit the script as it was written; if it was, the map belongs to "
+        'another array. $AGAIN"',
+        "    ;;",
+        '  . | .. | *[!A-Za-z0-9._-]*) cell_stop "$MAP_DAMAGED" ;;',
+        "esac",
+    ]
 
 
 def checkpoint_files(
@@ -724,14 +933,17 @@ def sbatch_header(
     own_gres: bool,
     own_constraint: bool,
     secrets: Sequence[str] = (),
+    array: ArrayJob | None = None,
 ) -> list[str]:
     """The header every job script of this package shares (``model run`` and ``model
     train``): the notes for a value the run set itself, the ``#SBATCH`` lines, and the
-    comment that names secret variables. Every value is validated by the caller."""
+    comment that names secret variables. Every value is validated by the caller. With
+    ``array`` (a sweep's job array) it adds the ``--array`` line and names the logs per task."""
     lines = [
         *(OWN_GRES_NOTE if own_gres else ()),
         *(OWN_CONSTRAINT_NOTE if own_constraint else ()),
         f"#SBATCH --job-name={job_name}",
+        *([f"#SBATCH --array=0-{len(array.tasks) - 1}%{array.limit}"] if array is not None else []),
         f"#SBATCH --partition={partition}",
     ]
     if request is not None:
@@ -741,8 +953,10 @@ def sbatch_header(
     lines.append(f"#SBATCH --time={limit}")
     if features is not None:
         lines.append(f'#SBATCH --constraint="{features}"')
-    lines.append(f"#SBATCH --output={logs_dir.resolve()}/%x-%j.out")
-    lines.append(f"#SBATCH --error={logs_dir.resolve()}/%x-%j.err")
+    # %j is the job id; in an array %A is the array's job id and %a the task index.
+    log_id = "%j" if array is None else "%A_%a"
+    lines.append(f"#SBATCH --output={logs_dir.resolve()}/%x-{log_id}.out")
+    lines.append(f"#SBATCH --error={logs_dir.resolve()}/%x-{log_id}.err")
     lines.append("#SBATCH --mail-type=END,FAIL")
     if secrets:
         lines.append("# secrets read from the job environment: " + ", ".join(secrets))
@@ -790,6 +1004,7 @@ def plan_sbatch(
     repo_root: Path | None = None,
     gres: str | None = None,
     constraint: str | None = None,
+    array: ArrayJob | None = None,
     pinned: PinnedTime | None = None,
 ) -> SlurmPlan:
     """The sbatch of ADR 0011 decision 5 for ``coperceive model run`` over ``scenes``.
@@ -799,10 +1014,26 @@ def plan_sbatch(
     any other model for none; without ``constraint`` the manifest's ``slurm_constraint``
     is written, if it has one.
 
+    With ``array`` the script is one job array: the same header, staging and run, but
+    ``run_id`` names the array (job name and file names), and each task takes its own run
+    id and arguments from the task map (``array_select_lines``). ``options`` then holds
+    what every task shares.
+
     ``pinned`` is the time limit and estimate of a job spec. With it, ``--time`` and the
-    opening comment are written from those values and not estimated again.
+    opening comment are written from those values and not estimated again. A job array has
+    no job spec, so the two are never given together.
     """
     run_id = validate_run_id(run_id)
+    if array is not None and pinned is not None:
+        raise SlurmError(
+            "A job array cannot take a pinned time limit: a pinned limit comes from the job "
+            "spec of one run, and a job array has none. Plan the array without it, or rerun "
+            "the one run whose capsule holds the limit."
+        )
+    if array is not None:
+        check_array(array)
+    else:
+        check_single_run_id(run_id)
     scratch_template = validate_scratch_template(scratch_template)
     if gres is not None:
         gres = validate_gres(gres)
@@ -821,6 +1052,16 @@ def plan_sbatch(
             # A fault that cannot reach the model is refused here, not on the compute node.
             check_fault_target(manifest, spec)
         except FaultRefused as error:
+            raise SlurmError(str(error)) from None
+    if options.repair is not None:
+        try:
+            # An unknown method or a bad option is refused here, not on the compute node.
+            activate(
+                options.repair,
+                perturbed=options.perturbation is not None or _faulted_tasks(array),
+                modalities=spec.inputs.modalities,
+            )
+        except RepairError as error:
             raise SlurmError(str(error)) from None
     check_header_values(manifest, spec, run_id, python)
     validate_logs_dir(logs_dir)
@@ -887,6 +1128,8 @@ def plan_sbatch(
         (member.key, name) for member in closure for name in member.outputs.transient_artifacts
     ]
     limit = time_limit(per_sample, staging, samples, conversion) if pinned is None else pinned.time
+    if array is not None and array.time is not None:
+        limit = array.time
     # The run's own request first, then the manifest, then the default.
     request, features = resource_request(
         spec.resources.gpu, spec.resources.slurm_constraint or None, gres, constraint
@@ -894,6 +1137,17 @@ def plan_sbatch(
     partition = validate_partition(partition)
     job_name = f"model-{manifest.name}-{run_id}"
     slurm_dir = out_root.resolve() / SLURM_DIR
+    # An array's files are named after the array; its runs are named by the task map.
+    stem = run_id if array is None else run_id + ARRAY_SUFFIX
+    scratch_id = run_id if array is None else "$RUN_ID"
+    out_word = shlex.quote(str(out_root.resolve()))
+
+    def home_word(suffix: str = "") -> str:
+        """The shell word of ``<out>/<run id><suffix>``; in an array the task's own run id."""
+        if array is None:
+            return shlex.quote(str(out_root.resolve() / f"{run_id}{suffix}"))
+        return f'{out_word}/"$RUN_ID{suffix}"'
+
     checkpoints = checkpoint_files(manifest, spec, options)
     staged_checkpoints = {option: staged for option, _source, staged in checkpoints}
     command = _run_command(
@@ -904,6 +1158,7 @@ def plan_sbatch(
         python=python,
         raw=bool(raw),
         staged_checkpoints=staged_checkpoints,
+        array=array is not None,
     )
     lines: list[str] = [
         "#!/bin/bash",
@@ -913,6 +1168,14 @@ def plan_sbatch(
         *(
             [f"#   summed over the models this run needs: {'; '.join(parts)}."]
             if len(closure) > 1
+            else []
+        ),
+        *(
+            [
+                f"# One job array of {len(array.tasks)} tasks, at most {array.limit} running at "
+                f"once. Every task has the --time of the slowest one, {limit}.",
+            ]
+            if array is not None
             else []
         ),
         "# Compute nodes install nothing and reach no index; the plugin is already in the .venv.",
@@ -928,6 +1191,7 @@ def plan_sbatch(
             own_gres=gres is not None,
             own_constraint=constraint is not None,
             secrets=manifest.environment.secrets,
+            array=array,
         ),
     ]
     lines.extend(
@@ -935,7 +1199,13 @@ def plan_sbatch(
             "",
             "set -euo pipefail",
             f'SCRATCH="{scratch_template}"',
-            f"RUN_ID={shlex.quote(run_id)}",
+            *(
+                [f"RUN_ID={shlex.quote(run_id)}"]
+                if array is None
+                else array_select_lines(
+                    slurm_dir / f"{stem}.tasks.txt", len(array.tasks), slurm_dir / f"{stem}.json"
+                )
+            ),
             'mkdir -p "$SCRATCH"',
             "trap 'rm -rf \"$SCRATCH\"' EXIT",
             'export TMPDIR="$SCRATCH/tmp"',
@@ -951,13 +1221,13 @@ def plan_sbatch(
     lines.append("")
     lines.append("STAGE_START=$SECONDS")
     lines.append(
-        f"rsync -a --files-from={shlex.quote(str(slurm_dir / f'{run_id}.scenes.txt'))} "
+        f"rsync -a --files-from={shlex.quote(str(slurm_dir / f'{stem}.scenes.txt'))} "
         f'{shlex.quote(str(scenes_root.resolve()) + "/")} "$SCRATCH/scenes/"'
     )
     if raw and options.raw_root is not None:
         lines.append('mkdir -p "$SCRATCH/raw"')
         lines.append(
-            f"rsync -a --files-from={shlex.quote(str(slurm_dir / f'{run_id}.raw.txt'))} "
+            f"rsync -a --files-from={shlex.quote(str(slurm_dir / f'{stem}.raw.txt'))} "
             f'{shlex.quote(str(options.raw_root.resolve()) + "/")} "$SCRATCH/raw/"'
         )
     if checkpoints:
@@ -990,25 +1260,25 @@ def plan_sbatch(
             "# The work directory's logs and artefacts, not its inputs or any toolkit copy.",
             "rsync -a " + " ".join(work_copy_filter(transient)) + " "
             f'"$SCRATCH/work/" {shlex.quote(str(results))}/"$SLURM_JOB_ID"/work/',
-            f"mkdir -p {shlex.quote(str(target))}",
-            f'rsync -a "$SCRATCH/out/$RUN_ID/" {shlex.quote(str(target))}/',
+            f"mkdir -p {home_word()}",
+            f'rsync -a "$SCRATCH/out/$RUN_ID/" {home_word()}/',
             *[
                 line
                 for member in closure
                 if member is not spec  # a dependency is a run of its own: <run_id>-<model>
                 for line in (
-                    f"mkdir -p {shlex.quote(str(out_root.resolve() / f'{run_id}-{member.key}'))}",
-                    f'rsync -a "$SCRATCH/out/{run_id}-{member.key}/" '
-                    f"{shlex.quote(str(out_root.resolve() / f'{run_id}-{member.key}'))}/",
+                    f"mkdir -p {home_word(f'-{member.key}')}",
+                    f'rsync -a "$SCRATCH/out/{scratch_id}-{member.key}/" '
+                    f"{home_word(f'-{member.key}')}/",
                 )
             ],
             *(
-                evaluate_lines(python, options, results=results, target=target)
+                evaluate_lines(python, options, results=results, target=target, home=home_word())
                 if options.evaluate
                 else []
             ),
             # The path is its own shell word: a quoted word inside "..." would not be.
-            f'echo "done:" {shlex.quote(str(target))} "(exit $RC)"',
+            f'echo "done:" {home_word()} "(exit $RC)"',
             'exit "$RC"',
             "",
         ]
@@ -1034,7 +1304,13 @@ def plan_sbatch(
         estimate_parts=tuple(estimate),
         own_gres=gres is not None,
         own_constraint=constraint is not None,
+        array=array,
     )
+    if array is not None:
+        # No job spec for a job array. The format describes one run: one run id, one fault
+        # spec and the hash of a script that runs only that run. The array's run id names
+        # no run, and each cell's own job spec would hash a script that never ran.
+        return plan
     # The job spec is made from the finished plan and never changes it: a job whose values
     # do not fit the format keeps its script and gets a note in place of the spec.
     job_spec, note = plan_job_spec(
@@ -1053,7 +1329,14 @@ def plan_sbatch(
     return replace(plan, job_spec=job_spec, job_spec_note=note)
 
 
-def evaluate_lines(python: Path, options: RunOptions, *, results: Path, target: Path) -> list[str]:
+def evaluate_lines(
+    python: Path,
+    options: RunOptions,
+    *,
+    results: Path,
+    target: Path,
+    home: str | None = None,
+) -> list[str]:
     """``--evaluate`` in the job: score the run after it has come home.
 
     The model's run line is unchanged. Its output is copied home first (above), so a
@@ -1061,8 +1344,10 @@ def evaluate_lines(python: Path, options: RunOptions, *, results: Path, target: 
     ``eval run`` scores it on the scenes this job staged, and the run directory, now with
     ``metrics.json`` and ``evaluation.json``, is copied home again. A run without
     ``run.json`` counts as a scoring failure, not a skip. A model failure keeps its code;
-    a complete run whose scoring failed exits 5 (spec §Exit codes).
+    a complete run whose scoring failed exits 5 (spec §Exit codes). ``home`` is the shell
+    word of the run's directory when it is not the plain ``target`` path (a job array).
     """
+    home_word = shlex.quote(str(target)) if home is None else home
     argv = [
         shlex.quote(str(python)),
         "-m",
@@ -1092,7 +1377,7 @@ def evaluate_lines(python: Path, options: RunOptions, *, results: Path, target: 
         "  set -e",
         '  echo "eval run exit $EVAL_RC"',
         f'  rsync -a "$SCRATCH/out/" {shlex.quote(str(results))}/"$SLURM_JOB_ID"/',
-        f'  rsync -a "$SCRATCH/out/$RUN_ID/" {shlex.quote(str(target))}/',
+        f'  rsync -a "$SCRATCH/out/$RUN_ID/" {home_word}/',
         "else",
         "  # No run.json means nothing to score: a failure, never a silent skip.",
         '  echo "eval run skipped: no run.json for $RUN_ID" >&2',
@@ -1112,11 +1397,14 @@ def _run_command(
     python: Path,
     raw: bool,
     staged_checkpoints: Mapping[str, str] | None = None,
+    array: bool = False,
 ) -> list[str]:
     """The same ``model run`` against the staged copy; never ``--slurm``.
 
     An option in ``staged_checkpoints`` is rendered as its staged path under ``$SCRATCH``
-    (double-quoted so the job expands it); other option values are quoted as usual.
+    (double-quoted so the job expands it); other option values are quoted as usual. In a
+    job array the run id and the last arguments are the task's own, as two quoted
+    expansions of what the task read from the task map.
     """
     assert manifest.source is not None
     argv: list[str] = [
@@ -1132,7 +1420,7 @@ def _run_command(
         "--out",
         '"$SCRATCH/out"',
         "--run-id",
-        shlex.quote(run_id),
+        '"$RUN_ID"' if array else shlex.quote(run_id),
         "--work",
         '"$SCRATCH/work"',
         "--staging-seconds",
@@ -1174,10 +1462,30 @@ def _run_command(
         argv.append("--force")
     if options.perturbation is not None:
         argv.extend(["--perturb", shlex.quote(options.perturbation.canonical())])
+    if options.repair is not None:
+        # One word each, so a value that starts with "-" is never read as a flag.
+        argv.append(shlex.quote(f"--repair={options.repair.name}"))
+        for key, value in options.repair.options:
+            argv.append(shlex.quote(f"--repair-option={key}={value}"))
     if options.plugin_python is not None:
         # Exactly as given: the node sees the path the user checked on the login node.
         argv.extend(["--plugin-python", shlex.quote(str(options.plugin_python))])
+    if array:
+        argv.append('"${CELL_ARGV[@]}"')
     return argv
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """Write ``text`` to a new file beside ``path`` and rename it onto ``path``: a reader sees
+    the earlier file or the whole new one, and a write that fails leaves the earlier file."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8", newline="\n")
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
 
 
 def job_spec_path(out_root: Path, run_id: str) -> Path:
@@ -1188,7 +1496,8 @@ def job_spec_path(out_root: Path, run_id: str) -> Path:
 @dataclass(frozen=True)
 class PlanFiles:
     """What ``write_plan_files`` wrote: the job script, and the job spec beside it. Without
-    a job spec, ``job_spec`` is ``None`` and ``job_spec_note`` is the one line that says why."""
+    a job spec, ``job_spec`` is ``None`` and ``job_spec_note`` is the one line that says why
+    (empty for a job array, which never has one)."""
 
     script: Path
     job_spec: Path | None
@@ -1197,8 +1506,9 @@ class PlanFiles:
 
 def write_plan(plan: SlurmPlan, out_root: Path, run_id: str) -> Path:
     """``<out_root>/.slurm/<run_id>.sbatch`` plus the two ``--files-from`` lists, and the
-    job spec ``<run_id>.job.json`` when the plan has one. Returns the script's path;
-    ``write_plan_files`` also says what became of the job spec."""
+    job spec ``<run_id>.job.json`` when the plan has one; for a job array
+    ``<run_id>.array.sbatch``, its lists and the task map ``<run_id>.array.tasks.txt``.
+    Returns the script's path; ``write_plan_files`` also says what became of the job spec."""
     return write_plan_files(plan, out_root, run_id).script
 
 
@@ -1206,10 +1516,28 @@ def write_plan_files(plan: SlurmPlan, out_root: Path, run_id: str) -> PlanFiles:
     """Write the files of ``plan`` and say which. The job script and its lists come first,
     as they always did. The job spec is written last and can never stop a plan: when the
     plan has none, or the file cannot be written, the script stays as written and the
-    result carries one line to show."""
+    result carries one line to show.
+
+    A task of an array reads the lists and the task map when it starts, so each file of an
+    array is moved into place whole: the lists and the task map first, the script last. An
+    array has no job spec, and no job spec file is written or removed for it.
+    """
     run_id = validate_run_id(run_id)
     directory = out_root / SLURM_DIR
     directory.mkdir(parents=True, exist_ok=True)
+    if plan.array is not None:
+        stem = run_id + ARRAY_SUFFIX
+        write_text_atomic(
+            directory / f"{stem}.scenes.txt", "".join(f"{item}\n" for item in plan.scene_files)
+        )
+        if plan.raw_files:
+            write_text_atomic(
+                directory / f"{stem}.raw.txt", "".join(f"{item}\n" for item in plan.raw_files)
+            )
+        write_text_atomic(directory / f"{stem}.tasks.txt", array_task_map(plan.array))
+        write_text_atomic(directory / f"{stem}.sbatch", plan.script)
+        return PlanFiles(script=directory / f"{stem}.sbatch", job_spec=None, job_spec_note="")
+    check_single_run_id(run_id)
     (directory / f"{run_id}.scenes.txt").write_text(
         "".join(f"{item}\n" for item in plan.scene_files), encoding="utf-8"
     )
@@ -1242,6 +1570,9 @@ def submit(path: Path) -> str:
 
 
 __all__ = [
+    "ARRAY_LIMIT_MAX",
+    "ARRAY_SUFFIX",
+    "ARRAY_TASKS_HEADER",
     "CONSTRAINT_ALLOWED",
     "GRES_ALLOWED",
     "MODULE_GUARD",
@@ -1250,14 +1581,21 @@ __all__ = [
     "WORK_COPY_FILTER",
     "model_closure",
     "work_copy_filter",
+    "ArrayJob",
+    "ArrayTask",
     "EstimatePart",
     "PinnedTime",
     "PlanFiles",
     "SlurmError",
     "SlurmPlan",
+    "array_select_lines",
+    "array_task_map",
+    "check_array",
     "check_gres_type",
     "check_header_values",
+    "check_single_run_id",
     "checkpoint_files",
+    "clock_seconds",
     "coperceive_root",
     "estimate_from_runs",
     "interpreter_module",
@@ -1266,6 +1604,7 @@ __all__ = [
     "plan_sbatch",
     "plan_scenes",
     "pythonpath_line",
+    "read_array_task_map",
     "resource_request",
     "sbatch_header",
     "staged_files",
@@ -1277,4 +1616,5 @@ __all__ = [
     "validate_run_id",
     "write_plan",
     "write_plan_files",
+    "write_text_atomic",
 ]

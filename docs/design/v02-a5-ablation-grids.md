@@ -1,0 +1,210 @@
+# v0.2 item A5: ablation grids
+
+Written on 2026-12-22 against `release/v0.2.0` at `2e18f74`, the commit code is cited from,
+and brought up to date when part a5a was merged with `747cf4e`, which adds the job spec that
+every planned job writes beside its script (item A1, `coperceive/models/jobspec.py`).
+The plan for the whole item; later parts keep it up to date. **Unverified** marks what
+neither the code nor a recorded run settles.
+
+The item: a grid of runs (for example fusion method × pose noise × agent count) is submitted
+as one Slurm job array, with its limits shown first. The app shows the results as a matrix; a
+cell opens its run and that run's failure groups. Verified with a real grid of at least 2 × 2.
+
+## What exists today
+
+- **A grid model**: `coperceive robustness sweep` crosses perturbation axes with seeds
+  (`coperceive/robustness/sweep.py:62` `AXES`, `:111` `SweepGrid`), caps the cells (`:59`
+  `DEFAULT_MAX_CELLS` = 64, `:184` `check_cell_limit`, `--max-cells`), gives each cell a
+  stable run id (`:442` `run_id_for`) and writes `sweep.json` (`:578` `_document`).
+- **One job script per cell**: `--slurm` plans each cell as a model run (`sweep.py:399`
+  `emit_slurm`, `coperceive/models/slurm.py:591` `plan_sbatch`, `:978` `write_plan`) and
+  submits nothing; the command had no `--submit` (`coperceive/robustness/commands.py:107`),
+  `model run --slurm --submit` has one (`slurm.py:995`).
+- **Header rules**: partition, own GPU request and node features (`slurm.py:113`, `:124`),
+  CPUs, memory, `--time` from the estimate (`:382`), the module guard (`:176`), a job-owned
+  scratch folder with an exit trap.
+- **Job arrays only for dataset preparation**, in the app
+  (`src-tauri/src/dataset_jobs.rs:350`), with one collapsed state for the whole array
+  (`src-tauri/src/job_watch.rs:298`). The command line had no array.
+- **Job states**: `coperceive/hpc/scheduler.py:87` `JobState`, `:464` `_slurm_state`. Nothing
+  read the state of one array task.
+- **Missing**: a grid over anything but perturbations, a status command for a sweep, a sweep
+  or matrix view in the app. The experiment commands (A3) and the per-agent fault fields as
+  sweep axes (A6) are not on this base.
+
+## Parts
+
+| Part | What it adds | Needs |
+| --- | --- | --- |
+| a5a (this part) | This note. For the grid that exists (the robustness sweep): one job array from the command line with a task map, the limits printed first, `--submit`, the array recorded in `sweep.json`, and `robustness status` per cell. | nothing |
+| a5b | Grid axes over experiments: model or fusion method, agent count, the per-agent fault fields. A cell is an experiment; the task map carries what differs per cell. | the experiment commands (A3), the fault axes (A6) |
+| a5c | The app: its own renderer of the array with a parity case against the command line, the confirmation dialog with the limits, per-task status, and the results matrix whose cells open the run and its failure groups. | a5a, the confirm dialog (A3), failure groups (B2) |
+| a5d | The real 2 × 2 verification write-up, and what it changes in the docs. | a5a for the sweep grid, a5b for a grid over models |
+
+**The app side is part a5c.** a5a changes no app code: the app cannot emit or submit an
+array before a5c, and no app/CLI parity case exists for it until then. The command line
+stays the reference renderer, as for model runs (ADR 0021).
+
+## a5a in detail
+
+### The array script
+
+`robustness sweep --slurm --slurm-array` writes `<out>/.slurm/<run-id>.array.sbatch` by
+the same planner as a cell's own script (`plan_sbatch` with an `ArrayJob`). It differs from
+a cell's script in exactly these places, held by a line-for-line test:
+
+- `#SBATCH --array=0-<cells-1>%<limit>` and log names `%x-%A_%a` (array job id, task index);
+- the job name and file names carry the sweep's run id, not a cell's;
+- where a cell's script has `RUN_ID=<its id>`, the array has the lines that read the task's
+  run id and arguments from the task map; the `model run` line takes `--run-id "$RUN_ID"`
+  and ends in `"${CELL_ARGV[@]}"`; the copy-home paths end in `"$RUN_ID"`;
+- `--time` is the longest of the cells' own estimates. Each cell is planned first exactly
+  as the per-cell form plans it, so every refusal of that form applies to the array too.
+
+The per-cell form stays the default; a golden test that also passes on the base pins it.
+
+### The task map
+
+`<out>/.slurm/<run-id>.array.tasks.txt`, format `coperceive-array-tasks`, version 1:
+
+```text
+coperceive-array-tasks 1
+task<TAB>0<TAB><run id of cell 0><TAB>1
+--perturb=latency_frames=0,pose_noise_xy=0,seed=0
+```
+
+A header line; then per task one line `task`, index, run id, argument count, followed by
+that many lines, one argument each, exactly as the run receives it. Rules:
+
+- The writer refuses a value with a line break or another control character, an invalid or
+  repeated run id, and a task without arguments. Any other character is allowed.
+- The job's shell reads the file with `read -r` only. A line becomes one array element and
+  is used inside double quotes. Nothing from the file is evaluated, expanded or split.
+- The shell checks the index, the count and the run id against fixed patterns before it
+  uses them. A task index outside the map, a missing file, a damaged header, task line,
+  number or run id, a missing line, and a start without a task index each stop with a
+  message before the scratch folder is made. For a map that is missing, damaged or of
+  another array, the message says to delete the record (`<run-id>.array.json`, named by
+  its path) once no task of the array is waiting or running, and then to emit the job
+  again: while the record holds a job id, the array's files are not written again.
+- The Python reader is stricter: it also refuses extra tabs in a task line, indices that
+  are not 0, 1, 2, ..., a repeated run id and a control character in an argument. The shell
+  would pass those on as data; it never evaluates what it reads.
+- An argument is one word (`--perturb=<text>`): a value that starts with `-` stays a value.
+
+### Limits
+
+Three lines are printed before anything is written, and again by a run with `--submit`:
+the cells and how many run at once, the time limit per task, and an upper bound (the user
+page shows them: `docs/robustness.md`, "One job array").
+
+- Upper bound = cells × time limit per task × what one task holds: the GPUs of its request
+  when it asks for one (GPU hours), else its CPUs (CPU hours), rounded up to the next
+  hundredth of an hour. It is the most the array can be charged, not an estimate.
+- Cells: the existing cap (`--max-cells`, default 64). Running at once: `--slurm-array-limit`,
+  default 1, at most 8 (above the cell count: the cell count). Both refusals say what to
+  change, and nothing is written.
+
+### Submission and the record
+
+- `--submit` runs `sbatch` on the written script once, only in the array form (the per-cell
+  form refuses it). It writes a marker file first and removes it when the record holds the
+  job id: if the record cannot be written after `sbatch` has answered, the id is already
+  printed, the error says what to do, and the marker stops every later write, submission
+  and status for that run id until the user has dealt with the job. The scoring run (the
+  sweep without the Slurm flags) stops at it too, before it runs or scores anything: it
+  would otherwise run the model itself for every cell that is not home, while the array may
+  be queued, and copy a record without the job id into `sweep.json`.
+- `<out>/.slurm/<run-id>.array.json` (`coperceive-sweep-array` version 1): the script and the
+  task map (relative to `--out`), task count, limit, time limit, and the job id once
+  `--submit` has submitted it. An array submitted by hand is neither tracked nor protected.
+- Each file is written beside its place and renamed onto it, the task map before the
+  script, the record last: a write that fails leaves the earlier file whole.
+- A submitted array's files are not replaced (a waiting task reads the map at its start).
+  The same sweep is the same tasks, run ids and arguments in order, not the same script
+  text: the estimate follows the newest run under `--out` and moves when a cell comes home.
+  The same sweep keeps the files and shows the submitted array's own limits; a second
+  `--submit` and another sweep under the run id are refused. A single `model run --slurm`
+  refuses a run id that ends in `.array`, whose files would be an array's.
+- `sweep.json` gains the optional `slurm_array` (the record's fields) when the record's task
+  map names exactly the sweep's cells: this array was emitted for these cells, which is not
+  proof that a cell ran in it. Format version 1 stays; other documents are unchanged.
+
+### No job spec for the array
+
+Every planned job writes a job spec, `<run_id>.job.json`, beside its script (item A1): the
+values the script was rendered from, for a capsule that can run it again. The per-cell form
+keeps doing so for each cell. The array form writes none, and `plan_sbatch` makes none for
+an array plan.
+
+- Options. (a) No job spec for an array. (b) One job spec beside the array's script, holding
+  what the tasks share: the format describes one run (`run_id`, one fault spec, the hash of
+  a script that runs only that run), so it would name a run directory that does not exist
+  and a rerun from it would render a single job, not the array; making it true needs an
+  array block in the format, a schema change in both copies. (c) The per-cell job spec of
+  every cell: each would hash a per-cell script that never ran, and the array's set of files,
+  which a submitted array keeps, would grow by one file per cell.
+- Chosen: (a). It is the smallest and it is reversible: nothing reads or writes an array's
+  job spec today, so a later part can add an array block to the format and start writing one
+  without breaking a file that exists. It follows A1's rule that a job spec is written only
+  when the format can hold the job. No line is printed for it, unlike a single job whose
+  job spec cannot be written, because an array never has one; the `--slurm-array` help and
+  the user page say so, and the array form's printed lines stay as they are.
+- Consequence: a run that came from an array has no job spec, so a capsule of it cannot be
+  used to run it again. A `<cell>.job.json` left by an earlier per-cell emission of the same
+  sweep describes that cell's own script, not the array task that ran; whatever builds a
+  capsule from a run folder and its job spec has to tell the two apart (the array's task
+  map names the run ids of its tasks).
+
+### Status
+
+`coperceive robustness status --out <out> [--run-id <id>]` asks the scheduler twice, read
+only: the accounting (`sacct -j <id> -n -X -P -o JobID,State`) and the queue
+(`squeue -h -r -j <id> -o "%i|%T"`); the queue wins for a task both list. Each cell is
+printed with its run id as pending, running, completed, failed or cancelled by the one
+shared table (`_slurm_state`, which `experiment status` uses too; the desktop app's
+`map_slurm_state` lists the same words, and a test holds the two equal: `COMPLETING` is
+running, `OUT_OF_MEMORY` failed); any other word, and a task
+neither lists, is `unknown` with the scheduler's word beside it. Nothing is inferred from
+files or from other tasks. (`sweep status` was not possible as a name: `sweep` takes the
+definition as its first word.)
+
+## Decisions
+
+- **One renderer.** The array is a form of the existing script: one planner, one set of
+  header rules. **The cell is chosen by a data file**: a `case` over cells would put every
+  cell's values into shell code, and a `run-cell` command needs the experiment layer.
+- **`--submit` on the sweep, for the array form only**, and **one task at a time by
+  default**: how a site counts array tasks against a per-user limit is the site's rule.
+- **`--slurm-gres`, `--slurm-constraint` and `--plugin-python` on the sweep** (both forms,
+  flags only, as `model run`): without them no GPU array can be written where the model's
+  environment needs a GPU type or its own interpreter. Scripts without them are unchanged.
+- **One mapping of Slurm states.** A task's word maps by the same table as a whole job's
+  (`_slurm_state`): an array task is a job allocation of its own with the same state words,
+  so nothing calls for a different reading. A word outside the table is `unknown` and shown.
+
+## Risks
+
+- **Scheduler facts are unverified until a5d**: that each array task has its own
+  `SLURM_JOB_ID` (the scratch and results folders depend on it), the `%A_%a` log names, and
+  both status output forms, including the accounting's one line for several waiting tasks
+  (`<id>_[2-3%1]`). They follow Slurm's documentation; tests use stand-ins.
+- **All cells share one header.** Today's cells differ only in perturbation. Cells over
+  models (a5b) need per-cell staging and resources; the planner refuses an array whose
+  cells stage different files.
+- **A task map is read at task start.** The script stops on a missing or damaged file, not
+  on a well-formed different one: a hand edit is the user's own.
+- **A job killed at `--time` loses its run**, as a per-cell job does: the run is copied
+  home only after the model returns.
+
+## Real verification (a5d)
+
+A 2 × 2 grid (two pose-noise values × two latency values, one seed) of one registered model
+on two prepared scenes, on the GPU queue. A job array counts one job per task, so the real
+grid runs as two 2-task arrays, one grid row after the other, one task at a time (the rule
+of the overview note); one 4-task array runs on stand-in schedulers only. A cell's run id
+does not depend on its grid (held by a test), so the two rows give the grid's four cells.
+Checked: the scheduler's record of each array, `status` while a task waits and at the end,
+each row's `sweep.json` with its `slurm_array` block, the four run folders, then the 2 × 2
+sweep scored without the Slurm flags (no block: no one array names all four cells).
+**Unverified** until it has run.

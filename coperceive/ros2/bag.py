@@ -44,11 +44,18 @@ _NOT_ROSBAG = (
 _SELECT_MESSAGES = (
     "SELECT topic_id, timestamp, "
     "CASE WHEN typeof(data) = 'blob' AND length(data) <= ? THEN data END "
-    "FROM messages WHERE topic_id IN ({marks}) ORDER BY id"
+    "FROM messages WHERE topic_id IN ({marks}){window} ORDER BY id"
 )
 # Counted in Python, not by GROUP BY: a plain scan in table order needs no temporary
 # structure in SQLite, and the tally keeps one entry per row of the topics table at most.
 _TOPIC_IDS = "SELECT topic_id FROM messages"
+_FIRST_TIME = "SELECT min(timestamp) FROM messages"
+
+
+_NO_INTEGER = (
+    "{name}: a row of the messages table has no integer topic or time. The file may be "
+    "damaged: copy the recording again from where it was made."
+)
 
 
 class BagError(ValueError):
@@ -89,14 +96,27 @@ class Bag:
                 )
         return found
 
-    def message_counts(self) -> dict[str, int]:
-        """Messages per topic name. Only each message's topic id is fetched, and only the ids
-        of the topics table are counted: a message with any other topic id is not."""
+    def first_receive_ns(self) -> int | None:
+        """The receive time of the file's first message in nanoseconds; None without one."""
+        with closing(connect(self.file)) as connection:
+            first = _run(connection, self.file, _FIRST_TIME)[0][0]
+        if first is None or isinstance(first, int):
+            return first
+        raise BagError(_NO_INTEGER.format(name=self.file.name))
+
+    def message_counts(
+        self, since_ns: int | None = None, until_ns: int | None = None
+    ) -> dict[str, int]:
+        """Messages per topic name, received in ``[since_ns, until_ns)`` when given. Only each
+        message's topic id is fetched, and only the ids of the topics table are counted: a
+        message with any other topic id is not."""
+        test, bounds = _received(since_ns, until_ns)
+        query = f"{_TOPIC_IDS} WHERE {test}" if test else _TOPIC_IDS
         with closing(connect(self.file)) as connection:
             names = dict(_topic_rows(connection, self.file))
             tally = dict.fromkeys(names, 0)
             try:
-                for (key,) in connection.execute(_TOPIC_IDS):
+                for (key,) in connection.execute(query, bounds):
                     if isinstance(key, int) and key in tally:
                         tally[key] += 1
             except sqlite3.Error as exc:
@@ -107,24 +127,40 @@ class Bag:
                 counts[names[key].name] = counts.get(names[key].name, 0) + number
         return counts
 
-    def messages(self, names: Collection[str]) -> Iterator[Record]:
-        """Every message of the named topics, in the order it was recorded."""
+    def messages(
+        self, names: Collection[str], since_ns: int | None = None, until_ns: int | None = None
+    ) -> Iterator[Record]:
+        """Every message of the named topics, in the order it was recorded. With bounds, only
+        those received in ``[since_ns, until_ns)``: the query leaves the others out, so their
+        bytes are never fetched. A row whose time is not an integer is still refused."""
+        test, bounds = _received(since_ns, until_ns)
+        window = f" AND (typeof(timestamp) != 'integer' OR ({test}))" if test else ""
         with closing(connect(self.file)) as connection:
             rows = _topic_rows(connection, self.file)
             by_id = {key: topic for key, topic in rows if topic.name in names}
-            query = _SELECT_MESSAGES.format(marks=",".join("?" * len(by_id)))
+            query = _SELECT_MESSAGES.format(marks=",".join("?" * len(by_id)), window=window)
             try:
-                for topic_id, stamp, data in connection.execute(query, (MAX_MESSAGE_BYTES, *by_id)):
+                values = (MAX_MESSAGE_BYTES, *by_id, *bounds)
+                for topic_id, stamp, data in connection.execute(query, values):
                     topic = by_id.get(topic_id)
                     if topic is None or type(stamp) is not int:
-                        raise BagError(
-                            f"{self.file.name}: a row of the messages table has no integer "
-                            "topic or time. The file may be damaged: copy the recording "
-                            "again from where it was made."
-                        )
+                        raise BagError(_NO_INTEGER.format(name=self.file.name))
                     yield Record(topic, stamp, data if type(data) is bytes else None)
             except sqlite3.Error as exc:
                 raise BagError(_unreadable(self.file, exc)) from None
+
+
+def _received(since_ns: int | None, until_ns: int | None) -> tuple[str, tuple[int, ...]]:
+    """The SQL test and its values for receive times in ``[since_ns, until_ns)``."""
+    tests: list[str] = []
+    bounds: list[int] = []
+    if since_ns is not None:
+        tests.append("timestamp >= ?")
+        bounds.append(since_ns)
+    if until_ns is not None:
+        tests.append("timestamp < ?")
+        bounds.append(until_ns)
+    return " AND ".join(tests), tuple(bounds)
 
 
 def open_bag(path: Path) -> Bag:

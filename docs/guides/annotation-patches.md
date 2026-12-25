@@ -2,7 +2,7 @@
 
 An annotation patch is a JSON file of edits to the 3D boxes of one prepared scene: move, turn, resize or re-class a box, add one, delete one, or mark a keyframe. The scene and the raw dataset are never changed. Coperceive reads the scene, applies the patch in memory and works with the result.
 
-This page covers the file, the `coperceive patches check` command and the Python functions. Evaluation does not read patches: scores are computed against the scene's own boxes.
+This page covers the file, the `coperceive patches new`, `check` and `apply` commands and the Python functions. Evaluation does not read patches: scores are computed against the scene's own boxes. To evaluate against corrected boxes, write a corrected copy of the scene (below) and evaluate that copy instead.
 
 ## Where a patch lives
 
@@ -16,25 +16,21 @@ scenes/
       review-1.json              one patch; a scene can have several
 ```
 
-Preparing a scene again can delete and rewrite its folder, so a patch kept inside it would be lost. The `annotation-patches` folder is not listed as a scene. A scene that is itself named `annotation-patches` cannot have patches: theirs would lie inside its own folder.
+Preparing a scene again can delete and rewrite its folder, so a patch kept inside it would be lost. The `annotation-patches` folder is not listed as a scene.
+
+`coperceive patches new` creates a patch file only where no file of that name exists, and never writes through a link: it stops when `annotation-patches`, or the scene's folder inside it, is a link. It also stops for an id the patch format would refuse, for a patch id that no file can have on Windows (`CON`, `nul.x`), and for a scene that is itself named `annotation-patches`, in any letter case (its patches would lie inside its own folder; keep them elsewhere with `--patches`).
+
+Where the scenes folder is read-only, or is a cache that mirrors a cluster's scenes (a patch kept in a cache is lost with the cache), keep the patches in a folder of your own with `--patches DIR`: the patch is then `DIR/<scene id>/<patch id>.json`. `DIR` may be a link you made, but it must lie outside the folder of every prepared scene in the scenes folder and outside the raw dataset that a cluster scene's `raw` link leads to, and the scene's folder inside `DIR` must not be a link.
 
 ## Start a patch and check it
 
-The command line checks a patch; it does not create one. Start a patch from Python. After `coperceive demo create /data/demo`:
+After `coperceive demo create /data/demo`:
 
-```python
-import json
-from pathlib import Path
-from coperceive import read_scene
-from coperceive.patches.format import new_patch
-
-scenes = Path("/data/demo/scenes")
-scene = read_scene(scenes / "demo-junction", points=False)
-path = scenes / "annotation-patches" / scene.scene_id / "review-1.json"
-path.parent.mkdir(parents=True, exist_ok=True)
-with path.open("x", encoding="utf-8") as handle:  # "x": never overwrite a patch
-    json.dump(new_patch(scene, "review-1"), handle, indent=2)
+```bash
+coperceive patches new demo-junction review-1 --scenes /data/demo/scenes
 ```
+
+It prints the path of the new file, here `/data/demo/scenes/annotation-patches/demo-junction/review-1.json`. A patch id is 1 to 64 letters, digits, `.`, `_` or `-`, starting with a letter or digit. A scene id that starts with `-` goes after `--`: `coperceive patches new --scenes DIR -- -my-scene review-1`. When the patch already exists the command stops and leaves the file as it is: choose another id, or keep adding to that patch.
 
 The file records the scene's id, its number of boxes and a fingerprint of its boxes, and has an empty `log`. Add entries to `log` in an editor:
 
@@ -57,6 +53,19 @@ coperceive patches check /data/demo/scenes/annotation-patches/demo-junction/revi
 ```
 
 `check` lists every problem of the file with its place (`$.log[2].frame: ...`). With `--scenes` it also applies the patch to the scene in memory and prints how many boxes were edited, added and deleted; nothing is written. `--history` prints each log entry: here `e1` and `e2` applied, `e3` undone, and `e4` as the undo of `e3`. The exit code is 1 when the file or an edit is refused.
+
+## Write a corrected copy
+
+```bash
+coperceive patches apply /data/demo/scenes/annotation-patches/demo-junction/review-1.json \
+  --scenes /data/demo/scenes --out /data/demo/patched/demo-junction
+```
+
+`apply` applies the patch to its scene and writes the result into `--out` as a new prepared scene: the scene's tables with the patched boxes, its points, and a `COMPLETE.json` that names the patch and the fingerprints of the boxes before and after. It prints how many boxes were edited, added and deleted. The scene, its folder and the patch are only read.
+
+`--out` must be a new folder or an empty one. It must lie outside the folder of every prepared scene in `--scenes`, outside its `annotation-patches` folder and outside the raw dataset that a cluster scene's `raw` link leads to, however the path is written: directly, through a link, through `..`, or in other letter case on a file system that ignores case. A patch that cannot be applied writes nothing. Name the folder after the scene id, inside a folder of its own as above, and open `/data/demo/patched` as a scenes folder in the viewer, or evaluate against it.
+
+Camera image paths are written as recorded. They are relative to the scene's folder, so the copy does not show the camera images; the command says how many there are. `COMPLETE.json` is written under a temporary name and renamed last, so if writing fails part way the folder holds an incomplete copy without it: delete the folder and run the command again. Two commands that write into the same folder at the same time never mix their files: the second one stops. The copy is in Coperceive's prepared-scene format, not in the dataset's own format.
 
 ## The file
 
@@ -125,6 +134,8 @@ carried = propagate_to_agent(patched.scene, patched.scene.annotations[0], "cav-b
 print(carried.reason or carried.body)  # "no pose: ..." or the box in cav-b's body frame
 print([row_digest(box) for box in scene.annotations if box.track_id is None][:3])  # `row` keys
 ```
+
+`coperceive.patches.files` holds what the commands use: `patch_location(scenes, scene_id, patch_id, patches=None)` gives the path of a patch file and creates nothing, `create_patch(scenes, scene, patch_id, patches=None)` writes a new, empty patch, and `write_patched_copy(scene_folder, patch, out)` writes a corrected copy. Each raises `PatchError` with the reason and what to do.
 
 `patched.keyframes` lists the keyframes in effect; `interpolate_track(scene, first, second)` returns the boxes between two of them.
 

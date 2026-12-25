@@ -158,7 +158,9 @@ would name a preset and a config the new `metrics.json` files were not scored un
 The file is written to `<out>/sweep.json` and its contract is
 [`docs/spec/robustness-sweep.schema.json`](spec/robustness-sweep.schema.json): format
 `coperceive-robustness-sweep`, version `1`. It has no wall-clock timestamp, so the same
-command on the same inputs writes the same bytes.
+command on the same inputs writes the same bytes. A sweep for whose cells a
+[job array](#one-job-array) was emitted under the same `--out` and run id has one more key,
+`slurm_array`; every other document is as before.
 
 ```json
 {
@@ -217,27 +219,195 @@ The fields a reader or the chart UI needs:
   valid range starts at 1, so a grid that sweeps it has no neutral 0 slice for the others
   and no chart entries from that grid. The complete grid is always in `aggregates`.
 
+## Repair methods
+
+`--repair NAME`, with `--repair-option K=V` for its options, sends the faulted poses of every
+cell through a [repair method](spec/repair-plugin.md) before the model sees them. The built-in
+one is `bev-grid-search`, Coperceive's own LiDAR grid search; it is not an implementation of
+any published method. `sweep.json` then has a `repair` object (name, version, options with
+defaults), each cell's `run.json` has the same object under `provenance.repair`, and each
+scene the model ran has a `perturbed/<scene>/repair.json` with the pose error before and
+after the repair. A scene answered from the cache keeps that file only when it records the
+same repair; otherwise it has none, and the cell's progress line counts it (`without
+repair.json`). A cell's run id includes the repair, so a repaired sweep never shares run
+folders or cached scenes with one without it; the run ids of sweeps without `--repair` are
+unchanged.
+
+```bash
+coperceive robustness sweep sweep.yaml --manifest MANIFEST --model MODEL --scenes DIR \
+  --out DIR --run-id repaired --repair bev-grid-search
+```
+
+To see what the repair changed, run the same sweep without `--repair` under another run id
+and compare the two `sweep.json` files cell by cell. In a cell whose values are all 0 the
+poses are already right, so a repair can only leave them or make them worse; its
+`repair.json` says whether it changed any. A model whose frames carry no LiDAR is refused
+with `bev-grid-search` before the first cell.
+
 ## Slurm
 
-`--slurm` emits **one sbatch per cell** (not a job array) under `<out>/.slurm/` and prints
-each script; nothing is submitted and `--submit` does not exist. Each script is the
-ordinary [`model run --slurm`](models.md) plan for the cell's spec: it `rsync -a
---files-from` stages exactly the scene files (and raw/checkpoint files when the model needs
-them) into the cluster profile's scratch template, runs the same `coperceive model run
---perturb ...` on the node, and copies the run home before the trap wipes the scratch —
-results never live in the scratch. The site values are the same as `model run --slurm`:
-`--slurm-python`, `--slurm-partition` (or `COPERCEIVE_SLURM_PARTITION`),
-`--slurm-scratch-template` (or `COPERCEIVE_SLURM_SCRATCH_TEMPLATE`, normally
-`/scratch/$USER/$SLURM_JOB_ID`), `--slurm-logs` and `--slurm-results`. As for any
-`model run --slurm` plan, each cell also gets a job spec (`<run_id>.job.json`) beside its
-script when its values fit the [capsule format](spec/repro-card.md#the-job-spec-file). The
-command prints one `wrote` line for each script, as before, and then one line that counts
-the job specs (`job specs beside the scripts: 4 of 4`). A cell without one gets a line
-straight after its `wrote` line that starts with `no <run_id>.job.json written:` and says
-which value does not fit and what to change; its script is written all the same.
+`--slurm` writes job scripts under `<out>/.slurm/` instead of running the cells. There are
+two forms. Both stage, run and copy home in the same way, and both take the same site
+values as [`model run --slurm`](models.md): `--slurm-python`, `--slurm-partition` (or
+`COPERCEIVE_SLURM_PARTITION`), `--slurm-scratch-template` (or
+`COPERCEIVE_SLURM_SCRATCH_TEMPLATE`, normally `/scratch/$USER/$SLURM_JOB_ID`),
+`--slurm-logs` and `--slurm-results`. `--slurm-gres` (for example `gpu:typea:1`) and
+`--slurm-constraint` (for example `feata|featb`) set the sweep's own GPU request and node
+features with the grammar of `model run`; the sweep reads them from the flags only, and
+without them the manifest's values are written. `--plugin-python` names the plugin's
+interpreter for every cell, as it does for `model run`.
 
-After the jobs copy their runs home, run the same command **without** `--slurm`: every cell
-is already complete, so the sweep only evaluates and writes `sweep.json`.
+With `--repair`, the `model run` line of every script, and of every task of a job array,
+carries the repair words exactly as [`model run --slurm`](models.md) writes them, and no
+cell gets a job spec, because the capsule format has no field for a repair. A script's time
+limit is estimated from the model's time per sample and does not include the repair, which
+runs on the CPU while each frame is built; to give a cell more time, use the per-cell form
+and submit its script yourself with a longer limit, for example
+`sbatch --time=02:00:00 <script>`.
+
+After the jobs copy their runs home, run the same command **without** the Slurm flags: every
+cell is already complete, so the sweep only evaluates and writes `sweep.json`.
+
+### One script per cell
+
+`--slurm` alone emits **one sbatch per cell** and prints each script's path; nothing is
+submitted, and `--submit` is refused in this form. Each script is the ordinary
+`model run --slurm` plan for the cell's spec: it `rsync -a --files-from` stages exactly the
+scene files (and raw/checkpoint files when the model needs them) into the cluster profile's
+scratch template, runs the same `coperceive model run --perturb ...` on the node, and
+copies the run home before the trap wipes the scratch — results never live in the scratch.
+Submit the scripts yourself, under your site's policy.
+
+As for any `model run --slurm` plan, each cell also gets a job spec (`<run_id>.job.json`)
+beside its script when its values fit the
+[capsule format](spec/repro-card.md#the-job-spec-file). The command prints one `wrote` line
+for each script, as before, and then one line that counts the job specs
+(`job specs beside the scripts: 4 of 4`). A cell without one gets a line straight after its
+`wrote` line that starts with `no <run_id>.job.json written:` and says which value does not
+fit and what to change; its script is written all the same.
+
+### One job array
+
+`--slurm --slurm-array` emits **one script for all cells**, a Slurm job array with one task
+per cell:
+
+```bash
+coperceive robustness sweep sweep.yaml --manifest det.yaml --scenes /data/scenes \
+  --out /data/sweeps --run-id noise \
+  --slurm --slurm-array --slurm-array-limit 2 \
+  --slurm-partition <partition> --slurm-scratch-template '/scratch/$USER/$SLURM_JOB_ID'
+```
+
+The command first prints the array's limits, then writes the files, then prints the script
+(the sizes here are an example):
+
+```text
+array job model-<plugin>-noise: 9 cells, at most 2 running at once
+time limit per task: 00:40:00
+upper bound: 6.00 GPU hours (9 tasks x 00:40:00 x 1 GPU); a task that ends earlier uses less
+wrote /data/sweeps/.slurm/noise.array.sbatch
+wrote /data/sweeps/.slurm/noise.array.tasks.txt
+wrote /data/sweeps/.slurm/noise.array.json
+```
+
+- **Cells** are capped by `--max-cells`, as for every sweep.
+- **Running at once** is `--slurm-array-limit`: default 1, at most 8. A number above the
+  cell count is written as the cell count. A wider run is the per-cell form.
+- **Time limit per task** is the longest of the cells' own estimates (the estimate of
+  `model run --slurm`); every task gets it.
+- **Upper bound** = cells x time limit per task x what one task holds: the GPUs of its
+  request when it asks for one (GPU hours), otherwise its CPUs (CPU hours), rounded up to
+  the next hundredth of an hour. It is the most the array can be charged, not a forecast:
+  `9 x 40 min x 1 GPU = 6.00 GPU hours`; `4 x 20 min x 1 CPU` is 1.333 hours and is
+  printed as `1.34`.
+
+A grid over the cap or a limit outside 1 to 8 is refused with what to change, before the
+limits are printed and before anything is written.
+
+The script is a cell's script with an `#SBATCH --array=0-<cells-1>%<limit>` line and logs
+named `%x-%A_%a` (array job id and task index). Each task finds its cell in the **task map**
+beside the script, `<run-id>.array.tasks.txt`:
+
+```text
+coperceive-array-tasks 1
+task	0	noise-<digest>	1
+--perturb=pose_noise_xy=0.2,seed=0
+task	1	noise-<digest>	1
+--perturb=pose_noise_xy=0.2,seed=1
+```
+
+The first line names the format and its version. Each task then has one tab-separated line
+(`task`, the task index, the cell's run id, the number of arguments) followed by that many
+lines, one argument per line, exactly as the cell's `model run` receives it. Task `i` is
+cell `i`. The job reads the lines as text: nothing in the file is run or expanded. A task
+whose index is not in the map, or whose map is missing or damaged, stops with a message in
+its log before it runs anything. The message says to delete the record
+`<run-id>.array.json` once no task of the array is waiting or running, and then to emit the
+job again: while the record holds a job id, the array's files are not written again.
+
+A job array has no job spec (`<run-id>.job.json`). The capsule format describes one run:
+one run id, one fault spec and the hash of a script that runs only that run. The array's
+run id names no run, and a per-cell job spec would hash a script that never ran. A run that
+came from an array therefore has no job spec, and a capsule of it cannot be used to run it
+again.
+
+The array's files are `<run-id>.array.*`, so a single `model run --slurm` refuses a run id
+that ends in `.array`: its script would take an array's file names.
+
+**Submitting.** Nothing is submitted unless you add `--submit`, which runs `sbatch` on the
+written script once and records the job id. Run the command without `--submit` first to
+read the limits and the script. The record is `<run-id>.array.json` (format
+`coperceive-sweep-array`, version 1): `script` and `task_map` (relative to `--out`),
+`tasks`, `limit`, `time_limit` and `job_id` (`null` until `--submit` has submitted it).
+
+After a submission the files are not replaced, because a waiting task reads the task map
+when it starts:
+
+- The same sweep (the same cells in the same order) leaves the files as they are, prints
+  `kept` for each, the submitted array's own limits and script, and
+  `already submitted as job array <id>`. This holds after cells have come home too: the
+  time estimate then follows their timings, but a submitted array keeps its own time limit.
+- A second `--submit` is refused.
+- Another sweep under the same `--run-id` is refused. Use another `--run-id`, or delete the
+  record once the job has ended.
+
+An array you submit yourself with `sbatch` has no job id in the record: `status` does not
+report it and its files are not protected from a later emission.
+
+`--submit` leaves the file `<run-id>.array.submitting` beside the record from just before
+`sbatch` until the job id is in the record. If the record cannot be written after `sbatch`
+has answered (a full disk, for example), the command prints the job id, says what to do, and
+that file stays: until you have put the id into the record or cancelled the job, and deleted
+the file, the array is not written, submitted or reported again, and the scoring run (the
+sweep command without the Slurm flags) refuses to start.
+
+When the sweep is evaluated, `sweep.json` repeats the record as `slurm_array`, provided
+the task map names exactly the sweep's cells. The block says that this array was emitted
+for these cells, and its `job_id` that `--submit` submitted it; it does not prove that a
+cell's run came from the array:
+
+```json
+"slurm_array": {"script": ".slurm/noise.array.sbatch", "task_map": ".slurm/noise.array.tasks.txt",
+                "tasks": 9, "limit": 2, "time_limit": "00:40:00", "job_id": "<job id>"}
+```
+
+**Status.** `coperceive robustness status --out /data/sweeps --run-id noise` asks the
+scheduler (`sacct` and `squeue`, read only) and prints one line per cell, such as
+`cell 1: failed noise-<digest> (the scheduler says TIMEOUT)`, then the count per state.
+Slurm's word for each task maps to `pending`, `running`, `completed`, `failed` or
+`cancelled` exactly as `coperceive experiment status` maps a whole job's: for example
+`COMPLETING` is `running` (the task has not ended), `TIMEOUT` and `OUT_OF_MEMORY` are
+`failed`, and Slurm's word is shown beside the state when it differs. A word outside that
+mapping is `unknown` with the scheduler's own word, and a task the scheduler does not list
+is `unknown` too; nothing is inferred from files. Run it on the machine the array was
+submitted from. If the site keeps no accounting, a task that has left the queue shows as
+`unknown`, and the output says so.
+
+Start the scoring run (the sweep command without the Slurm flags) only when `status` shows
+every cell `completed`. Like any sweep without `--slurm`, it runs the model itself, on the
+machine you start it on, for every scene of a cell whose predictions have not come home.
+
+The desktop app does not write or submit a job array yet; use the command line.
 
 ## Limitations
 
@@ -245,8 +415,10 @@ is already complete, so the sweep only evaluates and writes `sweep.json`.
   For a two-run delta use `coperceive eval compare` on the cell run directories.
 - `sweep.json` has the pooled mAP only. Distance, occlusion, class and per-scene breakdowns
   are in the cell runs' `metrics.json` and `coperceive eval compare --by`.
-- Slurm mode emits one script per cell; a site with many cells should submit them with its
-  own scheduler policy, and coperceive does not track those jobs.
+- The per-cell Slurm form leaves submission to you, and coperceive does not track those
+  jobs. The job array form submits and reports status, for at most 8 cells at once.
+- All tasks of a job array share one header: one partition, one resource request and the
+  time limit of the slowest cell.
 - A chart slice needs the neutral value 0 in every other swept axis; the full grid is always
   available in `aggregates`.
 - A sweep varies the seven axes above. The per-agent faults of version 2 of the

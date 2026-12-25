@@ -732,7 +732,9 @@ def test_a_capsule_without_a_job_or_a_version_1_card_is_refused(
     document["job"] = None
     with pytest.raises(SystemExit):
         _rerun(finished, capsule=_write_capsule(finished, document))
-    assert "records no job" in capsys.readouterr().err
+    message = capsys.readouterr().err
+    assert "records no job" in message
+    assert "a run submitted from the desktop app" in message
 
     card = finished / "card.json"
     _main_ok(

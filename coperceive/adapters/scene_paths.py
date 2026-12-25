@@ -8,7 +8,7 @@ from pathlib import Path
 
 from coperceive.errors import CoperceiveError
 
-_WINDOWS_RESERVED = frozenset(
+WINDOWS_RESERVED = frozenset(
     {
         "CON",
         "PRN",
@@ -19,6 +19,11 @@ _WINDOWS_RESERVED = frozenset(
     }
 )
 _SAFE = re.compile(r"^[^/\\:\x00-\x1f]+$")
+
+
+def reserved_on_windows(name: str) -> bool:
+    """``name`` is a device name on Windows (``CON``, ``nul.txt``): no file can have it."""
+    return name.split(".", 1)[0].upper() in WINDOWS_RESERVED
 
 
 class ScenePathError(CoperceiveError):
@@ -35,7 +40,7 @@ def safe_scene_id(value: object) -> str:
         raise ScenePathError(f"unsafe scene id: {value!r} contains a path separator or NUL")
     if value != value.strip() or value.endswith("."):
         raise ScenePathError(f"unsafe scene id: {value!r} has a trailing dot or space")
-    if value.split(".", 1)[0].upper() in _WINDOWS_RESERVED:
+    if reserved_on_windows(value):
         raise ScenePathError(f"unsafe scene id: {value!r} is a reserved Windows name")
     return value
 
