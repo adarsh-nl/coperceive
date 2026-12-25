@@ -824,11 +824,11 @@ usage: coperceive model run [-h] [--manifest MANIFEST] --scenes SCENES --out OUT
        RAW_ROOT] [--media-root MEDIA_ROOT] [--artifacts ARTIFACTS] [--no-auto-dependencies]
        [--option K=V] [--protocol {default,legacy}] [--evaluate] [--eval-config PATH] [--eval-preset
        ID] [--plugin-python PATH] [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT]
-       [--no-cache] [--hash-inputs] [--work WORK] [--force] [--perturb PERTURB] [--staging-seconds
-       STAGING_SECONDS] [--slurm] [--submit] [--slurm-python SLURM_PYTHON] [--slurm-partition
-       SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint SLURM_CONSTRAINT]
-       [--slurm-logs SLURM_LOGS] [--slurm-results SLURM_RESULTS] [--slurm-scratch-template
-       SLURM_SCRATCH_TEMPLATE] [plugin]
+       [--no-cache] [--hash-inputs] [--work WORK] [--force] [--perturb PERTURB] [--capture-features]
+       [--capture-max-bytes BYTES] [--staging-seconds STAGING_SECONDS] [--slurm] [--submit]
+       [--slurm-python SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES]
+       [--slurm-constraint SLURM_CONSTRAINT] [--slurm-logs SLURM_LOGS] [--slurm-results
+       SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] [plugin]
 
 positional arguments:
   plugin                Plugin name (entry point).
@@ -879,6 +879,15 @@ options:
                         or one JSON object (needed for per-agent faults; see the Perturbations
                         page of the docs). Refused for a model whose manifest says that it reads
                         nothing from the frames.
+  --capture-features  Also save feature maps: per frame, one reduced bird's-eye-view map per
+                        agent before fusion and one of the fused features, under
+                        <run>/<scene>/features/. Off by default; only for a plugin and model that
+                        support it (OpenCOOD intermediate fusion). The run's boxes do not change,
+                        and the result cache is not read. Not with --slurm.
+  --capture-max-bytes BYTES
+                        With --capture-features: the most bytes of feature files this run may
+                        store (default 268435456, 256 MiB). When it is reached capture stops at a
+                        frame boundary, the run goes on, and run.json says the capture is partial.
   --staging-seconds STAGING_SECONDS
                         The rsync wall time the Slurm job measured; recorded as timings.staging_s.
   --slurm  Emit the sbatch for this run under <out>/.slurm/ and print it; run

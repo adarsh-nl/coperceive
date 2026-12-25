@@ -513,6 +513,7 @@ class OpenCOODEngine:
         self.trained_with_noise = trained_with_noise(loaded)
         self.model_name = model_name(loaded)
         config = copy.deepcopy(loaded)
+        self.config = config  # read by feature capture for the grid (opencood_features)
         self.fusion = _fusion_of(config)
         self.order = _order_of(config)
         train_params = config.get("train_params")

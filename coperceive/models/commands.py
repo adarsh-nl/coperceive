@@ -35,6 +35,7 @@ from coperceive.models.batch import (
     utc_now,
 )
 from coperceive.models.cache import CacheError, prune
+from coperceive.models.capture import DEFAULT_MAX_BYTES
 from coperceive.models.check import check_plugin, render_check
 from coperceive.models.codebase import CLONE_SECONDS, CodeError, plan_clone
 from coperceive.models.faults import FaultRefused, check_fault_target
@@ -227,6 +228,28 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
             "Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7, or one "
             "JSON object (needed for per-agent faults; see the Perturbations page of the docs). "
             "Refused for a model whose manifest says that it reads nothing from the frames."
+        ),
+    )
+    run.add_argument(
+        "--capture-features",
+        action="store_true",
+        help=(
+            "Also save feature maps: per frame, one reduced bird's-eye-view map per agent "
+            "before fusion and one of the fused features, under <run>/<scene>/features/. "
+            "Off by default; only for a plugin and model that support it (OpenCOOD "
+            "intermediate fusion). The run's boxes do not change, and the result cache is "
+            "not read. Not with --slurm."
+        ),
+    )
+    run.add_argument(
+        "--capture-max-bytes",
+        type=int,
+        default=None,
+        metavar="BYTES",
+        help=(
+            "With --capture-features: the most bytes of feature files this run may store "
+            f"(default {DEFAULT_MAX_BYTES}, 256 MiB). When it is reached capture stops at a "
+            "frame boundary, the run goes on, and run.json says the capture is partial."
         ),
     )
     run.add_argument(
@@ -727,6 +750,8 @@ def _run(args: argparse.Namespace) -> None:
     _print_report(report, out, str(args.run_id))
     if options.perturbation is not None:
         print(f"perturbation {options.perturbation.canonical()}")
+    if report.features is not None:
+        print(report.features)
     if report.completed == () and report.skipped and not options.force:
         print(
             f"run {args.run_id!r} already has every selected scene; use --force to redo it",
@@ -852,7 +877,14 @@ def print_planned(job: PlannedJob) -> None:
 
 
 def plan_slurm(args: argparse.Namespace, manifest: Manifest, options: RunOptions) -> PlannedJob:
-    """Plan and write the sbatch of ``model run --slurm``; submit nothing."""
+    """Plan and write the sbatch of ``model run --slurm``; submit nothing. Feature capture
+    is refused here, before anything is read or written, for every command that plans such
+    a job."""
+    if options.capture_features or options.capture_max_bytes is not None:
+        raise BatchError(
+            "--capture-features is not written into a job script by --slurm. Run the "
+            "same command without --slurm inside your own job to capture features."
+        )
     out = Path(args.out)
     spec = select_model(manifest, options.model)
     scenes_root = Path(args.scenes)
@@ -1071,6 +1103,8 @@ def _run_options(args: argparse.Namespace) -> RunOptions:
         eval_config=Path(args.eval_config) if args.eval_config else None,
         eval_preset=args.eval_preset if isinstance(args.eval_preset, str) else None,
         plugin_python=Path(args.plugin_python) if args.plugin_python else None,
+        capture_features=bool(args.capture_features),
+        capture_max_bytes=args.capture_max_bytes,
     )
 
 
