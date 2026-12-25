@@ -3469,6 +3469,15 @@ main > .tab-panel:not([hidden]) {
 /* The compare warning for two evaluation presets: text that starts with "warning:", so the
    colour is never the only signal. */
 .viewer .pred-warning { font-size: 11.5px; margin: 8px 0 0; padding: 4px 0 4px 8px; border-left: 3px solid var(--eval-fp); color: var(--text); overflow-wrap: anywhere; }
+/* The run's capsule: a fold of its own. A problem is a sentence that says so ("cannot be
+   shown", "Could not read"), so the bar beside it is only a second cue. */
+.viewer .pred-capsule { font-size: 12px; }
+.viewer .pred-capsule summary { cursor: pointer; font-size: 11.5px; color: var(--muted); }
+.viewer .pred-capsule[open] summary { margin-bottom: 6px; }
+.viewer .pred-capsule p { margin: 6px 0 0; overflow-wrap: anywhere; }
+.viewer .pred-capsule pre { margin: 6px 0 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
+.viewer .pred-capsule-problem { padding: 4px 0 4px 8px; border-left: 3px solid var(--danger); color: var(--text); overflow-wrap: anywhere; }
+.viewer .pred-capsule-problem button { margin-top: 6px; }
 
 /* Crash notice and diagnostics: calm, non-blocking, review-before-share. */
 /* Above whichever screen the main window shows (Library/HPC shell or viewer),

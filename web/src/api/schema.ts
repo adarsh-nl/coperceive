@@ -283,6 +283,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/predictions/{run_id}/capsule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Run Capsule
+         * @description The run's capsule, read only: ``<run>/capsule.json``, or for the run of an opened
+         *     bundle its ``repro/card.json``. A file is served only as a regular file inside that
+         *     folder, of at most 4 MiB, a repro card of version 1 or 2 of this run that
+         *     ``coperceive repro check`` accepts; otherwise ``state`` is ``refused`` with the
+         *     reason. Its scores are not compared with the run's. A run without one is
+         *     ``missing``, with the command that writes one for that run (``missing_reason``).
+         */
+        get: operations["run_capsule_api_predictions__run_id__capsule_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scenes/{scene_id}/payload-sizes": {
         parameters: {
             query?: never;
@@ -1548,6 +1573,37 @@ export interface components {
             /** Visibility A */
             visibility_a: number | null;
         };
+        /** RunCapsule */
+        RunCapsule: {
+            /** Run Id */
+            run_id: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "present" | "missing" | "refused";
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "run" | "bundle";
+            /** Schema Version */
+            schema_version: number | null;
+            /** Sha256 */
+            sha256: string | null;
+            /** Size Bytes */
+            size_bytes: number | null;
+            /** Capsule */
+            capsule: {
+                [key: string]: unknown;
+            } | null;
+            /** Problem */
+            problem: string | null;
+            /** Command */
+            command: string | null;
+            /** Missing Reason */
+            missing_reason: ("job_spec" | "no_job_spec" | "no_provenance" | "bundle") | null;
+        };
         /**
          * SceneIndexBuild
          * @description One step of a build. ``more`` is true while scenes are still to be read: ask again.
@@ -2280,6 +2336,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FailureMinerView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_capsule_api_predictions__run_id__capsule_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunCapsule"];
                 };
             };
             /** @description Validation Error */
