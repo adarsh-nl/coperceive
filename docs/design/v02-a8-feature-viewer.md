@@ -1,0 +1,83 @@
+# A8: feature viewer
+
+Design note for the v0.2 item "feature viewer": per-agent bird's-eye-view feature maps before and after fusion (and fusion or attention weights where a model exposes them), captured by a hook in the plugin during an evaluation run, saved compactly under a size cap, and drawn over the scene in the viewer in step with the timeline. It is engineering text, not user documentation. Citations are `path:line` at the base of the first part (`fb2198b`).
+
+## 1. What exists
+
+| Piece | Where | State |
+| --- | --- | --- |
+| An artefact list in the protocol | `coperceive/models/protocol.py:147` (`Result.artifacts`), `docs/spec/model-plugin.md:245` | decoded, never read by the parent |
+| A work folder for artefacts | `docs/spec/model-plugin.md:288`; `coperceive/models/batch.py:832` | used only between dependent models |
+| The cache copies the whole artefact folder per scene | `coperceive/models/batch.py:669`, `coperceive/models/cache.py:243` | would copy per-frame files again for every scene |
+| The loaded OpenCOOD model | `plugins/opencood/coperceive_opencood_model/opencood_engine.py:565`, called at `:633` | a plain module object: forward hooks can be registered on it |
+| Agent order of a frame | `plugins/opencood/coperceive_opencood_model/opencood_batch.py:186` | ego first, then by distance; not returned |
+| The worker's result | `plugins/opencood/coperceive_opencood_model/worker.py:416` | boxes only |
+| The plugin's frame mapping | `plugins/opencood/coperceive_opencood_model/opencood_convert.py:389` | a point of OpenCOOD's ego frame is `(x, -y, z)` in the schema body frame |
+| Viewer: a layer builder and a textured plane | `web/src/viewer/predictionLayer.ts:192`, `web/src/viewer/frustumImages.ts:27` | patterns for the overlay |
+| Viewer: per-sample fetch cache | `web/src/viewer/Viewer.tsx:234` | counts frames, not bytes |
+| Desktop: files copied for a cluster run | `src-tauri/src/run_predictions.rs:35`, `:39` | a closed list of three scene files, 512 MiB for the run |
+| Server routes for a run's frames | `coperceive/app/server.py:678` | none for features |
+
+No model returns its features: every OpenCOOD `forward` read for this note returns only the detection head's outputs. No hook, feature file or feature route existed before this part.
+
+## 2. Parts
+
+| Part | Content |
+| --- | --- |
+| **a8a** (this part) | The format and its reader, the byte budget, the capture hooks in the OpenCOOD plugin, the option of `model run`, storage beside the boxes, `run.json`. |
+| **a8b** | Server routes (an index and a per-frame binary route), the viewer overlay driven by the timeline, how the desktop app fetches a scene's features for a cluster run (per scene, outside the whole-run copy), the option in the app and in the job script of both the app and the CLI with a parity case, and the setting that keeps the overlay off until this part lands. |
+| **a8c** | Fusion or attention weights for the models that expose them (a new plane kind under a higher format version), and the write-up of the real run of one intermediate-fusion model through capture and overlay. |
+
+The viewer side is behind a setting that is off until a8b merges; a8a adds no viewer code and its option is off by default, so it needs no flag.
+
+## 3. Decisions of a8a
+
+**The format** ([spec](../spec/feature-capture.md), `coperceive-features` version 1).
+
+- One plane per agent before fusion and one fused plane per frame, each the mean over channels of the absolute activation (`mean_abs`), computed in the hook, so the raw tensor is never held past the forward pass or written. Options were the L2 norm, the maximum, or a few principal channels; the mean of absolute values is the easiest to state, to work by hand in a test and to compare between agents.
+- `uint8` with one scale per plane. Sixteen bits would double every file for a heat map that is drawn with a colour ramp.
+- Plain bytes plus a JSON index, not `.npy`: nothing to describe beyond rows and columns, readable in a browser at an offset, and no general array loader (so no pickle path) anywhere.
+- The grid is written in the schema's right-handed body frame of the fusing agent, as a corner and two edge vectors, with that agent's pose as the plugin received it. The reflection of ADR 0012 is applied by the writer, once; the viewer never guesses a flip.
+- Two files per frame, index last, each renamed into place: a frame is whole or absent.
+- No JSON Schema file: the index has one reader, which checks every key by hand as the repository's other formats do.
+
+**The cap.** A per-run byte budget, 256 MiB by default, `--capture-max-bytes` to change it. It is the run folder's: the store starts from the scenes earlier invocations on the same run id listed, so a second command that selects other scenes gets what is left, not a fresh budget. Enforced twice: the plugin stops before a frame that does not fit, and the parent refuses a frame that does not fit whatever the plugin does. Capture then ends for the run, the run continues, and `run.json` says `partial` with the reason. The grid is the model's own; a plane above the format's limits ends capture with the reason instead of being thinned. Options were a per-frame cap or silent subsampling of frames; one budget per run is what a user can reason about, and a stop at a frame boundary is never silent.
+
+**The hook.** Forward hooks on the user's loaded model, registered when a `configure` asks, removed when capture ends, when a later `configure` does not ask, and when the run ends. A hook never raises and never returns a value, so the forward pass and the boxes are untouched. Modules are found by model class, from a list of classes whose `forward` was read (section 4), and then by the attributes that class has; a model of any other class, an early-fusion model, a checkpoint with `proj_first` false and a frame whose feature rows cannot be matched to the agents sent are reported as "capture not available" or end capture with the reason. Nothing is found by guessing attribute names: a class with the same attribute names as a known one is still refused.
+
+**The switch and storage.**
+
+- `coperceive model run --capture-features`, off by default. The request travels in an optional `configure.capture` key and the answers in optional `capture` keys of `configured` and `result`; without the option no message and no `run.json` key changes (pinned by tests). A plugin option was not used: it would enter the cache key and `provenance.options` of every run.
+- Files live in `<run>/<scene_id>/features/`, not in a folder at the run's top level: readers walk a run folder's children as scenes, and a new reserved name there would change what a scene may be called.
+- The child reports the two file names of a frame in `result.artifacts`. The parent derives the only two names it accepts from the frame's own time, reads them from the one folder it expects (no link, regular files, size-limited), checks them with the format's reader, and moves them. The child's copies are removed, so the result cache copies no feature file, and feature names are dropped from cached result lines.
+- `run.json` lists each scene's index with size and SHA-256; the index lists every file with its SHA-256. Listing every file in `run.json` would add two entries per frame to a file many readers load.
+- Status and reason are kept per scene, and the run's are derived from the entries (first reason first) plus the current invocation's own. Options were one status for the run that each invocation overwrites (a second command that skips everything would turn `partial` into `complete`) or one that only ever gets worse (a scene captured again in full would stay `partial`). A scene that completed after capture stopped is listed without features, so a re-run that skips it still says why. An entry is kept across invocations while its index is the recorded file, and dropped when its scene is written again.
+- `features` is refused as a declared artefact name of a model that is run with the option: the parent clears that folder in the work directory.
+- With the option the result cache is not read (features come only from a model that runs); it is still written.
+- `--slurm` refuses the option: a job script that the CLI can write and the app cannot would break ADR 0018's rule that both write the same job. a8b adds it to both with a parity case. Inside a job the option works as it does locally.
+
+## 4. Names read from the installation at the pinned commit
+
+Read from the user's OpenCOOD installation at the commit the zoo design note pins (`31ba160`); nothing was copied.
+
+| Family (manifest methods) | Names relied on |
+| --- | --- |
+| Fusion module after the backbone (`point_pillar_cobevt`, `point_pillar_fcooper`) | classes `PointPillarCoBEVT`, `PointPillarFCooper`; attributes `backbone` (returns a mapping with `spatial_features_2d`), `shrink_conv` and `naive_compressor` (present only when the config asks for them, applied in that order), `fusion_net` |
+| Fusion inside the backbone (`point_pillar_intermediate`) | class `PointPillarIntermediate`; `backbone.blocks`, `backbone.compression_modules` (only with compression), `backbone.fuse_modules`; the first scale is captured |
+| Early fusion (`point_pillar`) | none: no per-agent features exist; reported as not available |
+| All | `EarlyFusionDataset` (a value of the config key `fusion.core_method`, already read by the plugin's engine); config keys `preprocess.cav_lidar_range` (six numbers, x y z minimum then maximum) and `fusion.args.proj_first` (absent means true); the scatter step lays rows along y and columns along x; one feature row per agent in the order of the frame's agents |
+
+The order of a frame's agents is taken from the order in which the plugin's own frame builder reads their sweeps (ego first, then by distance); the builder is not changed. Two agents that share one sweep file cannot be told apart that way, and capture then ends with that reason.
+
+**Measured** in the real run for the CoBEVT V2XSet entry, F-Cooper and attentive fusion: their tensor shapes and so their byte counts (other models' remain unmeasured). **Unverified**: that the attentive-fusion family's first scale is the useful one to show; time added per frame by the hooks; behaviour on a model with more agents in range than its own limit.
+
+**Verified:** the row and column directions are as read. The real CoBEVT, F-Cooper and attentive-fusion models, with their real checkpoints and through the plugin's own worker, ran on two synthetic frames that differ only by dense blocks of points at known positions of the ego's body frame, some in the ego's sweep and one in the second agent's sweep (given in that agent's own frame). For each model, each agent's plane and the fused plane changed at the cells the recorded grid gives for those positions, at least three and a half times more than at the same cells with the rows, the columns or both flipped; an agent's plane did not change at the other agent's block; and every cell was square, so the rows run along y and the columns along x. A first check that compared the fused map's size at the model's own predicted boxes was dropped: the detection head scores a cell by a linear map of its channels, not by their mean absolute value, so that size is no test of orientation.
+
+## 5. Risks
+
+- **Size.** Shapes are measured only for the three models of the real run (per frame, all planes together: 26,374 to 34,934 bytes for CoBEVT, about 107,000 to 142,000 bytes for F-Cooper and attentive fusion); the budget bounds a run whatever they are.
+- **A partial scene is not obvious in a viewer.** a8b must show where maps exist on the timeline and say why they stop.
+- **Two writers of one format.** The plugin writes (Python 3.7, numpy only) and the parent reads; the round-trip test runs the real writer against the real reader.
+- **Same-user child.** The child runs as the user: it can read and write what the user can. The parent writes only inside `<run>/<scene>/features/`, only under the two names it derives, and only bytes that pass the size limits and the index's hash; the content of a planes file is the child's. The parent's checks constrain where and how much it writes and keep it from waiting on or crashing over a child's files; they are not a sandbox.
+- **One stop ends capture for the invocation.** A frame that cannot be labelled or stored ends capture for the remaining frames and scenes instead of being skipped; this keeps "partial" to one boundary per invocation. If real scenes show isolated unmatched frames, a later part skips them and counts them.
+- **Tests without torch.** The hook logic is tested on a stand-in with the hook interface so it runs everywhere; three tests use torch itself and run in the CI `test` jobs, which install it.

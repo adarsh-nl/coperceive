@@ -12,13 +12,13 @@ There is no `coperceive import` command. A raw dataset is read with
 
 ```text
 usage: coperceive [-h] [--version]
-       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,experiment,patches,remote,repro,robustness,scenes,disagreement,ros2,download,convert,validate,export,dataset}
+       {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,experiment,patches,remote,repro,robustness,scenes,disagreement,ros2,cluster,download,convert,validate,export,dataset}
        ...
 
 Cooperative multi-agent perception data tools.
 
 positional arguments:
-  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,experiment,patches,remote,repro,robustness,scenes,disagreement,ros2,download,convert,validate,export,dataset}
+  {schema,capabilities,bundle,demo,serve,scene,maps,adapters,predictions,eval,model,experiment,patches,remote,repro,robustness,scenes,disagreement,ros2,cluster,download,convert,validate,export,dataset}
     schema              Print the on-disk schema version.
     capabilities        Print what this build supports, as JSON (for the desktop app).
     bundle              Export or open a shareable result bundle.
@@ -39,6 +39,7 @@ positional arguments:
     scenes              Index a folder of prepared scenes and search it with a query.
     disagreement        Report where the agents' ground truth disagrees, per scene.
     ros2                Convert a recorded ROS 2 bag to a scene (no ROS 2 installation needed).
+    cluster             Keep the cluster's copy of coperceive at the desktop app's release.
     download            Download a dataset.
     convert             Convert a raw dataset.
     validate            Write a JSON report and a Markdown report for schema 1 scenes.
@@ -824,11 +825,11 @@ usage: coperceive model run [-h] [--manifest MANIFEST] --scenes SCENES --out OUT
        RAW_ROOT] [--media-root MEDIA_ROOT] [--artifacts ARTIFACTS] [--no-auto-dependencies]
        [--option K=V] [--protocol {default,legacy}] [--evaluate] [--eval-config PATH] [--eval-preset
        ID] [--plugin-python PATH] [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT]
-       [--no-cache] [--hash-inputs] [--work WORK] [--force] [--perturb PERTURB] [--staging-seconds
-       STAGING_SECONDS] [--slurm] [--submit] [--slurm-python SLURM_PYTHON] [--slurm-partition
-       SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint SLURM_CONSTRAINT]
-       [--slurm-logs SLURM_LOGS] [--slurm-results SLURM_RESULTS] [--slurm-scratch-template
-       SLURM_SCRATCH_TEMPLATE] [plugin]
+       [--no-cache] [--hash-inputs] [--work WORK] [--force] [--perturb PERTURB] [--capture-features]
+       [--capture-max-bytes BYTES] [--staging-seconds STAGING_SECONDS] [--slurm] [--submit]
+       [--slurm-python SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES]
+       [--slurm-constraint SLURM_CONSTRAINT] [--slurm-logs SLURM_LOGS] [--slurm-results
+       SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] [plugin]
 
 positional arguments:
   plugin                Plugin name (entry point).
@@ -879,6 +880,15 @@ options:
                         or one JSON object (needed for per-agent faults; see the Perturbations
                         page of the docs). Refused for a model whose manifest says that it reads
                         nothing from the frames.
+  --capture-features  Also save feature maps: per frame, one reduced bird's-eye-view map per
+                        agent before fusion and one of the fused features, under
+                        <run>/<scene>/features/. Off by default; only for a plugin and model that
+                        support it (OpenCOOD intermediate fusion). The run's boxes do not change,
+                        and the result cache is not read. Not with --slurm.
+  --capture-max-bytes BYTES
+                        With --capture-features: the most bytes of feature files this run may
+                        store (default 268435456, 256 MiB). When it is reached capture stops at a
+                        frame boundary, the run goes on, and run.json says the capture is partial.
   --staging-seconds STAGING_SECONDS
                         The rsync wall time the Slurm job measured; recorded as timings.staging_s.
   --slurm  Emit the sbatch for this run under <out>/.slurm/ and print it; run
@@ -1601,14 +1611,18 @@ options:
 ## `coperceive scenes`
 
 ```text
-usage: coperceive scenes [-h] {index,search,app} ...
+usage: coperceive scenes [-h] {index,search,app,translate} ...
 
 positional arguments:
-  {index,search,app}
-    index             Build or update the scene index that a search reads. Point data is not read.
-    search            List the scenes, and the samples in them, that match a query.
-    app               Print one answer for the search box of the app's Library as JSON (for the
-                      desktop app). To search yourself, use `scenes index` and `scenes search`.
+  {index,search,app,translate}
+    index               Build or update the scene index that a search reads. Point data is not
+                        read.
+    search              List the scenes, and the samples in them, that match a query.
+    app                 Print one answer for the search box of the app's Library as JSON (for the
+                        desktop app). To search yourself, use `scenes index` and `scenes search`.
+    translate           Optional: turn a sentence in plain English into a query with a language
+                        model server that runs on this computer. Nothing is sent unless you give
+                        --endpoint. The query is printed, not run.
 
 options:
   -h, --help  show this help message and exit
@@ -1663,6 +1677,25 @@ positional arguments:
 options:
   -h, --help  show this help message and exit
   --query QUERY  The query of a search request.
+```
+
+## `coperceive scenes translate`
+
+```text
+usage: coperceive scenes translate [-h] --endpoint URL [--model NAME] [--json] sentence
+
+positional arguments:
+  sentence        What to find, in quotes, for example: 'scenes with three or more agents'.
+
+options:
+  -h, --help  show this help message and exit
+  --endpoint URL  The model server, exactly http://127.0.0.1:PORT (for example
+                  http://127.0.0.1:8080). It receives the description of the query language and
+                  the sentence, nothing about your scenes. Other hosts, https, a user name and a
+                  path are refused, no proxy is used and no redirect is followed.
+  --model NAME  The model name, for a server that needs one.
+  --json  Print the answer as JSON: query, error (the mistake in it) and problem (why
+                  there is no query). Exits 0 whenever it printed an answer.
 ```
 
 ## `coperceive disagreement`
@@ -1725,6 +1758,45 @@ options:
                    See docs/guides/ros2-recordings.md.
   --out OUT  The scene folder to write; its name becomes the scene's id. It must be new or
                    empty, and outside the recording's folder.
+```
+
+## `coperceive cluster`
+
+```text
+usage: coperceive cluster [-h] {update} ...
+
+Keep the cluster's copy of coperceive at the desktop app's release.
+
+positional arguments:
+  {update}
+    update    Check a git checkout of coperceive and print, or run, the command that moves it to a
+              release.
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `coperceive cluster update`
+
+```text
+usage: coperceive cluster update [-h] --to VERSION [--checkout DIR] [--profile FILE] [--run]
+
+Run this on the cluster, in a shell on the machine that holds the checkout. It first checks the
+checkout without changing anything: it must be a git checkout with no changed or untracked files,
+on a branch or exactly at a tag, and its remote called origin must have the release tag
+v<VERSION>. Then it prints the exact command the desktop app's version warning shows: git fetch of
+the tags, git checkout of the tag, and pip install -e of the checkout with the profile's Python.
+Nothing runs without --run. The command never uses sudo, never stashes, resets or removes changes,
+and never writes the profile.
+
+options:
+  -h, --help  show this help message and exit
+  --to VERSION  The release to move to: the desktop app's version, such as 0.2.0.
+  --checkout DIR  The git checkout to update. Default: the folder that holds the coperceive
+                  running this command.
+  --profile FILE  Server profile JSON. Its environment.coperceive_command names the Python, as in
+                  the app. Default: the Python running this command.
+  --run  Run the printed command after the check passes. Without it nothing changes.
 ```
 
 ## `coperceive download`
