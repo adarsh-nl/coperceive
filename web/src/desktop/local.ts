@@ -1205,16 +1205,6 @@ export async function onDatasetProgress(
   return () => {};
 }
 
-export async function validateScene(
-  scenePath: string,
-): Promise<{ scene_path: string; valid: boolean; stdout: string; stderr: string }> {
-  if (isTauriEnvironment()) {
-    const { invoke } = await import("@tauri-apps/api/core");
-    return await invoke("validate_scene", { scenePath });
-  }
-  return { scene_path: scenePath, valid: true, stdout: "", stderr: "" };
-}
-
 /** One finding of a scene check: a row the validate report itself calls a finding. */
 export interface SceneFinding {
   /** "read" (the scene could not be read), or one of the document's `checks`. */
@@ -1316,6 +1306,26 @@ export async function cancelSceneCheck(requestId: string): Promise<void> {
 export async function readSceneCheck(scenePath: string): Promise<SceneCheck | null> {
   if (!isTauriEnvironment()) return null;
   return await invokeTauri<SceneCheck | null>("read_scene_check", { scenePath });
+}
+
+/** Where "Save report" wrote the kept report of a scene: the CLI's two files, by full path. */
+export interface SavedSceneReport {
+  folder: string;
+  json: string;
+  markdown: string;
+}
+
+/**
+ * "Save report": the app asks for a folder (its own dialog, so the page never names one)
+ * and copies the scene's kept report there as `coperceive-validate.json` and
+ * `coperceive-validate.md`, the bytes the CLI wrote. It refuses a folder inside the scene
+ * and never overwrites a file. Resolves to null when the dialog was closed without a choice.
+ */
+export async function saveSceneCheckReport(scenePath: string): Promise<SavedSceneReport | null> {
+  if (!isTauriEnvironment()) {
+    throw new Error("Saving a check report is only available in the desktop app.");
+  }
+  return await invokeTauri<SavedSceneReport | null>("save_scene_check_report", { scenePath });
 }
 
 /** Calls `callback` for each progress event of one `checkScene`; returns the unsubscribe. */
@@ -1434,6 +1444,46 @@ export async function previewReproCard(
     });
   }
   throw new Error("Exporting a repro card is only available in the desktop app.");
+}
+
+/** What "Show capsule" will do for a run; nothing runs on the cluster yet. */
+export interface CapsuleCommand {
+  /** A built-in model run: its capsule is built on the cluster by `command`. */
+  builtin: boolean;
+  /** The exact SSH command, shown for confirmation; null for a custom pipeline. */
+  command: string | null;
+}
+
+/** A capsule exactly as the cluster's `coperceive repro export --capsule` printed it. */
+export interface CapsulePreview {
+  text: string;
+  schema_version: number;
+}
+
+export async function capsuleCommand(
+  profileId: string,
+  planId: string,
+  timeLimit: string | null,
+): Promise<CapsuleCommand> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<CapsuleCommand>("capsule_command", { profileId, planId, timeLimit });
+  }
+  throw new Error("A run's capsule is only available in the desktop app.");
+}
+
+/** Runs the confirmed `command` on the cluster; the app checks it is still the same command. */
+export async function previewCapsule(
+  profileId: string,
+  planId: string,
+  timeLimit: string | null,
+  command: string,
+): Promise<CapsulePreview> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<CapsulePreview>("preview_capsule", { profileId, planId, timeLimit, command });
+  }
+  throw new Error("A run's capsule is only available in the desktop app.");
 }
 
 /** The app's submitted runs from Slurm accounting, newest first. */

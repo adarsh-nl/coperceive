@@ -681,6 +681,200 @@
         }
       }
     },
+    "/api/predictions/{run_id}/failures": {
+      "get": {
+        "summary": "Run Failures View",
+        "description": "``coperceive eval failures RUN --from-scores`` with the query's flags, over the\nscenes of this library: the ranking, and with ``group_by``, ``named_list`` or\n``against`` the failure groups and the named list. Scenes are opened only for\nthe causes pose_disagreement and timing_gap, and then only their pose and box\ntables, kept per scene.",
+        "operationId": "run_failures_view_api_predictions__run_id__failures_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "group_by",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Group By"
+            }
+          },
+          {
+            "name": "named_list",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Named List"
+            }
+          },
+          {
+            "name": "against",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Against"
+            }
+          },
+          {
+            "name": "top",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 50,
+              "title": "Top"
+            }
+          },
+          {
+            "name": "weights",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Weights"
+            }
+          },
+          {
+            "name": "latency_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Latency Run"
+            }
+          },
+          {
+            "name": "distance_bins",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Distance Bins"
+            }
+          },
+          {
+            "name": "visibility_bins",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Visibility Bins"
+            }
+          },
+          {
+            "name": "pose_bins",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pose Bins"
+            }
+          },
+          {
+            "name": "timing_bins",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Timing Bins"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureMinerView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/scenes/{scene_id}/payload-sizes": {
       "get": {
         "summary": "Scene Payload Sizes",
@@ -2813,6 +3007,808 @@
           "max_records"
         ],
         "title": "DisagreementView"
+      },
+      "FailingFrame": {
+        "properties": {
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "frame_id": {
+            "type": "string",
+            "title": "Frame Id"
+          },
+          "rank": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank"
+          },
+          "badness": {
+            "type": "number",
+            "title": "Badness"
+          },
+          "misses": {
+            "type": "integer",
+            "title": "Misses"
+          },
+          "false_positives": {
+            "type": "integer",
+            "title": "False Positives"
+          },
+          "pose_disagreement_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pose Disagreement M"
+          },
+          "timing_gap_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing Gap Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene_id",
+          "time_us",
+          "agent_id",
+          "source",
+          "frame_id",
+          "rank",
+          "badness",
+          "misses",
+          "false_positives",
+          "pose_disagreement_m",
+          "timing_gap_ms"
+        ],
+        "title": "FailingFrame"
+      },
+      "FailureBucket": {
+        "properties": {
+          "bucket": {
+            "type": "string",
+            "title": "Bucket"
+          },
+          "misses": {
+            "type": "integer",
+            "title": "Misses"
+          },
+          "false_positives": {
+            "type": "integer",
+            "title": "False Positives"
+          },
+          "badness": {
+            "type": "number",
+            "title": "Badness"
+          },
+          "frames": {
+            "type": "integer",
+            "title": "Frames"
+          },
+          "frame_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Frame Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "bucket",
+          "misses",
+          "false_positives",
+          "badness",
+          "frames",
+          "frame_ids"
+        ],
+        "title": "FailureBucket"
+      },
+      "FailureCause": {
+        "properties": {
+          "needs": {
+            "type": "string",
+            "enum": [
+              "stored scores",
+              "scene tables"
+            ],
+            "title": "Needs"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "edges": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edges"
+          },
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/FailureBucket"
+            },
+            "type": "array",
+            "title": "Buckets"
+          }
+        },
+        "type": "object",
+        "required": [
+          "needs",
+          "unit",
+          "edges",
+          "buckets"
+        ],
+        "title": "FailureCause"
+      },
+      "FailureEvidence": {
+        "properties": {
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "object_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Object Ids"
+          },
+          "distances_m": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Distances M"
+          },
+          "centre_errors_m": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Centre Errors M"
+          },
+          "yaw_errors_deg": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Yaw Errors Deg"
+          }
+        },
+        "type": "object",
+        "required": [
+          "count",
+          "object_ids",
+          "distances_m",
+          "centre_errors_m",
+          "yaw_errors_deg"
+        ],
+        "title": "FailureEvidence"
+      },
+      "FailureFrame": {
+        "properties": {
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "rank": {
+            "type": "integer",
+            "title": "Rank"
+          },
+          "badness": {
+            "type": "number",
+            "title": "Badness"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tags"
+          },
+          "object_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Object Ids"
+          },
+          "evidence": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FailureEvidence"
+            },
+            "type": "object",
+            "title": "Evidence"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene_id",
+          "time_us",
+          "agent_id",
+          "source",
+          "rank",
+          "badness",
+          "tags",
+          "object_ids",
+          "evidence"
+        ],
+        "title": "FailureFrame"
+      },
+      "FailureGroups": {
+        "properties": {
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "by": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "By"
+          },
+          "run_perturbation": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Perturbation"
+          },
+          "causes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FailureCause"
+            },
+            "type": "object",
+            "title": "Causes"
+          },
+          "failing_frames": {
+            "items": {
+              "$ref": "#/components/schemas/FailingFrame"
+            },
+            "type": "array",
+            "title": "Failing Frames"
+          }
+        },
+        "type": "object",
+        "required": [
+          "unit",
+          "by",
+          "run_perturbation",
+          "causes",
+          "failing_frames"
+        ],
+        "title": "FailureGroups"
+      },
+      "FailureList": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "tag",
+              "bucket",
+              "fusion-worse",
+              "run-delta"
+            ],
+            "title": "Name"
+          },
+          "selector": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selector"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "against": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Against"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureListSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/FailureListRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "selector",
+          "description",
+          "against",
+          "total",
+          "summary",
+          "rows"
+        ],
+        "title": "FailureList"
+      },
+      "FailureListRow": {
+        "properties": {
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "rank": {
+            "type": "integer",
+            "title": "Rank"
+          },
+          "frame_id": {
+            "type": "string",
+            "title": "Frame Id"
+          },
+          "value": {
+            "type": "number",
+            "title": "Value"
+          },
+          "badness": {
+            "type": "number",
+            "title": "Badness"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tags"
+          },
+          "object_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Object Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene_id",
+          "time_us",
+          "agent_id",
+          "source",
+          "rank",
+          "frame_id",
+          "value",
+          "badness",
+          "reference",
+          "tags",
+          "object_ids"
+        ],
+        "title": "FailureListRow"
+      },
+      "FailureListSummary": {
+        "properties": {
+          "compared_frames": {
+            "type": "integer",
+            "title": "Compared Frames"
+          },
+          "worse": {
+            "type": "integer",
+            "title": "Worse"
+          },
+          "better": {
+            "type": "integer",
+            "title": "Better"
+          },
+          "unchanged": {
+            "type": "integer",
+            "title": "Unchanged"
+          },
+          "outputs_only_here": {
+            "type": "integer",
+            "title": "Outputs Only Here"
+          },
+          "outputs_only_in_reference": {
+            "type": "integer",
+            "title": "Outputs Only In Reference"
+          }
+        },
+        "type": "object",
+        "required": [
+          "compared_frames",
+          "worse",
+          "better",
+          "unchanged",
+          "outputs_only_here",
+          "outputs_only_in_reference"
+        ],
+        "title": "FailureListSummary"
+      },
+      "FailureMinerView": {
+        "properties": {
+          "failures": {
+            "$ref": "#/components/schemas/FailuresDocument"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "against_without_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Against Without Agent"
+          }
+        },
+        "type": "object",
+        "required": [
+          "failures",
+          "notes",
+          "against_without_agent"
+        ],
+        "title": "FailureMinerView",
+        "description": "The document, the ``note:`` and ``warning:`` lines the command prints beside it, and\nthe agent the ``against`` run leaves out (see ``coperceive.evalview.run_failures``)."
+      },
+      "FailureTotals": {
+        "properties": {
+          "frames": {
+            "type": "integer",
+            "title": "Frames"
+          },
+          "failing_frames": {
+            "type": "integer",
+            "title": "Failing Frames"
+          },
+          "misses": {
+            "type": "integer",
+            "title": "Misses"
+          },
+          "false_positives": {
+            "type": "integer",
+            "title": "False Positives"
+          },
+          "badness": {
+            "type": "number",
+            "title": "Badness"
+          }
+        },
+        "type": "object",
+        "required": [
+          "frames",
+          "failing_frames",
+          "misses",
+          "false_positives",
+          "badness"
+        ],
+        "title": "FailureTotals"
+      },
+      "FailureWeightsModel": {
+        "properties": {
+          "class_weights": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Class Weights"
+          },
+          "default_class_weight": {
+            "type": "number",
+            "title": "Default Class Weight"
+          },
+          "vru_classes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Vru Classes"
+          },
+          "vru_weight": {
+            "type": "number",
+            "title": "Vru Weight"
+          },
+          "near_m": {
+            "type": "number",
+            "title": "Near M"
+          },
+          "mid_m": {
+            "type": "number",
+            "title": "Mid M"
+          },
+          "near_weight": {
+            "type": "number",
+            "title": "Near Weight"
+          },
+          "mid_weight": {
+            "type": "number",
+            "title": "Mid Weight"
+          },
+          "far_weight": {
+            "type": "number",
+            "title": "Far Weight"
+          },
+          "unknown_distance_weight": {
+            "type": "number",
+            "title": "Unknown Distance Weight"
+          },
+          "vru_within_m": {
+            "type": "number",
+            "title": "Vru Within M"
+          },
+          "ghost_m": {
+            "type": "number",
+            "title": "Ghost M"
+          },
+          "duplicate_iou": {
+            "type": "number",
+            "title": "Duplicate Iou"
+          },
+          "loc_centre_m": {
+            "type": "number",
+            "title": "Loc Centre M"
+          },
+          "loc_yaw_deg": {
+            "type": "number",
+            "title": "Loc Yaw Deg"
+          },
+          "far_miss_m": {
+            "type": "number",
+            "title": "Far Miss M"
+          },
+          "occluded_visibility_below": {
+            "type": "number",
+            "title": "Occluded Visibility Below"
+          }
+        },
+        "type": "object",
+        "required": [
+          "class_weights",
+          "default_class_weight",
+          "vru_classes",
+          "vru_weight",
+          "near_m",
+          "mid_m",
+          "near_weight",
+          "mid_weight",
+          "far_weight",
+          "unknown_distance_weight",
+          "vru_within_m",
+          "ghost_m",
+          "duplicate_iou",
+          "loc_centre_m",
+          "loc_yaw_deg",
+          "far_miss_m",
+          "occluded_visibility_below"
+        ],
+        "title": "FailureWeightsModel"
+      },
+      "FailuresDocument": {
+        "properties": {
+          "format": {
+            "type": "string",
+            "const": "coperceive-failures",
+            "title": "Format"
+          },
+          "format_version": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ],
+            "title": "Format Version"
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "formula": {
+            "type": "string",
+            "title": "Formula"
+          },
+          "weights": {
+            "$ref": "#/components/schemas/FailureWeightsModel"
+          },
+          "latency_compared": {
+            "type": "boolean",
+            "title": "Latency Compared"
+          },
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/FailureFrame"
+            },
+            "type": "array",
+            "title": "Frames"
+          },
+          "distance_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "scene",
+                  "outcomes",
+                  "unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distance Source"
+          },
+          "totals": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureTotals"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "groups": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureGroups"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "list": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureList"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "format",
+          "format_version",
+          "run_id",
+          "formula",
+          "weights",
+          "latency_compared",
+          "frames"
+        ],
+        "title": "FailuresDocument"
       },
       "GeometryRecord": {
         "properties": {

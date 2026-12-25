@@ -6,6 +6,7 @@ import type { ViewLocation } from "../viewer/viewLocation";
 import PanelState from "./PanelState";
 import DatasetReport from "./DatasetReport";
 import SceneSearch from "./SceneSearch";
+import SceneCheckSection from "./SceneCheckSection";
 import { PANEL_DEFINITIONS } from "./panelStates";
 import {
   cancelDemoScene,
@@ -16,6 +17,7 @@ import {
   getLibraryScenes,
   getPersistentState,
   getStorageInfo,
+  isTauriEnvironment,
   libraryThumbnail,
   listServerProfiles,
   moveLibraryRoot,
@@ -24,7 +26,6 @@ import {
   pickDataRoot,
   revealInFinder,
   setLibraryRoot,
-  validateScene,
 } from "./local";
 import { errorText } from "./errors";
 import { DEMO_APPROX_SIZE_LABEL, formatDemoSize, runDemoOpenFlow } from "./demoMeta";
@@ -332,7 +333,6 @@ export default function LibraryScreen({
   const [storage, setStorage] = useState<StorageStats | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [validatingMap, setValidatingMap] = useState<Record<string, boolean>>({});
   const [validateStatusMap, setValidateStatusMap] = useState<Record<string, "valid" | "invalid" | "checking">>({});
   const [showFirstRunModal, setShowFirstRunModal] = useState<boolean>(false);
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
@@ -573,22 +573,6 @@ export default function LibraryScreen({
     } catch (e) {
       alert(`Storage update error: ${errorText(e)}`);
       setMovingStorage(false);
-    }
-  };
-
-  const handleValidateNow = async (scene: LibrarySceneInfo) => {
-    setValidatingMap((prev) => ({ ...prev, [scene.path]: true }));
-    setValidateStatusMap((prev) => ({ ...prev, [scene.path]: "checking" }));
-    try {
-      const res = await validateScene(scene.path);
-      setValidateStatusMap((prev) => ({
-        ...prev,
-        [scene.path]: res.valid ? "valid" : "invalid",
-      }));
-    } catch {
-      setValidateStatusMap((prev) => ({ ...prev, [scene.path]: "invalid" }));
-    } finally {
-      setValidatingMap((prev) => ({ ...prev, [scene.path]: false }));
     }
   };
 
@@ -852,18 +836,21 @@ export default function LibraryScreen({
                   ))}
                 </InspectorSection>
               ) : null}
+              {/* The check runs the bundled Python, so only the desktop app offers it. */}
+              {isTauriEnvironment() ? (
+                <SceneCheckSection
+                  scenePath={selected.path}
+                  validity={selected.is_valid}
+                  onOpenScene={onOpenScene}
+                  onChecked={(path, valid) =>
+                    setValidateStatusMap((previous) => ({ ...previous, [path]: valid ? "valid" : "invalid" }))
+                  }
+                />
+              ) : null}
               <InspectorSection title={`${formatBytes(selected.size_bytes)} on disk`}>
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                   <button type="button" className="c-secondary" onClick={() => revealInFinder(selected.path)}>
                     {getRevealLabel()}
-                  </button>
-                  <button
-                    type="button"
-                    className="c-secondary"
-                    onClick={() => void handleValidateNow(selected)}
-                    disabled={validatingMap[selected.path]}
-                  >
-                    {validatingMap[selected.path] ? "Checking…" : "Re-check"}
                   </button>
                   <button
                     type="button"

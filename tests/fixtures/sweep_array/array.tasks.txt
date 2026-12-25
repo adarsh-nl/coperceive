@@ -1,0 +1,9 @@
+coperceive-array-tasks 1
+task	0	job-CELL0	1
+--perturb=latency_frames=0,pose_noise_xy=0,seed=0
+task	1	job-CELL1	1
+--perturb=latency_frames=0,pose_noise_xy=1,seed=0
+task	2	job-CELL2	1
+--perturb=latency_frames=1,pose_noise_xy=0,seed=0
+task	3	job-CELL3	1
+--perturb=latency_frames=1,pose_noise_xy=1,seed=0

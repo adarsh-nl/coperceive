@@ -391,6 +391,16 @@ pub fn run_ssh_g(
     )
 }
 
+/// The words of a command stopped by its time limit, as [`run_local_command`] (and so every
+/// [`crate::slurm_adapter::RemoteRunner::run`] over SSH) reports it. A caller compares an
+/// error with it to tell a timeout from other failures.
+pub fn no_answer_within(timeout: Duration) -> String {
+    format!(
+        "The cluster did not answer within {} seconds.",
+        timeout.as_secs()
+    )
+}
+
 /// Runs a local command with a hard timeout and optional stdin.
 pub fn run_local_command(
     bin: &str,
@@ -428,10 +438,7 @@ pub fn run_local_command(
                     let _ = child.wait();
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
-                        format!(
-                            "The cluster did not answer within {} seconds.",
-                            timeout.as_secs()
-                        ),
+                        no_answer_within(timeout),
                     ));
                 }
                 std::thread::sleep(Duration::from_millis(25));
@@ -531,11 +538,7 @@ impl std::fmt::Display for StreamError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             // The same words run_local_command uses for its timeout.
-            StreamError::FirstLine(limit) => write!(
-                f,
-                "The cluster did not answer within {} seconds.",
-                limit.as_secs()
-            ),
+            StreamError::FirstLine(limit) => f.write_str(&no_answer_within(*limit)),
             StreamError::Idle(limit) => write!(
                 f,
                 "The cluster stopped answering for {}.",
