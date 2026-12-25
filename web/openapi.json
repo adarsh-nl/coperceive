@@ -681,6 +681,162 @@
         }
       }
     },
+    "/api/scenes/{scene_id}/contribution": {
+      "get": {
+        "summary": "Scene Contribution",
+        "description": "What each agent adds to the ego's result: the per-agent table of the contribution\ndocument beside ``run_id`` (``<predictions>/<run_id>/contribution.json``), checked\nbefore it is served, and this scene's part of it.",
+        "operationId": "scene_contribution_api_scenes__scene_id__contribution_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContributionView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/{scene_id}/contribution/frame": {
+      "get": {
+        "summary": "Scene Contribution Frame",
+        "description": "The listed box changes of the ego's result at ``time_us`` without ``agent_id``,\nwith both runs' boxes.",
+        "operationId": "scene_contribution_frame_api_scenes__scene_id__contribution_frame_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "time_us",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Time Us"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContributionFrame"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}/contribution.csv": {
+      "get": {
+        "summary": "Run Contribution Csv",
+        "description": "The table export of the contribution document beside ``run_id``: the columns and\nvalues of ``coperceive eval contribution report --csv``, with LF line ends.",
+        "operationId": "run_contribution_csv_api_runs__run_id__contribution_csv_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The table, with the columns of the report's --csv",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/scenes/{scene_id}/payload-sizes": {
       "get": {
         "summary": "Scene Payload Sizes",
@@ -2222,6 +2378,663 @@
           "kind"
         ],
         "title": "ClassRecord"
+      },
+      "ContributionAgent": {
+        "properties": {
+          "frames_with_agent": {
+            "type": "integer",
+            "title": "Frames With Agent"
+          },
+          "net_detections": {
+            "type": "integer",
+            "title": "Net Detections"
+          },
+          "measure": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Measure"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/ContributionCounts"
+          },
+          "all": {
+            "$ref": "#/components/schemas/ContributionMetrics"
+          },
+          "without": {
+            "$ref": "#/components/schemas/ContributionMetrics"
+          },
+          "difference": {
+            "$ref": "#/components/schemas/ContributionMetrics"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "run": {
+            "type": "string",
+            "title": "Run"
+          },
+          "scene": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContributionScene"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "not_run": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "ego",
+                  "agent type",
+                  "model ego"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Not Run"
+          },
+          "change_times_us": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Change Times Us"
+          }
+        },
+        "type": "object",
+        "required": [
+          "frames_with_agent",
+          "net_detections",
+          "measure",
+          "counts",
+          "all",
+          "without",
+          "difference",
+          "agent_id",
+          "run",
+          "scene",
+          "not_run",
+          "change_times_us"
+        ],
+        "title": "ContributionAgent"
+      },
+      "ContributionBox": {
+        "properties": {
+          "center": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Center"
+          },
+          "size_lwh": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Size Lwh"
+          },
+          "pose": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Pose"
+          },
+          "lines": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "type": "object",
+        "required": [
+          "center",
+          "size_lwh",
+          "pose",
+          "lines"
+        ],
+        "title": "ContributionBox"
+      },
+      "ContributionChange": {
+        "properties": {
+          "output_agent_id": {
+            "type": "string",
+            "title": "Output Agent Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "change": {
+            "type": "string",
+            "enum": [
+              "kept",
+              "moved",
+              "lost",
+              "gained"
+            ],
+            "title": "Change"
+          },
+          "agent_present": {
+            "type": "boolean",
+            "title": "Agent Present"
+          },
+          "row_all": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row All"
+          },
+          "row_without": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Without"
+          },
+          "score_all": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score All"
+          },
+          "score_without": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Without"
+          },
+          "status_all": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "tp",
+                  "fp"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status All"
+          },
+          "status_without": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "tp",
+                  "fp"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Without"
+          },
+          "shift_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shift M"
+          },
+          "box_all": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContributionBox"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "box_without": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContributionBox"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "output_agent_id",
+          "source",
+          "time_us",
+          "category",
+          "change",
+          "agent_present",
+          "row_all",
+          "row_without",
+          "score_all",
+          "score_without",
+          "status_all",
+          "status_without",
+          "shift_m",
+          "box_all",
+          "box_without"
+        ],
+        "title": "ContributionChange"
+      },
+      "ContributionCounts": {
+        "properties": {
+          "kept": {
+            "type": "integer",
+            "title": "Kept"
+          },
+          "moved": {
+            "type": "integer",
+            "title": "Moved"
+          },
+          "lost": {
+            "type": "integer",
+            "title": "Lost"
+          },
+          "gained": {
+            "type": "integer",
+            "title": "Gained"
+          },
+          "changed_without_agent": {
+            "type": "integer",
+            "title": "Changed Without Agent"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kept",
+          "moved",
+          "lost",
+          "gained",
+          "changed_without_agent"
+        ],
+        "title": "ContributionCounts"
+      },
+      "ContributionEvaluation": {
+        "properties": {
+          "protocol": {
+            "type": "string",
+            "title": "Protocol"
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContributionPreset"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "thresholds": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Thresholds"
+          },
+          "display_threshold": {
+            "type": "number",
+            "title": "Display Threshold"
+          }
+        },
+        "type": "object",
+        "required": [
+          "protocol",
+          "preset",
+          "thresholds",
+          "display_threshold"
+        ],
+        "title": "ContributionEvaluation"
+      },
+      "ContributionFrame": {
+        "properties": {
+          "clean_run": {
+            "type": "string",
+            "title": "Clean Run"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "run": {
+            "type": "string",
+            "title": "Run"
+          },
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/ContributionChange"
+            },
+            "type": "array",
+            "title": "Changes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "clean_run",
+          "agent_id",
+          "run",
+          "scene_id",
+          "time_us",
+          "changes"
+        ],
+        "title": "ContributionFrame"
+      },
+      "ContributionMeasure": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "formula": {
+            "type": "string",
+            "title": "Formula"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "unit",
+          "formula"
+        ],
+        "title": "ContributionMeasure"
+      },
+      "ContributionMetrics": {
+        "properties": {
+          "tp": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tp"
+          },
+          "fp": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fp"
+          },
+          "miss": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Miss"
+          },
+          "precision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Precision"
+          },
+          "recall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recall"
+          },
+          "ap": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Ap",
+            "description": "Mean AP per threshold key."
+          }
+        },
+        "type": "object",
+        "required": [
+          "tp",
+          "fp",
+          "miss",
+          "precision",
+          "recall",
+          "ap"
+        ],
+        "title": "ContributionMetrics"
+      },
+      "ContributionOutput": {
+        "properties": {
+          "frames_with_agent": {
+            "type": "integer",
+            "title": "Frames With Agent"
+          },
+          "net_detections": {
+            "type": "integer",
+            "title": "Net Detections"
+          },
+          "measure": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Measure"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/ContributionCounts"
+          },
+          "all": {
+            "$ref": "#/components/schemas/ContributionMetrics"
+          },
+          "without": {
+            "$ref": "#/components/schemas/ContributionMetrics"
+          },
+          "difference": {
+            "$ref": "#/components/schemas/ContributionMetrics"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "ego_result": {
+            "type": "boolean",
+            "title": "Ego Result"
+          },
+          "frames": {
+            "type": "integer",
+            "title": "Frames"
+          }
+        },
+        "type": "object",
+        "required": [
+          "frames_with_agent",
+          "net_detections",
+          "measure",
+          "counts",
+          "all",
+          "without",
+          "difference",
+          "agent_id",
+          "source",
+          "ego_result",
+          "frames"
+        ],
+        "title": "ContributionOutput"
+      },
+      "ContributionPreset": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "sha256"
+        ],
+        "title": "ContributionPreset"
+      },
+      "ContributionScene": {
+        "properties": {
+          "ego": {
+            "type": "string",
+            "title": "Ego"
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/ContributionOutput"
+            },
+            "type": "array",
+            "title": "Outputs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ego",
+          "outputs"
+        ],
+        "title": "ContributionScene"
+      },
+      "ContributionView": {
+        "properties": {
+          "clean_run": {
+            "type": "string",
+            "title": "Clean Run"
+          },
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "evaluation": {
+            "$ref": "#/components/schemas/ContributionEvaluation"
+          },
+          "moved_m": {
+            "type": "number",
+            "title": "Moved M"
+          },
+          "difference": {
+            "type": "string",
+            "title": "Difference"
+          },
+          "measure": {
+            "$ref": "#/components/schemas/ContributionMeasure"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/ContributionAgent"
+            },
+            "type": "array",
+            "title": "Agents"
+          }
+        },
+        "type": "object",
+        "required": [
+          "clean_run",
+          "scene_id",
+          "evaluation",
+          "moved_m",
+          "difference",
+          "measure",
+          "agents"
+        ],
+        "title": "ContributionView"
       },
       "DisagreementEntry": {
         "properties": {

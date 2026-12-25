@@ -29,6 +29,7 @@ from starlette.datastructures import Headers
 
 from coperceive.app import bundle_jobs
 from coperceive.app.box_comparison_models import BoxComparison
+from coperceive.app.contribution_models import ContributionFrame, ContributionView
 from coperceive.app.jobs import (
     CSRF_HEADER,
     JobsDatabaseError,
@@ -42,6 +43,9 @@ from coperceive.app.lease import ViewerLease
 from coperceive.app.lease import renews as lease_renews
 from coperceive.app.payload_models import PayloadSizes
 from coperceive.camera_images import served_candidates
+from coperceive.contributionview import frame_view as contribution_frame
+from coperceive.contributionview import scene_view as contribution_scene
+from coperceive.contributionview import table_csv as contribution_csv
 from coperceive.disagreement import DisagreementError, DisagreementThresholds, SceneView
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.predictions import predictions_root
@@ -176,6 +180,12 @@ def _loopback_host(scope: dict[str, object], headers: Headers, port: int) -> boo
         if host == f"{name}:{expected}" or (expected == default_port and host == name):
             return True
     return False
+
+
+class _CsvResponse(Response):
+    """A CSV body; the API description then names ``text/csv`` for the route that sends it."""
+
+    media_type = "text/csv"
 
 
 class _AuthAndCsrfMiddleware:
@@ -942,6 +952,37 @@ def create_app(
         _scene_dir(app.state.root, scene_id)
         root = _predictions_root(app)
         return _eval_view(lambda: box_comparison(root, scene_id, run_id, compare))
+
+    @app.get("/api/scenes/{scene_id}/contribution", response_model=ContributionView)
+    def scene_contribution(scene_id: str, run_id: str) -> dict[str, object]:
+        """What each agent adds to the ego's result: the per-agent table of the contribution
+        document beside ``run_id`` (``<predictions>/<run_id>/contribution.json``), checked
+        before it is served, and this scene's part of it."""
+        _scene_dir(app.state.root, scene_id)
+        root = _predictions_root(app)
+        return _eval_view(lambda: contribution_scene(root, run_id, scene_id))
+
+    @app.get("/api/scenes/{scene_id}/contribution/frame", response_model=ContributionFrame)
+    def scene_contribution_frame(
+        scene_id: str, run_id: str, agent_id: str, time_us: int
+    ) -> dict[str, object]:
+        """The listed box changes of the ego's result at ``time_us`` without ``agent_id``,
+        with both runs' boxes."""
+        _scene_dir(app.state.root, scene_id)
+        root = _predictions_root(app)
+        return _eval_view(lambda: contribution_frame(root, run_id, scene_id, agent_id, time_us))
+
+    @app.get(
+        "/api/runs/{run_id}/contribution.csv",
+        response_class=_CsvResponse,
+        response_description="The table, with the columns of the report's --csv",
+    )
+    def run_contribution_csv(run_id: str) -> Response:
+        """The table export of the contribution document beside ``run_id``: the columns and
+        values of ``coperceive eval contribution report --csv``, with LF line ends."""
+        root = _predictions_root(app)
+        body = _eval_view(lambda: {"text": contribution_csv(root, run_id)})
+        return _CsvResponse(content=str(body["text"]))
 
     @app.get("/api/scenes/{scene_id}/payload-sizes", response_model=PayloadSizes)
     def scene_payload_sizes(scene_id: str, run_id: str | None = None) -> dict[str, object]:
