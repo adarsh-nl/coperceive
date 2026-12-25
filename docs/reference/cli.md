@@ -644,7 +644,8 @@ options:
 ```text
 usage: coperceive eval failures [-h] --root ROOT [--predictions PREDICTIONS] [--top TOP] [--json
        [JSON]] [--weights WEIGHTS] [--latency-run LATENCY_RUN] [--from-scores] [--group-by CAUSES]
-       [--list NAME] [--against RUN] run_id
+       [--list NAME] [--against RUN] [--distance-bins EDGES] [--visibility-bins EDGES] [--pose-bins
+       EDGES] [--timing-bins EDGES] run_id
 
 positional arguments:
   run_id
@@ -675,6 +676,16 @@ options:
                         RUN's for the same scene, time, agent and source. Both runs must have been
                         evaluated under one protocol. To see what adding an agent changed, pass
                         the run without it.
+  --distance-bins EDGES
+                        Edges of the distance buckets: metres from 0, ascending. Default: 0,30,50.
+                        Needs distance in --group-by.
+  --visibility-bins EDGES
+                        Edges of the occlusion buckets: fractions inside (0, 1). Default: 0.2,0.6.
+                        Needs occlusion in --group-by.
+  --pose-bins EDGES  Edges of the pose_disagreement buckets: metres from 0, ascending. Default:
+                        0,0.1,1. Needs pose_disagreement in --group-by.
+  --timing-bins EDGES  Edges of the timing_gap buckets: milliseconds from 0, ascending. Default:
+                        0,1,50. Needs timing_gap in --group-by.
 ```
 
 ## `coperceive eval contribution`

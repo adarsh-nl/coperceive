@@ -3956,6 +3956,208 @@ def test_what_agents_send_follows_a_scene_switch_while_the_route_answers(
         page.close()
 
 
+# ---- Failures ----------------------------------------------------------------------------
+
+
+def test_a_failure_row_opens_its_frame_at_its_time_in_one_history_entry(session: _Session) -> None:
+    """The side panel's "Failures" on the evaluated run of the cooperative scene. Closed it
+    asks for nothing. Open, it asks the route for the four stored-score causes and the 20
+    worst frames, and shows one table per cause. Choosing a row whose time is not the
+    sample shown lands the viewer on that sample with the run and the row's output chosen,
+    in one history entry: Back returns to the sample before."""
+    page = session.page
+    card = page.locator(".failures-card")
+    card.scroll_into_view_if_needed()
+    run = page.locator("#prediction-run")
+    session.wait_for(lambda: run.count() == 1, "the run list")
+    assert not [url for url in session.requests if "/failures" in url], "closed: no request"
+    card.get_by_role("button", name="Show").click()
+    rows = card.locator(".failures-rows button")
+    session.wait_for(lambda: rows.count() > 0, "the failure rows")
+    asked = [url for url in session.requests if "/failures" in url]
+    assert asked == [
+        "/api/predictions/synthetic/failures?top=20&group_by=distance%2Cocclusion%2Cagents%2Cclass"
+    ], asked
+    assert card.locator(".failures-groups").count() == 4
+
+    before = session.slider("aria-valuenow")
+    status = session.status()
+    places = [
+        (
+            str(rows.nth(i).get_attribute("data-scene")),
+            int(str(rows.nth(i).get_attribute("data-time-us"))),
+            str(rows.nth(i).get_attribute("data-output")),
+        )
+        for i in range(rows.count())
+    ]
+    choice = next(i for i, place in enumerate(places) if f"at {place[1]} µs" not in status)
+    scene, time_us, output = places[choice]
+    assert scene == SCENE_FULL
+    entries = page.evaluate("window.history.length")
+    rows.nth(choice).click()
+    session.wait_status(f"{SCENE_FULL} at {time_us} µs")
+    assert "No sample" not in session.status()
+    agent_id, source = output.split("|")
+    chosen = page.locator("#prediction-output")
+    session.wait_for(
+        lambda: chosen.inner_text().strip() == f"{agent_id} · {source}", "the row's output"
+    )
+    landed = _hash(page)
+    assert f"time_us={time_us}" in landed and "predictions=synthetic" in landed, landed
+    assert f"output={agent_id}%7C{source}" in landed, landed
+    assert page.evaluate("window.history.length") == entries + 1
+    page.go_back()
+    session.wait_for(lambda: session.slider("aria-valuenow") == before, "Back to the sample before")
+
+
+def test_show_list_asks_again_after_a_failed_request(session: _Session) -> None:
+    """Show list with the request unchanged asks the route again: after a failed answer
+    the same request can be sent once more, and its answer replaces the note."""
+    page = session.page
+    card = page.locator(".failures-card")
+    card.scroll_into_view_if_needed()
+    session.wait_for(lambda: page.locator("#prediction-run").count() == 1, "the run list")
+    answered: list[str] = []
+
+    def answer(route: Route) -> None:
+        answered.append(route.request.url)
+        if len(answered) == 1:
+            route.fulfill(
+                status=503,
+                content_type="application/json",
+                body=json.dumps({"detail": "the test turned this request away"}),
+            )
+        else:
+            route.continue_()
+
+    page.route(lambda url: "/failures" in url, answer)
+    card.get_by_role("button", name="Show", exact=True).click()
+    alert = card.get_by_role("alert")
+    session.wait_for(
+        lambda: alert.count() == 1 and "the test turned this request away" in alert.inner_text(),
+        "the note of the failed request",
+    )
+    assert "Choose Show list to ask again" in alert.inner_text()
+    card.get_by_role("button", name="Show list", exact=True).click()
+    rows = card.locator(".failures-rows button")
+    session.wait_for(lambda: rows.count() > 0, "the rows of the second request")
+    assert alert.count() == 0
+    asked = [url for url in session.requests if "/failures" in url]
+    assert len(asked) == 2 and asked[0] == asked[1], asked
+
+
+SCENE_FULL_OTHER = "Town03-001"  # the full scene again under another id, without images
+FEWER_RUN = "fewer-boxes"  # both full scenes; the vehicle's single output finds nothing
+REFERENCE_RUN = "reference"  # both full scenes; every box of the synthetic run
+
+
+@pytest.fixture(scope="module")
+def failures_viewer_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """The usual roots plus a second full scene and two runs evaluated on both full scenes,
+    one worse than the other in every frame of the vehicle's single output, so a list of
+    the frames where it is worse has rows in both scenes. Its own server, so the module's
+    scenes and runs stay as the other tests expect them."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    scenes, maps, predictions = _write_roots(tmp_path_factory.mktemp("failures"))
+    other = replace(_full_scene(), scene_id=SCENE_FULL_OTHER, images=())
+    write_scene(other, scenes / SCENE_FULL_OTHER)
+    (scenes / SCENE_FULL_OTHER / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
+    meta, _ = synthetic_predictions(other)
+    boxes = [box for scene in (_full_scene(), other) for box in synthetic_predictions(scene)[1]]
+    fewer = [
+        box
+        for box in boxes
+        if not (box.agent_id == "vehicle" and box.source == "single" and box.track_id is not None)
+    ]
+    for run_id, rows in ((REFERENCE_RUN, boxes), (FEWER_RUN, fewer)):
+        write_run(predictions, run_id, replace(meta, run_id=run_id), tuple(rows))
+        report = evaluate_run(
+            scenes, predictions, run_id, DEFAULT_CONFIG, created_utc="2026-10-17T00:00:00Z"
+        )
+        assert set(report.evaluated) == {SCENE_FULL, SCENE_FULL_OTHER}, report
+    app = create_app(root=scenes, token=None, maps=maps, predictions=predictions, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-failures-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def test_a_failure_row_in_another_scene_keeps_the_list_it_was_chosen_from(
+    browser: Browser, failures_viewer_url: str
+) -> None:
+    """A list of the frames where one run is worse than another covers every scene both
+    evaluated. Choosing a row in another scene opens that scene at the row's time with both
+    runs chosen, and the section keeps its request and its rows meanwhile: the list, the
+    run compared with and the row count stay, and nothing is asked of the route again."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, failures_viewer_url)
+    try:
+        page.goto(
+            f"{failures_viewer_url}/#/viewer?scene={SCENE_FULL}&predictions={FEWER_RUN}",
+            wait_until="networkidle",
+        )
+        session.wait_status(SCENE_FULL)
+        run = page.locator("#prediction-run")
+        session.wait_for(
+            lambda: run.count() == 1 and run.inner_text().strip() == FEWER_RUN, "the run"
+        )
+        card = page.locator(".failures-card")
+        card.scroll_into_view_if_needed()
+        card.get_by_role("button", name="Show", exact=True).click()
+        rows = card.locator(".failures-rows button")
+        session.wait_for(lambda: rows.count() > 0, "the worst frames")
+
+        card.get_by_label("List", exact=True).select_option("run-delta")
+        card.get_by_label("Compared with run", exact=True).select_option(REFERENCE_RUN)
+        card.get_by_label("Rows", exact=True).fill("30")
+        card.get_by_role("button", name="Show list", exact=True).click()
+        head = card.locator(".failures-list-head").first
+        session.wait_for(
+            lambda: head.count() == 1 and "worse than run" in head.inner_text(),
+            "the two-run list",
+        )
+        asked = [url for url in session.requests if "/failures" in url]
+        assert len(asked) == 2 and f"against={REFERENCE_RUN}" in asked[1], asked
+        assert "top=30" in asked[1], asked
+        texts = [rows.nth(i).inner_text() for i in range(rows.count())]
+        scenes = [str(rows.nth(i).get_attribute("data-scene")) for i in range(rows.count())]
+        assert set(scenes) == {SCENE_FULL, SCENE_FULL_OTHER}, scenes
+
+        choice = scenes.index(SCENE_FULL_OTHER)
+        time_us = int(str(rows.nth(choice).get_attribute("data-time-us")))
+        rows.nth(choice).click()
+        session.wait_status(f"{SCENE_FULL_OTHER} at {time_us} µs")
+        session.wait_for(
+            lambda: f"/api/scenes/{SCENE_FULL_OTHER}/predictions" in session.requests,
+            "the run list of the other scene",
+        )
+        session.wait_for(lambda: run.inner_text().strip() == FEWER_RUN, "the run, kept")
+        compare = page.locator("#prediction-compare")
+        session.wait_for(
+            lambda: compare.inner_text().strip() == f"B: {REFERENCE_RUN}", "the compared run"
+        )
+        landed = _hash(page)
+        assert f"compare={REFERENCE_RUN}" in landed, landed
+        page.wait_for_timeout(500)
+        assert card.get_by_label("List", exact=True).input_value() == "run-delta"
+        assert card.get_by_label("Compared with run", exact=True).input_value() == REFERENCE_RUN
+        assert card.get_by_label("Rows", exact=True).input_value() == "30"
+        assert [rows.nth(i).inner_text() for i in range(rows.count())] == texts
+        assert [url for url in session.requests if "/failures" in url] == asked
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
 # ---- Agent disagreement ------------------------------------------------------------------
 
 SCENE_DISAGREE = "disagree-000"  # tests/disagreement_fixture.py: one record kind per sample
