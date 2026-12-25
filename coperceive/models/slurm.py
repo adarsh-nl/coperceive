@@ -49,6 +49,7 @@ from coperceive.models.spec import (
 )
 from coperceive.repro.environment import environment_capture_lines
 from coperceive.robustness.apply import check_agents
+from coperceive.robustness.repair import RepairError, activate
 from coperceive.store import read_scene
 from coperceive.viewdata import pose_times, scene_directories
 
@@ -822,6 +823,16 @@ def plan_sbatch(
             check_fault_target(manifest, spec)
         except FaultRefused as error:
             raise SlurmError(str(error)) from None
+    if options.repair is not None:
+        try:
+            # An unknown method or a bad option is refused here, not on the compute node.
+            activate(
+                options.repair,
+                perturbed=options.perturbation is not None,
+                modalities=spec.inputs.modalities,
+            )
+        except RepairError as error:
+            raise SlurmError(str(error)) from None
     check_header_values(manifest, spec, run_id, python)
     validate_logs_dir(logs_dir)
     samples = sum(len(pose_times(scene)) for scene in scenes.values())
@@ -1174,6 +1185,11 @@ def _run_command(
         argv.append("--force")
     if options.perturbation is not None:
         argv.extend(["--perturb", shlex.quote(options.perturbation.canonical())])
+    if options.repair is not None:
+        # One word each, so a value that starts with "-" is never read as a flag.
+        argv.append(shlex.quote(f"--repair={options.repair.name}"))
+        for key, value in options.repair.options:
+            argv.append(shlex.quote(f"--repair-option={key}={value}"))
     if options.plugin_python is not None:
         # Exactly as given: the node sees the path the user checked on the login node.
         argv.extend(["--plugin-python", shlex.quote(str(options.plugin_python))])

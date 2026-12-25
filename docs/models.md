@@ -351,6 +351,8 @@ coperceive model run opencood \
 
 A perturbation reaches a model through the frames it is sent. A model whose manifest says that it reads raw files itself (the Griffin models) is refused with `--perturb`; a model whose manifest does not say runs with a warning; and the ego that is left untouched is the model's own where its manifest states the rule (the OpenCOOD models: `--option ego_agent`, else the first vehicle). See [Models and faults](spec/perturbations.md#models-and-faults).
 
+With `--repair NAME` the faulted poses go through a repair method before the frame is sent, for example `--repair bev-grid-search`, Coperceive's own LiDAR grid search. The method's name, version and options are stored in `provenance.repair`, and the pose error before and after the repair in `perturbed/<scene>/repair.json`. A method from an installed package runs inside coperceive, so install only methods you trust. See [Repair methods](spec/repair-plugin.md).
+
 ## Live mode (designed, deferred)
 
 Live mode (`coperceive serve --model <plugin>` streaming per-frame matches over SSE and freezing a live session into a stored run) is specified in [the model-plugin spec](spec/model-plugin.md#live-session) and [ADR 0011 decision 4](adr/0011-live-model-plugin.md#4-live-mode-a-session-started-by-post-results-pushed-over-sse) so that batch mode's protocol, cache and provenance fit it without changes. Its server routes and viewer controls are deferred to a later step after batch mode.

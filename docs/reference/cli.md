@@ -824,11 +824,11 @@ usage: coperceive model run [-h] [--manifest MANIFEST] --scenes SCENES --out OUT
        RAW_ROOT] [--media-root MEDIA_ROOT] [--artifacts ARTIFACTS] [--no-auto-dependencies]
        [--option K=V] [--protocol {default,legacy}] [--evaluate] [--eval-config PATH] [--eval-preset
        ID] [--plugin-python PATH] [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT]
-       [--no-cache] [--hash-inputs] [--work WORK] [--force] [--perturb PERTURB] [--staging-seconds
-       STAGING_SECONDS] [--slurm] [--submit] [--slurm-python SLURM_PYTHON] [--slurm-partition
-       SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint SLURM_CONSTRAINT]
-       [--slurm-logs SLURM_LOGS] [--slurm-results SLURM_RESULTS] [--slurm-scratch-template
-       SLURM_SCRATCH_TEMPLATE] [plugin]
+       [--no-cache] [--hash-inputs] [--work WORK] [--force] [--perturb PERTURB] [--repair NAME]
+       [--repair-option K=V] [--staging-seconds STAGING_SECONDS] [--slurm] [--submit]
+       [--slurm-python SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES]
+       [--slurm-constraint SLURM_CONSTRAINT] [--slurm-logs SLURM_LOGS] [--slurm-results
+       SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] [plugin]
 
 positional arguments:
   plugin                Plugin name (entry point).
@@ -879,6 +879,12 @@ options:
                         or one JSON object (needed for per-agent faults; see the Perturbations
                         page of the docs). Refused for a model whose manifest says that it reads
                         nothing from the frames.
+  --repair NAME  Correct the faulted poses with a repair method before the model sees them;
+                        a run without a fault spec refuses it. Built in: bev-grid-search
+                        (Coperceive's own LiDAR grid search). A method from an installed package
+                        runs inside coperceive: name only one you trust. Diagnostics go to
+                        perturbed/<scene>/repair.json in the run.
+  --repair-option K=V  An option of the repair method; repeatable. Needs --repair.
   --staging-seconds STAGING_SECONDS
                         The rsync wall time the Slurm job measured; recorded as timings.staging_s.
   --slurm  Emit the sbatch for this run under <out>/.slurm/ and print it; run
@@ -1542,10 +1548,10 @@ usage: coperceive robustness sweep [-h] [--manifest MANIFEST] [--model MODEL] --
        [--scene-ids SCENE_IDS] --out OUT [--run-id RUN_ID] [--agents AGENTS] [--source SOURCE]
        [--raw-root RAW_ROOT] [--media-root MEDIA_ROOT] [--option K=V] [--frame-timeout
        FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT] [--no-cache] [--hash-inputs] [--work WORK]
-       [--force] [--config [NAME=]FILE] [--preset ID] [--max-cells MAX_CELLS] [--slurm]
-       [--slurm-python SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-logs SLURM_LOGS]
-       [--slurm-results SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition
-       [plugin]
+       [--force] [--config [NAME=]FILE] [--preset ID] [--repair NAME] [--repair-option K=V]
+       [--max-cells MAX_CELLS] [--slurm] [--slurm-python SLURM_PYTHON] [--slurm-partition
+       SLURM_PARTITION] [--slurm-logs SLURM_LOGS] [--slurm-results SLURM_RESULTS]
+       [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition [plugin]
 
 positional arguments:
   definition            Sweep definition: a YAML or JSON file path, or the YAML itself when it is
@@ -1579,6 +1585,12 @@ options:
                         and record its id and hash in sweep.json. `coperceive eval presets list`
                         prints the ids. Not together with --config: a preset locks every key of
                         the config.
+  --repair NAME  Correct the faulted poses with a repair method before the model sees them;
+                        a run without a fault spec refuses it. Built in: bev-grid-search
+                        (Coperceive's own LiDAR grid search). A method from an installed package
+                        runs inside coperceive: name only one you trust. Diagnostics go to
+                        perturbed/<scene>/repair.json in the run.
+  --repair-option K=V  An option of the repair method; repeatable. Needs --repair.
   --max-cells MAX_CELLS
                         Refuse a sweep with more runs than this; default 64.
   --slurm  Emit one sbatch per cell under <out>/.slurm/ and print it; run nothing.

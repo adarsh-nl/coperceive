@@ -65,6 +65,14 @@ from coperceive.models.spec import (
     select_model,
 )
 from coperceive.robustness.apply import check_agents, export_perturbed_inputs
+from coperceive.robustness.repair import (
+    REPAIR_FILE,
+    ActiveRepair,
+    RepairError,
+    RepairSelection,
+    activate,
+    repair_document,
+)
 from coperceive.robustness.spec import PerturbationSpec
 from coperceive.store import read_scene
 from coperceive.viewdata import pose_times, scene_directories
@@ -103,6 +111,8 @@ class RunOptions:
     force: bool = False
     staging_seconds: float | None = None  # the rsync wall time, measured by the Slurm job
     perturbation: PerturbationSpec | None = None
+    # ``--repair``: a method that corrects the faulted poses before the model sees them.
+    repair: RepairSelection | None = None
     # The evaluation protocol to record for this run, so a later eval run uses it
     # by default (docs/guides/evaluate.md). None means "do not record one".
     eval_protocol: str | None = None
@@ -136,6 +146,9 @@ class BatchReport:
     status: str  # complete | partial
     reason: str | None
     scenes: tuple[SceneOutcome, ...] = ()
+    # Scenes of a repaired run answered from the cache without the diagnostics of this
+    # repair (``perturbed/<scene>/repair.json`` is then absent, never another run's).
+    repair_missing: tuple[str, ...] = ()
 
     @property
     def exit_code(self) -> int:
@@ -254,10 +267,11 @@ def provenance_json(
     trained_with_noise: Mapping[str, object] | None = None,
     trained_with_noise_reported: bool = False,
     loaded_model: str | None = None,
+    repair: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Every key of spec §Provenance (``plugin_python`` only when it was given;
     ``eval_noise``, ``trained_with_noise`` and ``loaded_model`` only when the child
-    reported them, ``trained_with_noise`` possibly as null)."""
+    reported them, ``trained_with_noise`` possibly as null; ``repair`` only with --repair)."""
     body: dict[str, object] = {
         "checkpoint": checkpoint.as_json() if checkpoint is not None else None,
         "plugin": manifest.name,
@@ -286,6 +300,8 @@ def provenance_json(
     }
     if perturbation is not None:
         body["perturbation"] = dict(perturbation)
+    if repair is not None:
+        body["repair"] = dict(repair)
     if eval_protocol is not None:
         body["eval_protocol"] = eval_protocol
     if eval_noise is not None:
@@ -302,12 +318,87 @@ def provenance_json(
 
 
 def _cache_options(
-    effective: Mapping[str, object], perturbation: PerturbationSpec | None
+    effective: Mapping[str, object],
+    perturbation: PerturbationSpec | None,
+    repair: ActiveRepair | None = None,
 ) -> Mapping[str, object]:
-    """Cache key includes the spec so a perturbed run does not reuse a clean one."""
-    if perturbation is None:
+    """Cache key includes the spec so a perturbed run does not reuse a clean one, and the
+    repair method, its version and options so a repaired run does not reuse either."""
+    if perturbation is None and repair is None:
         return effective
-    return {**dict(effective), "perturbation": perturbation.to_json()}
+    out: dict[str, object] = dict(effective)
+    if perturbation is not None:
+        out["perturbation"] = perturbation.to_json()
+    if repair is not None:
+        out["repair"] = repair.record()
+    return out
+
+
+def _write_repair(
+    path: Path, scene: Scene, ego: str | None, agent_ids: Sequence[str], repair: ActiveRepair
+) -> None:
+    document = repair_document(scene, ego or agent_ids[0], repair)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def _kept_repair(path: Path, scene_id: str, repair: ActiveRepair | None) -> bool:
+    """For a scene answered from the cache: whether ``path`` holds this repair's diagnostics.
+
+    The file stays only when it is of this scene and its ``repair`` equals this run's record;
+    any other one (of another method, version or options, or of a repaired run when this one
+    has no repair) is removed, so it never describes boxes it did not make."""
+    if repair is None:
+        path.unlink(missing_ok=True)
+        return True
+    raw: object = None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    if isinstance(raw, Mapping):
+        document = cast(Mapping[str, object], raw)
+        if document.get("scene_id") == scene_id and document.get("repair") == repair.record():
+            return True
+    path.unlink(missing_ok=True)
+    return False
+
+
+def _check_stored_repair(
+    stored: Mapping[str, object] | None, repair: ActiveRepair | None, run_id: str, *, force: bool
+) -> None:
+    """Refuses to add to a run written with another repair (or none) unless ``force``: its
+    finished scenes would be skipped and then recorded under this run's ``provenance.repair``."""
+    if stored is None or force:
+        return
+    before = stored.get("repair")
+    now = None if repair is None else repair.record()
+    if before == now:
+        return
+
+    def told(record: object) -> str:
+        if record is None:
+            return "without --repair"
+        return f"with the repair {json.dumps(record, sort_keys=True)}"
+
+    raise BatchError(
+        f"run {run_id!r} was written {told(before)}, and this run is asked {told(now)}. Use "
+        "--force to run its scenes again with this setting, or choose another --run-id"
+    )
+
+
+def _activate_repair(spec: ModelSpec, options: RunOptions) -> ActiveRepair | None:
+    """The run's repair method with checked options, refused before anything is written."""
+    if options.repair is None:
+        return None
+    try:
+        return activate(
+            options.repair,
+            perturbed=options.perturbation is not None,
+            modalities=spec.inputs.modalities,
+        )
+    except RepairError as exc:
+        raise BatchError(str(exc)) from None
 
 
 def _write_perturbation(directory: Path, spec: PerturbationSpec) -> None:
@@ -475,6 +566,7 @@ def run_batch(
         except FaultRefused as exc:
             raise BatchError(str(exc)) from None
     effective = check_options(spec, options.options)
+    repair = _activate_repair(spec, options)
     declared_checkpoint = require_checkpoint(spec, effective)
     source = _source(spec, options.source)
     if manifest.environment.kind == "container":
@@ -495,6 +587,7 @@ def run_batch(
     run_timeout = options.run_timeout_s or spec.resources.run_timeout_s
     deadline = time.monotonic() + run_timeout if run_timeout else None
     stored = _stored_provenance(out_root, run_id, digest, force=options.force)
+    _check_stored_repair(stored, repair, run_id, force=options.force)
     # Filled when a child is first needed: a run served from the cache runs no dependency.
     dependencies: dict[str, dict[str, str]] = {}
     if cache is None and options.cache:
@@ -516,6 +609,7 @@ def run_batch(
     completed: list[str] = []
     skipped: list[str] = []
     failed: list[str] = []
+    repair_missing: list[str] = []
     outcomes: list[SceneOutcome] = []
     counters = {"frames": 0, "hits": 0, "boxes": 0}
     reported: dict[str, float] = {}  # the child's own timings (conversion_s, inference_s, ...)
@@ -566,6 +660,7 @@ def run_batch(
             trained_with_noise=cast("Mapping[str, object] | None", noise.get("trained_with_noise")),
             trained_with_noise_reported="trained_with_noise" in noise,
             loaded_model=cast("str | None", noise.get("loaded_model")),
+            repair=None if repair is None else repair.record(),
         )
         return run_meta_for(
             manifest, spec, run_id=run_id, created_utc=created_utc, provenance=provenance
@@ -578,7 +673,7 @@ def run_batch(
             scene,
             environment=environment,
             manifest_sha256=digest,
-            options=_cache_options(effective, options.perturbation),
+            options=_cache_options(effective, options.perturbation, repair),
         )
 
     try:
@@ -636,10 +731,15 @@ def run_batch(
                     noise = {}  # what the stored run recorded is not this checkpoint's
                 hit = lookup(scene)
             meta = meta_now("complete", None)
+            # Beside frames.json; only ever this run's repair (_kept_repair, _write_repair).
+            repair_path = out_root / run_id / "perturbed" / scene_id / REPAIR_FILE
             if hit is not None:
                 rows = _rows_of(scene, hit)
                 validate_boxes(scene, meta, rows)
                 write_run(out_root, run_id, meta, rows, force=options.force, scene_ids=(scene_id,))
+                # A scene without selected agents has no frames, so never a repair.json.
+                if not _kept_repair(repair_path, scene.scene_id, repair) and agent_ids:
+                    repair_missing.append(scene_id)
                 completed.append(scene_id)
                 counters["hits"] += 1
                 counters["boxes"] += len(rows)
@@ -647,6 +747,9 @@ def run_batch(
                 continue
             assert child is not None
             run = _SceneRun()
+            repair_path.unlink(missing_ok=True)  # an earlier run's, until this scene finishes
+            if repair is not None:
+                repair.frames.clear()
             try:
                 _run_scene(
                     child,
@@ -665,6 +768,7 @@ def run_batch(
                     artifacts=dependencies,
                     out=run,
                     fault_ego_id=ego,
+                    repair=repair,
                 )
             except _SceneFailed as exc:
                 counters["frames"] += run.frames
@@ -689,12 +793,14 @@ def run_batch(
             # A finished scene gets a boxes.parquet even when the model found nothing
             # in it, so its ground truth counts (docs/eval-spec.md A.0).
             write_run(out_root, run_id, meta, run.rows, force=options.force, scene_ids=(scene_id,))
+            if repair is not None and agent_ids:
+                _write_repair(repair_path, scene, ego, agent_ids, repair)
             if cache is not None and options.cache:
                 cache.store(
                     scene,
                     environment=environment,
                     manifest_sha256=digest,
-                    options=_cache_options(effective, options.perturbation),
+                    options=_cache_options(effective, options.perturbation, repair),
                     inputs=tuple(run.inputs.values()),
                     results=tuple(run.results),
                     artifacts=_artifact_dir(work_dir, spec),
@@ -727,6 +833,7 @@ def run_batch(
         status=status,
         reason=reason,
         scenes=tuple(outcomes),
+        repair_missing=tuple(repair_missing),
     )
 
 
@@ -1029,6 +1136,7 @@ def _run_scene(
     artifacts: Mapping[str, Mapping[str, str]],
     out: _SceneRun,
     fault_ego_id: str | None = None,
+    repair: ActiveRepair | None = None,
 ) -> None:
     by_id = {agent.agent_id: agent for agent in scene.agents}
     requested = set(agent_ids)
@@ -1072,22 +1180,30 @@ def _run_scene(
         out.noise["loaded_model"] = answer.loaded_model
     frame_id = first_id
     for time_us in samples:
-        frame, files = build_frame(
-            scene,
-            scene_dir,
-            spec,
-            frame_id=frame_id,
-            time_us=time_us,
-            agent_ids=agent_ids,
-            work_dir=work_dir,
-            media_roots=options.media_roots,
-            raw_root=options.raw_root,
-            perturbation=perturbation,
-            ego_agent_id=fault_ego_id or (agent_ids[0] if agent_ids else None),
-            report_faults=run_faults is not None,
-        )
+        recorded = 0 if repair is None else len(repair.frames)
+        try:
+            frame, files = build_frame(
+                scene,
+                scene_dir,
+                spec,
+                frame_id=frame_id,
+                time_us=time_us,
+                agent_ids=agent_ids,
+                work_dir=work_dir,
+                media_roots=options.media_roots,
+                raw_root=options.raw_root,
+                perturbation=perturbation,
+                ego_agent_id=fault_ego_id or (agent_ids[0] if agent_ids else None),
+                report_faults=run_faults is not None,
+                repair=repair,
+            )
+        except RepairError as exc:
+            remove_inputs(work_dir, frame_id)
+            raise _Stop(f"repair_error: {exc}") from None
         if not any(agent in frame.poses for agent in requested):
             remove_inputs(work_dir, frame_id)
+            if repair is not None:
+                del repair.frames[recorded:]  # never sent, so not in repair.json
             continue
         if deadline is not None and time.monotonic() >= deadline:
             remove_inputs(work_dir, frame_id)

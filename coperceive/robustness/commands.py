@@ -15,6 +15,7 @@ from coperceive.evaluation.config import ConfigError, load_config
 from coperceive.evaluation.presets import reference_line
 from coperceive.models.batch import BatchError
 from coperceive.models.cache import CacheError
+from coperceive.models.commands import add_repair_arguments, repair_selection
 from coperceive.models.faults import check_fault_target
 from coperceive.models.registry import RegistryError, resolve_manifest
 from coperceive.models.slurm import (
@@ -113,6 +114,7 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
             "ids. Not together with --config: a preset locks every key of the config."
         ),
     )
+    add_repair_arguments(sweep)
     sweep.add_argument(
         "--max-cells",
         type=int,
@@ -192,6 +194,7 @@ def _sweep(args: argparse.Namespace) -> None:
         force=bool(args.force),
         max_cells=int(args.max_cells),
         slurm=None,
+        repair=repair_selection(args),
     )
     # Every cell is a perturbed run: a model that reads nothing from its frames is refused
     # before the first cell, and a manifest that does not say gets one warning.
@@ -273,6 +276,7 @@ def _with_slurm(options: SweepOptions, args: argparse.Namespace) -> SweepOptions
         force=options.force,
         max_cells=options.max_cells,
         slurm=settings,
+        repair=options.repair,
     )
 
 
