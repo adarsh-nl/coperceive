@@ -510,3 +510,36 @@ def test_a_refused_start_does_not_use_up_the_run_id(
     assert log.endswith("At epoch 0, the validation loss is 1.000\n")
     assert _keys(run_dir) == [("train", 1, 1), ("train", 1, 2), ("validation", 1, None)]
     assert (run_dir / "net_epoch1.pth").is_file()
+
+
+@pytest.mark.parametrize(
+    ("options", "named"),
+    [
+        (["code_package=v2xvit"], "Leave --option code_package out of model train"),
+        (["code_dir=/elsewhere/clone"], "Leave --option code_dir out of model train"),
+        (
+            ["code_dir=/elsewhere/clone", "code_package=v2xvit"],
+            "Leave --option code_dir and --option code_package out of model train",
+        ),
+    ],
+)
+def test_the_code_options_of_model_run_are_refused_by_training(
+    site: dict[str, Path], capsys: pytest.CaptureFixture[str], options: list[str], named: str
+) -> None:
+    """code_dir and code_package choose the code of model run; the training entry always
+    starts the environment's opencood, so a value for either is refused before the run's
+    config is written, instead of training other code than the one asked for."""
+    extra = [word for option in options for word in ("--option", option)]
+    with pytest.raises(SystemExit) as caught:
+        main(_cli(site, "--epochs", "1", *extra))
+    assert caught.value.code == 3
+    err = capsys.readouterr().err
+    assert "not started: the options code_dir and code_package choose the model code" in err
+    assert "of the opencood package installed in the environment of --plugin-python" in err
+    assert named in err
+    run_dir = site["out"] / "r1"
+    # The follower writes the curve file's header when the run starts, as for any refused start.
+    assert sorted(item.name for item in run_dir.iterdir()) == ["curves.jsonl", "train.log"]
+    # Empty values are the defaults every run passes, and train as before.
+    main(_cli(site, "--epochs", "1", "--option", "code_dir=", "--option", "code_package="))
+    assert "training exit 0: 3 curve points, 1 checkpoint\n" in capsys.readouterr().out

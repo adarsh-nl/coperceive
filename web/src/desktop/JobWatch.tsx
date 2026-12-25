@@ -34,6 +34,7 @@ import {
 } from "./runPlan";
 import { errorText } from "./errors";
 import { observeJob } from "./jobNotifications";
+import CapsulePanel from "./CapsulePanel";
 
 const panel = {
   marginTop: "0.75rem",
@@ -79,6 +80,8 @@ export default function JobWatch({
   evalPreset,
   builtin = false,
   evaluate = false,
+  serverName = "",
+  timeLimit = null,
 }: {
   profileId: string;
   planId: string;
@@ -91,6 +94,11 @@ export default function JobWatch({
   builtin?: boolean;
   /** The job scores the run after the model (the plan's "Score the run after it finishes"). */
   evaluate?: boolean;
+  /** The server's name as the user gave it, for the capsule's confirmation. */
+  serverName?: string;
+  /** The walltime the job was submitted with, as typed; the app writes it in sacct's form for
+   * the capsule and for a custom pipeline's card, so Run history gives the same document. */
+  timeLimit?: string | null;
 }) {
   const [status, setStatus] = useState<JobWatchStatus | null>(null);
   const [error, setError] = useState("");
@@ -451,6 +459,17 @@ export default function JobWatch({
             </button>
             {opened ? <span style={{ opacity: 0.85 }}>{opened}</span> : null}
           </div>
+          {state === "completed" || state === "failed" ? (
+            <div style={{ marginTop: "0.5rem", display: "flex", flexDirection: "column", gap: "0.5rem", alignItems: "flex-start" }}>
+              <CapsulePanel
+                profileId={profileId}
+                planId={planId}
+                timeLimit={timeLimit}
+                serverName={serverName}
+                onDark
+              />
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>

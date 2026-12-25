@@ -31,7 +31,7 @@ positional arguments:
     eval                Evaluate and report prediction runs (ADR 0010).
     model               Model plugins: list, inspect, check, run (ADR 0011).
     experiment          Plan, submit, follow and fetch one Slurm run of an experiment file.
-    patches             Check annotation patches (edits to a scene's boxes).
+    patches             Start, check and apply annotation patches (edits to a scene's boxes).
     remote              Manage remote coperceive serve sessions on Slurm clusters.
     repro               Export or check a reproducibility card for a run, or plan a capsule's job
                         again.
@@ -644,7 +644,8 @@ options:
 ```text
 usage: coperceive eval failures [-h] --root ROOT [--predictions PREDICTIONS] [--top TOP] [--json
        [JSON]] [--weights WEIGHTS] [--latency-run LATENCY_RUN] [--from-scores] [--group-by CAUSES]
-       [--list NAME] [--against RUN] run_id
+       [--list NAME] [--against RUN] [--distance-bins EDGES] [--visibility-bins EDGES] [--pose-bins
+       EDGES] [--timing-bins EDGES] run_id
 
 positional arguments:
   run_id
@@ -675,6 +676,16 @@ options:
                         RUN's for the same scene, time, agent and source. Both runs must have been
                         evaluated under one protocol. To see what adding an agent changed, pass
                         the run without it.
+  --distance-bins EDGES
+                        Edges of the distance buckets: metres from 0, ascending. Default: 0,30,50.
+                        Needs distance in --group-by.
+  --visibility-bins EDGES
+                        Edges of the occlusion buckets: fractions inside (0, 1). Default: 0.2,0.6.
+                        Needs occlusion in --group-by.
+  --pose-bins EDGES  Edges of the pose_disagreement buckets: metres from 0, ascending. Default:
+                        0,0.1,1. Needs pose_disagreement in --group-by.
+  --timing-bins EDGES  Edges of the timing_gap buckets: milliseconds from 0, ascending. Default:
+                        0,1,50. Needs timing_gap in --group-by.
 ```
 
 ## `coperceive eval contribution`
@@ -1208,18 +1219,67 @@ options:
 ## `coperceive patches`
 
 ```text
-usage: coperceive patches [-h] {check} ...
+usage: coperceive patches [-h] {new,apply,check} ...
 
 An annotation patch is a JSON file of edits to the boxes of one scene. It is kept beside the
-scenes, in SCENES/annotation-patches/SCENE/. Checking a patch applies it in memory: nothing is
-written, and the scene and the raw dataset are never changed.
+scenes, in SCENES/annotation-patches/SCENE/. Checking a patch applies it in memory; applying it
+writes a corrected copy into a new folder. The scene and the raw dataset are never changed.
 
 positional arguments:
-  {check}
-    check     Check a patch file and, with --scenes, that it applies to its scene.
+  {new,apply,check}
+    new              Start an empty patch for a scene: one new file, never overwritten.
+    apply            Write a copy of a patch's scene with the patch applied, as a new prepared
+                     scene.
+    check            Check a patch file and, with --scenes, that it applies to its scene.
 
 options:
   -h, --help  show this help message and exit
+```
+
+## `coperceive patches new`
+
+```text
+usage: coperceive patches new [-h] --scenes SCENES [--patches DIR] scene_id patch_id
+
+Write an empty patch for the scene as it is now, to SCENES/annotation-
+patches/SCENE_ID/PATCH_ID.json, and print its path. The file is created only when no file of that
+name exists. Add entries to its log in an editor, then check it with `coperceive patches check`.
+
+positional arguments:
+  scene_id         The scene's id: the name of its directory in --scenes.
+  patch_id         The new patch's id and its file name without .json: 1 to 64 letters, digits,
+                   '.', '_' or '-', starting with a letter or digit.
+
+options:
+  -h, --help  show this help message and exit
+  --scenes SCENES  Directory of scene directories. The scene is the directory named by its scene
+                   id. The scene is only read; the patch is written to SCENES/annotation-
+                   patches/SCENE_ID/ unless --patches is given.
+  --patches DIR  Keep the patch in DIR/SCENE_ID/ instead of SCENES/annotation-patches/SCENE_ID/:
+                   for a scenes directory that is read-only or is a cache of a cluster's scenes (a
+                   patch kept in a cache is lost with it). DIR must lie outside every scene's
+                   directory and outside the raw dataset.
+```
+
+## `coperceive patches apply`
+
+```text
+usage: coperceive patches apply [-h] --scenes SCENES --out DIR patch
+
+Apply a patch to its scene and write the result into --out as a prepared scene: the scene's tables
+with the patched boxes, its points, and a COMPLETE.json that names the patch. Camera image paths
+are written as recorded; the image files are not copied. The scene and the patch are only read.
+
+positional arguments:
+  patch            Path to a patch file.
+
+options:
+  -h, --help  show this help message and exit
+  --scenes SCENES  Directory of scene directories. The scene is the directory named by its scene
+                   id. The scene is only read.
+  --out DIR  The directory to write the copy into: new or empty, and outside every scene's
+                   directory and outside the raw dataset. Name it after the scene id, inside a
+                   directory of its own, to open that directory as a scenes directory.
 ```
 
 ## `coperceive patches check`
@@ -1405,7 +1465,8 @@ options:
 ```text
 usage: coperceive repro export [-h] [--out OUT] [--stdout] [--root ROOT] [--predictions PREDICTIONS]
        [--profile PROFILE] [--markdown MARKDOWN] [--time-limit TIME_LIMIT] [--gpus GPUS] [--memory
-       MEMORY] [--capsule] [--job-spec JOB_SPEC] [--checkpoint CHECKPOINT] run_id
+       MEMORY] [--capsule] [--job-spec JOB_SPEC] [--checkpoint CHECKPOINT] [--allow-no-job-spec]
+       run_id
 
 positional arguments:
   run_id                Predictions run id, or the saved plan id.
@@ -1426,8 +1487,9 @@ options:
   --capsule  Write a capsule (repro card version 2) instead: the run, the job spec
                         planning wrote beside its job script, fingerprints of its boxes, scenes
                         listing and checkpoint, and its pooled scores. Needs --root; the scheduler
-                        request comes from the job spec. Nothing is written when the capsule fails
-                        its own check.
+                        request comes from the job spec, unless --allow-no-job-spec is given and
+                        the run has no job spec. Nothing is written when the capsule fails its own
+                        check.
   --job-spec JOB_SPEC  With --capsule: the job spec, when it is not
                         PREDICTIONS/.slurm/RUN_ID.job.json. The scenes listing is read from beside
                         it.
@@ -1435,6 +1497,12 @@ options:
                         With --capsule: a copy of the checkpoint file the run loaded, when it is
                         not at the path the run recorded (a cluster job loads a copy in its
                         scratch folder). Its md5 must equal the one the run recorded.
+  --allow-no-job-spec  With --capsule: when the run has no job spec beside its job script (a run
+                        the desktop app submitted, or one planned before job specs existed), write
+                        the capsule with job set to null instead of refusing. Such a capsule
+                        describes the run and cannot be run again. --time-limit, --gpus and
+                        --memory then record the scheduler request; a job spec that is there is
+                        still used and its request wins.
 ```
 
 ## `coperceive repro check`
@@ -1795,7 +1863,8 @@ usage: coperceive ros2 [-h] {convert} ...
 
 positional arguments:
   {convert}
-    convert   Write one scene from the poses and point clouds of a rosbag2 SQLite recording.
+    convert   Write one scene from the poses, point clouds and camera images of a rosbag2 SQLite
+              recording.
 
 options:
   -h, --help  show this help message and exit
@@ -1804,7 +1873,7 @@ options:
 ## `coperceive ros2 convert`
 
 ```text
-usage: coperceive ros2 convert [-h] --config CONFIG --out OUT bag
+usage: coperceive ros2 convert [-h] --config CONFIG --out OUT [--start SECONDS] [--end SECONDS] bag
 
 positional arguments:
   bag              The recording: one .db3 file, or the rosbag2 folder that holds it. It is opened
@@ -1816,6 +1885,10 @@ options:
                    See docs/guides/ros2-recordings.md.
   --out OUT  The scene folder to write; its name becomes the scene's id. It must be new or
                    empty, and outside the recording's folder.
+  --start SECONDS  Read only messages received this many seconds or more after the recording's
+                   first message (the recording's receive time). Default: from the first message.
+  --end SECONDS  Read only messages received less than this many seconds after the recording's
+                   first message. Default: to the last message.
 ```
 
 ## `coperceive cluster`

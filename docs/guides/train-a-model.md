@@ -73,7 +73,10 @@ yet; this page is about the command line.
   other place keeps the file's value. Edit the file for anything else.
 - `--option K=V` passes a plugin option, as for `model run`. Training reads only the
   options the plugin's training entry names (for OpenCOOD, `trust_checkpoint_pickle`); the
-  model's other options, such as `checkpoint` or `device`, are accepted and ignored.
+  model's other options, such as `checkpoint` or `device`, are accepted and ignored. The
+  OpenCOOD plugin refuses `code_dir` and `code_package` with a value when the training
+  starts (for a Slurm run, at the start of the job): they choose the code of `model run`
+  only, and training always uses the environment's own `opencood` package.
 - `--slurm-gres` and `--slurm-constraint` ask for a GPU type and node features for this job,
   as described for [`model run`](../models.md#slurm-mode-and-provenance-timings). CPUs and
   memory come from the plugin's `train` block.

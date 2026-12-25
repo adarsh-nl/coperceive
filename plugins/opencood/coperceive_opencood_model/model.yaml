@@ -159,6 +159,23 @@ models:
         description: >-
           refuse an archive whose declared uncompressed size exceeds this many bytes
           (default 20 GiB) before extracting anything; raise only for a trusted checkpoint.
+      code_dir:
+        type: str
+        default: ""
+        description: >-
+          the clone folder that `coperceive model clone` printed (a full path ending in
+          coperceive-models/<host>/<owner>/<repository>/<commit>), to import the model's code
+          from that clone instead of the environment. Just before the import the worker checks
+          the folder again as the clone command does (only you can change it, it is at that
+          commit, no file changed, added or ignored) and refuses the package unless it comes
+          from that folder. Importing it runs that repository's code under your account. Empty
+          means the package installed in the environment.
+      code_package:
+        type: str
+        default: ""
+        description: >-
+          the top-level Python package with OpenCOOD's layout to import, for example v2xvit;
+          empty means opencood
     checkpoint: {option: checkpoint}
   cobevt-lidar-opv2v-compressed:
     description: >-
@@ -337,6 +354,10 @@ train:
       "{model}",
       "--trust-pickle",
       "{option:trust_checkpoint_pickle}",
+      "--code-dir",
+      "{option:code_dir}",
+      "--code-package",
+      "{option:code_package}",
     ]
   needs: [config, train_root, validate_root]
   # The config sections `--override` may change; the entry checks each key and its kind.

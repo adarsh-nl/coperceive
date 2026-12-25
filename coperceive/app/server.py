@@ -29,6 +29,7 @@ from starlette.datastructures import Headers
 
 from coperceive.app import bundle_jobs
 from coperceive.app.box_comparison_models import BoxComparison
+from coperceive.app.failure_models import FailureMinerView
 from coperceive.app.jobs import (
     CSRF_HEADER,
     JobsDatabaseError,
@@ -44,11 +45,14 @@ from coperceive.app.payload_models import PayloadSizes
 from coperceive.camera_images import served_candidates
 from coperceive.disagreement import DisagreementError, DisagreementThresholds, SceneView
 from coperceive.errors import CoperceiveError
+from coperceive.evaluation.commands import FailuresRequest, failure_weights
+from coperceive.evaluation.failures import FailureWeights
 from coperceive.evaluation.predictions import predictions_root
 from coperceive.evalview import (
     EvalViewError,
     box_comparison,
     frame_rows,
+    run_failures,
     runs_for_scene,
     series,
 )
@@ -692,6 +696,25 @@ class DisagreementView(BaseModel):
     max_records: int
 
 
+class FailuresQuery(BaseModel):
+    """The flags of ``coperceive eval failures``, by the same names (``named_list`` is
+    ``--list``, ``weights`` the JSON text of a ``--weights`` file). A misspelt name is
+    refused (422) instead of being left out and answered with the default."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    group_by: str | None = None
+    named_list: str | None = None
+    against: str | None = None
+    top: int = 50
+    weights: str | None = None
+    latency_run: str | None = None
+    distance_bins: str | None = None
+    visibility_bins: str | None = None
+    pose_bins: str | None = None
+    timing_bins: str | None = None
+
+
 _EXPORT_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -962,6 +985,42 @@ def create_app(
         _scene_dir(app.state.root, scene_id)
         root = _predictions_root(app)
         return _eval_view(lambda: box_comparison(root, scene_id, run_id, compare))
+
+    @app.get(
+        "/api/predictions/{run_id}/failures",
+        response_model=FailureMinerView,
+        response_model_exclude_unset=True,
+    )
+    def run_failures_view(
+        run_id: str, query: Annotated[FailuresQuery, Query()]
+    ) -> dict[str, object]:
+        """``coperceive eval failures RUN --from-scores`` with the query's flags, over the
+        scenes of this library: the ranking, and with ``group_by``, ``named_list`` or
+        ``against`` the failure groups and the named list. Scenes are opened only for
+        the causes pose_disagreement and timing_gap, and then only their pose and box
+        tables, kept per scene."""
+        root = _predictions_root(app)
+
+        def read() -> dict[str, object]:
+            text = query.weights
+            request = FailuresRequest(
+                run_id=run_id,
+                top=query.top,
+                weights=FailureWeights() if text is None else failure_weights(text, "weights"),
+                latency_run=query.latency_run,
+                group_by=query.group_by,
+                named_list=query.named_list,
+                against=query.against,
+                bins={
+                    "distance": query.distance_bins,
+                    "visibility": query.visibility_bins,
+                    "pose": query.pose_bins,
+                    "timing": query.timing_bins,
+                },
+            )
+            return run_failures(app.state.root, root, request)
+
+        return _eval_view(read)
 
     @app.get("/api/scenes/{scene_id}/payload-sizes", response_model=PayloadSizes)
     def scene_payload_sizes(scene_id: str, run_id: str | None = None) -> dict[str, object]:
