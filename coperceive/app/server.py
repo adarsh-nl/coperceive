@@ -30,6 +30,7 @@ from starlette.datastructures import Headers
 from coperceive.adapters.scene_paths import ScenePathError, scene_path
 from coperceive.app import bundle_jobs
 from coperceive.app.box_comparison_models import BoxComparison
+from coperceive.app.capsule_models import RunCapsule
 from coperceive.app.contribution_models import ContributionFrame, ContributionView
 from coperceive.app.dataset_report_models import (
     DatasetReport,
@@ -111,6 +112,7 @@ from coperceive.plot import (
 from coperceive.remote_view.client import StreamRefused, StreamUnavailable
 from coperceive.remote_view.scenes import RemoteScenes
 from coperceive.remote_view.stats import DEFAULT_CAPACITY, SampleStats
+from coperceive.repro.run_capsule import CapsuleRouteError, bundle_card, read_run_capsule
 from coperceive.rerun_export import RerunUnavailable, export_rerun
 from coperceive.search.service import answer as scene_search_answer
 from coperceive.seen_by import adapter_name, seen_by_for_scene
@@ -839,6 +841,8 @@ def create_app(
     # and their point sweeps and images come from `remote` (docs/datasets/cluster-datasets.md).
     app.state.remote = remote
     app.state.bundle_info = _load_bundle_info(bundle_info)
+    # The opened bundle's folder and run: its repro/card.json is that run's capsule.
+    app.state.bundle_card = bundle_card(bundle_info, app.state.bundle_info)
     # Bounded per-request timings for the viewer (GET /api/stream-stats); the
     # data plane is the sidecar -> StreamClient -> streamer, not Rust.
     app.state.stream_stats = _StreamHttpStats()
@@ -1161,6 +1165,20 @@ def create_app(
             return run_failures(app.state.root, root, request)
 
         return _eval_view(read)
+
+    @app.get("/api/predictions/{run_id}/capsule", response_model=RunCapsule)
+    def run_capsule(run_id: str) -> dict[str, object]:
+        """The run's capsule, read only: ``<run>/capsule.json``, or for the run of an opened
+        bundle its ``repro/card.json``. A file is served only as a regular file inside that
+        folder, of at most 4 MiB, a repro card of version 1 or 2 of this run that
+        ``coperceive repro check`` accepts; otherwise ``state`` is ``refused`` with the
+        reason. Its scores are not compared with the run's. A run without one is
+        ``missing``, with the command that writes one for that run (``missing_reason``)."""
+        root = _predictions_root(app)
+        try:
+            return read_run_capsule(root, run_id, app.state.bundle_card)
+        except CapsuleRouteError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
     @app.get("/api/scenes/{scene_id}/payload-sizes", response_model=PayloadSizes)
     def scene_payload_sizes(scene_id: str, run_id: str | None = None) -> dict[str, object]:
