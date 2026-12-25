@@ -79,6 +79,8 @@ _PATH_FLAGS = {
 _MEDIA = re.compile(r"media-([1-9][0-9]{0,2})")
 _JOB_ID = re.compile(r"[0-9]{1,18}")
 _OPTION = re.compile(r"option-([^=]+)")
+# The path options that come first on the run line, in this order; the others follow by name.
+_PATH_OPTION_ORDER = {"checkpoint": 0, "ckpt_root": 1}
 _SLURM_FLAGS = (
     ("slurm_partition", "--slurm-partition"),
     ("slurm_gres", "--slurm-gres"),
@@ -365,14 +367,22 @@ def model_run_argv(
         if f"media-{index}" not in bindings:
             break
         argv.append(f"--media-root={bindings[f'media-{index}']}")
+    # The options that name a path first, in one fixed order whatever the binding order:
+    # checkpoint, then ckpt_root, then the others by name. Then the other options, in the
+    # order given. The desktop app's plan writes them in this order, so both jobs agree.
+    bound = [
+        (match.group(1), path)
+        for name, path in bindings.items()
+        if (match := _OPTION.fullmatch(name)) is not None
+    ]
+    bound.sort(key=lambda item: (_PATH_OPTION_ORDER.get(item[0], 2), item[0]))
     given: list[str] = []
+    for name, path in bound:
+        given.append(name)
+        argv.append(f"--option={name}={path}")
     for item in options:
         given.append(item.partition("=")[0])
         argv.append(f"--option={item}")
-    for name, path in bindings.items():
-        if (match := _OPTION.fullmatch(name)) is not None:
-            given.append(match.group(1))
-            argv.append(f"--option={match.group(1)}={path}")
     twice = sorted({name for name in given if given.count(name) > 1})
     if twice:
         raise ExperimentError(f"Option {twice[0]} is given twice; give each option once.")

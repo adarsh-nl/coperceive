@@ -52,6 +52,7 @@ from coperceive.models.spec import (
 )
 from coperceive.repro.environment import environment_capture_lines
 from coperceive.robustness.apply import check_agents
+from coperceive.robustness.repair import RepairError, activate
 from coperceive.store import read_scene
 from coperceive.viewdata import pose_times, scene_directories
 
@@ -696,6 +697,15 @@ def check_array(array: ArrayJob) -> None:
                 )
 
 
+def _faulted_tasks(array: ArrayJob | None) -> bool:
+    """Whether every task of ``array`` takes a fault spec of its own (``--perturb=<spec>``),
+    as each cell of a sweep's array does: the arguments every task shares then have none, yet
+    every run of the array is a faulted one, so a ``--repair`` they share has its fault."""
+    return array is not None and all(
+        any(word.startswith("--perturb=") for word in task.argv) for task in array.tasks
+    )
+
+
 def array_task_map(array: ArrayJob) -> str:
     """The task map: the header line, then per task one ``task<TAB>index<TAB>run id<TAB>count``
     line followed by ``count`` lines, each one argument exactly as the run receives it."""
@@ -1043,6 +1053,16 @@ def plan_sbatch(
             # A fault that cannot reach the model is refused here, not on the compute node.
             check_fault_target(manifest, spec)
         except FaultRefused as error:
+            raise SlurmError(str(error)) from None
+    if options.repair is not None:
+        try:
+            # An unknown method or a bad option is refused here, not on the compute node.
+            activate(
+                options.repair,
+                perturbed=options.perturbation is not None or _faulted_tasks(array),
+                modalities=spec.inputs.modalities,
+            )
+        except RepairError as error:
             raise SlurmError(str(error)) from None
     check_header_values(manifest, spec, run_id, python)
     validate_logs_dir(logs_dir)
@@ -1443,6 +1463,11 @@ def _run_command(
         argv.append("--force")
     if options.perturbation is not None:
         argv.extend(["--perturb", shlex.quote(options.perturbation.canonical())])
+    if options.repair is not None:
+        # One word each, so a value that starts with "-" is never read as a flag.
+        argv.append(shlex.quote(f"--repair={options.repair.name}"))
+        for key, value in options.repair.options:
+            argv.append(shlex.quote(f"--repair-option={key}={value}"))
     if options.plugin_python is not None:
         # Exactly as given: the node sees the path the user checked on the login node.
         argv.extend(["--plugin-python", shlex.quote(str(options.plugin_python))])

@@ -16,6 +16,7 @@ use tauri::Manager;
 use coperceive_desktop::platform;
 use coperceive_desktop::controller::{self, ControllerConfig};
 use coperceive_desktop::detect::{self, DetectOptions, DetectionReport};
+use coperceive_desktop::experiment_plan;
 use coperceive_desktop::run_plan::{self, PipelineEntry, RunPlan, RunPlanRequest};
 use coperceive_desktop::job_submit::{
     self as job_submit, JobSubmitOutcome, SubmissionPreview, SubmitOptions,
@@ -2396,6 +2397,43 @@ async fn library_query_translate(
     .map_err(|error| format!("The translation failed: {error}"))?
 }
 
+/// One answer for the Library's dataset report: the statistics documents of the library
+/// folder and of each folder directly in it (`folders` absent), or the HTML report of the
+/// documents of `folders`, in that order. It is what `coperceive dataset app` prints, the same
+/// document the local server's dataset-stats routes return. Only the main window, which shows
+/// the Library, may call it, and one answer is waited for at most `DATASET_REPORT_TIME_LIMIT`.
+#[tauri::command]
+async fn library_dataset_report(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    folders: Option<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    if window.label() != coperceive_desktop::library::SCENE_SEARCH_WINDOW {
+        return Err(format!(
+            "The dataset report answers the Library in the main window only, and this call \
+             came from the window {:?}. Compare datasets from the Library in the main window.",
+            window.label()
+        ));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let persistent = state::load_state();
+        let library_root = persistent
+            .library_root
+            .unwrap_or_else(|| state::default_library_root().to_string_lossy().into_owned());
+        let args =
+            coperceive_desktop::library::dataset_report_args(&library_root, folders.as_deref())?;
+        let python = resolve_python_binary(&app);
+        let mut command = platform::python_command(&python);
+        command.args(&args);
+        coperceive_desktop::library::dataset_report_run(
+            &mut command,
+            coperceive_desktop::library::DATASET_REPORT_TIME_LIMIT,
+        )
+    })
+    .await
+    .map_err(|error| format!("The dataset report failed: {error}"))?
+}
+
 /// Install one town whose SHA-256 is pinned in ADR 0008.
 #[tauri::command]
 async fn install_carla_map(
@@ -3616,6 +3654,47 @@ async fn list_eval_presets(profile_id: String) -> Result<run_plan::EvalPresetCho
     .map_err(|error| format!("Could not list the evaluation presets: {error}"))?
 }
 
+/// The run plan request for an experiment, given as an experiment block with its recorded
+/// fault spec text or as a capsule (the experiment builder, v0.2): the cluster's built-in
+/// plugin the experiment names and, when it names a preset, the cluster's evaluation
+/// presets, both read-only over SSH; nothing is planned, saved or submitted. Refused while
+/// the experiment builder setting is off, as it is by default.
+#[tauri::command]
+async fn experiment_plan_request(
+    profile_id: String,
+    input: experiment_plan::ExperimentInput,
+) -> Result<experiment_plan::ExperimentPlan, String> {
+    if !state::load_state().experiment_builder {
+        return Err(experiment_plan::EXPERIMENT_BUILDER_OFF.to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (experiment, _) = input.resolved()?;
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        let plugin = experiment["model"]["plugin"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let pipeline = run_plan::list_builtin_pipelines(&runner, &entry.profile)
+            .into_iter()
+            .find(|item| item.source == "builtin" && item.name == plugin)
+            .ok_or_else(|| {
+                format!(
+                    "The cluster lists no installed model plugin {plugin:?}, which the \
+                     experiment runs. Install it on the cluster, or choose another experiment."
+                )
+            })?;
+        let presets = if experiment["eval"]["preset"].is_object() {
+            run_plan::read_eval_presets(&runner, &entry.profile)?.presets
+        } else {
+            Vec::new()
+        };
+        experiment_plan::experiment_plan_request(&profile_id, &pipeline, &presets, &input)
+    })
+    .await
+    .map_err(|error| format!("Could not map the experiment to a run plan: {error}"))?
+}
+
 /// Reads a custom pipeline registration (`coperceive-pipeline.json` next to the
 /// script) read-only over SSH.
 #[tauri::command]
@@ -3639,6 +3718,7 @@ async fn build_run_plan(
     profile_id: String,
     request: RunPlanRequest,
 ) -> Result<RunPlan, String> {
+    experiment_plan::experiment_fields_allowed(&request, state::load_state().experiment_builder)?;
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
@@ -3656,6 +3736,7 @@ async fn save_run_plan(
     plan: RunPlan,
     request: RunPlanRequest,
 ) -> Result<RunPlan, String> {
+    experiment_plan::experiment_fields_allowed(&request, state::load_state().experiment_builder)?;
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
@@ -5238,6 +5319,7 @@ fn main() {
             list_carla_maps,
             library_scene_search,
             library_query_translate,
+            library_dataset_report,
             install_carla_map,
             remove_carla_map,
             library_thumbnail,
@@ -5264,6 +5346,7 @@ fn main() {
             test_server_connection,
             list_pipeline_options,
             list_eval_presets,
+            experiment_plan_request,
             read_custom_pipeline,
             dataset_detect,
             dataset_index,
@@ -5403,6 +5486,10 @@ fn main() {
                                 .ok_or_else(|| "Plan request needs a request object.".to_string())?,
                         )
                         .map_err(|error| format!("Plan request is not valid: {error}"))?;
+                        experiment_plan::experiment_fields_allowed(
+                            &request,
+                            state::load_state().experiment_builder,
+                        )?;
                         let runner = plan_runner(&entry)?;
                         let built = run_plan::build_run_plan(&runner, &entry, &request)?;
                         let save = payload
