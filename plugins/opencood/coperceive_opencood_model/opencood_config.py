@@ -37,7 +37,7 @@ file still loads on its own (``scripts/hpc/zoo_strict_load.py`` loads it by its 
 from __future__ import annotations
 
 import re
-from typing import IO, TYPE_CHECKING, Any, Dict, List, Tuple
+from typing import IO, TYPE_CHECKING, Any, Dict, List, Tuple, cast
 
 import numpy as np
 import yaml
@@ -235,7 +235,8 @@ CheckpointConfigLoader.yaml_implicit_resolvers = {
 CheckpointConfigLoader.add_implicit_resolver(
     "tag:yaml.org,2002:float", _OPENCOOD_FLOAT, list("-+0123456789.")
 )
-CheckpointConfigLoader.add_constructor(None, _construct_undefined)
+# PyYAML documents None as the tag of the fallback constructor; its type stubs declare str.
+CheckpointConfigLoader.add_constructor(cast(str, None), _construct_undefined)
 CheckpointConfigLoader.add_constructor(_TUPLE, _construct_tuple)
 CheckpointConfigLoader.add_constructor(_APPLY + "numpy.dtype", _construct_dtype)
 for _module in _NUMPY_MODULES:
@@ -243,28 +244,29 @@ for _module in _NUMPY_MODULES:
     CheckpointConfigLoader.add_constructor(_APPLY + _module + "._reconstruct", _construct_ndarray)
 
 
-def parser_name(param: dict[Any, Any]) -> str:
-    """The config's ``yaml_parser``, which must be the bare name of a parser function;
-    :class:`ConfigRefused` otherwise. Nothing is imported or called."""
+def parser_name(param: dict[Any, Any], module: str = "opencood.hypes_yaml.yaml_utils") -> str:
+    """The config's ``yaml_parser``, which must be the bare name of a parser function of
+    ``module``; :class:`ConfigRefused` otherwise. Nothing is imported or called."""
     value = param["yaml_parser"]
     name = value.strip() if isinstance(value, str) else ""
     if not _PARSER_NAME.fullmatch(name):
         raise ConfigRefused(
             f"names yaml_parser {value!r}, which is not the bare name of a "
-            "load_<name>_params function of opencood.hypes_yaml.yaml_utils"
+            f"load_<name>_params function of {module}"
         )
     return name
 
 
 def apply_yaml_parser(param: dict[Any, Any], yaml_utils: object) -> object:
     """Upstream's ``eval(param["yaml_parser"])(param)``, restricted to a parser *name*."""
-    name = parser_name(param)
+    # The module passed in names the package (opencood, or the code_package option).
+    module = str(getattr(yaml_utils, "__name__", "") or "opencood.hypes_yaml.yaml_utils")
+    name = parser_name(param, module)
     parser = getattr(yaml_utils, name, None)
     if not callable(parser):
         raise ConfigError(
-            f"its yaml_parser {name!r} is not defined by the installed "
-            "opencood.hypes_yaml.yaml_utils; is this the OpenCOOD checkout the checkpoint was "
-            "trained with?"
+            f"its yaml_parser {name!r} is not defined by the installed {module}; is this the "
+            "checkout the checkpoint was trained with?"
         )
     return parser(param)
 

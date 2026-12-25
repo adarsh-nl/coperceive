@@ -1390,6 +1390,8 @@ export default function NewEvaluation() {
                         evalPreset={plan.eval_preset}
                         builtin={plan.pipeline.source === "builtin"}
                         evaluate={plan.evaluate ?? false}
+                        serverName={profileName}
+                        timeLimit={submitPreview?.walltime ?? null}
                       />
                     </div>
                   ) : null}

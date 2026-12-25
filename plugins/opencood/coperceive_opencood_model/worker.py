@@ -20,10 +20,12 @@ key is only a label here; the architecture always comes from the checkpoint's ow
 the ``loaded:`` line of ``plugin.log`` names the model and fusion class that config states.
 
 The worker imports neither coperceive nor any vendored OpenCOOD code: OpenCOOD is imported
-from the conda environment at runtime, behind ``engine``. Ground truth is never read; the
-scene directory is never touched. ``--option checkpoint=FILE`` is required and the checkpoint
-archive's contents are unverified until Adarsh runs the read-only cluster checks in
-``docs/models/opencood.md``.
+from the conda environment at runtime, behind ``engine``. With ``--option code_dir`` (and
+``code_package``) the package comes instead from a clone that ``coperceive model clone``
+made, after ``codebase`` has checked that clone again, and only from there. Ground truth is
+never read; the scene directory is never touched. ``--option checkpoint=FILE`` is required
+and the checkpoint archive's contents are unverified until Adarsh runs the read-only cluster
+checks in ``docs/models/opencood.md``.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ from typing import Any, cast
 
 import opencood_batch as batch
 import opencood_checkpoint as checkpoint
+import opencood_codebase as codebase
 import opencood_convert as convert
 import opencood_engine as engine
 import opencood_faults as faults
@@ -52,7 +55,8 @@ PROTOCOL = 1
 PLUGIN = "opencood"
 VERSION = "0.1.0"
 # The manifest this worker ships beside; ``{plugin_dir}`` is the manifest file's parent.
-MANIFEST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model.yaml")
+PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+MANIFEST_PATH = os.path.join(PLUGIN_DIR, "model.yaml")
 DEFAULT_CATEGORY = "vehicle"  # the V2XSet/OPV2V releases annotate vehicles only
 
 
@@ -341,6 +345,7 @@ class Worker:
                 self._load_engine(message, option_path)
         except (
             checkpoint.CheckpointError,
+            codebase.CodebaseError,
             engine.EngineError,
             convert.ConvertError,
             OSError,
@@ -391,6 +396,11 @@ class Worker:
         max_bytes = _positive_int_option(
             message, "max_checkpoint_bytes", checkpoint.DEFAULT_MAX_CHECKPOINT_BYTES
         )
+        # Checked as text first, so a mistyped option fails before the extraction.
+        code = codebase.from_options(
+            str(_option(message, "code_dir", "") or ""),
+            str(_option(message, "code_package", "") or ""),
+        )
         _progress("extracting the checkpoint archive", 0.1)
         # Extract under the work directory (the Slurm job's scratch), and remove the
         # extraction as soon as the config is parsed and the weights are in memory: a
@@ -419,8 +429,13 @@ class Worker:
                 )
             except overrides.OverrideRefused as exc:
                 raise engine.EngineError(str(exc)) from None
+            if code.folder:
+                # Just before the first import from the folder: the clone check again, then
+                # the package from that folder only.
+                _progress("checking the code folder", 0.4)
+                codebase.prepare(code, PLUGIN_DIR)
             _progress("loading the OpenCOOD model from the checkpoint config", 0.5)
-            self.engine = engine.OpenCOODEngine(
+            loaded = engine.OpenCOODEngine(
                 config_path,
                 weights_path,
                 work_dir=work_dir,
@@ -430,7 +445,14 @@ class Worker:
                 trust_checkpoint_pickle=_bool_option(message, "trust_checkpoint_pickle"),
                 config_overrides=config_overrides,
                 log=_log,
+                package=code.package,
             )
+            if code.folder or code.package != codebase.DEFAULT_PACKAGE:
+                # Every module of the package the model loaded, before any frame is answered.
+                modules = codebase.check_modules(code)
+                location = codebase.package_location(code.package)
+                _log(codebase.describe(code, location, modules))
+            self.engine = loaded
         finally:
             shutil.rmtree(destination, ignore_errors=True)
         self._pending_conversion_s = time.monotonic() - started
@@ -566,7 +588,10 @@ def check_overrides(text: str) -> tuple[int, dict[str, Any]]:
             config = opencood_config.parse_config(io.BytesIO(data))
             if isinstance(config, dict) and "yaml_parser" in config:
                 # The rule the job applies before it calls the parser; not called here.
-                opencood_config.parser_name(cast("dict[Any, Any]", config))
+                package = codebase.from_options("", str(options.get("code_package") or ""))
+                opencood_config.parser_name(
+                    cast("dict[Any, Any]", config), f"{package.package}.hypes_yaml.yaml_utils"
+                )
         except opencood_config.ConfigRefused as refused:
             raise ValueError(
                 f"the checkpoint config {member} {refused}. Config overrides need this "

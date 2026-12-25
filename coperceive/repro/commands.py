@@ -64,7 +64,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help="Write a capsule (repro card version 2) instead: the run, the job spec planning "
         "wrote beside its job script, fingerprints of its boxes, scenes listing and "
         "checkpoint, and its pooled scores. Needs --root; the scheduler request comes from "
-        "the job spec. Nothing is written when the capsule fails its own check.",
+        "the job spec, unless --allow-no-job-spec is given and the run has no job spec. "
+        "Nothing is written when the capsule fails its own check.",
     )
     export.add_argument(
         "--job-spec",
@@ -78,6 +79,15 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help="With --capsule: a copy of the checkpoint file the run loaded, when it is not at "
         "the path the run recorded (a cluster job loads a copy in its scratch folder). Its md5 "
         "must equal the one the run recorded.",
+    )
+    export.add_argument(
+        "--allow-no-job-spec",
+        action="store_true",
+        help="With --capsule: when the run has no job spec beside its job script (a run the "
+        "desktop app submitted, or one planned before job specs existed), write the capsule "
+        "with job set to null instead of refusing. Such a capsule describes the run and cannot "
+        "be run again. --time-limit, --gpus and --memory then record the scheduler request; a "
+        "job spec that is there is still used and its request wins.",
     )
     export.set_defaults(func=_guard(_export))
 
@@ -210,6 +220,8 @@ def _export(args: argparse.Namespace) -> None:
         card = _capsule(args)
     elif args.job_spec or args.checkpoint:
         raise ReproError("--job-spec and --checkpoint are used with --capsule.")
+    elif args.allow_no_job_spec:
+        raise ReproError("--allow-no-job-spec is used with --capsule.")
     else:
         card = _card(args)
     _write(args, card)
@@ -223,10 +235,10 @@ def _capsule(args: argparse.Namespace) -> dict[str, object]:
             "--capsule reads a finished run on this machine: pass --root (and --predictions "
             "when the runs live elsewhere) instead of --profile."
         )
-    if args.time_limit or args.gpus or args.memory:
+    if (args.time_limit or args.gpus or args.memory) and not args.allow_no_job_spec:
         raise ReproError(
             "--capsule takes the scheduler request from the job spec: leave out --time-limit, "
-            "--gpus and --memory."
+            "--gpus and --memory, or add --allow-no-job-spec for a run that has no job spec."
         )
     return export_capsule(
         CapsuleRequest(
@@ -235,6 +247,10 @@ def _capsule(args: argparse.Namespace) -> dict[str, object]:
             predictions_root=None if args.predictions is None else Path(str(args.predictions)),
             job_spec=None if args.job_spec is None else Path(str(args.job_spec)),
             checkpoint=None if args.checkpoint is None else Path(str(args.checkpoint)),
+            allow_no_job_spec=bool(args.allow_no_job_spec),
+            time_limit=None if args.time_limit is None else str(args.time_limit),
+            gpus=None if args.gpus is None else str(args.gpus),
+            memory=None if args.memory is None else str(args.memory),
         )
     )
 

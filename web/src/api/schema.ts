@@ -259,6 +259,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/predictions/{run_id}/failures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Run Failures View
+         * @description ``coperceive eval failures RUN --from-scores`` with the query's flags, over the
+         *     scenes of this library: the ranking, and with ``group_by``, ``named_list`` or
+         *     ``against`` the failure groups and the named list. Scenes are opened only for
+         *     the causes pose_disagreement and timing_gap, and then only their pose and box
+         *     tables, kept per scene.
+         */
+        get: operations["run_failures_view_api_predictions__run_id__failures_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scenes/{scene_id}/payload-sizes": {
         parameters: {
             query?: never;
@@ -483,6 +507,48 @@ export interface paths {
          *     computer that runs ``coperceive serve``.
          */
         post: operations["scene_query_translate_api_scene_search_translate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dataset-stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dataset Stats List
+         * @description The statistics documents of the served folder and of each folder directly in it:
+         *     what ``coperceive dataset app ROOT list`` prints. Changes nothing.
+         */
+        get: operations["dataset_stats_list_api_dataset_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dataset-stats/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dataset Stats Report
+         * @description The report of the chosen documents, or why there is none: what ``coperceive
+         *     dataset app ROOT report --folder=...`` prints. Reads the documents only.
+         */
+        post: operations["dataset_stats_report_api_dataset_stats_report_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -815,6 +881,64 @@ export interface components {
             kind: "class";
         };
         /**
+         * DatasetReport
+         * @description ``html`` is the page ``coperceive dataset diff --html`` writes for these documents, or
+         *     null with ``error``: why there is no report and what to do.
+         */
+        DatasetReport: {
+            /** Folders */
+            folders: string[];
+            /** Labels */
+            labels: string[];
+            /** Differing */
+            differing: string[];
+            /** Html */
+            html: string | null;
+            /** Error */
+            error: string | null;
+        };
+        /**
+         * DatasetReportRequest
+         * @description The folders of the documents to compare, as the list names them; the first is the
+         *     reference.
+         */
+        DatasetReportRequest: {
+            /** Folders */
+            folders: string[];
+        };
+        /**
+         * DatasetStatsEntry
+         * @description One statistics document. ``folder`` is ``.`` for the served folder itself. A document
+         *     that cannot be used has ``problem`` (what is wrong and what to do) and no label.
+         */
+        DatasetStatsEntry: {
+            /** Folder */
+            folder: string;
+            /** Label */
+            label: string | null;
+            totals: components["schemas"]["DatasetStatsTotals"] | null;
+            /** Unreadable */
+            unreadable: number | null;
+            /** Problem */
+            problem: string | null;
+        };
+        /** DatasetStatsList */
+        DatasetStatsList: {
+            /** Documents */
+            documents: components["schemas"]["DatasetStatsEntry"][];
+        };
+        /** DatasetStatsTotals */
+        DatasetStatsTotals: {
+            /** Scenes */
+            scenes: number;
+            /** Samples */
+            samples: number;
+            /** Agents */
+            agents: number;
+            /** Boxes */
+            boxes: number;
+        };
+        /**
          * DisagreementEntry
          * @description One record as the report lists it, and where its boxes are in the frame document.
          */
@@ -936,6 +1060,263 @@ export interface components {
             records_omitted: number;
             /** Max Records */
             max_records: number;
+        };
+        /** FailingFrame */
+        FailingFrame: {
+            /** Scene Id */
+            scene_id: string;
+            /** Time Us */
+            time_us: number;
+            /** Agent Id */
+            agent_id: string;
+            /** Source */
+            source: string;
+            /** Frame Id */
+            frame_id: string;
+            /** Rank */
+            rank: number | null;
+            /** Badness */
+            badness: number;
+            /** Misses */
+            misses: number;
+            /** False Positives */
+            false_positives: number;
+            /** Pose Disagreement M */
+            pose_disagreement_m: number | null;
+            /** Timing Gap Ms */
+            timing_gap_ms: number | null;
+        };
+        /** FailureBucket */
+        FailureBucket: {
+            /** Bucket */
+            bucket: string;
+            /** Misses */
+            misses: number;
+            /** False Positives */
+            false_positives: number;
+            /** Badness */
+            badness: number;
+            /** Frames */
+            frames: number;
+            /** Frame Ids */
+            frame_ids: string[];
+        };
+        /** FailureCause */
+        FailureCause: {
+            /**
+             * Needs
+             * @enum {string}
+             */
+            needs: "stored scores" | "scene tables";
+            /** Unit */
+            unit: string | null;
+            /** Edges */
+            edges: number[] | null;
+            /** Buckets */
+            buckets: components["schemas"]["FailureBucket"][];
+        };
+        /** FailureEvidence */
+        FailureEvidence: {
+            /** Count */
+            count: number;
+            /** Object Ids */
+            object_ids: string[];
+            /** Distances M */
+            distances_m: (number | null)[];
+            /** Centre Errors M */
+            centre_errors_m: (number | null)[];
+            /** Yaw Errors Deg */
+            yaw_errors_deg: (number | null)[];
+        };
+        /** FailureFrame */
+        FailureFrame: {
+            /** Scene Id */
+            scene_id: string;
+            /** Time Us */
+            time_us: number;
+            /** Agent Id */
+            agent_id: string;
+            /** Source */
+            source: string;
+            /** Rank */
+            rank: number;
+            /** Badness */
+            badness: number;
+            /** Tags */
+            tags: string[];
+            /** Object Ids */
+            object_ids: string[];
+            /** Evidence */
+            evidence: {
+                [key: string]: components["schemas"]["FailureEvidence"];
+            };
+        };
+        /** FailureGroups */
+        FailureGroups: {
+            /** Unit */
+            unit: string;
+            /** By */
+            by: string[];
+            /** Run Perturbation */
+            run_perturbation: {
+                [key: string]: unknown;
+            } | null;
+            /** Causes */
+            causes: {
+                [key: string]: components["schemas"]["FailureCause"];
+            };
+            /** Failing Frames */
+            failing_frames: components["schemas"]["FailingFrame"][];
+        };
+        /** FailureList */
+        FailureList: {
+            /**
+             * Name
+             * @enum {string}
+             */
+            name: "tag" | "bucket" | "fusion-worse" | "run-delta";
+            /** Selector */
+            selector: string | null;
+            /** Description */
+            description: string;
+            /** Against */
+            against: string | null;
+            /** Total */
+            total: number;
+            summary: components["schemas"]["FailureListSummary"] | null;
+            /** Rows */
+            rows: components["schemas"]["FailureListRow"][];
+        };
+        /** FailureListRow */
+        FailureListRow: {
+            /** Scene Id */
+            scene_id: string;
+            /** Time Us */
+            time_us: number;
+            /** Agent Id */
+            agent_id: string;
+            /** Source */
+            source: string;
+            /** Rank */
+            rank: number;
+            /** Frame Id */
+            frame_id: string;
+            /** Value */
+            value: number;
+            /** Badness */
+            badness: number;
+            /** Reference */
+            reference: number | null;
+            /** Tags */
+            tags: string[];
+            /** Object Ids */
+            object_ids: string[];
+        };
+        /** FailureListSummary */
+        FailureListSummary: {
+            /** Compared Frames */
+            compared_frames: number;
+            /** Worse */
+            worse: number;
+            /** Better */
+            better: number;
+            /** Unchanged */
+            unchanged: number;
+            /** Outputs Only Here */
+            outputs_only_here: number;
+            /** Outputs Only In Reference */
+            outputs_only_in_reference: number;
+        };
+        /**
+         * FailureMinerView
+         * @description The document, the ``note:`` and ``warning:`` lines the command prints beside it, and
+         *     the agent the ``against`` run leaves out (see ``coperceive.evalview.run_failures``).
+         */
+        FailureMinerView: {
+            failures: components["schemas"]["FailuresDocument"];
+            /** Notes */
+            notes: string[];
+            /** Against Without Agent */
+            against_without_agent: string | null;
+        };
+        /** FailureTotals */
+        FailureTotals: {
+            /** Frames */
+            frames: number;
+            /** Failing Frames */
+            failing_frames: number;
+            /** Misses */
+            misses: number;
+            /** False Positives */
+            false_positives: number;
+            /** Badness */
+            badness: number;
+        };
+        /** FailureWeightsModel */
+        FailureWeightsModel: {
+            /** Class Weights */
+            class_weights: {
+                [key: string]: number;
+            };
+            /** Default Class Weight */
+            default_class_weight: number;
+            /** Vru Classes */
+            vru_classes: string[];
+            /** Vru Weight */
+            vru_weight: number;
+            /** Near M */
+            near_m: number;
+            /** Mid M */
+            mid_m: number;
+            /** Near Weight */
+            near_weight: number;
+            /** Mid Weight */
+            mid_weight: number;
+            /** Far Weight */
+            far_weight: number;
+            /** Unknown Distance Weight */
+            unknown_distance_weight: number;
+            /** Vru Within M */
+            vru_within_m: number;
+            /** Ghost M */
+            ghost_m: number;
+            /** Duplicate Iou */
+            duplicate_iou: number;
+            /** Loc Centre M */
+            loc_centre_m: number;
+            /** Loc Yaw Deg */
+            loc_yaw_deg: number;
+            /** Far Miss M */
+            far_miss_m: number;
+            /** Occluded Visibility Below */
+            occluded_visibility_below: number;
+        };
+        /** FailuresDocument */
+        FailuresDocument: {
+            /**
+             * Format
+             * @constant
+             */
+            format: "coperceive-failures";
+            /**
+             * Format Version
+             * @enum {integer}
+             */
+            format_version: 1 | 2;
+            /** Run Id */
+            run_id: string;
+            /** Formula */
+            formula: string;
+            weights: components["schemas"]["FailureWeightsModel"];
+            /** Latency Compared */
+            latency_compared: boolean;
+            /** Frames */
+            frames: components["schemas"]["FailureFrame"][];
+            /** Distance Source */
+            distance_source?: ("scene" | "outcomes" | "unavailable") | null;
+            totals?: components["schemas"]["FailureTotals"] | null;
+            groups?: components["schemas"]["FailureGroups"] | null;
+            list?: components["schemas"]["FailureList"] | null;
         };
         /** GeometryRecord */
         GeometryRecord: {
@@ -1970,6 +2351,48 @@ export interface operations {
             };
         };
     };
+    run_failures_view_api_predictions__run_id__failures_get: {
+        parameters: {
+            query?: {
+                group_by?: string | null;
+                named_list?: string | null;
+                against?: string | null;
+                top?: number;
+                weights?: string | null;
+                latency_run?: string | null;
+                distance_bins?: string | null;
+                visibility_bins?: string | null;
+                pose_bins?: string | null;
+                timing_bins?: string | null;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureMinerView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     scene_payload_sizes_api_scenes__scene_id__payload_sizes_get: {
         parameters: {
             query?: {
@@ -2386,6 +2809,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SceneQueryTranslation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dataset_stats_list_api_dataset_stats_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetStatsList"];
+                };
+            };
+        };
+    };
+    dataset_stats_report_api_dataset_stats_report_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DatasetReportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetReport"];
                 };
             };
             /** @description Validation Error */

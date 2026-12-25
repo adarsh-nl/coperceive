@@ -1,0 +1,82 @@
+{
+  "about": "The command the desktop app runs on the cluster to build the capsule of a built-in model run (src-tauri/src/repro.rs capsule_argv). Each case is a saved plan's run line and the profile's coperceive command, with the argv and the quoted SSH line the app must send. src-tauri/src/repro.rs checks that it builds exactly these; tests/test_capsule_command_vectors.py checks that the command line parses each argv into the capsule export it means and that a POSIX shell splits each line back into the argv. Paths are synthetic.",
+  "cases": [
+    {
+      "name": "plain",
+      "coperceive_command": ["/opt/venv/bin/python", "-m", "coperceive"],
+      "plan_id": "plan-1790000000-aabbccddeeff",
+      "output_dir": "/data/results/runs/plan-1790000000-aabbccddeeff",
+      "run_line": [
+        "model", "run", "--manifest", "/data/code/fake.yaml", "--scenes", "/data/scenes/val",
+        "--out", "/data/results/runs/plan-1790000000-aabbccddeeff",
+        "--run-id", "plan-1790000000-aabbccddeeff", "--option", "checkpoint=/data/ckpt/net.pth",
+        "--model", "net", "--work", "$SCRATCH_DIR/work"
+      ],
+      "time_limit": "01:00:00",
+      "expect": {
+        "scenes": "/data/scenes/val",
+        "checkpoint": "/data/ckpt/net.pth",
+        "time_limit": "01:00:00",
+        "argv": [
+          "/opt/venv/bin/python", "-m", "coperceive", "repro", "export",
+          "plan-1790000000-aabbccddeeff", "--capsule", "--root", "/data/scenes/val",
+          "--predictions", "/data/results/runs/plan-1790000000-aabbccddeeff",
+          "--checkpoint", "/data/ckpt/net.pth", "--time-limit", "01:00:00",
+          "--allow-no-job-spec", "--stdout"
+        ],
+        "line": "/opt/venv/bin/python -m coperceive repro export plan-1790000000-aabbccddeeff --capsule --root /data/scenes/val --predictions /data/results/runs/plan-1790000000-aabbccddeeff --checkpoint /data/ckpt/net.pth --time-limit 01:00:00 --allow-no-job-spec --stdout"
+      }
+    },
+    {
+      "name": "spaces_quotes_dollar_backticks_and_non_ascii",
+      "coperceive_command": ["coperceive"],
+      "plan_id": "plan-1790000001-0123456789ab",
+      "output_dir": "/data/results/runs/plan-1790000001-0123456789ab",
+      "run_line": [
+        "model", "run", "--manifest", "/data/code/fake.yaml",
+        "--scenes", "/data/sc\u00e8nes/a b/$HOME `id` 'q'",
+        "--out", "/data/results/runs/plan-1790000001-0123456789ab",
+        "--run-id", "plan-1790000001-0123456789ab",
+        "--option", "ckpt_root=/data/ckpts dir",
+        "--option", "checkpoint=/data/ckpts dir/m odel's.pth"
+      ],
+      "time_limit": "UNLIMITED",
+      "expect": {
+        "scenes": "/data/sc\u00e8nes/a b/$HOME `id` 'q'",
+        "checkpoint": "/data/ckpts dir/m odel's.pth",
+        "time_limit": null,
+        "argv": [
+          "coperceive", "repro", "export", "plan-1790000001-0123456789ab", "--capsule",
+          "--root", "/data/sc\u00e8nes/a b/$HOME `id` 'q'",
+          "--predictions", "/data/results/runs/plan-1790000001-0123456789ab",
+          "--checkpoint", "/data/ckpts dir/m odel's.pth", "--allow-no-job-spec", "--stdout"
+        ],
+        "line": "coperceive repro export plan-1790000001-0123456789ab --capsule --root '/data/sc\u00e8nes/a b/$HOME `id` '\\''q'\\''' --predictions /data/results/runs/plan-1790000001-0123456789ab --checkpoint '/data/ckpts dir/m odel'\\''s.pth' --allow-no-job-spec --stdout"
+      }
+    },
+    {
+      "name": "no_checkpoint_option_and_a_limit_in_days",
+      "coperceive_command": ["/home/<you>/my envs/bin/python", "-m", "coperceive"],
+      "plan_id": "plan-1790000002-fedcba987654",
+      "output_dir": "/data/results/runs/plan-1790000002-fedcba987654",
+      "run_line": [
+        "model", "run", "--manifest", "/data/code/fake.yaml", "--scenes", "/data/scenes/test",
+        "--out", "/data/results/runs/plan-1790000002-fedcba987654",
+        "--run-id", "plan-1790000002-fedcba987654", "--model", "fake"
+      ],
+      "time_limit": "1-12:00:00",
+      "expect": {
+        "scenes": "/data/scenes/test",
+        "checkpoint": null,
+        "time_limit": "1-12:00:00",
+        "argv": [
+          "/home/<you>/my envs/bin/python", "-m", "coperceive", "repro", "export",
+          "plan-1790000002-fedcba987654", "--capsule", "--root", "/data/scenes/test",
+          "--predictions", "/data/results/runs/plan-1790000002-fedcba987654",
+          "--time-limit", "1-12:00:00", "--allow-no-job-spec", "--stdout"
+        ],
+        "line": "'/home/<you>/my envs/bin/python' -m coperceive repro export plan-1790000002-fedcba987654 --capsule --root /data/scenes/test --predictions /data/results/runs/plan-1790000002-fedcba987654 --time-limit 1-12:00:00 --allow-no-job-spec --stdout"
+      }
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # v0.2 B4: assisted cross-agent annotation
 
-Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`. B4 lands in about seven parts. This note is kept up to date by each part;
+Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; section 11 added on 2026-12-24 at `b874536`. B4 lands in about eight parts. This note is kept up to date by each part;
 part 1 (the data model and the geometry, no UI and no HTTP route) is described in full, the later parts as a plan.
 
 ## 1. What existed on the base
@@ -154,7 +154,8 @@ nothing in between; there the caller gives the times, for example another agent'
 | Part | Content | Needs from part 1 |
 | --- | --- | --- |
 | 1 (this) | format, schema, checker, undo and redo log, `apply_patch`, propagation functions, `coperceive patches check`, guide | |
-| 2 | the patch writer, used by `coperceive patches new` and by the route that creates a patch: one function gives `<scenes>/annotation-patches/<scene_id>/<patch_id>.json`, the file is created exclusively and never overwritten, and a link in place of `annotation-patches` or of the scene's folder in it, a scene that is itself named `annotation-patches` and an id the checker refuses are each refused with a message that names the place or the id and says what to do; a `--patches` override for the folder, needed where the scenes root is read-only or is a cache mirror of a cluster dataset viewed over SSH (a patch kept in a cache is lost with it); the prepared-scene copy (`patches apply --out`, through `write_scene`, refusing the scene folder, anything inside it and a non-empty folder); routes: list patches, append an entry, undo, redo, history, the patched frame (POST only for changes) | `new_patch`, `load_patch`, `apply_patch`, `PATCHES_DIR`; the frame document carries each box's key (`row_digest`) |
+| 2a | the patch writer and the prepared-scene copy (section 11): `coperceive patches new`, `coperceive patches apply --out`, `coperceive.patches.files` | `new_patch`, `load_patch`, `apply_patch`, `PATCHES_DIR` |
+| 2b | routes: list patches, start one (through 2a's writer), append an entry, undo, redo, history, the patched frame (POST only for changes) | 2a's `patch_location` and `create_patch`; the frame document carries each box's key (`row_digest`) |
 | 3 | the viewer's edit mode behind a setting that is off: numeric fields, add, delete, undo and redo buttons, the history list | the operations and `frame`; `Patch.history` |
 | 4 | propagation in the UI: "copy to the other agents", "fill between keyframes" | `propagate_to_agent`, `interpolate_track`, `PatchedScene.keyframes`; it appends the results as ordinary edits, decides whether one action is one undo step (an optional grouping key) and adds the operation that unmarks a keyframe |
 | 5 | model predictions as editable suggestions | `add`; an optional provenance key |
@@ -162,9 +163,8 @@ nothing in between; there the caller gives the times, for example another agent'
 | 7 | exporters per dataset format, with a "what the format can represent" table; turns the setting on | `PatchedScene.scene` |
 
 The prepared-scene copy and the command that starts a patch (with the code that decides where a patch file is written) were planned for
-part 1 and moved to part 2 to keep this part within the size limit for one pull request, so this part writes no file at all. Until then
-a patch is started from Python (`new_patch`; the guide shows how), a patched scene exists in memory only (`apply_patch`), and
-`coperceive patches check --scenes` applies a patch without writing anything.
+part 1 and moved to part 2 to keep part 1 within the size limit for one pull request, so part 1 writes no file at all. Part 2 is split in
+two for the same reason: 2a writes files (section 11), 2b adds the routes.
 
 ## 10. Risks
 
@@ -187,3 +187,67 @@ a patch is started from Python (`new_patch`; the guide shows how), a patched sce
 - **Formats.** A dataset format may be unable to hold an edit (one shared list cannot hold a per-agent box). Part 7 states this per format;
   only "reading the exported files gives the patched boxes" can be promised, never byte equality with the original files.
 - **Desktop shortcuts.** The native Edit menu already owns the platform's undo and redo keys; part 3 keeps visible buttons as the sure path.
+
+## 11. Part 2a: patch files and the prepared-scene copy
+
+`coperceive/patches/files.py`; the commands are `coperceive patches new SCENE_ID PATCH_ID --scenes DIR [--patches DIR]` and
+`coperceive patches apply PATCH --scenes DIR --out DIR`.
+
+**Where a patch file goes.** `patch_location` gives `<scenes>/annotation-patches/<scene_id>/<patch_id>.json`, or
+`<patches>/<scene_id>/<patch_id>.json` with the override, and creates nothing. It refuses, each with a message that names the place or
+the id and says what to do:
+
+- a scene id or a patch id that the checker refuses (the same functions as the checker, so a file the writer makes always passes it),
+  and a patch id that no file can have on Windows (`CON`, `nul.x`: the rule scene ids already follow);
+- a scene named `annotation-patches` in any letter case when the patches are kept in the scenes folder (on a file system that ignores
+  case, `Annotation-Patches` is that folder);
+- a link in place of `<scenes>/annotation-patches`, and a link in place of the scene's folder in the patches folder (with or without
+  the override; through `scene_path`, the rule the scene folders follow);
+- a place that is, lies inside or is reached through the folder of the scene or of any other prepared scene of `<scenes>` (a folder
+  with `manifest.json`), or the raw dataset that one of their `raw` links leads to (the rule for protected places below).
+
+The folder named with `--patches` may itself be a link: the user named it. Options were to refuse it like the default folder, which
+stops a user who keeps patches on another disk through a link of their own, or to follow it. Chosen: follow it, because the reason for
+refusing a link in the default place (a link inside a dataset folder that nobody chose leads somewhere unexpected) does not hold for a
+folder the user typed.
+
+**Creating it.** `create_patch` writes `new_patch` with the exclusive mode of `open` (`"x"`), so an existing file of that name, also a
+link, stops it and stays as it was. When writing fails after the file was created, it removes that file only (the one it created). The
+command `patches new` reads the scene without points, checks the ids and the place before it reads anything, and refuses a scene folder
+whose manifest records another scene id, because a patch of it could not be found again by its id.
+
+**Protected places.** A patch folder or an `--out` is compared with each protected place (the scene's folder, every other prepared
+scene's folder, and the target of each one's `raw` link) in three ways: as written with `..` collapsed, with every link followed, and by
+file identity (device and inode) of every existing folder on the way to it, taken both as written, where the system takes `..` after the
+links before it, and with links followed. Where a file system reports no file id (an inode number of 0), file identity is not used and the
+paths alone are compared. The first two alone missed three spellings that lead into the raw dataset: the link's target
+given directly, `--scenes` given through a link with `--out` through the real path below `raw`, and `raw/../..`, which the system
+resolves above the link's target while the written form collapses to a folder beside the scene. File identity also finds a path typed in
+other letter case on a file system that ignores case. Options for other scenes were to refuse only the patch's own scene (preparing another
+scene again deletes a copy or patches kept in it just the same) or every prepared scene of the scenes folder. Chosen: every one, found
+by its `manifest.json`.
+
+**The copy.** `write_patched_copy` refuses an `--out` in a protected place or in `<scenes>/annotation-patches` (compared in the same
+three ways: a copy written as that folder would be listed as a scene and stop every new patch, and one inside it mixes with
+the patches), an `--out` that exists and is not a folder (a dangling link
+too), and a folder that is not empty. Then it reads the scene with its points and applies the patch (a patch that cannot be applied
+writes nothing). Only then does it claim the folder: it creates it if needed and creates `.COMPLETE.json.tmp` in it exclusively, and
+stops if that file exists or anything else appeared in the folder while the scene was read, so two commands never mix their files. It
+writes the result with `write_scene`, writes the marker into the claim file and renames it to `COMPLETE.json` last, so the marker is
+whole or absent. A failure of the write (`OSError`, or a `ValueError` such as pyarrow's `ArrowInvalid`) gives the "incomplete copy,
+delete it" message. Options for the marker were none (the app does not open a scenes folder whose scene has no `COMPLETE.json`), a
+copy of the scene's own marker (it would claim to be the adapter's output, and a demo scene's generator mark would carry over), or a
+marker of its own. Chosen: its own, `{scene_id, schema_version, generator: "coperceive patches apply", patch: {patch_id,
+scene_annotations_sha256, annotations_sha256}}` plus the scene's `adapter` when its marker names one, so that what reads the adapter
+(the visibility rules of `seen_by`) treats the copy like the scene. It has no `frames` or `samples` key, so preparing a dataset into a
+folder that holds the copy never takes the copy for the adapter's finished scene (it rewrites that scene's folder, as for any unfinished
+one).
+
+Image paths are written as recorded. They are relative to the scene's folder (a cluster scene's go through its `raw` link), so the copy
+shows no camera images; the command prints how many paths there are. Options were to copy the image files (for a cluster scene that is
+the dataset's frames, gigabytes, possibly through the `raw` link), to make a new `raw` link (a link into a dataset from a folder the user
+chose), or to drop the image rows (the copy would no longer say which images belong to it). Chosen: keep the rows and say so.
+
+**Not in 2a.** The copy is not checked against later edits of the scene: it is a snapshot. A write failure part way leaves files in
+`--out` without `COMPLETE.json` (and the claim file); the message says to delete them. Writing into a temporary folder and renaming it
+would need a folder beside `--out`, which may not be writable.

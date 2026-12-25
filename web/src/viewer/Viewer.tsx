@@ -43,6 +43,7 @@ import { createMeasureLayer, type MeasureLayer } from "./measureLayer";
 import { pickScene } from "./scenePick";
 import { MEASURE_IDLE, useMeasure, type MeasureHandlers } from "./useMeasure";
 import PayloadPanel from "./PayloadPanel";
+import FailuresPanel from "./FailuresPanel";
 import PoseInspector from "./PoseInspector";
 import { Inspector, Radar, SceneCard } from "./SidePanel";
 import {
@@ -6096,6 +6097,7 @@ export default function Viewer({
                   setFrameIndex(index);
                 }}
               />
+              <FailuresPanel run={runs === null ? undefined : (run?.run_id ?? null)} runs={runs ?? []} token={effectiveToken} />
               <details className="side-fold">
                 <summary>Telemetry</summary>
               {(!summary || (summary.agents ?? []).filter((agent) => !hidden[agent.agent_id]).length === 0) ? (

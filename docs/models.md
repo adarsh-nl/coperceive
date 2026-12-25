@@ -337,7 +337,8 @@ coperceive model run opencood \
   ([With a fault spec](models/opencood.md#with-a-fault-spec)).
   Options: `checkpoint` (required), `checkpoint_config`/`checkpoint_weights` (when the
   archive is ambiguous; a registered model whose archive holds two models sets them by
-  default), `score_threshold`, `device`.
+  default), `score_threshold`, `device`, and `code_dir`/`code_package` to import the model's
+  code from a clone of `coperceive model clone` ([Bring your own model](guides/own-model.md)).
 - Fusion is limited to the checkpoint environment's `COM_RANGE` and the checkpoint config's
   `max_cav`; the mapping from schema 1 (inverse ADR 0012 reflection, OpenCOOD `x_to_world`)
   is unit-tested and marked for a cluster check.
@@ -351,6 +352,8 @@ coperceive model run opencood \
 `coperceive model run ... --perturb latency_frames=2,pose_noise_xy=0.2,seed=7` delays, drops, or jitters every agent except the ego before the frame is sent. Ground truth is unchanged. The spec is stored in `provenance.perturbation` and in `perturbation.json`. The definitions and the order are in [Perturbations](spec/perturbations.md). Faults for one named agent (a fixed pose offset, a time offset, sensor dropout, a LiDAR calibration offset and drift) are written as a JSON object with an `agents` block; that page defines them. `coperceive model perturb-inputs` writes the same inputs for a script that is not a plugin.
 
 A perturbation reaches a model through the frames it is sent. A model whose manifest says that it reads raw files itself (the Griffin models) is refused with `--perturb`; a model whose manifest does not say runs with a warning; and the ego that is left untouched is the model's own where its manifest states the rule (the OpenCOOD models: `--option ego_agent`, else the first vehicle). See [Models and faults](spec/perturbations.md#models-and-faults).
+
+With `--repair NAME` the faulted poses go through a repair method before the frame is sent, for example `--repair bev-grid-search`, Coperceive's own LiDAR grid search. The method's name, version and options are stored in `provenance.repair`, and the pose error before and after the repair in `perturbed/<scene>/repair.json`. A method from an installed package runs inside coperceive, so install only methods you trust. See [Repair methods](spec/repair-plugin.md).
 
 ## Live mode (designed, deferred)
 

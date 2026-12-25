@@ -332,3 +332,29 @@ def test_a_parser_that_is_not_a_bare_name_is_refused_before_a_job(tmp_path: Path
     config["yaml_parser"] = "load_point_pillar_params"
     write_checkpoint(archive, config=config)
     assert load("worker").check_overrides(json.dumps(request))[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("package", "named"),
+    [("", "opencood.hypes_yaml.yaml_utils"), ("v2xvit", "v2xvit.hypes_yaml.yaml_utils")],
+)
+def test_the_check_before_a_job_names_the_package_of_the_code_package_option(
+    tmp_path: Path, package: str, named: str
+) -> None:
+    config = {**fake_config(), "yaml_parser": "print"}
+    archive = write_checkpoint(tmp_path / "ckpt.zip", config=config)
+    options: dict[str, object] = {"checkpoint": str(archive), "code_package": package}
+    request: dict[str, object] = {"options": options, "overrides": []}
+    code, answer = load("worker").check_overrides(json.dumps(request))
+    assert code == 1 and f"load_<name>_params function of {named}." in answer["error"]
+
+
+def test_the_check_before_a_job_refuses_a_code_package_that_is_not_a_name(
+    tmp_path: Path,
+) -> None:
+    config = {**fake_config(), "yaml_parser": "load_point_pillar_params"}
+    archive = write_checkpoint(tmp_path / "ckpt.zip", config=config)
+    options: dict[str, object] = {"checkpoint": str(archive), "code_package": "a.b"}
+    request: dict[str, object] = {"options": options, "overrides": []}
+    code, answer = load("worker").check_overrides(json.dumps(request))
+    assert code == 1 and "--option code_package must be the name" in answer["error"]

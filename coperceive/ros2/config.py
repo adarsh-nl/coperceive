@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """The topic configuration of ``coperceive ros2 convert`` (YAML, version 1).
 
-It says which topic is which agent's pose or point cloud stream, the frame each topic's
-data is in, and which timestamp is used. Every key is checked: an unknown key is an error,
-never ignored. The scene's id is not a key: it is the name of the output folder. The field
-table is in ``docs/guides/ros2-recordings.md``.
+It says which topic is which agent's pose, point cloud or camera stream, the frame each
+topic's data is in, which timestamp is used and, optionally, common time steps. Every key
+is checked: an unknown key is an error, never ignored. The scene's id is not a key: it is
+the name of the output folder. The field table is in ``docs/guides/ros2-recordings.md``.
 """
 
 from __future__ import annotations
@@ -22,6 +22,9 @@ from coperceive.se3 import SE3
 CONFIG_VERSION = 1
 STAMP_MODES = ("header", "header_or_receive", "receive")
 QUATERNION_TOLERANCE = 1e-3  # how far from length 1 a quaternion may be before it is refused
+# A camera's link frame (x forward, y left, z up, as ROS names body-like frames) <- its
+# optical frame (x right, y down, z forward), which is the scene format's camera frame.
+LINK_FROM_OPTICAL = SE3.from_matrix(((0.0, 0.0, 1.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0)))
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
@@ -42,6 +45,16 @@ class AgentConfig:
     agent_type: AgentType
     pose: str | SE3  # a pose topic, or the pose of an agent that never moves
     point_clouds: tuple[SensorTopic, ...] = ()
+    cameras: tuple[SensorTopic, ...] = ()  # body_from_sensor: body <- optical frame
+
+
+@dataclass(frozen=True)
+class Frames:
+    """Common time steps: the stamps of one topic, with the two limits that go with them."""
+
+    topic: str
+    tolerance_us: int
+    max_pose_gap_us: int
 
 
 @dataclass(frozen=True)
@@ -49,6 +62,7 @@ class BridgeConfig:
     world_frame: str
     agents: tuple[AgentConfig, ...]
     stamp: str = "header"
+    frames: Frames | None = None
 
 
 def wxyz_from_ros(
@@ -119,20 +133,43 @@ def parse_config(loaded: object) -> BridgeConfig:
     for agent_id in ids:
         if ids.count(agent_id) > 1:
             raise ConfigError(f"agent id {agent_id} is used twice. Give each agent its own id.")
-    time = _keys(top.get("time", {}), "time", (), ("stamp",))
+    folders: dict[str, str] = {}  # a camera's images go to images/<agent>/<sensor>/
+    for folder in (f"{a.agent_id}/{c.sensor_id}" for a in agents for c in a.cameras):
+        other = folders.setdefault(folder.casefold(), folder)
+        if other != folder:
+            raise ConfigError(
+                f"the cameras {other} and {folder} (agent/sensor) differ only in upper and lower "
+                "case, so their image folders would be one folder on macOS and Windows. Give "
+                "one of them another id."
+            )
+    time = _keys(top.get("time", {}), "time", (), ("stamp", "frames"))
     stamp = _choice(time.get("stamp", "header"), "time.stamp", STAMP_MODES)
+    frames: Frames | None = None
+    if "frames" in time:
+        keys = _keys(time["frames"], "time.frames", ("topic", "tolerance_ms", "max_pose_gap_ms"))
+        topic = _text(keys["topic"], "time.frames.topic")
+        if topic not in {entry.topic for agent in agents for entry in agent.point_clouds}:
+            raise ConfigError(
+                f"time.frames.topic {topic!a} is not one of the point cloud topics of this "
+                "file. Name one of them: its stamps become the scene's time steps."
+            )
+        tolerance = _number(keys["tolerance_ms"], "time.frames.tolerance_ms", 0.0)
+        gap = _number(keys["max_pose_gap_ms"], "time.frames.max_pose_gap_ms", 0.0)
+        frames = Frames(topic, round(tolerance * 1000), round(gap * 1000))
     for agent in agents:
-        if isinstance(agent.pose, SE3) and not agent.point_clouds:
+        sensed = agent.point_clouds or agent.cameras
+        if frames is None and isinstance(agent.pose, SE3) and not sensed:
             raise ConfigError(
                 f"agent {agent.agent_id}: a fixed pose is written at the times of the agent's "
-                "point clouds. Give it a point cloud topic."
+                "point clouds and camera images, or of time.frames. Give it a point cloud or "
+                "camera topic, or add time.frames."
             )
-    return BridgeConfig(world_frame, agents, stamp)
+    return BridgeConfig(world_frame, agents, stamp, frames)
 
 
 def _agent(value: object, index: int, used: set[str]) -> AgentConfig:
     where = f"agents[{index}]"
-    keys = _keys(value, where, ("id", "type", "pose"), ("point_clouds",))
+    keys = _keys(value, where, ("id", "type", "pose"), ("point_clouds", "cameras"))
     agent_id = _name(keys["id"], f"{where}.id")
     where = f"agent {agent_id}"
     kinds = tuple(kind.value for kind in AgentType)
@@ -153,19 +190,41 @@ def _agent(value: object, index: int, used: set[str]) -> AgentConfig:
     clouds: list[SensorTopic] = []
     for number, item in enumerate(_items(keys.get("point_clouds", []), f"{where}: point_clouds")):
         clouds.append(_sensor(item, f"{where}: point_clouds[{number}]", used, sensors))
-    return AgentConfig(agent_id, agent_type, placed, tuple(clouds))
+    cameras: list[SensorTopic] = []
+    for number, item in enumerate(_items(keys.get("cameras", []), f"{where}: cameras")):
+        cameras.append(_camera(item, f"{where}: cameras[{number}]", used, sensors))
+    return AgentConfig(agent_id, agent_type, placed, tuple(clouds), tuple(cameras))
 
 
-def _sensor(value: object, where: str, used: set[str], sensors: set[str]) -> SensorTopic:
-    keys = _keys(value, where, ("topic", "sensor", "frame"), ("body_from_sensor",))
-    topic = _topic(keys["topic"], where, used)
-    sensor_id = _name(keys["sensor"], f"{where}.sensor")
+def _sensor_id(value: object, where: str, sensors: set[str]) -> str:
+    sensor_id = _name(value, f"{where}.sensor")
     if sensor_id in sensors:
         raise ConfigError(
             f"{where}: the sensor id {sensor_id} is used twice on this agent. Give each "
             "topic its own sensor id."
         )
     sensors.add(sensor_id)
+    return sensor_id
+
+
+def _camera(value: object, where: str, used: set[str], sensors: set[str]) -> SensorTopic:
+    """A camera topic. ``frame`` says which frame ``body_from_sensor`` places: ``optical``
+    (x right, y down, z forward: the scene's camera frame, kept as given) or ``link`` (x
+    forward, y left, z up: turned into the optical frame by :data:`LINK_FROM_OPTICAL`)."""
+    keys = _keys(value, where, ("topic", "sensor", "frame", "body_from_sensor"))
+    topic = _topic(keys["topic"], where, used)
+    sensor_id = _sensor_id(keys["sensor"], where, sensors)
+    frame = _choice(keys["frame"], f"{where}.frame", ("optical", "link"))
+    mount = _rigid(keys["body_from_sensor"], f"{where}.body_from_sensor")
+    if frame == "link":
+        mount = mount.compose(LINK_FROM_OPTICAL)
+    return SensorTopic(topic, sensor_id, mount)
+
+
+def _sensor(value: object, where: str, used: set[str], sensors: set[str]) -> SensorTopic:
+    keys = _keys(value, where, ("topic", "sensor", "frame"), ("body_from_sensor",))
+    topic = _topic(keys["topic"], where, used)
+    sensor_id = _sensor_id(keys["sensor"], where, sensors)
     frame = _choice(keys["frame"], f"{where}.frame", ("sensor", "body"))
     if (frame == "sensor") != ("body_from_sensor" in keys):
         raise ConfigError(

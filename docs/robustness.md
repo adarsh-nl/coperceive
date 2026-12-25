@@ -219,6 +219,31 @@ The fields a reader or the chart UI needs:
   valid range starts at 1, so a grid that sweeps it has no neutral 0 slice for the others
   and no chart entries from that grid. The complete grid is always in `aggregates`.
 
+## Repair methods
+
+`--repair NAME`, with `--repair-option K=V` for its options, sends the faulted poses of every
+cell through a [repair method](spec/repair-plugin.md) before the model sees them. The built-in
+one is `bev-grid-search`, Coperceive's own LiDAR grid search; it is not an implementation of
+any published method. `sweep.json` then has a `repair` object (name, version, options with
+defaults), each cell's `run.json` has the same object under `provenance.repair`, and each
+scene the model ran has a `perturbed/<scene>/repair.json` with the pose error before and
+after the repair. A scene answered from the cache keeps that file only when it records the
+same repair; otherwise it has none, and the cell's progress line counts it (`without
+repair.json`). A cell's run id includes the repair, so a repaired sweep never shares run
+folders or cached scenes with one without it; the run ids of sweeps without `--repair` are
+unchanged.
+
+```bash
+coperceive robustness sweep sweep.yaml --manifest MANIFEST --model MODEL --scenes DIR \
+  --out DIR --run-id repaired --repair bev-grid-search
+```
+
+To see what the repair changed, run the same sweep without `--repair` under another run id
+and compare the two `sweep.json` files cell by cell. In a cell whose values are all 0 the
+poses are already right, so a repair can only leave them or make them worse; its
+`repair.json` says whether it changed any. A model whose frames carry no LiDAR is refused
+with `bev-grid-search` before the first cell.
+
 ## Slurm
 
 `--slurm` writes job scripts under `<out>/.slurm/` instead of running the cells. There are
@@ -231,6 +256,14 @@ values as [`model run --slurm`](models.md): `--slurm-python`, `--slurm-partition
 features with the grammar of `model run`; the sweep reads them from the flags only, and
 without them the manifest's values are written. `--plugin-python` names the plugin's
 interpreter for every cell, as it does for `model run`.
+
+With `--repair`, the `model run` line of every script, and of every task of a job array,
+carries the repair words exactly as [`model run --slurm`](models.md) writes them, and no
+cell gets a job spec, because the capsule format has no field for a repair. A script's time
+limit is estimated from the model's time per sample and does not include the repair, which
+runs on the CPU while each frame is built; to give a cell more time, use the per-cell form
+and submit its script yourself with a longer limit, for example
+`sbatch --time=02:00:00 <script>`.
 
 After the jobs copy their runs home, run the same command **without** the Slurm flags: every
 cell is already complete, so the sweep only evaluates and writes `sweep.json`.

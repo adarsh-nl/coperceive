@@ -1685,3 +1685,79 @@ def test_cluster_update_dialog_in_the_dataset_view(visual_browser: Browser, app_
         assert checks[0]["args"]["requestId"] in stopped, "the check is stopped"
     finally:
         context.close()
+
+
+_FINISHED_JOB_BRIDGE = r"""
+() => {
+  const base = window.__TAURI_INTERNALS__.invoke;
+  const answers = {
+    job_watch_status: () => ({
+      job_id: "4242", plan_id: "plan-1", job_name: "coperceive-run-plan-1", state: "completed",
+      queue_reason: null, elapsed: "00:01:00", time_left: null, node: null,
+    }),
+    run_metrics: () => null,
+    capsule_command: () => ({ builtin: false, command: null }),
+    preview_repro_card: () => ({
+      schema: "coperceive-repro-card", schema_version: 1, id: "card-0123456789ab",
+      pipeline: { name: "contract-check" }, metrics: null,
+      unknown: ["metrics", "checkpoint.sha256"],
+    }),
+  };
+  window.__TAURI_INTERNALS__ = {
+    invoke: async (command, args) => {
+      if (!(command in answers)) return base(command, args);
+      window.__confirmCalls.push({ command, args });
+      return answers[command]();
+    },
+  };
+}
+"""
+
+
+def test_job_watch_shows_the_capsule_panel_once_the_job_finished(
+    visual_browser: Browser, app_url: str
+) -> None:
+    """After a job finishes, Job watch offers Show capsule. For a custom pipeline it shows the
+    version 1 card built on this computer: no command is offered to run on the cluster. The
+    plan id and the submitted time limit are what the panel asks for."""
+    context = visual_browser.new_context(viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    try:
+        page.add_init_script(RICH_FIXTURE_INIT_SCRIPT)
+        page.goto(f"{app_url}/#/connect", wait_until="networkidle")
+        page.wait_for_selector(".c-sidebar", timeout=15000)
+        page.locator(".c-sidebar button", has_text="New evaluation").first.click()
+        page.wait_for_timeout(250)
+        page.evaluate(_CONFIRM_BRIDGE)
+        page.evaluate(_FINISHED_JOB_BRIDGE)
+        page.locator("button", has_text="Check plan").click()
+        page.locator("button", has_text="Save plan to cluster").click()
+        page.locator("button", has_text="Generate submission script").click()
+        page.locator("button", has_text="Submit job…").click()
+        dialog = page.locator('[role="alertdialog"]')
+        dialog.wait_for(timeout=5000)
+        dialog.locator(".c-confirm-actions button", has_text="Submit job").click()
+        dialog.wait_for(state="detached", timeout=5000)
+
+        watch = page.locator('[aria-label="Job watch"]')
+        show = watch.get_by_role("button", name="Show capsule")
+        show.wait_for(timeout=10000)
+        show.focus()
+        page.keyboard.press("Enter")
+        region = watch.get_by_role("region", name="Repro card")
+        region.wait_for(timeout=5000)
+        assert dialog.count() == 0, "a custom pipeline's run runs nothing on the cluster"
+        text = region.inner_text()
+        assert "Pipeline contract-check." in text
+        assert "Not recorded, and left blank in the file" in text
+        assert "The checkpoint hash was not recorded." in text
+        assert region.get_by_role("button", name="Save repro card").is_visible()
+        calls = page.evaluate("() => window.__confirmCalls")
+        asked = [call for call in calls if call["command"] == "capsule_command"]
+        assert len(asked) == 1
+        assert asked[0]["args"]["planId"] == "plan-1"
+        assert asked[0]["args"]["timeLimit"] == "00:20:00"
+        assert [call["command"] for call in calls].count("preview_repro_card") == 1
+        assert all(call["command"] != "preview_capsule" for call in calls)
+    finally:
+        context.close()
