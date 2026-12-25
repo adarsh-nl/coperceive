@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``coperceive scenes index|search``: the scene index and the scene query language."""
+"""``coperceive scenes index|search|app|translate``: the scene index and the query language.
+
+``translate`` is the optional plain-English part; it alone loads ``coperceive.search.llm``.
+"""
 
 from __future__ import annotations
 
@@ -95,6 +98,45 @@ def add_parser(sub: _Commands) -> None:
     app.add_argument("--query", default="", metavar="QUERY", help="The query of a search request.")
     app.set_defaults(func=_app)
 
+    translate = commands.add_parser(
+        "translate",
+        help=(
+            "Optional: turn a sentence in plain English into a query with a language model "
+            "server that runs on this computer. Nothing is sent unless you give --endpoint. "
+            "The query is printed, not run."
+        ),
+    )
+    translate.add_argument(
+        "sentence",
+        help="What to find, in quotes, for example: 'scenes with three or more agents'.",
+    )
+    translate.add_argument(
+        "--endpoint",
+        required=True,
+        metavar="URL",
+        help=(
+            "The model server, exactly http://127.0.0.1:PORT (for example "
+            "http://127.0.0.1:8080). It receives the description of the query language and "
+            "the sentence, nothing about your scenes. Other hosts, https, a user name and a "
+            "path are refused, no proxy is used and no redirect is followed."
+        ),
+    )
+    translate.add_argument(
+        "--model",
+        default="",
+        metavar="NAME",
+        help="The model name, for a server that needs one.",
+    )
+    translate.add_argument(
+        "--json",
+        action="store_true",
+        help=(
+            "Print the answer as JSON: query, error (the mistake in it) and problem (why "
+            "there is no query). Exits 0 whenever it printed an answer."
+        ),
+    )
+    translate.set_defaults(func=_translate)
+
 
 def _stop(exc: Exception) -> NoReturn:
     """Exit 2 with the error on stderr. Names from disk are data: printed, never obeyed."""
@@ -168,3 +210,22 @@ def _search(args: argparse.Namespace) -> None:
 def _app(args: argparse.Namespace) -> None:
     # ASCII only, so the answer reads the same whatever encoding the app's pipe has.
     print(json.dumps(answer(Path(str(args.root)), str(args.request), str(args.query))))
+
+
+def _translate(args: argparse.Namespace) -> None:
+    # Imported here: no other scenes command loads the model client.
+    from coperceive.search.llm import translation
+
+    found = translation(str(args.sentence), str(args.endpoint), str(args.model))
+    if args.json:
+        # ASCII only, as for `scenes app`: the desktop app reads this answer.
+        print(json.dumps(found.to_json()))
+        return
+    if found.problem is not None:
+        print(found.problem, file=sys.stderr)
+        raise SystemExit(2)
+    print(found.query)
+    if found.error is not None:
+        print(f"{found.error}\n{found.error.pointer()}", file=sys.stderr)
+        print("Correct the query, then run it with `coperceive scenes search`.", file=sys.stderr)
+        raise SystemExit(1)

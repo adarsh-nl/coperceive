@@ -465,6 +465,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/scene-search/translate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Scene Query Translate
+         * @description The optional plain-English part of the search box: the query a language model
+         *     on this server's computer writes for a sentence. The query is returned to be shown
+         *     and edited; nothing is searched. Answered only by a server without a token, which
+         *     ``coperceive serve`` runs on a loopback address only, so the model server it asks is on the
+         *     computer that runs ``coperceive serve``.
+         */
+        post: operations["scene_query_translate_api_scene_search_translate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/files": {
         parameters: {
             query?: never;
@@ -1314,6 +1338,36 @@ export interface components {
             position: number;
             /** Pointer */
             pointer: string;
+        };
+        /**
+         * SceneQueryTranslateRequest
+         * @description A sentence in plain English for the language model server at ``endpoint``, which
+         *     must be exactly ``http://127.0.0.1:PORT``; ``model`` is its model name, when it needs
+         *     one. Only the sentence and the description of the query language are sent.
+         */
+        SceneQueryTranslateRequest: {
+            /** Sentence */
+            sentence: string;
+            /** Endpoint */
+            endpoint: string;
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+        };
+        /**
+         * SceneQueryTranslation
+         * @description What ``coperceive scenes translate --json`` prints: ``query`` the model's query,
+         *     which is never run; ``error`` the mistake the parser finds in it; ``problem`` why there
+         *     is no query.
+         */
+        SceneQueryTranslation: {
+            /** Query */
+            query: string | null;
+            error: components["schemas"]["SceneQueryError"] | null;
+            /** Problem */
+            problem: string | null;
         };
         /**
          * SceneSearchAnswer
@@ -2299,6 +2353,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SceneSearchAnswer"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_query_translate_api_scene_search_translate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SceneQueryTranslateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SceneQueryTranslation"];
                 };
             };
             /** @description Validation Error */

@@ -49,7 +49,7 @@ What else the box can say:
 - **This scene is not in the Library's list, so it cannot be opened from here**, on a result that has no row in the list below. If the scene was removed after the index was built, update the index and it goes. A folder directly in the library folder that has `manifest.json` but no `COMPLETE.json` (for example an import that did not finish) is searched all the same, because the index reads every such folder, while the Library lists only folders that have both files; updating the index does not change that. Import that scene again, or remove the folder.
 - **Scene search did not answer within 120 seconds, so it was stopped**, in the desktop app, when one answer (the state of the index, a search or one build step) takes longer than two minutes (for example when the library folder is on a disk or a network folder that stopped answering). Check that the folder opens, then try again. A very large library can be indexed without a time limit with `coperceive scenes index` in a terminal; the box then uses that index.
 
-The index is the file the command writes, `.coperceive-index/scenes.json` in the library folder, so a search in the app and `coperceive scenes search` on that folder give the same scenes. When you change the library's location the box starts empty again; the index moves with the folder. The built-in demo scene is kept outside the library folder and is not searched. Search runs on this computer only: the app starts the `coperceive` command that is bundled with it, and nothing is sent anywhere.
+The index is the file the command writes, `.coperceive-index/scenes.json` in the library folder, so a search in the app and `coperceive scenes search` on that folder give the same scenes. When you change the library's location the box starts empty again; the index moves with the folder. The built-in demo scene is kept outside the library folder and is not searched. Search runs on this computer only: the app starts the `coperceive` command that is bundled with it, and nothing is sent anywhere. The optional [plain-English part](#plain-english-with-a-local-model) sends a sentence to a model server on this computer, and only when you ask it to.
 
 The same box appears in the Library of a page served by `coperceive serve --root FOLDER` started without a token, where it asks that server. (A page served with a token, from `COPERCEIVE_TOKEN` or `--token-file`, lists no scenes in its Library today, so the box does not appear there.) That page lists, and so opens, only the scenes directly in the served folder: a scene one folder below it (`<dataset>/<scene>`) is found by a search but shown as not in the list; serve the dataset folder itself to open it. A folder that is itself one scene has no index, because the index is never written inside a scene folder; the box says so. A cluster dataset viewed over SSH and an opened result bundle are not searched.
 
@@ -117,6 +117,43 @@ Query error at column 17: Unknown field "agent". Fields: id, dataset, town, …
 
 A query is at most 2,000 characters, with at most 24 nested `not` or `(` levels.
 
+## Plain English with a local model
+
+This part is optional and off by default. A language model that runs on your own computer can turn a sentence such as "moments with two or more pedestrians closer than 10 m" into a query. The query is always shown so that you can read and change it, and it runs only when you choose **Search**. The query language works the same without it.
+
+What you need: a model server on this computer that offers the OpenAI-style chat endpoint `/v1/chat/completions`, and a model you have installed in it. Local servers such as llama.cpp's server or Ollama are often used for this; check in your server's own documentation that it offers that endpoint. Coperceive installs no model and downloads nothing. Which servers and models work well is **unverified**: the app was tested with a made-up server that answers in that form, not with a real model.
+
+In the app:
+
+1. In the Library's search box, choose **Describe in plain English**. The fields appear; choose the button again to hide them.
+2. Enter the **Model server** address, exactly `http://127.0.0.1:PORT` with the port your server listens on, for example `http://127.0.0.1:8080`. If the server needs a model name, enter it under **Model name, if the server needs one**. The box keeps both, and whether the part is on, in the window's own storage; a page served on another port starts off again.
+3. Type what you are looking for under **Describe the scenes** and choose **Translate**. The model's query goes into the query box below, with the keyboard there.
+4. Check the query, change it if needed, and choose **Search**.
+
+From a terminal:
+
+```bash
+coperceive scenes translate 'scenes with three or more agents' --endpoint http://127.0.0.1:8080
+```
+
+It prints the query, for example `agents >= 3`. It never searches: run the query with `coperceive scenes search`. Add `--model NAME` for a server that needs a model name. The command exits 1 when the model's query is not valid (the error and the caret are printed as for a search), and 2 when there is no query. `--json` prints `query`, `error` (as in a search answer) and `problem` (why there is no query) and exits 0; the desktop app runs the command this way.
+
+What is sent, and where:
+
+- **Only to `http://127.0.0.1:PORT`.** Any other address is refused before anything is sent: another host name (`localhost` included, because it can name another address), another IP address, `https`, a user name or password in the address, a missing port or a path after it. No proxy setting is used and a redirect is never followed, so the request cannot leave your computer.
+- **Only the sentence and a description of the query language**: its fields, tests, units and a few examples. Nothing about your scenes, the library folder or the index is sent. The model's name goes with it when you set one.
+- **One request per Translate.** Each step of it (connecting, and each read of the answer) waits at most 60 seconds, and no further read starts once 60 seconds have passed since the request; a server that is slow at every step can take longer, and the desktop app stops the command after two minutes. At most 1,000,000 bytes of the answer are read. The query is the first line of the model's message; code marks around it are removed.
+
+What the box can say:
+
+- **The model's query is in the search box.** Check it, change it if needed, then choose Search.
+- **The model's query is in the search box, but it has a mistake**, with the same query error and caret as a search. Correct it, or describe the scenes in other words.
+- **The model server address … cannot be used**, with the reason. Enter it as `http://127.0.0.1:PORT`.
+- **Nothing answered at http://127.0.0.1:PORT.** Start the model server, or check the port.
+- **The model server … answered HTTP 404** (or another status), **did not answer as an OpenAI-style chat server does**, or **did not answer within 60 seconds**. Check that the server offers `/v1/chat/completions` and, if it needs one, the model name; a large model can be slow.
+
+On a page served by `coperceive serve`, the server sends the request, so the plain-English part works only when that server runs without a token (it then listens on a loopback address only, and the model server it asks is on the computer that runs `coperceive serve`); a server with a token refuses it, because it may run on another computer. If you reach that server through a port forward, 127.0.0.1 is the server's computer, not yours.
+
 ## Grammar
 
 ```text
@@ -156,6 +193,7 @@ The app's search box gets one JSON answer per request, from one place in the cod
 | The state of the index. Changes nothing. | `coperceive scenes app ROOT state` | `GET /api/scene-search/index` |
 | One step of building or updating the index: about 10 seconds of reading, then the file is written. | `coperceive scenes app ROOT build` | `POST /api/scene-search/index` |
 | A search, from the index as it is. | `coperceive scenes app ROOT search --query=QUERY` | `POST /api/scene-search` with `{"query": "QUERY"}` |
+| A sentence in plain English to a query ([optional](#plain-english-with-a-local-model)). Searches nothing. | `coperceive scenes translate --endpoint=URL [--model=NAME] --json -- SENTENCE` | `POST /api/scene-search/translate` with `{"sentence": …, "endpoint": …, "model": …}`, on a server without a token |
 
 Every answer has `index`: its `state` (`missing`, `current`, `out_of_date`, `unreadable`, `unavailable`, or `building` while a build step runs on that server), the counts `scenes_found`, `scenes_indexed`, `changed`, `new` and `removed`, and for `unavailable` a `detail` sentence that says why and what to do. A build answer adds `build`: `indexed`, `reused`, `removed`, `failed` (path and reason) and `more`, which is `true` while scenes are still to be read; ask again until it is `false`. The 10 seconds limit the reading of scenes and count from the start of that reading, but a step always indexes at least one scene before it stops, so every step makes progress; listing the folder comes on top in every step, and a scene that cannot be read is tried again in every step. A search answer adds `result`, the document `coperceive scenes search --json` prints, and `notes`, the `no value` and `unknown class` lines; or, for a wrong query, `error` with `code`, `message`, `position` (counted from 0) and `pointer`. The server's OpenAPI document (`web/openapi.json`) has the schema of all of it. The routes need the server's token like every other `/api` route, and the two `POST` routes the `X-Coperceive-Request: 1` header.
 
