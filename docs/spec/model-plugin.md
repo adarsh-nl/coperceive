@@ -227,13 +227,13 @@ Optional. A plugin that can train declares it in a top-level `train` block. `cop
 | --- | --- | --- | --- | --- |
 | `checkpoints` | str | yes | | The file name of a checkpoint with `{epoch}` once, for example `net_epoch{epoch}.pth`, of `[A-Za-z0-9_.-]` characters: plain files directly inside the run folder, each written after that epoch. |
 | `curve.train_line` | str | yes | | A regular expression (Python `re`, searched in each log line) for a training step, with the named groups `epoch` and `iteration` and, optionally, `of` (steps per epoch), each matching digits. Steps count from 1 within an epoch: a line whose step is 0 gives no point. |
-| `curve.term` | str | yes | | A regular expression with the groups `name` and `value`, searched repeatedly in the rest of a step line: one named value per match. |
+| `curve.term` | str | yes | | A regular expression with the groups `name` and `value`, searched repeatedly after a step's match, up to the next step or validation match in the same line: one named value per match. |
 | `curve.validation_line` | str | no | null | A regular expression for a validated epoch, with the groups `epoch` and `value`. Without it the curve has no validation points and no checkpoint is called best. |
 | `curve.validation_metric` | str | no | `loss` | `[a-z0-9_]+`. The name under which the validation value is written. |
 | `curve.better` | str | no | `lower` | `lower` or `higher`: which validation value is better. |
 | `curve.epoch_base` | int | no | `1` | `0` or `1`: what the log counts its first epoch as. The [curve file](training-curve.md) always counts from 1. |
 
-A log line is the text between two line ends or carriage returns; a line over 8 KiB is skipped. The expressions are compiled when the manifest is read; one that does not compile or lacks a group is a manifest error.
+A log line is the text between two line ends or carriage returns; a line over 8 KiB is skipped. A line can hold more than one point (a progress bar that ends without a line end is followed by the next sentence of the log in the same line): every match of `train_line` and `validation_line` in it is read once, in the order of the text, and a match that overlaps an earlier one is not read (at the same place the step is read). The expressions are compiled when the manifest is read; one that does not compile or lacks a group is a manifest error.
 
 The parent appends these arguments to `command`, in this order, each value as one argv element (paths are absolute):
 

@@ -80,7 +80,7 @@ ParsedLine = tuple[str, int, int | None, int | None, dict[str, float | None]]
 
 
 class LineParser:
-    """One log line to a point, with the patterns of a manifest's ``train.writes.curve``."""
+    """One log line to its points, with the patterns of a manifest's ``train.writes.curve``."""
 
     def __init__(self, spec: TrainCurve) -> None:
         self._spec = spec
@@ -91,23 +91,53 @@ class LineParser:
         )
 
     def parse(self, line: str) -> ParsedLine | None:
-        """``(kind, epoch, iteration, of, values)``, or None for any other line."""
-        match = self._train.search(line)
-        if match is not None:
-            values: dict[str, float | None] = {}
-            for term in self._term.finditer(line, match.end()):
-                name = _NAME_PART.sub("_", term.group("name").strip().lower()).strip("_")
-                if name and len(name) <= 48 and name not in values and len(values) < MAX_TERMS:
-                    values[name] = _number(term.group("value"))
-            groups = match.groupdict()
-            epoch, iteration = _count(groups["epoch"]), _count(groups["iteration"])
-            if epoch is None or iteration is None or not values:
-                return None
-            of = _count(groups["of"]) if groups.get("of") else None
-            return "train", epoch - self._spec.epoch_base + 1, iteration, of, values
-        match = None if self._validation is None else self._validation.search(line)
-        if match is None:
+        """The first point of ``points(line)``, or None for a line that holds none."""
+        found = self.points(line)
+        return found[0] if found else None
+
+    def points(self, line: str) -> list[ParsedLine]:
+        """Every point the line holds, in the order of its text: ``(kind, epoch, iteration,
+        of, values)`` each.
+
+        A line can hold more than one: a progress bar that ends without a line end has the
+        next sentence of the log written straight after its last text. Each match of the step
+        or the validation expression is read once. A match that overlaps one before it is not
+        read (where both start at the same place, the step is read), and a step's terms are
+        searched only up to the next match, so no text counts for two points.
+        """
+        found = [(match.start(), 0, match) for match in self._train.finditer(line)]
+        if self._validation is not None:
+            found += [(match.start(), 1, match) for match in self._validation.finditer(line)]
+        found.sort(key=lambda item: (item[0], item[1]))
+        kept: list[tuple[int, re.Match[str]]] = []
+        for start, kind, match in found:
+            if not kept or start >= kept[-1][1].end():
+                kept.append((kind, match))
+        parsed: list[ParsedLine] = []
+        for index, (kind, match) in enumerate(kept):
+            if kind == 0:
+                stop = kept[index + 1][1].start() if index + 1 < len(kept) else len(line)
+                point = self._train_point(line, match, stop)
+            else:
+                point = self._validation_point(match)
+            if point is not None:
+                parsed.append(point)
+        return parsed
+
+    def _train_point(self, line: str, match: re.Match[str], stop: int) -> ParsedLine | None:
+        values: dict[str, float | None] = {}
+        for term in self._term.finditer(line, match.end(), stop):
+            name = _NAME_PART.sub("_", term.group("name").strip().lower()).strip("_")
+            if name and len(name) <= 48 and name not in values and len(values) < MAX_TERMS:
+                values[name] = _number(term.group("value"))
+        groups = match.groupdict()
+        epoch, iteration = _count(groups["epoch"]), _count(groups["iteration"])
+        if epoch is None or iteration is None or not values:
             return None
+        of = _count(groups["of"]) if groups.get("of") else None
+        return "train", epoch - self._spec.epoch_base + 1, iteration, of, values
+
+    def _validation_point(self, match: re.Match[str]) -> ParsedLine | None:
         epoch = _count(match.group("epoch"))
         if epoch is None:
             return None
@@ -131,9 +161,11 @@ class CurveFollower:
     """Append the points a growing log holds to the curve file; call ``poll`` repeatedly.
 
     Only text ended by a line end or a carriage return is parsed, so a log cut in the
-    middle of a line gives no point for that line. A log that shrank or was replaced is
-    read again from its start. A train point is written only when its (epoch, iteration)
-    is later than the last one written, a validation point only for a later epoch.
+    middle of a line gives no point for that line. A line may hold several points
+    (``LineParser.points``), taken in the order of its text. A log that shrank or was
+    replaced is read again from its start. A train point is written only when its (epoch,
+    iteration) is later than the last one written, a validation point only for a later
+    epoch.
     """
 
     def __init__(
@@ -208,9 +240,10 @@ class CurveFollower:
             while chunk := handle.read(_CHUNK):
                 self._offset += len(chunk)
                 for segment in self._segments(chunk):
-                    line = self._point_line(segment.decode("utf-8", "replace"))
-                    if line is not None:
-                        lines.append(line)
+                    for parsed in self._parser.points(segment.decode("utf-8", "replace")):
+                        line = self._point_line(parsed)
+                        if line is not None:
+                            lines.append(line)
         if lines:
             with self._curve.open("a", encoding="utf-8") as out:
                 out.write("".join(lines))
@@ -230,9 +263,8 @@ class CurveFollower:
         self._carry = tail
         return [part for part in parts if 0 < len(part) <= MAX_LINE_BYTES]
 
-    def _point_line(self, text: str) -> str | None:
-        parsed = self._parser.parse(text)
-        if parsed is None or self._full:
+    def _point_line(self, parsed: ParsedLine) -> str | None:
+        if self._full:
             return None
         kind, epoch, iteration, of, values = parsed
         # The format counts epochs and steps from 1 (a reader skips anything lower): a log

@@ -172,7 +172,7 @@ execution**.
 | environment `SLURM_PROCID`, `RANK`, `WORLD_SIZE`, `LOCAL_RANK` | switch on distributed training: removed before the module starts | with them removed, the module said it was not using distributed mode inside a Slurm job; a run with them kept was not tried |
 | eight data-loader workers, fixed in the module | the train block asks for eight CPUs | not visible in the log |
 | progress text of each training step, written by a progress bar: the epoch (counted from 0), the step and the number of steps in the epoch, then each named loss term with its value | a4a2: train points and their named loss terms | confirmed, epochs from 0; the text is written with carriage returns and reached the redirected log |
-| one sentence per validated epoch with the epoch (counted from 0) and the validation loss | a4a2: validation points (a loss; no accuracy metric) | confirmed, epochs from 0 |
+| one sentence per validated epoch with the epoch (counted from 0) and the validation loss | a4a2: validation points (a loss; no accuracy metric) | confirmed, epochs from 0; the progress bar ends without a line end, so the sentence follows the bar's last text in the same line of the log. The first replay of a4a2's follower over the log found no validation point for that reason; the follower now reads every match in a line |
 | event files written through `tensorboardX` | not read | one per start, in the run folder; each file name ends in the host name of the machine that trained, so a4b leaves them out of anything it packages |
 
 ## Risks

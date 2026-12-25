@@ -215,10 +215,10 @@ class Commands:
 @dataclass(frozen=True)
 class TrainCurve:
     """How a training entry's log lines become curve points (spec §Training): regular
-    expressions with named groups, searched in each line of the log."""
+    expressions with named groups; every match in a line of the log is read once."""
 
     train_line: str  # groups: epoch, iteration and, optionally, of
-    term: str  # groups: name, value; searched in the rest of a train line
+    term: str  # groups: name, value; searched after a train match, up to the next match
     validation_line: str | None  # groups: epoch, value
     validation_metric: str
     better: str  # lower | higher

@@ -306,6 +306,90 @@ def test_the_opencood_patterns_read_bar_lines_and_the_validation_sentence() -> N
     assert train.checkpoints == "net_epoch{epoch}.pth" and train.curve.better == "lower"
 
 
+def test_a_validation_sentence_right_after_a_progress_bar_in_the_same_line_is_read(
+    tmp_path: Path,
+) -> None:
+    """A progress bar that ends without a line end has the next sentence of the log written
+    straight after its last text, in the same line. The lines are synthetic, built from the
+    OpenCOOD patterns with invented names and numbers: each epoch's bar is drawn three times
+    (its last step twice) between carriage returns, and the validation sentence follows the
+    last drawing with no line end between them."""
+    train = load_manifest(OPENCOOD).train
+    assert train is not None
+    header = {"plugin": "opencood", "model": "synthetic", "run_id": "t1"}
+    log, curve = tmp_path / "train.log", tmp_path / "curves.jsonl"
+    follower = CurveFollower(log, curve, train.curve, header=header, clock=_Clock())
+    for epoch, loss in ((0, 0.75), (1, 0.5)):
+        bars = [
+            f"[epoch {epoch}][{step}/2] || Alpha: {1.0 / (epoch + step):.3f} || Beta Term: 0.25:"
+            "  50%|#####     |"
+            for step in (1, 2, 2)
+        ]
+        sentence = f"At epoch {epoch}, the validation loss is {loss:.3f}\n"
+        _append(tmp_path, "\r" + "\r".join(bars) + sentence)
+    assert follower.poll() == 6
+    assert _keys(tmp_path) == [
+        ("train", 1, 1),
+        ("train", 1, 2),
+        ("validation", 1, None),
+        ("train", 2, 1),
+        ("train", 2, 2),
+        ("validation", 2, None),
+    ]
+    points = read_curve(curve).points
+    assert points[1].values == {"alpha": 0.5, "beta_term": 0.25}
+    assert [point.values for point in points if point.kind == "validation"] == [
+        {"loss": 0.75},
+        {"loss": 0.5},
+    ]
+    assert follower.poll() == 0  # nothing new: no point twice
+    # A restarted follower reads the same log again and repeats nothing.
+    again = CurveFollower(log, curve, train.curve, header=header, clock=_Clock())
+    assert again.poll() == 0
+    checkpoints = [Checkpoint(epoch, f"net_epoch{epoch}.pth", 1, "") for epoch in (1, 2)]
+    best, _ = best_checkpoint(checkpoints, points, "loss", "lower")
+    assert best is not None and best.epoch == 2
+
+
+def test_every_match_in_a_line_is_read_once_and_terms_stop_at_the_next_match() -> None:
+    """Each match of the step or the validation expression in a line is one point, in the
+    order of the text; a step's terms are searched only up to the next match, so the text of
+    one point never counts for another. Invented patterns and lines."""
+    spec = TrainCurve(
+        train_line=r"step (?P<epoch>[0-9]+)/(?P<iteration>[0-9]+)",
+        term=r"(?P<name>[a-z]+)=(?P<value>[-+0-9.eE]+)",
+        validation_line=r"checked (?P<epoch>[0-9]+) loss=(?P<value>\S+)",
+        validation_metric="loss",
+        better="lower",
+        epoch_base=1,
+    )
+    parser = LineParser(spec)
+    line = "step 1/1 loss=0.5 aux=0.25 step 1/2 loss=0.4 checked 1 loss=0.3 tail=9"
+    assert parser.points(line) == [
+        ("train", 1, 1, None, {"loss": 0.5, "aux": 0.25}),
+        ("train", 1, 2, None, {"loss": 0.4}),
+        ("validation", 1, None, None, {"loss": 0.3}),
+    ]
+    assert parser.parse(line) == ("train", 1, 1, None, {"loss": 0.5, "aux": 0.25})
+    # A step without terms gives no point, and the sentence after it is still read.
+    assert parser.points("step 2/1 checked 2 loss=0.2") == [
+        ("validation", 2, None, None, {"loss": 0.2})
+    ]
+    # Two expressions that match the same text: it is read once, as the step.
+    both = LineParser(
+        TrainCurve(
+            train_line=r"(?P<epoch>[0-9]+):(?P<iteration>[0-9]+)",
+            term=r" (?P<name>[a-z]+)=(?P<value>[0-9.]+)",
+            validation_line=r"(?P<epoch>[0-9]+):(?P<value>[0-9]+)",
+            validation_metric="loss",
+            better="lower",
+            epoch_base=1,
+        )
+    )
+    assert both.points("3:4 loss=0.5") == [("train", 3, 4, None, {"loss": 0.5})]
+    assert both.points("3:4 nothing") == []
+
+
 def test_checkpoints_are_listed_by_epoch_with_size_and_time(tmp_path: Path) -> None:
     for epoch in (10, 2, 1):
         (tmp_path / f"ckpt-{epoch}.bin").write_bytes(b"x" * epoch)

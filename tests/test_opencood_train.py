@@ -6,11 +6,12 @@ No OpenCOOD is needed and none of its code or configs is here. ``_STAND_IN`` is 
 module written for this test and installed as ``opencood.tools.train`` in a temporary
 folder: it takes the two arguments the entry passes, reads ``config.yaml`` from the model
 directory, writes one checkpoint file per epoch under the name the manifest's ``train``
-block gives, and prints one line per step and per epoch built to be matched by the line
-patterns of that block's ``curve`` key (the bracketed epoch and step counters, ``||`` before
-each named value, the words of the validation sentence), with invented term names and
-values, number formats of its own and nothing else of a real log or of the installation's
-code. ``_CONFIG`` is synthetic: it keeps only
+block gives, and writes a progress text per step and a sentence per epoch built to be
+matched by the line patterns of that block's ``curve`` key (the bracketed epoch and step
+counters, ``||`` before each named value, the words of the validation sentence), with
+invented term names and values, number formats of its own and nothing else of a real log or
+of the installation's code. Its bar ends without a line end, so each epoch's sentence
+follows the bar's last text in the same line. ``_CONFIG`` is synthetic: it keeps only
 the key names the entry sets or checks (the two roots, ``yaml_parser``, the three section
 names an override may change, and ``epoches``, ``batch_size``, ``save_freq`` and
 ``eval_freq`` under ``train_params``); every other key and every value is invented.
@@ -65,10 +66,11 @@ for epoch in range(start, config["train_params"]["epoches"]):
             epoch, step, 1.0 / (epoch + step))
         sys.stderr.write("\\r" + text + ":  50%|#####     |")
         sys.stderr.flush()
-    sys.stderr.write("\\n")
     with open(os.path.join(args.model_dir, "net_epoch%d.pth" % (epoch + 1)), "wb") as handle:
         handle.write(b"stand-in weights")
-    print("At epoch %d, the validation loss is %.3f" % (epoch, 1.0 / (epoch + 1)))
+    # The bar ends without a line end: the sentence follows its last text in the same line.
+    sys.stderr.write("At epoch %d, the validation loss is %.3f\\n" % (epoch, 1.0 / (epoch + 1)))
+    sys.stderr.flush()
 '''
 _CONFIG = """\
 name: synthetic_model

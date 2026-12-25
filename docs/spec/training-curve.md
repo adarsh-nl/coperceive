@@ -67,6 +67,12 @@ points:
 - Only text that ends in a line end or a carriage return is read, so a log that is cut in
   the middle of a line gives no point for that line. Progress bars end their updates with a
   carriage return; each update is one line here.
+- A line can hold more than one point. A progress bar that ends without a line end has the
+  next sentence of the log (for example the validation sentence) written straight after its
+  last text, so both are in one line. Every match of the step pattern and of the validation
+  pattern in a line is read once, in the order of the text: a match that overlaps an
+  earlier one is not read (where both start at the same place, the step is read), and a
+  step's terms are searched only up to the next match, so no text counts for two points.
 - A line longer than 8 KiB is skipped.
 - A `train` point is written only when its (epoch, iteration) is later than the last one
   written, a `validation` point only for a later epoch. A progress bar that repeats a step,
