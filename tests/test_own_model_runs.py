@@ -864,8 +864,16 @@ def _batch(tmp_path: Path, commit: str | None, *, force: bool = False) -> dict[s
     options = RunOptions(force=force)
     out = tmp_path / "predictions"
     # The child gets only allow-listed variables and the manifest's secrets: declare it one.
+    # The child is the fake worker that reports it (worker.py stays as it is: see
+    # code_commit_worker.py).
     payload = cast(dict[str, Any], yaml.safe_load(FAKE.read_text(encoding="utf-8")))
     payload["environment"]["secrets"] = ["FAKE_CODE_COMMIT"]
+    payload["commands"]["batch"] = [
+        "{python}",
+        "{plugin_dir}/code_commit_worker.py",
+        "--model",
+        "{model}",
+    ]
     run_batch(
         parse_manifest(payload, source=FAKE),
         scenes,
