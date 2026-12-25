@@ -29,6 +29,8 @@ archive's contents are unverified until Adarsh runs the read-only cluster checks
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
 import json
 import os
 import shutil
@@ -44,6 +46,7 @@ import opencood_convert as convert
 import opencood_engine as engine
 import opencood_faults as faults
 import opencood_features as features
+import opencood_overrides as overrides
 
 PROTOCOL = 1
 PLUGIN = "opencood"
@@ -410,6 +413,12 @@ class Worker:
             )
             device = str(_option(message, "device", "") or "") or str(message.get("device") or "")
             score_threshold = _score_threshold(message)
+            try:
+                config_overrides = overrides.parse_option(
+                    str(_option(message, overrides.OPTION, "") or "")
+                )
+            except overrides.OverrideRefused as exc:
+                raise engine.EngineError(str(exc)) from None
             _progress("loading the OpenCOOD model from the checkpoint config", 0.5)
             self.engine = engine.OpenCOODEngine(
                 config_path,
@@ -419,6 +428,7 @@ class Worker:
                 score_threshold=score_threshold,
                 allow_partial_weights=_bool_option(message, "allow_partial_weights"),
                 trust_checkpoint_pickle=_bool_option(message, "trust_checkpoint_pickle"),
+                config_overrides=config_overrides,
                 log=_log,
             )
         finally:
@@ -532,6 +542,49 @@ class Worker:
         return boxes
 
 
+def check_overrides(text: str) -> tuple[int, dict[str, Any]]:
+    """The manifest's ``commands.config_overrides``: the overrides in the request checked
+    against the checkpoint's own config, read from the archive without extracting it and
+    without building a model. ``(0, diff)`` or ``(1, {"error": ...})``."""
+    try:
+        document: Any = json.loads(text)
+        request = cast("dict[str, Any]", document) if isinstance(document, dict) else {}
+        if not isinstance(request.get("options"), dict):
+            raise ValueError("the request is not an object with options")
+        options = cast("dict[str, Any]", request["options"])
+        rows = overrides.parse_rows(request.get("overrides"))
+        message = {"options": options}
+        overrides.score_threshold_conflict(rows, _score_threshold(message))
+        archive = str(options.get("checkpoint") or "")
+        if not archive:
+            raise ValueError("--option checkpoint=FILE is required: the checkpoint archive")
+        hint = str(options.get("checkpoint_config") or "")
+        member, data = checkpoint.read_config_member(archive, config_hint=hint)
+        import opencood_config  # noqa: PLC0415 - needs PyYAML, like the engine
+
+        try:
+            config = opencood_config.parse_config(io.BytesIO(data))
+            if isinstance(config, dict) and "yaml_parser" in config:
+                # The rule the job applies before it calls the parser; not called here.
+                opencood_config.parser_name(cast("dict[Any, Any]", config))
+        except opencood_config.ConfigRefused as refused:
+            raise ValueError(
+                f"the checkpoint config {member} {refused}. Config overrides need this "
+                "plugin's safe reader, so they are refused for this checkpoint, even with "
+                "trust_checkpoint_pickle=true; run it without config overrides"
+            ) from None
+        checked = overrides.check(config, rows)
+    except ValueError as exc:  # a refusal: CheckpointError, ConfigError, OverrideRefused
+        return 1, {"error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - an unreadable file is answered as one message
+        return 1, {"error": f"{type(exc).__name__}: {exc}"}
+    return 0, {
+        "config": f"{os.path.basename(archive)}: {member}",
+        "base_sha256": hashlib.sha256(data).hexdigest(),
+        "overrides": checked,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, help="a model key of the manifest (model.yaml)")
@@ -540,7 +593,19 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="the checkpoint archive the manifest's checkpoint.option names",
     )
+    parser.add_argument(
+        "--config-overrides",
+        action="store_true",
+        help=(
+            "check the config overrides of a JSON request on standard input against the "
+            "checkpoint's own config and print the diff as JSON (commands.config_overrides)"
+        ),
+    )
     args = parser.parse_args(argv)
+    if args.config_overrides:
+        code, answer = check_overrides(sys.stdin.read())
+        print(json.dumps(answer, sort_keys=True))
+        return code
     model = str(args.model)
     models = served_models(model)
     if model not in models:

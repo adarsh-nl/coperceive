@@ -542,7 +542,9 @@ def test_the_models_code_and_config_the_capsule_records_are_noted_and_recorded(
     )
     (code, config) = record["unchecked"]
     assert code.startswith("experiment.model.code: where the model's code came from")
-    assert config.startswith("experiment.config: the model's base config and its overrides")
+    assert config == (
+        "experiment.config: the model's base config is not compared with anything bound here"
+    )
     assert f"note: not checked: {code}\n" in err
     assert f"note: not checked: {config}\n" in err
 

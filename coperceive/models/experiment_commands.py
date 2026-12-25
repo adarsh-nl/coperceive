@@ -33,16 +33,24 @@ from coperceive.errors import CoperceiveError
 from coperceive.evaluation.presets import PresetError, get_preset
 from coperceive.evaluation.scoring import config_sha256, resolve_scoring
 from coperceive.hpc.scheduler import JobState, SchedulerError, SlurmAdapter
+from coperceive.models import overrides as config_overrides
 from coperceive.models.batch import RunOptions, utc_now
 from coperceive.models.commands import (
     PlannedJob,
+    config_diff,
     plan_slurm,
     prepare_run,
     print_planned,
     run_arguments,
 )
 from coperceive.models.slurm import SLURM_DIR, job_spec_path, submit, validate_run_id
-from coperceive.models.spec import Manifest, check_options, manifest_sha256, select_model
+from coperceive.models.spec import (
+    CONFIG_OVERRIDES,
+    Manifest,
+    check_options,
+    manifest_sha256,
+    select_model,
+)
 from coperceive.repro.capsule import experiment_id, scene_ids_sha256
 from coperceive.repro.experiment import Experiment, RunRecord
 from coperceive.repro.schema import ReproError, fits, validate_card, validate_experiment
@@ -107,9 +115,11 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         "plan",
         help="Write and print the job script of an experiment; submit nothing.",
         description=(
-            "Checks the experiment file and the bound paths, prints the equivalent 'model "
-            "run' command line, then writes and prints exactly the job script and job spec "
-            "that command writes. Nothing is submitted."
+            "Checks the experiment file and the bound paths, has the model's plugin check "
+            "the experiment's config overrides against the checkpoint's own config and "
+            "prints the diff, prints the equivalent 'model run' command line, then writes "
+            "and prints exactly the job script and job spec that command writes. Nothing is "
+            "submitted."
         ),
     )
     _plan_arguments(plan)
@@ -189,7 +199,10 @@ def _plan_arguments(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="K=V",
-        help="A model option that names no path, as model run --option.",
+        help=(
+            "A model option that names no path, as model run --option. Config overrides "
+            "come from the experiment file's config.overrides, not from this option."
+        ),
     )
     parser.add_argument("--slurm-partition", default=None, help="As model run --slurm-partition.")
     parser.add_argument(
@@ -373,9 +386,18 @@ def model_run_argv(
         if (match := _OPTION.fullmatch(name)) is not None:
             given.append(match.group(1))
             argv.append(f"--option={match.group(1)}={path}")
+    if CONFIG_OVERRIDES in given:
+        raise ExperimentError(
+            f"The {CONFIG_OVERRIDES} option of an experiment's job comes from the experiment "
+            "file's config.overrides, so that the experiment says what ran. Write the "
+            "overrides there and leave out this option."
+        )
     twice = sorted({name for name in given if given.count(name) > 1})
     if twice:
         raise ExperimentError(f"Option {twice[0]} is given twice; give each option once.")
+    text = overrides_text(experiment)
+    if text:
+        argv.append(f"--option={CONFIG_OVERRIDES}={text}")
     argv.append("--evaluate")
     if experiment.eval.protocol is not None:
         argv.append(f"--protocol={experiment.eval.protocol}")
@@ -399,9 +421,24 @@ def model_run_argv(
     return argv
 
 
+def overrides_text(experiment: Experiment) -> str:
+    """The experiment's ``config.overrides`` as the one option value the job carries
+    (canonical JSON sorted by path; empty for none). The format's problems are refused."""
+    items = [
+        config_overrides.Override(item.path, item.value) for item in experiment.config.overrides
+    ]
+    try:
+        text = config_overrides.canonical(items)
+        config_overrides.parse(text)
+    except config_overrides.OverridesError as exc:
+        raise ExperimentError(f"config.overrides: {exc}") from None
+    return text
+
+
 def _check_supported(experiment: Experiment) -> None:
-    """What a ``model run`` job cannot honour is refused, never dropped: config overrides, an
-    evaluation preset that this coperceive does not have or whose rules have changed."""
+    """What a ``model run`` job cannot honour is refused, never dropped: an evaluation preset
+    that this coperceive does not have or whose rules have changed. Config overrides are
+    refused by ``check_bound`` for a model that takes none."""
     preset = experiment.eval.preset
     if preset is not None:
         try:
@@ -419,12 +456,6 @@ def _check_supported(experiment: Experiment) -> None:
                 "for. Plan it with the coperceive it was written with, or write the "
                 "experiment again with this preset."
             )
-    if experiment.config.overrides:
-        raise ExperimentError(
-            "The experiment overrides values of the model's config, which a model run job of "
-            "this coperceive cannot apply. Set config.overrides to [] to run the "
-            "checkpoint's own config."
-        )
     ids = experiment.split.scene_ids
     if ids is not None and not ids:
         raise ExperimentError("split.scene_ids is an empty list; list the scenes, or use null.")
@@ -450,6 +481,13 @@ def check_bound(
             f"The bound manifest is plugin {manifest.name}, the experiment names {model.plugin}."
         )
     spec = select_model(manifest, model.key)
+    if experiment.config.overrides and CONFIG_OVERRIDES not in spec.options:
+        raise ExperimentError(
+            f"The experiment overrides values of the model's config, but model {model.key} "
+            f"of plugin {manifest.name} takes no config overrides (its manifest declares no "
+            f"{CONFIG_OVERRIDES} option). Set config.overrides to [] to run the checkpoint's "
+            "own config."
+        )
     if model.plugin_version is not None and model.plugin_version != manifest.version:
         notes.append(
             f"the experiment names plugin version {model.plugin_version}, the manifest is "
@@ -503,10 +541,10 @@ def check_bound(
             "checkpoint.sha256 is not checked: a run records its checkpoint's md5, which "
             "fetch compares with checkpoint.md5"
         )
-    if experiment.config.base_sha256 is not None:
+    if experiment.config.base_sha256 is not None and CONFIG_OVERRIDES not in spec.options:
         notes.append(
-            "config.base_sha256 is not checked when a job is planned: the job runs the "
-            "checkpoint's own config"
+            "config.base_sha256 is not checked when a job is planned: this model's plugin "
+            "cannot read the checkpoint's own config"
         )
     if model.code is not None:
         notes.append(
@@ -582,13 +620,41 @@ def _planned(
     run_args = run_arguments(argv)
     manifest, options = prepare_run(run_args)
     notes = check_bound(experiment, manifest, options, bindings["scenes"])
+    diff = _checked_config(experiment, manifest, options)
     print(f"experiment {experiment.id}")
     for note in notes:
         print(f"note: {note}")
+    if diff is not None:
+        print("\n".join(config_overrides.diff_lines(diff)))
     print("same job as: coperceive model run " + shlex.join(argv))
     job = plan_slurm(run_args, manifest, options)
     print_planned(job)
     return experiment, job, manifest, run_id
+
+
+def _checked_config(
+    experiment: Experiment, manifest: Manifest, options: RunOptions
+) -> config_overrides.Diff | None:
+    """The plugin's check of the experiment's overrides against the checkpoint's own config,
+    before anything is written, and of ``config.base_sha256`` when the experiment names one.
+    None for a model whose plugin cannot read its config, or nothing to check."""
+    spec = select_model(manifest, experiment.model.key)
+    wanted = experiment.config.base_sha256
+    if CONFIG_OVERRIDES not in spec.options or (not experiment.config.overrides and not wanted):
+        return None
+    try:
+        diff = config_diff(
+            manifest, spec, check_options(spec, options.options), options.plugin_python
+        )
+    except config_overrides.OverridesError as exc:
+        raise ExperimentError(str(exc)) from None
+    if wanted is not None and diff.base_sha256 != wanted:
+        raise ExperimentError(
+            f"The checkpoint's own config has sha256 {diff.base_sha256}, the experiment names "
+            f"config.base_sha256 {wanted}: its overrides were written for another config. "
+            "Bind the checkpoint the experiment was written for."
+        )
+    return diff
 
 
 def _plan_only(args: argparse.Namespace) -> None:

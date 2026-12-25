@@ -41,6 +41,7 @@ from coperceive.models.slurm import (
     validate_scratch_template,
 )
 from coperceive.models.spec import (
+    CONFIG_OVERRIDES,
     TRAIN_NEEDS,
     Manifest,
     ModelSpec,
@@ -169,7 +170,14 @@ def check_request(manifest: Manifest, spec: ModelSpec, request: TrainRequest) ->
         if match.group(1) in seen:
             raise TrainError(f"--override names {match.group(1)} twice; give each key once.")
         seen.add(match.group(1))
-    check_options(spec, request.options or {})
+    options = check_options(spec, request.options or {})
+    if options.get(CONFIG_OVERRIDES):
+        raise TrainError(
+            f"--option {CONFIG_OVERRIDES} changes a checkpoint's config for an evaluation run; "
+            "training does not apply it. Change a training value with --override "
+            "SECTION.KEY=VALUE (for example train_params.batch_size=2), or in your config "
+            "file, and leave out this option. No job was started or written."
+        )
     named = checkpoint_pattern(train.checkpoints)
     if resume is not None and (not resume.is_file() or named.fullmatch(resume.name) is None):
         raise TrainError(

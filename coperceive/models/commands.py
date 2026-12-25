@@ -13,6 +13,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import traceback
 from collections.abc import Callable, Generator, Mapping, Sequence
 from pathlib import Path
@@ -25,12 +26,14 @@ from coperceive.evaluation.commands import EVAL_USER_ERRORS, print_preset, print
 from coperceive.evaluation.config import ConfigError
 from coperceive.evaluation.predictions import PredictionError
 from coperceive.evaluation.scoring import resolve_scoring, score_run
+from coperceive.models import overrides as config_overrides
 from coperceive.models.batch import (
     EXIT_EVAL,
     EXIT_OK,
     BatchError,
     BatchReport,
     RunOptions,
+    resolve_checkpoint_option,
     run_batch,
     utc_now,
 )
@@ -40,6 +43,7 @@ from coperceive.models.check import check_plugin, render_check
 from coperceive.models.codebase import CLONE_SECONDS, CodeError, plan_clone
 from coperceive.models.faults import FaultRefused, check_fault_target
 from coperceive.models.inputs import InputError
+from coperceive.models.overrides import Diff, OverridesError
 from coperceive.models.registry import (
     PluginInfo,
     RegistryError,
@@ -47,7 +51,12 @@ from coperceive.models.registry import (
     manifest_path,
     resolve_manifest,
 )
-from coperceive.models.runner import PLUGIN_PYTHON_FLAG, check_plugin_python, plugin_interpreter
+from coperceive.models.runner import (
+    PLUGIN_PYTHON_FLAG,
+    check_plugin_python,
+    child_environment,
+    plugin_interpreter,
+)
 from coperceive.models.slurm import (
     PlanFiles,
     SlurmError,
@@ -61,10 +70,13 @@ from coperceive.models.slurm import (
     write_plan_files,
 )
 from coperceive.models.spec import (
+    CONFIG_OVERRIDES,
     Manifest,
     ModelSpec,
     ModelSpecError,
+    check_options,
     load_manifest,
+    render_argv,
     select_model,
 )
 from coperceive.models.train import (
@@ -105,6 +117,7 @@ _USER_ERRORS = (
     TrainError,
     PathError,
     CodeError,
+    OverridesError,
     OSError,
 )
 
@@ -163,6 +176,30 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     check.add_argument("--option", action="append", default=[], metavar="K=V")
     _add_plugin_python(check)
     check.set_defaults(func=check_command)
+
+    overrides = commands.add_parser(
+        "overrides",
+        help="Check config overrides against a checkpoint's own config; print the diff.",
+        description=(
+            "Asks the plugin to read the checkpoint's own config (no model is built and no "
+            "weights are read) and to check the overrides in --option config_overrides=JSON: "
+            "each key must exist there, the value must be of the base value's kind, and "
+            "keys that name code are refused. Prints each value of the base config beside "
+            "its override. 'experiment plan' and 'experiment submit' run the same check."
+        ),
+    )
+    _plugin_arguments(overrides)
+    overrides.add_argument("--model", default=None, help="The model key, as for model run.")
+    overrides.add_argument(
+        "--option",
+        action="append",
+        default=[],
+        metavar="K=V",
+        help="The model's options as for model run: its checkpoint and config_overrides.",
+    )
+    overrides.add_argument("--json", action="store_true", help="Print the diff as JSON.")
+    _add_plugin_python(overrides)
+    overrides.set_defaults(func=overrides_command)
 
     run = commands.add_parser("run", help="Run a model over scenes; write a predictions run.")
     _plugin_arguments(run)
@@ -724,6 +761,67 @@ def _check(args: argparse.Namespace) -> None:
         raise SystemExit(1)
 
 
+def overrides_command(args: argparse.Namespace) -> None:
+    _guarded(_overrides, args)
+
+
+def _overrides(args: argparse.Namespace) -> None:
+    manifest = _manifest(args)
+    spec = select_model(manifest, args.model)
+    effective = check_options(spec, _options(list(args.option)))
+    diff = config_diff(manifest, spec, effective, _plugin_python(args))
+    if args.json:
+        print(json.dumps(config_overrides.diff_json(diff), indent=2, sort_keys=True))
+    else:
+        print("\n".join(config_overrides.diff_lines(diff)))
+
+
+def config_diff(
+    manifest: Manifest,
+    spec: ModelSpec,
+    effective: Mapping[str, object],
+    plugin_python: Path | None,
+) -> Diff:
+    """The plugin's check of ``effective``'s config overrides against the checkpoint's own
+    config (spec §Config overrides), run once on this machine; refused overrides, or a
+    model that takes none, are an ``OverridesError``. The checkpoint path is made absolute
+    first, as ``model run`` does, because the check runs in a temporary directory."""
+    if CONFIG_OVERRIDES not in spec.options:
+        raise OverridesError(
+            f"Model {spec.key} of plugin {manifest.name} takes no config overrides: its "
+            f"manifest declares no {CONFIG_OVERRIDES} option."
+        )
+    if manifest.source is None:
+        raise OverridesError(
+            f"The manifest of plugin {manifest.name} was not read from a file, so its plugin "
+            "folder is unknown and the overrides cannot be checked. Pass the plugin by name "
+            "or with --manifest FILE."
+        )
+    options = dict(effective)
+    resolve_checkpoint_option(spec, options)
+    overrides = config_overrides.parse(str(options.get(CONFIG_OVERRIDES) or ""))
+    plugin_dir = manifest.source.parent
+    python, _source = plugin_interpreter(
+        manifest.environment, plugin_dir=plugin_dir, override=plugin_python
+    )
+    with tempfile.TemporaryDirectory(prefix="coperceive-overrides-") as work:
+        argv = render_argv(
+            manifest,
+            CONFIG_OVERRIDES,
+            python=python,
+            plugin_dir=plugin_dir,
+            work_dir=Path(work),
+            model=spec.key,
+            options=options,
+        )
+        env = child_environment(
+            manifest, plugin_dir=plugin_dir, work_dir=Path(work), parent=os.environ
+        )
+        return config_overrides.run_check(
+            argv, env=env, cwd=work, options=options, overrides=overrides
+        )
+
+
 def run_command(args: argparse.Namespace) -> None:
     _guarded(_run, args)
 
@@ -1234,6 +1332,7 @@ def environment_for_run(parent: Mapping[str, str] | None = None) -> dict[str, st
 __all__ = [
     "PlannedJob",
     "add_parser",
+    "config_diff",
     "plan_slurm",
     "prepare_run",
     "print_planned",
