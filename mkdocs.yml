@@ -89,6 +89,7 @@ nav:
       - Annotation patches: guides/annotation-patches.md
       - Compare datasets: guides/compare-datasets.md
       - What agents send: guides/what-agents-send.md
+      - Submit to the leaderboard: guides/leaderboard.md
       - Longer notes:
           - Viewer: viewer.md
           - Validate: validate.md

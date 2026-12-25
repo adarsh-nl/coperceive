@@ -1,4 +1,5 @@
 import { evalProtocolConfigLabel } from "../desktop/runPlan";
+import { isPresetRef, type PresetRef } from "./presetWarning";
 import type { Pose } from "./types";
 import { isPose } from "./types";
 
@@ -68,6 +69,11 @@ export type RunInfo = {
   run: RunMeta;
   evaluated: boolean;
   config: EvalConfig | null;
+  /**
+   * The evaluation preset this scene's `metrics.json` records beside its config, or null
+   * (scored without one, before presets existed, or not evaluated). Absent from an older server.
+   */
+  preset?: PresetRef | null;
   outputs: RunOutput[];
 };
 
@@ -260,6 +266,7 @@ function isRunInfo(value: unknown): value is RunInfo {
     isRunMeta(value.run) &&
     typeof value.evaluated === "boolean" &&
     (value.config === null || isEvalConfig(value.config)) &&
+    (value.preset === undefined || value.preset === null || isPresetRef(value.preset)) &&
     Array.isArray(value.outputs) &&
     value.outputs.every(isRunOutput)
   );
@@ -387,6 +394,9 @@ export type EvalSummary = {
   /** The protocol label `eval report` prints for run A and, in compare mode, run B. */
   protocol: string;
   compareProtocol: string | null;
+  /** The evaluation preset id of run A and, in compare mode, run B; null when none is recorded. */
+  preset: string | null;
+  comparePreset: string | null;
 };
 
 function numberOrNull(value: number | null | undefined): number | null {
@@ -432,6 +442,8 @@ export function summarizeOutput(
     b: compare && other ? figuresFor(compare, other) : null,
     protocol: evalProtocolConfigLabel(run.config),
     compareProtocol: compare && other ? evalProtocolConfigLabel(compare.config) : null,
+    preset: run.preset?.id ?? null,
+    comparePreset: compare && other ? (compare.preset?.id ?? null) : null,
   };
 }
 

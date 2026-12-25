@@ -2,12 +2,19 @@ import { copyFileSync, writeFileSync } from "node:fs";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { slimRelease } from "./src/download/assets.ts";
+import { leaderboardPage } from "./vite-leaderboard.ts";
 
+/**
+ * GitHub Pages files: dist/404.html (a copy of the landing page) and dist/.nojekyll. Written in
+ * `writeBundle`, which runs only after this build wrote dist/. In `closeBundle` they also ran
+ * after a failed build, where Vite closes the bundle without the error, and the failed copy of
+ * a dist/index.html that was never written replaced the build's own error.
+ */
 function pagesExtras(): Plugin {
   return {
     name: "pages-extras",
     apply: "build",
-    closeBundle() {
+    writeBundle() {
       copyFileSync("dist/index.html", "dist/404.html");
       writeFileSync("dist/.nojekyll", "");
     },
@@ -33,7 +40,7 @@ async function embeddedRelease(): Promise<string> {
 export default defineConfig(async () => ({
   base: "/coperceive/",
   define: { __COPERCEIVE_RELEASE__: await embeddedRelease() },
-  plugins: [react(), pagesExtras()],
+  plugins: [react(), pagesExtras(), leaderboardPage()],
   server: { port: 5173, host: true },
   preview: { host: true, port: 4173 },
   build: {

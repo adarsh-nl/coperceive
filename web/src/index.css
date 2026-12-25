@@ -3451,6 +3451,9 @@ main > .tab-panel:not([hidden]) {
 .viewer .view-pill button { white-space: nowrap; }
 .viewer .empty-pill { top: 56px; left: 12px; border-radius: 7px; }
 .viewer .side-card p.muted { font-size: 11.5px; margin: 8px 0 0; }
+/* The compare warning for two evaluation presets: text that starts with "warning:", so the
+   colour is never the only signal. */
+.viewer .pred-warning { font-size: 11.5px; margin: 8px 0 0; padding: 4px 0 4px 8px; border-left: 3px solid var(--eval-fp); color: var(--text); overflow-wrap: anywhere; }
 
 /* Crash notice and diagnostics: calm, non-blocking, review-before-share. */
 /* Above whichever screen the main window shows (Library/HPC shell or viewer),

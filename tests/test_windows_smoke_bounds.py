@@ -478,3 +478,24 @@ def test_the_evidence_still_leaves_through_the_two_upload_steps() -> None:
     assert "\n} catch {\n    Add-WatchdogText " in dump
     assert watchdog.count("$target.Kill()") == 1
     assert "if ($childId -eq $PID -or $inTree.Contains($childId)) { continue }" in watchdog
+
+
+def test_windows_foreground_helper_is_compiled_before_timed_collection() -> None:
+    """W1: [SmokeWindows] is compiled once outside the timed 15 s collector and loaded via -Path."""
+    helpers = HELPERS.read_text(encoding="utf-8")
+    watchdog = WATCHDOG.read_text(encoding="utf-8")
+    selftest = SELFTEST.read_text(encoding="utf-8")
+
+    assert "function Initialize-SmokeWindowsHelper {" in helpers
+    assert "-OutputAssembly $tmpPath" in helpers
+    assert "'Add-Type -Path ' + (ConvertTo-SmokeLiteral $assemblyPath)" in helpers
+
+    # Watchdog precompiles before entering its wait loop and before $dumpDeadline starts.
+    init_idx = watchdog.index("$windowsHelperAssembly = Initialize-SmokeWindowsHelper")
+    dump_idx = watchdog.index("$dumpDeadline = [DateTime]::UtcNow.AddSeconds($DumpSeconds)")
+    assert init_idx < dump_idx
+    assert '-Kind "Windows" -HelperAssemblyPath $windowsHelperAssembly' in watchdog
+
+    # Self-test measures compile vs precompiled load and enforces Add-Type -Path.
+    assert "SMOKE_WINDOWS_HELPER_TIMING:" in selftest
+    assert "Add-Type -Path " in selftest

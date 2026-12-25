@@ -27,7 +27,7 @@ import struct
 import threading
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, NoReturn, cast
 
@@ -37,11 +37,12 @@ from coperceive.adapters.generic import GenericAdapter
 from coperceive.adapters.ingest import ingest
 from coperceive.adapters.naming import display_names
 from coperceive.app.server import create_app
-from coperceive.cli import main as cli_main
+from coperceive.cli import main
 from coperceive.diagnostics import shared_objects
 from coperceive.evaluation.config import DEFAULT_CONFIG
 from coperceive.evaluation.evaluate import evaluate_run
 from coperceive.evaluation.predictions import write_run
+from coperceive.evaluation.presets import get_preset
 from coperceive.hdmap.opendrive import parse_opendrive
 from coperceive.hdmap.store import write_map
 from coperceive.model import (
@@ -2407,6 +2408,155 @@ def test_a_noise_free_run_of_a_noisy_checkpoint_says_so(
         page.close()
 
 
+PRESET_A = "preset-a"
+PRESET_B = "preset-b"
+LEGACY_PLAIN = "legacy-plain"
+GRIFFIN_IOU = "griffin-25m-acceptance-iou-v1"
+GRIFFIN_IOU_MAPPED = "griffin-25m-acceptance-iou-mapped-v1"
+
+
+@dataclass(frozen=True)
+class _PresetViewer:
+    url: str
+    # The ``warning:`` line ``coperceive eval compare`` printed for PRESET_A and each run.
+    warnings: dict[str, str]
+
+
+def _eval_compare_warning(scenes: Path, predictions: Path, a_id: str, b_id: str) -> str:
+    """The one ``warning:`` line ``coperceive eval compare`` prints for two runs."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        main(
+            [
+                "eval",
+                "compare",
+                a_id,
+                b_id,
+                "--root",
+                str(scenes),
+                "--predictions",
+                str(predictions),
+            ]
+        )
+    lines = [line for line in out.getvalue().splitlines() if line.startswith("warning: ")]
+    assert len(lines) == 1, out.getvalue()
+    return lines[0]
+
+
+@pytest.fixture
+def preset_viewer(tmp_path: Path) -> Iterator[_PresetViewer]:
+    """The usual roots plus three runs of the same boxes that ``eval compare`` accepts as a
+    pair (one threshold list, the legacy protocol label): two scored under the two Griffin
+    IoU presets and one scored under the legacy rules without a preset. ``synthetic`` is
+    scored under the default protocol, so the viewer does not offer it beside them. Its own
+    server, as for the noise test."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    scenes, maps, predictions = _write_roots(tmp_path)
+    meta, boxes = synthetic_predictions(_full_scene())
+    rows = tuple(replace(b, scene_id=SCENE_FULL) for b in boxes)
+    legacy = replace(DEFAULT_CONFIG, ranking_scope="pooled", gt_scope="ego_only")
+    for run_id, preset_id in (
+        (PRESET_A, GRIFFIN_IOU),
+        (PRESET_B, GRIFFIN_IOU_MAPPED),
+        (LEGACY_PLAIN, None),
+    ):
+        preset = None if preset_id is None else get_preset(preset_id)
+        write_run(predictions, run_id, replace(meta, run_id=run_id), rows)
+        report = evaluate_run(
+            scenes,
+            predictions,
+            run_id,
+            legacy if preset is None else preset.config,
+            created_utc="2026-10-17T00:00:00Z",
+            preset=None if preset is None else preset.reference,
+            record_preset=preset is not None,
+        )
+        assert report.evaluated == (SCENE_FULL,), report
+    warnings = {
+        other: _eval_compare_warning(scenes, predictions, PRESET_A, other)
+        for other in (PRESET_B, LEGACY_PLAIN)
+    }
+    app = create_app(root=scenes, token=None, maps=maps, predictions=predictions, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-preset-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield _PresetViewer(f"http://127.0.0.1:{port}", warnings)
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def test_the_compare_menu_warns_when_the_evaluation_presets_differ(
+    browser: Browser, preset_viewer: _PresetViewer
+) -> None:
+    """A run scored under an evaluation preset names it in the Predictions block and beside
+    the protocol in the scores panel. Comparing it with a run scored under another preset,
+    or under none, keeps both runs and their numbers and shows the line ``eval compare``
+    printed for the same pair (both pairs are ones it accepts); a run compared with nothing,
+    or a run without a preset, shows no preset line and no warning."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, preset_viewer.url)
+    try:
+        session.open()
+        block = page.locator("details", has=page.locator("summary", has_text="Predictions"))
+        run = page.locator("#prediction-run")
+        session.wait_for(lambda: run.count() == 1, "the run menu")
+        run.click()
+        page.get_by_role("option", name=PRESET_A, exact=True).click()
+        session.wait_for(lambda: run.inner_text().strip() == PRESET_A, "the preset run chosen")
+        line = block.locator(".pred-preset")
+        session.wait_for(lambda: line.count() == 1, "the preset line")
+        assert line.inner_text().strip() == f"evaluation preset: {GRIFFIN_IOU}"
+        warning = block.locator(".pred-warning")
+        assert warning.count() == 0, "no warning before a run is compared"
+
+        compare = page.locator("#prediction-compare")
+        compare.click()
+        options = page.locator("[role=option]")
+        session.wait_for(lambda: options.count() == 3, "None and the two runs of its protocol")
+        page.get_by_role("option", name=f"B: {LEGACY_PLAIN}", exact=True).click()
+        session.wait_for(lambda: warning.count() == 1, "the warning for a run without a preset")
+        assert warning.inner_text().strip() == preset_viewer.warnings[LEGACY_PLAIN]
+        assert "no evaluation preset" in preset_viewer.warnings[LEGACY_PLAIN]
+        assert warning.get_attribute("role") == "status"
+        panel = page.locator(".eval-preset").first
+        session.wait_for(lambda: page.locator(".eval-preset").count() >= 1, "the panel's line")
+        assert panel.inner_text().strip() == f"evaluation preset: {GRIFFIN_IOU} · B: none"
+        # A warning, not a refusal: run B's numbers are beside run A's.
+        session.wait_for(lambda: page.locator(".eval-grid .delta").count() > 0, "the B deltas")
+
+        compare.click()
+        page.get_by_role("option", name=f"B: {PRESET_B}", exact=True).click()
+        expected = preset_viewer.warnings[PRESET_B]
+        assert GRIFFIN_IOU_MAPPED in expected
+        session.wait_for(lambda: warning.inner_text().strip() == expected, "the two-preset warning")
+        session.wait_for(
+            lambda: (
+                panel.inner_text().strip()
+                == f"evaluation preset: {GRIFFIN_IOU} · B: {GRIFFIN_IOU_MAPPED}"
+            ),
+            "both presets beside the protocol",
+        )
+
+        compare.click()
+        page.get_by_role("option", name="None", exact=True).click()
+        session.wait_for(lambda: warning.count() == 0, "no warning without a compared run")
+        run.click()
+        page.get_by_role("option", name="synthetic", exact=True).click()
+        session.wait_for(lambda: run.inner_text().strip() == "synthetic", "the plain run")
+        session.wait_for(lambda: line.count() == 0, "no preset line for a run without one")
+        assert page.locator(".eval-preset").count() == 0
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
 def _pose_chart_x(session: _Session, name: str, sample: int, samples: int) -> tuple[float, float]:
     """The viewport point on a "Pose over time" chart that stands for one sample (the time
     axis runs from the first sample to the last across the plot's width)."""
@@ -4304,7 +4454,7 @@ def checked_scene(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Checked
     printed = io.StringIO()
     outputs = ["--json", str(base / "report.json"), "--markdown", str(base / "report.md")]
     with contextlib.redirect_stdout(printed):
-        cli_main(["validate", str(folder), "--progress-json", *outputs])
+        main(["validate", str(folder), "--progress-json", *outputs])
     lines = [json.loads(line) for line in printed.getvalue().splitlines()]
     assert lines[-1]["event"] == "result", lines[-1]
     app = create_app(root=scenes, token=None, static=bundle)

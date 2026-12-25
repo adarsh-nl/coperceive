@@ -364,6 +364,8 @@ With `--predictions` and `--run-id`, the embedded scores are compared with each 
 
 Why 1e-9: these values are a deterministic function of the match files. The pooled walk visits the records in one documented order and the class mean adds with `math.fsum`, and a JSON number reads back as the float that was written, so the same files and the same coperceive give the same value exactly. On one GPU model, two runs of the same job wrote byte-identical box files (measured on one model and one GPU type; other GPU types are not measured). The tolerance only leaves room for another release of the scoring code that adds the same numbers in another order, which moves a value in its 16th digit. A real change of a match file moves an AP far more, and the report prints three decimals.
 
+`coperceive repro leaderboard prepare|check|build` writes and checks the leaderboard form of a capsule: `job` `null`, no scheduler request, module, path or job number, no pipeline arguments and no pipeline report, and no scene names (`scene_count` and `scene_ids_sha256` stay). The rules are in [Submit to the leaderboard](../guides/leaderboard.md).
+
 `--time-limit`, `--gpus`, and `--memory` record scheduler resources the caller already knows (for example the time limit in Run history). They are plain strings. They are not read from the environment.
 
 ## Run history
