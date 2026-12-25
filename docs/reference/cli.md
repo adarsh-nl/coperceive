@@ -836,11 +836,12 @@ usage: coperceive model run [-h] [--manifest MANIFEST] --scenes SCENES --out OUT
        RAW_ROOT] [--media-root MEDIA_ROOT] [--artifacts ARTIFACTS] [--no-auto-dependencies]
        [--option K=V] [--protocol {default,legacy}] [--evaluate] [--eval-config PATH] [--eval-preset
        ID] [--plugin-python PATH] [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT]
-       [--no-cache] [--hash-inputs] [--work WORK] [--force] [--perturb PERTURB] [--capture-features]
-       [--capture-max-bytes BYTES] [--staging-seconds STAGING_SECONDS] [--slurm] [--submit]
-       [--slurm-python SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES]
-       [--slurm-constraint SLURM_CONSTRAINT] [--slurm-logs SLURM_LOGS] [--slurm-results
-       SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] [plugin]
+       [--no-cache] [--hash-inputs] [--work WORK] [--force] [--perturb PERTURB] [--repair NAME]
+       [--repair-option K=V] [--capture-features] [--capture-max-bytes BYTES] [--staging-seconds
+       STAGING_SECONDS] [--slurm] [--submit] [--slurm-python SLURM_PYTHON] [--slurm-partition
+       SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint SLURM_CONSTRAINT]
+       [--slurm-logs SLURM_LOGS] [--slurm-results SLURM_RESULTS] [--slurm-scratch-template
+       SLURM_SCRATCH_TEMPLATE] [plugin]
 
 positional arguments:
   plugin                Plugin name (entry point).
@@ -891,6 +892,12 @@ options:
                         or one JSON object (needed for per-agent faults; see the Perturbations
                         page of the docs). Refused for a model whose manifest says that it reads
                         nothing from the frames.
+  --repair NAME  Correct the faulted poses with a repair method before the model sees them;
+                        a run without a fault spec refuses it. Built in: bev-grid-search
+                        (Coperceive's own LiDAR grid search). A method from an installed package
+                        runs inside coperceive: name only one you trust. Diagnostics go to
+                        perturbed/<scene>/repair.json in the run.
+  --repair-option K=V  An option of the repair method; repeatable. Needs --repair.
   --capture-features  Also save feature maps: per frame, one reduced bird's-eye-view map per
                         agent before fusion and one of the fused features, under
                         <run>/<scene>/features/. Off by default; only for a plugin and model that
@@ -1622,11 +1629,11 @@ usage: coperceive robustness sweep [-h] [--manifest MANIFEST] [--model MODEL] --
        [--scene-ids SCENE_IDS] --out OUT [--run-id RUN_ID] [--agents AGENTS] [--source SOURCE]
        [--raw-root RAW_ROOT] [--media-root MEDIA_ROOT] [--option K=V] [--plugin-python PATH]
        [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT] [--no-cache] [--hash-inputs]
-       [--work WORK] [--force] [--config [NAME=]FILE] [--preset ID] [--max-cells MAX_CELLS]
-       [--slurm] [--slurm-array] [--slurm-array-limit N] [--submit] [--slurm-python SLURM_PYTHON]
-       [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint
-       SLURM_CONSTRAINT] [--slurm-logs SLURM_LOGS] [--slurm-results SLURM_RESULTS]
-       [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition [plugin]
+       [--work WORK] [--force] [--config [NAME=]FILE] [--preset ID] [--repair NAME] [--repair-option
+       K=V] [--max-cells MAX_CELLS] [--slurm] [--slurm-array] [--slurm-array-limit N] [--submit]
+       [--slurm-python SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES]
+       [--slurm-constraint SLURM_CONSTRAINT] [--slurm-logs SLURM_LOGS] [--slurm-results
+       SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition [plugin]
 
 positional arguments:
   definition            Sweep definition: a YAML or JSON file path, or the YAML itself when it is
@@ -1663,6 +1670,12 @@ options:
                         and record its id and hash in sweep.json. `coperceive eval presets list`
                         prints the ids. Not together with --config: a preset locks every key of
                         the config.
+  --repair NAME  Correct the faulted poses with a repair method before the model sees them;
+                        a run without a fault spec refuses it. Built in: bev-grid-search
+                        (Coperceive's own LiDAR grid search). A method from an installed package
+                        runs inside coperceive: name only one you trust. Diagnostics go to
+                        perturbed/<scene>/repair.json in the run.
+  --repair-option K=V  An option of the repair method; repeatable. Needs --repair.
   --max-cells MAX_CELLS
                         Refuse a sweep with more runs than this; default 64.
   --slurm  Emit one sbatch per cell under <out>/.slurm/ and print each path; run
@@ -2149,10 +2162,10 @@ options:
 
 ```text
 usage: coperceive dataset [-h]
-       {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,download} ...
+       {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,app,download} ...
 
 positional arguments:
-  {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,download}
+  {catalog,dry-run,prepare,status,previews,stream,detect,index,stats,diff,app,download}
     catalog             Print dataset catalog as JSON.
     dry-run             Dry run dataset preset download.
     prepare             Prepare selected scenes into the cluster cache (CPU-only).
@@ -2164,6 +2177,8 @@ positional arguments:
     index               List every scene of a raw cluster dataset (metadata only).
     stats               Write the statistics of a folder of prepared scenes as JSON.
     diff                Compare statistics documents: tables and bin-by-bin differences.
+    app                 Print one answer for the dataset report of the app's Library as JSON (for
+                        the desktop app). To compare yourself, use `dataset diff`.
     download            Download and convert dataset preset.
 
 options:
@@ -2324,6 +2339,26 @@ options:
   -h, --help  show this help message and exit
   --html FILE  Write the HTML report to FILE.
   --json FILE  Write the comparison as JSON to FILE.
+```
+
+## `coperceive dataset app`
+
+```text
+usage: coperceive dataset app [-h] [--folder FOLDER] ROOT REQUEST
+
+list: the statistics documents of ROOT and of each folder directly in it, with their labels and
+totals, or what is wrong with them. report: the HTML report of the documents of the --folder names
+given, in that order (the first is the reference): the page `dataset diff --html` writes for them,
+or the reason there is none. Reads only the documents; writes nothing.
+
+positional arguments:
+  ROOT             The library folder.
+  REQUEST          list or report.
+
+options:
+  -h, --help  show this help message and exit
+  --folder FOLDER  A folder directly in ROOT that holds a statistics document, or . for ROOT
+                   itself, as `list` names it. Give it once per document of a report.
 ```
 
 ## `coperceive dataset download`

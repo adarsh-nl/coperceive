@@ -577,6 +577,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dataset-stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dataset Stats List
+         * @description The statistics documents of the served folder and of each folder directly in it:
+         *     what ``coperceive dataset app ROOT list`` prints. Changes nothing.
+         */
+        get: operations["dataset_stats_list_api_dataset_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dataset-stats/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dataset Stats Report
+         * @description The report of the chosen documents, or why there is none: what ``coperceive
+         *     dataset app ROOT report --folder=...`` prints. Reads the documents only.
+         */
+        post: operations["dataset_stats_report_api_dataset_stats_report_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/files": {
         parameters: {
             query?: never;
@@ -1087,6 +1129,64 @@ export interface components {
             measure: components["schemas"]["ContributionMeasure"];
             /** Agents */
             agents: components["schemas"]["ContributionAgent"][];
+        };
+        /**
+         * DatasetReport
+         * @description ``html`` is the page ``coperceive dataset diff --html`` writes for these documents, or
+         *     null with ``error``: why there is no report and what to do.
+         */
+        DatasetReport: {
+            /** Folders */
+            folders: string[];
+            /** Labels */
+            labels: string[];
+            /** Differing */
+            differing: string[];
+            /** Html */
+            html: string | null;
+            /** Error */
+            error: string | null;
+        };
+        /**
+         * DatasetReportRequest
+         * @description The folders of the documents to compare, as the list names them; the first is the
+         *     reference.
+         */
+        DatasetReportRequest: {
+            /** Folders */
+            folders: string[];
+        };
+        /**
+         * DatasetStatsEntry
+         * @description One statistics document. ``folder`` is ``.`` for the served folder itself. A document
+         *     that cannot be used has ``problem`` (what is wrong and what to do) and no label.
+         */
+        DatasetStatsEntry: {
+            /** Folder */
+            folder: string;
+            /** Label */
+            label: string | null;
+            totals: components["schemas"]["DatasetStatsTotals"] | null;
+            /** Unreadable */
+            unreadable: number | null;
+            /** Problem */
+            problem: string | null;
+        };
+        /** DatasetStatsList */
+        DatasetStatsList: {
+            /** Documents */
+            documents: components["schemas"]["DatasetStatsEntry"][];
+        };
+        /** DatasetStatsTotals */
+        DatasetStatsTotals: {
+            /** Scenes */
+            scenes: number;
+            /** Samples */
+            samples: number;
+            /** Agents */
+            agents: number;
+            /** Boxes */
+            boxes: number;
         };
         /**
          * DisagreementEntry
@@ -3058,6 +3158,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SceneQueryTranslation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dataset_stats_list_api_dataset_stats_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetStatsList"];
+                };
+            };
+        };
+    };
+    dataset_stats_report_api_dataset_stats_report_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DatasetReportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetReport"];
                 };
             };
             /** @description Validation Error */

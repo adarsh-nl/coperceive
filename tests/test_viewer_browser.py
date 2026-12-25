@@ -38,6 +38,10 @@ from coperceive.adapters.ingest import ingest
 from coperceive.adapters.naming import display_names
 from coperceive.app.server import create_app
 from coperceive.cli import main
+from coperceive.dataset_stats.compare import compare_stats, load_stats
+from coperceive.dataset_stats.compute import dataset_stats
+from coperceive.dataset_stats.report import render_html
+from coperceive.dataset_stats.spec import SIDECAR, dump_stats, write_text
 from coperceive.diagnostics import shared_objects
 from coperceive.evaluation.config import DEFAULT_CONFIG
 from coperceive.evaluation.evaluate import evaluate_run
@@ -67,6 +71,7 @@ from tests.contribution_fixture import RUNS as CONTRIBUTION_RUNS
 from tests.contribution_fixture import SCENE as SCENE_CONTRIBUTION
 from tests.contribution_fixture import write_set as write_contribution_set
 from tests.cooperative import cooperative_scene
+from tests.dataset_stats_fixture import agreeing_scene, known_scene, write_root
 from tests.disagreement_fixture import disagreement_scene
 from tests.eval_fixture import synthetic_predictions
 from tests.test_hdmap import _straight  # pyright: ignore[reportPrivateUsage]
@@ -5144,6 +5149,145 @@ def test_cancel_stops_a_running_check_and_keeps_nothing(
         assert focused == "Check this scene"
         serious = _serious_axe(page, ".c-scene-check")
         assert serious == [], f"dataset check axe violations in the light theme: {serious}"
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+@pytest.fixture
+def report_viewer_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, Path]]:
+    """A server of its own on a library folder with two dataset folders and their statistics
+    (one label holds markup), and the folder."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    root = tmp_path_factory.mktemp("report")
+    for folder, label, scenes in (
+        ("north", "north set", (known_scene(), agreeing_scene())),
+        ("south", "south <b>set</b>", (known_scene(last_height=2.6),)),
+    ):
+        write_root(root / folder, *scenes)
+        write_text(root / folder / SIDECAR, dump_stats(dataset_stats(root / folder, label=label)))
+    app = create_app(root=root, token=None, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-report-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield f"http://127.0.0.1:{port}", root
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def test_the_library_shows_the_dataset_report_in_a_frame_that_may_run_nothing_and_exports_it(
+    browser: Browser, report_viewer_url: tuple[str, Path]
+) -> None:
+    """Compare datasets in the Library of a served page, by keyboard and in the dark theme:
+    open the section, tick two documents (the first is the reference), show the report, and
+    export it. The frame holds the page `coperceive dataset diff --html` writes, is sandboxed
+    with no permission at all, and the app cannot reach into it."""
+    axe_file = (
+        Path(__file__).resolve().parents[1] / "web" / "node_modules" / "axe-core" / "axe.min.js"
+    )
+    if not axe_file.is_file():
+        _unavailable(f"no axe-core at {axe_file}: run npm ci in web/")
+    url, root = report_viewer_url
+    expected = render_html(compare_stats([load_stats(root / "south"), load_stats(root / "north")]))
+    # The frame's copy: its section links name the frame's own address; nothing else differs.
+    sections = re.findall(r'href="#(s[0-9]+)"', expected)
+    assert sections, "the report links to its sections"
+    framed = expected.replace('href="#', 'href="about:srcdoc#')
+    page = browser.new_page(viewport={"width": 1400, "height": 900}, color_scheme="dark")
+    session = _Session(page, url)
+    section = page.locator(".c-dataset-report")
+    try:
+        page.goto(f"{url}/#/connect", wait_until="networkidle")
+        toggle = section.get_by_role("button", name="Show", exact=True)
+        toggle.wait_for(state="visible", timeout=10000)
+        assert "/api/dataset-stats" not in session.requests, "nothing is asked before it opens"
+        toggle.focus()
+        page.keyboard.press("Enter")
+        documents = section.locator(".c-dataset-doc")
+        documents.nth(1).wait_for(timeout=10000)
+        assert documents.count() == 2
+        assert "south <b>set</b>" in documents.nth(1).inner_text(), "a label is text, not markup"
+        assert section.locator(".c-dataset-doc b").count() == 0
+        boxes = section.locator(".c-dataset-doc input[type=checkbox]")
+        # By keyboard: south first, so it is the reference.
+        boxes.nth(1).focus()
+        page.keyboard.press("Space")
+        focused = cast(
+            dict[str, str],
+            page.evaluate(
+                """() => {
+                    const style = getComputedStyle(document.activeElement);
+                    return {outline: style.outlineStyle, width: style.outlineWidth};
+                }"""
+            ),
+        )
+        assert focused["outline"] != "none" and focused["width"] != "0px", focused
+        boxes.nth(0).focus()
+        page.keyboard.press("Space")
+        assert "Reference" in documents.nth(1).inner_text()
+        assert "Compared, 2 of 2" in documents.nth(0).inner_text()
+        section.get_by_role("button", name="Show report").click()
+        frame = section.locator("iframe.c-dataset-report-frame")
+        frame.wait_for(timeout=10000)
+        assert frame.get_attribute("sandbox") == ""
+        assert frame.get_attribute("src") is None
+        assert frame.get_attribute("srcdoc") == framed
+        inside = page.frame_locator("iframe.c-dataset-report-frame")
+        inside.get_by_role("heading", name="Dataset comparison", level=1).wait_for(timeout=10000)
+        assert inside.locator("b").count() == 0, "markup in a label stays text in the report"
+        assert "south <b>set</b>" in inside.locator("body").inner_text()
+        # An opaque origin of its own: the app's page cannot reach the frame's document.
+        reach = "document.querySelector('.c-dataset-report-frame').contentDocument === null"
+        assert page.evaluate(reach)
+        # A link of "Where they differ most" scrolls the frame to its section and the frame
+        # stays on the report: the deepest section, out of view until the click.
+        content = frame.element_handle().content_frame()
+        assert content is not None and content.url == "about:srcdoc", content
+        last = max(sections, key=lambda anchor: int(anchor[1:]))
+        target = inside.locator(f"h3#{last}")
+
+        def in_view() -> bool:
+            outer, box = frame.bounding_box(), target.bounding_box()
+            assert outer is not None and box is not None
+            return 0 <= box["y"] - outer["y"] < outer["height"]
+
+        assert not in_view(), "the section starts out of view"
+        inside.locator(f'a[href="about:srcdoc#{last}"]').click()
+        deadline = time.monotonic() + 10
+        while not (in_view() and content.url != "about:srcdoc") and time.monotonic() < deadline:
+            page.wait_for_timeout(100)
+        assert in_view(), "the link did not scroll the frame to its section"
+        assert content.url == f"about:srcdoc#{last}", content.url
+        assert inside.get_by_role("heading", name="Dataset comparison", level=1).count() == 1
+        summary = "north set compared with south <b>set</b>, the reference."
+        assert summary in section.locator(".c-dataset-report-summary").inner_text()
+
+        with page.expect_download() as download:
+            section.get_by_role("button", name="Export report…").click()
+        saved = download.value
+        assert saved.suggested_filename == "dataset-comparison.html"
+        assert Path(saved.path()).read_bytes() == expected.encode("utf-8")
+
+        page.evaluate(axe_file.read_text(encoding="utf-8"))
+        results = page.evaluate(
+            """axe.run(document.querySelector('.c-dataset-report'), {
+                iframes: false,
+                runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']}
+            })"""
+        )
+        serious = [
+            item
+            for item in results.get("violations", [])
+            if item.get("impact") in ("serious", "critical")
+        ]
+        assert serious == [], f"dataset report axe violations in the dark theme: {serious}"
         assert session.errors == [], session.errors
     finally:
         page.close()

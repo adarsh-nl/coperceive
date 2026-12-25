@@ -6,6 +6,7 @@ a media root or the raw root, as the image route does. Sweeps are written as lit
 float32 ``x, y, z, intensity`` under ``<work_dir>/inputs/<frame id>/``. A perturbation spec
 changes only what is sent: poses, which sample an agent's data comes from, which sensors
 are left out, and (for a LiDAR calibration fault) the points of the written sweep copy.
+A repair method (``--repair``) may then correct the non-ego poses that are sent.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from coperceive.robustness.apply import (
     decide,
     transform_sweep,
 )
+from coperceive.robustness.repair import ActiveRepair, RepairInput
 from coperceive.robustness.spec import PerturbationSpec
 from coperceive.se3 import SE3
 from coperceive.transform import lookup_pose
@@ -194,6 +196,7 @@ def build_frame(
     perturbation: PerturbationSpec | None = None,
     ego_agent_id: str | None = None,
     report_faults: bool = False,
+    repair: ActiveRepair | None = None,
 ) -> tuple[Frame, tuple[InputFile, ...]]:
     """One ``frame`` message and the files it referenced.
 
@@ -203,26 +206,30 @@ def build_frame(
     per-agent faults drop and applies its LiDAR calibration faults to the written sweeps.
     ``report_faults`` adds the ``faults`` object to a perturbed frame: the spec's version
     and, for every agent whose pose is sent, how old the sample is that was sent for it.
-    Ground truth is not read.
+    ``repair`` corrects the poses of a perturbed frame from what the frame carries (after
+    the sweeps are written) and keeps what it did for the diagnostics. Ground truth is not
+    read.
     """
-    decisions = _decisions(scene, time_us, agent_ids, perturbation, ego_agent_id)
-    poses: dict[str, dict[str, float]] = {}
+    # The agent a fault never touches; only a perturbed frame needs one.
+    ego = "" if perturbation is None else _ego(scene, agent_ids, ego_agent_id)
+    decisions = _decisions(scene, time_us, perturbation, ego)
+    sent: dict[str, SE3] = {}
     for agent in scene.agents:
         decision = decisions.get(agent.agent_id) if decisions is not None else None
         if decision is not None:
             if decision.pose is None:
                 continue
-            poses[agent.agent_id] = pose_json(decision.pose)
+            sent[agent.agent_id] = decision.pose
             continue
         try:
-            pose = lookup_pose(agent, time_us, max_gap_us=0)
+            sent[agent.agent_id] = lookup_pose(agent, time_us, max_gap_us=0)
         except TimeQueryError:
             continue
-        poses[agent.agent_id] = pose_json(pose)
     sensors = selected_sensors(scene, spec, agent_ids)
     files: list[InputFile] = []
     images: list[ImageInput] = []
     points: list[PointsInput] = []
+    received: dict[tuple[str, str], bytes] = {}
     for sensor in sensors:
         sensor_time = _sensor_time(sensor.agent_id, time_us, decisions)
         if sensor_time is None or _dropped(sensor, decisions):
@@ -251,12 +258,24 @@ def build_frame(
                 continue
             dest = work_dir / "inputs" / str(frame_id) / f"{sensor.agent_id}-{sensor.sensor_id}.bin"
             count = extract_sweep(cloud, dest, _calibration(sensor, decisions))
+            if repair is not None:
+                received[(sensor.agent_id, sensor.sensor_id)] = dest.read_bytes()
             points.append(
                 PointsInput(sensor.agent_id, sensor.sensor_id, str(dest), count, POINT_LAYOUT)
             )
             source = input_file(scene_dir, "points.bin")
             if source is not None and source not in files:
                 files.append(source)
+    if repair is not None and decisions is not None:
+        times: dict[str, int] = {}
+        for agent_id in sent:
+            decision = decisions.get(agent_id)
+            source_time = None if decision is None else decision.source_time_us
+            times[agent_id] = time_us if source_time is None else source_time
+        kept = tuple(s for s in sensors if not _dropped(s, decisions))
+        frame_input = RepairInput(scene.scene_id, time_us, ego, sent, times, kept, received)
+        sent = repair.apply(frame_input)
+    poses = {agent_id: pose_json(pose) for agent_id, pose in sent.items()}
     if raw_root is not None and spec.inputs.raw:
         by_id = {agent.agent_id: agent for agent in scene.agents}
         for agent_id in agent_ids:
@@ -293,16 +312,15 @@ def build_frame(
     return frame, tuple(unique[k] for k in sorted(unique))
 
 
+def _ego(scene: Scene, agent_ids: Sequence[str], ego_agent_id: str | None) -> str:
+    return ego_agent_id or (agent_ids[0] if agent_ids else scene.agents[0].agent_id)
+
+
 def _decisions(
-    scene: Scene,
-    time_us: int,
-    agent_ids: Sequence[str],
-    perturbation: PerturbationSpec | None,
-    ego_agent_id: str | None,
+    scene: Scene, time_us: int, perturbation: PerturbationSpec | None, ego: str
 ) -> dict[str, AgentDecision] | None:
     if perturbation is None:
         return None
-    ego = ego_agent_id or (agent_ids[0] if agent_ids else scene.agents[0].agent_id)
     try:
         lookup_pose(scene.agent(ego), time_us, max_gap_us=0)
     except (KeyError, TimeQueryError):
