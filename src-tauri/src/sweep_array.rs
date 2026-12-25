@@ -1,0 +1,1316 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A robustness sweep as one Slurm job array, from the app (ADR 0030).
+//!
+//! The app renders the command `coperceive robustness sweep <definition> ... --slurm
+//! --slurm-array`; the cluster's own coperceive writes the script, the task map and the
+//! record from it, so the app's job is the command line's job byte for byte. The app never
+//! writes a cell's run id (coperceive's digest) or its fault spec text (one producer).
+//! [`write_array`] runs the command without `--submit` (files only) and [`submit_array`]
+//! with it; each runs only the command the user confirmed. The app does not read the
+//! tasks' states: the Sweeps page names `coperceive robustness status` for that.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+use crate::hpc::{
+    coperceive_argv, normalise_path, validate_constraint_override, validate_gres_override,
+    ServerProfile,
+};
+use crate::run_plan::{validate_path_in_roots, validate_plugin_python, PLUGIN_PYTHON_FLAG};
+use crate::slurm_adapter::RemoteRunner;
+use crate::ssh::{quote_remote_argv, shell_quote, CommandResult};
+
+/// The fault fields a sweep can vary, in coperceive's own order (`AXES` in
+/// coperceive/robustness/sweep.py): the definition the app writes lists them so.
+pub const AXES: [&str; 7] = [
+    "latency_frames",
+    "latency_ms",
+    "packet_loss",
+    "pose_noise_xy",
+    "pose_noise_yaw",
+    "max_agents",
+    "agent_dropout",
+];
+/// At most this many tasks run at once (`ARRAY_LIMIT_MAX` in coperceive/models/slurm.py).
+pub const ARRAY_LIMIT_MAX: u32 = 8;
+/// Where the app puts a sweep: `<results_root>/sweeps/<run id>` is its `--out`.
+pub const SWEEPS_FOLDER: &str = "sweeps";
+/// The first line of a task map (`ARRAY_TASKS_HEADER` in coperceive/models/slurm.py).
+pub const TASKS_HEADER: &str = "coperceive-array-tasks 1";
+
+/// Planning reads every selected scene to list the files a task stages.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
+const READ_TIMEOUT: Duration = Duration::from_secs(20);
+/// The largest script or task map the app reads back (1 MiB); a larger one is refused.
+const MAX_READ_BYTES: usize = 1024 * 1024;
+
+const TOO_OLD: &str = "The cluster's coperceive cannot write a sweep as one job array: it has \
+     no `robustness sweep --slurm-array`. Update coperceive on the cluster (the profile's \
+     coperceive command) to 0.2.0 or later, then try again.";
+const CHANGED: &str = "The command changed after it was shown (the sweep or the server profile \
+     was edited). Nothing was run. Open the dialog again to see the new command.";
+
+/// What the user chose for one sweep. Every value is checked before it reaches the command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SweepArrayRequest {
+    /// The sweep's run id, `sweep-<digits>`; each cell's run id is `<run id>-<10 hex>`.
+    pub run_id: String,
+    /// The plugin's manifest, as the cluster's `coperceive model list --json` names it.
+    pub manifest: String,
+    pub model: String,
+    /// The prepared scenes folder on the cluster.
+    pub scenes: String,
+    #[serde(default)]
+    pub scene_ids: Vec<String>,
+    /// The raw data folder, for a model that reads raw files; empty for none.
+    #[serde(default)]
+    pub raw_root: String,
+    /// `key=value` model options (`--option`), each passed as one word.
+    #[serde(default)]
+    pub options: Vec<String>,
+    /// The plugin's own interpreter (`--plugin-python`), passed exactly as given; empty: the
+    /// manifest's environment.
+    #[serde(default)]
+    pub plugin_python: String,
+    /// Fault field name to its values, each the number as typed (`0.5`).
+    pub axes: BTreeMap<String, Vec<String>>,
+    pub seeds: Vec<String>,
+    /// How many tasks run at once, 1 to 8.
+    pub limit: u32,
+    /// The array's own GPU request and node features; empty for the manifest's.
+    #[serde(default)]
+    pub gres: String,
+    #[serde(default)]
+    pub constraint: String,
+}
+
+/// The three lines coperceive prints before it writes an array, kept as printed, with the
+/// numbers in them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArrayLimits {
+    pub lines: Vec<String>,
+    pub job_name: String,
+    pub tasks: u32,
+    pub at_once: u32,
+    pub time_limit: String,
+    /// `<hours> <GPU|CPU> hours`, as in the third line.
+    pub bound: String,
+}
+
+/// One task of the task map: its index, its cell's run id and the arguments only it takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArrayCell {
+    pub index: u32,
+    pub run_id: String,
+    pub argv: Vec<String>,
+}
+
+/// A written (or submitted) job array, as the cluster's coperceive wrote it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SweepArrayPlan {
+    /// The command that ran, as the dialog showed it.
+    pub command: String,
+    /// The sweep's `--out` on the cluster.
+    pub out: String,
+    pub limits: ArrayLimits,
+    /// `<out>/.slurm/<run id>.array.sbatch`, byte for byte.
+    pub script: String,
+    /// `<out>/.slurm/<run id>.array.tasks.txt`, byte for byte.
+    pub task_map: String,
+    pub cells: Vec<ArrayCell>,
+    /// The array's job id: set by a submission, or when the same sweep was already
+    /// submitted (its files are then kept as they were submitted).
+    pub job_id: Option<String>,
+    /// The `warning: ...` lines coperceive printed on standard error, as printed (the
+    /// command line shows them too).
+    pub warnings: Vec<String>,
+}
+
+fn pattern(text: &str) -> Regex {
+    Regex::new(text).expect("a fixed pattern")
+}
+
+fn no_control(text: &str) -> bool {
+    !text.chars().any(char::is_control)
+}
+
+/// A folder on the cluster that the command names: absolute, inside the profile's data or
+/// code folders, one line. `~` is refused: the command quotes every word, so it would not
+/// be expanded.
+fn cluster_folder(profile: &ServerProfile, path: &str, what: &str) -> Result<String, String> {
+    if path.starts_with('~') {
+        return Err(format!(
+            "Give the {what} as an absolute path that starts with /: the sweep's command \
+             quotes every path, so ~ would not be expanded."
+        ));
+    }
+    validate_path_in_roots(profile, path, what)?;
+    Ok(path.to_string())
+}
+
+/// A number of the definition as typed: digits with at most one point and an optional
+/// leading minus, which YAML and JSON read as the same number.
+fn number_text(axis: &str, text: &str) -> Result<String, String> {
+    let text = text.trim();
+    if !pattern(r"^-?(0|[1-9][0-9]{0,8})(\.[0-9]{1,9})?$").is_match(text) {
+        return Err(format!(
+            "The value {text:?} of {axis} is not a plain number. Write it with digits and at \
+             most one point, for example 0.5."
+        ));
+    }
+    Ok(text.to_string())
+}
+
+/// The sweep definition the command takes in place of a file: a JSON mapping of each
+/// varied field to its values, then `seeds`, the fields in coperceive's order. The numbers
+/// are passed as typed; coperceive parses them and writes each cell's fault spec itself.
+pub fn definition_text(request: &SweepArrayRequest) -> Result<String, String> {
+    if let Some(unknown) = request
+        .axes
+        .keys()
+        .find(|name| !AXES.contains(&name.as_str()))
+    {
+        return Err(format!(
+            "{unknown:?} is not a field a sweep can vary. Use one of {}.",
+            AXES.join(", ")
+        ));
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for axis in AXES {
+        let Some(values) = request.axes.get(axis) else {
+            continue;
+        };
+        if values.is_empty() {
+            continue;
+        }
+        let mut seen: Vec<String> = Vec::new();
+        for value in values {
+            let number = number_text(axis, value)?;
+            if seen.contains(&number) {
+                return Err(format!(
+                    "{axis} lists {number} twice. Give each value once."
+                ));
+            }
+            seen.push(number);
+        }
+        parts.push(format!("\"{axis}\":[{}]", seen.join(",")));
+    }
+    if parts.is_empty() {
+        return Err(format!(
+            "The sweep varies no field. Give values for at least one of {}.",
+            AXES.join(", ")
+        ));
+    }
+    if request.seeds.is_empty() {
+        return Err("The sweep needs at least one seed, for example 0.".to_string());
+    }
+    let mut seeds: Vec<String> = Vec::new();
+    for seed in &request.seeds {
+        let seed = seed.trim();
+        if !pattern(r"^(0|[1-9][0-9]{0,8})$").is_match(seed) {
+            return Err(format!(
+                "The seed {seed:?} is not a whole number of at least 0. Write it with digits only."
+            ));
+        }
+        if seeds.iter().any(|known| known == seed) {
+            return Err(format!(
+                "The seed {seed} is given twice. Give each seed once."
+            ));
+        }
+        seeds.push(seed.to_string());
+    }
+    parts.push(format!("\"seeds\":[{}]", seeds.join(",")));
+    Ok(format!("{{{}}}", parts.join(",")))
+}
+
+/// The sweep's `--out`: `<results_root>/sweeps/<run id>`, inside the results folder.
+pub fn sweep_out(profile: &ServerProfile, run_id: &str) -> Result<String, String> {
+    check_run_id(run_id)?;
+    if !profile.results_root.starts_with('/') {
+        return Err(format!(
+            "The server's results folder {:?} is not an absolute path. Give it as a path that \
+             starts with / in the server's settings, then try again.",
+            profile.results_root
+        ));
+    }
+    let root = normalise_path(&profile.results_root, "results_root")?;
+    let out = format!("{}/{SWEEPS_FOLDER}/{run_id}", root.trim_end_matches('/'));
+    profile.validate_output_dir(&out)?;
+    Ok(out)
+}
+
+fn check_run_id(run_id: &str) -> Result<(), String> {
+    if !pattern(r"^sweep-[0-9]{1,20}$").is_match(run_id) {
+        return Err(format!(
+            "{run_id:?} is not a sweep run id the app makes (sweep-<digits>). Start the sweep \
+             again from the Sweeps page."
+        ));
+    }
+    Ok(())
+}
+
+/// The argv of the sweep's command, with the profile's coperceive command first. With
+/// `submit` it is the same command with `--submit` at the end. Runs nothing.
+pub fn sweep_argv(
+    profile: &ServerProfile,
+    request: &SweepArrayRequest,
+    submit: bool,
+) -> Result<Vec<String>, String> {
+    let out = sweep_out(profile, &request.run_id)?;
+    let definition = definition_text(request)?;
+    let manifest = request.manifest.trim();
+    if !manifest.starts_with('/')
+        || !no_control(manifest)
+        || !(manifest.ends_with(".yaml") || manifest.ends_with(".yml"))
+    {
+        return Err(format!(
+            "The manifest {manifest:?} is not a manifest file the cluster listed. Choose the \
+             model again from the cluster's list."
+        ));
+    }
+    if !pattern(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$").is_match(&request.model) {
+        return Err(format!(
+            "The model name {:?} is not one a manifest declares. Choose the model again from \
+             the cluster's list.",
+            request.model
+        ));
+    }
+    let scenes = cluster_folder(profile, request.scenes.trim(), "scenes folder")?;
+    let mut args: Vec<String> = vec![
+        "robustness".into(),
+        "sweep".into(),
+        definition,
+        "--manifest".into(),
+        manifest.to_string(),
+        "--model".into(),
+        request.model.clone(),
+        "--scenes".into(),
+        scenes,
+    ];
+    if !request.scene_ids.is_empty() {
+        for id in &request.scene_ids {
+            if id.is_empty() || id.starts_with('-') || id.contains(',') || !no_control(id) {
+                return Err(format!(
+                    "The scene id {id:?} cannot be passed: a scene id is not empty, does not \
+                     start with -, and has no comma or control character. Correct the scene ids."
+                ));
+            }
+        }
+        args.push("--scene-ids".into());
+        args.push(request.scene_ids.join(","));
+    }
+    if !request.raw_root.trim().is_empty() {
+        args.push("--raw-root".into());
+        args.push(cluster_folder(
+            profile,
+            request.raw_root.trim(),
+            "raw data folder",
+        )?);
+    }
+    for option in &request.options {
+        let (key, _) = option.split_once('=').unwrap_or((option.as_str(), ""));
+        if !option.contains('=')
+            || !pattern(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$").is_match(key)
+            || !no_control(option)
+        {
+            return Err(format!(
+                "The model option {option:?} is not key=value with a key of letters, digits, \
+                 _, . and - and no control character. Correct the model options."
+            ));
+        }
+        args.push("--option".into());
+        args.push(option.clone());
+    }
+    if !request.plugin_python.trim().is_empty() {
+        validate_plugin_python(&request.plugin_python).map_err(|_| {
+            format!(
+                "The plugin interpreter {:?} is not a full path on one line. Give the full path \
+                 of the plugin's python on the cluster.",
+                request.plugin_python
+            )
+        })?;
+        args.push(PLUGIN_PYTHON_FLAG.into());
+        args.push(request.plugin_python.clone());
+    }
+    if !(1..=ARRAY_LIMIT_MAX).contains(&request.limit) {
+        return Err(format!(
+            "{} tasks at once is outside 1 to {ARRAY_LIMIT_MAX}. Choose a number in that range.",
+            request.limit
+        ));
+    }
+    let partition = profile
+        .defaults
+        .partition
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| {
+            "The server has no default partition, and coperceive never guesses one. Set the \
+             partition in the server's settings, then try again."
+                .to_string()
+        })?;
+    let results = normalise_path(&profile.results_root, "results_root")?;
+    args.extend(
+        [
+            "--out",
+            out.as_str(),
+            "--run-id",
+            request.run_id.as_str(),
+            "--slurm",
+            "--slurm-array",
+            "--slurm-array-limit",
+        ]
+        .map(str::to_string),
+    );
+    args.push(request.limit.to_string());
+    args.extend(
+        [
+            "--slurm-partition",
+            partition,
+            "--slurm-results",
+            results.as_str(),
+            "--slurm-scratch-template",
+            profile.scratch_template.as_str(),
+        ]
+        .map(str::to_string),
+    );
+    let gres = request.gres.trim();
+    if !gres.is_empty() {
+        args.push("--slurm-gres".into());
+        args.push(validate_gres_override(gres)?.to_string());
+    }
+    let constraint = request.constraint.trim();
+    if !constraint.is_empty() {
+        args.push("--slurm-constraint".into());
+        args.push(validate_constraint_override(constraint)?.to_string());
+    }
+    if submit {
+        args.push("--submit".into());
+    }
+    Ok(coperceive_argv(profile, &args))
+}
+
+/// The command line the dialog shows and the app runs over SSH, every word quoted.
+pub fn sweep_command(
+    profile: &ServerProfile,
+    request: &SweepArrayRequest,
+    submit: bool,
+) -> Result<String, String> {
+    Ok(quote_remote_argv(&sweep_argv(profile, request, submit)?))
+}
+
+/// A count of the limits' first line; a cell count that is not written is one cell.
+fn count(found: Option<regex::Match<'_>>) -> Option<u32> {
+    found.map_or(Some(1), |text| text.as_str().parse().ok())
+}
+
+/// The limits coperceive printed first. Text a login shell printed before them is skipped;
+/// the three lines must follow one another in coperceive's words.
+pub fn parse_limits(stdout: &str, run_id: &str) -> Result<ArrayLimits, String> {
+    let lines: Vec<&str> = stdout.lines().collect();
+    let first = pattern(
+        r"^array job (model-[A-Za-z0-9._-]+): (?:1 cell|([0-9]{1,6}) cells), at most ([0-9]{1,2}) running at once$",
+    );
+    let second = pattern(r"^time limit per task: ([0-9:-]{5,16})$");
+    let third = pattern(
+        r"^upper bound: ([0-9]{1,9}\.[0-9]{2} (?:GPU|CPU) hours) \(.*\); a task that ends earlier uses less$",
+    );
+    let missing = || {
+        "The cluster's coperceive did not print the job array's limits, so nothing can be \
+         shown to confirm. Check that the cluster runs coperceive 0.2.0 or later."
+            .to_string()
+    };
+    let at = lines
+        .iter()
+        .position(|line| first.is_match(line))
+        .ok_or_else(missing)?;
+    let (Some(head), Some(time), Some(bound)) = (
+        first.captures(lines[at]),
+        lines.get(at + 1).and_then(|line| second.captures(line)),
+        lines.get(at + 2).and_then(|line| third.captures(line)),
+    ) else {
+        return Err(missing());
+    };
+    let job_name = head[1].to_string();
+    if !job_name.ends_with(&format!("-{run_id}")) {
+        return Err(format!(
+            "The cluster's coperceive named the job array {job_name:?}, which is not the job of \
+             sweep {run_id}. Nothing more was run. Check that the server's coperceive command \
+             runs coperceive 0.2.0 or later, then write the job array again."
+        ));
+    }
+    Ok(ArrayLimits {
+        lines: lines[at..at + 3]
+            .iter()
+            .map(|line| line.to_string())
+            .collect(),
+        job_name,
+        tasks: count(head.get(2)).ok_or_else(missing)?,
+        at_once: count(head.get(3)).ok_or_else(missing)?,
+        time_limit: time[1].to_string(),
+        bound: bound[1].to_string(),
+    })
+}
+
+/// The tasks of a task map, in task order: the reader of the format coperceive writes
+/// (`read_array_task_map` in coperceive/models/slurm.py). It writes nothing; anything that
+/// is not that format is refused.
+pub fn parse_task_map(text: &str, run_id: &str) -> Result<Vec<ArrayCell>, String> {
+    let damaged = |why: &str| {
+        format!(
+            "The task map coperceive wrote cannot be read ({why}). Nothing more was run. Write \
+             the job array again; if this comes back, check that the cluster's coperceive is \
+             0.2.0 or later."
+        )
+    };
+    // Every line ends with a line break, and only "\n" ends a line (an argument may hold
+    // other separators), as the writer and the job's shell have it.
+    let body = text
+        .strip_suffix('\n')
+        .ok_or_else(|| damaged("its last line has no line break"))?;
+    let mut lines = body.split('\n');
+    if lines.next() != Some(TASKS_HEADER) {
+        return Err(damaged("its first line is not the task map header"));
+    }
+    let task_line = pattern(r"^task\t(0|[1-9][0-9]{0,5})\t([^\t]+)\t([1-9][0-9]{0,3})$");
+    let cell_id = pattern(&format!(r"^{}-[0-9a-f]{{10}}$", regex::escape(run_id)));
+    let mut cells: Vec<ArrayCell> = Vec::new();
+    while let Some(line) = lines.next() {
+        let found = task_line
+            .captures(line)
+            .ok_or_else(|| damaged("a task line is damaged"))?;
+        let index: u32 = found[1]
+            .parse()
+            .map_err(|_| damaged("a task number is damaged"))?;
+        if index as usize != cells.len() {
+            return Err(damaged("the tasks are not numbered 0, 1, 2, ..."));
+        }
+        let cell = found[2].to_string();
+        if !cell_id.is_match(&cell) || cells.iter().any(|known| known.run_id == cell) {
+            return Err(damaged("a run id is not one of this sweep's cells"));
+        }
+        let count: usize = found[3]
+            .parse()
+            .map_err(|_| damaged("an argument count is damaged"))?;
+        let mut argv: Vec<String> = Vec::new();
+        for _ in 0..count {
+            let argument = lines
+                .next()
+                .ok_or_else(|| damaged("an argument is missing"))?;
+            if !no_control(argument) {
+                return Err(damaged("an argument has a control character"));
+            }
+            argv.push(argument.to_string());
+        }
+        cells.push(ArrayCell {
+            index,
+            run_id: cell,
+            argv,
+        });
+    }
+    if cells.is_empty() {
+        return Err(damaged("it lists no task"));
+    }
+    Ok(cells)
+}
+
+/// The last line coperceive printed on standard error: its refusal comes last, after any
+/// text the login shell printed on start.
+fn last_error_line(result: &CommandResult) -> String {
+    result
+        .stderr
+        .lines()
+        .map(str::trim)
+        .rev()
+        .find(|line| !line.is_empty())
+        .unwrap_or(
+            "it stopped without a message (run the command from the dialog in a terminal on the \
+             server to see why)",
+        )
+        .to_string()
+}
+
+/// `line` as a sentence: a full stop is added unless it already ends one.
+fn sentence(line: &str) -> String {
+    if line.ends_with(['.', '!', '?']) {
+        line.to_string()
+    } else {
+        format!("{line}.")
+    }
+}
+
+fn is_too_old(result: &CommandResult) -> bool {
+    result.stderr.contains("unrecognized arguments")
+        || result.stderr.contains("invalid choice: 'robustness'")
+}
+
+/// `<out>/.slurm/<run id>.array.<suffix>`, read back unchanged and at most 1 MiB.
+fn read_back(
+    runner: &dyn RemoteRunner,
+    out: &str,
+    run_id: &str,
+    suffix: &str,
+) -> Result<String, String> {
+    let path = format!("{out}/.slurm/{run_id}.array.{suffix}");
+    let command = format!("head -c {} -- {}", MAX_READ_BYTES + 1, shell_quote(&path));
+    let result = runner.run(&command, READ_TIMEOUT, None).map_err(|error| {
+        format!(
+            "Could not read {path} on the cluster: {error}. Check the connection to the \
+                 server, then write the job array again."
+        )
+    })?;
+    if !result.success {
+        return Err(format!(
+            "Could not read {path} on the cluster: {} Write the job array again.",
+            sentence(&last_error_line(&result))
+        ));
+    }
+    if result.stdout.len() > MAX_READ_BYTES {
+        return Err(format!(
+            "{path} is larger than 1 MiB, so the app does not show it. Use fewer cells."
+        ));
+    }
+    Ok(result.stdout)
+}
+
+fn run_confirmed(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    request: &SweepArrayRequest,
+    submit: bool,
+    confirmed: &str,
+) -> Result<(String, CommandResult), String> {
+    let command = sweep_command(profile, request, submit)?;
+    if command != confirmed {
+        return Err(CHANGED.to_string());
+    }
+    let result = runner
+        .run(&command, COMMAND_TIMEOUT, None)
+        .map_err(|error| {
+            format!(
+                "Could not run coperceive on the cluster: {error}. Check the connection to the \
+                 server and try again (coperceive never submits the same sweep twice)."
+            )
+        })?;
+    Ok((command, result))
+}
+
+/// What coperceive wrote, read back: its limits, the script and the task map.
+fn written(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    request: &SweepArrayRequest,
+    command: String,
+    result: &CommandResult,
+    job_id: Option<String>,
+) -> Result<SweepArrayPlan, String> {
+    let out = sweep_out(profile, &request.run_id)?;
+    let limits = parse_limits(&result.stdout, &request.run_id)?;
+    let script = read_back(runner, &out, &request.run_id, "sbatch")?;
+    let task_map = read_back(runner, &out, &request.run_id, "tasks.txt")?;
+    let cells = parse_task_map(&task_map, &request.run_id)?;
+    if cells.len() != limits.tasks as usize {
+        return Err(format!(
+            "The task map lists {} tasks and the limits {}; the files do not belong together. \
+             Write the job array again.",
+            cells.len(),
+            limits.tasks
+        ));
+    }
+    Ok(SweepArrayPlan {
+        command,
+        out,
+        limits,
+        script,
+        task_map,
+        cells,
+        job_id,
+        warnings: result
+            .stderr
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("warning: "))
+            .map(str::to_string)
+            .collect(),
+    })
+}
+
+/// The job id in `already submitted as job array <id>;` or `job <id>`.
+fn job_id_in(stdout: &str, prefix: &str) -> Option<String> {
+    stdout.lines().find_map(|line| {
+        let rest = line.strip_prefix(prefix)?;
+        let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let tail = &rest[id.len()..];
+        (!id.is_empty() && id.len() <= 20 && (tail.is_empty() || tail.starts_with(';')))
+            .then_some(id)
+    })
+}
+
+/// Step 1: runs the confirmed command without `--submit` on the login node and reads back
+/// what it wrote. Nothing is submitted. When the same sweep was already submitted,
+/// coperceive keeps its files and the plan carries that array's job id.
+pub fn write_array(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    request: &SweepArrayRequest,
+    confirmed: &str,
+) -> Result<SweepArrayPlan, String> {
+    let (command, result) = run_confirmed(runner, profile, request, false, confirmed)?;
+    if !result.success {
+        if is_too_old(&result) {
+            return Err(TOO_OLD.to_string());
+        }
+        return Err(format!(
+            "The cluster's coperceive did not write the job array: {} When the cause is fixed, \
+             write the job array again.",
+            sentence(&last_error_line(&result))
+        ));
+    }
+    let kept = job_id_in(&result.stdout, "already submitted as job array ");
+    written(runner, profile, request, command, &result, kept)
+}
+
+/// Step 2: runs the confirmed command with `--submit`. coperceive plans the sweep again,
+/// prints the limits, submits the array once and records its job id; the app reads the
+/// files back, so what it shows is what was submitted.
+pub fn submit_array(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    request: &SweepArrayRequest,
+    confirmed: &str,
+) -> Result<SweepArrayPlan, String> {
+    let (command, result) = run_confirmed(runner, profile, request, true, confirmed)?;
+    let job_id = job_id_in(&result.stdout, "job ");
+    if !result.success {
+        if is_too_old(&result) {
+            return Err(TOO_OLD.to_string());
+        }
+        return Err(match job_id {
+            Some(id) => format!(
+                "Job array {id} was submitted, but coperceive stopped after that: {} Do what it \
+                 says before you submit this sweep again.",
+                sentence(&last_error_line(&result))
+            ),
+            None => format!(
+                "The cluster's coperceive did not submit the job array: {} When the cause is \
+                 fixed, submit the job array again.",
+                sentence(&last_error_line(&result))
+            ),
+        });
+    }
+    let job_id = job_id.ok_or_else(|| {
+        "The cluster's coperceive finished without printing a job id, so the app cannot follow \
+         the array. Look for it with squeue on the cluster before you submit again."
+            .to_string()
+    })?;
+    written(runner, profile, request, command, &result, Some(job_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    const CASES: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/fixtures/plan_parity/sweep_array_cases.json"
+    ));
+
+    fn cases() -> serde_json::Value {
+        serde_json::from_str(CASES).expect("sweep_array_cases.json")
+    }
+
+    fn profile() -> ServerProfile {
+        serde_json::from_value(cases()["profile"].clone()).expect("the fixture's profile")
+    }
+
+    fn request(name: &str) -> SweepArrayRequest {
+        let all = cases();
+        let case = all["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap_or_else(|| panic!("no case {name}"))
+            .clone();
+        serde_json::from_value(case["request"].clone()).expect("the case's request")
+    }
+
+    const TASK_MAP: &str = "coperceive-array-tasks 1\n\
+        task\t0\tsweep-1790000000-0123456789\t1\n\
+        --perturb=latency_frames=0,pose_noise_xy=0,seed=0\n\
+        task\t1\tsweep-1790000000-abcdef0123\t1\n\
+        --perturb=latency_frames=0,pose_noise_xy=0.5,seed=0\n";
+
+    fn limits_text(tasks: u32) -> String {
+        format!(
+            "array job model-fake-sweep-1790000000: {tasks} cells, at most 1 running at once\n\
+             time limit per task: 00:20:00\n\
+             upper bound: 0.67 CPU hours ({tasks} tasks x 00:20:00 x 1 CPU); a task that ends \
+             earlier uses less\n"
+        )
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        calls: Mutex<Vec<String>>,
+        answers: Mutex<Vec<(String, CommandResult)>>,
+    }
+
+    impl Fake {
+        fn answer(self, needle: &str, success: bool, stdout: &str, stderr: &str) -> Self {
+            self.answers.lock().unwrap().push((
+                needle.to_string(),
+                CommandResult {
+                    success,
+                    stdout: stdout.to_string(),
+                    stderr: stderr.to_string(),
+                },
+            ));
+            self
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl RemoteRunner for Fake {
+        fn run(
+            &self,
+            command: &str,
+            _: Duration,
+            _: Option<&str>,
+        ) -> Result<CommandResult, String> {
+            self.calls.lock().unwrap().push(command.to_string());
+            for word in ["sbatch ", "squeue", "sacct", "scancel"] {
+                assert!(
+                    !command.starts_with(word),
+                    "the app ran {word} itself: {command}"
+                );
+            }
+            let answers = self.answers.lock().unwrap();
+            for (needle, answer) in answers.iter().rev() {
+                if command.contains(needle.as_str()) {
+                    return Ok(answer.clone());
+                }
+            }
+            Ok(CommandResult {
+                success: false,
+                stdout: String::new(),
+                stderr: "no fake answer".to_string(),
+            })
+        }
+    }
+
+    #[test]
+    fn every_parity_case_renders_the_committed_command() {
+        let all = cases();
+        let profile = profile();
+        for case in all["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let request: SweepArrayRequest =
+                serde_json::from_value(case["request"].clone()).unwrap();
+            let committed: Vec<String> = serde_json::from_value(case["app_argv"].clone()).unwrap();
+            assert_eq!(
+                sweep_argv(&profile, &request, false).unwrap(),
+                committed,
+                "{name}"
+            );
+            let mut submit = committed.clone();
+            submit.push("--submit".to_string());
+            assert_eq!(
+                sweep_argv(&profile, &request, true).unwrap(),
+                submit,
+                "{name}"
+            );
+            assert_eq!(
+                sweep_command(&profile, &request, false).unwrap(),
+                quote_remote_argv(&committed),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn hostile_values_stay_one_quoted_word_each() {
+        let profile = profile();
+        let request = request("hostile_values");
+        let argv = sweep_argv(&profile, &request, false).unwrap();
+        let command = quote_remote_argv(&argv);
+        for word in &argv {
+            // Each word is one quoted word of the command, and nothing in it is left for the
+            // shell to expand.
+            assert!(command.contains(&shell_quote(word)), "{word}");
+        }
+        let scenes = &argv[argv.iter().position(|word| word == "--scenes").unwrap() + 1];
+        assert!(scenes.contains(' ') && scenes.contains('\'') && scenes.contains('$'));
+        let option = argv
+            .iter()
+            .find(|word| word.starts_with("misbehave="))
+            .unwrap();
+        assert!(
+            option.contains('`') && option.contains("=-") && !option.is_ascii(),
+            "{option}"
+        );
+        assert!(
+            command.contains("'misbehave=-x it'\\''s \"q\" $HOME `id` \u{fc}'"),
+            "{command}"
+        );
+    }
+
+    #[test]
+    fn the_definition_lists_the_fields_in_coperceives_order_with_the_numbers_as_typed() {
+        let mut request = request("two_axes_one_seed");
+        request.axes = BTreeMap::from([
+            (
+                "pose_noise_xy".to_string(),
+                vec!["0".to_string(), " 0.5".to_string()],
+            ),
+            (
+                "latency_frames".to_string(),
+                vec!["1".to_string(), "0".to_string()],
+            ),
+            ("max_agents".to_string(), Vec::new()),
+        ]);
+        request.seeds = vec!["2".to_string(), "0".to_string()];
+        assert_eq!(
+            definition_text(&request).unwrap(),
+            r#"{"latency_frames":[1,0],"pose_noise_xy":[0,0.5],"seeds":[2,0]}"#
+        );
+    }
+
+    #[test]
+    fn requests_the_command_cannot_carry_are_refused_with_what_to_do() {
+        let profile = profile();
+        let base = request("two_axes_one_seed");
+        let refused = |change: &dyn Fn(&mut SweepArrayRequest), needle: &str| {
+            let mut request = base.clone();
+            change(&mut request);
+            let error = sweep_argv(&profile, &request, false).unwrap_err();
+            assert!(error.contains(needle), "{needle:?} not in {error:?}");
+            assert!(error.ends_with('.'), "{error}");
+        };
+        refused(
+            &|r| r.run_id = "sweep-1; rm -rf ~".into(),
+            "not a sweep run id",
+        );
+        refused(&|r| r.run_id = "../sweep-1".into(), "not a sweep run id");
+        refused(&|r| r.axes = BTreeMap::new(), "varies no field");
+        refused(
+            &|r| r.axes = BTreeMap::from([("comm_range".to_string(), vec!["1".to_string()])]),
+            "not a field a sweep can vary",
+        );
+        for bad in ["1e-3", "0x10", ".5", "1,5", "nan", "", "00", "--1"] {
+            refused(
+                &|r| {
+                    r.axes = BTreeMap::from([("pose_noise_xy".to_string(), vec![bad.to_string()])])
+                },
+                "not a plain number",
+            );
+        }
+        refused(
+            &|r| {
+                r.axes = BTreeMap::from([(
+                    "pose_noise_xy".to_string(),
+                    vec!["0.5".into(), "0.5".into()],
+                )])
+            },
+            "twice",
+        );
+        refused(&|r| r.seeds = Vec::new(), "at least one seed");
+        refused(&|r| r.seeds = vec!["-1".into()], "not a whole number");
+        refused(&|r| r.seeds = vec!["1".into(), "1".into()], "given twice");
+        refused(&|r| r.scenes = "~/scenes".into(), "absolute path");
+        refused(
+            &|r| r.scenes = "/etc/scenes".into(),
+            "outside this server's data and code folders",
+        );
+        refused(&|r| r.scenes = "/data/scenes/../../etc".into(), "'..'");
+        refused(&|r| r.raw_root = "relative/raw".into(), "absolute path");
+        refused(
+            &|r| r.scene_ids = vec!["-x".into()],
+            "does not start with -",
+        );
+        refused(&|r| r.scene_ids = vec!["a,b".into()], "no comma");
+        refused(&|r| r.scene_ids = vec!["a\nb".into()], "control character");
+        refused(&|r| r.options = vec!["no-equals".into()], "key=value");
+        refused(&|r| r.options = vec!["-k=v".into()], "key=value");
+        refused(
+            &|r| r.options = vec!["k=line\nbreak".into()],
+            "control character",
+        );
+        refused(&|r| r.manifest = "relative/model.yaml".into(), "manifest");
+        refused(&|r| r.manifest = "/data/code/model.txt".into(), "manifest");
+        refused(&|r| r.model = "-m".into(), "model name");
+        refused(
+            &|r| r.plugin_python = "bin/python".into(),
+            "not a full path",
+        );
+        refused(&|r| r.limit = 0, "outside 1 to 8");
+        refused(&|r| r.limit = 9, "outside 1 to 8");
+        refused(&|r| r.gres = "gpu:1 --x".into(), "GPU request");
+        refused(
+            &|r| r.constraint = "a&b|c".into(),
+            "node feature constraint",
+        );
+        let mut no_partition = profile.clone();
+        no_partition.defaults.partition = None;
+        let error = sweep_argv(&no_partition, &base, false).unwrap_err();
+        assert!(error.contains("no default partition"), "{error}");
+    }
+
+    #[test]
+    fn the_limits_are_read_as_coperceive_prints_them() {
+        let printed = format!("Welcome to the cluster\n{}wrote /x\n", limits_text(4));
+        let limits = parse_limits(&printed, "sweep-1790000000").unwrap();
+        assert_eq!(limits.lines.len(), 3);
+        assert_eq!(
+            limits.lines[0],
+            "array job model-fake-sweep-1790000000: 4 cells, at most 1 running at once"
+        );
+        assert_eq!(limits.job_name, "model-fake-sweep-1790000000");
+        assert_eq!((limits.tasks, limits.at_once), (4, 1));
+        assert_eq!(limits.time_limit, "00:20:00");
+        assert_eq!(limits.bound, "0.67 CPU hours");
+        let one = "array job model-fake-sweep-1: 1 cell, at most 1 running at once\n\
+                   time limit per task: 1-00:00:00\n\
+                   upper bound: 24.00 GPU hours (1 task x 1-00:00:00 x 1 GPU); a task that ends earlier uses less\n";
+        let limits = parse_limits(one, "sweep-1").unwrap();
+        assert_eq!(
+            (
+                limits.tasks,
+                limits.time_limit.as_str(),
+                limits.bound.as_str()
+            ),
+            (1, "1-00:00:00", "24.00 GPU hours")
+        );
+        // Another sweep's job, a missing line or lines out of order are refused.
+        assert!(parse_limits(&limits_text(4), "sweep-2")
+            .unwrap_err()
+            .contains("not the job of sweep"));
+        let cut: String = limits_text(4)
+            .lines()
+            .take(2)
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(parse_limits(&cut, "sweep-1790000000").is_err());
+        assert!(parse_limits("", "sweep-1790000000").is_err());
+    }
+
+    #[test]
+    fn the_limits_the_command_line_prints_for_each_case_are_read() {
+        // limits_lines are the CLI's own output for the case (tests/test_sweep_array_app_parity.py
+        // holds them to it).
+        for case in cases()["cases"].as_array().unwrap() {
+            let request: SweepArrayRequest =
+                serde_json::from_value(case["request"].clone()).unwrap();
+            let lines: Vec<String> = serde_json::from_value(case["limits_lines"].clone()).unwrap();
+            let limits = parse_limits(&format!("{}\n", lines.join("\n")), &request.run_id).unwrap();
+            assert_eq!(limits.lines, lines);
+            assert_eq!(limits.at_once, request.limit);
+            let cells: usize =
+                request.axes.values().map(Vec::len).product::<usize>() * request.seeds.len();
+            assert_eq!(limits.tasks as usize, cells);
+            assert_eq!(limits.time_limit, "00:20:00");
+        }
+    }
+
+    #[test]
+    fn the_task_map_is_read_strictly_and_never_rewritten() {
+        let cells = parse_task_map(TASK_MAP, "sweep-1790000000").unwrap();
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[1].run_id, "sweep-1790000000-abcdef0123");
+        assert_eq!(
+            cells[1].argv,
+            vec!["--perturb=latency_frames=0,pose_noise_xy=0.5,seed=0"]
+        );
+        for (from, to) in [
+            ("coperceive-array-tasks 1", "coperceive-array-tasks 2"),
+            ("task\t1\t", "task\t2\t"),
+            ("sweep-1790000000-abcdef0123", "sweep-1790000000-0123456789"),
+            ("sweep-1790000000-abcdef0123", "other-1-abcdef0123"),
+            (
+                "\t1\n--perturb=latency_frames=0,pose_noise_xy=0.5",
+                "\t2\n--perturb=latency_frames=0,pose_noise_xy=0.5",
+            ),
+            ("pose_noise_xy=0.5", "pose_noise_xy=0.5\u{1b}"),
+        ] {
+            let damaged = TASK_MAP.replace(from, to);
+            assert_ne!(damaged, TASK_MAP);
+            assert!(
+                parse_task_map(&damaged, "sweep-1790000000").is_err(),
+                "{to:?}"
+            );
+        }
+        assert!(parse_task_map("coperceive-array-tasks 1\n", "sweep-1790000000").is_err());
+        assert!(parse_task_map(TASK_MAP.trim_end(), "sweep-1790000000").is_err());
+        assert!(parse_task_map(&format!("{TASK_MAP}\n"), "sweep-1790000000").is_err());
+    }
+
+    fn written_files(fake: Fake, out: &str) -> Fake {
+        fake.answer(
+            &format!("{out}/.slurm/sweep-1790000000.array.sbatch"),
+            true,
+            "#!/bin/bash\necho script\n",
+            "",
+        )
+        .answer(
+            &format!("{out}/.slurm/sweep-1790000000.array.tasks.txt"),
+            true,
+            TASK_MAP,
+            "",
+        )
+    }
+
+    #[test]
+    fn writing_runs_only_the_confirmed_command_and_reads_the_files_back_unchanged() {
+        let profile = profile();
+        let request = request("two_axes_one_seed");
+        let out = sweep_out(&profile, &request.run_id).unwrap();
+        let command = sweep_command(&profile, &request, false).unwrap();
+        let mut two = request.clone();
+        two.axes = BTreeMap::from([("pose_noise_xy".to_string(), vec!["0".into(), "0.5".into()])]);
+        let command_two = sweep_command(&profile, &two, false).unwrap();
+        let printed = format!(
+            "{}wrote {out}/.slurm/sweep-1790000000.array.sbatch\n",
+            limits_text(2)
+        );
+        let fake = written_files(
+            Fake::default().answer("robustness", true, &printed, ""),
+            &out,
+        );
+        // A command other than the one shown runs nothing.
+        assert_eq!(
+            write_array(&fake, &profile, &two, &command).unwrap_err(),
+            CHANGED
+        );
+        assert!(fake.calls().is_empty());
+        let plan = write_array(&fake, &profile, &two, &command_two).unwrap();
+        assert_eq!(plan.command, command_two);
+        assert_eq!(plan.script, "#!/bin/bash\necho script\n");
+        assert_eq!(plan.task_map, TASK_MAP);
+        assert_eq!(plan.cells.len(), 2);
+        assert_eq!(plan.job_id, None);
+        assert!(plan.warnings.is_empty());
+        assert_eq!(plan.limits.tasks, 2);
+        let calls = fake.calls();
+        assert_eq!(calls[0], command_two);
+        assert!(!calls[0].contains("--submit"));
+        assert!(calls[1].starts_with("head -c 1048577 -- "), "{}", calls[1]);
+        assert_eq!(calls.len(), 3);
+    }
+
+    #[test]
+    fn coperceives_warnings_are_kept_beside_the_limits() {
+        let profile = profile();
+        let request = request("two_axes_one_seed");
+        let out = sweep_out(&profile, &request.run_id).unwrap();
+        let command = sweep_command(&profile, &request, false).unwrap();
+        let fake = written_files(
+            Fake::default().answer(
+                "robustness",
+                true,
+                &limits_text(2),
+                "Welcome to the cluster\nwarning: the manifest does not say whether the model reads its frames\n",
+            ),
+            &out,
+        );
+        let plan = write_array(&fake, &profile, &request, &command).unwrap();
+        assert_eq!(
+            plan.warnings,
+            vec!["warning: the manifest does not say whether the model reads its frames"]
+        );
+    }
+
+    struct Down;
+
+    impl RemoteRunner for Down {
+        fn run(&self, _: &str, _: Duration, _: Option<&str>) -> Result<CommandResult, String> {
+            Err("the connection was closed".to_string())
+        }
+    }
+
+    #[test]
+    fn errors_after_the_command_say_what_to_do() {
+        let profile = profile();
+        let request = request("two_axes_one_seed");
+        let command = sweep_command(&profile, &request, false).unwrap();
+        let error = write_array(&Down, &profile, &request, &command).unwrap_err();
+        assert!(
+            error.contains("the connection was closed. Check the connection to the server"),
+            "{error}"
+        );
+        let error =
+            read_back(&Down, "/data/results/sweeps/sweep-1", "sweep-1", "sbatch").unwrap_err();
+        assert!(
+            error.ends_with("then write the job array again."),
+            "{error}"
+        );
+        let damaged = TASK_MAP.replace("task\t1\t", "task\t2\t");
+        let error = parse_task_map(&damaged, "sweep-1790000000").unwrap_err();
+        assert!(
+            error.contains("Write the job array again") && error.ends_with("0.2.0 or later."),
+            "{error}"
+        );
+        let error = parse_limits(&limits_text(4), "sweep-2").unwrap_err();
+        assert!(
+            error.ends_with("then write the job array again."),
+            "{error}"
+        );
+        let silent = Fake::default().answer("robustness", false, "", "");
+        let error = write_array(&silent, &profile, &request, &command).unwrap_err();
+        assert!(
+            error.contains("in a terminal on the server to see why). When the cause is fixed")
+                && error.ends_with("write the job array again."),
+            "{error}"
+        );
+        let unread = Fake::default().answer("head -c", false, "", "head: cannot open it.\n");
+        let error =
+            read_back(&unread, "/data/results/sweeps/sweep-1", "sweep-1", "sbatch").unwrap_err();
+        assert!(
+            error.ends_with(": head: cannot open it. Write the job array again."),
+            "{error}"
+        );
+        let refused = Fake::default().answer("--submit", false, "", "no partition\n");
+        let submit = sweep_command(&profile, &request, true).unwrap();
+        let error = submit_array(&refused, &profile, &request, &submit).unwrap_err();
+        assert!(
+            error.ends_with(": no partition. When the cause is fixed, submit the job array again."),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_task_count_that_is_not_the_limits_one_is_refused() {
+        let profile = profile();
+        let request = request("two_axes_one_seed");
+        let out = sweep_out(&profile, &request.run_id).unwrap();
+        let command = sweep_command(&profile, &request, false).unwrap();
+        let fake = written_files(
+            Fake::default().answer("robustness", true, &limits_text(4), ""),
+            &out,
+        );
+        let error = write_array(&fake, &profile, &request, &command).unwrap_err();
+        assert!(error.contains("lists 2 tasks and the limits 4"), "{error}");
+    }
+
+    #[test]
+    fn coperceives_refusal_and_an_older_coperceive_are_said_plainly() {
+        let profile = profile();
+        let request = request("two_axes_one_seed");
+        let command = sweep_command(&profile, &request, false).unwrap();
+        let fake = Fake::default().answer(
+            "robustness",
+            false,
+            "",
+            "banner\nthe sweep has 80 cells (80 perturbation combinations x 1 seed), over the limit of 64; reduce the grid or raise it with --max-cells\n",
+        );
+        let error = write_array(&fake, &profile, &request, &command).unwrap_err();
+        assert!(
+            error.ends_with(
+                "raise it with --max-cells. When the cause is fixed, write the job array again."
+            ),
+            "{error}"
+        );
+        let fake = Fake::default().answer(
+            "robustness",
+            false,
+            "",
+            "error: unrecognized arguments: --slurm-array\n",
+        );
+        assert_eq!(
+            write_array(&fake, &profile, &request, &command).unwrap_err(),
+            TOO_OLD
+        );
+    }
+
+    #[test]
+    fn a_kept_array_carries_its_job_id() {
+        let profile = profile();
+        let request = request("two_axes_one_seed");
+        let out = sweep_out(&profile, &request.run_id).unwrap();
+        let command = sweep_command(&profile, &request, false).unwrap();
+        let printed = format!(
+            "{}kept {out}/.slurm/sweep-1790000000.array.sbatch\n#!/bin/bash\nalready submitted as job array 4242; see it with robustness status\n",
+            limits_text(2)
+        );
+        let fake = written_files(
+            Fake::default().answer("robustness", true, &printed, ""),
+            &out,
+        );
+        assert_eq!(
+            write_array(&fake, &profile, &request, &command)
+                .unwrap()
+                .job_id
+                .as_deref(),
+            Some("4242")
+        );
+    }
+
+    #[test]
+    fn submitting_runs_the_confirmed_submit_command_once_and_reports_the_job_id() {
+        let profile = profile();
+        let request = request("two_axes_one_seed");
+        let out = sweep_out(&profile, &request.run_id).unwrap();
+        let plan_command = sweep_command(&profile, &request, false).unwrap();
+        let submit_command = sweep_command(&profile, &request, true).unwrap();
+        let printed = format!(
+            "{}wrote {out}/.slurm/sweep-1790000000.array.sbatch\n#!/bin/bash\njobs are fine\njob 4243\nsubmitted 1 job array for 2 cells; see it with robustness status\n",
+            limits_text(2)
+        );
+        let fake = written_files(Fake::default().answer("--submit", true, &printed, ""), &out);
+        // The plan's command is not the submit command: nothing runs.
+        assert_eq!(
+            submit_array(&fake, &profile, &request, &plan_command).unwrap_err(),
+            CHANGED
+        );
+        assert!(fake.calls().is_empty());
+        let plan = submit_array(&fake, &profile, &request, &submit_command).unwrap();
+        assert_eq!(plan.job_id.as_deref(), Some("4243"));
+        let calls = fake.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| call.contains("robustness"))
+                .count(),
+            1
+        );
+        assert!(calls[0].ends_with(" --submit"));
+        // A record that could not be written after sbatch answered: the id is said.
+        let fake = Fake::default().answer(
+            "--submit",
+            false,
+            &format!("{}job 4244\n", limits_text(2)),
+            "Job array 4244 was submitted, but its record could not be completed; cancel it with scancel 4244.\n",
+        );
+        let error = submit_array(&fake, &profile, &request, &submit_command).unwrap_err();
+        assert!(error.starts_with("Job array 4244 was submitted"), "{error}");
+        let fake = Fake::default().answer("--submit", true, &limits_text(2), "");
+        assert!(submit_array(&fake, &profile, &request, &submit_command)
+            .unwrap_err()
+            .contains("without printing a job id"));
+    }
+
+    #[test]
+    fn the_axes_are_coperceives() {
+        // The same seven names, in the same order, as AXES in coperceive/robustness/sweep.py.
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../coperceive/robustness/sweep.py"
+        ));
+        let start = source.find("AXES: tuple[str, ...] = (").unwrap();
+        let end = start + source[start..].find(')').unwrap();
+        let names: Vec<&str> = source[start..end]
+            .lines()
+            .skip(1)
+            .map(|line| line.trim().trim_end_matches(',').trim_matches('"'))
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(names, AXES.to_vec());
+    }
+}
