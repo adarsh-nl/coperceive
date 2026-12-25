@@ -32,13 +32,14 @@ import asyncio
 import importlib
 import json
 import shutil
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
 import pytest
+from coperceive import evalview
 from coperceive.app.box_comparison_models import BoxComparison
 from coperceive.app.server import create_app
 from coperceive.cli import main
@@ -1218,3 +1219,98 @@ def test_an_outcomes_link_that_leaves_the_run_folder_is_refused(root: Path, tmp_
     assert outside.name not in response.json()["detail"]
     with pytest.raises(EvaluationError, match="leaves"):
         build_box_comparison(root / "predictions", SCENE, "det-a", "det-b")
+
+
+# ---- the route's cache ----------------------------------------------------------------
+
+
+@pytest.fixture
+def builds(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[str, str]]]:
+    """Every build the route asks for, as (run a, run b), with an empty cache to start."""
+    calls: list[tuple[str, str]] = []
+
+    def counted(predictions: Path, scene_id: str, a: str, b: str) -> dict[str, object]:
+        calls.append((a, b))
+        return build_box_comparison(predictions, scene_id, a, b)
+
+    evalview.clear_cache()
+    monkeypatch.setattr(evalview, "build_box_comparison", counted)
+    yield calls
+    evalview.clear_cache()
+
+
+def test_the_route_builds_a_pair_once_while_its_files_are_unchanged(
+    root: Path, builds: list[tuple[str, str]]
+) -> None:
+    client = _client(root)
+    first = client.get(URL, params={"compare": "det-b"})
+    second = client.get(URL, params={"compare": "det-b"})
+    assert first.status_code == second.status_code == 200
+    assert first.content == second.content
+    assert second.json() == _build(root)
+    assert builds == [("det-a", "det-b")]
+    key = ((root / "predictions").resolve(), SCENE, "det-a", "det-b")
+    assert evalview.comparison_keys() == (key,)
+
+
+@pytest.mark.parametrize("change", ["evaluate b again", "evaluate a again", "another scene"])
+def test_a_changed_file_of_either_run_builds_the_pair_again(
+    root: Path, builds: list[tuple[str, str]], capsys: pytest.CaptureFixture[str], change: str
+) -> None:
+    """Scoring either run again rewrites its scene files; a scene folder that gains a
+    metrics.json changes the count of a run that stopped early. Each builds anew, and the
+    body is the document of the files as they are now."""
+    client = _client(root)
+    before = client.get(URL, params={"compare": "det-b"}).json()
+    if change == "evaluate b again":
+        _evaluate(root, "det-b", "max_range_m: 30\n")
+    elif change == "evaluate a again":
+        _evaluate(root, "det-a", "max_range_m: 30\n")
+    else:
+        extra = root / "predictions" / "det-a" / "elsewhere"
+        extra.mkdir()
+        (extra / "metrics.json").write_text("{}\n", encoding="utf-8")
+    capsys.readouterr()
+    after = client.get(URL, params={"compare": "det-b"})
+    assert after.status_code == 200, after.text
+    assert builds == [("det-a", "det-b")] * 2
+    assert after.json() == _build(root)
+    if change != "another scene":
+        assert after.json() != before
+
+
+def test_a_link_planted_after_a_cached_answer_is_still_refused(
+    root: Path, tmp_path: Path, builds: list[tuple[str, str]]
+) -> None:
+    client = _client(root)
+    assert client.get(URL, params={"compare": "det-b"}).status_code == 200
+    stored = root / "predictions" / "det-b" / SCENE / "outcomes.json"
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(stored.read_bytes())
+    stored.unlink()
+    stored.symlink_to(outside)
+    response = client.get(URL, params={"compare": "det-b"})
+    assert response.status_code == 400
+    assert "'outcomes.json' leaves" in response.json()["detail"]
+    assert builds == [("det-a", "det-b")]
+
+
+def test_the_cache_keeps_the_latest_pairs_and_each_order_and_root_is_its_own_document(
+    root: Path, builds: list[tuple[str, str]]
+) -> None:
+    pairs = [("det-a", "det-b"), ("det-b", "det-a"), ("det-a", "det-a"), ("det-b", "det-b")]
+    client = _client(root)
+    for a, b in pairs:
+        url = URL.replace("det-a", a)
+        assert client.get(url, params={"compare": b}).json()["runs"]["a"]["run_id"] == a
+    # A copy of the same runs under another predictions root is another entry.
+    other = root.parent / "other-predictions"
+    shutil.copytree(root / "predictions", other)
+    evalview.box_comparison(other, SCENE, "det-a", "det-b")
+    assert len(pairs) == evalview.COMPARISON_CACHE_LIMIT
+    held = [(path.name, a, b) for path, _scene, a, b in evalview.comparison_keys()]
+    assert held == [("predictions", a, b) for a, b in pairs[1:]] + [
+        ("other-predictions", "det-a", "det-b")
+    ]
+    assert client.get(URL, params={"compare": "det-b"}).status_code == 200
+    assert builds == [*pairs, ("det-a", "det-b"), ("det-a", "det-b")]

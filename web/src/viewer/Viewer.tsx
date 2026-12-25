@@ -112,6 +112,9 @@ import PredictionsBlock, { LineSample } from "./predictions";
 import DisagreementPanel from "./DisagreementPanel";
 import ContributionPanel from "./ContributionPanel";
 import { useContribution } from "./useContribution";
+import ComparisonPanel from "./ComparisonPanel";
+import { useBoxComparison } from "./useBoxComparison";
+import { differenceIndex, filterByDifference, splitRows, type Difference } from "./boxComparison";
 import { changeBox } from "./contribution";
 import {
   buildDisagreementObjects,
@@ -163,6 +166,7 @@ import {
   type PredictionRow,
   type PredictionSeries,
   type RunInfo,
+  type RunTag,
 } from "./predictionTypes";
 import { formatHeading, formatSpeed, headingDeg, sparkPaths, speedMps } from "./telemetry";
 import Timeline, { type Marker } from "./timeline";
@@ -327,6 +331,9 @@ function createPredictionCache(): PredictionCache {
     },
   };
 }
+
+/** No class chosen in the model comparison block: every box is drawn. */
+const NO_DIFFERENCES: ReadonlySet<Difference> = new Set();
 
 function toggleIn<T>(set: ReadonlySet<T>, item: T): Set<T> {
   const next = new Set(set);
@@ -1984,6 +1991,14 @@ export default function Viewer({
   // Agent disagreement (GET /api/scenes/{id}/disagreement): off until the user turns it on, and
   // only ever shown for the scene and sample on screen; an answer for another one is ignored.
   const [disagreeOn, setDisagreeOn] = useState(false);
+  // Model comparison (GET .../box-comparison): off until asked for; the classes chosen in
+  // its table filter the prediction wires of both runs, and the split view is its own switch.
+  const [comparisonOn, setComparisonOn] = useState(false);
+  const [differencePick, setDifferencePick] = useState<{ pair: string; shown: ReadonlySet<Difference> }>({
+    pair: "",
+    shown: NO_DIFFERENCES,
+  });
+  const [splitOn, setSplitOn] = useState(false);
   const [disagree, setDisagree] = useState<{ sceneId: string; timeUs: number; view: DisagreementView | null; note: string } | null>(null);
   const predCacheRef = useRef<PredictionCache>(createPredictionCache());
   const predGen = useRef(0);
@@ -4150,14 +4165,31 @@ export default function Viewer({
       });
   }, [summary, run, activeCompare, frameIndex, effectiveToken]);
 
+  const comparison = useBoxComparison(
+    comparisonOn && !poster,
+    summary?.scene_id ?? "",
+    run?.evaluated ? run.run_id : "",
+    activeCompare,
+    effectiveToken,
+  );
+  // A choice of classes belongs to the scene and pair it was made for while the block is on:
+  // another scene, run A or run B draws every box, and turning the block off clears it.
+  const comparisonPair = comparisonOn ? `${summary?.scene_id ?? ""}|${run?.run_id ?? ""}|${activeCompare}` : "";
+  const differenceShown = differencePick.pair === comparisonPair ? differencePick.shown : NO_DIFFERENCES;
+  // The document's classes at the sample drawn, joined to its rows; null while it is not read.
+  const differenceAt = useMemo(
+    () => (comparison.doc && livePred?.compare ? differenceIndex(comparison.doc, livePred.time_us) : null),
+    [comparison.doc, livePred],
+  );
   const layer = useMemo<{ a: LayerResult; b: LayerResult | null; timeUs: number } | null>(() => {
     if (!livePred) {
       return null;
     }
     const showSources = new Set(sources.filter((source) => !hiddenSources.has(source)));
     const showStatuses = new Set(STATUS_CHIPS.filter((chip) => !hiddenStatuses.has(chip)));
-    const visible = (rows: readonly PredictionRow[]) => rows.filter((row) => !hidden[row.agent_id]);
-    const a = buildPredictionObjects(visible(livePred.rows), {
+    const visible = (rows: readonly PredictionRow[], tag: RunTag) =>
+      filterByDifference(rows, tag, differenceAt, differenceShown).filter((row) => !hidden[row.agent_id]);
+    const a = buildPredictionObjects(visible(livePred.rows, "A"), {
       showSources,
       showStatuses,
       cooperative,
@@ -4166,7 +4198,7 @@ export default function Viewer({
       runId: livePred.run_id,
     });
     const b = livePred.compare
-      ? buildPredictionObjects(visible(livePred.compare.rows), {
+      ? buildPredictionObjects(visible(livePred.compare.rows, "B"), {
           showSources,
           showStatuses,
           cooperative,
@@ -4176,7 +4208,21 @@ export default function Viewer({
         })
       : null;
     return { a, b, timeUs: livePred.time_us };
-  }, [livePred, sources, hiddenSources, hiddenStatuses, cooperative, minScore, hidden]);
+  }, [livePred, sources, hiddenSources, hiddenStatuses, cooperative, minScore, hidden, differenceAt, differenceShown]);
+  // The split view: the active output's rows of each run, by the layer's own filters.
+  const split = useMemo(() => {
+    if (!splitOn || !livePred?.compare || !activeOutput) return null;
+    const filters = {
+      agentId: activeOutput.agent_id,
+      source: activeOutput.source,
+      minScore,
+      showStatuses: new Set(STATUS_CHIPS.filter((chip) => !hiddenStatuses.has(chip))),
+      cooperative,
+    };
+    const rows = (list: readonly PredictionRow[], tag: RunTag) =>
+      hidden[activeOutput.agent_id] ? [] : splitRows(filterByDifference(list, tag, differenceAt, differenceShown), filters);
+    return { a: rows(livePred.rows, "A"), b: rows(livePred.compare.rows, "B") };
+  }, [splitOn, livePred, activeOutput, minScore, hiddenStatuses, cooperative, hidden, differenceAt, differenceShown]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -5676,6 +5722,30 @@ export default function Viewer({
             scoreDefault={scoreDefault}
             onScore={(value) => setAppearance((current) => ({ ...current, predictionScore: value }))}
           />
+          {poster ? null : (
+            <ComparisonPanel
+              on={comparisonOn}
+              onToggle={() => {
+                setComparisonOn((current) => !current);
+                setDifferencePick({ pair: "", shown: NO_DIFFERENCES });
+              }}
+              runA={run?.evaluated ? run.run_id : ""}
+              runB={activeCompare}
+              doc={comparison.doc}
+              note={comparison.note}
+              agentId={activeOutput?.agent_id ?? ""}
+              source={activeOutput?.source ?? ""}
+              timeUs={livePred?.time_us ?? null}
+              shown={comparison.doc ? differenceShown : NO_DIFFERENCES}
+              onDifference={(kind) => setDifferencePick({ pair: comparisonPair, shown: toggleIn(differenceShown, kind) })}
+              onAllDifferences={() => setDifferencePick({ pair: comparisonPair, shown: NO_DIFFERENCES })}
+              split={splitOn}
+              onSplit={() => setSplitOn((current) => !current)}
+              splitA={split?.a ?? null}
+              splitB={split?.b ?? null}
+              name={(agentId) => agentNames.get(agentId) ?? agentId}
+            />
+          )}
           {poster ? null : (
             <DisagreementPanel
               on={disagreeOn}

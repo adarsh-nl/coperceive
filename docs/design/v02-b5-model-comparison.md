@@ -1,6 +1,6 @@
 # Model comparison: two runs on one scene
 
-Status: part 1 (the comparison document, its route and its command-line output) is implemented with this note. Parts 2 and 3 are planned here and not built. Line numbers are those of the base this part was written on; later commits move them.
+Status: part 1 (the comparison document, its route and its command-line output) and part 2 (the viewer block on that document, and a cache in the route) are implemented. Part 3 is planned here and not built. Line numbers are those of the base this part was written on; later commits move them.
 
 The item: two runs on the same frame, side by side or overlaid, with every box marked true positive, false positive or false negative per run; accuracy split by range and occlusion; export as a paper figure that reuses the paper export and the export colours by agent.
 
@@ -31,11 +31,11 @@ So "every box marked per run" is already true box by box, by line style and on c
 
 | Part | Content | State |
 |---|---|---|
-| b5a | The box comparison document: builder, JSON Schema, route, `eval compare --box-comparison`, docs | this part |
-| b5b | Viewer panel on that document: counts per difference class, a difference filter for the drawn boxes, the range and occlusion tables with `n_objects` and `no objects`, a status legend with line style and a letter beside each colour, and a split view of run A and run B. It joins the document to the frame rows by `(agent_id, source, time_us, row)`, which the rows already carry | planned |
+| b5a | The box comparison document: builder, JSON Schema, route, `eval compare --box-comparison`, docs | done |
+| b5b | Viewer panel on that document: counts per difference class, a difference filter for the drawn boxes, the range and occlusion tables with `n_objects` and `no objects`, a status legend with line style and a letter beside each colour, and a split view of run A and run B. It joins the document to the frame rows by `(agent_id, source, time_us, row)`, which the rows already carry. The route keeps the last few documents (see the Risks) | done |
 | b5c | Two-panel bird's-eye figure (A beside B, same extent, shared legend, run labels) in `plot.py` and the paper export, with the bars per bin for both runs; agent colours from `agent_palette`; with one run the figure stays byte-identical | planned |
 
-b5b edits the viewer, so it goes after the other open viewer parts. b5c cannot be shown on OPV2V, V2XSet or V2V4Real scenes, because the paper export refuses to draw them (`coperceive/paper_export.py:47`).
+b5b edits the viewer, so it went after the other viewer parts. b5c cannot be shown on OPV2V, V2XSet or V2V4Real scenes, because the paper export refuses to draw them (`coperceive/paper_export.py:47`).
 
 ## This part: the box comparison document
 
@@ -67,6 +67,22 @@ b5b edits the viewer, so it goes after the other open viewer parts. b5c cannot b
 
 **Command line.** `coperceive eval compare A B --root R --box-comparison SCENE PATH`.
 
+## Part 2: the viewer block
+
+**Where.** `web/src/viewer/ComparisonPanel.tsx` (the block, below Predictions), `boxComparison.ts` (the guard, the join, the tables and the split view's geometry, plain functions), `useBoxComparison.ts` (the request) and a few lines in `Viewer.tsx`. Off until **Show model comparison** is on, as the disagreement and contribution blocks are. Run A is the Predictions block's run, run B its Compare choice, and the output is the one its Output menu follows, so the block adds no run or output menu of its own.
+
+**One request per scene and pair.** The document covers every sample, so the block reads it once and scrubbing asks for nothing; an answer for another scene or pair is dropped.
+
+**The join.** A frame row and a document entry are the same box when output (`agent_id`, `source`), `time_us` and `row` agree: the annotation row for ground truth, the `boxes.parquet` row of the same run for a prediction. A true positive takes the class of the ground-truth box it was paired with (`gt_row`). False positives, ignored predictions and rows of an output only one run has have no class. The track id or rounded-centre key the viewer uses elsewhere (`predictionTypes.ts` `gtKey`) is not used: it can merge two boxes without a track id.
+
+**The filter** removes rows before the prediction layer is built (both runs), and before the split view's rows are chosen. With no class chosen nothing is removed. A false positive has no class, so it is hidden while a class is chosen; the block says so.
+
+**The tables** are the document's numbers: classes at the sample and in the scene, each run's totals, and the distance and occlusion bins at one AP threshold (run A's display threshold first). A run with no ground truth in a bin reads **no objects**.
+
+**The split view** is two bird's-eye SVG panes inside the block, not a split of the 3D viewport. The 3D view renders through two bloom composers into one canvas (`bloom.ts`); splitting it would touch the render loop, the picking and every overlay, and its cost is out of proportion to this part. The panes draw the output at the sample in the prediction layer's rules (`splitRows`, held equal to the layer's counts by a unit test), on one square extent, in pane units with the same dash patterns as the legend's line samples, and with each box's status letter beside it.
+
+**Colour is never the only signal**: each status has a line style (the prediction layer's), a letter (T, F, M, I) and a word in the legend, run B's dashes are shifted by half a step and the panes carry the letters. The classes are words in the table.
+
 ## Decisions
 
 - **A flag on `eval compare`, not a new sub-command.** The flag inherits the run-level refusals, the `note:` line and the bin flags of the command it sits on, and adds one option to the reference instead of a command that would repeat six of its options. The document is built before the table is printed and written last, so stdout and `compare.json` are the same bytes with and without it.
@@ -77,8 +93,8 @@ b5b edits the viewer, so it goes after the other open viewer parts. b5c cannot b
 
 ## Risks
 
-- **Size.** One entry per ground-truth box and per true or false positive of the scene: larger than a frame body, fetched once per scene and run pair. b5b measures it on a real scene before deciding whether the route needs a per-frame form.
-- **Build cost.** Every request reads both runs' `outcomes.json` again and calls `build_compare`, which also builds the per-object table of `compare.json` that this document does not use. Nothing is cached, unlike the frame rows. b5b measures the build time on a real scene and decides between a cache keyed by the modification times of the two runs' files and a per-frame form.
+- **Size.** One entry per ground-truth box and per true or false positive of the scene: larger than a frame body, fetched once per scene and run pair. Part 2 set the line for a per-frame form at a body above 10 MB for one scene. Part 1's verification on one real scene of the aerial-ground dataset gave a body well below it, and part 2's verification measures a scene of a second dataset (the numbers are in the pull requests, not here). So the block reads the whole document once per pair, and scrubbing costs nothing. If a measured body goes above the line, the per-frame form is taken up again as a part of its own.
+- **Build cost.** Every build reads both runs' `outcomes.json` and calls `build_compare`, which also builds the per-object table of `compare.json` that this document does not use. Part 2 set the line for a cache at a build above 0.5 s; part 1's measured request on that real scene took longer, so the route now keeps the last four documents (`coperceive/evalview.py` `box_comparison`), keyed by the predictions root, the scene and both run ids, and serves one again while the modification time and size of every file its build reads are unchanged: each run's `run.json`, the scene's `metrics.json`, `outcomes.json` and `matches.parquet`, and the names of the run's scene folders that hold a `metrics.json` (the count in the line of a run that stopped early). Ids and file links are checked on every request before the cache is looked at. A per-frame form would not have helped: the scene totals and bins need every record of the scene, so each per-frame request would build the whole document again.
 - **Occlusion is real only where boxes carry visibility.** Elsewhere every box is in `unknown`, and the document says so by bin name.
 - **Scores are rounded to six decimals in `outcomes.json`**, so a bin's AP can differ from `eval compare` without `--from-scores` (an open point listed in `docs/eval-spec.md`, C.3). The document compares like with like: both runs from stored records.
 - **One run with `outcomes.json` and one without.** A box then takes its distance from the run that has one, and the other run's objects and AP fall in the `unknown` distance bin, as in `eval compare --from-scores`. A bin's difference classes and that run's `n_objects` then describe different boxes. `distance_source` says `unavailable` and `notes` names the run to evaluate again, which is the remedy.
