@@ -241,6 +241,10 @@ pub struct EvaluationRecord {
     /// The protocol line `eval report` prints, e.g. `default (ranking per_frame, GT connected_union)`.
     pub protocol: Option<String>,
     pub config_sha256: Option<String>,
+    /// The evaluation preset the run was scored under (`preset`, beside the config), or
+    /// None: scored without one, or by a coperceive that does not record presets.
+    #[serde(default)]
+    pub preset: Option<EvaluationPreset>,
     pub created_utc: Option<String>,
     pub command: Option<String>,
     pub evaluated: Vec<String>,
@@ -249,7 +253,34 @@ pub struct EvaluationRecord {
     pub errors: Vec<String>,
 }
 
+/// A recorded evaluation preset: its id and the SHA-256 of its locked content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvaluationPreset {
+    pub id: String,
+    pub sha256: String,
+}
+
 const EVALUATION_STATUSES: [&str; 3] = ["ok", "errors", "failed"];
+
+/// `preset` of an evaluation record: absent or null is none; anything else must be an
+/// object with a string `id` and `sha256`, or the record is refused, as a record of
+/// another format is.
+fn evaluation_preset(value: &Value) -> Result<Option<EvaluationPreset>, String> {
+    match value.get("preset") {
+        None | Some(Value::Null) => Ok(None),
+        Some(preset) => {
+            let text = |key: &str| preset.get(key).and_then(Value::as_str).map(str::to_string);
+            match (text("id"), text("sha256")) {
+                (Some(id), Some(sha256)) => Ok(Some(EvaluationPreset { id, sha256 })),
+                _ => Err(
+                    "evaluation.json records an evaluation preset without a string id and \
+                          sha256; score the run again with coperceive eval run."
+                        .to_string(),
+                ),
+            }
+        }
+    }
+}
 
 /// Reads `<output_dir>/<plan_id>/evaluation.json` (bounded, like `metrics.json`), or
 /// `None` when the run was not scored (yet). A file that is not a format-1 record is an
@@ -299,11 +330,13 @@ pub fn read_evaluation(
             })
             .unwrap_or_default()
     };
+    let preset = evaluation_preset(&value)?;
     Ok(Some(EvaluationRecord {
         status: status.to_string(),
         error: text("error"),
         protocol: text("protocol"),
         config_sha256: text("config_sha256"),
+        preset,
         created_utc: text("created_utc"),
         command: text("command"),
         evaluated: list("evaluated"),
@@ -706,6 +739,52 @@ mod tests {
         let runner = FakeRunner::default();
         assert!(read_evaluation(&runner, &profile(), out, "../x").is_err());
         assert!(runner.calls().lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_scored_runs_evaluation_record_names_its_evaluation_preset() {
+        let out = "/data/results/runs/plan-1793222864-c5af819dbd2b";
+        let record = |preset: &str| {
+            format!(
+                r#"{{"format":"coperceive-evaluation","format_version":1,"run_id":"plan-1793222864-c5af819dbd2b","command":"eval run","created_utc":"2026-11-23T12:00:00Z","status":"ok","error":null,"protocol":"default (ranking per_frame, GT connected_union)","config_sha256":"ab12"{preset},"evaluated":["coop"],"skipped":[],"errors":[]}}"#
+            )
+        };
+        let read = |text: String| {
+            let runner = FakeRunner::default().with("evaluation.json", &text);
+            read_evaluation(&runner, &profile(), out, PLAN_ID)
+        };
+        let named = record(r#","preset":{"id":"preset-one-v1","sha256":"0123456789abcdef"}"#);
+        let found = read(named).expect("read").expect("some");
+        assert_eq!(
+            found.preset,
+            Some(EvaluationPreset {
+                id: "preset-one-v1".to_string(),
+                sha256: "0123456789abcdef".to_string()
+            })
+        );
+        // The app hands it on as the same sibling object the file holds.
+        let json = serde_json::to_value(&found).expect("serialise");
+        assert_eq!(
+            json["preset"],
+            serde_json::json!({"id": "preset-one-v1", "sha256": "0123456789abcdef"})
+        );
+        // Scored without a preset (null), or by a coperceive that writes no key: none.
+        for text in [record(r#","preset":null"#), record("")] {
+            let found = read(text).expect("read").expect("some");
+            assert_eq!(found.preset, None);
+            assert_eq!(
+                serde_json::to_value(&found).expect("serialise")["preset"],
+                Value::Null
+            );
+        }
+        // Anything else is not shown as a preset the run was scored under.
+        for bad in [
+            r#","preset":"preset-one-v1""#,
+            r#","preset":{"id":"preset-one-v1"}"#,
+        ] {
+            let error = read(record(bad)).expect_err(bad);
+            assert!(error.contains("evaluation preset"), "{error}");
+        }
     }
 
     #[test]

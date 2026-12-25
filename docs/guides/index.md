@@ -12,6 +12,7 @@ Short task pages. Each one links to the longer note that already lived in the re
 - [Run a model](run-a-model.md)
 - [Train a model](train-a-model.md)
 - [Bring your own model](own-model.md)
+- [Run an experiment on a cluster](experiments.md)
 - [Result bundles](bundles.md)
 - [Search scenes](search-scenes.md)
 - [ROS 2 recordings](ros2-recordings.md)
@@ -19,3 +20,4 @@ Short task pages. Each one links to the longer note that already lived in the re
 - [Annotation patches](annotation-patches.md)
 - [Compare datasets](compare-datasets.md)
 - [What agents send](what-agents-send.md)
+- [Submit to the leaderboard](leaderboard.md)

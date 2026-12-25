@@ -80,6 +80,7 @@ nav:
       - Run a model: guides/run-a-model.md
       - Train a model: guides/train-a-model.md
       - Bring your own model: guides/own-model.md
+      - Run an experiment on a cluster: guides/experiments.md
       - Result bundles: guides/bundles.md
       - Search scenes: guides/search-scenes.md
       - ROS 2 recordings: guides/ros2-recordings.md
@@ -87,6 +88,7 @@ nav:
       - Annotation patches: guides/annotation-patches.md
       - Compare datasets: guides/compare-datasets.md
       - What agents send: guides/what-agents-send.md
+      - Submit to the leaderboard: guides/leaderboard.md
       - Longer notes:
           - Viewer: viewer.md
           - Validate: validate.md

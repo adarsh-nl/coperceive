@@ -1,6 +1,6 @@
 # v0.2 A2: evaluation presets, and the vehicle-side mAP gap
 
-Written on 2026-12-21 for `release/v0.2.0`. Code and docs are cited as `path:line` at the base commit `fb530b8`; files this work changes (`docs/eval.md` after line 79, `docs/spec/predictions.md`, and `commands.py`, `report.py` and `scoring.py` of `coperceive/evaluation/`, and the tests) are cited by section or symbol instead. **Unverified** means not checked here; what would settle it is stated next to it. The decision is [ADR 0025](../adr/0025-evaluation-presets.md). Section 9, written on 2026-12-22, records what part A2b added and decided; where an earlier section spoke of A2b as future work it now says what was done.
+Written on 2026-12-21 for `release/v0.2.0`. Code and docs are cited as `path:line` at the base commit `fb530b8`; files this work changes (`docs/eval.md` after line 79, `docs/spec/predictions.md`, and `commands.py`, `report.py` and `scoring.py` of `coperceive/evaluation/`, and the tests) are cited by section or symbol instead. **Unverified** means not checked here; what would settle it is stated next to it. The decision is [ADR 0025](../adr/0025-evaluation-presets.md). Section 9, written on 2026-12-22, records what part A2b added and decided; where an earlier section spoke of A2b as future work it now says what was done. Section 10, written on 2026-12-24, does the same for part A2c, the app.
 
 An *evaluation preset* is a named, locked rule set for `coperceive eval run`. The bare word "preset" already means a dataset download preset (`coperceive/catalog/datasets.yaml:35`, `coperceive download griffin --preset`), so everything a user reads says "evaluation preset".
 
@@ -160,9 +160,9 @@ A consequence of its three thresholds: `eval compare` refuses to set a run score
 | --- | --- |
 | **A2a** (this PR) | This document, ADR 0025, the registry and its data file, `eval presets list\|show`, `eval run --preset`, `preset` in `evaluation.json` and `metrics.json`, the `eval report` line, user docs |
 | **A2b** (done, section 9) | A `warning:` in `eval compare` (Markdown and `compare.json`) whenever two runs differ in preset id or hash, beside the existing refusals and `note:`; `robustness sweep --preset` and `sweep.json`; the paper-export caption; `model run --eval-preset` and the Slurm job's argv, with the app/CLI parity case (ADR 0018); the requirement checks against `run.json` (matches, contradicts, not reported). The closed schemas `docs/spec/compare.schema.json` and `docs/spec/robustness-sweep.schema.json` gain their keys there, not here |
-| **A2c** | The app: the chooser in New evaluation, the TypeScript side of the plan field (its Rust side and the renderer are in A2b, section 9), `EvaluationRecord` in Rust and TypeScript, the viewer's scores panel and compare menu |
+| **A2c** (done, section 10) | The app: the chooser in New evaluation, the TypeScript side of the plan field (its Rust side and the renderer are in A2b, section 9), `EvaluationRecord` in Rust and TypeScript, the viewer's scores panel and compare menu |
 
-The compare warning can only ever fire for presets that share a threshold list and a protocol label, for example `griffin-25m-acceptance-iou-v1` beside `-iou-mapped-v1`: every other pair is already refused. `failures.json` and `outcomes.json` carry no config today and are read together with their run's `metrics.json`; whether an exported `failures.json` gains the object is decided with B2.
+In `eval compare` the warning can only ever fire for presets that share a threshold list and a protocol label, for example `griffin-25m-acceptance-iou-v1` beside `-iou-mapped-v1`: every other pair is already refused. The viewer's Compare menu (A2c, section 10) checks only the protocol label, so there it can also come up for a pair with different threshold lists, which `eval compare` refuses. `failures.json` and `outcomes.json` carry no config today and are read together with their run's `metrics.json`; whether an exported `failures.json` gains the object is decided with B2.
 
 ## 7. Risks
 
@@ -264,4 +264,35 @@ Without presets none of these is written, so `compare.json`, the compare Markdow
 **Risks.**
 
 - A sweep under a preset that declares `noise: none` warns about every perturbed cell. That is the intended reading: such a cell is a robustness result, not a result under the preset's assumptions.
-- From the app, a mistyped but well-formed preset id costs a finished run its scoring step until A2c lands. The run stays on disk and `eval run --preset` scores it afterwards.
+- From the app, a mistyped but well-formed preset id cost a finished run its scoring step until A2c landed. Since A2c the app sends only an id the cluster listed, and only for an AP protocol that allows it (section 10).
+
+## 10. A2c: the app
+
+Written on 2026-12-24 on the base that holds A2b. Code is cited by symbol.
+
+**What was built.**
+
+| Piece | Where |
+| --- | --- |
+| Reading the cluster's presets | `src-tauri/src/run_plan.rs::read_eval_presets` (script `eval_presets_script`, tag `coperceive-check:eval-presets`); the desktop command `list_eval_presets`; `web/src/desktop/local.ts::listEvalPresets` |
+| The chooser | `web/src/desktop/NewEvaluation.tsx` (the "Evaluation preset" field under "Score the run after it finishes"); the rule `web/src/desktop/runPlan.ts::chosenEvalPreset`, `::evalPresetFitsProtocol` |
+| The plan field | `RunPlanRequest.eval_preset` and `RunPlan.eval_preset` in `runPlan.ts` (the Rust side and the job's scoring line are A2b's, unchanged) |
+| The record | `src-tauri/src/job_report.rs::EvaluationRecord.preset`, `::evaluation_preset`; `runPlan.ts::EvaluationRecord.preset`; `scoringSummary` and `JobWatch.tsx` |
+| The viewer | `coperceive/evalview.py::runs_for_scene` (`preset` per run); `web/src/viewer/predictionTypes.ts` (`RunInfo.preset`, `EvalSummary.preset`); `web/src/viewer/presetWarning.ts`; `predictions.tsx` and `SidePanel.tsx` |
+| One wording for the warning | `tests/fixtures/preset_warning/vectors.json`, read by `tests/test_preset_warning_vectors.py` (against `report.py::preset_warning`) and `web/src/viewer/presetWarning.test.ts` |
+
+**Formats.** No file format changes. The run list of the viewer's HTTP route gains `preset` per run (`{id, sha256}` or `null`); the route's response model is a plain object, so the generated API schema does not change. The app reads `preset` from `evaluation.json`, as A2a writes it.
+
+**Decisions.**
+
+1. *Where the list comes from.* The app asks the cluster's coperceive (`eval presets list --json`, document `coperceive-eval-preset-list` version 1) over the same read-only SSH path as the model list, with the profile's coperceive command as `sh`'s positional parameters. It holds no copy of the registry: the ids it offers are the ones the coperceive that scores the job knows. The list is read once each time a server is chosen, the first time one of its built-in models is chosen (a custom pipeline is never scored by the job). Going back to a built-in model from a custom pipeline keeps the list and the choice; choosing another server (or the first one again) reads that server's list, once its model list is in, and clears the choice.
+2. *Only listed ids, never an empty one.* The request carries `eval_preset` only when the run is scored, the id is in the list, and the AP protocol allows it (`chosenEvalPreset`); otherwise the key is absent, so a plan without a preset is the request and the job script it was before A2c. The Rust check of the id's shape (A2b) stays as the second line.
+3. *The protocol.* The job passes `--protocol legacy` for a legacy run and nothing for the default one, and `eval run` refuses a preset whose ranking and ground-truth scopes contradict `--protocol`. So with "Legacy (v0.1.1)" only pooled, ego-only presets are offered, and a choice that stops fitting when the protocol changes is not sent. With the default protocol every preset is offered: the preset then decides the rules, as on the command line.
+4. *An older coperceive.* Argparse answers `invalid choice: 'presets'` when the cluster's coperceive has no `eval presets`. That is not an error: the chooser is not shown and a sentence says why and what to update, as for a coperceive without `model list --json`. Any other failure, a document of another format or version, an id that is not a preset id or a hash that is not a SHA-256 is an error that refuses the whole list, so nothing unexpected can reach the job's scoring line.
+5. *The record.* `evaluation.json`'s `preset` is read as A2a writes it: absent or `null` is none, an object with a string `id` and `sha256` is the preset, and anything else refuses the record, as a record of another format is. The job watch shows the plan's preset while the job runs and, once scored, `Evaluation preset: <id> (sha256 <first 12>)` from the record; nothing when the record names none, as `eval report` prints nothing.
+6. *The viewer compares one scene.* The route lists one scene, so each run carries that scene's preset. The warning is worded as `eval compare` words it, built by a TypeScript port of `preset_warning` (Python's quoting of the run ids included) that the shared vector file holds to the Python output, `mixed` cases included. It is the line `eval compare` prints only for a pair `eval compare` accepts whose runs were each scored under one preset in every scene. Two cases differ. In the viewer `mixed` cannot occur: a run whose other scenes were scored under another preset gets no warning when the scene on screen agrees, while `eval compare` warns about the whole run. And the Compare menu checks only the protocol label, as before A2c, so it also offers a run with another threshold list (for example `coperceive-default-v1` beside `opencood-style-v1`): `eval compare` refuses that pair, and the viewer shows both runs with the warning. Refusing it in the viewer would be a new refusal, which this part does not add. The browser test therefore takes its expected lines from `eval compare` itself, for pairs it accepts. The warning never removes a run from the Compare menu: only a different protocol does, as before.
+
+**Risks.**
+
+- Argparse's wording is what tells an older coperceive apart. It is the same in the Python versions read for this part (3.8 and 3.12 print `invalid choice: %(value)r`); a later Python that words it differently would make an older coperceive's failure an error with its own text instead of the sentence, never a wrong preset. **Unverified** for Python 3.14.
+- Python's `repr` decides what is printable from its own Unicode tables, the browser from its own. They agree on every character of the vector file; a character assigned in a newer Unicode version than one side knows could be quoted differently. Run ids with such characters are not expected.

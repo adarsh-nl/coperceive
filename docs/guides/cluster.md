@@ -60,7 +60,7 @@ The app compares its own version with the coperceive installed on the cluster.
 - **The command:** the note shows the command that updates that copy to the app's release, with a **Copy command** button. Run it in a terminal on the cluster. For a git checkout it has this shape:
 
     ```bash
-    git -C /home/<you>/coperceive-app fetch --tags origin && git -C /home/<you>/coperceive-app checkout v0.1.3 && /home/<you>/venv/bin/python -m pip install -e /home/<you>/coperceive-app
+    git -C /home/<you>/coperceive-app fetch --tags origin && git -C /home/<you>/coperceive-app checkout v0.1.4 && /home/<you>/venv/bin/python -m pip install -e /home/<you>/coperceive-app
     ```
 
 - **In errors:** an error that came from the cluster ends with "This may come from the cluster's coperceive, which is … older than this app (…). Update it with: …". Update first, then try again.
