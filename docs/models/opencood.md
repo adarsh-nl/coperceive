@@ -331,9 +331,12 @@ Other options: `score_threshold` (float, negative means the checkpoint config's 
 - **The config is read as data.** The worker parses `config.yaml` itself
   (`opencood_config.py`): a YAML safe loader with OpenCOOD's own float resolver (`1e-3` is a
   float, as `load_yaml` makes it) that also reads exactly the tags a training run's
-  `yaml.dump` writes: `!!python/tuple`, and numpy scalars, dtypes and arrays
+  `yaml.dump` writes: `!!python/tuple`, numpy scalars, dtypes and arrays
   (`numpy.core.multiarray` from numpy 1.x, `numpy._core.multiarray` from 2.x), rebuilt from
-  their numeric bytes without importing or calling anything the tag names. The config's
+  their numeric bytes without importing or calling anything the tag names, and
+  `!!python/object/apply:collections.OrderedDict` (a config built from `OrderedDict`s),
+  rebuilt as an `OrderedDict` of its key and value pairs in the file's order, from either
+  form that tag takes (a list of pairs, or a mapping with `dictitems`). The config's
   `yaml_parser` is applied only when it is a bare `load_<name>_params` name, looked up in the
   installed `opencood.hypes_yaml.yaml_utils`, never `eval`'d. Any other `!!python/...` tag, or
   a `yaml_parser` that is an expression, is refused with an error naming
@@ -572,7 +575,13 @@ OpenCOOD, or a codebase with OpenCOOD's layout under another package name), add
 `--option code_dir=<the clone folder it printed>` and `--option code_package=<package>`. The
 plugin checks the clone again just before the import and imports the package from that
 folder only; [Bring your own model](../guides/own-model.md#run-a-model-from-the-clone) says
-what is checked and what the run needs.
+what is checked and what the run needs. Without `--plugin-python`, such a run takes the
+interpreter that `coperceive model clone --python` recorded beside the clone. The worker's
+`hello` reports the commit of the clone it checked, and `run.json` records it as
+`provenance.code_commit` (`null` when the package is the environment's own). A codebase
+whose commit holds a compiled extension only as source (v2x-vit's post-processor imports
+one) needs `coperceive model build` and `--option code_build=true`:
+[Build compiled extensions beside the clone](../guides/own-model.md#build-compiled-extensions-beside-the-clone).
 
 `--slurm` without `--submit` prints the sbatch and writes it under `<out>/.slurm/`, along
 with the `.scenes.txt` files-from list; the checkpoint is staged into scratch before the run
@@ -714,7 +723,8 @@ coperceive model train opencood --model fcooper-lidar-opv2v \
 - **`--model`** labels the run with a registered model key. The model that is trained is
   the one your config names; the plugin does not compare the two. Of the model's options,
   training reads only `trust_checkpoint_pickle`, and refuses `code_dir` and `code_package`
-  with a value when the training starts: they choose the code of `model run` only, and
+  with a value, and `code_build=true`, when the training starts: they choose the code of
+  `model run` only, and
   training always starts the environment's own `opencood`. The others (`checkpoint`,
   `device` and so on) are accepted and ignored.
 - **Overrides** may change numbers and booleans under `train_params`, `optimizer` and
@@ -943,7 +953,9 @@ Checked by this repository's tests:
   config (`yaml.dump` after `load_point_pillar_params`, numpy 1.x and 2.x tag spellings) and a
   hand-written hypes file load by default with the values upstream's loader gives; numpy
   scalars/dtypes/arrays (big-endian, Fortran-order, empty, 0-d), tuples and aliases come back
-  with upstream's types; every other `!!python/` tag and malformed numpy payload is refused;
+  with upstream's types; an invented config with `OrderedDict`s (both tag forms) comes back
+  as `OrderedDict`s in the file's order; every other `!!python/` tag and malformed numpy or
+  `OrderedDict` payload is refused;
   `yaml_parser` is looked up, never evaluated; the trusted path uses upstream's loader and
   logs it; and the torch gate (2.5.1, 1.13, 2.6.0 pre-releases and unknown versions refused
   before `torch.load` unless trusted; 2.6.0, `+cu` builds and newer keep `weights_only=True`).

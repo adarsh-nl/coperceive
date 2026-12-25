@@ -56,17 +56,21 @@ def _hello(checkpoint: str | None) -> None:
             "checkpoint_md5": _own_md5(),
             "checkpoint_path": str(Path(__file__).resolve()),
         }
-    _emit(
-        {
-            "type": "hello",
-            "plugin": PLUGIN,
-            "version": VERSION,
-            "models": list(MODELS),
-            "capabilities": {"live": True, "cancel": True, "max_inflight": 1},
-            "environment": environment,
-            "git_commit": None,
-        }
-    )
+    hello: dict[str, Any] = {
+        "type": "hello",
+        "plugin": PLUGIN,
+        "version": VERSION,
+        "models": list(MODELS),
+        "capabilities": {"live": True, "cancel": True, "max_inflight": 1},
+        "environment": environment,
+        "git_commit": None,
+    }
+    # FAKE_CODE_COMMIT set (a test declares it as a secret of the manifest, so the child gets
+    # it): hello reports it as code_commit (empty: null); unset: no key.
+    code_commit = os.environ.get("FAKE_CODE_COMMIT")
+    if code_commit is not None:
+        hello["code_commit"] = code_commit or None
+    _emit(hello)
 
 
 def _box(agent_id: str, category: str, center: list[float], score: float) -> dict[str, Any]:

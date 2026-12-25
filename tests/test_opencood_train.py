@@ -481,6 +481,7 @@ def test_a_refused_start_does_not_use_up_the_run_id(
             ["code_dir=/elsewhere/clone", "code_package=v2xvit"],
             "Leave --option code_dir and --option code_package out of model train",
         ),
+        (["code_build=true"], "Leave --option code_build out of model train"),
     ],
 )
 def test_the_code_options_of_model_run_are_refused_by_training(

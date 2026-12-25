@@ -30,6 +30,7 @@ ERROR_CODES = frozenset(
 POINT_LAYOUTS = frozenset({"xyzi_f32le"})
 NoiseValue = bool | int | float | str
 _MD5 = re.compile(r"^[0-9a-f]{32}$")  # hello.environment.checkpoint_md5 (Adarsh, 2026-10-18)
+_COMMIT = re.compile(r"[0-9a-f]{40}")  # hello.code_commit: a full git commit id
 
 PoseJson = Mapping[str, object]
 SensorJson = Mapping[str, object]
@@ -61,6 +62,11 @@ class Hello:
     capabilities: Capabilities
     environment: Mapping[str, str]
     git_commit: str | None
+    # Optional: the full commit of the code folder the child imports its model code from,
+    # checked by the child; null when it imports the environment's own package. Absent and
+    # null differ as for ``Configured.trained_with_noise``.
+    code_commit: str | None = None
+    code_commit_reported: bool = False
 
 
 @dataclass(frozen=True)
@@ -251,6 +257,7 @@ def _fields(message: Message) -> dict[str, object]:
             },
             "environment": dict(message.environment),
             "git_commit": message.git_commit,
+            **({"code_commit": message.code_commit} if message.code_commit_reported else {}),
         }
     if isinstance(message, Configure):
         out: dict[str, object] = {
@@ -518,6 +525,14 @@ def _hello(node: _Obj) -> Hello:
         raise ProtocolError(
             "message.environment.checkpoint_md5: required, 32 lowercase hex characters"
         )
+    code_commit = node.payload.get("code_commit")
+    if code_commit is not None and not (
+        isinstance(code_commit, str) and _COMMIT.fullmatch(code_commit)
+    ):
+        raise ProtocolError(
+            f"{node.at('code_commit')}: expected null or a full commit (40 lowercase hex "
+            "characters)"
+        )
     return Hello(
         plugin=node.str("plugin"),
         version=node.str("version"),
@@ -525,6 +540,8 @@ def _hello(node: _Obj) -> Hello:
         capabilities=capabilities,
         environment=environment,
         git_commit=node.opt_str("git_commit"),
+        code_commit=code_commit,
+        code_commit_reported="code_commit" in node.payload,
     )
 
 

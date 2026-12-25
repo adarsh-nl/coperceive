@@ -306,19 +306,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--override", action="append", default=[])
     parser.add_argument("--resume-from", default=None)
-    # The model's code_dir and code_package options: training cannot honour them, so a
-    # value is refused instead of training other code than the one asked for.
+    # The model's code_dir, code_package and code_build options: training cannot honour
+    # them, so a value is refused instead of training other code than the one asked for.
     parser.add_argument("--code-dir", default="")
     parser.add_argument("--code-package", default="")
+    parser.add_argument("--code-build", default="false")
     args = parser.parse_args(argv)
     given = [name for name in ("code_dir", "code_package") if getattr(args, name)]
+    if args.code_build != "false":
+        given.append("code_build")
     if given:
         named = " and ".join(f"--option {name}" for name in given)
         print(
             f"{PREFIX}not started: the options code_dir and code_package choose the model "
-            f"code of model run only. Training always starts {TRAIN_MODULE} of the opencood "
-            "package installed in the environment of --plugin-python, so it would not train "
-            f"the code you named. Leave {named} out of model train.",
+            "code of model run only, and code_build its compiled modules. Training always "
+            f"starts {TRAIN_MODULE} of the opencood package installed in the environment of "
+            "--plugin-python, so it would not train the code you named. Leave "
+            f"{named} out of model train.",
             file=sys.stderr,
         )
         return 2

@@ -1024,6 +1024,70 @@ def test_fetch_warns_when_the_plugin_ran_code_at_another_commit(
         assert (expected in error) is warned
 
 
+_WANTED = "a" * 40
+_ABSENT = object()  # provenance without the key, as from a plugin that does not report it
+
+
+@pytest.mark.parametrize(
+    ("code_commit", "git_commit", "expected"),
+    [
+        pytest.param(_WANTED, "bbbbbbbb", None, id="same-commit-wins-over-git-commit"),
+        pytest.param(
+            "c" * 40,
+            "aaaaaaaa",
+            f"the run imported model code at commit {'c' * 40}, the experiment names model "
+            f"code at commit {_WANTED}",
+            id="another-commit",
+        ),
+        pytest.param(
+            None,
+            "aaaaaaaa",
+            "the run imported the model code installed in its environment, not the "
+            f"experiment's model code at commit {_WANTED} (the run named no code folder)",
+            id="environment-package",
+        ),
+        pytest.param(
+            _ABSENT,
+            "b" * 40,
+            f"the plugin reported code at commit {'b' * 40}, the experiment names model code "
+            f"at commit {_WANTED}",
+            id="absent-falls-back-to-git-commit",
+        ),
+        pytest.param(_ABSENT, "aaaaaaaa", None, id="absent-and-a-matching-short-git-commit"),
+    ],
+)
+def test_fetch_compares_the_imported_commit_in_full_before_the_plugins_commit(
+    site: Site,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    code_commit: object,
+    git_commit: str,
+    expected: str | None,
+) -> None:
+    """``provenance.code_commit`` (the commit the run imported) is compared in full and,
+    when present, decides alone; ``git_commit`` is the fallback for runs without it."""
+    run = _finished_run(site, capsys)
+    submission = site.out / ".slurm" / "r1.submission.json"
+    record = json.loads(submission.read_text("utf-8"))
+    code = {"forge": "github", "owner": "someone", "name": "net", "commit": _WANTED}
+    record["experiment"]["model"]["code"] = code
+    submission.write_text(json.dumps(record), encoding="utf-8")
+    meta = json.loads((run / "run.json").read_text("utf-8"))
+    meta["provenance"]["git_commit"] = git_commit
+    meta["provenance"].pop("code_commit", None)
+    if code_commit is not _ABSENT:
+        meta["provenance"]["code_commit"] = code_commit
+    (run / "run.json").write_text(json.dumps(meta), encoding="utf-8")
+    monkeypatch.setenv("FAKE_SACCT", "COMPLETED\n")
+    main(["experiment", "fetch", "r1", "--out", str(site.out), "--to", str(site.root / "home")])
+    error = capsys.readouterr().err
+    found = error.count("the run imported") + error.count("the plugin reported code")
+    if expected is None:
+        assert found == 0, error
+    else:
+        assert found == 1 and expected in error, error
+
+
 # -- what the plugin says it loaded ------------------------------------------------------------
 
 

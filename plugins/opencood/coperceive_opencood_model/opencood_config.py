@@ -21,6 +21,11 @@ the ``trust_checkpoint_pickle`` gate on the weights. This module is the default 
   them, but from ``numpy.frombuffer`` over a plain numeric dtype: nothing named in a tag is
   imported or called, and the ``!!python/name:numpy.ndarray`` in ``_reconstruct``'s args is
   checked, never constructed;
+- ``!!python/object/apply:collections.OrderedDict``, which PyYAML's full dumper writes for an
+  ``OrderedDict`` in a config (some codebases build their configs from them): rebuilt here as
+  an ``OrderedDict`` of its key and value pairs in the file's order, from the two forms that
+  tag takes (a sequence holding the list of pairs, as PyYAML 5.1 and later write it, or a
+  mapping with ``dictitems``); ``collections`` is not looked up through the tag;
 - ``yaml_parser`` is applied only when it is a bare ``load_<name>_params`` identifier, looked
   up with ``getattr`` on the installed ``yaml_utils`` module (the user's OpenCOOD code), never
   ``eval``'d.
@@ -35,6 +40,7 @@ Standard library, PyYAML and numpy only, all present in an OpenCOOD environment.
 from __future__ import annotations
 
 import re
+from collections import OrderedDict
 from typing import Any, cast
 
 import numpy as np
@@ -44,6 +50,7 @@ from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 _PYTHON = "tag:yaml.org,2002:python/"
 _APPLY = _PYTHON + "object/apply:"
 _TUPLE = _PYTHON + "tuple"
+_ORDERED_DICT = _APPLY + "collections.OrderedDict"
 _NDARRAY_NAME = _PYTHON + "name:numpy.ndarray"
 # numpy 1.x pickles (and so yaml.dump) name numpy.core.multiarray, numpy 2.x numpy._core.
 _NUMPY_MODULES = ("numpy.core.multiarray", "numpy._core.multiarray")
@@ -93,8 +100,8 @@ def _construct_undefined(loader: CheckpointConfigLoader, node: Node) -> object:
         raise _refused(
             node,
             f"holds the tag {_short(str(node.tag))}, which only PyYAML's full loader builds, by "
-            "importing and calling what it names; this plugin reads only the tuple and numpy "
-            "tags a training run writes",
+            "importing and calling what it names; this plugin reads only the tuple, numpy and "
+            "OrderedDict tags a training run writes",
         )
     return yaml.SafeLoader.construct_undefined(loader, node)
 
@@ -103,6 +110,46 @@ def _construct_tuple(loader: CheckpointConfigLoader, node: Node) -> tuple[object
     if not isinstance(node, SequenceNode):
         raise _refused(node, "holds a !!python/tuple that is not a sequence")
     return tuple(loader.construct_sequence(node, deep=True))
+
+
+def _construct_ordered_dict(
+    loader: CheckpointConfigLoader, node: Node
+) -> OrderedDict[object, object]:
+    """An ``OrderedDict`` from its pairs, in the file's order; nothing named is looked up.
+
+    The sequence form holds one item, the list of ``[key, value]`` pairs (an empty
+    ``OrderedDict`` may also come as an empty sequence). The mapping form may have ``args``
+    (that same one-item list) and ``dictitems`` (a mapping, added after the pairs). Any other
+    argument, a pair that is not two items or a key that cannot be a dictionary key is refused.
+    """
+    what = "collections.OrderedDict"
+    dictitems: Node | None = None
+    if isinstance(node, SequenceNode):
+        args = list(node.value)
+    else:
+        fields = _fields(node, ("args", "dictitems"), what)
+        args = _items(fields["args"], node, what + " args") if "args" in fields else []
+        dictitems = fields.get("dictitems")
+    if len(args) > 1:
+        raise _refused(node, f"holds a {what} with more than one argument")
+    pairs: list[tuple[object, object]] = []
+    for pair in _items(args[0], node, what + " item list") if args else []:
+        items = _items(pair, node, what + " item")
+        if len(items) != 2:
+            raise _refused(pair, f"holds a {what} item that is not a [key, value] pair")
+        key = loader.construct_object(items[0], deep=True)
+        pairs.append((key, loader.construct_object(items[1], deep=True)))
+    if dictitems is not None:
+        if not isinstance(dictitems, MappingNode):
+            raise _refused(dictitems, f"holds a {what} whose dictitems is not a mapping")
+        pairs.extend(loader.construct_mapping(dictitems, deep=True).items())
+    result: OrderedDict[object, object] = OrderedDict()
+    for key, value in pairs:
+        try:
+            result[key] = value
+        except TypeError:
+            raise _refused(node, f"holds a {what} key that cannot be a dictionary key") from None
+    return result
 
 
 def _fields(node: Node, allowed: tuple[str, ...], what: str) -> dict[str, Node]:
@@ -233,6 +280,7 @@ CheckpointConfigLoader.add_implicit_resolver(
 # PyYAML documents None as the tag of the fallback constructor; its type stubs declare str.
 CheckpointConfigLoader.add_constructor(cast(str, None), _construct_undefined)
 CheckpointConfigLoader.add_constructor(_TUPLE, _construct_tuple)
+CheckpointConfigLoader.add_constructor(_ORDERED_DICT, _construct_ordered_dict)
 CheckpointConfigLoader.add_constructor(_APPLY + "numpy.dtype", _construct_dtype)
 for _module in _NUMPY_MODULES:
     CheckpointConfigLoader.add_constructor(_APPLY + _module + ".scalar", _construct_scalar)

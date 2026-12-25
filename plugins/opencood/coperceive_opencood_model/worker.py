@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """The OpenCOOD plugin's protocol-1 worker (standard library + numpy/torch via the checkpoint).
 
-Started by coperceive as ``python worker.py --model <name> --checkpoint FILE`` from the
-plugin directory, in the user's OpenCOOD conda environment. ``hello`` reports the MD5 of the
-checkpoint archive (hashed here and again by the parent) and the OpenCOOD/torch versions. The
+Started by coperceive as ``python worker.py --model <name> --checkpoint FILE --code-dir DIR``
+from the plugin directory, in the user's OpenCOOD conda environment. ``hello`` reports the MD5
+of the checkpoint archive (hashed here and again by the parent), the OpenCOOD/torch versions
+and ``code_commit``: the commit of the code folder, after the clone check (null without a
+code folder; absent when the folder fails the check, which every configure then reports). The
 first ``configure`` extracts the archive into the work directory, reads the checkpoint's own
 ``config.yaml`` and loads the model through the seam in ``engine``; every later ``frame`` is
 built from the protocol's poses and lidar sweeps (``batch``), run through OpenCOOD's own
@@ -209,10 +211,19 @@ def _choose_ego(agents: list[dict[str, str]], pinned: str) -> str:
 
 
 class Worker:
-    def __init__(self, model: str, checkpoint_path: str, models: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        model: str,
+        checkpoint_path: str,
+        models: list[str] | None = None,
+        code_dir: str | None = None,
+    ) -> None:
         self.model = model
         self.models = list(models) if models else [model]
         self.checkpoint_path = os.path.abspath(checkpoint_path) if checkpoint_path else ""
+        # The code folder the worker was started for (None: its command named none, as an
+        # older manifest's does; then hello reports no code_commit at all).
+        self.code_dir = code_dir
         self.agents: list[dict[str, str]] = []
         self.sensors: object = []
         self.ego: str | None = None
@@ -243,17 +254,32 @@ class Worker:
                 environment["checkpoint_path"] = self.checkpoint_path
             except OSError as exc:
                 environment["checkpoint_error"] = str(exc)[:300]
-        _emit(
-            {
-                "type": "hello",
-                "plugin": PLUGIN,
-                "version": VERSION,
-                "models": list(self.models),
-                "capabilities": {"live": False, "cancel": False, "max_inflight": 1},
-                "environment": environment,
-                "git_commit": None,
-            }
-        )
+        hello: dict[str, Any] = {
+            "type": "hello",
+            "plugin": PLUGIN,
+            "version": VERSION,
+            "models": list(self.models),
+            "capabilities": {"live": False, "cancel": False, "max_inflight": 1},
+            "environment": environment,
+            "git_commit": None,
+        }
+        hello.update(self._code_commit())
+        _emit(hello)
+
+    def _code_commit(self) -> dict[str, Any]:
+        """``code_commit`` for hello: the code folder's commit once it passed the clone
+        check (nothing is imported here), null without a code folder; no key at all when the
+        worker was started without --code-dir or the folder fails the check."""
+        if self.code_dir is None:
+            return {}
+        if not self.code_dir:
+            return {"code_commit": None}
+        try:
+            commit = codebase.checked_commit(codebase.from_options(self.code_dir, ""))
+        except codebase.CodebaseError as exc:
+            _log(f"code: the code folder was not taken at start: {exc}")
+            return {}
+        return {"code_commit": commit}
 
     def _own_digest(self) -> str:
         return _md5_of(os.path.abspath(__file__))
@@ -397,7 +423,14 @@ class Worker:
         code = codebase.from_options(
             str(_option(message, "code_dir", "") or ""),
             str(_option(message, "code_package", "") or ""),
+            _bool_option(message, "code_build"),
         )
+        if self.code_dir is not None and code.folder != self.code_dir:
+            # hello reported the commit of the folder the worker was started for.
+            raise codebase.CodebaseError(
+                f"the worker was started for the code folder {self.code_dir or '(none)'} but "
+                f"configure names {code.folder or '(none)'}; one worker runs one code folder"
+            )
         _progress("extracting the checkpoint archive", 0.1)
         # Extract under the work directory (the Slurm job's scratch), and remove the
         # extraction as soon as the config is parsed and the weights are in memory: a
@@ -441,7 +474,8 @@ class Worker:
                 # Every module of the package the model loaded, before any frame is answered.
                 modules = codebase.check_modules(code)
                 location = codebase.package_location(code.package)
-                _log(codebase.describe(code, location, modules))
+                built = codebase.built_modules(code)
+                _log(codebase.describe(code, location, modules, built))
             self.engine = loaded
         finally:
             shutil.rmtree(destination, ignore_errors=True)
@@ -562,6 +596,11 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="the checkpoint archive the manifest's checkpoint.option names",
     )
+    parser.add_argument(
+        "--code-dir",
+        default=None,
+        help="the code_dir option: the clone folder whose commit hello reports (empty: none)",
+    )
     args = parser.parse_args(argv)
     model = str(args.model)
     models = served_models(model)
@@ -574,7 +613,8 @@ def main(argv: list[str] | None = None) -> int:
             "read by the worker)."
         )
     try:
-        return Worker(model, str(args.checkpoint), models).run()
+        code_dir = None if args.code_dir is None else str(args.code_dir)
+        return Worker(model, str(args.checkpoint), models, code_dir).run()
     except BrokenPipeError:
         return 0
     except Exception:  # noqa: BLE001 - a worker that dies still says why on stderr
