@@ -47,6 +47,18 @@ export interface BuiltinModel {
   memory_gb?: number | null;
   transient_artifacts?: string[];
   depends_on?: string[];
+  /** The manifest's `zoo` block: what the model is, for the experiment builder's lists. */
+  zoo?: ZooFacts | null;
+}
+
+/** The `zoo` facts of a model in `coperceive model list --json` that the app reads. */
+export interface ZooFacts {
+  title: string;
+  /** The built-in dataset adapter the checkpoint was trained on, as scenes are indexed. */
+  dataset: string;
+  fusion: string;
+  method: string;
+  modalities: string[];
 }
 
 /** An installed plugin from the cluster's `coperceive model list --json`. */

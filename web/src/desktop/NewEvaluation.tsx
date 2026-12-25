@@ -74,9 +74,10 @@ import { InspectorSection, MiniBar, PageLayout, usePageHeader } from "./componen
 
 /**
  * One step of the plan builder. A step opens once the steps it depends on are
- * complete; until then it shows what it will ask for, greyed out.
+ * complete; until then it shows what it will ask for, greyed out. A done step shows a
+ * check mark, and every step says in words, to a screen reader, whether it is done.
  */
-function Step({
+export function Step({
   index,
   title,
   value,
@@ -102,6 +103,7 @@ function Step({
       <div className="c-step-body">
         <div className="c-step-head">
           <span className="c-step-title">{title}</span>
+          <span className="visually-hidden">{done ? "Done." : "Not done yet."}</span>
           {value ? <span className="c-step-value c-mono">{value}</span> : null}
         </div>
         {open ? <div className="c-step-fields">{children}</div> : locked ? <span className="c-step-note">{locked}</span> : null}

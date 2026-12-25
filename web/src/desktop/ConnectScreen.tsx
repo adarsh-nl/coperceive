@@ -37,6 +37,7 @@ import { DEMO_APPROX_SIZE_LABEL, runDemoOpenFlow } from "./demoMeta";
 import { Sidebar } from "./components/Sidebar";
 import { IconButton } from "./components/IconButton";
 import { SettingsModal } from "./SettingsView";
+import { EXPERIMENT_BUILDER_EVENT, loadExperimentBuilder } from "./experimentBuilderFlag";
 import { isTitlebarOverlay, getModifierKey, getSshConfigLabel, formatShortcut } from "./platform";
 import type { ServerEntry } from "./hpc";
 import {
@@ -108,6 +109,28 @@ export default function ConnectScreen({ onConnected }: ConnectScreenProps) {
   const [hpcServers, setHpcServers] = useState<ServerEntry[]>([]);
   const [hpcSubTab, setHpcSubTab] = useState<WorkspaceTab>("servers");
   const [activeHpcDataset, setActiveHpcDataset] = useState<ActiveDatasetPayload | null>(null);
+  // Settings → General → "Experiment builder (preview)": New experiment is listed only while it is on.
+  const [experimentBuilder, setExperimentBuilder] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void loadExperimentBuilder()
+      .then((on) => {
+        if (live) setExperimentBuilder(on);
+      })
+      .catch(() => undefined);
+    const changed = (event: Event) => {
+      const on = (event as CustomEvent<boolean>).detail === true;
+      setExperimentBuilder(on);
+      // Turned off while it is the workspace's screen: the workspace shows New evaluation in
+      // its place (HpcWorkspace does the same); the window stays on the screen it shows.
+      if (!on) setHpcSubTab((tab) => (tab === "experiment" ? "evaluation" : tab));
+    };
+    window.addEventListener(EXPERIMENT_BUILDER_EVENT, changed);
+    return () => {
+      live = false;
+      window.removeEventListener(EXPERIMENT_BUILDER_EVENT, changed);
+    };
+  }, []);
   // What each page shows in the one-line header and as its sidebar count.
   // Held outside this component's state: see createPageHeaderStore.
   const [headerStore] = useState(createPageHeaderStore);
@@ -497,6 +520,7 @@ export default function ConnectScreen({ onConnected }: ConnectScreenProps) {
       local: "Open Folder",
       servers: "Servers",
       evaluation: "New evaluation",
+      experiment: "New experiment",
       history: "Run history",
     } as Record<string, string>)[pageKey] ?? "HPC Workspace";
 
@@ -674,6 +698,7 @@ export default function ConnectScreen({ onConnected }: ConnectScreenProps) {
             [
               ["servers", "Servers", hpcServers.length > 0 ? String(hpcServers.length) : undefined],
               ["evaluation", "New evaluation", undefined],
+              ...(experimentBuilder ? ([["experiment", "New experiment", undefined]] as const) : []),
               ["history", "Run history", undefined],
             ] as const
           ).map(([secKey, label, count]) => {

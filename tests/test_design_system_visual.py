@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import socket
@@ -1759,5 +1760,236 @@ def test_job_watch_shows_the_capsule_panel_once_the_job_finished(
         assert asked[0]["args"]["timeLimit"] == "00:20:00"
         assert [call["command"] for call in calls].count("preview_repro_card") == 1
         assert all(call["command"] != "preview_capsule" for call in calls)
+    finally:
+        context.close()
+
+
+# The experiment builder's desktop commands, answered in the page: the app's saved state (for
+# the Settings row), one server, the plan parity fixture's real OpenCOOD model listing, no
+# preset, a split with three prepared scenes and one stale, and the mapping, plan, save, render
+# and submit of New experiment. The mapping's note is one only an experiment taken from a
+# capsule would carry (the screen's experiment states no hash). Names are placeholders.
+_EXPERIMENT_BRIDGE = r"""
+(listing) => {
+  const environment = {
+    kind: "none", modules: [], interpreter: null, container_image: null,
+    coperceive_command: ["coperceive"], wheelhouse: null, compute_has_internet: false,
+  };
+  const server = {
+    id: "cluster-a", schema_version: 1, discovered: null, ssh: null,
+    profile: {
+      name: "Cluster A", ssh_alias: "cluster-a", host: "login.example.edu", user: "user",
+      data_roots: ["/data/sets"], scratch_template: "/scratch/job", results_root: "/data/results",
+      code_roots: ["/data/code"], scheduler: "slurm", environment, notes: null,
+      defaults: { partition: "gpu-a", account: null, qos: null, gres: null, time_limit: null,
+                  memory: null, cpus_per_task: null },
+    },
+  };
+  const plugin = listing.plugins[0];
+  const pipeline = {
+    id: "opencood", name: "opencood", description: "", source: "builtin",
+    spec: { name: "opencood", script: plugin.manifest, interpreter: ["coperceive"], environment,
+            arguments: [], output_contract: "coperceive-pipeline-1", description: "" },
+    registration_path: null, plugin_manifest: plugin.manifest, builtin: plugin,
+  };
+  const relative = "coperceive-cache/v2xset/0123456789ab/test";
+  const scene = (id) => ({ scene_id: id, sample_count: 72, duration_s: 7.2, agent_count: 2,
+                            sensors: { sensors: 2, camera_samples: 0, lidar_samples: 72 } });
+  const index = {
+    schema: "coperceive-cluster-index-1", adapter: "v2xset", raw_root: "/data/sets/v2xset",
+    split: "test", params: { split: "test" }, licence: null,
+    fingerprint: { algorithm: "sha1-mtime-size-v1", digest: "ab", entries: 4, truncated: false },
+    cache: { relative_path: relative }, scene_count: 4,
+    scenes: ["s3", "s1", "s2", "s4"].map(scene), errors: [], truncated: false, elapsed_ms: 1,
+  };
+  localStorage.setItem("coperceive-cluster-index-cache", JSON.stringify([
+    { profile_id: "cluster-a", adapter: "v2xset", raw_root: "/data/sets/v2xset", split: "test",
+      saved_unix: 1700000000, document: index },
+  ]));
+  const ready = (id) => ({ scene_id: id, state: "ready", reason: null, job_id: null,
+                           prepared_unix: 1, scene_dir: id });
+  const plan = {
+    schema: "coperceive-run-plan-1", id: "plan-7", profile_id: "cluster-a",
+    profile_name: "Cluster A",
+    eval_protocol: "default", eval_preset: "", evaluate: true, time_estimate: "00:20:00",
+    partition_max_time: null, saved_path: null,
+    checks: [{ name: "split", label: "Scenes", ok: true, detail: "2 scenes found", hint: null,
+               duration_ms: 1 }],
+  };
+  const script = "#!/bin/bash\n#SBATCH --job-name=coperceive-run-plan-7\n" +
+    "srun python -m coperceive model run opencood --scene-ids=s3,s2\n";
+  window.__experimentScript = script;
+  window.__experimentCalls = [];
+  const saved = {};
+  const answers = {
+    get_persistent_state: () => ({ ...saved }),
+    update_persistent_state: (args) => {
+      Object.assign(saved, args.patch);
+      return null;
+    },
+    list_server_profiles: () => [server],
+    get_plugin_python_setting: () => null,
+    list_pipeline_options: () => [pipeline],
+    list_eval_presets: () => ({ presets: [], unavailable: null }),
+    dataset_status: () => ({
+      schema: "coperceive-cluster-scene-status-1", cache_root: "/data/results/" + relative,
+      adapter: "v2xset", raw_root: "/data/sets/v2xset", split: "test", updated_unix: 1,
+      scenes: [ready("s1"), ready("s2"), ready("s3"),
+               { ...ready("s4"), state: "stale", reason: "raw changed" }],
+    }),
+    experiment_plan_request: () => ({
+      request: { model: "cobevt-lidar-v2xset" }, gres: null, constraint: null,
+      notes: ["checkpoint.md5 is not checked when the app plans the run"],
+    }),
+    build_run_plan: () => plan,
+    save_run_plan: () => ({ ...plan, saved_path: "/data/results/plans/plan-7.json" }),
+    preview_submission: () => ({
+      plan_id: "plan-7", job_name: "coperceive-run-plan-7", partition: "gpu-a",
+      walltime: "00:20:00", cpus_per_task: 8, gres: "gpu:1", constraint: null, script,
+      preview_hash: "hash-of-render-7",
+    }),
+    submit_run_plan: () => ({ job_id: "4242", state: "pending", queue_reason: "Priority",
+                              plan_id: "plan-7" }),
+    job_watch_status: () => ({
+      job_id: "4242", plan_id: "plan-7", job_name: "coperceive-run-plan-7", state: "pending",
+      queue_reason: "Priority", elapsed: null, time_left: null, node: null,
+    }),
+    prediction_stream: () => ({
+      offset: 0, size: 0, boxes: 0, sources: [], progress: null, idle: true, latest: null,
+    }),
+  };
+  window.__TAURI_INTERNALS__ = {
+    invoke: async (command, args) => {
+      window.__experimentCalls.push({ command, args });
+      if (!(command in answers)) throw new Error("not available in this test: " + command);
+      return answers[command](args);
+    },
+  };
+}
+"""
+
+
+def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
+    visual_browser: Browser, app_url: str
+) -> None:
+    """New experiment in a real browser: listed only once its Settings row is turned on, the
+    chooser chain from an indexed dataset to a model of the cluster's list, the plan's notes
+    before submit, and the shared confirmation dialog with the exact script and the focus on
+    Cancel. Esc submits nothing; the confirm button submits one job with the hash of the
+    script on screen, and Job watch follows it. Turned off on the screen, the workspace shows
+    New evaluation; turned off from another screen, the window stays there. Every desktop
+    command is answered in the page."""
+    fixture = Path(__file__).resolve().parent / "fixtures" / "plan_parity"
+    listing = json.loads((fixture / "model_list_no_raw.json").read_text(encoding="utf-8"))
+    context = visual_browser.new_context(viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    try:
+        page.add_init_script(RICH_FIXTURE_INIT_SCRIPT)
+        page.goto(f"{app_url}/#/connect", wait_until="networkidle")
+        page.wait_for_selector(".c-sidebar", timeout=15000)
+        entry = page.locator(".c-sidebar button", has_text="New experiment")
+        assert entry.count() == 0, "not listed while the setting is off"
+        page.evaluate(_EXPERIMENT_BRIDGE, listing)
+        settings = page.locator("div[role=dialog][aria-label='Settings']")
+        builder = settings.locator("label.c-setting-row", has_text="Experiment builder (preview)")
+        page.locator("button[aria-label^='Settings (']").click()
+        settings.wait_for(timeout=5000)
+        builder.locator("input").check()
+        entry.first.wait_for(timeout=5000)
+        calls = page.evaluate("() => window.__experimentCalls")
+        saved = [call for call in calls if call["command"] == "update_persistent_state"]
+        assert saved[-1]["args"]["patch"] == {"experiment_builder": True}, "saved, then listed"
+        page.locator("button[aria-label='Close settings (Esc)']").click()
+        settings.wait_for(state="hidden", timeout=5000)
+        entry.first.click()
+
+        dataset = page.locator('select[aria-label="Dataset"]')
+        dataset.wait_for(timeout=10000)
+        dataset.select_option("v2xset|/data/sets/v2xset")
+        scenes = page.locator("fieldset label")
+        scenes.first.wait_for(timeout=5000)
+        assert scenes.all_inner_texts() == ["s3", "s1", "s2"], "ready scenes in index order"
+        scenes.filter(has_text="s1").locator("input").uncheck()
+        model = page.locator('select[aria-label="Model"]')
+        groups = model.locator("optgroup").evaluate_all("(all) => all.map((group) => group.label)")
+        assert groups == ["Trained on v2xset (the scenes' dataset)", "Trained on opv2v"]
+        model.select_option("opencood/cobevt-lidar-v2xset")
+        page.locator("#experiment-checkpoint").fill("/data/sets/checkpoints/cobevt.zip")
+        page.get_by_role("button", name="Check plan").click()
+        notes = page.get_by_label("Plan notes")
+        notes.wait_for(timeout=5000)
+        assert "checkpoint.md5 is not checked" in notes.inner_text()
+        calls = page.evaluate("() => window.__experimentCalls")
+        (mapping,) = [call for call in calls if call["command"] == "experiment_plan_request"]
+        sent = mapping["args"]["input"]
+        assert sent["experiment"]["split"]["scene_ids"] == ["s3", "s2"]
+        assert sent["experiment"]["model"]["key"] == "cobevt-lidar-v2xset"
+        assert sent["options"] == [], "the pickle box is off by default"
+        assert sent["bindings"] == {
+            "scenes": "/data/results/coperceive-cache/v2xset/0123456789ab/test",
+            "option-checkpoint": "/data/sets/checkpoints/cobevt.zip",
+        }
+
+        page.get_by_role("button", name="Save plan and show the job script").click()
+        opener = page.get_by_role("button", name="Submit job…")
+        opener.wait_for(timeout=5000)
+        dialog = page.locator('[role="alertdialog"]')
+        assert dialog.count() == 0, "showing the script opens no dialog"
+        opener.focus()
+        page.keyboard.press("Enter")
+        dialog.wait_for(timeout=5000)
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
+        script = page.evaluate("() => window.__experimentScript")
+        assert dialog.locator("pre").inner_text() == script
+        text = dialog.inner_text()
+        assert "Note: checkpoint.md5 is not checked" in text
+        assert "trust_checkpoint_pickle: pickled objects are refused" in text
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="detached", timeout=5000)
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Submit job…"
+
+        opener.click()
+        dialog.wait_for(timeout=5000)
+        dialog.locator(".c-confirm-actions button", has_text="Submit job").dblclick()
+        dialog.wait_for(state="detached", timeout=5000)
+        page.get_by_label("Job watch").wait_for(timeout=5000)
+        calls = page.evaluate("() => window.__experimentCalls")
+        submits = [call for call in calls if call["command"] == "submit_run_plan"]
+        assert len(submits) == 1
+        assert submits[0]["args"]["previewHash"] == "hash-of-render-7"
+        assert submits[0]["args"]["confirmed"] is True
+
+        # Turned off in Settings while the screen is open: the entry goes, and the workspace
+        # shows New evaluation in its place.
+        page.locator("button[aria-label^='Settings (']").click()
+        settings.wait_for(timeout=5000)
+        # The row reads the saved setting when it opens: on.
+        page.wait_for_function(
+            "() => [...document.querySelectorAll('label.c-setting-row')].some((row) =>"
+            " row.textContent.includes('Experiment builder (preview)')"
+            " && row.querySelector('input').checked)",
+            timeout=5000,
+        )
+        builder.locator("input").uncheck()
+        entry.first.wait_for(state="detached", timeout=5000)
+        page.locator("button[aria-label='Close settings (Esc)']").click()
+        settings.wait_for(state="hidden", timeout=5000)
+        dataset.wait_for(state="hidden", timeout=5000)
+        current = page.locator(".c-sidebar button[aria-current='page']", has_text="New evaluation")
+        current.wait_for(timeout=5000)
+
+        # Turned off while another screen is shown: the window stays on that screen.
+        builder_event = (
+            "(on) => window.dispatchEvent("
+            "new CustomEvent('coperceive-experiment-builder', { detail: on }))"
+        )
+        page.evaluate(builder_event, True)
+        entry.first.click()
+        dataset.wait_for(timeout=5000)
+        library = page.locator("button[role=tab]", has_text="Library")
+        library.click()
+        page.evaluate(builder_event, False)
+        entry.first.wait_for(state="detached", timeout=5000)
+        assert library.get_attribute("aria-selected") == "true", "still on the Library"
     finally:
         context.close()

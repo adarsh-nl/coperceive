@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * The experiment builder's chooser chain as an experiment (v0.2,
+ * docs/design/v02-a3-experiment-builder.md, part a3e2): what the screen's choices become
+ * before the app maps them onto a run plan.
+ *
+ * The screen does not plan a job itself. Its choices become the `experiment` block of a
+ * capsule (repro card version 2) with its bindings, and the desktop shell's
+ * `experiment_plan_request` maps that onto the plan request New evaluation sends, the
+ * mapping the plan parity cases hold equal to `coperceive experiment plan`. A fault spec is
+ * taken only as the text coperceive wrote for it (a capsule's `job.perturbation`): this
+ * module reads that text to fill the experiment's `fault` object and shows what it says, and
+ * passes the text on unchanged. It never writes a fault spec text.
+ */
+import type { ZooModelChoice } from "./experimentChoices.ts";
+import { pluginPythonProblem, type EvalPresetChoice, type RunPlanRequest } from "./runPlan.ts";
+import { faultSpecSummary } from "../viewer/perturbationSummary.ts";
+
+/** The input of the desktop shell's `experiment_plan_request` (`ExperimentInput` in Rust). */
+export interface ExperimentInput {
+  experiment: Record<string, unknown>;
+  /** The fault spec text coperceive wrote; null without a fault spec. */
+  perturbation: string | null;
+  /** Paths on the cluster by the job spec's names (`scenes`, `raw`, `option-checkpoint`, ...). */
+  bindings: Record<string, string>;
+  /** Model options that name no path, as `K=V`. */
+  options: string[];
+  /** The run's own GPU request and node features; null keeps the plan's and the model's. */
+  gres: string | null;
+  constraint: string | null;
+}
+
+/** What the mapping answers: the plan request, the run's own resources and its notes. */
+export interface ExperimentPlan {
+  request: RunPlanRequest;
+  gres: string | null;
+  constraint: string | null;
+  /** One line for each fact of the experiment the app does not check. */
+  notes: string[];
+}
+
+/** Everything the chooser chain has chosen. */
+export interface BuilderChoices {
+  adapter: string;
+  split: string | null;
+  /** The prepared scenes' folder on the cluster and the selected scenes, in index order. */
+  sceneFolder: string;
+  sceneIds: string[];
+  /** The dataset's raw root, bound only for a model that reads raw files. */
+  rawRoot: string;
+  model: ZooModelChoice;
+  checkpoint: string;
+  trustCheckpointPickle: boolean;
+  pluginPython: string;
+  /** The evaluation preset; the run is scored under the default AP protocol either way. */
+  preset: EvalPresetChoice | null;
+  /** The fault spec text as coperceive wrote it, as pasted; null for no faults. */
+  faultText: string | null;
+  gres: string;
+  constraint: string;
+}
+
+/** The model option that lets an old torch load a checkpoint's pickled objects. */
+export const TRUST_PICKLE_OPTION = "trust_checkpoint_pickle";
+
+/** A version 1 fault spec's keys in the order coperceive writes them; `seed` is always last. */
+const FAULT_V1_KEYS = [
+  "latency_frames",
+  "latency_ms",
+  "packet_loss",
+  "pose_noise_xy",
+  "pose_noise_yaw",
+  "max_agents",
+  "agent_dropout",
+  "seed",
+] as const;
+
+/** A fault spec text read back: the experiment's `fault` object and its seed. */
+export interface ReadFault {
+  fault: Record<string, unknown>;
+  seed: number;
+  /** The agent ids a version 2 spec names; empty for version 1. */
+  agents: string[];
+}
+
+const NOT_COPERCEIVES_TEXT =
+  "This is not a fault spec text coperceive wrote. Copy the job.perturbation value of the " +
+  "capsule of a run with the faults you want, exactly as it is.";
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Reads a fault spec text coperceive wrote: version 2 JSON (`{"agents":...}`) or the
+ * version 1 `key=value` pairs. Only reads it; the desktop shell then checks that the text is
+ * exactly coperceive's canonical one and refuses anything else.
+ */
+export function readFaultText(text: string): ReadFault | { error: string } {
+  const value = text.trim();
+  if (value.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return { error: NOT_COPERCEIVES_TEXT };
+    }
+    if (
+      !isObject(parsed) ||
+      parsed.format !== "coperceive-fault-spec" ||
+      parsed.format_version !== 2 ||
+      !isObject(parsed.agents) ||
+      !Number.isInteger(parsed.seed)
+    ) {
+      return { error: NOT_COPERCEIVES_TEXT };
+    }
+    return { fault: parsed, seed: parsed.seed as number, agents: Object.keys(parsed.agents) };
+  }
+  const fault: Record<string, number> = {};
+  for (const pair of value.split(",")) {
+    const [key, number, extra] = pair.split("=");
+    const known = (FAULT_V1_KEYS as readonly string[]).includes(key);
+    if (!known || extra !== undefined || !/^[-+0-9.e]+$/.test(number ?? "") || !Number.isFinite(Number(number))) {
+      return { error: NOT_COPERCEIVES_TEXT };
+    }
+    fault[key] = Number(number);
+  }
+  if (!Number.isInteger(fault.seed)) {
+    return { error: `${NOT_COPERCEIVES_TEXT} (coperceive always writes the seed, last.)` };
+  }
+  return { fault, seed: fault.seed, agents: [] };
+}
+
+/**
+ * One plain-English line for a fault spec that was read. A version 2 spec reads as the
+ * viewer states a run's faults (`perturbationSummary`): each agent and what it injects.
+ */
+export function faultSummary(read: ReadFault): string {
+  if (read.agents.length > 0) {
+    const count = read.agents.length === 1 ? "one agent" : `${read.agents.length} agents`;
+    return `Faults for ${count}: ${faultSpecSummary(read.fault)}.`;
+  }
+  const pairs = Object.entries(read.fault)
+    .filter(([key]) => key !== "seed")
+    .map(([key, number]) => `${key} ${number}`);
+  return pairs.length > 0
+    ? `Faults for every agent except the ego: ${pairs.join(", ")}; seed ${read.seed}.`
+    : `No fault is set; seed ${read.seed}.`;
+}
+
+/** Whether the chosen model takes this `--option` (its manifest declares it). */
+export function modelTakes(model: ZooModelChoice | null, option: string): boolean {
+  return Boolean(model?.pipeline.builtin?.models[model.key]?.options.includes(option));
+}
+
+/** Whether the chosen model reads raw files (`inputs.raw`); an older listing says nothing: yes. */
+export function modelReadsRaw(model: ZooModelChoice): boolean {
+  return model.pipeline.builtin?.models[model.key]?.raw_inputs !== false;
+}
+
+function baseName(path: string): string | null {
+  const name = path.trim().replace(/\/+$/, "").split("/").pop() ?? "";
+  return name === "" ? null : name;
+}
+
+/**
+ * The chooser chain's choices as the input of `experiment_plan_request`, or what is still
+ * missing. The experiment names no paths (bindings carry them), states no hash the app
+ * cannot know (they are null, and coperceive's capsule export records them for the run),
+ * selects the chosen scenes and is always scored under the default AP protocol. With a
+ * preset it names that protocol, as an exported capsule does; without one it names none,
+ * which means the default. These are the two shapes of the plan parity cases
+ * `experiment_preset_own_request` and `experiment_fault_v2`.
+ */
+export function experimentInput(choices: BuilderChoices): ExperimentInput | { error: string } {
+  if (choices.sceneIds.length === 0) {
+    return { error: "Choose at least one prepared scene for the experiment." };
+  }
+  const takesCheckpoint = modelTakes(choices.model, "checkpoint");
+  const checkpoint = choices.checkpoint.trim();
+  if (takesCheckpoint && checkpoint === "") {
+    return { error: "Enter the checkpoint file on the cluster: this model loads its weights from it." };
+  }
+  if (takesCheckpoint && !checkpoint.startsWith("/") && !checkpoint.startsWith("~/")) {
+    return { error: `Give the checkpoint as a full path on the cluster (got ${checkpoint}).` };
+  }
+  const interpreterProblem = pluginPythonProblem(choices.pluginPython.trim());
+  if (interpreterProblem) return { error: interpreterProblem };
+  // Faults ticked but no text: refused, never planned as a run without faults.
+  if (choices.faultText?.trim() === "") {
+    return { error: "Paste the fault spec text, or untick Inject the faults of a recorded fault spec." };
+  }
+  const fault = choices.faultText === null ? null : readFaultText(choices.faultText);
+  if (fault && "error" in fault) return fault;
+  const bindings: Record<string, string> = { scenes: choices.sceneFolder };
+  if (modelReadsRaw(choices.model)) bindings.raw = choices.rawRoot;
+  if (takesCheckpoint) bindings["option-checkpoint"] = checkpoint;
+  if (choices.pluginPython.trim() !== "") bindings.plugin_python = choices.pluginPython.trim();
+  const options =
+    choices.trustCheckpointPickle && modelTakes(choices.model, TRUST_PICKLE_OPTION)
+      ? [`${TRUST_PICKLE_OPTION}=true`]
+      : [];
+  const experiment = {
+    dataset: { adapter: choices.adapter, manifest_sha256: null },
+    split: {
+      name: choices.split,
+      scene_count: choices.sceneIds.length,
+      scene_ids: [...choices.sceneIds],
+      scene_ids_sha256: null,
+      listing_sha256: null,
+    },
+    model: { plugin: choices.model.plugin, key: choices.model.key, plugin_version: null, manifest_sha256: null, code: null },
+    checkpoint: { file_name: takesCheckpoint ? baseName(checkpoint) : null, sha256: null, md5: null, size_bytes: null },
+    config: { base_sha256: null, overrides: [] },
+    eval: {
+      preset: choices.preset ? { id: choices.preset.id, sha256: choices.preset.sha256 } : null,
+      protocol: choices.preset ? "default" : null,
+      config_sha256: null,
+    },
+    fault: fault ? fault.fault : null,
+    seeds: { fault: fault ? fault.seed : null, model: null },
+  };
+  return {
+    experiment,
+    perturbation: fault ? (choices.faultText ?? "").trim() : null,
+    bindings,
+    options,
+    gres: choices.gres.trim() === "" ? null : choices.gres.trim(),
+    constraint: choices.constraint.trim() === "" ? null : choices.constraint.trim(),
+  };
+}
+
+/**
+ * The facts the confirmation shows beside the job script: what the experiment runs, the
+ * checkpoint (whose size and hashes the experiment does not state, so no note names them)
+ * and the trust setting it is loaded with, its faults, and every note of the mapping.
+ */
+export function confirmationFacts(choices: BuilderChoices, notes: readonly string[]): string[] {
+  const checkpoint = modelTakes(choices.model, "checkpoint") ? baseName(choices.checkpoint) : null;
+  const facts = [
+    `Model: ${choices.model.zoo.title} (${choices.model.plugin} ${choices.model.key}).`,
+    ...(checkpoint
+      ? [`Checkpoint: ${checkpoint}. Its size and hashes are not checked before the run; the run's capsule records them.`]
+      : []),
+    `Scenes: ${choices.sceneIds.length} prepared scene${choices.sceneIds.length === 1 ? "" : "s"} of ${choices.adapter}${choices.split ? ` ${choices.split}` : ""}.`,
+    `Evaluation preset: ${choices.preset ? choices.preset.id : "none (scored under the AP protocol alone)"}; default AP protocol.`,
+  ];
+  if (modelTakes(choices.model, TRUST_PICKLE_OPTION)) {
+    facts.push(
+      choices.trustCheckpointPickle
+        ? `The checkpoint is loaded with ${TRUST_PICKLE_OPTION}=true: its pickled objects run as code. Only for a checkpoint you trust.`
+        : `The checkpoint is loaded without ${TRUST_PICKLE_OPTION}: pickled objects are refused.`,
+    );
+  }
+  if (choices.faultText !== null) {
+    const read = readFaultText(choices.faultText);
+    facts.push("error" in read ? read.error : faultSummary(read));
+  } else {
+    facts.push("No faults are injected.");
+  }
+  return [...facts, ...notes.map((note) => `Note: ${note}.`)];
+}
