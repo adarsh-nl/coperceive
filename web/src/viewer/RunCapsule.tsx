@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { apiBase, authHeaders, errorDetail } from "../api/client";
 import { capsuleSummary } from "../desktop/capsule";
 import CapsuleSummaryView from "../desktop/CapsuleSummaryView";
-import { capsuleOrigin, capsulePath, documentWords, isRunCapsule, missingWords, type CapsuleLoad } from "./runCapsule";
+import { capsuleOrigin, capsulePath, documentWords, isRunCapsule, missingWords, type CapsuleLoad } from "./runCapsuleData";
 
 export function RunCapsuleView({ load, onRetry }: { load: CapsuleLoad; onRetry: () => void }) {
   if (load.state === "loading") {

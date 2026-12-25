@@ -16,7 +16,7 @@ import {
   missingWords,
   type CapsuleLoad,
   type RunCapsuleBody,
-} from "./runCapsule.ts";
+} from "./runCapsuleData.ts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>");
 const globals = globalThis as unknown as Record<string, unknown>;
