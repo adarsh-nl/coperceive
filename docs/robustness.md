@@ -306,7 +306,8 @@ task	1	noise-<digest>	1
 The first line names the format and its version. Each task then has one tab-separated line
 (`task`, the task index, the cell's run id, the number of arguments) followed by that many
 lines, one argument per line, exactly as the cell's `model run` receives it. Task `i` is
-cell `i`. The job reads the lines as text: nothing in the file is run or expanded. A task
+cell `i`. A sweep's map is always version 1; version 2, for a grid of experiments over
+models that take a checkpoint file, adds each task's checkpoint file ([Experiment grid](spec/experiment-grid.md#one-job-array)). The job reads the lines as text: nothing in the file is run or expanded. A task
 whose index is not in the map, or whose map is missing or damaged, stops with a message in
 its log before it runs anything. The message says to delete the record
 `<run-id>.array.json` once no task of the array is waiting or running, and then to emit the

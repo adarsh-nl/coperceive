@@ -41,7 +41,13 @@ from coperceive.models.commands import (
     print_planned,
     run_arguments,
 )
-from coperceive.models.slurm import SLURM_DIR, job_spec_path, submit, validate_run_id
+from coperceive.models.slurm import (
+    ARRAY_LIMIT_MAX,
+    SLURM_DIR,
+    job_spec_path,
+    submit,
+    validate_run_id,
+)
 from coperceive.models.spec import Manifest, check_options, manifest_sha256, select_model
 from coperceive.repro.capsule import experiment_id, scene_ids_sha256
 from coperceive.repro.experiment import Experiment, RunRecord
@@ -61,6 +67,8 @@ FETCH_SUFFIXES = frozenset({".json", ".jsonl", ".parquet", ".log", ".txt", ".csv
 FETCH_MAX_BYTES = 256 * 1024 * 1024
 _EXPERIMENT_MAX_BYTES = 1024 * 1024
 _SCHEDULER_TIMEOUT_S = 60
+# The most cells a grid may have unless --max-cells says otherwise (as a robustness sweep).
+GRID_MAX_CELLS = 64
 _ENDED = (JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED)
 _TIMINGS = ("staging_s", "conversion_s", "inference_s", "per_sample_s", "wall_s")
 # The job spec's binding names, and the model run flag each one stands for.
@@ -164,10 +172,80 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help="Folder to copy the run into (a leading ~ is expanded).",
     )
     fetch.set_defaults(func=fetch_command)
+    grid = commands.add_parser(
+        "grid",
+        help="Write a grid of experiments as one Slurm job array; submit only with --submit.",
+        description=(
+            "A grid file names a base experiment and its axes: the model, the agent count "
+            "(max_agents), fault fields and per-agent fault fields. Every cell is an "
+            "experiment and one task of one job array; the task map beside the script holds "
+            "what differs per cell. The limits are printed before anything is written. "
+            "Writes <out>/<run-id>.grid.json, the grid's record."
+        ),
+    )
+    _plan_arguments(grid, grid=True)
+    grid.add_argument(
+        "--checkpoint",
+        action="append",
+        default=[],
+        metavar="MODEL=PATH",
+        help=(
+            "The checkpoint file of one model of the grid, by model key; repeat for each. "
+            "With a model axis this replaces --bind option-<checkpoint option>."
+        ),
+    )
+    grid.add_argument(
+        "--max-cells",
+        type=int,
+        default=GRID_MAX_CELLS,
+        help=f"Refuse a grid with more cells than this; default {GRID_MAX_CELLS}.",
+    )
+    grid.add_argument(
+        "--slurm-array-limit",
+        type=int,
+        default=1,
+        metavar="N",
+        help=f"How many cells run at once; default 1, at most {ARRAY_LIMIT_MAX}.",
+    )
+    grid.add_argument(
+        "--submit",
+        action="store_true",
+        help=(
+            "Also submit the array after a confirmation (as experiment submit asks) and "
+            "record its job id. Every cell must be a new run under the out binding."
+        ),
+    )
+    grid.add_argument(
+        "--yes",
+        action="store_true",
+        help="With --submit: submit without asking, for places without a terminal.",
+    )
+    grid.set_defaults(func=grid_command)
+    grid_status = commands.add_parser(
+        "grid-status",
+        help="The scheduler state of each cell of a submitted grid.",
+        description=(
+            "Asks Slurm (squeue and sacct, read only) for every task of the grid's job array "
+            "and prints each cell's state with its axis values."
+        ),
+    )
+    grid_status.add_argument(
+        "--out",
+        required=True,
+        metavar="PATH",
+        help="The out binding the grid was written with (a leading ~ is expanded).",
+    )
+    grid_status.add_argument("--run-id", required=True, help="The grid's run id.")
+    grid_status.set_defaults(func=grid_status_command)
 
 
-def _plan_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("experiment", metavar="FILE", help="The experiment file (JSON).")
+def _plan_arguments(parser: argparse.ArgumentParser, *, grid: bool = False) -> None:
+    if grid:
+        parser.add_argument(
+            "grid", metavar="FILE", help="The grid file (YAML or JSON) that names the experiment."
+        )
+    else:
+        parser.add_argument("experiment", metavar="FILE", help="The experiment file (JSON).")
     parser.add_argument(
         "--bind",
         action="append",
@@ -182,7 +260,12 @@ def _plan_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--run-id",
         default=None,
-        help="Run id; default the experiment id and the current UTC time.",
+        help=(
+            "Run id of the grid; a cell's run id adds its experiment's digits. Default grid "
+            "and the current UTC time."
+            if grid
+            else "Run id; default the experiment id and the current UTC time."
+        ),
     )
     parser.add_argument(
         "--option",
@@ -237,6 +320,18 @@ def fetch_command(args: argparse.Namespace) -> None:
     _guarded(_fetch, args)
 
 
+def grid_command(args: argparse.Namespace) -> None:
+    from coperceive.models.experiment_grid import run_grid
+
+    _guarded(run_grid, args)
+
+
+def grid_status_command(args: argparse.Namespace) -> None:
+    from coperceive.models.experiment_grid import grid_status
+
+    _guarded(grid_status, args)
+
+
 # -- the experiment file -------------------------------------------------------------------
 
 
@@ -257,6 +352,11 @@ def load_experiment(path: Path) -> Experiment:
         document: object = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         raise ExperimentError(f"{path} is not a JSON file ({exc}).") from None
+    return experiment_from_document(document, str(path))
+
+
+def experiment_from_document(document: object, path: str) -> Experiment:
+    """The experiment of a decoded experiment file or capsule; ``path`` names it in errors."""
     card = cast(dict[str, object], document) if isinstance(document, dict) else {}
     if card.get("schema") == "coperceive-repro-card":
         problems = validate_card(card)
@@ -600,7 +700,7 @@ def _submit(args: argparse.Namespace) -> None:
     # Absolute: a relative path that starts with '-' would be an option to sbatch.
     script = job.files.script.resolve()
     command = shlex.join(["sbatch", str(script)])
-    if not _confirmed(command, bool(args.yes)):
+    if not confirmed(command, bool(args.yes)):
         raise ExperimentError("Nothing was submitted.")
     job_id = submit(script)
     print(f"job {job_id}")
@@ -631,7 +731,7 @@ def _submit(args: argparse.Namespace) -> None:
     print(f"wrote {path}")
 
 
-def _confirmed(command: str, yes: bool) -> bool:
+def confirmed(command: str, yes: bool) -> bool:
     """True after an explicit yes: ``--yes``, or "y" typed on a terminal. Anything else,
     an empty line or the end of input included, is no."""
     if yes:
@@ -960,9 +1060,13 @@ def _write_json(path: Path, document: object) -> None:
 
 
 __all__ = [
+    "GRID_MAX_CELLS",
     "ExperimentError",
     "add_parser",
+    "check_bound",
+    "confirmed",
     "copy_small_files",
+    "experiment_from_document",
     "load_experiment",
     "model_run_argv",
     "parse_bindings",

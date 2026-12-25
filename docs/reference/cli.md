@@ -1060,18 +1060,21 @@ options:
 ## `coperceive experiment`
 
 ```text
-usage: coperceive experiment [-h] {plan,submit,status,fetch} ...
+usage: coperceive experiment [-h] {plan,submit,status,fetch,grid,grid-status} ...
 
 An experiment file is the experiment block of a reproducibility capsule (repro card version 2):
 dataset, scenes, model, checkpoint, evaluation and faults, with no paths. These commands run it as
 'coperceive model run --slurm --evaluate' would, with the paths given as --bind NAME=PATH.
 
 positional arguments:
-  {plan,submit,status,fetch}
+  {plan,submit,status,fetch,grid,grid-status}
     plan                Write and print the job script of an experiment; submit nothing.
     submit              Plan an experiment as 'plan' does, then submit it after a confirmation.
     status              The scheduler state of a submitted run's job.
     fetch               Copy a finished run's small files and write its run record.
+    grid                Write a grid of experiments as one Slurm job array; submit only with
+                        --submit.
+    grid-status         The scheduler state of each cell of a submitted grid.
 
 options:
   -h, --help  show this help message and exit
@@ -1176,6 +1179,64 @@ options:
   -h, --help  show this help message and exit
   --out PATH  The out binding the run was submitted with (a leading ~ is expanded).
   --to DIR  Folder to copy the run into (a leading ~ is expanded).
+```
+
+## `coperceive experiment grid`
+
+```text
+usage: coperceive experiment grid [-h] [--bind NAME=PATH] [--run-id RUN_ID] [--option K=V]
+       [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint
+       SLURM_CONSTRAINT] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] [--checkpoint MODEL=PATH]
+       [--max-cells MAX_CELLS] [--slurm-array-limit N] [--submit] [--yes] FILE
+
+A grid file names a base experiment and its axes: the model, the agent count (max_agents), fault
+fields and per-agent fault fields. Every cell is an experiment and one task of one job array; the
+task map beside the script holds what differs per cell. The limits are printed before anything is
+written. Writes <out>/<run-id>.grid.json, the grid's record.
+
+positional arguments:
+  FILE                  The grid file (YAML or JSON) that names the experiment.
+
+options:
+  -h, --help  show this help message and exit
+  --bind NAME=PATH  Where a binding is on this cluster, by the job spec's names: scenes and
+                        out (required), manifest, python, logs, results, raw, media-<n>,
+                        artifacts, eval_config, plugin_python, option-<name>. Repeat for each.
+  --run-id RUN_ID  Run id of the grid; a cell's run id adds its experiment's digits. Default
+                        grid and the current UTC time.
+  --option K=V  A model option that names no path, as model run --option.
+  --slurm-partition SLURM_PARTITION
+                        As model run --slurm-partition.
+  --slurm-gres SLURM_GRES
+                        This run's own GPU request, as model run.
+  --slurm-constraint SLURM_CONSTRAINT
+                        This run's own node features, as model run.
+  --slurm-scratch-template SLURM_SCRATCH_TEMPLATE
+                        As model run --slurm-scratch-template.
+  --checkpoint MODEL=PATH
+                        The checkpoint file of one model of the grid, by model key; repeat for
+                        each. With a model axis this replaces --bind option-<checkpoint option>.
+  --max-cells MAX_CELLS
+                        Refuse a grid with more cells than this; default 64.
+  --slurm-array-limit N
+                        How many cells run at once; default 1, at most 8.
+  --submit  Also submit the array after a confirmation (as experiment submit asks) and
+                        record its job id. Every cell must be a new run under the out binding.
+  --yes  With --submit: submit without asking, for places without a terminal.
+```
+
+## `coperceive experiment grid-status`
+
+```text
+usage: coperceive experiment grid-status [-h] --out PATH --run-id RUN_ID
+
+Asks Slurm (squeue and sacct, read only) for every task of the grid's job array and prints each
+cell's state with its axis values.
+
+options:
+  -h, --help  show this help message and exit
+  --out PATH  The out binding the grid was written with (a leading ~ is expanded).
+  --run-id RUN_ID  The grid's run id.
 ```
 
 ## `coperceive patches`

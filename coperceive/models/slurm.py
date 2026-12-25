@@ -633,6 +633,8 @@ class SlurmPlan:
 # plain text, one value per line, read by the shell with `read -r` and never evaluated.
 
 ARRAY_TASKS_HEADER = "coperceive-array-tasks 1"
+# Version 2: after its arguments, each task has one more line, the checkpoint file it stages.
+ARRAY_TASKS_HEADER_2 = "coperceive-array-tasks 2"
 ARRAY_LIMIT_MAX = 8
 _CLOCK = re.compile(r"([0-9]{2,5}):([0-5][0-9]):([0-5][0-9])")
 _TASK_LINE = re.compile(r"task\t(0|[1-9][0-9]{0,5})\t([^\t]+)\t([1-9][0-9]{0,3})")
@@ -640,20 +642,33 @@ _TASK_LINE = re.compile(r"task\t(0|[1-9][0-9]{0,5})\t([^\t]+)\t([1-9][0-9]{0,3})
 
 @dataclass(frozen=True)
 class ArrayTask:
-    """One task of a job array: the run id of its run and the arguments only its run takes."""
+    """One task of a job array: the run id of its run, the arguments only its run takes and,
+    in an array whose tasks run different models, the checkpoint file it stages (an
+    absolute path; ``None`` in every other array)."""
 
     run_id: str
     argv: tuple[str, ...]
+    checkpoint: str | None = None
 
 
 @dataclass(frozen=True)
 class ArrayJob:
     """The tasks of one job array in task order, how many of them may run at once, and the
-    ``--time`` every task gets (None: the plan's own estimate)."""
+    ``--time`` every task gets (None: the plan's own estimate).
+
+    ``model_per_task``: each task names its model in its own arguments, so the shared run
+    line has no ``--model``. ``checkpoint_option``: each task stages its own checkpoint file
+    (``ArrayTask.checkpoint``) and the shared run line points this option at it.
+    ``transient``: ``(model, artifact)`` pairs no task copies home, besides those of the
+    shared plan's own models; in an array whose tasks choose their model, those of every
+    task's model."""
 
     tasks: tuple[ArrayTask, ...]
     limit: int
     time: str | None = None
+    model_per_task: bool = False
+    checkpoint_option: str | None = None
+    transient: tuple[tuple[str, str], ...] = ()
 
 
 def clock_seconds(text: str) -> int:
@@ -693,16 +708,51 @@ def check_array(array: ArrayJob) -> None:
                     f"argument {value!r} of array task {index} has a line break or a control "
                     "character; the task map holds one argument per line"
                 )
+    try:  # the pairs reach the script's rsync filter, inside single quotes
+        for model, name in array.transient:
+            check_model_key(model, "the array's transient artifacts")
+            check_artifact_name(name, "the array's transient artifacts")
+    except ModelSpecError as error:
+        raise SlurmError(str(error)) from None
+    _check_task_checkpoints(array)
+
+
+def _check_task_checkpoints(array: ArrayJob) -> None:
+    """Every task names its checkpoint, or none does; ``checkpoint_option`` says which. A
+    checkpoint is an absolute path to a file: the job's shell checks the same shape."""
+    named = [task.checkpoint is not None for task in array.tasks]
+    if array.checkpoint_option is None and any(named):
+        raise SlurmError("array tasks name checkpoints, but the array has no checkpoint option")
+    if array.checkpoint_option is not None:
+        try:
+            check_model_key(array.checkpoint_option, "the array's checkpoint option")
+        except ModelSpecError as error:
+            raise SlurmError(str(error)) from None
+    for index, task in enumerate(array.tasks):
+        path = task.checkpoint
+        if array.checkpoint_option is not None and path is None:
+            raise SlurmError(f"array task {index} names no checkpoint file to stage")
+        if path is not None and (
+            not path.startswith("/") or path.endswith("/") or _has_control_character(path)
+        ):
+            raise SlurmError(
+                f"the checkpoint {path!r} of array task {index} is not an absolute file path "
+                "without a line break or control character; the task map holds it as one line"
+            )
 
 
 def array_task_map(array: ArrayJob) -> str:
     """The task map: the header line, then per task one ``task<TAB>index<TAB>run id<TAB>count``
-    line followed by ``count`` lines, each one argument exactly as the run receives it."""
+    line followed by ``count`` lines, each one argument exactly as the run receives it. In
+    version 2 (tasks that stage their own checkpoint) one more line follows: that file."""
     check_array(array)
-    lines = [ARRAY_TASKS_HEADER]
+    staged = array.checkpoint_option is not None
+    lines = [ARRAY_TASKS_HEADER_2 if staged else ARRAY_TASKS_HEADER]
     for index, task in enumerate(array.tasks):
         lines.append(f"task\t{index}\t{task.run_id}\t{len(task.argv)}")
         lines.extend(task.argv)
+        if task.checkpoint is not None:
+            lines.append(task.checkpoint)
     return "".join(f"{line}\n" for line in lines)
 
 
@@ -717,8 +767,9 @@ def read_array_task_map(text: str) -> tuple[ArrayTask, ...]:
     )
     # Only "\n" ends a line, as for the shell's `read`: an argument may hold other separators.
     lines = text.split("\n")
-    if lines[0] != ARRAY_TASKS_HEADER or lines[-1] != "":
+    if lines[0] not in (ARRAY_TASKS_HEADER, ARRAY_TASKS_HEADER_2) or lines[-1] != "":
         raise damaged
+    staged = lines[0] == ARRAY_TASKS_HEADER_2
     tasks: list[ArrayTask] = []
     position, end = 1, len(lines) - 1
     while position < end:
@@ -726,18 +777,22 @@ def read_array_task_map(text: str) -> tuple[ArrayTask, ...]:
         if match is None or int(match.group(1)) != len(tasks):
             raise damaged
         first = position + 1
-        position = first + int(match.group(3))
+        position = first + int(match.group(3)) + int(staged)
         if position > end:
             raise damaged
-        tasks.append(ArrayTask(match.group(2), tuple(lines[first:position])))
+        argv = tuple(lines[first : position - int(staged)])
+        tasks.append(ArrayTask(match.group(2), argv, lines[position - 1] if staged else None))
+    # The option name is the script's, not the map's: any valid name checks the paths.
     try:
-        check_array(ArrayJob(tuple(tasks), 1))
+        check_array(ArrayJob(tuple(tasks), 1, checkpoint_option="checkpoint" if staged else None))
     except SlurmError:
         raise damaged from None
     return tuple(tasks)
 
 
-def array_select_lines(task_map: Path, tasks: int, record: Path) -> list[str]:
+def array_select_lines(
+    task_map: Path, tasks: int, record: Path, *, checkpoints: bool = False
+) -> list[str]:
     """The script lines with which one array task finds its run id and its own arguments.
 
     They stand where a single job has its ``RUN_ID=`` line, before the scratch directory is
@@ -749,8 +804,14 @@ def array_select_lines(task_map: Path, tasks: int, record: Path) -> list[str]:
     not written again while the record holds its job id, so a task that cannot use its map
     says to delete the record, once no task of the array is waiting or running, and emit
     the job again.
+
+    With ``checkpoints`` the map is version 2: after its arguments each task has one line,
+    the checkpoint file it stages, read into ``CELL_CHECKPOINT`` and checked to be an absolute
+    path to a file; ``CELL_CHECKPOINT_NAME`` is its last part. The lines of version 1 are
+    unchanged without it.
     """
     damaged = "the task map $TASK_MAP is not what coperceive wrote; do not edit it by hand. $AGAIN"
+    header = ARRAY_TASKS_HEADER_2 if checkpoints else ARRAY_TASKS_HEADER
     return [
         "# One task of a job array. Its run id and the arguments only its run takes come from",
         "# the task map beside this script, read line by line with `read -r`: a line is kept",
@@ -760,6 +821,7 @@ def array_select_lines(task_map: Path, tasks: int, record: Path) -> list[str]:
         'TASK="${SLURM_ARRAY_TASK_ID:-}"',
         'RUN_ID=""',
         "CELL_ARGV=()",
+        *(['CELL_CHECKPOINT=""'] if checkpoints else []),
         "cell_stop() {",
         "  printf 'coperceive: %s Nothing was run.\\n' \"$1\" >&2",
         "  exit 1",
@@ -776,7 +838,7 @@ def array_select_lines(task_map: Path, tasks: int, record: Path) -> list[str]:
         '[ -r "$TASK_MAP" ] || cell_stop "the task map $TASK_MAP cannot be read. $AGAIN"',
         "{",
         '  IFS= read -r LINE || LINE=""',
-        f'  [ "$LINE" = "{ARRAY_TASKS_HEADER}" ] || cell_stop "$MAP_DAMAGED"',
+        f'  [ "$LINE" = "{header}" ] || cell_stop "$MAP_DAMAGED"',
         "  while IFS=$'\\t' read -r WORD INDEX NAME COUNT; do",
         '    [ "$WORD" = task ] || cell_stop "$MAP_DAMAGED"',
         '    case "$INDEX" in \'\' | *[!0-9]*) cell_stop "$MAP_DAMAGED" ;; esac',
@@ -789,9 +851,11 @@ def array_select_lines(task_map: Path, tasks: int, record: Path) -> list[str]:
         "      N=$((N + 1))",
         "    done",
         '    [ "${#ARGS[@]}" -ge 1 ] || cell_stop "$MAP_DAMAGED"',
+        *(['    IFS= read -r CHECKPOINT || cell_stop "$MAP_DAMAGED"'] if checkpoints else []),
         '    if [ "$INDEX" = "$TASK" ]; then',
         '      RUN_ID="$NAME"',
         '      CELL_ARGV=("${ARGS[@]}")',
+        *(['      CELL_CHECKPOINT="$CHECKPOINT"'] if checkpoints else []),
         "      break",
         "    fi",
         "  done",
@@ -804,7 +868,48 @@ def array_select_lines(task_map: Path, tasks: int, record: Path) -> list[str]:
         "    ;;",
         '  . | .. | *[!A-Za-z0-9._-]*) cell_stop "$MAP_DAMAGED" ;;',
         "esac",
+        *(
+            [
+                # An absolute path that does not end in "/": the file the task stages.
+                'case "$CELL_CHECKPOINT" in /*[!/]) ;; *) cell_stop "$MAP_DAMAGED" ;; esac',
+                'CELL_CHECKPOINT_NAME="${CELL_CHECKPOINT##*/}"',
+            ]
+            if checkpoints
+            else []
+        ),
     ]
+
+
+def _per_task_words(array: ArrayJob | None) -> str:
+    """What each task of ``array`` takes from its task map besides its run id."""
+    model = array is not None and array.model_per_task
+    checkpoint = array is not None and array.checkpoint_option is not None
+    if model and checkpoint:
+        return "model and checkpoint come"
+    return "model comes" if model else "checkpoint comes"
+
+
+def _check_per_task(
+    spec: ModelSpec, closure: Sequence[ModelSpec], options: RunOptions, array: ArrayJob
+) -> None:
+    """Refuse an array whose tasks choose their model or checkpoint where the shared script
+    could not follow: a model with dependencies (their runs and copy lines are the model's
+    own), and a checkpoint option that is not the model's or has no value to replace."""
+    if len(closure) > 1:
+        raise SlurmError(
+            f"model {spec.key} needs {closure[0].key} to run first, and a job array whose tasks "
+            "choose their model runs no dependencies; run such a model as its own job"
+        )
+    option = array.checkpoint_option
+    if option is None:
+        return
+    declared = None if spec.checkpoint is None else spec.checkpoint.option
+    if declared != option or option not in options.options:
+        raise SlurmError(
+            f"the array's tasks stage checkpoint option {option!r}, but model {spec.key} "
+            f"declares {declared!r}; every model of one array must take its checkpoint through "
+            "the same option"
+        )
 
 
 def checkpoint_files(
@@ -1107,6 +1212,8 @@ def plan_sbatch(
     transient = [
         (member.key, name) for member in closure for name in member.outputs.transient_artifacts
     ]
+    if array is not None:
+        transient += [pair for pair in array.transient if pair not in transient]
     limit = time_limit(per_sample, staging, samples, conversion) if pinned is None else pinned.time
     if array is not None and array.time is not None:
         limit = array.time
@@ -1128,8 +1235,18 @@ def plan_sbatch(
             return shlex.quote(str(out_root.resolve() / f"{run_id}{suffix}"))
         return f'{out_word}/"$RUN_ID{suffix}"'
 
-    checkpoints = checkpoint_files(manifest, spec, options)
-    staged_checkpoints = {option: staged for option, _source, staged in checkpoints}
+    per_task = array is not None and (array.model_per_task or array.checkpoint_option is not None)
+    if array is not None and per_task:
+        _check_per_task(spec, closure, options, array)
+    task_option = None if array is None else array.checkpoint_option
+    if task_option is None:
+        checkpoints = checkpoint_files(manifest, spec, options)
+        staged_checkpoints = {option: staged for option, _source, staged in checkpoints}
+    else:
+        # Each task stages the checkpoint its task map names; nothing is staged for all.
+        checkpoints = ()
+        task_staged = f"$SCRATCH/checkpoints/{task_option}/$CELL_CHECKPOINT_NAME"
+        staged_checkpoints = {task_option: task_staged}
     command = _run_command(
         manifest,
         spec,
@@ -1139,6 +1256,7 @@ def plan_sbatch(
         raw=bool(raw),
         staged_checkpoints=staged_checkpoints,
         array=array is not None,
+        model=not (array is not None and array.model_per_task),
     )
     lines: list[str] = [
         "#!/bin/bash",
@@ -1154,6 +1272,11 @@ def plan_sbatch(
             [
                 f"# One job array of {len(array.tasks)} tasks, at most {array.limit} running at "
                 f"once. Every task has the --time of the slowest one, {limit}.",
+                *(
+                    [f"# Each task's {_per_task_words(array)} from the task map, like its run id."]
+                    if per_task
+                    else []
+                ),
             ]
             if array is not None
             else []
@@ -1183,7 +1306,10 @@ def plan_sbatch(
                 [f"RUN_ID={shlex.quote(run_id)}"]
                 if array is None
                 else array_select_lines(
-                    slurm_dir / f"{stem}.tasks.txt", len(array.tasks), slurm_dir / f"{stem}.json"
+                    slurm_dir / f"{stem}.tasks.txt",
+                    len(array.tasks),
+                    slurm_dir / f"{stem}.json",
+                    checkpoints=task_option is not None,
                 )
             ),
             'mkdir -p "$SCRATCH"',
@@ -1216,6 +1342,11 @@ def plan_sbatch(
         for option, source, _staged in checkpoints:
             lines.append(f'mkdir -p "$SCRATCH/checkpoints/{option}"')
             lines.append(f"rsync -a {shlex.quote(source)} " + f'"$SCRATCH/checkpoints/{option}/"')
+    if task_option is not None:
+        lines.append("# This task's checkpoint, named in the task map, is staged with the inputs;")
+        lines.append("# the run below reads it from scratch, never from the shared path.")
+        lines.append(f'mkdir -p "$SCRATCH/checkpoints/{task_option}"')
+        lines.append(f'rsync -a "$CELL_CHECKPOINT" "$SCRATCH/checkpoints/{task_option}/"')
     lines.append("STAGING=$((SECONDS - STAGE_START))  # rsync wall time -> timings.staging_s")
     lines.append("")
     results = results_dir.resolve()
@@ -1378,13 +1509,15 @@ def _run_command(
     raw: bool,
     staged_checkpoints: Mapping[str, str] | None = None,
     array: bool = False,
+    model: bool = True,
 ) -> list[str]:
     """The same ``model run`` against the staged copy; never ``--slurm``.
 
     An option in ``staged_checkpoints`` is rendered as its staged path under ``$SCRATCH``
     (double-quoted so the job expands it); other option values are quoted as usual. In a
     job array the run id and the last arguments are the task's own, as two quoted
-    expansions of what the task read from the task map.
+    expansions of what the task read from the task map. Without ``model`` the line has no
+    ``--model``: each task of the array names its own among its arguments.
     """
     assert manifest.source is not None
     argv: list[str] = [
@@ -1405,8 +1538,7 @@ def _run_command(
         '"$SCRATCH/work"',
         "--staging-seconds",
         '"$STAGING"',
-        "--model",
-        shlex.quote(spec.key),
+        *(["--model", shlex.quote(spec.key)] if model else []),
     ]
     if options.eval_protocol is not None:
         argv.extend(["--protocol", shlex.quote(options.eval_protocol)])
@@ -1548,6 +1680,7 @@ __all__ = [
     "ARRAY_LIMIT_MAX",
     "ARRAY_SUFFIX",
     "ARRAY_TASKS_HEADER",
+    "ARRAY_TASKS_HEADER_2",
     "CONSTRAINT_ALLOWED",
     "GRES_ALLOWED",
     "MODULE_GUARD",

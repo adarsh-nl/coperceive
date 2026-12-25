@@ -1,0 +1,79 @@
+# The experiment-grid fixture: `default` and `a` take their checkpoint through the same option
+# and share every resource, so one job array can run both; `a` also writes an artefact and a
+# transient one, which no task copies home. `known-answer` asks for a GPU and `b` reads
+# cameras only, so neither can share an array with them. Tests only.
+spec_version: 1
+name: fake
+version: "0.0.1"
+licence:
+  notice: "fixture, no licence"
+environment:
+  current: true
+models:
+  default:
+    description: one car ahead of every requested agent; hashes the checkpoint file it is given
+    zoo: &zoo
+      title: Fake late fusion
+      dataset: fake
+      fusion: late
+      method: fake_late
+      eval_noise: none
+      trained_with_noise: null
+    inputs: &inputs
+      modalities: [camera, lidar]
+      frames: single
+      frame_inputs: [poses]
+    outputs: &outputs
+      categories: [car, pedestrian]
+      score_note: constant 0.9
+      sources:
+        single: fake
+    resources: &resources
+      gpu: false
+      cpus: 1
+      memory_gb: 2
+      seconds_per_sample: 0.01
+    options: &options
+      checkpoint: {type: str, default: "", description: the checkpoint file the worker hashes}
+    checkpoint: {option: checkpoint}
+  a:
+    description: the same fake model under another key, as a second fusion method
+    zoo:
+      <<: *zoo
+      title: Fake early fusion
+      fusion: early
+      method: fake_early
+    inputs: *inputs
+    outputs:
+      <<: *outputs
+      artifacts: [marker, scratch]
+      transient_artifacts: [scratch]
+    resources: *resources
+    options:
+      <<: *options
+      misbehave: {type: str, default: marker, description: the worker writes both artefacts}
+    checkpoint: {option: checkpoint}
+  known-answer:
+    description: asks for a GPU
+    inputs: *inputs
+    outputs: *outputs
+    resources: {gpu: true, cpus: 1, memory_gb: 2, seconds_per_sample: 0.01}
+    options: *options
+    checkpoint: {option: checkpoint}
+  b:
+    description: reads cameras only
+    inputs: {modalities: [camera], frames: single, frame_inputs: [poses]}
+    outputs: *outputs
+    resources: *resources
+    options: *options
+    checkpoint: {option: checkpoint}
+commands:
+  batch:
+    [
+      "{python}",
+      "{plugin_dir}/worker.py",
+      "--model",
+      "{model}",
+      "--checkpoint",
+      "{option:checkpoint}",
+    ]
