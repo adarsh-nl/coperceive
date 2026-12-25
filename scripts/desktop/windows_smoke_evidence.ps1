@@ -504,12 +504,75 @@ function Get-SmokeSidecarLogsText {
     return $builder.ToString()
 }
 
+function Get-SmokeWindowsTypeSource {
+    return @(
+        'using System;'
+        'using System.Runtime.InteropServices;'
+        'using System.Text;'
+        'public static class SmokeWindows {'
+        '    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
+        '    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);'
+        '    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);'
+        '    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder text, int count);'
+        '    [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr hWnd);'
+        '}'
+    ) -join [Environment]::NewLine
+}
+
+function Get-SmokeWindowsHelperPath {
+    param([string]$CacheDir = "")
+    if (-not $CacheDir) {
+        $CacheDir = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+    }
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes((Get-SmokeWindowsTypeSource))
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = ([BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').ToLowerInvariant().Substring(0, 12)
+    } finally {
+        $sha.Dispose()
+    }
+    return Join-Path $CacheDir ("coperceive-smoke-windows-" + $hash + ".dll")
+}
+
+function Initialize-SmokeWindowsHelper {
+    # Compiles [SmokeWindows] once to a reusable assembly outside timed evidence
+    # collection, so timed child collectors load it via `Add-Type -Path` in milliseconds
+    # instead of invoking the C# compiler under CPU contention inside a 15 s budget.
+    param([string]$CacheDir = "")
+    $dllPath = Get-SmokeWindowsHelperPath -CacheDir $CacheDir
+    if (Test-Path -LiteralPath $dllPath -PathType Leaf) {
+        return $dllPath
+    }
+    $parent = Split-Path -Path $dllPath -Parent
+    if ($parent -and -not (Test-Path -LiteralPath $parent -PathType Container)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+    $tmpPath = "$dllPath.tmp.$PID." + [guid]::NewGuid().ToString("N") + ".dll"
+    try {
+        Add-Type -TypeDefinition (Get-SmokeWindowsTypeSource) -OutputAssembly $tmpPath -ErrorAction Stop
+        try {
+            [IO.File]::Move($tmpPath, $dllPath)
+        } catch {
+            # Another concurrent process may have placed the identical content-hashed DLL first.
+            if (-not (Test-Path -LiteralPath $dllPath -PathType Leaf)) { throw }
+        }
+        return $dllPath
+    } catch {
+        return ""
+    } finally {
+        if (Test-Path -LiteralPath $tmpPath -PathType Leaf) {
+            Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Get-SmokeCollectorScript {
     # The source a collector child runs for one evidence section.
     param(
         [ValidateSet("ProcessCommandLines", "Processes", "Sockets", "InstallDir", "LogFiles", "SidecarLogs", "Windows")][string]$Kind,
         [string]$InstallDir = "",
-        [string]$TempDir = ""
+        [string]$TempDir = "",
+        [string]$HelperAssemblyPath = ""
     )
     $loadHelpers = ". " + (ConvertTo-SmokeLiteral (Get-SmokeHelperPath))
     switch ($Kind) {
@@ -551,20 +614,14 @@ function Get-SmokeCollectorScript {
             ) -join [Environment]::NewLine
         }
         "Windows" {
-            $typeSource = @(
-                'using System;'
-                'using System.Runtime.InteropServices;'
-                'using System.Text;'
-                'public static class SmokeWindows {'
-                '    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
-                '    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);'
-                '    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);'
-                '    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder text, int count);'
-                '    [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr hWnd);'
-                '}'
-            ) -join [Environment]::NewLine
+            $assemblyPath = if ($HelperAssemblyPath) { $HelperAssemblyPath } else { Get-SmokeWindowsHelperPath }
+            $loadType = if ($assemblyPath -and (Test-Path -LiteralPath $assemblyPath -PathType Leaf)) {
+                'Add-Type -Path ' + (ConvertTo-SmokeLiteral $assemblyPath)
+            } else {
+                'Add-Type -TypeDefinition ' + (ConvertTo-SmokeLiteral (Get-SmokeWindowsTypeSource))
+            }
             return @(
-                ('Add-Type -TypeDefinition ' + (ConvertTo-SmokeLiteral $typeSource))
+                $loadType
                 '$lines = New-Object System.Collections.Generic.List[string]'
                 '$hwnd = [SmokeWindows]::GetForegroundWindow()'
                 '$fgPid = [uint32]0'
