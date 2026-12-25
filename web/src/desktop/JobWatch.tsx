@@ -19,6 +19,7 @@ import {
   isJobActive,
   jobWatchLabel,
   evalProtocolLabel,
+  evalPresetLabel,
   metricsRows,
   progressLabel,
   scoringSummary,
@@ -75,6 +76,7 @@ export default function JobWatch({
   planId,
   initialOutcome,
   evalProtocol,
+  evalPreset,
   builtin = false,
   evaluate = false,
 }: {
@@ -83,6 +85,8 @@ export default function JobWatch({
   initialOutcome: JobSubmitOutcome;
   /** The protocol the saved plan records; shown with the job's result. */
   evalProtocol?: string;
+  /** The evaluation preset the saved plan's scoring step names; absent or empty = none. */
+  evalPreset?: string;
   /** A built-in model run (`coperceive model run`): it writes no pipeline metrics.json. */
   builtin?: boolean;
   /** The job scores the run after the model (the plan's "Score the run after it finishes"). */
@@ -322,6 +326,11 @@ export default function JobWatch({
       <div style={{ marginTop: "0.35rem", opacity: 0.85 }}>
         AP protocol: {evalProtocolLabel(evalProtocol)}
       </div>
+      {evaluate ? (
+        <div style={{ marginTop: "0.15rem", opacity: 0.85 }}>
+          Evaluation preset: {evalPresetLabel(evalPreset)}
+        </div>
+      ) : null}
       <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", marginTop: "0.5rem", flexWrap: "wrap" }}>
         <button type="button" style={button} disabled={busy !== null} onClick={() => void tail("stdout")}>
           Tail stdout (50 lines)

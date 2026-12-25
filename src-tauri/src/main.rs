@@ -3549,6 +3549,20 @@ async fn list_pipeline_options(profile_id: String) -> Result<Vec<PipelineEntry>,
     .map_err(|error| format!("Could not list pipelines: {error}"))?
 }
 
+/// The cluster's built-in evaluation presets (`coperceive eval presets list --json`,
+/// read-only over SSH) for New evaluation's chooser. A coperceive too old to list them
+/// answers with no presets and the reason.
+#[tauri::command]
+async fn list_eval_presets(profile_id: String) -> Result<run_plan::EvalPresetChoices, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        run_plan::read_eval_presets(&runner, &entry.profile)
+    })
+    .await
+    .map_err(|error| format!("Could not list the evaluation presets: {error}"))?
+}
+
 /// Reads a custom pipeline registration (`coperceive-pipeline.json` next to the
 /// script) read-only over SSH.
 #[tauri::command]
@@ -5138,6 +5152,7 @@ fn main() {
             prepare_lab_import,
             test_server_connection,
             list_pipeline_options,
+            list_eval_presets,
             read_custom_pipeline,
             dataset_detect,
             dataset_index,

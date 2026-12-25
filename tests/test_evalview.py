@@ -8,6 +8,7 @@ are read back from ``matches.parquet`` rather than quoted.
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -22,6 +23,7 @@ from coperceive.evaluation.evaluate import (
     read_matches,
 )
 from coperceive.evaluation.predictions import write_run
+from coperceive.evaluation.presets import get_preset
 from coperceive.evalview import EvalViewError, frame_rows, runs_for_scene, series
 from coperceive.store import write_scene
 
@@ -101,6 +103,54 @@ def test_unevaluated_run_is_listed_but_has_no_frame(root: Root) -> None:
 
 def test_runs_for_scene_is_empty_for_a_scene_without_predictions(root: Root) -> None:
     assert runs_for_scene(root.predictions, "other") == {"runs": []}
+
+
+def test_runs_for_scene_names_the_evaluation_preset_each_scene_was_scored_under(
+    tmp_path: Path,
+) -> None:
+    """``preset`` is the scene's ``metrics.json`` reference, read as ``eval compare`` reads
+    it: the id and hash for a scene scored under a preset, ``None`` for one scored without
+    (with or without the key in the file) and for a run that was not evaluated."""
+    scene = cooperative_scene()
+    scenes = tmp_path / "scenes"
+    write_scene(replace(scene, scene_id=SCENE), scenes / SCENE)
+    predictions = tmp_path / "predictions"
+    meta, boxes = synthetic_predictions(scene)
+    rows = tuple(replace(box, scene_id=SCENE) for box in boxes)
+    for run_id in ("preset-run", "null-run", "plain-run", "imported"):
+        write_run(predictions, run_id, replace(meta, run_id=run_id), rows)
+    chosen = get_preset("coperceive-default-v1")
+    scored = {
+        "preset-run": (chosen.reference, True),
+        "null-run": (None, True),
+        "plain-run": (None, False),
+    }
+    for run_id, (preset, record) in scored.items():
+        report = evaluate_run(
+            scenes,
+            predictions,
+            run_id,
+            chosen.config,
+            created_utc=CREATED,
+            preset=preset,
+            record_preset=record,
+        )
+        assert report.evaluated == (SCENE,), report
+    metrics = json.loads((predictions / "null-run" / SCENE / "metrics.json").read_text("utf-8"))
+    assert metrics["preset"] is None
+    assert "preset" not in json.loads(
+        (predictions / "plain-run" / SCENE / "metrics.json").read_text("utf-8")
+    )
+
+    runs = _runs(runs_for_scene(predictions, SCENE))
+    assert runs["preset-run"]["preset"] == {"id": chosen.id, "sha256": chosen.sha256}
+    assert runs["null-run"]["preset"] is None
+    assert runs["plain-run"]["preset"] is None
+    assert runs["imported"]["preset"] is None
+    assert runs["imported"]["evaluated"] is False
+    # The key sits beside config, never inside it: the config is the one metrics.json holds.
+    assert runs["preset-run"]["config"] == runs["plain-run"]["config"]
+    assert "preset" not in cast(dict[str, object], runs["preset-run"]["config"])
 
 
 # --- /frame ---

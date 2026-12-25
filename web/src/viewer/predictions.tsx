@@ -5,6 +5,7 @@ import { PANEL_DEFINITIONS } from "../desktop/panelStates";
 import { COOPERATIVE_VIEWS, STATUS_CHIPS, STATUS_STYLES, STATUS_WORDS, type StatusChip } from "./predictionLayer";
 import { noiseLabel } from "./noiseLabel";
 import { perturbationSummary } from "./perturbationSummary";
+import { presetLabel, presetWarning } from "./presetWarning";
 import { outputKey, type CooperativeCounts, type CooperativeView, type RunInfo, type RunTag } from "./predictionTypes";
 
 const COOPERATIVE_WORDS: Record<CooperativeView, string> = {
@@ -119,6 +120,13 @@ export default function PredictionsBlock({
   const noise = noiseLabel(run);
   const compareRun = run?.evaluated ? comparable.find((item) => item.run_id === compareId) ?? null : null;
   const compareNoise = noiseLabel(compareRun);
+  // The evaluation preset this scene was scored under, and eval compare's warning when the
+  // compared run's differs: shown beside the numbers, never a reason to hide them.
+  const preset = run?.evaluated ? presetLabel(run.preset) : null;
+  const comparePreset =
+    run && compareRun
+      ? presetWarning(run.run_id, [run.preset ?? null], compareRun.run_id, [compareRun.preset ?? null])
+      : null;
   const isDemoRun = (item: RunInfo) => item.run_id === "demo";
   const runLabel = (item: RunInfo) => {
     if (isDemoRun(item)) {
@@ -177,6 +185,7 @@ export default function PredictionsBlock({
           {perturbationSummary(run) ? <p>Perturbation {perturbationSummary(run)}</p> : null}
           {noise ? <p className="muted pred-noise">{noise}</p> : null}
           {compareNoise ? <p className="muted pred-noise">B: {compareNoise}</p> : null}
+          {preset ? <p className="muted pred-preset">evaluation preset: {preset}</p> : null}
           {run && !run.evaluated ? (
             <PanelState
               compact
@@ -195,6 +204,11 @@ export default function PredictionsBlock({
                 options={[{ value: "", label: "None" }, ...comparable.map((item) => ({ value: item.run_id, label: `B: ${isDemoRun(item) ? "synthetic predictions" : item.run_id}` }))]}
                 onChange={onCompare}
               />
+              {comparePreset ? (
+                <p className="pred-warning" role="status">
+                  {comparePreset.message}
+                </p>
+              ) : null}
               {incompatible.length > 0 ? (
                 <p className="muted">
                   Only runs evaluated under the same protocol can be compared.{" "}
