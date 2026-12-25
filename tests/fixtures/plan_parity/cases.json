@@ -598,6 +598,43 @@
         "gres": "gpu:typea:1",
         "constraint": "feata|featb"
       }
+    },
+    {
+      "name": "capture_features",
+      "about": "The no_raw_root case with feature capture and a budget of its own (the CLI's `--capture-features --capture-max-bytes 67108864`, the app plan's `capture_features` and `capture_max_bytes`; docs/spec/feature-capture.md): each job's run line gains the two options and nothing else changes. The CLI's job copies the run folder home with its features folders; the app's run writes into the results folder directly.",
+      "root": "/data/v2xset",
+      "model": "cobevt-lidar-v2xset",
+      "plugin": "opencood",
+      "manifest": "plugins/opencood/coperceive_opencood_model/model.yaml",
+      "model_list": "model_list_no_raw.json",
+      "profile": {
+        "partition": "gpu-a40",
+        "discovered_gpu_types": [
+          "a40"
+        ],
+        "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+        "results_root": "/home/tester/results",
+        "modules": [
+          "python/3.9.18"
+        ],
+        "coperceive_command": [
+          "/opt/venv/bin/python",
+          "-m",
+          "coperceive"
+        ],
+        "kind": "modules"
+      },
+      "cli_logs": "/home/tester/logs",
+      "python": "/opt/venv/bin/python",
+      "pyvenv_cfg": "home = /software/python/3.9.18/bin\ninclude-system-site-packages = false\nversion = 3.9.18\n",
+      "coperceive_root": "/opt/coperceive",
+      "samples": 1490,
+      "raw_root": false,
+      "media_root": false,
+      "ckpt_root": false,
+      "checkpoint": "/data/v2xset/checkpoints/cobevt.zip",
+      "capture_features": true,
+      "capture_max_bytes": 67108864
     }
   ],
   "refusals": [

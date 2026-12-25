@@ -646,8 +646,13 @@ coperceive model run opencood \
 - **Budget, cache and jobs.** A run folder stores at most 256 MiB of feature files unless
   `--capture-max-bytes` says otherwise, counting what earlier commands with the same run id
   stored; when that is reached, capture stops at a frame boundary and the run goes on. With the option the per-scene result cache is not read,
-  because features come only from a model that runs. `--slurm` refuses the option; to
-  capture on a cluster, run the command without `--slurm` inside your own job.
+  because features come only from a model that runs. With `--slurm` the job's run line
+  gets `--capture-features` (and `--capture-max-bytes` when given), and the run folder comes
+  home with its `features` folders. The desktop app writes the same job: **New evaluation →
+  Save feature maps**, with an optional budget in MiB.
+- **Seeing them.** In the desktop app, with **Settings → Viewer → Feature maps (preview)** on, the viewer's
+  [Feature maps](../viewer.md#feature-maps) block draws a frame's map under the scene and
+  marks on the timeline where maps exist and why they stop.
 - **Unverified until a real run:** the size of the maps of models other than the CoBEVT V2XSet
   entry, F-Cooper and attentive fusion (those three were measured in a real run), and the time the
   hooks add per frame.

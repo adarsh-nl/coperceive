@@ -15,9 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::hpc::{EnvironmentKind, JobState, ServerProfile};
 use crate::run_plan::{
-    environment_lines, model_run_output_checks, quoted_command_with, requested_eval_preset,
-    strip_output_dir, validate_plan_id, validate_plugin_python, verify_plan_inputs, RunPlan,
-    EVAL_PROTOCOLS, PLUGIN_PYTHON_FLAG, WORK_IN_SCRATCH,
+    environment_lines, model_run_output_checks, quoted_command_with, requested_capture,
+    requested_eval_preset, strip_output_dir, validate_plan_id, validate_plugin_python,
+    verify_plan_inputs, RunPlan, CAPTURE_FLAG, CAPTURE_MAX_BYTES_FLAG, EVAL_PROTOCOLS,
+    PLUGIN_PYTHON_FLAG, WORK_IN_SCRATCH,
 };
 use crate::slurm_adapter::{RemoteRunner, map_slurm_state};
 use crate::ssh::shell_quote;
@@ -250,6 +251,7 @@ pub fn render_run_script(
         check_builtin_run_words(plan)?;
         check_plugin_python_words(plan)?;
     }
+    check_capture_words(plan)?;
     profile.validate()?;
     plan.environment.validate()?;
     validate_plan_destinations(profile)?;
@@ -882,6 +884,45 @@ fn check_plugin_python_words(plan: &RunPlan) -> Result<(), String> {
     }
 }
 
+/// A saved plan's feature capture, checked again before submitting: a budget only with the
+/// capture, never 0, only on a built-in model run, and the run line passing exactly what the
+/// plan records (`--capture-features`, then `--capture-max-bytes <bytes>` with a budget),
+/// each once, or neither flag. A plan edited by hand cannot put another word in the job.
+fn check_capture_words(plan: &RunPlan) -> Result<(), String> {
+    let builtin = plan.pipeline.source == "builtin";
+    requested_capture(plan.capture_features, plan.capture_max_bytes, builtin)
+        .map_err(|error| format!("{error} Rebuild this plan before submitting."))?;
+    if !builtin {
+        return Ok(()); // a custom pipeline's own arguments are its own
+    }
+    let count = |flag: &str| {
+        plan.argv
+            .iter()
+            .filter(|word| word.starts_with(flag))
+            .count()
+    };
+    let budget = plan.capture_max_bytes.map(|bytes| bytes.to_string());
+    let given = plan
+        .argv
+        .windows(2)
+        .find(|pair| pair[0] == CAPTURE_MAX_BYTES_FLAG)
+        .map(|pair| pair[1].clone());
+    let matches = count(CAPTURE_FLAG) == usize::from(plan.capture_features)
+        && count(CAPTURE_MAX_BYTES_FLAG) == usize::from(budget.is_some())
+        && given == budget;
+    if matches {
+        Ok(())
+    } else {
+        Err(format!(
+            "This saved plan's run line does not pass {CAPTURE_FLAG} and {CAPTURE_MAX_BYTES_FLAG} \
+             as the plan records them (capture {}, budget {:?}). Rebuild this plan before \
+             submitting.",
+            if plan.capture_features { "on" } else { "off" },
+            plan.capture_max_bytes
+        ))
+    }
+}
+
 fn check_builtin_run_words(plan: &RunPlan) -> Result<(), String> {
     let Some(start) = plan
         .argv
@@ -1192,6 +1233,8 @@ mod tests {
             eval_protocol: "default".to_string(),
             eval_preset: String::new(),
             plugin_python: String::new(),
+            capture_features: false,
+            capture_max_bytes: None,
             work_dir: String::new(),
             evaluate: false,
             staging_seconds: None,
@@ -1666,6 +1709,75 @@ mod tests {
         plan.plugin_python = path.to_string();
         crate::run_plan::push_plugin_python(&mut plan.argv, path).expect("a valid path");
         plan
+    }
+
+    fn with_capture(mut plan: RunPlan, budget: Option<u64>) -> RunPlan {
+        plan.capture_features = true;
+        plan.capture_max_bytes = budget;
+        crate::run_plan::push_capture(&mut plan.argv, true, budget);
+        plan
+    }
+
+    #[test]
+    fn feature_capture_reaches_the_run_line_as_the_plan_records_it_and_nothing_else() {
+        let profile = profile("ps");
+        let plain = render_run_script(&profile, &builtin_plan(&profile), &SubmitOptions::default())
+            .expect("no capture");
+        assert!(!plain.script.contains("--capture"), "{}", plain.script);
+        for (budget, tail) in [
+            (None, " --capture-features".to_string()),
+            (
+                Some(67_108_864),
+                " --capture-features --capture-max-bytes 67108864".to_string(),
+            ),
+        ] {
+            let plan = with_capture(builtin_plan(&profile), budget);
+            let script = render_run_script(&profile, &plan, &SubmitOptions::default())
+                .expect("capture")
+                .script;
+            let run_line = script
+                .lines()
+                .find(|line| line.contains(" model run --manifest "))
+                .expect("run line");
+            assert!(run_line.ends_with(&tail), "{run_line}");
+            let others: Vec<&str> = script
+                .lines()
+                .filter(|line| !line.contains(" model run --manifest "))
+                .collect();
+            let plain_others: Vec<&str> = plain
+                .script
+                .lines()
+                .filter(|line| !line.contains(" model run --manifest "))
+                .collect();
+            assert_eq!(others, plain_others, "only the run line changes");
+        }
+        // A plan edited by hand is refused before anything is submitted.
+        let mut unrecorded = builtin_plan(&profile);
+        unrecorded.argv.push("--capture-features".to_string());
+        let mut orphan = builtin_plan(&profile);
+        orphan.capture_max_bytes = Some(10);
+        let zero = with_capture(builtin_plan(&profile), Some(0));
+        let mut changed = with_capture(builtin_plan(&profile), Some(10));
+        changed.capture_max_bytes = Some(11);
+        let mut twice = with_capture(builtin_plan(&profile), None);
+        twice.argv.push("--capture-features".to_string());
+        let mut custom = plan(&profile);
+        custom.capture_features = true;
+        for (case, broken) in [
+            ("a flag the plan does not record", unrecorded),
+            ("a budget without capture", orphan),
+            ("a budget of 0", zero),
+            ("another budget on the line", changed),
+            ("the flag twice", twice),
+            ("a custom pipeline", custom),
+        ] {
+            let error =
+                render_run_script(&profile, &broken, &SubmitOptions::default()).expect_err(case);
+            assert!(
+                error.ends_with("Rebuild this plan before submitting."),
+                "{case}: {error}"
+            );
+        }
     }
 
     /// Interpreter paths a job script must carry as one inert word: a space, quotes,

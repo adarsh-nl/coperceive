@@ -62,6 +62,9 @@
     },
     {
       "case": "no_modules"
+    },
+    {
+      "case": "capture_features"
     }
   ]
 }

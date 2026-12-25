@@ -74,6 +74,9 @@ For an installed built-in plugin (`selectedPipeline.source === "builtin"`), fill
   - When the list cannot be read, the note is the error below, followed by `"No preset can be chosen until they are read."`
   - A cluster whose coperceive is too old to list presets gets no list and this note: ``"No evaluation preset can be chosen: the cluster's coperceive is too old to list them (it has no `coperceive eval presets list --json`), so the run is scored under the AP protocol alone. To choose one, update coperceive on the cluster (the profile's coperceive command) to v0.2 or later, then open New evaluation again."``
   - Review row **Evaluation preset**: the id, or `"None: scored under the AP protocol alone"`.
+- **Save feature maps** (off by default): the job's `model run` line gets `--capture-features`, as `coperceive model run --capture-features --slurm` writes it, and the run saves each frame's [feature maps](../models/opencood.md#capture-feature-maps) beside its boxes (OpenCOOD intermediate-fusion models; another model records why it has none, and its boxes are the same).
+  - **Feature-map budget in MiB (optional)**: sent as `--capture-max-bytes <MiB × 1,048,576>`; empty means the default, 256 MiB. A value that is not a whole number above 0 is refused before a plan is checked.
+  - Review row **Feature maps**: `"Not saved"`, or the budget the job passes.
 - Any extra pipeline-schema arguments appear below these fields.
 
 ### Step 3: Checkpoint & Step 4: Test split

@@ -24,11 +24,12 @@ No model returns its features: every OpenCOOD `forward` read for this note retur
 
 | Part | Content |
 | --- | --- |
-| **a8a** (this part) | The format and its reader, the byte budget, the capture hooks in the OpenCOOD plugin, the option of `model run`, storage beside the boxes, `run.json`. |
-| **a8b** | Server routes (an index and a per-frame binary route), the viewer overlay driven by the timeline, how the desktop app fetches a scene's features for a cluster run (per scene, outside the whole-run copy), the option in the app and in the job script of both the app and the CLI with a parity case, and the setting that keeps the overlay off until this part lands. |
+| **a8a** | The format and its reader, the byte budget, the capture hooks in the OpenCOOD plugin, the option of `model run`, storage beside the boxes, `run.json`. |
+| **a8b** | Server routes (an index and a per-frame binary route) checked by the store's reader; the option in the job script of both the CLI (`model run --slurm`) and the app (New evaluation), recorded in the job spec, with a parity case and its rerun entry; the viewer overlay driven by the timeline, which shows where maps exist and why they stop; and the setting that keeps the overlay off. |
+| **a8b2** | How the desktop app fetches one scene's features for a cluster run on demand (per scene, outside the whole-run copy, through the existing SSH and confirm paths); then the setting is turned on by default and removed. Parked from a8b to keep a8b within one review's size. |
 | **a8c** | Fusion or attention weights for the models that expose them (a new plane kind under a higher format version), and the write-up of the real run of one intermediate-fusion model through capture and overlay. |
 
-The viewer side is behind a setting that is off until a8b merges; a8a adds no viewer code and its option is off by default, so it needs no flag.
+The viewer side is behind a setting (Settings → Viewer → Feature maps (preview), `feature_maps` in the app's state file) that is off until a8b2 merges: without a8b2 the desktop app shows maps only for a run folder already on the computer. a8b2 turns it on and removes it. a8a adds no viewer code and its option is off by default, so it needs no flag.
 
 ## 3. Decisions of a8a
 
@@ -56,6 +57,23 @@ The viewer side is behind a setting that is off until a8b merges; a8a adds no vi
 - With the option the result cache is not read (features come only from a model that runs); it is still written.
 - `--slurm` refuses the option: a job script that the CLI can write and the app cannot would break ADR 0018's rule that both write the same job. a8b adds it to both with a parity case. Inside a job the option works as it does locally.
 
+## 3b. Decisions of a8b
+
+**The routes** (`coperceive/app/feature_view.py`).
+
+- An index route per run and scene, and a per-frame route that returns the planes file as bytes. The index lists every stored frame with its planes (kind, agent, rows, columns, scale, offset) and the four corners of its rectangle in the world, computed on the server from the grid and the pose (`p_world = world_from_body · p_body` at the bottom of the grid's height range). Options were the frame indexes as they are (the viewer would then do the pose arithmetic and parse the grid) or a third route per frame for its index; one index with world corners keeps the geometry in Python, where it is tested against the grid and pose each stored frame index records, and costs one request per sample shown.
+- Every file is read with the store's own reader (`read_regular`, `parse_scene_index`, `parse_frame_index`, `read_planes`) and checked against what wrote it: the scene index against the SHA-256 `run.json` lists, each frame index against the scene index, the planes against the frame index. `run.json` itself, which decides which hashes are trusted, is read with `read_regular` too (at most 64 MiB) and parsed with the predictions format's own parser, not through the other routes' reader, which follows links. The predictions root is resolved once (the user configured it) and nothing below it may be a link: a run folder that is a link is 403, a scene or features folder or a file (`run.json` included) reached through a link is 409, as is any file that no longer matches. No error names a path: a missing `run.json` is 404 with the run id only, and the others give the reader's own words or an exception's type name. A frame is bounded by the format's limits.
+- `stop` says why maps stop in a word the viewer can act on: `budget` (the reason starts with the store's "byte budget reached"), `stopped`, `unavailable`, `not_captured` (the run has no `feature_capture` block: it was made without the option) and `not_in_capture` (the run has the block but no entry for the scene: the scene did not complete, or was skipped as already done or not selected while the run captured). The two last differ because a user who ran the same run id again with the option but without `--force` would otherwise be told to do what they just did; both sentences say to run the scene again with `--capture-features` and `--force`. The viewer writes the sentence.
+
+**The job option.** `model run --slurm` writes `--capture-features` and `--capture-max-bytes` on the job's run line, after the other options and before `--plugin-python`; the planner checks them as `model run` does (a shared `check_capture`), so a bad budget is refused before the job is written. The job copies the run folder home whole, so the `features` folders come with it; nothing new is staged. The job spec records the capture as an optional `flags.capture` object (`{"max_bytes": <bytes or null>}`), absent without the option, so earlier job specs keep their bytes and ids and `repro rerun` writes the same line. The app's plan request and saved plan carry `capture_features` and `capture_max_bytes`; the app checks the budget as the CLI does (only with capture, above 0) and refuses capture for a custom pipeline. The CLI planner's third refusal, a model that declares an artefact named `features`, is not made by the app: the app's model list does not carry a model's declared artefacts, no shipped manifest declares that name, and `model run` refuses it on the node before any scene runs. The app writes them on the run line in the same place, and checks a saved plan's words again before it submits. New evaluation's **Save feature maps** takes the budget in MiB and sends bytes. Parity case `capture_features` (the OpenCOOD case with a 64 MiB budget) and its rerun entry hold the two scripts to the same run line.
+
+**The overlay.**
+
+- One plane at a time, the fused one by default, as a textured quad on the frame's rectangle, below the boxes and points, without writing depth. Row 0 is the texture's first row and column 0 its first column, so a cell lands where the grid says. A 0 byte is transparent. The ramp's lightness grows with the value at every step (a test holds it), so the map reads without colour; the legend states the range in numbers.
+- The quad follows the timeline as the disagreement marks do: it is shown only over the sample whose boxes are on screen. The timeline gets a band along the bottom of the track for the samples with a map and an open diamond at the first sample after they stop, with the reason in its tooltip and in the block's note. Shape and place tell these apart from the other marks.
+- The last frames read are kept, bounded at 32 MiB, oldest first.
+- The setting is read by the viewer and written only by the main window (the viewer window's state patch refuses the key), as the job notification setting. The browser viewer (the sidecar opened without the desktop app) has no settings to read, so it offers no Feature maps block until a8b2 removes the setting.
+
 ## 4. Names read from the installation at the pinned commit
 
 Read from the user's OpenCOOD installation at the commit the zoo design note pins (`31ba160`); nothing was copied.
@@ -76,7 +94,8 @@ The order of a frame's agents is taken from the order in which the plugin's own 
 ## 5. Risks
 
 - **Size.** Shapes are measured only for the three models of the real run (per frame, all planes together: 26,374 to 34,934 bytes for CoBEVT, about 107,000 to 142,000 bytes for F-Cooper and attentive fusion); the budget bounds a run whatever they are.
-- **A partial scene is not obvious in a viewer.** a8b must show where maps exist on the timeline and say why they stop.
+- **A partial scene is not obvious in a viewer.** a8b shows where maps exist on the timeline (a band) and where and why they stop (a diamond, its tooltip and the block's note).
+- **Cluster runs in the desktop app.** Until a8b2, the app's copy of a cluster run brings `run.json` but not the `features` folders. The index route then answers 404 with that reason and what to do (copy the run folder with them), and the setting stays off by default.
 - **Two writers of one format.** The plugin writes (Python 3.7, numpy only) and the parent reads; the round-trip test runs the real writer against the real reader.
 - **Same-user child.** The child runs as the user: it can read and write what the user can. The parent writes only inside `<run>/<scene>/features/`, only under the two names it derives, and only bytes that pass the size limits and the index's hash; the content of a planes file is the child's. The parent's checks constrain where and how much it writes and keep it from waiting on or crashing over a child's files; they are not a sandbox.
 - **One stop ends capture for the invocation.** A frame that cannot be labelled or stored ends capture for the remaining frames and scenes instead of being skipped; this keeps "partial" to one boundary per invocation. If real scenes show isolated unmatched frames, a later part skips them and counts them.

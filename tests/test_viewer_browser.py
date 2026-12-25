@@ -31,6 +31,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, NoReturn, cast
 
+import numpy as np
 import pytest
 import uvicorn
 from coperceive.adapters.generic import GenericAdapter
@@ -59,12 +60,15 @@ from coperceive.model import (
     Sensor,
     StampedPose,
 )
+from coperceive.models.capture import FeatureStore
 from coperceive.se3 import SE3
 from coperceive.store import write_scene
+from coperceive.viewdata import pose_times
 
 from tests.cooperative import cooperative_scene
 from tests.disagreement_fixture import disagreement_scene
 from tests.eval_fixture import synthetic_predictions
+from tests.opencood_plugin import load
 from tests.test_hdmap import _straight  # pyright: ignore[reportPrivateUsage]
 from tests.test_scene_query_llm import FakeModel, chat
 
@@ -4567,3 +4571,154 @@ def test_a_place_names_its_viewpoint_colouring_and_camera_and_a_link_carries_the
         assert session.errors == [], session.errors
     finally:
         context.close()
+
+
+# -- feature maps (model run --capture-features) ------------------------------------------------
+
+_FEATURE_GRID: dict[str, object] = {
+    "frame": "body",
+    "agent_id": "vehicle",
+    "world_from_body": {"qw": 1.0, "qx": 0.0, "qy": 0.0, "qz": 0.0}
+    | {"tx": 0.0, "ty": 0.0, "tz": 0.0},
+    "corner_xy_m": [-8.0, 3.0],
+    "col_edge_xy_m": [16.0, 0.0],
+    "row_edge_xy_m": [0.0, -6.0],
+    "z_range_m": [-3.0, 1.0],
+}
+
+
+def _store_features(predictions: Path, run_id: str, times: list[int], agents: list[str]) -> None:
+    """Two frames of feature maps for the evaluated run, as the capture store stores them,
+    then the byte budget: ``run.json`` says the scene's capture is partial and why."""
+    writer: Any = load("opencood_features")  # the OpenCOOD plugin's own writer
+    run_dir = predictions / run_id
+    work = predictions.parent / "work"
+    store = FeatureStore(run_dir, work, "m", requested=True, max_bytes=1 << 20, stored=None)
+    store.begin_scene(SCENE_FULL)
+    source = work.resolve() / "artifacts" / "m" / "features" / SCENE_FULL
+    source.mkdir(parents=True)
+    plane = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    for time_us in times:
+        index, planes = writer.frame_documents(
+            scene_id=SCENE_FULL,
+            time_us=time_us,
+            agent_ids=agents,
+            agent_planes=np.array([plane * (i + 1) for i in range(len(agents))]),
+            fused_plane=plane + 1.0,
+            grid={**_FEATURE_GRID, "agent_id": agents[0]},
+            model={"class": "Fixture", "agent_layer": "backbone", "fused_layer": "fusion_net"},
+        )
+        (source / f"{time_us}.features.json").write_bytes(index)
+        (source / f"{time_us}.features.bin").write_bytes(planes)
+        store.accept(time_us, [f"{time_us}.features.bin", f"{time_us}.features.json"])
+    store.child_state(
+        {"features": {"state": "budget", "reason": "a frame of 999 bytes did not fit"}},
+        configured=False,
+    )
+    store.finish_scene()
+    run_json = run_dir / "run.json"
+    meta = json.loads(run_json.read_text(encoding="utf-8"))
+    meta["provenance"] = {**(meta.get("provenance") or {}), "feature_capture": store.provenance()}
+    run_json.write_text(json.dumps(meta), encoding="utf-8")
+
+
+@pytest.fixture
+def feature_viewer_url(tmp_path: Path) -> Iterator[str]:
+    """The usual roots, with feature maps for the first two samples of the full scene's run."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    scenes, maps, predictions = _write_roots(tmp_path)
+    full = _full_scene()
+    (run_id,) = [child.name for child in predictions.iterdir() if (child / "run.json").is_file()]
+    times = list(pose_times(full))[:2]
+    _store_features(predictions, run_id, times, [agent.agent_id for agent in full.agents[:2]])
+    app = create_app(root=scenes, token=None, maps=maps, predictions=predictions, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-features-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def _feature_quads(session: _Session) -> list[list[float]]:
+    """The positions of each feature quad on the stage, when the layer is shown."""
+    return cast(
+        list[list[float]],
+        session.page.evaluate(
+            """() => {
+              const group = window.__COPERCEIVE_STAGE__.features;
+              if (!group.visible) return [];
+              const at = (mesh) => Array.from(mesh.geometry.getAttribute('position').array);
+              return group.children.map(at);
+            }"""
+        ),
+    )
+
+
+def test_feature_maps_follow_the_timeline_and_say_where_and_why_they_stop(
+    browser: Browser, feature_viewer_url: str
+) -> None:
+    """With Settings → Viewer → Feature maps (preview) on, the panel draws the run's map of
+    the sample on screen on the grid's rectangle, the timeline bands the samples that have
+    one and marks where they stop, and the note says why (the byte budget) and what to do.
+    Without the setting, there is no panel and nothing is asked of the server."""
+    plain = browser.new_page(viewport={"width": 1400, "height": 900})
+    off = _Session(plain, feature_viewer_url)
+    try:
+        off.open()
+        assert plain.locator("summary", has_text="Feature maps").count() == 0
+        assert not [url for url in off.requests if "/features" in url]
+    finally:
+        plain.close()
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {feature_maps: true};")
+    session = _Session(page, feature_viewer_url)
+    try:
+        session.open()
+        switch = page.get_by_role("switch", name="Show feature maps")
+        assert switch.get_attribute("aria-checked") == "false"
+        assert not [url for url in session.requests if "/features" in url]
+        switch.focus()
+        page.keyboard.press("Enter")
+        note = page.locator(".feature-maps [role=status]")
+        session.wait_for(lambda: "Maps for 2 of" in note.inner_text(), "the feature note")
+        assert "Feature maps stop after sample 2: the run's byte budget (--capture-max-bytes, " in (
+            note.inner_text()
+        )
+        assert "run this scene again with a larger --capture-max-bytes and --force" in (
+            note.inner_text()
+        )
+        session.wait_for(lambda: len(_feature_quads(session)) == 1, "the first sample's map")
+        corners = [[-8, 3, -3], [8, 3, -3], [-8, -3, -3], [8, -3, -3]]
+        assert _feature_quads(session) == [[value for corner in corners for value in corner]]
+        bands = page.locator(".marker-feature")
+        assert bands.count() == 1 and bands.get_attribute("title") == (
+            "Feature maps from sample 1 to 2"
+        )
+        stop = page.locator(".marker-feature-stop")
+        assert (stop.get_attribute("title") or "").startswith(
+            "Feature maps stop after sample 2: the run's byte budget"
+        )
+        legend = page.locator(".feature-maps").inner_text()
+        assert "Mean absolute activation of the fused features, 0 to " in legend
+        assert "low" in legend and "high" in legend
+        # Each agent's map before fusion can be chosen, by its display name.
+        choice = page.locator(".feature-choice select")
+        assert choice.locator("option").count() == 3
+        assert "(before fusion)" in choice.locator("option").nth(1).inner_text()
+        # Past the stop: no map, and the note says why.
+        page.evaluate("() => document.activeElement && document.activeElement.blur()")
+        page.keyboard.press("ArrowRight")
+        page.keyboard.press("ArrowRight")
+        session.wait_for(lambda: "No map at this sample." in note.inner_text(), "the stop note")
+        session.wait_for(lambda: _feature_quads(session) == [], "the map to go")
+        assert session.errors == [], session.errors
+    finally:
+        page.close()

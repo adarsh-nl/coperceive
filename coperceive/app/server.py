@@ -17,7 +17,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
-from typing import Annotated, Literal, cast
+from typing import Annotated, Literal, TypeVar, cast
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,6 +29,7 @@ from starlette.datastructures import Headers
 
 from coperceive.app import bundle_jobs
 from coperceive.app.box_comparison_models import BoxComparison
+from coperceive.app.feature_view import FeatureIndexView, frame_planes, scene_features
 from coperceive.app.jobs import (
     CSRF_HEADER,
     JobsDatabaseError,
@@ -963,6 +964,29 @@ def create_app(
         root = _predictions_root(app)
         return _eval_view(lambda: box_comparison(root, scene_id, run_id, compare))
 
+    @app.get(
+        "/api/scenes/{scene_id}/predictions/{run_id}/features", response_model=FeatureIndexView
+    )
+    def scene_feature_index(scene_id: str, run_id: str) -> dict[str, object]:
+        """The run's feature maps for this scene (``model run --capture-features``): which
+        samples have one, why they stop, and where each frame's planes lie in the world."""
+        _scene_dir(app.state.root, scene_id)
+        root = _predictions_root(app)
+        return _eval_view(lambda: scene_features(root, run_id, scene_id))
+
+    @app.get(
+        "/api/scenes/{scene_id}/predictions/{run_id}/features/{time_us}",
+        response_class=Response,
+        responses={200: {"content": {"application/octet-stream": {}}}},
+    )
+    def scene_feature_planes(scene_id: str, run_id: str, time_us: int) -> Response:
+        """One frame's planes as bytes, in the order the index lists them, one byte per cell
+        row by row; checked against the frame's own index before it is sent."""
+        _scene_dir(app.state.root, scene_id)
+        root = _predictions_root(app)
+        planes = _eval_view(lambda: frame_planes(root, run_id, scene_id, time_us))
+        return Response(content=planes, media_type="application/octet-stream")
+
     @app.get("/api/scenes/{scene_id}/payload-sizes", response_model=PayloadSizes)
     def scene_payload_sizes(scene_id: str, run_id: str | None = None) -> dict[str, object]:
         """What each agent would send per sample: its raw points as stored and its boxes.
@@ -1739,6 +1763,9 @@ def _disagreement_view(
         return view
 
 
+_Read = TypeVar("_Read")
+
+
 def _predictions_root(app: FastAPI) -> Path:
     root = app.state.predictions
     if not isinstance(root, Path):
@@ -1746,8 +1773,9 @@ def _predictions_root(app: FastAPI) -> Path:
     return root
 
 
-def _eval_view(read: Callable[[], dict[str, object]]) -> dict[str, object]:
-    """Run one ``coperceive.evalview`` read; its errors become HTTP statuses."""
+def _eval_view(read: Callable[[], _Read]) -> _Read:
+    """Run one ``coperceive.evalview`` read (or a feature-map read); its errors become HTTP
+    statuses."""
     try:
         return read()
     except EvalViewError as exc:

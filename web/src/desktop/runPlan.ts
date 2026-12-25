@@ -101,6 +101,10 @@ export interface RunPlanRequest {
   environment_override: EnvironmentSetup | null;
   /** "Score the run after it finishes" (built-in models): the job runs eval run after the model. */
   evaluate?: boolean;
+  /** "Save feature maps" (built-in models): `--capture-features` on the run line. */
+  capture_features?: boolean;
+  /** Its budget in bytes (`--capture-max-bytes`); absent = the default budget. */
+  capture_max_bytes?: number;
 }
 
 export interface PlanArtifact {
@@ -158,6 +162,9 @@ export interface RunPlan {
   evaluate?: boolean;
   /** The `--plugin-python` the run line passes; empty or absent = the manifest's environment. */
   plugin_python?: string;
+  /** The run saves feature maps; absent = off. `capture_max_bytes` absent = the default budget. */
+  capture_features?: boolean;
+  capture_max_bytes?: number;
   work_dir: string;
   staging_seconds: number | null;
   output_dir: string;

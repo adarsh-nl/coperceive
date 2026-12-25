@@ -259,6 +259,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/scenes/{scene_id}/predictions/{run_id}/features": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Feature Index
+         * @description The run's feature maps for this scene (``model run --capture-features``): which
+         *     samples have one, why they stop, and where each frame's planes lie in the world.
+         */
+        get: operations["scene_feature_index_api_scenes__scene_id__predictions__run_id__features_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/predictions/{run_id}/features/{time_us}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Feature Planes
+         * @description One frame's planes as bytes, in the order the index lists them, one byte per cell
+         *     row by row; checked against the frame's own index before it is sent.
+         */
+        get: operations["scene_feature_planes_api_scenes__scene_id__predictions__run_id__features__time_us__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scenes/{scene_id}/payload-sizes": {
         parameters: {
             query?: never;
@@ -936,6 +978,75 @@ export interface components {
             records_omitted: number;
             /** Max Records */
             max_records: number;
+        };
+        /** FeatureFrameView */
+        FeatureFrameView: {
+            /** Time Us */
+            time_us: number;
+            /** Agent Id */
+            agent_id: string;
+            /** Corners */
+            corners: number[][];
+            /** Planes */
+            planes: components["schemas"]["FeaturePlaneView"][];
+            /** Bytes */
+            bytes: number;
+        };
+        /** FeatureIndexView */
+        FeatureIndexView: {
+            /**
+             * Format
+             * @constant
+             */
+            format: "coperceive-feature-view";
+            /**
+             * Format Version
+             * @constant
+             */
+            format_version: 1;
+            /** Run Id */
+            run_id: string;
+            /** Scene Id */
+            scene_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "complete" | "partial" | "unavailable" | "not_captured";
+            /** Stop */
+            stop: ("budget" | "stopped" | "unavailable" | "not_captured" | "not_in_capture") | null;
+            /** Reason */
+            reason: string | null;
+            /** Max Bytes */
+            max_bytes: number | null;
+            /** Model Class */
+            model_class: string | null;
+            /** Agent Layer */
+            agent_layer: string | null;
+            /** Fused Layer */
+            fused_layer: string | null;
+            /** Frames */
+            frames: components["schemas"]["FeatureFrameView"][];
+        };
+        /** FeaturePlaneView */
+        FeaturePlaneView: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "agent" | "fused";
+            /** Agent Id */
+            agent_id: string | null;
+            /** Rows */
+            rows: number;
+            /** Cols */
+            cols: number;
+            /** Scale */
+            scale: number;
+            /** Non Finite */
+            non_finite: number;
+            /** Offset */
+            offset: number;
         };
         /** GeometryRecord */
         GeometryRecord: {
@@ -1957,6 +2068,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BoxComparison"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_feature_index_api_scenes__scene_id__predictions__run_id__features_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeatureIndexView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_feature_planes_api_scenes__scene_id__predictions__run_id__features__time_us__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                run_id: string;
+                time_us: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
                 };
             };
             /** @description Validation Error */

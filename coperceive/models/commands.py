@@ -238,7 +238,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
             "before fusion and one of the fused features, under <run>/<scene>/features/. "
             "Off by default; only for a plugin and model that support it (OpenCOOD "
             "intermediate fusion). The run's boxes do not change, and the result cache is "
-            "not read. Not with --slurm."
+            "not read. With --slurm the job's run line gets the option, and the maps come "
+            "home with the run."
         ),
     )
     run.add_argument(
@@ -877,14 +878,7 @@ def print_planned(job: PlannedJob) -> None:
 
 
 def plan_slurm(args: argparse.Namespace, manifest: Manifest, options: RunOptions) -> PlannedJob:
-    """Plan and write the sbatch of ``model run --slurm``; submit nothing. Feature capture
-    is refused here, before anything is read or written, for every command that plans such
-    a job."""
-    if options.capture_features or options.capture_max_bytes is not None:
-        raise BatchError(
-            "--capture-features is not written into a job script by --slurm. Run the "
-            "same command without --slurm inside your own job to capture features."
-        )
+    """Plan and write the sbatch of ``model run --slurm``; submit nothing."""
     out = Path(args.out)
     spec = select_model(manifest, options.model)
     scenes_root = Path(args.scenes)

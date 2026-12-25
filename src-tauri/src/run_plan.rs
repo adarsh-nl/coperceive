@@ -223,6 +223,14 @@ pub struct RunPlanRequest {
     /// `model run --evaluate --slurm` job does. Absent (an older client) = off.
     #[serde(default)]
     pub evaluate: bool,
+    /// New evaluation's "Save feature maps" (built-in models): `--capture-features` on the
+    /// run line, as the CLI's `model run --capture-features --slurm` job writes it. Absent
+    /// (an older client) = off.
+    #[serde(default)]
+    pub capture_features: bool,
+    /// Its byte budget, `--capture-max-bytes`; absent = the CLI's default budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_max_bytes: Option<u64>,
 }
 
 /// A path recorded in the plan, with the sha256 read over SSH when it is a file.
@@ -336,6 +344,13 @@ pub struct RunPlan {
     /// given; empty when the manifest's `environment` decides (and on older plans).
     #[serde(default)]
     pub plugin_python: String,
+    /// The run saves feature maps (`--capture-features`), with `capture_max_bytes` as its
+    /// `--capture-max-bytes`. Off and absent are not written, so a plan without capture is
+    /// saved as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capture_features: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_max_bytes: Option<u64>,
     /// Work directory (inside the run output) and the staging seconds the job
     /// measured. Empty/None on plans saved before these fields existed.
     #[serde(default)]
@@ -772,6 +787,56 @@ pub fn requested_eval_preset(value: &str, scored: bool) -> Result<String, String
         );
     }
     Ok(id.to_string())
+}
+
+/// The flags `coperceive model run` takes for feature capture.
+pub const CAPTURE_FLAG: &str = "--capture-features";
+pub const CAPTURE_MAX_BYTES_FLAG: &str = "--capture-max-bytes";
+
+/// The feature capture a request or a saved plan asks for, checked as `coperceive model
+/// run` checks it before it runs or plans anything: a budget needs the capture and is a
+/// whole number of bytes above 0. Only a built-in model run captures; a custom pipeline
+/// has no such option.
+pub fn requested_capture(
+    capture: bool,
+    max_bytes: Option<u64>,
+    builtin: bool,
+) -> Result<(bool, Option<u64>), String> {
+    if max_bytes.is_some() && !capture {
+        return Err(
+            "A feature-map budget applies only when the run saves feature maps. Turn on \
+                    \"Save feature maps\", or clear the budget."
+                .to_string(),
+        );
+    }
+    if max_bytes == Some(0) {
+        return Err(
+            "The feature-map budget must be a whole number of bytes above 0, for \
+                    example 268435456 (256 MiB). Change it, or clear it for the default."
+                .to_string(),
+        );
+    }
+    if capture && !builtin {
+        return Err(
+            "Only a built-in model run can save feature maps (coperceive model run \
+                    --capture-features). Turn off \"Save feature maps\" for this pipeline."
+                .to_string(),
+        );
+    }
+    Ok((capture, max_bytes))
+}
+
+/// Appends `--capture-features` and, with a budget, `--capture-max-bytes <bytes>`, as the
+/// CLI's job line writes them; nothing without capture, so the line is unchanged. Called
+/// before [`push_plugin_python`], whose flag stays last.
+pub fn push_capture(argv: &mut Vec<String>, capture: bool, max_bytes: Option<u64>) {
+    if capture {
+        argv.push(CAPTURE_FLAG.to_string());
+        if let Some(bytes) = max_bytes {
+            argv.push(CAPTURE_MAX_BYTES_FLAG.to_string());
+            argv.push(bytes.to_string());
+        }
+    }
 }
 
 /// Appends `--plugin-python <path>` last, as the CLI's job line ends with it
@@ -2396,6 +2461,8 @@ pub fn build_run_plan(
     };
     let plugin_python = if builtin { requested_plugin_python(&request.plugin_python)? } else { String::new() };
     let eval_preset = requested_eval_preset(&request.eval_preset, builtin && request.evaluate)?;
+    let (capture_features, capture_max_bytes) =
+        requested_capture(request.capture_features, request.capture_max_bytes, builtin)?;
     if builtin {
         let eval_protocol = request.eval_protocol.trim();
         if !EVAL_PROTOCOLS.contains(&eval_protocol) {
@@ -2923,7 +2990,10 @@ pub fn build_run_plan(
                 request.eval_protocol.trim(),
                 WORK_IN_SCRATCH,
             )
-            .and_then(|mut argv| push_plugin_python(&mut argv, &plugin_python).map(|()| argv))?
+            .and_then(|mut argv| {
+                push_capture(&mut argv, capture_features, capture_max_bytes);
+                push_plugin_python(&mut argv, &plugin_python).map(|()| argv)
+            })?
         }
         _ => build_pipeline_argv(&pipeline, &request.values, &output_dir)?,
     };
@@ -2988,6 +3058,8 @@ pub fn build_run_plan(
         eval_protocol: if builtin { request.eval_protocol.trim().to_string() } else { DEFAULT_EVAL_PROTOCOL.to_string() },
         eval_preset,
         plugin_python,
+        capture_features,
+        capture_max_bytes,
         work_dir: if builtin { WORK_IN_SCRATCH.to_string() } else { String::new() },
         evaluate: builtin && request.evaluate,
         staging_seconds: None,
@@ -4110,6 +4182,11 @@ pub fn save_run_plan(
     // From the request, never from the client's plan, and checked again before saving.
     let eval_preset =
         requested_eval_preset(&request.eval_preset, save_pipeline.builtin.is_some() && request.evaluate)?;
+    let (capture_features, capture_max_bytes) = requested_capture(
+        request.capture_features,
+        request.capture_max_bytes,
+        save_pipeline.builtin.is_some(),
+    )?;
     let argv: Vec<String> = if let Some(choice) = &save_pipeline.builtin {
         let model = request.model.trim();
         let raw = request.raw_root.trim();
@@ -4152,7 +4229,10 @@ pub fn save_run_plan(
             eval_protocol,
             WORK_IN_SCRATCH,
         )
-        .and_then(|mut argv| push_plugin_python(&mut argv, &plugin_python).map(|()| argv))?
+        .and_then(|mut argv| {
+            push_capture(&mut argv, capture_features, capture_max_bytes);
+            push_plugin_python(&mut argv, &plugin_python).map(|()| argv)
+        })?
     } else {
         // A custom pipeline follows the output contract: force the output directory
         // pair to the recomputed value.
@@ -4262,6 +4342,8 @@ pub fn save_run_plan(
     validated.evaluate = save_pipeline.source == "builtin" && request.evaluate;
     validated.eval_preset = eval_preset;
     validated.plugin_python = plugin_python;
+    validated.capture_features = capture_features;
+    validated.capture_max_bytes = capture_max_bytes;
     validated.work_dir = if save_pipeline.source == "builtin" {
         WORK_IN_SCRATCH.to_string()
     } else {
@@ -4571,7 +4653,55 @@ mod tests {
             plugin_python: String::new(),
             environment_override: None,
             evaluate: false,
+            capture_features: false,
+            capture_max_bytes: None,
         }
+    }
+
+    #[test]
+    fn feature_capture_is_checked_as_model_run_checks_it() {
+        assert_eq!(requested_capture(false, None, true), Ok((false, None)));
+        assert_eq!(requested_capture(true, None, true), Ok((true, None)));
+        assert_eq!(requested_capture(true, Some(1), true), Ok((true, Some(1))));
+        for (capture, budget, builtin, says) in [
+            (
+                false,
+                Some(10),
+                true,
+                "applies only when the run saves feature maps",
+            ),
+            (true, Some(0), true, "whole number of bytes above 0"),
+            (
+                true,
+                None,
+                false,
+                "Only a built-in model run can save feature maps",
+            ),
+        ] {
+            let error = requested_capture(capture, budget, builtin).expect_err(says);
+            assert!(error.contains(says), "{error}");
+        }
+        let mut argv = vec!["run".to_string()];
+        push_capture(&mut argv, false, None);
+        assert_eq!(argv, ["run"]);
+        push_capture(&mut argv, true, Some(5));
+        assert_eq!(
+            argv,
+            ["run", "--capture-features", "--capture-max-bytes", "5"]
+        );
+        // Off is not written into a saved plan, so a plan without capture keeps its JSON.
+        let plain = serde_json::to_value(RunPlan::default()).expect("json");
+        assert!(plain.get("capture_features").is_none());
+        assert!(plain.get("capture_max_bytes").is_none());
+        let on = RunPlan {
+            capture_features: true,
+            capture_max_bytes: Some(5),
+            ..RunPlan::default()
+        };
+        let json = serde_json::to_value(&on).expect("json");
+        assert_eq!(json["capture_features"], serde_json::json!(true));
+        assert_eq!(json["capture_max_bytes"], serde_json::json!(5));
+        assert_eq!(serde_json::from_value::<RunPlan>(json).expect("back"), on);
     }
 
     fn checked_runner() -> FakeRunner {

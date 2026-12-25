@@ -12,6 +12,7 @@
  * and is never reset by a button.
  */
 import { DEFAULT_CAMERA_STRIP } from "../viewer/cameraStripSetting";
+import { DEFAULT_FEATURE_MAPS } from "../viewer/featureMapsSetting";
 import { DEFAULT_STREAMING_SETTINGS } from "../viewer/streamingSettings";
 import { DEFAULT_THEME_CHOICE } from "../viewer/themeSetting";
 import { DEFAULT_VIEWER_DEFAULTS } from "../viewer/viewerDefaults";
@@ -34,6 +35,7 @@ export const SETTINGS_DEFAULTS = {
     viewer_point_size: DEFAULT_VIEWER_DEFAULTS.pointSize,
     default_viewpoint: DEFAULT_VIEWER_DEFAULTS.defaultViewpoint,
     theme_choice: DEFAULT_THEME_CHOICE,
+    feature_maps: DEFAULT_FEATURE_MAPS,
   },
   datasets: {
     dataset_grouping: "none",

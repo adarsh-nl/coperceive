@@ -884,7 +884,8 @@ options:
                         agent before fusion and one of the fused features, under
                         <run>/<scene>/features/. Off by default; only for a plugin and model that
                         support it (OpenCOOD intermediate fusion). The run's boxes do not change,
-                        and the result cache is not read. Not with --slurm.
+                        and the result cache is not read. With --slurm the job's run line gets the
+                        option, and the maps come home with the run.
   --capture-max-bytes BYTES
                         With --capture-features: the most bytes of feature files this run may
                         store (default 268435456, 256 MiB). When it is reached capture stops at a

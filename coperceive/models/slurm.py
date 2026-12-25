@@ -34,7 +34,13 @@ from typing import cast
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.predictions import list_runs, read_run_meta
 from coperceive.model import Scene
-from coperceive.models.batch import EXIT_EVAL, BatchError, RunOptions, select_agents
+from coperceive.models.batch import (
+    EXIT_EVAL,
+    BatchError,
+    RunOptions,
+    check_capture,
+    select_agents,
+)
 from coperceive.models.faults import FaultRefused, check_fault_target, fault_ego
 from coperceive.models.inputs import raw_files, selected_sensors
 from coperceive.models.jobspec import JOB_SPEC_SUFFIX, plan_job_spec, write_job_spec
@@ -1037,6 +1043,10 @@ def plan_sbatch(
     # required option with no value (a manifest option with no default) is refused here,
     # naming the option, instead of on the compute node after the job was submitted.
     effective = check_options(spec, options.options)
+    try:
+        check_capture(spec, options)  # as model run refuses it, before the job exists
+    except BatchError as error:
+        raise SlurmError(str(error)) from None
     if options.perturbation is not None:
         try:
             # A fault that cannot reach the model is refused here, not on the compute node.
@@ -1442,6 +1452,10 @@ def _run_command(
         argv.append("--force")
     if options.perturbation is not None:
         argv.extend(["--perturb", shlex.quote(options.perturbation.canonical())])
+    if options.capture_features:
+        argv.append("--capture-features")
+    if options.capture_max_bytes is not None:
+        argv.extend(["--capture-max-bytes", str(options.capture_max_bytes)])
     if options.plugin_python is not None:
         # Exactly as given: the node sees the path the user checked on the login node.
         argv.extend(["--plugin-python", shlex.quote(str(options.plugin_python))])

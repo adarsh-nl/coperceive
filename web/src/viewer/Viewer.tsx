@@ -109,6 +109,26 @@ import {
 } from "./predictionLayer";
 import PredictionsBlock, { LineSample } from "./predictions";
 import DisagreementPanel from "./DisagreementPanel";
+import FeatureMapsPanel from "./FeatureMapsPanel";
+import {
+  FUSED,
+  buildFeatureMesh,
+  createPlanesCache,
+  disposeFeatureGroup,
+  featureFailure,
+  featureIndexPath,
+  featureNote,
+  featurePlanesPath,
+  featureRanges,
+  featureSamples,
+  featureStop,
+  isFeatureIndex,
+  pickPlane,
+  planeTexels,
+  type FeatureIndex,
+  type PlaneChoice,
+} from "./featureMaps";
+import { useFeatureMaps } from "./featureMapsSetting";
 import {
   buildDisagreementObjects,
   answerForFrame,
@@ -247,6 +267,8 @@ type Stage = {
   predictionPicks: THREE.Group;
   /** Agent-disagreement marks; `userData.key` is the "scene|time" they describe, `userData.boxes` the one drawn. */
   disagreement: THREE.Group;
+  /** The feature map of the sample on screen; `userData.key` and `userData.boxes` as for `disagreement`. */
+  features: THREE.Group;
   /** Ground-truth wires a shown prediction matched, at 40% opacity. */
   dimmedBoxes: THREE.LineSegments;
   /** Ego-only wires (dashed) and other-agent wires (dotted) when colouring by who sees the box. */
@@ -700,6 +722,8 @@ function drawBoxes(
   const drawnKey = `${frame.scene_id}|${frame.time_us}`;
   stage.disagreement.userData.boxes = drawnKey;
   stage.disagreement.visible = stage.disagreement.userData.key === drawnKey;
+  stage.features.userData.boxes = drawnKey;
+  stage.features.visible = stage.features.userData.key === drawnKey;
   const keys = dimmed && dimmed.timeUs === frame.time_us && dimmed.keys.size > 0 ? dimmed.keys : null;
   const shown = frame.boxes.filter((box) => boxShown(box, hidden, appearance) && Array.isArray(box.lines));
   const dims = shown.map((box) => keys !== null && keys.has(frameGtKey(box)));
@@ -1270,6 +1294,7 @@ function clearStage(stage: Stage) {
   stage.predictions.clear();
   stage.predictionPicks.clear();
   disposePredictionGroup(stage.disagreement);
+  disposeFeatureGroup(stage.features);
   stage.clearMotion();
   untagObject(stage.points);
   untagObject(stage.boxes);
@@ -2662,6 +2687,7 @@ export default function Viewer({
     predictions.renderOrder = 2;
     const predictionPicks = new THREE.Group();
     const disagreement = new THREE.Group();
+    const features = new THREE.Group();
     const mapLines = new THREE.LineSegments(
       new THREE.BufferGeometry(),
       new THREE.LineBasicMaterial({ vertexColors: true }),
@@ -2706,7 +2732,7 @@ export default function Viewer({
     const trailLines = new Map<string, THREE.Line>();
     const leaderLines = new Map<string, THREE.Line>();
     const labelNodes = new Map<string, CSS2DObject>();
-    scene.add(grid, mapLines, points, boxes, egoBoxes, otherBoxes, dimmedBoxes, predictions, disagreement, solids, frustums, images, picks, predictionPicks, frustumPicks, highlight, agents, trails, leaders, labels);
+    scene.add(grid, mapLines, points, boxes, egoBoxes, otherBoxes, dimmedBoxes, predictions, disagreement, features, solids, frustums, images, picks, predictionPicks, frustumPicks, highlight, agents, trails, leaders, labels);
     const measureLayer = createMeasureLayer();
     scene.add(measureLayer.group);
     const clock = new THREE.Clock();
@@ -2962,6 +2988,7 @@ export default function Viewer({
       predictions,
       predictionPicks,
       disagreement,
+      features,
       dimmedBoxes,
       egoBoxes,
       otherBoxes,
@@ -4252,6 +4279,113 @@ export default function Viewer({
       stage.requestRender();
     };
   }, [disagreeDrawn]);
+
+  // Feature maps (GET .../predictions/{run}/features): offered when Settings → Viewer → Feature
+  // maps (preview) is on, read when the user turns them on, for the run chosen in Predictions.
+  const [featureSetting] = useFeatureMaps();
+  const [featureOn, setFeatureOn] = useState(false);
+  const [featureChoice, setFeatureChoice] = useState<PlaneChoice>(FUSED);
+  const [featureAnswer, setFeatureAnswer] = useState<{ key: string; index: FeatureIndex | null; note: string } | null>(null);
+  const [featureBytes, setFeatureBytes] = useState<{ key: string; bytes: Uint8Array | null; note: string } | null>(null);
+  const featureCache = useRef(createPlanesCache());
+  const featureScene = summary?.scene_id ?? "";
+  const featureRun = featureSetting && featureOn && !poster && featureScene && run ? run.run_id : "";
+  const featureKey = featureRun ? `${featureScene}|${featureRun}` : "";
+  useEffect(() => {
+    if (!featureKey) return;
+    const controller = new AbortController();
+    const answer = (index: FeatureIndex | null, note: string) => setFeatureAnswer({ key: featureKey, index, note });
+    void (async () => {
+      const response = await fetch(`${apiBase()}${featureIndexPath(featureScene, featureRun)}`, {
+        headers: authHeaders(effectiveToken),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        answer(null, featureFailure(await errorDetail(response)));
+        return;
+      }
+      const body = (await response.json()) as unknown;
+      const whole = isFeatureIndex(body);
+      answer(whole ? body : null, whole ? "" : "The feature-map answer was incomplete. Reload the page; if it stays so, report it as a bug.");
+    })().catch((error: unknown) => {
+      if (!controller.signal.aborted) answer(null, featureFailure(error instanceof Error ? error.message : ""));
+    });
+    return () => controller.abort();
+  }, [featureKey, featureScene, featureRun, effectiveToken]);
+  const liveFeature = featureAnswer && featureAnswer.key === featureKey ? featureAnswer : null;
+  const featureIndex = liveFeature?.index ?? null;
+  const featureFrame =
+    featureIndex && frameScene === featureIndex.scene_id && frameTime !== null
+      ? (featureIndex.frames.find((frame) => frame.time_us === frameTime) ?? null)
+      : null;
+  const featurePlane = featureFrame ? pickPlane(featureFrame, featureChoice) : null;
+  const planesKey = featureFrame ? `${featureKey}|${featureFrame.time_us}` : "";
+  useEffect(() => {
+    if (!planesKey || !featureIndex || !featureFrame) return;
+    const answer = (bytes: Uint8Array | null, note: string) => setFeatureBytes({ key: planesKey, bytes, note });
+    const cached = featureCache.current.get(planesKey);
+    if (cached) {
+      answer(cached, "");
+      return;
+    }
+    const controller = new AbortController();
+    void (async () => {
+      const path = featurePlanesPath(featureIndex.scene_id, featureIndex.run_id, featureFrame.time_us);
+      const response = await fetch(`${apiBase()}${path}`, { headers: authHeaders(effectiveToken), signal: controller.signal });
+      if (!response.ok) {
+        answer(null, featureFailure(await errorDetail(response)));
+        return;
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength !== featureFrame.bytes) {
+        answer(null, featureFailure(`this sample's map has ${bytes.byteLength} bytes, not the ${featureFrame.bytes} its index lists`));
+        return;
+      }
+      featureCache.current.put(planesKey, bytes);
+      answer(bytes, "");
+    })().catch((error: unknown) => {
+      if (!controller.signal.aborted) answer(null, featureFailure(error instanceof Error ? error.message : ""));
+    });
+    return () => controller.abort();
+  }, [planesKey, featureIndex, featureFrame, effectiveToken]);
+  const liveBytes = featureBytes && featureBytes.key === planesKey ? featureBytes : null;
+  const featureDrawn = useMemo(() => {
+    if (!featureFrame || !featurePlane || !liveBytes?.bytes) return null;
+    const texels = planeTexels(liveBytes.bytes, featurePlane);
+    return { key: `${frameScene}|${featureFrame.time_us}`, mesh: () => buildFeatureMesh(featureFrame, featurePlane, texels) };
+  }, [featureFrame, featurePlane, liveBytes, frameScene]);
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    if (featureDrawn) {
+      stage.features.add(featureDrawn.mesh());
+      stage.features.userData.key = featureDrawn.key;
+      // Shown only over the sample whose boxes are on screen (drawBoxes shows it once they are).
+      stage.features.visible = stage.features.userData.boxes === featureDrawn.key;
+    }
+    stage.requestRender();
+    return () => {
+      disposeFeatureGroup(stage.features);
+      stage.features.userData.key = "";
+      stage.requestRender();
+    };
+  }, [featureDrawn]);
+  const featureTimeline = useMemo(() => {
+    if (!featureIndex || !summary || featureIndex.scene_id !== summary.scene_id) return { ranges: [], stop: null };
+    return {
+      ranges: featureRanges(featureSamples(featureIndex, summary.times_us)),
+      stop: featureStop(featureIndex, summary.times_us),
+    };
+  }, [featureIndex, summary]);
+  const featurePanelNote = !run
+    ? "Choose a run in Predictions to see the feature maps it saved."
+    : liveFeature?.note ||
+      liveBytes?.note ||
+      (featureIndex && summary
+        ? featureFrame && !featurePlane
+          ? "This sample's map has no plane for the chosen agent: the run saved none for it at this time. Choose another map."
+          : featureNote(featureIndex, summary.times_us, frameTime)
+        : "");
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -5647,6 +5781,18 @@ export default function Viewer({
               onJump={(time) => summary && goToViewLocation({ scene: summary.scene_id, timeUs: time })}
             />
           )}
+          {poster || !featureSetting ? null : (
+            <FeatureMapsPanel
+              on={featureOn}
+              onToggle={() => setFeatureOn((current) => !current)}
+              index={featureIndex}
+              note={featurePanelNote}
+              choice={featureChoice}
+              onChoice={setFeatureChoice}
+              plane={featureDrawn ? featurePlane : null}
+              name={(agentId) => agentNames.get(agentId) ?? agentId}
+            />
+          )}
           <details>
             <summary>Classes</summary>
             {categories.length === 0 ? <p className="muted">No classes in this sample.</p> : null}
@@ -6009,6 +6155,8 @@ export default function Viewer({
             evalSeries={evalSeries}
             evalCompare={evalCompare}
             disagreementMarks={disagreeScored}
+            featureRanges={featureTimeline.ranges}
+            featureStop={featureTimeline.stop}
             onIndex={(index) => {
               releaseStall();
               setPlaying(false);

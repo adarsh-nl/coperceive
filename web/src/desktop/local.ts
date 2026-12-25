@@ -99,6 +99,8 @@ export interface AppPersistentState {
   viewer_point_size?: number;
   /** Settings → Viewer → Camera view; absent = the last used view. */
   default_viewpoint?: string | null;
+  /** Settings → Viewer → Feature maps (preview): off by default; main window only. */
+  feature_maps?: boolean;
 }
 
 export interface ViewerPreferences {
@@ -115,6 +117,8 @@ export interface ViewerPreferences {
   /** Settings → Viewer display defaults; Settings in the viewer window may write them. */
   viewer_point_size?: number;
   default_viewpoint?: string | null;
+  /** Settings → Viewer → Feature maps (preview); the viewer window only reads it. */
+  feature_maps?: boolean;
 }
 
 export function hasDesktopController(): boolean {

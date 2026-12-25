@@ -31,6 +31,7 @@ import {
   type ThemeChoice,
 } from "../viewer/themeSetting";
 import { useViewerDefaults } from "../viewer/viewerDefaults";
+import { useFeatureMaps } from "../viewer/featureMapsSetting";
 import type { Viewpoint } from "../viewer/viewpoints";
 import { saveCinemaDrift, saveViewerStyle } from "../viewer/viewerStyle";
 import { ViewerStyleSettings } from "../viewer/ViewerStyleSettings";
@@ -142,6 +143,7 @@ export function DesktopPreferences() {
   const [cameraStrip, setCameraStrip] = useCameraStripMode();
   const [streaming, setStreaming] = useStreamingSettings();
   const [viewerDefaults, setViewerDefaults] = useViewerDefaults();
+  const [featureMaps, setFeatureMaps] = useFeatureMaps();
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>(initialThemeChoice);
   const [reopenLast, setReopenLast] = useState<boolean>(D.general.reopen_last_session);
   const [autoUpdate, setAutoUpdate] = useState<boolean>(D.updates.auto_download_updates);
@@ -235,6 +237,8 @@ export function DesktopPreferences() {
     setViewerDefaults({ pointSize: D.viewer.viewer_point_size });
     setViewerDefaults({ defaultViewpoint: D.viewer.default_viewpoint });
     saveThemeChoice(D.viewer.theme_choice);
+    // The viewer window may not write this one; Settings there shows no row for it.
+    if (!isViewerWindow()) setFeatureMaps(D.viewer.feature_maps);
   };
 
   const resetDatasets = () => {
@@ -461,6 +465,16 @@ export function DesktopPreferences() {
             onChange={(checked) => setStreaming({ showStreamStats: checked })}
           />
         </div>
+        {isViewerWindow() ? null : (
+          <div style={{ borderTop: "1px solid var(--line-subtle)" }}>
+            <SettingRow
+              checked={featureMaps}
+              title="Feature maps (preview)"
+              description={`Adds a Feature maps panel to the viewer: the maps a run saved with coperceive model run --capture-features, drawn under the scene for each sample. The app does not copy them from a cluster: a cluster run's maps show once its run folder, with the features folders, is on this computer. ${defaultNote(onOff(D.viewer.feature_maps))}`}
+              onChange={setFeatureMaps}
+            />
+          </div>
+        )}
       </SettingsGroup>
 
       <SettingsGroup title="Datasets" onReset={resetDatasets}>

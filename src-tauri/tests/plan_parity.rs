@@ -278,6 +278,10 @@ fn render(cases: &Value, case: &Value, entry: &ServerEntry) -> Result<String, St
         environment_override: None,
         // New evaluation's "Score the run after it finishes".
         evaluate: case["evaluate"].as_bool().unwrap_or(false),
+        // New evaluation's "Save feature maps" and its budget (the CLI's --capture-features
+        // and --capture-max-bytes).
+        capture_features: case["capture_features"].as_bool().unwrap_or(false),
+        capture_max_bytes: case["capture_max_bytes"].as_u64(),
     };
     let plan = build_run_plan(&cluster, entry, &request).map_err(|e| format!("build_run_plan: {e}"))?;
     let saved = save_run_plan(&cluster, entry, &plan, &request).map_err(|e| format!("save_run_plan: {e}"))?;

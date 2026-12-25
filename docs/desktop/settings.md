@@ -34,6 +34,7 @@ The **Settings** modal (`web/src/desktop/SettingsView.tsx`) stores app-wide pref
   - `256 MB`: `"Less memory; the buffer target may not be reached on dense scenes."`
   - `1024 MB`: `"More memory for the buffer on dense scenes."`
 - **Show streaming stats** (`show_stream_stats`, default: **off**): `"A small line under the status line: buffer ahead, MB/s and frame-load p50/p95."`
+- **Feature maps (preview)** (`feature_maps`, default: **off**; main window only): adds the viewer's [Feature maps](../viewer.md#feature-maps) block, which draws the maps a run saved with `coperceive model run --capture-features`. The app does not copy those maps from a cluster: a cluster run's maps show once its run folder, with the `features` folders, is on this computer.
 
 ## Datasets
 
