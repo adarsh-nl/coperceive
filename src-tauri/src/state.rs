@@ -455,6 +455,12 @@ pub struct AppPersistentState {
     #[serde(default)]
     pub experiment_builder: bool,
 
+    /// Settings → Viewer → "Edit boxes (preview)": the viewer's edit mode for
+    /// annotation patches (v0.2). Off by default until the annotation work is
+    /// complete; changed only from the main window, read by the viewer.
+    #[serde(default)]
+    pub annotation_editing: bool,
+
     /// Settings → Viewer → "Fault studio (preview)": the viewer's fault studio panel
     /// (v0.2). Off by default until the studio is complete; changed only from the main
     /// window, read by the viewer.
@@ -671,6 +677,9 @@ pub struct ViewerPreferences {
     pub viewer_point_size: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_viewpoint: Option<String>,
+    /// Settings → Viewer → "Edit boxes (preview)"; the viewer window only reads it.
+    #[serde(default)]
+    pub annotation_editing: bool,
     /// Settings → Viewer → "Fault studio (preview)"; the viewer window only reads it.
     #[serde(default)]
     pub fault_studio: bool,
@@ -690,6 +699,7 @@ pub fn viewer_preferences(persistent: &AppPersistentState) -> ViewerPreferences 
         show_stream_stats: persistent.show_stream_stats,
         viewer_point_size: persistent.viewer_point_size,
         default_viewpoint: persistent.default_viewpoint.clone(),
+        annotation_editing: persistent.annotation_editing,
         fault_studio: persistent.fault_studio,
     }
 }
@@ -802,6 +812,9 @@ pub fn apply_state_patch(
         }
         if let Some(on) = val.get("experiment_builder").and_then(|v| v.as_bool()) {
             persistent.experiment_builder = on;
+        }
+        if let Some(on) = val.get("annotation_editing").and_then(|v| v.as_bool()) {
+            persistent.annotation_editing = on;
         }
         if let Some(on) = val.get("fault_studio").and_then(|v| v.as_bool()) {
             persistent.fault_studio = on;
@@ -954,6 +967,7 @@ impl Default for AppPersistentState {
             open_first_ready_scene: true,
             notify_job_finished: false,
             experiment_builder: false,
+            annotation_editing: false,
             fault_studio: false,
             remote_view_cache_bytes: DEFAULT_REMOTE_VIEW_CACHE_BYTES,
             dataset_grouping: default_dataset_grouping(),
@@ -1855,6 +1869,7 @@ pub mod tests {
             open_first_ready_scene: false,
             notify_job_finished: true,
             experiment_builder: true,
+            annotation_editing: true,
             fault_studio: true,
             remote_view_cache_bytes: 512 * 1024 * 1024,
             dataset_grouping: "day".into(),
@@ -2481,6 +2496,35 @@ pub mod tests {
         assert!(s.experiment_builder);
     }
 
+    /// Box editing in the viewer is off in `Default` and for a state file written before
+    /// the setting existed; only the main window can turn it on, and the viewer reads it.
+    #[test]
+    fn box_editing_is_off_until_the_main_window_turns_it_on_and_the_viewer_reads_it() {
+        let mut s = AppPersistentState::default();
+        assert!(!s.annotation_editing, "off by default");
+        assert!(!viewer_preferences(&s).annotation_editing);
+        let mut json = serde_json::to_value(&s).expect("serialize");
+        json.as_object_mut()
+            .expect("an object")
+            .remove("annotation_editing");
+        let older: AppPersistentState = serde_json::from_value(json).expect("deserialize");
+        assert!(
+            !older.annotation_editing,
+            "a file without the key loads with it off"
+        );
+        let on = serde_json::json!({ "annotation_editing": true });
+        assert!(apply_state_patch(&mut s, &on, StatePatchScope::ViewerOnly).is_err());
+        assert!(!s.annotation_editing, "the viewer window cannot turn it on");
+        apply_state_patch(&mut s, &on, StatePatchScope::Full).expect("full scope applies");
+        assert!(s.annotation_editing);
+        assert!(
+            viewer_preferences(&s).annotation_editing,
+            "the viewer reads it"
+        );
+        let text = serde_json::to_value(viewer_preferences(&s)).expect("serialize");
+        assert_eq!(text["annotation_editing"], serde_json::json!(true));
+    }
+
     /// The fault studio is off in `Default` and for a state file written before the
     /// setting existed; only the main window can turn it on, and the viewer reads it.
     #[test]
@@ -2505,6 +2549,35 @@ pub mod tests {
         assert!(viewer_preferences(&s).fault_studio, "the viewer reads it");
         let text = serde_json::to_value(viewer_preferences(&s)).expect("serialize");
         assert_eq!(text["fault_studio"], serde_json::json!(true));
+    }
+
+    /// The two preview settings of the viewer are separate: turning one on or off leaves
+    /// the other as it was, in the state and in what the viewer reads.
+    #[test]
+    fn box_editing_and_the_fault_studio_are_turned_on_and_off_apart() {
+        let mut s = AppPersistentState::default();
+        for (patch, editing, studio) in [
+            (
+                serde_json::json!({ "annotation_editing": true }),
+                true,
+                false,
+            ),
+            (serde_json::json!({ "fault_studio": true }), true, true),
+            (
+                serde_json::json!({ "annotation_editing": false }),
+                false,
+                true,
+            ),
+            (serde_json::json!({ "fault_studio": false }), false, false),
+        ] {
+            apply_state_patch(&mut s, &patch, StatePatchScope::Full).expect("full scope applies");
+            assert_eq!((s.annotation_editing, s.fault_studio), (editing, studio));
+            let read = viewer_preferences(&s);
+            assert_eq!(
+                (read.annotation_editing, read.fault_studio),
+                (editing, studio)
+            );
+        }
     }
 
     /// Release-sync guard: the v0.1.2 streaming settings are written from the main

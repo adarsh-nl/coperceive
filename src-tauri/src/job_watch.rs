@@ -312,6 +312,185 @@ fn array_line<'a>(output: &'a str, separator: char, priority: &[&str]) -> Option
         .copied()
 }
 
+/// The state of one task of a job array: the shared state and the scheduler's own word
+/// (None when neither the queue nor the accounting lists the task).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArrayTaskState {
+    pub index: u32,
+    pub state: JobState,
+    pub reported: Option<String>,
+}
+
+/// Every task of a job array, in task order, and the programs that gave no answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArrayTasksWatch {
+    pub job_id: String,
+    pub tasks: Vec<ArrayTaskState>,
+    pub unanswered: Vec<String>,
+}
+
+/// The task indices below `tasks` that a grouped accounting line names (`0-3`, `1,3-7:2`,
+/// `0-9%2`); none when any part is in another form. `_bracket_tasks` in
+/// coperceive/hpc/scheduler.py.
+fn bracket_tasks(spec: &str, tasks: usize) -> Vec<usize> {
+    let item = regex::Regex::new(r"^([0-9]{1,9})(?:-([0-9]{1,9})(?::([1-9][0-9]{0,8}))?)?$")
+        .expect("a fixed pattern");
+    let mut found = Vec::new();
+    if tasks == 0 {
+        return found;
+    }
+    for part in spec.split('%').next().unwrap_or("").split(',') {
+        let Some(parts) = item.captures(part) else {
+            return Vec::new();
+        };
+        let first: usize = parts[1].parse().unwrap_or(0);
+        let last: usize = parts
+            .get(2)
+            .map_or(first, |text| text.as_str().parse().unwrap_or(first));
+        let step: usize = parts
+            .get(3)
+            .map_or(1, |text| text.as_str().parse().unwrap_or(1));
+        let end = last.min(tasks.saturating_sub(1));
+        if first <= end {
+            found.extend((first..=end).step_by(step));
+        }
+    }
+    found
+}
+
+/// `<job id>_<task>|<STATE>` lines (the form `squeue -r -o '%i|%T'` and `sacct -X -P -o
+/// JobID,State` share; the app's watcher also asks for the job name and user after the
+/// state, and this reader ignores those fields, while coperceive's reader asks for the two
+/// fields only and so never receives more) as the state of each
+/// task below `tasks`, mapped by the one Slurm state mapping (`map_slurm_state`). A
+/// grouped accounting line (`<job id>_[1-3%1]`) gives its state to every task it names
+/// that has no line of its own. Lines of other jobs and in other forms are skipped. The
+/// rule of `parse_array_task_states` in coperceive/hpc/scheduler.py, held to it by a
+/// vector file both test suites read.
+pub fn parse_array_task_states(
+    text: &str,
+    job_id: &str,
+    tasks: usize,
+) -> std::collections::BTreeMap<usize, (JobState, String)> {
+    let mut own = std::collections::BTreeMap::new();
+    let mut grouped = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let mut fields = line.split('|');
+        let identity = fields.next().unwrap_or("").trim();
+        let Some(state_text) = fields.next() else {
+            continue;
+        };
+        let Some((job, task)) = identity.split_once('_') else {
+            continue;
+        };
+        let Some(word) = state_text.split_whitespace().next() else {
+            continue;
+        };
+        if job != job_id {
+            continue;
+        }
+        let word = word.trim_end_matches('+').to_string();
+        let state = (map_slurm_state(&word), word);
+        if !task.is_empty() && task.bytes().all(|byte| byte.is_ascii_digit()) {
+            if let Ok(index) = task.parse::<usize>() {
+                if index < tasks {
+                    own.insert(index, state);
+                }
+            }
+        } else if let Some(spec) = task
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            for index in bracket_tasks(spec, tasks) {
+                grouped.insert(index, state.clone());
+            }
+        }
+    }
+    grouped.extend(own);
+    grouped
+}
+
+/// Reads the state of every task of the job array `job_id`, which must be the array
+/// `expected_name` of the profile's user. Read-only: the accounting (`sacct`), which keeps
+/// a task after it ended, then the queue (`squeue -r`), whose answer wins for a task both
+/// list, as `coperceive robustness status` asks. A task neither lists is unknown.
+pub fn watch_array_tasks(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    job_id: &str,
+    expected_name: &str,
+    tasks: usize,
+) -> Result<ArrayTasksWatch, String> {
+    validate_job_id(job_id)?;
+    if !(1..=100_000).contains(&tasks) {
+        return Err(format!(
+            "{tasks} is not a task count of a job array the app follows (1 to 100000). Write \
+             the job array again from the Sweeps page, then refresh its task states."
+        ));
+    }
+    let user = expected_user(profile);
+    let questions = [
+        (
+            "sacct",
+            format!("sacct -j {job_id} -n -X -P -o JobID,State,JobName,User 2>/dev/null"),
+        ),
+        (
+            "squeue",
+            format!("squeue -h -r -j {job_id} -o '%i|%T|%.256j|%u' 2>/dev/null"),
+        ),
+    ];
+    let mut states = std::collections::BTreeMap::new();
+    let mut unanswered: Vec<String> = Vec::new();
+    for (program, command) in questions {
+        let answer = match runner.run(&command, STATUS_TIMEOUT, None) {
+            Ok(result) if result.success => result.stdout,
+            _ => {
+                unanswered.push(program.to_string());
+                continue;
+            }
+        };
+        for line in answer.lines() {
+            let fields: Vec<&str> = line.split('|').collect();
+            let identity = fields[0].trim();
+            if identity.split_once('_').map(|(job, _)| job) != Some(job_id) {
+                continue;
+            }
+            check_owner(
+                fields.get(2).copied().unwrap_or("").trim(),
+                fields.get(3).copied().unwrap_or(""),
+                job_id,
+                expected_name,
+                user.as_deref(),
+            )?;
+        }
+        states.extend(parse_array_task_states(&answer, job_id, tasks));
+    }
+    if unanswered.len() == 2 {
+        return Err(format!(
+            "Neither sacct nor squeue answered for job array {job_id}. Check the connection to \
+             the server and try again."
+        ));
+    }
+    let tasks = (0..tasks)
+        .map(|index| {
+            let (state, reported) = match states.get(&index) {
+                Some((state, word)) => (*state, Some(word.clone())),
+                None => (JobState::Unknown, None),
+            };
+            ArrayTaskState {
+                index: index as u32,
+                state,
+                reported,
+            }
+        })
+        .collect();
+    Ok(ArrayTasksWatch {
+        job_id: job_id.to_string(),
+        tasks,
+        unanswered,
+    })
+}
+
 fn log_extension(stream: &str) -> Result<&'static str, String> {
     match stream {
         "stdout" | "out" => Ok("out"),
@@ -858,5 +1037,186 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    const ARRAY_VECTORS: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/fixtures/slurm_array_task_states.json"
+    ));
+    const ARRAY_NAME: &str = "model-fake-sweep-1790000000";
+
+    #[test]
+    fn array_task_lines_are_read_as_the_command_line_reads_them() {
+        let vectors: serde_json::Value = serde_json::from_str(ARRAY_VECTORS).expect("vector file");
+        let vectors = vectors["vectors"].as_array().expect("vectors");
+        assert!(vectors.len() >= 8);
+        for vector in vectors {
+            let name = vector["name"].as_str().unwrap();
+            let found = parse_array_task_states(
+                vector["text"].as_str().unwrap(),
+                vector["job_id"].as_str().unwrap(),
+                vector["tasks"].as_u64().unwrap() as usize,
+            );
+            let expected: std::collections::BTreeMap<usize, (JobState, String)> = vector["states"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(index, pair)| {
+                    let state: JobState = serde_json::from_value(pair[0].clone()).unwrap();
+                    (
+                        index.parse().unwrap(),
+                        (state, pair[1].as_str().unwrap().to_string()),
+                    )
+                })
+                .collect();
+            assert_eq!(found, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_schedulers_answers_are_read_as_the_command_line_reads_them() {
+        // The same answers file the command line's SlurmAdapter.array_task_states is held
+        // to: an ended array's queue fails ("Invalid job id specified"), as it does there.
+        let vectors: serde_json::Value = serde_json::from_str(ARRAY_VECTORS).expect("vector file");
+        let answers = vectors["answers"].as_array().expect("answers");
+        assert!(answers.len() >= 3);
+        for answer in answers {
+            let name = answer["name"].as_str().unwrap();
+            let job_id = answer["job_id"].as_str().unwrap();
+            let runner = FakeRunner::default();
+            for (program, needle) in [
+                ("sacct", format!("sacct -j {job_id} -n -X -P")),
+                ("squeue", format!("squeue -h -r -j {job_id}")),
+            ] {
+                let given = &answer[program];
+                // The app also asks for the job name and the user after the state.
+                let stdout: String = given["stdout"]
+                    .as_str()
+                    .unwrap()
+                    .lines()
+                    .map(|line| format!("{line}|{ARRAY_NAME}|alice\n"))
+                    .collect();
+                runner.responses.lock().unwrap().push((
+                    needle,
+                    CommandResult {
+                        success: given["exit"].as_i64() == Some(0),
+                        stdout,
+                        stderr: given["stderr"].as_str().unwrap().to_string(),
+                    },
+                ));
+            }
+            let tasks = answer["tasks"].as_u64().unwrap() as usize;
+            let watch =
+                watch_array_tasks(&runner, &profile(), job_id, ARRAY_NAME, tasks).expect(name);
+            let found: std::collections::BTreeMap<String, (JobState, String)> = watch
+                .tasks
+                .iter()
+                .filter_map(|task| {
+                    let word = task.reported.clone()?;
+                    Some((task.index.to_string(), (task.state, word)))
+                })
+                .collect();
+            let states = answer["states"].as_object().unwrap();
+            let expected: std::collections::BTreeMap<String, (JobState, String)> = states
+                .iter()
+                .map(|(index, pair)| {
+                    let state: JobState = serde_json::from_value(pair[0].clone()).unwrap();
+                    (
+                        index.clone(),
+                        (state, pair[1].as_str().unwrap().to_string()),
+                    )
+                })
+                .collect();
+            assert_eq!(found, expected, "{name}");
+            let unanswered: Vec<String> =
+                serde_json::from_value(answer["unanswered"].clone()).unwrap();
+            assert_eq!(watch.unanswered, unanswered, "{name}");
+        }
+    }
+
+    #[test]
+    fn each_task_of_an_array_has_its_own_state_and_the_queue_wins() {
+        let runner = FakeRunner::default()
+            .with(
+                "sacct -j 4242 -n -X -P",
+                &format!(
+                    "4242_0|COMPLETED|{ARRAY_NAME}|alice\n4242_1|RUNNING|{ARRAY_NAME}|alice\n\
+                     4242_[2-3%1]|PENDING|{ARRAY_NAME}|alice\n"
+                ),
+            )
+            .with(
+                "squeue -h -r -j 4242",
+                &format!(
+                    "4242_1|COMPLETING|{:>256}|alice\n4242_2|RUNNING|{ARRAY_NAME}|alice\n",
+                    ARRAY_NAME
+                ),
+            );
+        let watch = watch_array_tasks(&runner, &profile(), "4242", ARRAY_NAME, 4).expect("array");
+        let states: Vec<(JobState, Option<&str>)> = watch
+            .tasks
+            .iter()
+            .map(|task| (task.state, task.reported.as_deref()))
+            .collect();
+        assert_eq!(
+            states,
+            vec![
+                (JobState::Completed, Some("COMPLETED")),
+                (JobState::Running, Some("COMPLETING")),
+                (JobState::Running, Some("RUNNING")),
+                (JobState::Pending, Some("PENDING")),
+            ]
+        );
+        assert!(watch.unanswered.is_empty());
+        let calls = runner.calls();
+        let calls = calls.lock().unwrap();
+        assert!(calls
+            .iter()
+            .all(|(command, _)| !command.contains("scancel") && !command.contains("sbatch")));
+    }
+
+    #[test]
+    fn a_task_nobody_lists_is_unknown_and_a_silent_program_is_named() {
+        let runner = FakeRunner::default().without("sacct -j 4242").with(
+            "squeue -h -r -j 4242",
+            &format!("4242_0|RUNNING|{ARRAY_NAME}|alice\n"),
+        );
+        let watch = watch_array_tasks(&runner, &profile(), "4242", ARRAY_NAME, 2).expect("array");
+        assert_eq!(watch.tasks[1].state, JobState::Unknown);
+        assert_eq!(watch.tasks[1].reported, None);
+        assert_eq!(watch.unanswered, vec!["sacct".to_string()]);
+        let silent = FakeRunner::default()
+            .without("sacct -j 4242")
+            .without("squeue -h -r -j 4242");
+        let error = watch_array_tasks(&silent, &profile(), "4242", ARRAY_NAME, 2).unwrap_err();
+        assert!(error.contains("Neither sacct nor squeue"), "{error}");
+    }
+
+    #[test]
+    fn another_jobs_name_or_user_and_a_bad_job_id_are_refused() {
+        let other = FakeRunner::default()
+            .with("sacct -j 4242", "4242_0|RUNNING|someone-else|alice\n")
+            .with("squeue -h -r -j 4242", "");
+        assert!(watch_array_tasks(&other, &profile(), "4242", ARRAY_NAME, 1)
+            .unwrap_err()
+            .contains("not this app's job"));
+        let mut named = profile();
+        named.user = Some("alice".to_string());
+        let foreign = FakeRunner::default()
+            .with(
+                "sacct -j 4242",
+                &format!("4242_0|RUNNING|{ARRAY_NAME}|mallory\n"),
+            )
+            .with("squeue -h -r -j 4242", "");
+        assert!(watch_array_tasks(&foreign, &named, "4242", ARRAY_NAME, 1)
+            .unwrap_err()
+            .contains("belongs to user"));
+        let runner = FakeRunner::default();
+        assert!(watch_array_tasks(&runner, &profile(), "42; id", ARRAY_NAME, 1).is_err());
+        assert!(
+            watch_array_tasks(&runner, &profile(), "4242", ARRAY_NAME, 0)
+                .unwrap_err()
+                .ends_with("then refresh its task states.")
+        );
+        assert!(runner.calls().lock().unwrap().is_empty());
     }
 }

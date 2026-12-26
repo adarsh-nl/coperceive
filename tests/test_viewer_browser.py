@@ -28,6 +28,7 @@ import socket
 import struct
 import threading
 import time
+import urllib.request
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -70,10 +71,14 @@ from coperceive.model import (
     Sensor,
     StampedPose,
 )
+from coperceive.patches.apply import apply_patch_with_keys
+from coperceive.patches.files import append_entry, create_patch
+from coperceive.patches.format import load_patch, new_patch, read_document, row_digest
 from coperceive.repro.capsule import card_id, experiment_id
 from coperceive.repro.export import card_text
 from coperceive.se3 import SE3
-from coperceive.store import write_scene
+from coperceive.store import read_scene, write_scene
+from coperceive.viewdata import frame_document
 
 from tests.contribution_fixture import CLEAN as CONTRIBUTION_CLEAN
 from tests.contribution_fixture import RUNS as CONTRIBUTION_RUNS
@@ -5903,6 +5908,409 @@ def test_the_capsule_of_a_run_left_is_never_shown_when_its_answer_comes_late(
         page.close()
 
 
+# --- Edit boxes (annotation patches in the viewer) ------------------------------------
+# One parked vehicle at (2, 0, 0), unturned, with three boxes at 0 µs: car 7 stored in the
+# world frame, car 8 stored in the vehicle's body frame (so a world-frame edit is converted)
+# and a cone without a track id. Every number is made up for the fixture.
+SCENE_EDIT = "Edit-000"
+EDIT_CAR_7 = (6.0, -1.8, 0.75)
+EDIT_CAR_8_BODY = (4.0, 3.0, 0.75)  # (6, 3, 0.75) in the world
+EDIT_CONE = (8.0, -7.0, 0.5)
+
+
+def _edit_scene() -> Scene:
+    times = (0, 100_000)
+    parked = SE3.identity().translation(2.0, 0.0, 0.0)
+    vehicle = Agent("vehicle", AgentType.VEHICLE, tuple(StampedPose(t, parked) for t in times))
+
+    def box(
+        time_us: int,
+        track: str | None,
+        category: str,
+        center: tuple[float, float, float],
+        frame: BoxFrame = BoxFrame.WORLD,
+    ) -> Annotation:
+        size = (4.0, 1.8, 1.5) if category == "car" else (0.5, 0.5, 1.0)
+        return Annotation(
+            "vehicle", time_us, track, category, center, size, SE3.identity(), None, frame
+        )
+
+    return Scene(
+        schema_version=SCHEMA_VERSION,
+        scene_id=SCENE_EDIT,
+        world_frame="ENU",
+        clock=Clock("us", "edit fixture, 10 Hz"),
+        agents=display_names((vehicle,)),
+        sensors=(Sensor("lidar_top", "vehicle", Modality.LIDAR, SE3.identity()),),
+        annotations=(
+            box(0, "7", "car", EDIT_CAR_7),
+            box(0, "8", "car", EDIT_CAR_8_BODY, BoxFrame.BODY),
+            box(0, None, "cone", EDIT_CONE),
+            box(100_000, "7", "car", (7.0, -1.8, 0.75)),
+        ),
+        objects=(),
+    )
+
+
+@dataclass
+class _EditViewer:
+    url: str
+    scenes: Path
+
+    @property
+    def patch(self) -> Path:
+        return self.scenes / "annotation-patches" / SCENE_EDIT / "review-1.json"
+
+    def log(self) -> list[dict[str, object]]:
+        document = cast(dict[str, object], read_document(self.patch))
+        return cast(list[dict[str, object]], document["log"])
+
+
+@pytest.fixture
+def edit_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
+    """A server over the edit scene with two patches beside it: review-1, empty, and old,
+    started for boxes that the scene no longer has."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    scenes = tmp_path / "scenes"
+    scene = _edit_scene()
+    write_scene(scene, scenes / SCENE_EDIT)
+    (scenes / SCENE_EDIT / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
+    create_patch(scenes, scene, "review-1")
+    stale = new_patch(scene, "old")
+    cast(dict[str, object], stale["scene"])["annotations_sha256"] = "0" * 64
+    (scenes / "annotation-patches" / SCENE_EDIT / "old.json").write_text(
+        json.dumps(stale), encoding="utf-8"
+    )
+    app = create_app(root=scenes, token=None, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-edit-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield _EditViewer(f"http://127.0.0.1:{port}", scenes)
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def _scene_files(viewer: _EditViewer) -> dict[str, bytes]:
+    root = viewer.scenes / SCENE_EDIT
+    files = (path for path in root.rglob("*") if path.is_file())
+    return {str(path.relative_to(root)): path.read_bytes() for path in files}
+
+
+def _open_edit_page(browser: Browser, viewer: _EditViewer, *, editing: bool) -> _Session:
+    page = browser.new_page(viewport={"width": 1400, "height": 900}, reduced_motion="reduce")
+    if editing:
+        page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {annotation_editing: true};")
+    session = _Session(page, viewer.url)
+    page.goto(f"{viewer.url}/#/viewer", wait_until="networkidle")
+    session.wait_status(f"{SCENE_EDIT} at 0 µs")
+    return session
+
+
+def _edit_card(session: _Session) -> Locator:
+    return session.page.locator("section[aria-label='Edit boxes']")
+
+
+def _choose_box(session: _Session, starts: str) -> None:
+    """Choose the box whose option text starts with ``starts`` in the panel's box list."""
+    select = _edit_card(session).get_by_label("Box at this sample")
+    session.wait_for(
+        lambda: any(text.startswith(starts) for text in _box_options(session)),
+        f"a box {starts!r} in the list",
+    )
+    options = select.locator("option")
+    for index in range(options.count()):
+        if options.nth(index).inner_text().startswith(starts):
+            select.select_option(value=options.nth(index).get_attribute("value"))
+            return
+    raise AssertionError(f"no box {starts!r}")
+
+
+def _field(session: _Session, form: str, name: str) -> Locator:
+    return _edit_card(session).locator(f"form[aria-label='{form}'] input[name='{name}']")
+
+
+def _history(session: _Session) -> list[str]:
+    rows = _edit_card(session).locator("ol.edit-history > li")
+    return [rows.nth(i).inner_text() for i in range(rows.count())]
+
+
+def _box_options(session: _Session) -> list[str]:
+    select = _edit_card(session).get_by_label("Box at this sample")
+    return select.locator("option").all_inner_texts()
+
+
+def _chosen_box(session: _Session) -> str:
+    select = _edit_card(session).get_by_label("Box at this sample")
+    return select.locator("option:checked").inner_text()
+
+
+def _press(session: _Session, name: str) -> None:
+    """Click the card's button once it can act: while a request is on its way the card marks
+    its buttons aria-disabled (they keep focus), so wait for that to clear first."""
+    button = _edit_card(session).get_by_role("button", name=name, exact=True)
+    session.wait_for(lambda: button.get_attribute("aria-disabled") != "true", f"{name} ready")
+    button.click()
+
+
+def _focused(locator: Locator) -> bool:
+    return bool(locator.evaluate("element => element === document.activeElement"))
+
+
+def _wait_listed(session: _Session) -> None:
+    opener = _edit_card(session).get_by_role("button", name="Open review-1")
+    session.wait_for(lambda: opener.count() == 1, "the scene's patches listed")
+
+
+def _wait_entries(session: _Session, viewer: _EditViewer, count: int) -> None:
+    session.wait_for(
+        lambda: len(viewer.log()) == count and len(_history(session)) == count,
+        f"{count} entries in the file and the history list",
+    )
+
+
+def test_box_editing_is_off_by_default_and_asks_for_no_patch(
+    browser: Browser, edit_viewer: _EditViewer
+) -> None:
+    session = _open_edit_page(browser, edit_viewer, editing=False)
+    try:
+        session.page.wait_for_timeout(300)
+        assert _edit_card(session).count() == 0
+        assert not any("/patches" in url for url in session.requests), session.requests
+        assert session.errors == [], session.errors
+    finally:
+        session.page.close()
+
+
+def test_edit_boxes_moves_adds_deletes_undoes_and_redoes_through_the_patch_file(
+    browser: Browser, edit_viewer: _EditViewer
+) -> None:
+    """With the setting on: the scene's patches are listed (the stale one with its reason),
+    one is opened from the keyboard, and each change is one entry the server appended to
+    the file: a world-frame move of a world box, a resize and a turn of a body-frame box, a
+    delete, an add, an undo and a redo. The 3D view draws the patched frames, the history
+    list says what each entry did, and the served patched frame is apply_patch's result.
+    The scene's own files are never written."""
+    scene_files = _scene_files(edit_viewer)
+    session = _open_edit_page(browser, edit_viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    try:
+        _wait_listed(session)
+        assert card.get_by_role("button", name="Open old").is_disabled()
+        assert "no longer applies" in card.inner_text()
+        card.get_by_role("button", name="Open review-1").focus()
+        page.keyboard.press("Enter")
+        session.wait_for(lambda: "0 entries in the log" in card.inner_text(), "the open patch")
+        box_list = card.get_by_label("Box at this sample")
+        session.wait_for(lambda: _focused(box_list), "focus on the box list, not the page")
+        undo = card.get_by_role("button", name="Undo")
+        redo = card.get_by_role("button", name="Redo")
+        # Focusable while it cannot act, so focus is never dropped: marked, not disabled.
+        assert undo.get_attribute("aria-disabled") == "true"
+        assert "Nothing to undo." in card.inner_text()
+
+        # Car 7, stored in the world frame: x from 6 to 6.5 m.
+        _choose_box(session, "car 7 ")
+        cx = _field(session, "Selected box", "cx")
+        session.wait_for(lambda: cx.input_value() == "6.000", "car 7's fields")
+        cx.fill("6.5")
+        cx.press("Enter")
+        _wait_entries(session, edit_viewer, 1)
+        scene = read_scene(edit_viewer.scenes / SCENE_EDIT, points=False)
+        car_7, car_8, cone = scene.annotations[:3]
+        assert edit_viewer.log()[0] == {
+            "id": "e1",
+            "entry": "edit",
+            "op": "set_center",
+            "agent_id": "vehicle",
+            "time_us": 0,
+            "box": {"row": row_digest(car_7)},
+            "frame": "world",
+            "center": [6.5, -1.8, 0.75],
+        }
+        session.wait_for(lambda: cx.input_value() == "6.500", "the box drawn as patched")
+        assert any(
+            f"/api/scenes/{SCENE_EDIT}/patches/review-1/frame?time_us=0" in url
+            for url in session.requests
+        )
+
+        # Car 8, stored in the body frame: 5 m long and turned to yaw 90 degrees.
+        _choose_box(session, "car 8 ")
+        cy = _field(session, "Selected box", "cy")
+        shown = ("6.000", "3.000")
+        session.wait_for(lambda: (cx.input_value(), cy.input_value()) == shown, "car 8's fields")
+        _field(session, "Selected box", "length").fill("5")
+        _field(session, "Selected box", "yaw").fill("90")
+        _press(session, "Apply changes")
+        _wait_entries(session, edit_viewer, 3)
+        size, turn = edit_viewer.log()[1:3]
+        assert size["op"] == "set_size" and size["size_lwh"] == [5, 1.8, 1.5]
+        assert turn["op"] == "set_rotation" and turn["frame"] == "world"
+        assert turn["box"] == {"row": row_digest(car_8)}
+        rotation = cast(list[float], turn["rotation"])
+        assert rotation == pytest.approx([0.5**0.5, 0.0, 0.0, 0.5**0.5], abs=1e-12)
+
+        # The cone has no track id: its row digest names it.
+        _choose_box(session, "cone (no track id)")
+        _press(session, "Delete box")
+        _wait_entries(session, edit_viewer, 4)
+        assert edit_viewer.log()[3]["box"] == {"row": row_digest(cone)}
+        session.wait_for(lambda: _chosen_box(session) == "Choose a box", "the selection cleared")
+        assert _focused(box_list), "focus moved to the box list when the deleted box's form went"
+        # The timeline's box counts are read again from the patched frames: 2 boxes at 0 µs now,
+        # 1 at 100000 µs (before the patch: 3 and 1).
+        bars = page.locator(".timeline-chart .hist > i")
+        heights = "items => items.map(item => item.style.height)"
+        session.wait_for(
+            lambda: bars.evaluate_all(heights) == ["100%", "50%"],
+            "the box counts of every sample read from the patched frames",
+        )
+
+        # A new box at the vehicle, with a note.
+        _press(session, "Add a box…")
+        new = "New box"
+        session.wait_for(lambda: _field(session, new, "cx").input_value() == "2.000", "the form")
+        _field(session, new, "category").fill("barrier")
+        for name, value in (("cx", "3"), ("length", "2"), ("width", "0.5"), ("height", "1")):
+            _field(session, new, name).fill(value)
+        card.get_by_label("Note for the next change (optional)").fill("placed by hand")
+        _press(session, "Add box")
+        _wait_entries(session, edit_viewer, 5)
+        added = edit_viewer.log()[4]
+        keys_shown = ("op", "frame", "track_id", "category", "center", "size_lwh", "note")
+        assert {key: added[key] for key in keys_shown} == {
+            "op": "add",
+            "frame": "world",
+            "track_id": None,
+            "category": "barrier",
+            "center": [3, 0, 0],
+            "size_lwh": [2, 0.5, 1],
+            "note": "placed by hand",
+        }
+        session.wait_for(lambda: "added by e5" in _chosen_box(session), "the new box selected")
+        assert _focused(box_list), "focus moved to the box list when the new-box form went"
+
+        # Undo, then redo, from the keyboard only: focus stays where the key was pressed.
+        undo.focus()
+        page.keyboard.press("Enter")
+        _wait_entries(session, edit_viewer, 6)
+        assert _focused(undo), "focus stayed on Undo during and after the request"
+        assert "· undone" in _history(session)[4]
+        session.wait_for(
+            lambda: not any("added by e5" in text for text in _box_options(session)),
+            "the undone box gone from the sample",
+        )
+        assert "Redo edit e5: added a box of class barrier" in card.inner_text()
+        session.wait_for(lambda: redo.get_attribute("aria-disabled") == "false", "redo ready")
+        page.keyboard.press("Tab")
+        assert _focused(redo)
+        page.keyboard.press("Enter")
+        _wait_entries(session, edit_viewer, 7)
+        assert _focused(redo), "focus stayed on Redo"
+
+        ids = [entry["id"] for entry in edit_viewer.log()]
+        assert ids == ["e1", "e2", "e3", "e4", "e5", "u6", "r7"]
+        lines = _history(session)
+        assert lines[0].startswith("Edit e1: moved the box of row ")
+        assert "to (6.500, -1.800, 0.750) m" in lines[0] and "· applied" in lines[0]
+        assert lines[2].startswith("Edit e3: turned the box of row ")
+        assert "to yaw 90.00°" in lines[2]
+        assert lines[4].startswith("Edit e5: added a box of class barrier")
+        assert "“placed by hand”" in lines[4]
+        assert lines[5] == "Undo u6 of e5" and lines[6] == "Redo r7 of e5"
+        assert "· applied" in lines[4]
+
+        # The served patched frame is apply_patch's result, and the patch did what was asked.
+        patched, keys = apply_patch_with_keys(scene, load_patch(read_document(edit_viewer.patch)))
+        with urllib.request.urlopen(
+            f"{edit_viewer.url}/api/scenes/{SCENE_EDIT}/patches/review-1/frame?time_us=0"
+        ) as answer:
+            served = cast(dict[str, object], json.loads(answer.read()))
+        block = cast(dict[str, object], served.pop("patch"))
+        assert served == frame_document(patched.scene, 0, keys=keys)
+        assert (block["edited"], block["added"], block["deleted"]) == (2, 1, 1)
+        at_zero = [box for box in patched.scene.annotations if box.time_us == 0]
+        boxes = {(box.track_id, box.category): box for box in at_zero}
+        assert set(boxes) == {("7", "car"), ("8", "car"), (None, "barrier")}
+        assert boxes[("7", "car")].center == (6.5, -1.8, 0.75)
+        assert boxes[("8", "car")].frame is BoxFrame.BODY
+        assert boxes[("8", "car")].size_lwh == (5.0, 1.8, 1.5)
+
+        # Nothing but the patch was written, and no writer's file was left.
+        kept = {path.name for path in edit_viewer.patch.parent.iterdir()}
+        assert kept == {"review-1.json", "old.json"}
+        assert _scene_files(edit_viewer) == scene_files
+        for theme in ("light", "dark"):
+            page.emulate_media(color_scheme=theme)
+            page.wait_for_function(f"document.documentElement.dataset.theme === '{theme}'")
+            serious = _serious_axe(page, "section[aria-label='Edit boxes']")
+            assert serious == [], (theme, serious)
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_change_to_a_patch_that_changed_meanwhile_is_refused_and_the_history_read_again(
+    browser: Browser, edit_viewer: _EditViewer
+) -> None:
+    """Another writer appends to the patch after the page read it. The page's next change
+    carries the old log length: the server answers 409 and writes nothing, and the panel
+    says so, reads the history again and shows the other writer's entry. The same change
+    made again is written."""
+    session = _open_edit_page(browser, edit_viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    try:
+        _wait_listed(session)
+        card.get_by_role("button", name="Open review-1").click()
+        session.wait_for(lambda: "0 entries in the log" in card.inner_text(), "the open patch")
+        _choose_box(session, "car 7 ")
+
+        scene = read_scene(edit_viewer.scenes / SCENE_EDIT, points=False)
+        other = {
+            "entry": "edit",
+            "op": "set_class",
+            "agent_id": "vehicle",
+            "time_us": 0,
+            "box": {"track_id": "7"},
+            "category": "van",
+        }
+        append_entry(edit_viewer.scenes, scene, "review-1", other, expected_entries=0)
+
+        _field(session, "Selected box", "category").fill("truck")
+        card.get_by_role("button", name="Apply changes").click()
+        status = card.locator("[role=status]")
+        session.wait_for(lambda: "changed after it was read" in status.inner_text(), "the refusal")
+        assert "Nothing was written" in status.inner_text()
+        assert "The viewer read the patch again" in status.inner_text()
+        assert [entry["id"] for entry in edit_viewer.log()] == ["e1"]
+        theirs = "Edit e1: changed the class of the box with track id 7 to van"
+        session.wait_for(
+            lambda: _history(session)[:1] == [f"{theirs} · Vehicle 1 at 0 µs · applied"],
+            "the other writer's entry in the history",
+        )
+        session.wait_for(
+            lambda: _field(session, "Selected box", "category").input_value() == "van",
+            "the box drawn with the other writer's class",
+        )
+
+        _field(session, "Selected box", "category").fill("truck")
+        card.get_by_role("button", name="Apply changes").click()
+        _wait_entries(session, edit_viewer, 2)
+        assert edit_viewer.log()[1]["category"] == "truck"
+        assert "Applied 1 change." in card.locator("[role=status]").inner_text()
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
 # -- fault studio ---------------------------------------------------------------------------
 
 # Served with a token, so the page's own requests are checked for it (made up for the test).
@@ -5933,11 +6341,12 @@ def studio_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     thread.join(timeout=10)
 
 
-def _studio(browser: Browser, url: str, *, setting: bool) -> _Session:
+def _studio(browser: Browser, url: str, *, setting: bool, editing: bool = False) -> _Session:
     page = browser.new_page(viewport={"width": 1400, "height": 900})
     page.add_init_script(f"sessionStorage.setItem('coperceive-token', {json.dumps(STUDIO_TOKEN)});")
-    if setting:
-        page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {fault_studio: true};")
+    state = {"annotation_editing": editing, "fault_studio": setting}
+    if setting or editing:
+        page.add_init_script(f"window.__COPERCEIVE_INITIAL_STATE__ = {json.dumps(state)};")
     session = _Session(page, url)
     page.goto(f"{url}/#/viewer", wait_until="networkidle")
     session.wait_status(f"{SCENE_STUDIO} at 0 µs")
@@ -6190,6 +6599,84 @@ def test_the_fault_studio_keeps_faults_with_the_scene_they_were_set_on(
         page.get_by_role("option", name=SCENE_STUDIO, exact=True).click()
         session.wait_status(f"{SCENE_STUDIO} at")
         session.wait_for(lambda: offset.input_value() == "1.5", "the first scene's faults again")
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_edit_boxes_and_the_fault_studio_each_need_their_setting_and_work_side_by_side(
+    browser: Browser, studio_url: str
+) -> None:
+    """Each setting alone shows only its own card and asks only its own routes. With both on,
+    a box moved through a patch is drawn and outlined at its new place while the studio's sent
+    sweeps stay as they were and are not asked for again; a fault changed afterwards moves the
+    sweeps and leaves the chosen box and its outline alone."""
+    studio_only = _studio(browser, studio_url, setting=True)
+    try:
+        assert studio_only.page.locator("summary", has_text="Fault studio").count() == 1
+        assert _edit_card(studio_only).count() == 0
+        assert not any("/patches" in url for url in studio_only.requests), studio_only.requests
+    finally:
+        studio_only.page.close()
+    editing_only = _studio(browser, studio_url, setting=False, editing=True)
+    try:
+        assert _edit_card(editing_only).count() == 1
+        assert editing_only.page.locator("summary", has_text="Fault studio").count() == 0
+        assert not any("fault-" in url for url in editing_only.requests), editing_only.requests
+    finally:
+        editing_only.page.close()
+
+    session = _studio(browser, studio_url, setting=True, editing=True)
+    page = session.page
+    try:
+
+        def outline() -> list[Any]:
+            script = """() => {
+                const mesh = window.__COPERCEIVE_STAGE__.highlight;
+                return [mesh.visible, mesh.position.x, mesh.position.y];
+            }"""
+            return cast(list[Any], page.evaluate(script))
+
+        def drawn(expected: list[float]) -> bool:
+            shown = _overlay(session)
+            got = shown["parts"].get("points", [])
+            return (
+                shown["visible"]
+                and len(got) == len(expected)
+                and all(abs(a - b) <= 1e-4 for a, b in zip(got, expected, strict=True))
+            )
+
+        def previews() -> int:
+            return sum("/fault-preview" in url for url in session.requests)
+
+        _preview_after(session, page.get_by_role("switch", name="Show fault studio").click, "")
+        page.get_by_label("Agent to fault", exact=True).select_option("car-2")
+        offset = page.get_by_label("Pose offset x (m, world x)")
+        answer = _preview_after(session, lambda: offset.fill("1.5"), '"pose_offset_x":1.5')
+        sent = _sent_points(session, answer, ego=False)
+        session.wait_for(lambda: drawn(sent), "the sent sweeps")
+        asked = previews()
+
+        _edit_card(session).get_by_label("New patch id").fill("beside-faults")
+        _press(session, "Start a patch")
+        _choose_box(session, "car a ")
+        session.wait_for(lambda: outline() == [True, 15, 0], "the chosen box outlined")
+        cx = _field(session, "Selected box", "cx")
+        cx.fill("16")
+        cx.press("Enter")
+        session.wait_for(lambda: outline() == [True, 16, 0], "the moved box outlined")
+        # Longer than the panel's wait after a change: a preview asked for again would show here.
+        page.wait_for_timeout(600)
+        assert drawn(sent), "the sent sweeps stay drawn over the patched frame"
+        assert previews() == asked, session.requests
+
+        again = _preview_after(session, lambda: offset.fill("2.5"), '"pose_offset_x":2.5')
+        moved = _sent_points(session, again, ego=False)
+        assert moved != sent
+        session.wait_for(lambda: drawn(moved), "the sweeps under the changed fault")
+        assert outline() == [True, 16, 0]
+        assert _chosen_box(session).startswith("car a ")
+        assert _history(session)[0].startswith("Edit e1: moved the box of row ")
         assert session.errors == [], session.errors
     finally:
         page.close()

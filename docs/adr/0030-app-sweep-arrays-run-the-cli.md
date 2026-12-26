@@ -25,4 +25,5 @@ A second renderer in the app would have to copy each of these, and every copy is
 - The app needs coperceive 0.2.0 or later on the cluster to write a sweep's array; with an older one it says so and runs nothing more.
 - Writing the files runs coperceive on the login node for as long as planning takes (it reads the selected scenes), as the command line does.
 - A job array writes no job spec, so an array case has no rerun entry in `rerun_cases.json`; the note there says why.
+- The app reads each task's state itself, read only, with the questions `coperceive robustness status` asks (plus the job name and user, to check the array is the user's own); its reader and the command line's are held to one vector file (`tests/fixtures/slurm_array_task_states.json`), and a test holds its two commands to the command line's.
 - Model runs are unchanged: ADR 0021 still holds for them.

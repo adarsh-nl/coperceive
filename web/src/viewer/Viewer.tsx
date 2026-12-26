@@ -22,7 +22,9 @@ import {
 import { AGENT_FALLBACK, AGENT_PALETTE, agentColors, agentInk, agentOrder, type AgentInks } from "./agentPalette";
 import { BLOOM_LAYER, createBloom, enableBloom, type BloomRig } from "./bloom";
 import CameraStrip, { CameraSplit, loadImage } from "./cameras";
-import { createFrameCache, isAbortError, type FrameCache } from "./cache";
+import { createFrameCache, isAbortError, type FrameCache, type FrameSource } from "./cache";
+import AnnotationEditPanel from "./AnnotationEditPanel";
+import { useAnnotationEditing } from "./annotationEditSetting";
 import { EyeToggle, IconMoon, IconSun, Menu, Segmented, Slider, SwatchToggle } from "./controls";
 import { otherSeenLabel, seenDash, seenKind, type SeenKind } from "./seenBy";
 import { effectiveCinemaDrift, useViewerStyle, VIEWER_STYLE_TOKENS, type ViewerStyle } from "./viewerStyle";
@@ -1420,6 +1422,14 @@ export default function Viewer({
   const [focusAgent, setFocusAgent] = useState<string | null>(null);
   // Settings → Viewer → "Camera strip": the filmstrip of every camera, or one agent's.
   const [stripMode, setStripMode] = useCameraStripMode();
+  const [boxEditing] = useAnnotationEditing();
+  // While Edit boxes has a patch open, frames come from that patch: a new source or a new
+  // revision of it drops the cached frames, and the key below makes the sample draw again.
+  const [frameSourceKey, setFrameSourceKey] = useState("");
+  const changeFrameSource = useCallback((source: FrameSource | null) => {
+    cacheRef.current.setFrameSource(source);
+    setFrameSourceKey(source ? `${source.sceneId}|${source.patchId}|${source.revision}` : "");
+  }, []);
   // "Continue to the next scene automatically" (Settings); off by default.
   const [autoNext, setAutoNext] = useState<boolean>(
     () => Boolean((window.__COPERCEIVE_INITIAL_STATE__ as { auto_next_scene?: boolean } | undefined)?.auto_next_scene),
@@ -3797,7 +3807,7 @@ export default function Viewer({
         setStatus(error instanceof Error ? error.message : "Could not draw the frame.");
       }
     });
-  }, [summary, frameIndex, hidden, appearance, effectiveToken, mapNote, sceneId]);
+  }, [summary, frameIndex, hidden, appearance, effectiveToken, mapNote, sceneId, frameSourceKey]);
 
   useEffect(() => {
     const latest = latestRef.current;
@@ -4375,8 +4385,18 @@ export default function Viewer({
       stage.requestRender();
       return;
     }
-    const match = pick
+    // As followPick: the box at the pick's place first while it is the same agent's box with
+    // the same track id, so the second of two boxes that share a track id is the one outlined.
+    const atPlace = pick?.trackId
       ? stage.picks.children.find((child) => {
+          const stored = pickFromObject(child);
+          return stored?.index === pick.index && stored.agentId === pick.agentId && stored.trackId === pick.trackId;
+        })
+      : undefined;
+    const match =
+      atPlace ??
+      (pick
+        ? stage.picks.children.find((child) => {
           const stored = pickFromObject(child);
           if (!stored || stored.agentId !== pick.agentId) {
             return false;
@@ -4386,7 +4406,7 @@ export default function Viewer({
           }
           return stored.index === pick.index;
         })
-      : undefined;
+        : undefined);
     if (!(match instanceof THREE.Mesh)) {
       mesh.visible = false;
       stage.pickTag.visible = false;
@@ -4847,9 +4867,11 @@ export default function Viewer({
       return;
     }
     let cancelled = false;
-    // The telemetry series reads every sample of the scene. It must stop at the scene choice, not
-    // when the new summary lands: until then each loop iteration would ask for another old-scene
-    // frame (the cache was already cleared), and those requests queue the new scene behind them.
+    // The telemetry series reads every sample of the scene, and reads them again when Edit boxes
+    // opens, closes or appends to a patch (frameSourceKey), so its box counts are the drawn boxes.
+    // It must stop at the scene choice, not when the new summary lands: until then each loop
+    // iteration would ask for another old-scene frame (the cache was already cleared), and those
+    // requests queue the new scene behind them.
     const stillWanted = () => summary.scene_id === sceneIdRef.current;
     if (!stillWanted()) {
       return;
@@ -4967,7 +4989,7 @@ export default function Viewer({
       for (const resolve of waiters) resolve();
       waiters.clear();
     };
-  }, [summary, effectiveToken, hidden, appearance]);
+  }, [summary, effectiveToken, hidden, appearance, frameSourceKey]);
 
   useEffect(() => {
     if (!summary || !cameraFrame) {
@@ -6229,6 +6251,23 @@ export default function Viewer({
                   setEvalPick(null);
                 }}
               />
+              {boxEditing && summary && summary.scene_id === sceneId ? (
+                <AnnotationEditPanel
+                  key={summary.scene_id}
+                  sceneId={summary.scene_id}
+                  frame={cameraFrame && cameraFrame.scene_id === summary.scene_id ? cameraFrame : null}
+                  agents={summary.agents}
+                  names={agentNames}
+                  pick={pick}
+                  token={effectiveToken}
+                  onPick={setPick}
+                  onSource={changeFrameSource}
+                  onPause={() => {
+                    releaseStall();
+                    setPlaying(false);
+                  }}
+                />
+              ) : null}
               {measure.state.active ? (
                 <MeasurePanel
                   state={measure.state}
