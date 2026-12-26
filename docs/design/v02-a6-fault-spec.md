@@ -82,7 +82,7 @@ Decisions inside the definitions:
 | --- | --- |
 | a6a (done) | Spec version 2, schema, definitions, `decide`, `build_frame`, the LiDAR sweep rewrite, derived random streams, `frames.json` version 2, the version 1 golden test, docs, ADR 0026. Parent side only. |
 | a6b (done, section 5) | Plugin boundary: a `faults` object in `configure` and `frame` (the ego, and the applied delay per agent), the manifest keys `inputs.frame_inputs` and `inputs.ego`, the refusal of a fault on a model that reads nothing from its frames (Griffin) and the warning for a manifest that does not say, one ego rule shared by the parent and the OpenCOOD plugin, the plugin's delay field and its `eval_noise` report, the viewer's summary of a nested spec. The real verification of section 7 follows it. |
-| a6c | Sweep axes and `sweep.json` schema for the new fields, the latency check of `eval failures` for per-agent time offsets, Slurm argv tests for the version 2 text, the capsule's fault field and the parity fixture row for the experiment builder. |
+| a6c | Sweep axes and `sweep.json` schema for the new fields, the latency check of `eval failures` for per-agent time offsets, Slurm argv tests for the version 2 text and the capsule's fault field. The parity fixture row for the experiment builder came with the experiment builder's part a3e (the plan parity case `experiment_fault_v2`). |
 
 a6a changes nothing for a version 1 spec. The command line needs no parser change to accept version 2 (`--perturb` already reads a JSON object). The two `--perturb` help texts now name the JSON form, and the CLI reference is regenerated for them.
 

@@ -115,7 +115,7 @@ headers, hash mismatches, malformed JSON, members named `open.json` or
 `BUNDLE.JSON`, and bundles made by a newer schema.
 It never executes scripts, pickles or repro-card commands. The app's
 **Open bundle…** shows the run summary, scores, comparison and frames in the
-viewer; the rerun command is text with a copy button only. The viewer's jobs
+viewer; the rerun command is text with a copy button only. The Predictions block's **Capsule** fold shows the bundle's repro card in plain language: the capsule when the bundle was exported with `--capsule`, else the version 1 card ([Capsule](viewer.md#capsule)). The viewer's jobs
 database for a bundle lives in a private temporary folder, never inside the
 extracted bundle; the folder is removed when the server stops, and a folder
 left by a server that crashed is removed by a later open or serve once it is

@@ -130,6 +130,9 @@ import {
   type PlaneChoice,
 } from "./featureMaps";
 import { useFeatureMaps } from "./featureMapsSetting";
+import ContributionPanel from "./ContributionPanel";
+import { useContribution } from "./useContribution";
+import { changeBox } from "./contribution";
 import {
   buildDisagreementObjects,
   answerForFrame,
@@ -270,6 +273,8 @@ type Stage = {
   disagreement: THREE.Group;
   /** The feature map of the sample on screen; `userData.key` and `userData.boxes` as for `disagreement`. */
   features: THREE.Group;
+  /** Agent-contribution marks, keyed like `disagreement`. */
+  contribution: THREE.Group;
   /** Ground-truth wires a shown prediction matched, at 40% opacity. */
   dimmedBoxes: THREE.LineSegments;
   /** Ego-only wires (dashed) and other-agent wires (dotted) when colouring by who sees the box. */
@@ -725,6 +730,8 @@ function drawBoxes(
   stage.disagreement.visible = stage.disagreement.userData.key === drawnKey;
   stage.features.userData.boxes = drawnKey;
   stage.features.visible = stage.features.userData.key === drawnKey;
+  stage.contribution.userData.boxes = drawnKey;
+  stage.contribution.visible = stage.contribution.userData.key === drawnKey;
   const keys = dimmed && dimmed.timeUs === frame.time_us && dimmed.keys.size > 0 ? dimmed.keys : null;
   const shown = frame.boxes.filter((box) => boxShown(box, hidden, appearance) && Array.isArray(box.lines));
   const dims = shown.map((box) => keys !== null && keys.has(frameGtKey(box)));
@@ -1296,6 +1303,7 @@ function clearStage(stage: Stage) {
   stage.predictionPicks.clear();
   disposePredictionGroup(stage.disagreement);
   disposeFeatureGroup(stage.features);
+  disposePredictionGroup(stage.contribution);
   stage.clearMotion();
   untagObject(stage.points);
   untagObject(stage.boxes);
@@ -2689,6 +2697,7 @@ export default function Viewer({
     const predictionPicks = new THREE.Group();
     const disagreement = new THREE.Group();
     const features = new THREE.Group();
+    const contribution = new THREE.Group();
     const mapLines = new THREE.LineSegments(
       new THREE.BufferGeometry(),
       new THREE.LineBasicMaterial({ vertexColors: true }),
@@ -2733,7 +2742,7 @@ export default function Viewer({
     const trailLines = new Map<string, THREE.Line>();
     const leaderLines = new Map<string, THREE.Line>();
     const labelNodes = new Map<string, CSS2DObject>();
-    scene.add(grid, mapLines, points, boxes, egoBoxes, otherBoxes, dimmedBoxes, predictions, disagreement, features, solids, frustums, images, picks, predictionPicks, frustumPicks, highlight, agents, trails, leaders, labels);
+    scene.add(grid, mapLines, points, boxes, egoBoxes, otherBoxes, dimmedBoxes, predictions, disagreement, features, contribution, solids, frustums, images, picks, predictionPicks, frustumPicks, highlight, agents, trails, leaders, labels);
     const measureLayer = createMeasureLayer();
     scene.add(measureLayer.group);
     const clock = new THREE.Clock();
@@ -2990,6 +2999,7 @@ export default function Viewer({
       predictionPicks,
       disagreement,
       features,
+      contribution,
       dimmedBoxes,
       egoBoxes,
       otherBoxes,
@@ -4250,6 +4260,36 @@ export default function Viewer({
     return () => controller.abort();
   }, [disagreeOn, poster, frameScene, frameTime, effectiveToken]);
   const liveDisagree = answerForFrame(disagree, frameScene, frameTime);
+  // Agent contribution: the document beside the evaluated run shown, off until asked for.
+  const [contribOn, setContribOn] = useState(false);
+  const contribution = useContribution(
+    contribOn && !poster,
+    frameScene,
+    run?.evaluated ? run.run_id : "",
+    frameTime,
+    effectiveToken,
+    stageRef,
+  );
+  const contribFocusBox = contribution.focusBox;
+  const dropContribFocus = contribution.dropFocus;
+  useEffect(() => {
+    if (pick || evalPick) dropContribFocus();
+  }, [pick, evalPick, dropContribFocus]);
+  const goToChange = (index: number) => {
+    setPick(null);
+    setEvalPick(null);
+    contribution.setFocus(index);
+    const listed = contribution.frame?.changes[index];
+    const centre = listed ? changeBox(listed)?.center : undefined;
+    const stage = stageRef.current;
+    // In Orbit the view moves to the box, keeping its distance and angle; other views only mark it.
+    if (stage && centre && modeRef.current === "orbit") {
+      const offset = stage.camera.position.clone().sub(stage.controls.target);
+      stage.controls.target.set(centre[0] ?? 0, centre[1] ?? 0, centre[2] ?? 0);
+      stage.camera.position.copy(stage.controls.target).add(offset);
+      stage.requestRender();
+    }
+  };
   // The scene's scored samples stay on the timeline while the next sample's answer is read.
   const disagreeScored = useMemo(
     () =>
@@ -4394,8 +4434,8 @@ export default function Viewer({
       return;
     }
     const mesh = stage.highlight;
-    if (liveEvalPick) {
-      const row = liveEvalPick.row;
+    const row = liveEvalPick ? liveEvalPick.row : contribFocusBox;
+    if (row) {
       mesh.position.set(row.center[0] ?? 0, row.center[1] ?? 0, row.center[2] ?? 0);
       mesh.quaternion.set(row.pose.qx, row.pose.qy, row.pose.qz, row.pose.qw);
       mesh.scale.set(row.size_lwh[0] ?? 1, row.size_lwh[1] ?? 1, row.size_lwh[2] ?? 1).multiplyScalar(1.04);
@@ -4429,7 +4469,7 @@ export default function Viewer({
     stage.pickTag.element.textContent = pick?.trackId ?? pick?.category ?? "";
     stage.pickTag.visible = Boolean(pick);
     stage.requestRender();
-  }, [pick, cameraFrame, liveEvalPick]);
+  }, [pick, cameraFrame, liveEvalPick, contribFocusBox]);
 
   useEffect(() => {
     if (!summary) {
@@ -5769,6 +5809,7 @@ export default function Viewer({
             score={minScore}
             scoreDefault={scoreDefault}
             onScore={(value) => setAppearance((current) => ({ ...current, predictionScore: value }))}
+            token={effectiveToken}
           />
           {poster ? null : (
             <DisagreementPanel
@@ -5792,6 +5833,25 @@ export default function Viewer({
               onChoice={setFeatureChoice}
               plane={featureDrawn ? featurePlane : null}
               name={(agentId) => agentNames.get(agentId) ?? agentId}
+            />
+          )}
+          {poster ? null : (
+            <ContributionPanel
+              on={contribOn}
+              onToggle={() => setContribOn((current) => !current)}
+              runId={run?.evaluated ? run.run_id : ""}
+              view={contribution.view}
+              note={contribution.note}
+              agentId={contribution.agentId}
+              onAgent={contribution.setAgent}
+              frame={contribution.frame}
+              frameNote={contribution.frameNote}
+              focus={contribution.focus}
+              onFocus={goToChange}
+              name={(agentId) => agentNames.get(agentId) ?? agentId}
+              timeUs={frameTime}
+              onJump={(time) => summary && goToViewLocation({ scene: summary.scene_id, timeUs: time })}
+              token={effectiveToken}
             />
           )}
           <details>

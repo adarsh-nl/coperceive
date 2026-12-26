@@ -19,6 +19,7 @@ import {
   saveExportedFile,
 } from "./local";
 import { capsuleFileName, capsuleSummary } from "./capsule";
+import CapsuleSummaryView from "./CapsuleSummaryView";
 import { errorText } from "./errors";
 import { getRevealLabel } from "./platform";
 
@@ -28,8 +29,7 @@ interface Shown {
   card: Record<string, unknown>;
 }
 
-const list = { margin: "0.2rem 0", paddingLeft: "1.1rem" } as const;
-const heading = { margin: "0.5rem 0 0", fontSize: "12px", fontWeight: 600 } as const;
+const heading = { margin: 0, fontSize: "12px", fontWeight: 600 } as const;
 
 function CapsuleDetails({ planId }: { planId: string }) {
   return (
@@ -144,7 +144,7 @@ export default function CapsulePanel({
       ) : null}
       {shown && summary ? (
         <section aria-labelledby={titleId} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-          <h3 id={titleId} style={{ ...heading, margin: 0 }}>
+          <h3 id={titleId} style={heading}>
             {summary.version === 2 ? "Capsule" : "Repro card"}
           </h3>
           <span>
@@ -152,27 +152,7 @@ export default function CapsulePanel({
               ? "The capsule describes this run so someone else can check or repeat it. It holds no data, weights, paths or account names."
               : "This file describes the run so someone else can repeat it. It stays on this computer."}
           </span>
-          {summary.sections.map((section) => (
-            <div key={section.title}>
-              <h4 style={heading}>{section.title}</h4>
-              <ul style={list}>
-                {section.lines.map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
-            </div>
-          ))}
-          <p style={{ margin: "0.4rem 0 0" }}>{summary.rerun}</p>
-          {summary.unknown.length > 0 ? (
-            <div>
-              <h4 style={heading}>Not recorded, and left blank in the file</h4>
-              <ul style={list}>
-                {summary.unknown.map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
+          <CapsuleSummaryView summary={summary} />
           <div style={{ display: "flex", gap: "8px" }}>
             <button type="button" className="c-secondary" disabled={busy !== null} onClick={() => void save()}>
               {busy === "save" ? "Saving…" : `Save ${noun}`}

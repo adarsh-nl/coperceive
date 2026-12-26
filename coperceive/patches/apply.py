@@ -13,7 +13,15 @@ from dataclasses import dataclass, replace
 
 from coperceive.diagnostics import shared_objects
 from coperceive.model import Agent, Annotation, BoxFrame, Scene
-from coperceive.patches.format import Edit, Patch, PatchError, counted, fingerprint, row_digest
+from coperceive.patches.format import (
+    BoxKey,
+    Edit,
+    Patch,
+    PatchError,
+    counted,
+    fingerprint,
+    row_digest,
+)
 from coperceive.patches.propagate import pose_at
 from coperceive.se3 import SE3
 
@@ -60,6 +68,17 @@ def apply_patch(scene: Scene, patch: Patch) -> PatchedScene:
     """Apply the edits in effect, in log order. Raises :class:`PatchError` when the
     patch belongs to another scene or another state of this one, and at the first edit
     that cannot be applied, naming the edit and the reason."""
+    return apply_patch_with_keys(scene, patch)[0]
+
+
+def apply_patch_with_keys(scene: Scene, patch: Patch) -> tuple[PatchedScene, tuple[BoxKey, ...]]:
+    """:func:`apply_patch`, and the key that names each box of the result in a later edit.
+
+    ``keys[i]`` names ``patched.scene.annotations[i]``: ``BoxKey(row=...)`` with the digest
+    of its row in the scene's table for one of the scene's own boxes (the digest of the
+    row as stored, also after edits changed the box), ``BoxKey(added_by=...)`` with the id
+    of the edit that added it for an added box.
+    """
     if patch.scene_id != scene.scene_id:
         raise PatchError(
             f"patch {patch.patch_id} belongs to scene {patch.scene_id!r}, and this is scene "
@@ -94,10 +113,15 @@ def apply_patch(scene: Scene, patch: Patch) -> PatchedScene:
         if added is not None:
             boxes.append(added)
     kept = tuple(item.box for item in boxes if item.alive)
+    keys = tuple(
+        BoxKey(added_by=item.added_by) if item.row is None else BoxKey(row=item.row)
+        for item in boxes
+        if item.alive
+    )
     objects = shared_objects(kept)
     if set(objects) == set(scene.objects):
         objects = scene.objects
-    return PatchedScene(
+    patched = PatchedScene(
         scene=replace(scene, annotations=kept, objects=objects),
         keyframes=tuple(
             sorted(
@@ -114,6 +138,7 @@ def apply_patch(scene: Scene, patch: Patch) -> PatchedScene:
             if item.alive and item.box is not original
         ),
     )
+    return patched, keys
 
 
 def _apply(edit: Edit, agent: Agent, sample: list[_Box]) -> _Box | None:

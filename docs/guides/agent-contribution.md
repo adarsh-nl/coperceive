@@ -48,6 +48,34 @@ It prints one line per agent, over the ego's result: frames with the agent left 
 
 The report refuses runs that do not belong together, and says which value differs and what to do: a run that does more than drop one agent, two runs that drop the same agent, another plugin, plugin version, manifest, model, checkpoint (by digest), options or interpreter (the checkpoint option itself is not compared when both runs recorded the checkpoint's digest: a Slurm job records the path of its own scratch copy), another evaluation config or preset, a run that did not complete or has a scene that is not evaluated, a scene the clean run did not evaluate, a run that lacks a scene the plan gives its agent or has one the plan does not, and a run that kept another ego than the plan.
 
+## 4. In the viewer
+
+The viewer reads the document from one place: `contribution.json` in the clean run's folder under the predictions root, beside its `run.json`. Write it there with `--json`:
+
+```bash
+coperceive eval contribution report clean clean-without-car-2 clean-without-rsu-1 \
+  --root SCENES --predictions PREDICTIONS --json PREDICTIONS/clean/contribution.json
+```
+
+Open a scene of the run, choose the clean run as **Run** in the Predictions block, and turn on **Show agent contribution** in the **Agent contribution** block of the left panel. The block asks the server for nothing while it is off. Before anything is shown, the server checks the file with the same checker the report runs before it writes, and it refuses a file that is not a contribution document or that is the document of another clean run; the block then says what is wrong and how to write the file again.
+
+- **The table** gives, per left-out agent and over the ego's result in every scene of the run: the frames it was left out, `N_k` (net detections), `V_k` (the measure, in detections per frame, with its formula above the table), the kept, moved, lost and gained boxes, and the mean AP difference (with every agent minus without) per threshold. These are the numbers of the document, not computed again.
+- **This scene.** Choose an agent under **Boxes that change without**. The block lists that agent's numbers for each scored output of the open scene, or says why the agent is not compared in it (it is the ego there, the model does not take its type, or the clean run's fused output there is not the planned ego's, so the scene was not compared).
+- **The boxes.** At the sample on screen the block lists the box changes of the ego's result without that agent, and the 3D view marks them. Every change is a double outline (two outlines around the box, one a little larger than the other), which no other mark of the 3D view has: the prediction wires, the ground-truth wires and the agent disagreement marks are single outlines, so a change reads apart from them even when **Show disagreement** is on too. The line pattern then tells the four changes apart, so the colour is only a third cue:
+
+| Change | Mark in the 3D view |
+| --- | --- |
+| Moved | A solid double outline on both boxes (with every agent, and without the agent), and an arrow from the centre of the box with every agent to the centre of the box without it. |
+| Lost | A double outline in long dashes on the box found with every agent. |
+| Gained | A double dotted outline on the box found only without the agent. |
+| Kept, other status | A double outline in even dashes on both boxes: the same box with another status (`tp` or `fp`). |
+
+- **Go to box** on a row marks that box (the box found without the agent, for a gained box) and, in the Orbit view, centres the view on it at the same distance and angle. **Previous change** and **Next change** go to the nearest sample before or after with a listed change, like a link to a place.
+- A change at a sample where the agent was not left out (`changed_without_agent`) is listed and marked too, and its row says that both runs got the same input there.
+- **Export CSV** saves the table export of the document: the same columns and values as `--csv`, with the columns below. On macOS and Linux it is byte-identical with the file `--csv` writes; on Windows that file has CRLF line ends, and the app's export has LF.
+
+The marks are drawn from each run's evaluated match table at that sample. If a run was evaluated or written again after the document, so that a listed box is not the box its run now holds, the block refuses the sample and asks for the report to be written again.
+
 ## What the numbers mean
 
 **Left out.** A run leaves the agent out of a frame when the agent has a pose at exactly that time and the run's ego has one too; `model run` applies a fault spec only at the ego's pose times and sends other frames unchanged. The run records these frames in `perturbed/<scene>/frames.json`. In every other frame the two runs got the same input.
@@ -103,4 +131,4 @@ Format `coperceive-contribution`, version 1; schema [contribution.schema.json](.
 - One model run per agent id. Each reads only the scenes of that agent.
 - A clean run made with `--agents` is not supported and not detected: the list is not recorded, so the plan would leave out agents the clean run never had, and the result would be meaningless.
 - A leave-one-out run made with other `--media-root` or `--raw-root` options than the clean run is not detected either (they are not recorded).
-- The viewer does not show these results yet.
+- The viewer marks the changes of the ego's result only; the changes of the other scored outputs are in the document and the CSV.
