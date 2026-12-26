@@ -155,8 +155,80 @@ What changes in the app's job for an experiment:
 
 The app takes the bindings `scenes`, `raw`, `media-1`, `plugin_python` and `option-<name>`; the predictions folder, the interpreter, the log and results folders and the partition come from the server profile. It passes a checkpoint as the model option named `checkpoint` only. It refuses what it cannot honour or check, with what to do: config overrides, an evaluation config named only by its hash (with no preset or protocol to score under), a preset the cluster does not list or lists with another hash or another config hash, and a fault spec without its recorded text. The facts it does not read from the cluster's files (the dataset's hash, the checkpoint's size and hashes, the scene listing, the hash of the evaluation config of a protocol, the model's manifest hash, plugin version and code) are listed as notes; `coperceive experiment plan` checks them. A capsule exported from a scored run names its protocol and that config's hash, so the app plans it with that hash as a note.
 
+## A grid of experiments
+
+A grid runs many experiments as one Slurm job array: for example two models of the zoo crossed
+with two agent counts. Write a grid file beside the experiment file ([Experiment
+grid](../spec/experiment-grid.md) has every axis):
+
+```yaml
+format: coperceive-experiment-grid
+format_version: 1
+experiment: cobevt-two-scenes.json
+axes:
+  - name: model
+    values: [cobevt-lidar-v2xset, fcooper-lidar-opv2v]
+  - name: max_agents
+    values: [2, 3]
+```
+
+```bash
+coperceive experiment grid models-by-agents.yaml \
+  --bind scenes=/home/<you>/scenes/v2xset/test \
+  --bind out=/home/<you>/predictions \
+  --checkpoint cobevt-lidar-v2xset=/home/<you>/checkpoints/cobevt.zip \
+  --checkpoint fcooper-lidar-opv2v=/home/<you>/checkpoints/fcooper.zip \
+  --option trust_checkpoint_pickle=true \
+  --slurm-partition <partition> --slurm-gres gpu:typea:1 \
+  --slurm-scratch-template '/scratch/$USER/$SLURM_JOB_ID' \
+  --slurm-array-limit 2
+```
+
+The axes can vary the model (a fusion method is a model of the plugin: `coperceive model list`
+shows each one's fusion), the fault spec's seed and fields, the agent count (`max_agents`,
+the ego included) and per-agent fault fields such as `pose_offset_x` of one agent. The
+communication range is not an axis: no plugin takes it as an option, and an experiment would
+not record it. With a model axis, give each model's checkpoint with `--checkpoint MODEL=PATH`;
+without one, `--checkpoint` or `--bind option-<option>` (not both). The other bindings,
+options and `--slurm-*` flags are those of `plan`.
+
+The command first prints the array's limits, as a [robustness sweep's
+array](../robustness.md#one-job-array) does (cells, how many run at once, the time limit per
+task and the upper bound), then one line per cell with its run id and values, then writes
+the job script, the task map, the array's record and the grid's record
+`<out>/<run-id>.grid.json`, and prints the script. Each cell is planned exactly as `plan`
+plans its experiment, so every check of [Plan](#plan) holds for each cell. Cells that cannot
+share one array are refused before anything is written, with the two cells and what differs: another
+GPU request, CPUs, memory, node features or modules, other staged scene files (models that
+read other sensors), or a model that needs other models to run first. Split such a grid and
+plan each part with its own `--run-id`. `--max-cells` (default 64) caps the cells and
+`--slurm-array-limit` (default 1, at most 8) the tasks running at once.
+
+What differs per cell (the run id, the model, the fault spec and the checkpoint file) is in
+the task map, which the job reads as text; nothing of it is shell code. Each task copies its
+own checkpoint (for a model that takes one) into its scratch folder, runs its model and
+scores the run as `--evaluate` does, then copies the run home to `<out>/<cell run id>/`,
+leaving out its model's transient artefacts as the model's own job does.
+
+Nothing is submitted without `--submit`. With it, the command asks as `submit` does
+(`--yes` where there is no terminal), refuses a grid that was submitted already or whose
+cells have a run folder under `out`, submits the array once, prints `job <id>`, and records
+the id in both records. Without `--run-id` the grid's run id is `grid-` and the current UTC
+time; a cell's run id adds the digits of its experiment id.
+
+```bash
+coperceive experiment grid-status --out /home/<you>/predictions --run-id <run-id>
+```
+
+prints each cell's state as `robustness status` does, with its values, for example
+`cell 2: completed <cell run id>; model=fcooper-lidar-opv2v, max_agents=2`. Read a finished
+cell with `coperceive eval report <cell run id> --root <scenes> --predictions <out>`. The
+cells of a grid have no submission record, so `experiment status` and `fetch` do not take
+them, and an array task has no job spec. The desktop app does not write or submit grids yet.
+
 ## More detail
 
+- [Experiment grid](../spec/experiment-grid.md): the grid file, its cells and its record.
 - [Run a model](../models.md): `model run --slurm` and its job script.
 - [Repro card and capsule](../spec/repro-card.md): the experiment, run and job blocks.
 - [Evaluate on HPC from the app](evaluate-on-hpc.md): the desktop app's own submission, Job watch and Run history.

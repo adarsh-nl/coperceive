@@ -111,6 +111,7 @@ nav:
       - Repro card: spec/repro-card.md
       - Paper export: spec/paper-export.md
       - Perturbations: spec/perturbations.md
+      - Experiment grid: spec/experiment-grid.md
       - Repair methods: spec/repair-plugin.md
       - Model plugin: spec/model-plugin.md
       - Feature capture: spec/feature-capture.md
