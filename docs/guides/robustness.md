@@ -38,6 +38,48 @@ command once more without the Slurm flags to score the cells and write `sweep.js
 task map, the upper-bound formula and the status words are in
 [the longer note](../robustness.md#one-job-array).
 
+## From the desktop app
+
+**HPC Workspace → Sweeps** writes and submits the same job array from the app. The app
+does not write the job itself: it builds the `coperceive robustness sweep ... --slurm
+--slurm-array` command for your sweep and runs it with the server's coperceive, so the
+script and the task map are exactly the ones the command line writes for that sweep.
+The array uses the server's partition, results folder and scratch template; each task's
+CPUs, memory and time limit are the ones coperceive sets on the command line. The server's
+default account and QOS are not passed: `robustness sweep` has no option for them.
+
+1. Choose the server, then **Read the cluster's models** and pick the plugin and model.
+2. Give the prepared scenes folder (an absolute path inside the server's data folders),
+   any scene ids and model options (`key=value`, one per line), the values of each fault
+   field you vary, the seeds and how many tasks run at once (1 to 8, default 1). The
+   plugin's own interpreter, a GPU request and node features are optional, as for
+   `--plugin-python`, `--slurm-gres` and `--slurm-constraint`.
+3. **Write job array…** shows the exact command. It runs only when you choose
+   **Write job array**; Cancel has the focus. The command writes the files and submits
+   nothing. The page then shows the three limit lines coperceive printed (cells, how many
+   run at once, the time limit per task and the upper bound), any warning it printed (for
+   example a manifest that does not say whether the model reads its frames), the script and
+   the task map.
+4. **Submit job array…** shows the same command with `--submit` and the limits. Only
+   **Submit job array** runs it. coperceive plans the sweep again, submits the array once
+   and records its job id. The limits in this dialog are the ones of the written files: the
+   app learns the limits of the new plan only after the submission. If they changed in
+   between (for example the manifest on the server was edited), the page says so then;
+   cancel the array with `scancel <job id>` on the server if you do not want it.
+5. To see the state of each task, run the command the page shows under the job array on
+   the server: `coperceive robustness status --out <results folder>/sweeps/<run id>
+   --run-id <run id>` (with the server's coperceive command). It reads the array's record
+   and asks the scheduler, read only. The app does not read the tasks' states itself.
+
+Each row of the page's task table is one task: its fault as coperceive wrote it and its
+run. The app puts a sweep under `<results folder>/sweeps/<run id>` on the server and names
+it `sweep-<number>`; each cell's run is `<results folder>/sweeps/<run id>/<cell's run id>`.
+Each submitted sweep stays on the page, with its job id and its status command, while the
+app is open: editing the form or choosing another server starts a new sweep and leaves the
+submitted ones as they are. The app does not keep them when it closes, so note the job id
+and the status command to follow a sweep later. To score the cells and write `sweep.json`,
+run the sweep command once more without the Slurm flags on the cluster, as above.
+
 ## Faults for one agent
 
 To fault one named agent, pass the spec as JSON with an `agents` block. This moves the pose of `car-2` half a metre along world x and drops its `lidar` sweep in half of the frames:
@@ -57,6 +99,15 @@ A perturbation changes the frames a model is sent. A model that reads the raw fi
 - For a plugin whose manifest does not say what it reads, the run goes ahead with one `warning:` line. Check that the detections changed before you read the numbers.
 
 [Perturbations](../spec/perturbations.md#models-and-faults) has the rule.
+
+## Preview a fault before you run it
+
+The app's server answers what a fault spec does to one sample of a scene without running a model: which agents are left out, delayed or lost, the pose each one sends next to its recorded pose, and where each sweep lands under the sent pose. The viewer has no panel for it in this version: call the two routes directly. They are described under [Fault preview](../viewer.md#fault-preview):
+
+- `POST /api/scenes/{scene_id}/fault-preview` with the frame time and the same spec text as `--perturb`. Name a model (`plugin`, `model`) to get that model's ego.
+- `GET /api/fault-studio/models` says, model by model, whether a fault can be applied and where a faulted run runs. The OpenCOOD models say "Runs as a cluster job"; the Griffin models say "Faults cannot be applied to this model", with the reason above.
+
+The preview is computed at once and needs no model. In this version the fault studio recomputes detections under a fault only through a cluster job (`recompute: cluster_job`), whatever the model's `gpu` says; `coperceive model run --perturb` still runs wherever the model's plugin runs.
 
 ## More detail
 

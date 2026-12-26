@@ -79,7 +79,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         "definition",
         help=(
             "Sweep definition: a YAML or JSON file path, or the YAML itself when it is not "
-            "an existing file."
+            "an existing file. Text that starts with { (after any leading white space) is "
+            "always the definition itself."
         ),
     )
     _plugin_arguments(sweep)
@@ -406,9 +407,18 @@ def _plugin_python(args: argparse.Namespace) -> Path | None:
 
 
 def _definition_text(args: argparse.Namespace) -> str:
+    """The text of the file the definition names, else the definition itself: always for
+    text that starts with ``{`` after any leading white space (as the app passes it), and
+    for text that is no valid path here (one name over the system's limit raises OSError)."""
     raw = str(args.definition)
+    if raw.lstrip().startswith("{"):
+        return raw
     path = Path(raw)
-    if path.is_file():
+    try:
+        is_file = path.is_file()
+    except OSError:
+        return raw
+    if is_file:
         return path.read_text(encoding="utf-8")
     return raw
 

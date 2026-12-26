@@ -1646,6 +1646,75 @@
         }
       }
     },
+    "/api/fault-studio/models": {
+      "get": {
+        "summary": "Fault Studio Models",
+        "description": "Every installed model plugin with each model's answer to \"can a fault be applied\nto it, and where does a faulted run of it run\", read from the manifests\n(``inputs.frame_inputs``, ``inputs.ego``, ``resources.gpu``). Runs nothing.",
+        "operationId": "fault_studio_models_api_fault_studio_models_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaultModels"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/{scene_id}/fault-preview": {
+      "post": {
+        "summary": "Scene Fault Preview",
+        "description": "What a fault spec does to each agent at one sample of a scene, with no model run:\nthe decisions of the fault application (left out, delayed, packet lost, sent), the\nrecorded and sent poses, and for each sensor where its data lies and where the sent\npose puts it. The spec is read by the spec's own loader and echoed as its canonical\ntext. A scene folder, or a table in it, that is a link is refused.",
+        "operationId": "scene_fault_preview_api_scenes__scene_id__fault_preview_post",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FaultPreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaultPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/scenes/{scene_id}/image": {
       "get": {
         "summary": "Scene Image",
@@ -5182,6 +5251,364 @@
         ],
         "title": "FailuresDocument"
       },
+      "FaultModel": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "dataset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset"
+          },
+          "modalities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Modalities"
+          },
+          "agent_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Types"
+          },
+          "frame_inputs": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame Inputs"
+          },
+          "faults": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "refused",
+              "not_declared"
+            ],
+            "title": "Faults"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "recompute": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "cluster_job"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recompute"
+          },
+          "gpu": {
+            "type": "boolean",
+            "title": "Gpu"
+          },
+          "ego": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FaultModelEgo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "title",
+          "dataset",
+          "modalities",
+          "agent_types",
+          "frame_inputs",
+          "faults",
+          "reason",
+          "summary",
+          "recompute",
+          "gpu",
+          "ego"
+        ],
+        "title": "FaultModel"
+      },
+      "FaultModelEgo": {
+        "properties": {
+          "option": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Option"
+          },
+          "first_of_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Of Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "option",
+          "first_of_type"
+        ],
+        "title": "FaultModelEgo"
+      },
+      "FaultModels": {
+        "properties": {
+          "format": {
+            "type": "string",
+            "const": "coperceive-fault-models",
+            "title": "Format"
+          },
+          "format_version": {
+            "type": "integer",
+            "const": 1,
+            "title": "Format Version"
+          },
+          "plugins": {
+            "items": {
+              "$ref": "#/components/schemas/FaultPlugin"
+            },
+            "type": "array",
+            "title": "Plugins"
+          }
+        },
+        "type": "object",
+        "required": [
+          "format",
+          "format_version",
+          "plugins"
+        ],
+        "title": "FaultModels"
+      },
+      "FaultPlugin": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/FaultModel"
+            },
+            "type": "array",
+            "title": "Models"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "error",
+          "models"
+        ],
+        "title": "FaultPlugin"
+      },
+      "FaultPreview": {
+        "properties": {
+          "format": {
+            "type": "string",
+            "const": "coperceive-fault-preview",
+            "title": "Format"
+          },
+          "format_version": {
+            "type": "integer",
+            "const": 1,
+            "title": "Format Version"
+          },
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "spec": {
+            "type": "string",
+            "title": "Spec"
+          },
+          "spec_version": {
+            "type": "integer",
+            "title": "Spec Version"
+          },
+          "ego_agent_id": {
+            "type": "string",
+            "title": "Ego Agent Id"
+          },
+          "ego_rule": {
+            "type": "string",
+            "title": "Ego Rule"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewAgent"
+            },
+            "type": "array",
+            "title": "Agents"
+          }
+        },
+        "type": "object",
+        "required": [
+          "format",
+          "format_version",
+          "scene_id",
+          "time_us",
+          "spec",
+          "spec_version",
+          "ego_agent_id",
+          "ego_rule",
+          "model",
+          "warnings",
+          "agents"
+        ],
+        "title": "FaultPreview"
+      },
+      "FaultPreviewRequest": {
+        "properties": {
+          "time_us": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Time Us"
+          },
+          "spec": {
+            "type": "string",
+            "maxLength": 65536,
+            "minLength": 1,
+            "title": "Spec"
+          },
+          "plugin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plugin"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "ego_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ego Agent"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "time_us",
+          "spec"
+        ],
+        "title": "FaultPreviewRequest",
+        "description": "A fault spec and a frame. ``spec`` is the text ``--perturb`` takes (JSON object or\n``key=value`` pairs); ``plugin`` and ``model`` make the ego the one that model's rule\npicks, and ``ego_agent`` names the ego (with a model: the value of its ego option)."
+      },
       "GeometryRecord": {
         "properties": {
           "time_us": {
@@ -7023,6 +7450,378 @@
           "visibility_a"
         ],
         "title": "PresenceRecord"
+      },
+      "PreviewAgent": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "agent_type": {
+            "type": "string",
+            "title": "Agent Type"
+          },
+          "ego": {
+            "type": "boolean",
+            "title": "Ego"
+          },
+          "faults": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Faults"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "ego",
+              "sent",
+              "packet_lost",
+              "left_out",
+              "no_pose"
+            ],
+            "title": "State"
+          },
+          "source_time_us": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Time Us"
+          },
+          "delay_us": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delay Us"
+          },
+          "true_pose": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewPose"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_pose": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewPose"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sent_pose": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewPose"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pose_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewPoseError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sensors": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewSensor"
+            },
+            "type": "array",
+            "title": "Sensors"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id",
+          "agent_type",
+          "ego",
+          "faults",
+          "state",
+          "source_time_us",
+          "delay_us",
+          "true_pose",
+          "source_pose",
+          "sent_pose",
+          "pose_error",
+          "sensors"
+        ],
+        "title": "PreviewAgent"
+      },
+      "PreviewCalibration": {
+        "properties": {
+          "x": {
+            "type": "number",
+            "title": "X"
+          },
+          "y": {
+            "type": "number",
+            "title": "Y"
+          },
+          "z": {
+            "type": "number",
+            "title": "Z"
+          },
+          "roll": {
+            "type": "number",
+            "title": "Roll"
+          },
+          "pitch": {
+            "type": "number",
+            "title": "Pitch"
+          },
+          "yaw": {
+            "type": "number",
+            "title": "Yaw"
+          }
+        },
+        "type": "object",
+        "required": [
+          "x",
+          "y",
+          "z",
+          "roll",
+          "pitch",
+          "yaw"
+        ],
+        "title": "PreviewCalibration",
+        "description": "The LiDAR calibration error applied to the sent sweep: metres, then degrees."
+      },
+      "PreviewModel": {
+        "properties": {
+          "plugin": {
+            "type": "string",
+            "title": "Plugin"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plugin",
+          "key"
+        ],
+        "title": "PreviewModel"
+      },
+      "PreviewPose": {
+        "properties": {
+          "qw": {
+            "type": "number",
+            "title": "Qw"
+          },
+          "qx": {
+            "type": "number",
+            "title": "Qx"
+          },
+          "qy": {
+            "type": "number",
+            "title": "Qy"
+          },
+          "qz": {
+            "type": "number",
+            "title": "Qz"
+          },
+          "tx": {
+            "type": "number",
+            "title": "Tx"
+          },
+          "ty": {
+            "type": "number",
+            "title": "Ty"
+          },
+          "tz": {
+            "type": "number",
+            "title": "Tz"
+          }
+        },
+        "type": "object",
+        "required": [
+          "qw",
+          "qx",
+          "qy",
+          "qz",
+          "tx",
+          "ty",
+          "tz"
+        ],
+        "title": "PreviewPose",
+        "description": "A pose, world from body or world from sensor: a unit quaternion and metres."
+      },
+      "PreviewPoseError": {
+        "properties": {
+          "x_m": {
+            "type": "number",
+            "title": "X M"
+          },
+          "y_m": {
+            "type": "number",
+            "title": "Y M"
+          },
+          "z_m": {
+            "type": "number",
+            "title": "Z M"
+          },
+          "xy_m": {
+            "type": "number",
+            "title": "Xy M"
+          },
+          "yaw_deg": {
+            "type": "number",
+            "title": "Yaw Deg"
+          }
+        },
+        "type": "object",
+        "required": [
+          "x_m",
+          "y_m",
+          "z_m",
+          "xy_m",
+          "yaw_deg"
+        ],
+        "title": "PreviewPoseError",
+        "description": "The sent pose minus the recorded pose of its sample."
+      },
+      "PreviewSensor": {
+        "properties": {
+          "sensor_id": {
+            "type": "string",
+            "title": "Sensor Id"
+          },
+          "modality": {
+            "type": "string",
+            "title": "Modality"
+          },
+          "dropped": {
+            "type": "boolean",
+            "title": "Dropped"
+          },
+          "lidar_calibration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewCalibration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "data_time_us": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Time Us"
+          },
+          "points": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Points"
+          },
+          "recorded": {
+            "type": "boolean",
+            "title": "Recorded"
+          },
+          "sent": {
+            "type": "boolean",
+            "title": "Sent"
+          },
+          "read_by_model": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read By Model"
+          },
+          "world_from_sensor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewPose"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "world_from_sensor_sent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewPose"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "move": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewPose"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "sensor_id",
+          "modality",
+          "dropped",
+          "lidar_calibration",
+          "data_time_us",
+          "points",
+          "recorded",
+          "sent",
+          "read_by_model",
+          "world_from_sensor",
+          "world_from_sensor_sent",
+          "move"
+        ],
+        "title": "PreviewSensor"
       },
       "RunCapsule": {
         "properties": {

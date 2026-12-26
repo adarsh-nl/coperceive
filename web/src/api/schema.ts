@@ -604,6 +604,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fault-studio/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fault Studio Models
+         * @description Every installed model plugin with each model's answer to "can a fault be applied
+         *     to it, and where does a faulted run of it run", read from the manifests
+         *     (``inputs.frame_inputs``, ``inputs.ego``, ``resources.gpu``). Runs nothing.
+         */
+        get: operations["fault_studio_models_api_fault_studio_models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/fault-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Scene Fault Preview
+         * @description What a fault spec does to each agent at one sample of a scene, with no model run:
+         *     the decisions of the fault application (left out, delayed, packet lost, sent), the
+         *     recorded and sent poses, and for each sensor where its data lies and where the sent
+         *     pose puts it. The spec is read by the spec's own loader and echoed as its canonical
+         *     text. A scene folder, or a table in it, that is a link is refused.
+         */
+        post: operations["scene_fault_preview_api_scenes__scene_id__fault_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scenes/{scene_id}/image": {
         parameters: {
             query?: never;
@@ -1802,6 +1848,114 @@ export interface components {
             groups?: components["schemas"]["FailureGroups"] | null;
             list?: components["schemas"]["FailureList"] | null;
         };
+        /** FaultModel */
+        FaultModel: {
+            /** Key */
+            key: string;
+            /** Title */
+            title: string | null;
+            /** Dataset */
+            dataset: string | null;
+            /** Modalities */
+            modalities: string[];
+            /** Agent Types */
+            agent_types: string[] | null;
+            /** Frame Inputs */
+            frame_inputs: string[] | null;
+            /**
+             * Faults
+             * @enum {string}
+             */
+            faults: "applied" | "refused" | "not_declared";
+            /** Reason */
+            reason: string | null;
+            /** Summary */
+            summary: string;
+            /** Recompute */
+            recompute: "cluster_job" | null;
+            /** Gpu */
+            gpu: boolean;
+            ego: components["schemas"]["FaultModelEgo"] | null;
+        };
+        /** FaultModelEgo */
+        FaultModelEgo: {
+            /** Option */
+            option: string | null;
+            /** First Of Type */
+            first_of_type: string | null;
+        };
+        /** FaultModels */
+        FaultModels: {
+            /**
+             * Format
+             * @constant
+             */
+            format: "coperceive-fault-models";
+            /**
+             * Format Version
+             * @constant
+             */
+            format_version: 1;
+            /** Plugins */
+            plugins: components["schemas"]["FaultPlugin"][];
+        };
+        /** FaultPlugin */
+        FaultPlugin: {
+            /** Name */
+            name: string;
+            /** Error */
+            error: string | null;
+            /** Models */
+            models: components["schemas"]["FaultModel"][];
+        };
+        /** FaultPreview */
+        FaultPreview: {
+            /**
+             * Format
+             * @constant
+             */
+            format: "coperceive-fault-preview";
+            /**
+             * Format Version
+             * @constant
+             */
+            format_version: 1;
+            /** Scene Id */
+            scene_id: string;
+            /** Time Us */
+            time_us: number;
+            /** Spec */
+            spec: string;
+            /** Spec Version */
+            spec_version: number;
+            /** Ego Agent Id */
+            ego_agent_id: string;
+            /** Ego Rule */
+            ego_rule: string;
+            model: components["schemas"]["PreviewModel"] | null;
+            /** Warnings */
+            warnings: string[];
+            /** Agents */
+            agents: components["schemas"]["PreviewAgent"][];
+        };
+        /**
+         * FaultPreviewRequest
+         * @description A fault spec and a frame. ``spec`` is the text ``--perturb`` takes (JSON object or
+         *     ``key=value`` pairs); ``plugin`` and ``model`` make the ego the one that model's rule
+         *     picks, and ``ego_agent`` names the ego (with a model: the value of its ego option).
+         */
+        FaultPreviewRequest: {
+            /** Time Us */
+            time_us: number;
+            /** Spec */
+            spec: string;
+            /** Plugin */
+            plugin?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Ego Agent */
+            ego_agent?: string | null;
+        };
         /** GeometryRecord */
         GeometryRecord: {
             /** Time Us */
@@ -2442,6 +2596,118 @@ export interface components {
             ];
             /** Visibility A */
             visibility_a: number | null;
+        };
+        /** PreviewAgent */
+        PreviewAgent: {
+            /** Agent Id */
+            agent_id: string;
+            /** Agent Type */
+            agent_type: string;
+            /** Ego */
+            ego: boolean;
+            /** Faults */
+            faults: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "ego" | "sent" | "packet_lost" | "left_out" | "no_pose";
+            /** Source Time Us */
+            source_time_us: number | null;
+            /** Delay Us */
+            delay_us: number | null;
+            true_pose: components["schemas"]["PreviewPose"] | null;
+            source_pose: components["schemas"]["PreviewPose"] | null;
+            sent_pose: components["schemas"]["PreviewPose"] | null;
+            pose_error: components["schemas"]["PreviewPoseError"] | null;
+            /** Sensors */
+            sensors: components["schemas"]["PreviewSensor"][];
+        };
+        /**
+         * PreviewCalibration
+         * @description The LiDAR calibration error applied to the sent sweep: metres, then degrees.
+         */
+        PreviewCalibration: {
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+            /** Z */
+            z: number;
+            /** Roll */
+            roll: number;
+            /** Pitch */
+            pitch: number;
+            /** Yaw */
+            yaw: number;
+        };
+        /** PreviewModel */
+        PreviewModel: {
+            /** Plugin */
+            plugin: string;
+            /** Key */
+            key: string;
+        };
+        /**
+         * PreviewPose
+         * @description A pose, world from body or world from sensor: a unit quaternion and metres.
+         */
+        PreviewPose: {
+            /** Qw */
+            qw: number;
+            /** Qx */
+            qx: number;
+            /** Qy */
+            qy: number;
+            /** Qz */
+            qz: number;
+            /** Tx */
+            tx: number;
+            /** Ty */
+            ty: number;
+            /** Tz */
+            tz: number;
+        };
+        /**
+         * PreviewPoseError
+         * @description The sent pose minus the recorded pose of its sample.
+         */
+        PreviewPoseError: {
+            /** X M */
+            x_m: number;
+            /** Y M */
+            y_m: number;
+            /** Z M */
+            z_m: number;
+            /** Xy M */
+            xy_m: number;
+            /** Yaw Deg */
+            yaw_deg: number;
+        };
+        /** PreviewSensor */
+        PreviewSensor: {
+            /** Sensor Id */
+            sensor_id: string;
+            /** Modality */
+            modality: string;
+            /** Dropped */
+            dropped: boolean;
+            lidar_calibration: components["schemas"]["PreviewCalibration"] | null;
+            /** Data Time Us */
+            data_time_us: number | null;
+            /** Points */
+            points: number | null;
+            /** Recorded */
+            recorded: boolean;
+            /** Sent */
+            sent: boolean;
+            /** Read By Model */
+            read_by_model: boolean | null;
+            world_from_sensor: components["schemas"]["PreviewPose"] | null;
+            world_from_sensor_sent: components["schemas"]["PreviewPose"] | null;
+            move: components["schemas"]["PreviewPose"] | null;
         };
         /** RunCapsule */
         RunCapsule: {
@@ -3725,6 +3991,61 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PayloadSizes"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    fault_studio_models_api_fault_studio_models_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FaultModels"];
+                };
+            };
+        };
+    };
+    scene_fault_preview_api_scenes__scene_id__fault_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FaultPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FaultPreview"];
                 };
             };
             /** @description Validation Error */
