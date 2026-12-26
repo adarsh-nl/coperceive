@@ -78,6 +78,7 @@ nav:
       - Robustness sweeps: guides/robustness.md
       - Agent disagreement: guides/agent-disagreement.md
       - Agent contribution: guides/agent-contribution.md
+      - Compare two models: guides/compare-models.md
       - Run a model: guides/run-a-model.md
       - Train a model: guides/train-a-model.md
       - Bring your own model: guides/own-model.md

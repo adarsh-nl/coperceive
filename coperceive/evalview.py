@@ -5,7 +5,8 @@ Five bodies. Three are the ones the page fetches for a scene — the runs of a s
 match rows at one sample and the per-sample series — built from ``run.json``,
 ``matches.parquet`` and ``metrics.json`` under a predictions root. The fourth is
 the box comparison of two runs on a scene, built from their stored outcomes by
-:mod:`coperceive.evaluation.box_comparison`; the page does not fetch it yet. The fifth
+:mod:`coperceive.evaluation.box_comparison`, which the page's model comparison block
+fetches once per scene and pair of runs. The fifth
 is run-level: the failure groups and lists of ``coperceive eval failures --from-scores``.
 This module does not import a web framework; ``coperceive.app.server`` maps
 :class:`EvalViewError` to an HTTP status. Every directory goes through the confine check of
@@ -20,7 +21,9 @@ cache keyed by the ``mtime_ns`` of ``matches.parquet``, so scrubbing through a
 scene reads the file once and a re-evaluation is picked up without a restart. The
 pose disagreement and timing gap of a scene's frames do not depend on the run; they are
 kept per scene directory, keyed by the modification time and size of the tables they
-are measured on.
+are measured on. A few box comparisons are kept too, keyed by the modification time and
+size of every file their build reads (:func:`box_comparison`), because one build reads
+every outcome record of the scene and is slow on a long scene.
 """
 
 from __future__ import annotations
@@ -45,6 +48,7 @@ from coperceive.evaluation.evaluate import (
     scene_output_dir,
 )
 from coperceive.evaluation.failure_groups import Measures, scene_measures
+from coperceive.evaluation.outcomes import OUTCOMES_FILE
 from coperceive.evaluation.predictions import (
     BOXES_FILE,
     RUN_FILE,
@@ -64,6 +68,13 @@ CACHE_LIMIT = 8
 
 MEASURE_CACHE_LIMIT = 256
 """How many scenes' pose and timing measures stay in memory; the oldest goes first."""
+
+COMPARISON_CACHE_LIMIT = 4
+"""How many box comparisons stay in memory; the oldest goes first. A document holds every
+box of a scene, so the limit is small."""
+
+COMPARISON_FILES = (RUN_FILE, METRICS_FILE, OUTCOMES_FILE, MATCHES_FILE)
+"""The files of each run a box comparison is built from (``run.json`` at the run's top)."""
 
 MEASURE_TABLES = ("manifest.json", "poses.parquet", "annotations.parquet", "objects.parquet")
 """The files of a scene that its pose disagreement and timing gap are measured on."""
@@ -89,6 +100,8 @@ class _CacheEntry:
 _cache: dict[tuple[str, str, int], _CacheEntry] = {}
 _measures: dict[Path, tuple[tuple[int, ...], Measures]] = {}
 _measures_lock = threading.Lock()
+_comparisons: dict[tuple[Path, str, str, str], tuple[tuple[object, ...], dict[str, object]]] = {}
+_comparisons_lock = threading.Lock()
 
 
 # --- bodies -----------------------------------------------------------------------
@@ -166,10 +179,29 @@ def box_comparison(root: Path, scene_id: str, run_id: str, compare: str) -> dict
     Both ids pass the name rule and both runs must have evaluated the scene (400 and 404,
     as for the frame rows) before the document is built from their stored outcomes. Two
     runs ``eval compare`` would refuse are refused with its sentence, as a 400.
+
+    The document is kept (at most :data:`COMPARISON_CACHE_LIMIT` of them) and served again
+    while every file its build reads is unchanged: both runs' ``run.json``, the scene's
+    ``metrics.json``, ``outcomes.json`` and ``matches.parquet``, and which of each run's
+    scene folders hold a ``metrics.json`` (the count of a run that stopped early). Every
+    request checks the ids and resolves those files under the run's folder first, so a
+    link that leaves it is refused as it is without the cache. The caller must not change
+    the returned document.
     """
-    _evaluated_dir(root, run_id, scene_id)
-    _evaluated_dir(root, compare, scene_id)
-    return build_box_comparison(root, scene_id, run_id, compare)
+    directories = (_evaluated_dir(root, run_id, scene_id), _evaluated_dir(root, compare, scene_id))
+    stamp = tuple(item for directory in directories for item in _comparison_stamp(directory))
+    key = (root.resolve(), scene_id, run_id, compare)
+    with _comparisons_lock:
+        held = _comparisons.get(key)
+    if held is not None and held[0] == stamp:
+        return held[1]
+    document = build_box_comparison(root, scene_id, run_id, compare)
+    with _comparisons_lock:
+        _comparisons.pop(key, None)
+        while len(_comparisons) >= COMPARISON_CACHE_LIMIT:
+            del _comparisons[next(iter(_comparisons))]
+        _comparisons[key] = (stamp, document)
+    return document
 
 
 def run_failures(scenes_root: Path, root: Path, request: FailuresRequest) -> dict[str, object]:
@@ -219,10 +251,19 @@ def cached_measures(scene_dir: Path) -> Measures:
 
 
 def clear_cache() -> None:
-    """Forget every cached match table and scene measure (tests, a server that changes root)."""
+    """Forget every cached match table, scene measure and box comparison (tests, a server
+    that changes root)."""
     _cache.clear()
     with _measures_lock:
         _measures.clear()
+    with _comparisons_lock:
+        _comparisons.clear()
+
+
+def comparison_keys() -> tuple[tuple[Path, str, str, str], ...]:
+    """The ``(predictions root, scene_id, run a, run b)`` box comparisons cached, oldest first."""
+    with _comparisons_lock:
+        return tuple(_comparisons)
 
 
 def cache_keys() -> tuple[tuple[str, str, int], ...]:
@@ -315,6 +356,25 @@ def _left_out(root: Path, request: FailuresRequest) -> str | None:
         return None
     other = read_run_meta(root, request.against).provenance or {}
     return dropped_agent(other.get("perturbation"))
+
+
+def _comparison_stamp(directory: Path) -> tuple[object, ...]:
+    """Modification time and size (``None`` when absent) of each of :data:`COMPARISON_FILES`
+    of one run's evaluated scene, each resolved under its folder, then the names of the
+    run's scene folders that hold a ``metrics.json``."""
+    stamp: list[object] = []
+    for name in COMPARISON_FILES:
+        folder = directory.parent if name == RUN_FILE else directory
+        try:
+            info = scene_file(folder, name).stat()
+        except FileNotFoundError:
+            stamp.append(None)
+            continue
+        stamp.append((info.st_mtime_ns, info.st_size))
+    run_dir = directory.parent
+    evaluated = (item.name for item in run_dir.iterdir() if (item / METRICS_FILE).is_file())
+    stamp.append(tuple(sorted(evaluated)))
+    return tuple(stamp)
 
 
 def _tables_stamp(scene_dir: Path) -> tuple[int, ...]:

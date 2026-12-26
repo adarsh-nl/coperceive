@@ -6,6 +6,151 @@
     "version": "0.0.0"
   },
   "paths": {
+    "/api/live/status": {
+      "get": {
+        "summary": "Live Status",
+        "description": "The session's configuration, each topic's state and counts, and the buffer.",
+        "operationId": "live_status_api_live_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/items": {
+      "get": {
+        "summary": "Live Items",
+        "description": "The converted items numbered above ``after``, oldest first, at most ``limit``.",
+        "operationId": "live_items_api_live_items_get",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "After"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveItems"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/items/{seq}/points": {
+      "get": {
+        "summary": "Live Points",
+        "description": "A sweep as the scene format stores one: little-endian float32 ``x y z intensity``\nper point, in the sensor's frame (``body_from_sensor`` in the status).",
+        "operationId": "live_points_api_live_items__seq__points_get",
+        "parameters": [
+          {
+            "name": "seq",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Seq"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/items/{seq}/image": {
+      "get": {
+        "summary": "Live Image",
+        "description": "A camera image as the PNG file ``ros2 convert`` would write for it.",
+        "operationId": "live_image_api_live_items__seq__image_get",
+        "parameters": [
+          {
+            "name": "seq",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Seq"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "image/png": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "summary": "Health",
@@ -5648,6 +5793,511 @@
           "name"
         ],
         "title": "JobRequest"
+      },
+      "LiveAgent": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          },
+          "fixed_pose": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LivePose"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id",
+          "type",
+          "fixed_pose"
+        ],
+        "title": "LiveAgent"
+      },
+      "LiveBufferState": {
+        "properties": {
+          "held_items": {
+            "type": "integer",
+            "title": "Held Items"
+          },
+          "held_bytes": {
+            "type": "integer",
+            "title": "Held Bytes"
+          },
+          "latest_seq": {
+            "type": "integer",
+            "title": "Latest Seq"
+          },
+          "oldest_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldest Seq"
+          },
+          "poses_per_topic": {
+            "type": "integer",
+            "title": "Poses Per Topic"
+          },
+          "sweeps_per_topic": {
+            "type": "integer",
+            "title": "Sweeps Per Topic"
+          },
+          "images_per_topic": {
+            "type": "integer",
+            "title": "Images Per Topic"
+          },
+          "max_bytes": {
+            "type": "integer",
+            "title": "Max Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "held_items",
+          "held_bytes",
+          "latest_seq",
+          "oldest_seq",
+          "poses_per_topic",
+          "sweeps_per_topic",
+          "images_per_topic",
+          "max_bytes"
+        ],
+        "title": "LiveBufferState"
+      },
+      "LiveItemOut": {
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "title": "Seq"
+          },
+          "topic": {
+            "type": "string",
+            "title": "Topic"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "sensor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sensor Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "pose",
+              "points",
+              "image"
+            ],
+            "title": "Kind"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "receive_ns": {
+            "type": "integer",
+            "title": "Receive Ns"
+          },
+          "pose": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LivePose"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "points": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Points"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height"
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "seq",
+          "topic",
+          "agent_id",
+          "sensor_id",
+          "kind",
+          "time_us",
+          "receive_ns",
+          "pose",
+          "points",
+          "width",
+          "height",
+          "bytes"
+        ],
+        "title": "LiveItemOut",
+        "description": "One converted message. A sweep's points and an image's PNG are fetched by ``seq``."
+      },
+      "LiveItems": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LiveItemOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "latest_seq": {
+            "type": "integer",
+            "title": "Latest Seq"
+          },
+          "oldest_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldest Seq"
+          },
+          "missed": {
+            "type": "integer",
+            "title": "Missed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "latest_seq",
+          "oldest_seq",
+          "missed"
+        ],
+        "title": "LiveItems",
+        "description": "Items above ``after``, oldest first; ``missed`` of those left the buffer unread."
+      },
+      "LivePose": {
+        "properties": {
+          "qw": {
+            "type": "number",
+            "title": "Qw"
+          },
+          "qx": {
+            "type": "number",
+            "title": "Qx"
+          },
+          "qy": {
+            "type": "number",
+            "title": "Qy"
+          },
+          "qz": {
+            "type": "number",
+            "title": "Qz"
+          },
+          "tx": {
+            "type": "number",
+            "title": "Tx"
+          },
+          "ty": {
+            "type": "number",
+            "title": "Ty"
+          },
+          "tz": {
+            "type": "number",
+            "title": "Tz"
+          }
+        },
+        "type": "object",
+        "required": [
+          "qw",
+          "qx",
+          "qy",
+          "qz",
+          "tx",
+          "ty",
+          "tz"
+        ],
+        "title": "LivePose",
+        "description": "A rigid transform as the scene format stores it: unit quaternion, metres."
+      },
+      "LiveSensor": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "sensor_id": {
+            "type": "string",
+            "title": "Sensor Id"
+          },
+          "modality": {
+            "type": "string",
+            "enum": [
+              "lidar",
+              "camera"
+            ],
+            "title": "Modality"
+          },
+          "body_from_sensor": {
+            "$ref": "#/components/schemas/LivePose"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id",
+          "sensor_id",
+          "modality",
+          "body_from_sensor"
+        ],
+        "title": "LiveSensor"
+      },
+      "LiveStatus": {
+        "properties": {
+          "world_frame": {
+            "type": "string",
+            "title": "World Frame"
+          },
+          "stamp": {
+            "type": "string",
+            "enum": [
+              "header",
+              "header_or_receive",
+              "receive"
+            ],
+            "title": "Stamp"
+          },
+          "time_frames_topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Frames Topic"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "starting",
+              "running",
+              "stopped"
+            ],
+            "title": "Provider"
+          },
+          "provider_problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Problem"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/LiveAgent"
+            },
+            "type": "array",
+            "title": "Agents"
+          },
+          "sensors": {
+            "items": {
+              "$ref": "#/components/schemas/LiveSensor"
+            },
+            "type": "array",
+            "title": "Sensors"
+          },
+          "topics": {
+            "items": {
+              "$ref": "#/components/schemas/LiveTopicState"
+            },
+            "type": "array",
+            "title": "Topics"
+          },
+          "buffer": {
+            "$ref": "#/components/schemas/LiveBufferState"
+          }
+        },
+        "type": "object",
+        "required": [
+          "world_frame",
+          "stamp",
+          "time_frames_topic",
+          "provider",
+          "provider_problem",
+          "agents",
+          "sensors",
+          "topics",
+          "buffer"
+        ],
+        "title": "LiveStatus"
+      },
+      "LiveTopicState": {
+        "properties": {
+          "topic": {
+            "type": "string",
+            "title": "Topic"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "pose",
+              "point cloud",
+              "camera"
+            ],
+            "title": "Role"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "sensor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sensor Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "subscribed",
+              "refused"
+            ],
+            "title": "State"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Type"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          },
+          "read": {
+            "type": "integer",
+            "title": "Read"
+          },
+          "converted": {
+            "type": "integer",
+            "title": "Converted"
+          },
+          "skipped": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Skipped"
+          },
+          "notes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Notes"
+          },
+          "frame_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Frame Ids"
+          },
+          "evicted": {
+            "type": "integer",
+            "title": "Evicted"
+          }
+        },
+        "type": "object",
+        "required": [
+          "topic",
+          "role",
+          "agent_id",
+          "sensor_id",
+          "state",
+          "type",
+          "problem",
+          "read",
+          "converted",
+          "skipped",
+          "notes",
+          "frame_ids",
+          "evicted"
+        ],
+        "title": "LiveTopicState",
+        "description": "One configured topic: waiting for a publisher, subscribed, or refused (``problem``)."
       },
       "OverlayRequest": {
         "properties": {

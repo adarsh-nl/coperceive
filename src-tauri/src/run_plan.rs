@@ -102,6 +102,44 @@ pub struct BuiltinModel {
     /// not carry it (older coperceive): the raw root stays required.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_inputs: Option<bool>,
+    /// The listing's `zoo` block: what the model is, for the experiment builder's model
+    /// list (statements, not checks). None for a model without one, from an older listing,
+    /// or with a block this app cannot read, so that such a block never stops the list.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "zoo_or_none"
+    )]
+    pub zoo: Option<ZooFacts>,
+}
+
+/// A `zoo` block as [`ZooFacts`], or None when it is not one (a key of another type, a
+/// value that is not an object): the rest of the model list is still read.
+fn zoo_or_none<'de, D>(deserializer: D) -> Result<Option<ZooFacts>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let block = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(block.and_then(|block| ZooFacts::deserialize(block).ok()))
+}
+
+/// The facts of a model's `zoo` block in `coperceive model list --json` that the
+/// experiment builder lists models by; the block's other keys are not read here. A key
+/// that is missing reads as empty; a block without a dataset or a title is not offered by
+/// the builder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ZooFacts {
+    #[serde(default)]
+    pub title: String,
+    /// The built-in dataset adapter the checkpoint was trained on, as scenes are indexed.
+    #[serde(default)]
+    pub dataset: String,
+    #[serde(default)]
+    pub fusion: String,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub modalities: Vec<String>,
 }
 
 /// What a built-in model's manifest asks of the job, recorded in the plan from the
@@ -5284,6 +5322,63 @@ mod tests {
         assert_eq!(listed.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["griffin"]);
         assert!(!root.join("pwned").exists(), "a word of the command ran as a command");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The experiment builder lists models by their `zoo` block, which the app reads from
+    /// the cluster's listing: the CLI's real listing of the OpenCOOD plugin (the plan parity
+    /// fixture) carries it, a model without one has none, and a block with keys missing,
+    /// unknown keys or values of another type never stops the listing from being read.
+    #[test]
+    fn the_model_list_carries_each_models_zoo_facts() {
+        let listing = include_str!("../../tests/fixtures/plan_parity/model_list_no_raw.json");
+        let runner = FakeRunner::default();
+        let runner = runner.with("coperceive-check:model-list", listing);
+        let plugins = read_builtin_plugins(&runner, &entry().profile).expect("the listing");
+        let cobevt = &plugins[0].models["cobevt-lidar-v2xset"];
+        assert_eq!(
+            cobevt.zoo,
+            Some(ZooFacts {
+                title: "CoBEVT LiDAR (V2XSet)".to_string(),
+                dataset: "v2xset".to_string(),
+                fusion: "intermediate".to_string(),
+                method: "point_pillar_cobevt".to_string(),
+                modalities: vec!["lidar".to_string()],
+            })
+        );
+        let listed = &plugins[0].models;
+        assert!(
+            listed.values().all(|model| model.zoo.is_some()),
+            "every OpenCOOD entry has a zoo block"
+        );
+
+        let odd = r#"{"format": "coperceive-model-list", "format_version": 1, "plugins": [
+            {"name": "p", "source": "entry-point", "location": "x", "manifest": "/m.yaml",
+             "error": null, "modules": [], "models": {
+               "plain": {"gpu": false, "options": []},
+               "partial": {"gpu": true, "options": [], "zoo": {"title": "T", "later": 1}},
+               "typed": {"gpu": true, "options": [],
+                         "zoo": {"title": null, "dataset": "v2xset", "modalities": "lidar"}},
+               "text": {"gpu": true, "options": [], "zoo": "v2xset"}}}]}"#;
+        let runner = FakeRunner::default();
+        let runner = runner.with("coperceive-check:model-list", odd);
+        let plugins = read_builtin_plugins(&runner, &entry().profile).expect("still read");
+        let models = &plugins[0].models;
+        assert_eq!(models["plain"].zoo, None);
+        assert_eq!(models["typed"].zoo, None, "a block of other types is none");
+        assert_eq!(
+            models["text"].zoo, None,
+            "a block that is not an object is none"
+        );
+        let partial = models["partial"].zoo.as_ref().expect("a block");
+        assert_eq!(
+            (partial.title.as_str(), partial.dataset.as_str()),
+            ("T", "")
+        );
+        let written = serde_json::to_value(&models["plain"]).expect("serialise");
+        assert!(
+            written.get("zoo").is_none(),
+            "no zoo key where the listing had none"
+        );
     }
 
     #[test]
