@@ -6,8 +6,9 @@
 //! record from it, so the app's job is the command line's job byte for byte. The app never
 //! writes a cell's run id (coperceive's digest) or its fault spec text (one producer).
 //! [`write_array`] runs the command without `--submit` (files only) and [`submit_array`]
-//! with it; each runs only the command the user confirmed. The app does not read the
-//! tasks' states: the Sweeps page names `coperceive robustness status` for that.
+//! with it; each runs only the command the user confirmed. The tasks' states are read by
+//! the job watcher (`crate::job_watch::watch_array_tasks`), as `coperceive robustness
+//! status` reads them; [`cell_paths`] says where a finished cell's run is, for the viewer.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -241,6 +242,48 @@ pub fn sweep_out(profile: &ServerProfile, run_id: &str) -> Result<String, String
     let out = format!("{}/{SWEEPS_FOLDER}/{run_id}", root.trim_end_matches('/'));
     profile.validate_output_dir(&out)?;
     Ok(out)
+}
+
+/// Where one cell of a sweep is, for the viewer: its run folder's parent (the sweep's
+/// `--out`, where each cell's run comes home), the prepared scenes and the raw data folder
+/// the sweep ran on (empty for none), each checked as the viewer's stream checks a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CellPaths {
+    pub store: String,
+    pub scenes: String,
+    pub raw_root: String,
+}
+
+/// The paths of the cell `cell_run_id` of the sweep `request`: the cell must be one of this
+/// sweep's (`<sweep run id>-<10 hex>`, the digest coperceive gives each cell); any other
+/// name is refused before anything runs. Reads nothing on the cluster.
+pub fn cell_paths(
+    profile: &ServerProfile,
+    request: &SweepArrayRequest,
+    cell_run_id: &str,
+) -> Result<CellPaths, String> {
+    let store = sweep_out(profile, &request.run_id)?;
+    let own = cell_run_id
+        .strip_prefix(&format!("{}-", request.run_id))
+        .is_some_and(|digest| pattern(r"^[0-9a-f]{10}$").is_match(digest));
+    if !own || !crate::run_predictions::is_sweep_cell(cell_run_id) {
+        return Err(format!(
+            "{cell_run_id:?} is not a cell of sweep {}. Refresh the sweep's task states and \
+             open the cell from its matrix again.",
+            request.run_id
+        ));
+    }
+    let check = crate::run_predictions::check_stream_root;
+    let scenes = check(profile, request.scenes.trim(), "scenes")?;
+    let raw_root = match request.raw_root.trim() {
+        "" => String::new(),
+        raw => check(profile, raw, "raw root")?,
+    };
+    Ok(CellPaths {
+        store,
+        scenes,
+        raw_root,
+    })
 }
 
 fn check_run_id(run_id: &str) -> Result<(), String> {
@@ -738,6 +781,48 @@ mod tests {
             .unwrap_or_else(|| panic!("no case {name}"))
             .clone();
         serde_json::from_value(case["request"].clone()).expect("the case's request")
+    }
+
+    #[test]
+    fn a_cell_opens_only_from_its_own_sweep_with_checked_paths() {
+        let profile = profile();
+        let mut request = request("two_axes_one_seed");
+        let paths = cell_paths(&profile, &request, "sweep-1790000000-0a1b2c3d4e").expect("a cell");
+        assert_eq!(
+            paths,
+            CellPaths {
+                store: "/data/results/sweeps/sweep-1790000000".to_string(),
+                scenes: "/data/scenes/prepared".to_string(),
+                raw_root: String::new(),
+            }
+        );
+        for name in [
+            "sweep-1790000001-0a1b2c3d4e",
+            "sweep-1790000000",
+            "sweep-1790000000-0A1B2C3D4E",
+            "sweep-1790000000-0a1b2c3d4e/x",
+            "plan-1790000000-0a1b2c3d4e",
+            "sweep-17900000000-a1b2c3d4e",
+        ] {
+            let error = cell_paths(&profile, &request, name).unwrap_err();
+            assert!(
+                error.contains("is not a cell of sweep sweep-1790000000"),
+                "{name}: {error}"
+            );
+        }
+        request.raw_root = "/data/raw/v2x".to_string();
+        let cell = "sweep-1790000000-0a1b2c3d4e";
+        assert_eq!(
+            cell_paths(&profile, &request, cell).unwrap().raw_root,
+            "/data/raw/v2x"
+        );
+        request.scenes = "/home/other/scenes".to_string();
+        assert!(cell_paths(&profile, &request, cell)
+            .unwrap_err()
+            .contains("outside"));
+        request.scenes = "/data/scenes/prepared".to_string();
+        request.run_id = "../sweep-1".to_string();
+        assert!(cell_paths(&profile, &request, "../sweep-1-0a1b2c3d4e").is_err());
     }
 
     const TASK_MAP: &str = "coperceive-array-tasks 1\n\

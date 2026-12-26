@@ -991,8 +991,14 @@ def test_a_planned_job_passes_feature_capture_to_its_run_line(
     # A budget without the option is refused when the job is planned, as model run does.
     with pytest.raises(SlurmError, match="--capture-max-bytes needs --capture-features"):
         _planned(roots, tmp_path, "--capture-max-bytes", "100")
-    # An experiment has no capture field, and experiment plan has no such option.
-    with pytest.raises(SystemExit) as stopped:
-        main(["experiment", "plan", "experiment.json", "--capture-features"])
-    assert stopped.value.code == 2
-    assert "unrecognized arguments: --capture-features" in capsys.readouterr().err
+    # An experiment has no capture field, and neither experiment plan nor the two commands
+    # that write a job array (an experiment grid, a robustness sweep) has such an option.
+    for command in (
+        ["experiment", "plan", "experiment.json"],
+        ["experiment", "grid", "grid.json"],
+        ["robustness", "sweep", "sweep.json", "--scenes", "scenes", "--out", "runs"],
+    ):
+        with pytest.raises(SystemExit) as stopped:
+            main([*command, "--capture-features"])
+        assert stopped.value.code == 2
+        assert "unrecognized arguments: --capture-features" in capsys.readouterr().err

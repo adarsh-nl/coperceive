@@ -9,9 +9,10 @@ from typing import cast
 
 import pytest
 from coperceive.cli import main
-from coperceive.evaluation.failures import FailureWeights, mine_failures
+from coperceive.evaluation.failures import FailureWeights, declares_latency, mine_failures
 from coperceive.evaluation.outcomes import OutcomeRecord
 from coperceive.evaluation.schemautil import validate_schema
+from coperceive.robustness.spec import AgentFaults, PerturbationSpec
 
 from tests.test_eval_compare import SCENE, evaluate_run, prepare_breakdown_scene
 
@@ -284,3 +285,40 @@ def test_custom_weights_change_the_pedestrian_term(tmp_path: Path) -> None:
     frames = _as_list(document["frames"])
     first = _as_dict(frames[0])
     assert first["badness"] == 8.0
+
+
+def _delayed(faults: AgentFaults) -> dict[str, object]:
+    """A recorded version 2 spec with one agent block."""
+    return PerturbationSpec(seed=1, agents=(("car-2", faults),)).to_json()
+
+
+def test_a_per_agent_time_offset_delays_an_agent_and_a_pose_offset_does_not() -> None:
+    assert declares_latency(_delayed(AgentFaults(time_offset_ms=100.0)))
+    assert declares_latency({**_delayed(AgentFaults(pose_offset_x=1.0)), "latency_ms": 50.0})
+    assert not declares_latency(_delayed(AgentFaults(pose_offset_x=1.0)))
+    # Hand-written objects: a zero, a flag or another shape is no delay.
+    for agents in ({"car": {"time_offset_ms": 0}}, {"car": {"time_offset_ms": True}}, ["car"]):
+        assert not declares_latency({"seed": 0, "agents": agents})
+
+
+def test_failures_cli_takes_a_run_delayed_by_a_per_agent_time_offset(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = prepare_breakdown_scene(tmp_path)
+    evaluate_run(root, "det-a")
+    evaluate_run(root, "det-b")
+    recorded = root / "predictions" / "det-a" / "perturbation.json"
+    recorded.write_text(json.dumps(_delayed(AgentFaults(pose_offset_x=1.0))) + "\n", "utf-8")
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as caught:
+        main(["eval", "failures", "det-b", "--root", str(root), "--latency-run", "det-a"])
+    assert caught.value.code == 1
+    assert "a time_offset_ms of an agent" in capsys.readouterr().err
+
+    recorded.write_text(json.dumps(_delayed(AgentFaults(time_offset_ms=100.0))) + "\n", "utf-8")
+    argv = ["eval", "failures", "det-b", "--root", str(root), "--latency-run", "det-a"]
+    main([*argv, "--json", "-"])
+    body = json.loads(capsys.readouterr().out)
+    assert body["latency_compared"] is True
+    tags = [tag for item in _as_list(body["frames"]) for tag in _as_list(_as_dict(item)["tags"])]
+    assert "latency_sensitive" in tags

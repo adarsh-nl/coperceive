@@ -665,7 +665,8 @@ coperceive model run opencood \
   because features come only from a model that runs. With `--slurm` the job's run line
   gets `--capture-features` (and `--capture-max-bytes` when given), and the run folder comes
   home with its `features` folders. The desktop app writes the same job: **New evaluation →
-  Save feature maps**, with an optional budget in MiB.
+  Save feature maps**, with an optional budget in MiB. An experiment, an experiment grid and
+  a robustness sweep have no capture option, so their jobs and job arrays save no maps.
 - **Seeing them.** In the desktop app, with **Settings → Viewer → Feature maps (preview)** on, the viewer's
   [Feature maps](../viewer.md#feature-maps) block draws a frame's map under the scene and
   marks on the timeline where maps exist and why they stop.

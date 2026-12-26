@@ -30,9 +30,20 @@ use crate::ssh::{shell_quote, SshTarget};
 
 /// The files of a run the viewer reads (`coperceive/evaluation/predictions.py`
 /// `RUN_FILE`/`BOXES_FILE`, `coperceive/evaluation/evaluate.py` `METRICS_FILE`/
-/// `MATCHES_FILE`). Nothing else under the run directory is copied.
+/// `MATCHES_FILE`, `coperceive/evaluation/outcomes.py` `OUTCOMES_FILE`). The failure
+/// groups of the viewer's Failures section (`coperceive eval failures --from-scores`)
+/// take each object's distance from `outcomes.json` and the run's fault from `run.json`
+/// or, when that has none, the run's `perturbation.json`; without them the groups would
+/// differ from the command's on the cluster. Nothing else under the run directory is
+/// copied; the feature maps of a run made with `--capture-features` stay on the cluster.
 pub const RUN_FILE: &str = "run.json";
-pub const SCENE_FILES: [&str; 3] = ["boxes.parquet", "metrics.json", "matches.parquet"];
+pub const RUN_FILES: [&str; 2] = [RUN_FILE, "perturbation.json"];
+pub const SCENE_FILES: [&str; 4] = [
+    "boxes.parquet",
+    "metrics.json",
+    "matches.parquet",
+    "outcomes.json",
+];
 
 /// The largest copy Open predictions makes (512 MiB); a larger run is refused, not
 /// truncated.
@@ -50,7 +61,7 @@ const COPY_SCRIPT: &str = "# coperceive-predictions-copy
 cd -- \"$1\" 2>/dev/null || { echo \"no prediction store at $1\" >&2; exit 3; }
 [ -d \"$2\" ] || { echo \"no run directory $2 in $1\" >&2; exit 3; }
 [ -f \"$2/run.json\" ] || { echo \"no run.json in $1/$2\" >&2; exit 4; }
-for f in \"$2/run.json\" \"$2\"/*/boxes.parquet \"$2\"/*/metrics.json \"$2\"/*/matches.parquet; do
+for f in \"$2/run.json\" \"$2/perturbation.json\" \"$2\"/*/boxes.parquet \"$2\"/*/metrics.json \"$2\"/*/matches.parquet \"$2\"/*/outcomes.json; do
   [ -f \"$f\" ] || continue
   n=$(wc -c < \"$f\" | tr -d ' ')
   printf 'F %s %s\\n' \"$n\" \"$f\"
@@ -286,8 +297,8 @@ pub struct CopiedFile {
     pub bytes: Vec<u8>,
 }
 
-/// Reads the copy script's output for `run_id`. Every path must be the run's
-/// `run.json` or `<scene>/<one of SCENE_FILES>`; the stream must end with `END`.
+/// Reads the copy script's output for `run_id`. Every path must be one of the run's
+/// `RUN_FILES` or `<scene>/<one of SCENE_FILES>`; the stream must end with `END`.
 pub fn parse_copy(data: &[u8], run_id: &str) -> Result<Vec<CopiedFile>, String> {
     let broken = |why: &str| format!("The predictions copy was cut short or changed while it ran ({why}); try again.");
     let mut files = Vec::new();
@@ -315,7 +326,7 @@ pub fn parse_copy(data: &[u8], run_id: &str) -> Result<Vec<CopiedFile>, String> 
             .ok_or_else(|| format!("The cluster sent a file outside run {run_id}: {path:?}."))?;
         let parts: Vec<&str> = relative.split('/').collect();
         let allowed = match parts.as_slice() {
-            [name] => *name == RUN_FILE,
+            [name] => RUN_FILES.contains(name),
             [scene, name] => valid_scene_dir(scene) && SCENE_FILES.contains(name),
             _ => false,
         };
@@ -346,10 +357,36 @@ pub fn copied_scenes(files: &[CopiedFile]) -> Vec<String> {
     scenes
 }
 
+/// Whether `run_id` is a cell of a sweep the app wrote: `sweep-<digits>-<10 hex>`, the
+/// sweep's run id (see `crate::sweep_array`) and the digest coperceive gives each cell.
+pub fn is_sweep_cell(run_id: &str) -> bool {
+    let Some((sweep, digest)) = run_id
+        .strip_prefix("sweep-")
+        .and_then(|rest| rest.split_once('-'))
+    else {
+        return false;
+    };
+    (1..=20).contains(&sweep.len())
+        && sweep.bytes().all(|byte| byte.is_ascii_digit())
+        && digest.len() == 10
+        && digest
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A run folder the viewer may copy: a saved plan's id or a cell of a sweep the app wrote.
+/// Any other name is refused with the plan id's message, before anything runs.
+fn validate_run_folder(run_id: &str) -> Result<(), String> {
+    if is_sweep_cell(run_id) {
+        return Ok(());
+    }
+    crate::run_plan::validate_plan_id(run_id)
+}
+
 /// Replaces `<local_root>/<run_id>` with the copied files, through a staging folder
 /// renamed into place, so the viewer never sees half a run.
 pub fn write_run(local_root: &Path, run_id: &str, files: &[CopiedFile]) -> Result<PathBuf, String> {
-    crate::run_plan::validate_plan_id(run_id)?;
+    validate_run_folder(run_id)?;
     std::fs::create_dir_all(local_root)
         .map_err(|error| format!("Could not create the local predictions folder: {error}"))?;
     let staging = local_root.join(format!(".{run_id}.partial"));
@@ -372,6 +409,27 @@ pub fn write_run(local_root: &Path, run_id: &str, files: &[CopiedFile]) -> Resul
     Ok(destination)
 }
 
+/// Scenes of the copied run that are scored (`<scene>/metrics.json`, written by
+/// `coperceive eval run`), sorted. The viewer's Failures section reads a run's failure
+/// groups only from scored scenes.
+pub fn scored_scenes(files: &[CopiedFile]) -> Vec<String> {
+    let mut scenes: Vec<String> = files
+        .iter()
+        .filter_map(|file| file.path.strip_suffix("/metrics.json"))
+        .map(str::to_string)
+        .collect();
+    scenes.sort();
+    scenes.dedup();
+    scenes
+}
+
+/// What [`copy_run_scored`] copied: the scenes with predictions and the scored scenes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopiedRun {
+    pub scenes: Vec<String>,
+    pub scored: Vec<String>,
+}
+
 /// Copies `<store>/<run_id>` from the cluster into `<local_root>/<run_id>` and returns
 /// the run's scenes. A missing run directory or `run.json` is a plain error naming
 /// the path.
@@ -381,7 +439,18 @@ pub fn copy_run(
     run_id: &str,
     local_root: &Path,
 ) -> Result<Vec<String>, String> {
-    crate::run_plan::validate_plan_id(run_id)?;
+    copy_run_scored(runner, store, run_id, local_root).map(|copied| copied.scenes)
+}
+
+/// [`copy_run`], also saying which copied scenes are scored, so the page can say when a
+/// run has no failure groups to show yet.
+pub fn copy_run_scored(
+    runner: &dyn BulkRunner,
+    store: &str,
+    run_id: &str,
+    local_root: &Path,
+) -> Result<CopiedRun, String> {
+    validate_run_folder(run_id)?;
     let output = runner.run_bytes(&copy_command(store, run_id), COPY_TIMEOUT, COPY_LIMIT_BYTES)?;
     let at = format!("{}/{run_id}", store.trim_end_matches('/'));
     match output.code {
@@ -407,9 +476,12 @@ pub fn copy_run(
         }
     }
     let files = parse_copy(&output.stdout, run_id)?;
-    let scenes = copied_scenes(&files);
+    let copied = CopiedRun {
+        scenes: copied_scenes(&files),
+        scored: scored_scenes(&files),
+    };
     write_run(local_root, run_id, &files)?;
-    Ok(scenes)
+    Ok(copied)
 }
 
 #[cfg(test)]
@@ -516,6 +588,91 @@ mod tests {
     }
 
     #[test]
+    fn a_sweep_cell_is_copied_like_a_plan_and_other_names_are_refused() {
+        let cell = "sweep-1790000000-0a1b2c3d4e";
+        assert!(is_sweep_cell(cell));
+        let reply = |stdout: Vec<u8>| BulkOutput {
+            code: Some(0),
+            stdout,
+            stderr: String::new(),
+        };
+        let refused = FakeBulk {
+            reply: reply(stream(&[])),
+            seen: RefCell::default(),
+        };
+        let root = scratch("sweep-cell");
+        for name in [
+            "sweep-1790000000-0A1B2C3D4E",
+            "sweep-1790000000-0a1b2c3d4",
+            "sweep--0a1b2c3d4e",
+            "sweep-1/../x-0a1b2c3d4e",
+            "sweep-1790000000-0a1b2c3d4e-x",
+            "../sweep-1-0a1b2c3d4e",
+            "sweep-1-0a1b2c3d4e/../plan-1-a",
+            "other-sweep-0a1b2c3d4e",
+            "sweep-1790000000",
+        ] {
+            assert!(!is_sweep_cell(name), "{name}");
+            assert!(validate_run_folder(name).is_err(), "{name}");
+            let copied = copy_run(&refused, "/data/results/sweeps/sweep-1", name, &root);
+            assert!(copied.is_err(), "{name}");
+        }
+        assert!(
+            refused.seen.borrow().is_empty(),
+            "a refused name runs nothing"
+        );
+        assert!(!root.exists(), "a refused name writes nothing");
+        let body = stream(&[
+            (&format!("{cell}/run.json"), b"{}"),
+            (&format!("{cell}/coop/boxes.parquet"), b"PAR1"),
+        ]);
+        let runner = FakeBulk {
+            reply: reply(body),
+            seen: RefCell::default(),
+        };
+        let store = "/data/results/sweeps/sweep-1790000000";
+        let scenes = copy_run(&runner, store, cell, &root).unwrap();
+        assert_eq!(scenes, vec!["coop".to_string()]);
+        assert!(root.join(cell).join("run.json").is_file());
+        assert!(runner.seen.borrow()[0].ends_with(&format!(" sh {store} {cell}")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cell_copied_without_metrics_is_reported_as_not_scored() {
+        // An array task runs the model only; its cell is scored by a later run.
+        let cell = "sweep-1790000000-0a1b2c3d4e";
+        let store = "/data/results/sweeps/sweep-1790000000";
+        let root = scratch("sweep-scored");
+        let run = format!("{cell}/run.json");
+        let boxes = |scene: &str| format!("{cell}/{scene}/boxes.parquet");
+        let metrics = |scene: &str| format!("{cell}/{scene}/metrics.json");
+        let copy = |body: Vec<u8>| {
+            let runner = FakeBulk {
+                reply: BulkOutput {
+                    code: Some(0),
+                    stdout: body,
+                    stderr: String::new(),
+                },
+                seen: RefCell::default(),
+            };
+            copy_run_scored(&runner, store, cell, &root).unwrap()
+        };
+        let (coop, ego) = (boxes("coop"), boxes("ego"));
+        let body = stream(&[(&run, b"{}"), (&coop, b"PAR1"), (&ego, b"PAR1")]);
+        let unscored = copy(body);
+        assert_eq!(unscored.scenes, ["coop", "ego"]);
+        assert!(unscored.scored.is_empty());
+        let ego_metrics = metrics("ego");
+        let body = stream(&[(&run, b"{}"), (&ego, b"PAR1"), (&ego_metrics, b"{}")]);
+        let scored = copy(body);
+        assert_eq!(scored.scenes, ["ego"]);
+        assert_eq!(scored.scored, ["ego"]);
+        assert!(root.join(cell).join("ego").join("metrics.json").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_run_is_copied_byte_for_byte_and_replaces_an_earlier_copy() {
         // Binary bytes, including newlines and "END\n" inside a file, survive the framing.
         let parquet: &[u8] = b"PAR1\n\x00\xffEND\nF 3 x\n\x01";
@@ -609,6 +766,59 @@ mod tests {
         assert_eq!(run_bytes_local("sh", &script(), Duration::from_secs(20), COPY_LIMIT_BYTES).unwrap().code, Some(4));
         std::fs::remove_dir_all(&run).unwrap();
         assert_eq!(run_bytes_local("sh", &script(), Duration::from_secs(20), COPY_LIMIT_BYTES).unwrap().code, Some(3));
+        let _ = std::fs::remove_dir_all(&store);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_copy_brings_every_file_the_failure_groups_read() {
+        // A scored run as `eval run` leaves it: the per-object outcomes give the failure
+        // groups their distances, and the run's perturbation.json its fault.
+        let store = scratch("scored-script");
+        let run = store.join(RUN);
+        std::fs::create_dir_all(run.join("Town03-000")).unwrap();
+        std::fs::create_dir_all(run.join("perturbed/Town03-000")).unwrap();
+        std::fs::write(run.join("run.json"), b"{}").unwrap();
+        std::fs::write(run.join("perturbation.json"), b"{\"seed\": 0}").unwrap();
+        std::fs::write(run.join("environment.json"), b"{}").unwrap();
+        for name in SCENE_FILES {
+            std::fs::write(run.join("Town03-000").join(name), name.as_bytes()).unwrap();
+        }
+        std::fs::write(run.join("perturbed/Town03-000/frames.json"), b"{}").unwrap();
+        // Saved feature maps are not part of the copy (the viewer says so).
+        std::fs::create_dir_all(run.join("Town03-000/features")).unwrap();
+        std::fs::write(run.join("Town03-000/features/index.json"), b"{}").unwrap();
+        let args = vec![
+            "-c".to_string(),
+            COPY_SCRIPT.to_string(),
+            "sh".to_string(),
+            store.to_string_lossy().into_owned(),
+            RUN.to_string(),
+        ];
+        let output =
+            run_bytes_local("sh", &args, Duration::from_secs(20), COPY_LIMIT_BYTES).unwrap();
+        assert_eq!(output.code, Some(0), "{}", output.stderr);
+        let files = parse_copy(&output.stdout, RUN).unwrap();
+        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "run.json",
+                "perturbation.json",
+                "Town03-000/boxes.parquet",
+                "Town03-000/metrics.json",
+                "Town03-000/matches.parquet",
+                "Town03-000/outcomes.json",
+            ]
+        );
+        assert_eq!(files[5].bytes, b"outcomes.json");
+        // The script's list and the reader's list are one list.
+        for name in RUN_FILES {
+            assert!(COPY_SCRIPT.contains(&format!("\"$2/{name}\"")), "{name}");
+        }
+        for name in SCENE_FILES {
+            assert!(COPY_SCRIPT.contains(&format!("\"$2\"/*/{name}")), "{name}");
+        }
         let _ = std::fs::remove_dir_all(&store);
     }
 

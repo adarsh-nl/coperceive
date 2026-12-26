@@ -289,7 +289,10 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     failures.add_argument(
         "--latency-run",
         default=None,
-        help="A run whose perturbation delays other agents, for the latency-sensitive tag.",
+        help=(
+            "A run whose perturbation delays other agents (latency_frames, latency_ms, or a "
+            "named agent's time_offset_ms), for the latency-sensitive tag."
+        ),
     )
     failures.add_argument(
         "--from-scores",
@@ -878,8 +881,9 @@ def failures_document(
     if isinstance(request.latency_run, str):
         if not _declares_latency(predictions, request.latency_run):
             raise PredictionError(
-                f"run {request.latency_run!r} has no latency perturbation "
-                "(latency_frames or latency_ms in perturbation.json or provenance)"
+                f"run {request.latency_run!r} has no latency perturbation (latency_frames or "
+                "latency_ms, or a time_offset_ms of an agent, in perturbation.json or "
+                "provenance); name a run whose fault spec delays other agents"
             )
         _evaluated_rows(root, predictions, request.latency_run)
         latency, _latency_origin = load_run_records(

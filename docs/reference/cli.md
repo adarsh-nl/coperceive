@@ -660,8 +660,8 @@ options:
   --json [JSON]  Write failures.json to this path, or print it when the path is omitted.
   --weights WEIGHTS  JSON file of badness and tag weights.
   --latency-run LATENCY_RUN
-                        A run whose perturbation delays other agents, for the latency-sensitive
-                        tag.
+                        A run whose perturbation delays other agents (latency_frames, latency_ms,
+                        or a named agent's time_offset_ms), for the latency-sensitive tag.
   --from-scores  Read outcomes.json or matches only; do not reopen scenes, except the pose
                         and box tables for the --group-by causes pose_disagreement and timing_gap.
   --group-by CAUSES  Count every miss and false positive of the whole run, before the --top
@@ -1752,7 +1752,10 @@ usage: coperceive robustness sweep [-h] [--manifest MANIFEST] [--model MODEL] --
 positional arguments:
   definition            Sweep definition: a YAML or JSON file path, or the YAML itself when it is
                         not an existing file. Text that starts with { (after any leading white
-                        space) is always the definition itself.
+                        space) is always the definition itself. Axes are perturbation fields with
+                        value lists, plus an optional agents block that sweeps one field of a
+                        named agent's faults, for example agents: {'car-2': {pose_offset_x: [0,
+                        0.5]}}.
   plugin                Plugin name (entry point).
 
 options:
