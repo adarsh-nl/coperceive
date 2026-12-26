@@ -5675,6 +5675,7 @@ export default function Viewer({
             score={minScore}
             scoreDefault={scoreDefault}
             onScore={(value) => setAppearance((current) => ({ ...current, predictionScore: value }))}
+            token={effectiveToken}
           />
           {poster ? null : (
             <DisagreementPanel
