@@ -52,7 +52,7 @@ from coperceive.models.registry import (
     PluginInfo,
     RegistryError,
     list_plugins,
-    manifest_path,
+    read_plugin,
     resolve_manifest,
 )
 from coperceive.models.runner import PLUGIN_PYTHON_FLAG, check_plugin_python, plugin_interpreter
@@ -72,7 +72,6 @@ from coperceive.models.spec import (
     Manifest,
     ModelSpec,
     ModelSpecError,
-    load_manifest,
     select_model,
 )
 from coperceive.models.train import (
@@ -587,7 +586,7 @@ def list_command(args: argparse.Namespace) -> None:
     # Importing a plugin runs its code: whatever it prints (through Python or straight to
     # file descriptor 1) goes to stderr, so stdout holds only the listing.
     with _stdout_to_stderr():
-        plugins = [(row, _read_plugin(row)) for row in rows]
+        plugins = [(row, read_plugin(row)) for row in rows]
     if getattr(args, "json", False):
         payload = {
             "format": LIST_FORMAT,
@@ -627,29 +626,6 @@ def _model_lines(manifest: Manifest) -> list[str]:
         padded = [cell.ljust(widths[i]) for i, cell in enumerate(row[:-1])]
         lines.append("  " + "  ".join([*padded, row[-1]]))
     return lines
-
-
-def _read_plugin(row: PluginInfo) -> tuple[Path, Manifest] | str:
-    """The plugin's manifest file and manifest, or the reason they cannot be read. A
-    plugin with a reason is still listed, never dropped or guessed."""
-    try:
-        path = manifest_path(row.name)
-        manifest = load_manifest(path)
-        if manifest.name != row.name:
-            # resolve_manifest (what `model run <name>` uses) refuses this too.
-            raise RegistryError(
-                f"entry point {row.name!r} names a manifest called {manifest.name!r}"
-            )
-    except (Exception, SystemExit) as exc:  # noqa: BLE001 - one plugin's error is its own row
-        # A third-party plugin may raise anything while it is imported (a RuntimeError, a
-        # SyntaxError, or sys.exit()); that is reported as its error, never the end of the
-        # whole listing. KeyboardInterrupt is not caught: Ctrl-C still stops the listing.
-        if isinstance(exc, SystemExit):
-            code = exc.code
-            reason = code if isinstance(code, str) and code else f"SystemExit: {code!r}"
-            return f"{reason} (the plugin exited while it was imported)"
-        return str(exc) or type(exc).__name__
-    return path, manifest
 
 
 def _plugin_json(row: PluginInfo, found: tuple[Path, Manifest] | str) -> dict[str, object]:
