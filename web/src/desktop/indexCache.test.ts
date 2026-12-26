@@ -4,6 +4,7 @@ import assert from "node:assert";
 import {
   _resetIndexCache,
   _setMaxCacheBytesForTesting,
+  cachedIndexesOf,
   forgetCachedIndex,
   indexCacheBytes,
   indexCacheEntryCount,
@@ -261,4 +262,34 @@ test("an empty index with read errors is not remembered", () => {
   assert.strictEqual(shouldCacheIndex(index({ scene_count: 0, scenes: [], errors: ["bad"] })), false);
   assert.strictEqual(shouldCacheIndex(index({ scene_count: 0, scenes: [], errors: [] })), true);
   assert.strictEqual(shouldCacheIndex(index()), true);
+});
+
+test("a server's cached indexes are listed once per dataset and split, never another server's", () => {
+  useStorage();
+  assert.deepStrictEqual(cachedIndexesOf(AT[0]), []);
+  const train = index();
+  const test2 = index({ split: "test", cache: { relative_path: "coperceive-cache/opv2v/abc/test" } });
+  writeCachedIndex(...AT, train, 1_700_000_000);
+  writeCachedIndex(AT[0], AT[1], AT[2], "test", test2, 1_700_000_100);
+  writeCachedIndex("profile-2", AT[1], AT[2], AT[3], index(), 1_700_000_200);
+  const listed = cachedIndexesOf(AT[0]);
+  assert.deepStrictEqual(
+    listed.map((entry) => [entry.adapter, entry.raw_root, entry.split, entry.saved_unix]).sort(),
+    [
+      ["opv2v", "/datasets/opencood/opv2v", "test", 1_700_000_100],
+      ["opv2v", "/datasets/opencood/opv2v", "train", 1_700_000_000],
+    ],
+  );
+  // After a restart only storage has them: the same two, nothing doubled.
+  const kept = storedRaw();
+  _resetIndexCache();
+  (globalThis as unknown as { localStorage: MemoryStorage }).localStorage.setItem(
+    "coperceive-cluster-index-cache",
+    kept,
+  );
+  assert.strictEqual(cachedIndexesOf(AT[0]).length, 2);
+  // And with this session's copies too, still two.
+  readCachedIndex(...AT);
+  assert.strictEqual(cachedIndexesOf(AT[0]).length, 2);
+  assert.deepStrictEqual(cachedIndexesOf("profile-3"), []);
 });

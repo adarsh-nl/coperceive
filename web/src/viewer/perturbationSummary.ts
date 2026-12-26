@@ -62,7 +62,11 @@ function agentFaults(faults: Record<string, unknown>): string[] {
  * `seed=7; agent car-2: pose offset (x 0.5 m, yaw 10°), lidar dropout 50%`.
  */
 export function perturbationSummary(run: RunInfo | null | undefined): string {
-  const spec: unknown = run?.run.provenance?.perturbation;
+  return faultSpecSummary(run?.run.provenance?.perturbation);
+}
+
+/** The same line for a fault spec object itself (the experiment builder reads one from its text). */
+export function faultSpecSummary(spec: unknown): string {
   if (!isObject(spec)) return "";
   const blocks: unknown = spec.agents;
   const flat = Object.entries(spec)

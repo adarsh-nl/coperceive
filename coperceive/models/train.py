@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``coperceive model train``: start a plugin's training entry and keep its log, or write
-the Slurm job for the same command (docs/design/v02-a4-training-runs.md).
+"""``coperceive model train``: start a plugin's training entry, follow its log into the
+curve file, and write the Slurm job for the same command (docs/design/v02-a4-training-runs.md).
 
 The plugin's ``train`` block says what the entry needs and what it writes. The parent
 starts it as a subprocess in the plugin's interpreter (argv list, no shell, the allow-listed
@@ -17,6 +17,7 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -24,6 +25,13 @@ from pathlib import Path
 from types import FrameType
 
 from coperceive.errors import CoperceiveError
+from coperceive.models.curve import (
+    CURVE_FILE,
+    Checkpoint,
+    CurveError,
+    CurveFollower,
+    list_checkpoints,
+)
 from coperceive.models.runner import ALLOWED_ENV, child_environment, plugin_interpreter
 from coperceive.models.slurm import (
     SLURM_DIR,
@@ -93,7 +101,8 @@ class TrainReport:
     run_dir: Path
     exit_code: int  # of the training process; negative when a signal ended it
     stopped: bool  # this command was interrupted and stopped the training process
-    checkpoints: tuple[str, ...]  # the checkpoint files in the run folder, by epoch
+    points: int  # curve points appended by this invocation
+    checkpoints: tuple[Checkpoint, ...]
 
 
 def check_time_limit(value: str | None) -> str:
@@ -182,9 +191,9 @@ def check_request(manifest: Manifest, spec: ModelSpec, request: TrainRequest) ->
 
 def check_run_folder(train: TrainSpec, request: TrainRequest, *, planning: bool = False) -> None:
     """Refuse a new training in a run folder that already holds checkpoints: the training
-    would continue from them by itself or write over them. A folder that holds only the log
-    of a start that wrote no checkpoint (a refused or failed start) is used again, and the
-    log appended to. Called before a run starts and before a job script is written."""
+    would continue from them by itself or write over them. A folder that holds no checkpoint
+    (only the log and curve file of a refused or failed start) is used again, and both are
+    appended to. Called before a run starts and before a job script is written."""
     if request.resume_from is not None:
         return
     run_dir = request.out_root.resolve() / request.run_id
@@ -254,7 +263,7 @@ def run_training(
     parent_env: Mapping[str, str],
     poll_s: float = 1.0,
 ) -> TrainReport:
-    """Run the training entry here, its output going to the log, until it ends."""
+    """Run the training entry here and follow its log into the curve file until it ends."""
     train = check_request(manifest, spec, request)
     check_run_folder(train, request)
     assert manifest.source is not None
@@ -272,12 +281,44 @@ def run_training(
             env.pop(name, None)
     env["PYTHONUNBUFFERED"] = "1"
     run_dir.mkdir(parents=True, exist_ok=True)
+    header = {"plugin": manifest.name, "model": spec.key, "run_id": request.run_id}
+    curve_path = run_dir / CURVE_FILE
+    try:
+        follower = CurveFollower(log_path, curve_path, train.curve, header=header)
+    except CurveError as exc:
+        raise TrainError(
+            f"The run folder's curve file cannot be continued: {exc.fact} Move it away or "
+            "choose another --run-id. Nothing was started."
+        ) from None
+    following = True
+
+    def follow() -> int:
+        # Following never ends the supervision: a curve file that cannot be written (a full
+        # disk, a quota) stops the following, noted once, and the training goes on.
+        nonlocal following
+        if not following:
+            return 0
+        try:
+            return follower.poll()
+        except OSError as exc:
+            following = False
+            print(
+                f"The curve file {curve_path} could not be written ({exc}), so it stops "
+                f"here. The training continues and {log_path} keeps its whole output; after "
+                "freeing space, a resume of this run fills the curve file in from that log.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 0
+
     asked: list[int] = []
 
     def note(signum: int, _frame: FrameType | None) -> None:
-        # Only noted here: the loop below stops the child and waits for it.
+        # Only noted here: the loop below stops the child between two reads of the log, so
+        # a signal can never cut the follower off in the middle of a write.
         asked.append(signum)
 
+    points = 0
     previous = {sig: signal.signal(sig, note) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         with log_path.open("ab") as log:
@@ -291,24 +332,35 @@ def run_training(
                 cwd=str(run_dir),
                 start_new_session=True,
             )
-            while process.poll() is None and not asked:
-                time.sleep(poll_s)
+            try:
+                while process.poll() is None and not asked:
+                    points += follow()
+                    time.sleep(poll_s)
+            except BaseException:
+                # The training started its own session: nothing that goes wrong here may
+                # leave it running unsupervised.
+                _stop(process)
+                raise
             if asked:
                 _stop(process)
             code = process.wait()
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+    points += follow()
     return TrainReport(
         run_dir=run_dir,
         exit_code=code,
         stopped=bool(asked),
-        checkpoints=tuple(held_checkpoints(run_dir, train.checkpoints)),
+        points=points,
+        checkpoints=tuple(list_checkpoints(run_dir, train.checkpoints)),
     )
 
 
 def held_checkpoints(run_dir: Path, template: str) -> list[str]:
-    """The names of the checkpoint files directly inside the run folder, by epoch."""
+    """The names of the checkpoint files directly inside the run folder, by epoch. A link
+    with such a name counts too: this list decides whether a new start is refused, while
+    ``list_checkpoints`` (the report and ``model checkpoints``) lists plain files only."""
     pattern = checkpoint_pattern(template)
     found: list[tuple[int, str]] = []
     for name in os.listdir(run_dir) if run_dir.is_dir() else ():

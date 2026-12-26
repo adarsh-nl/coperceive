@@ -22,8 +22,10 @@ detector's numbers come from its own manifest and scenes.
 ## The sweep definition
 
 The sweep definition is YAML (or JSON) and is passed as the positional argument: a file path
-when it names an existing file, otherwise the text itself. It is a flat mapping of
-perturbation axes to value lists plus the seeds:
+when it names an existing file, otherwise the text itself. Text that starts with `{` (after any
+leading white space) is always the text itself, and so is text the system cannot look up as a
+file name (for example one longer than 255 bytes). It is a flat mapping of perturbation axes
+to value lists plus the seeds:
 
 ```yaml
 # A small demo grid: 2 axes x 2 values, 2 seeds = 8 cells (under the 64-cell default).
@@ -407,7 +409,8 @@ Start the scoring run (the sweep command without the Slurm flags) only when `sta
 every cell `completed`. Like any sweep without `--slurm`, it runs the model itself, on the
 machine you start it on, for every scene of a cell whose predictions have not come home.
 
-The desktop app does not write or submit a job array yet; use the command line.
+The desktop app writes and submits the same job array from **HPC Workspace → Sweeps**: see
+[the guide](guides/robustness.md#from-the-desktop-app).
 
 ## Limitations
 
