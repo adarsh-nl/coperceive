@@ -17,6 +17,7 @@ import hashlib
 import os
 import shutil
 import zipfile
+from typing import cast
 
 # Refuse an archive whose declared uncompressed size is larger than this before extracting
 # anything (the manifest's max_checkpoint_bytes option overrides it). 20 GiB is far above a
@@ -106,7 +107,7 @@ def extract(
     never extracted. Returns the virtual paths written. Only regular members are written;
     nothing is executed.
     """
-    declared: object = max_bytes  # the option comes from a manifest: checked here at run time
+    declared = cast(object, max_bytes)  # the option comes from a manifest: checked here at run time
     if not isinstance(declared, int) or isinstance(declared, bool) or max_bytes <= 0:
         raise CheckpointError(f"max_checkpoint_bytes must be a positive integer, got {max_bytes!r}")
     if not os.path.isfile(archive):
