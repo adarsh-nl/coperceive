@@ -106,7 +106,8 @@ def extract(
     never extracted. Returns the virtual paths written. Only regular members are written;
     nothing is executed.
     """
-    if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes <= 0:
+    declared: object = max_bytes  # the option comes from a manifest: checked here at run time
+    if not isinstance(declared, int) or isinstance(declared, bool) or max_bytes <= 0:
         raise CheckpointError(f"max_checkpoint_bytes must be a positive integer, got {max_bytes!r}")
     if not os.path.isfile(archive):
         raise CheckpointError(f"checkpoint {archive!r} is not a file")
