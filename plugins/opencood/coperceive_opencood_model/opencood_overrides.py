@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections import OrderedDict
 from typing import Any, Dict, List, Set, Tuple
 
 import numpy as np
@@ -268,6 +269,8 @@ def _converted(base: Any, value: Any) -> Any:
 
 def _unshared(value: Any) -> Any:
     """A copy in which no two places are the same object (a YAML alias shares one)."""
+    if isinstance(value, OrderedDict):  # the safe reader builds these from their own tag
+        return OrderedDict((key, _unshared(item)) for key, item in value.items())
     if isinstance(value, dict):
         return {key: _unshared(item) for key, item in value.items()}
     if isinstance(value, list):

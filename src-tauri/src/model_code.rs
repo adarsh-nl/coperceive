@@ -3,7 +3,7 @@
 //! it into the profile's results folder.
 //!
 //! Registering and cloning run no code from the repository; running a model from the clone
-//! later does, under the user's own account. The command is a fixed script plus three
+//! later does, under the user's own account. The command is a fixed script plus four
 //! positional values quoted with [`crate::ssh::quote_remote_argv`], the same shape as
 //! `logs_dir_script` in `job_submit.rs`. The CLI builds the same text in
 //! `coperceive/models/codebase.py`; `tests/fixtures/model_code/vectors.json` holds both to
@@ -25,13 +25,14 @@ const WHITE_SPACE: &str = concat!(
 );
 
 /// One line of POSIX sh with no single quote and no '!' (a csh login shell expands it even
-/// inside single quotes). `$1` is the clone folder, `$2` the address, `$3` the commit. git sees
-/// none of the user's git configuration or askpass program and none of the variables that pick
-/// another repository; files are created writable by the user only, and each is at most
-/// 4194304 blocks of 512 bytes (2 GiB).
+/// inside single quotes). `$1` is the clone folder, `$2` the address, `$3` the commit, `$4` the
+/// registered interpreter (empty for the plugin manifest's own), which a checked clone gets
+/// recorded beside it in `<clone folder>.python`. git sees none of the user's git configuration
+/// or askpass program and none of the variables that pick another repository; files are created
+/// writable by the user only, and each is at most 4194304 blocks of 512 bytes (2 GiB).
 pub const CLONE_SCRIPT: &str = concat!(
-    r#"set -eu; umask 022; t=$1; u=$2; c=$3; unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE "#,
-    r#"GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR "#,
+    r#"set -eu; umask 022; t=$1; u=$2; c=$3; p=$4; unset GIT_DIR GIT_WORK_TREE "#,
+    r#"GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR "#,
     r#"GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT; export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= "#,
     r#"GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_LFS_SKIP_SMUDGE=1; ulimit -f "#,
     r#"4194304 2>/dev/null || :; set -- git -c core.hooksPath=/dev/null -c core.fsmonitor=false "#,
@@ -63,7 +64,10 @@ pub const CLONE_SCRIPT: &str = concat!(
     r#""$t" status --porcelain --untracked-files=all --ignored) || s=unreadable; [ -z "$s" ] || "#,
     r#"{ echo "coperceive: $t has changed, added, deleted or ignored files, so it is not exactly "#,
     r#"the registered commit. Remove that folder and run this command again; nothing in it was "#,
-    r#"run." >&2; exit 6; }; echo "coperceive: $t is at commit $c with no changes.""#,
+    r#"run." >&2; exit 6; }; echo "$p" > "$t.python" || { echo "coperceive: the interpreter "#,
+    r#"could not be recorded in $t.python. Make that path a file you can write, then run this "#,
+    r#"command again; nothing in the clone was run." >&2; exit 9; }; echo "coperceive: $t is at "#,
+    r#"commit $c with no changes.""#,
 );
 
 /// Every refusal, by key. The texts never repeat the refused value.
@@ -144,8 +148,8 @@ pub const MESSAGES: [(&str, &str); 16] = [
     (
         "python",
         "The interpreter must be a full path on the cluster that starts with '/' and has no \
-         space, line break, control character, '$', backtick, double quote or backslash. Leave \
-         it empty to use the plugin's own interpreter.",
+         space, line break, control character, '$', backtick, double quote, backslash or '!'. \
+         Leave it empty to use the plugin's own interpreter.",
     ),
     (
         "results_root",
@@ -267,6 +271,7 @@ pub fn plan_clone(
         target.clone(),
         registration.clone_url(),
         registration.commit.clone(),
+        registration.python.clone().unwrap_or_default(),
     ];
     Ok(ClonePlan {
         command: quote_remote_argv(&argv),
@@ -339,7 +344,9 @@ fn interpreter(python: Option<&str>) -> Result<Option<String>, String> {
     let Some(python) = python.filter(|python| !python.is_empty()) else {
         return Ok(None);
     };
-    let forbidden = |c: char| unsafe_char(c) || "$`\"\\".contains(c);
+    // '!' too: the interpreter is a value of the clone command, which a csh login shell would
+    // expand even inside single quotes.
+    let forbidden = |c: char| unsafe_char(c) || "$`\"\\!".contains(c);
     if !python.starts_with('/') || python.chars().any(forbidden) {
         return Err(refuse("python"));
     }

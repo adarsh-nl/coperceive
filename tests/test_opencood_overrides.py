@@ -14,6 +14,7 @@ import json
 import sys
 import types
 import zipfile
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -232,6 +233,33 @@ def test_a_section_that_holds_itself_ends_the_walk_and_refuses_overrides() -> No
     assert _overrides().check(config, []) == []
     shared = {"x": 1}
     assert _overrides().check({"a": shared, "b": shared, "c": {"v": 1}}, [(("c", "v"), 2)])
+
+
+def test_a_config_of_ordered_dicts_takes_overrides_and_keeps_its_types(
+    fake_opencood: None, tmp_path: Path
+) -> None:
+    """Some codebases save their config with ``OrderedDict`` sections, which the safe reader
+    rebuilds: the check before a job and the run both take an override inside one, and the
+    config the model gets still holds ``OrderedDict``s in the file's order."""
+    del fake_opencood
+    config = fake_config()
+    target = OrderedDict([("score_threshold", 0.2), ("a_later_key", 1)])
+    config["postprocess"] = OrderedDict({**config["postprocess"], "target_args": target})
+    text = yaml.dump(config)
+    assert "!!python/object/apply:collections.OrderedDict" in text
+    rows = [{"path": list(THRESHOLD), "value": 0.5}]
+    archive = tmp_path / "ordered.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("model/config.yaml", text)
+        bundle.writestr("model/net_epoch1.pth", b"never read by the check")
+    request = {"options": {"checkpoint": str(archive)}, "overrides": rows}
+    code, answer = load("worker").check_overrides(json.dumps(request))
+    assert (code, answer["overrides"]) == (0, [{**rows[0], "base": 0.2}])
+    built = _engine(tmp_path, text, config_overrides=_overrides().parse_rows(rows))
+    post = built.model.config["postprocess"]
+    kinds: list[object] = [type(section) for section in (post, post["target_args"])]
+    assert kinds == [OrderedDict, OrderedDict]
+    assert list(post["target_args"].items()) == [("score_threshold", 0.5), ("a_later_key", 1)]
 
 
 def test_a_value_the_parser_sets_back_is_refused(fake_opencood: None, tmp_path: Path) -> None:

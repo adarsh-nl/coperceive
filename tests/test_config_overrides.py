@@ -40,7 +40,12 @@ from coperceive.store import write_scene
 from tests.cooperative import cooperative_scene
 from tests.fake_model_plugin import MANIFEST as FAKE
 from tests.opencood_plugin import MANIFEST as OPENCOOD
-from tests.opencood_plugin import config_bytes, copy_plugin_for_tests, write_checkpoint
+from tests.opencood_plugin import (
+    config_bytes,
+    copy_plugin_for_tests,
+    fake_config,
+    write_checkpoint,
+)
 from tests.test_repro_capsule import capsule
 
 THRESHOLD = ["postprocess", "target_args", "score_threshold"]
@@ -419,6 +424,113 @@ def test_the_option_comes_from_the_experiment_file_only(
             )
         )
     assert "comes from the experiment file's config.overrides" in capsys.readouterr().err
+
+
+# -- experiment grid: every cell carries them, checked per model -----------------------------
+
+
+SECOND = "fcooper-lidar-opv2v"
+
+
+def _grid(
+    tmp_path: Path,
+    manifest: Path,
+    axes: list[dict[str, object]],
+    experiment: dict[str, object],
+    *extra: str,
+) -> list[str]:
+    site = _site(tmp_path)
+    path = tmp_path / "grid.json"
+    document = {
+        "format": "coperceive-experiment-grid",
+        "format_version": 1,
+        "experiment": experiment,
+        "axes": axes,
+    }
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return [
+        "experiment",
+        "grid",
+        str(path),
+        f"--bind=manifest={manifest}",
+        f"--bind=scenes={site['scenes']}",
+        f"--bind=out={site['out']}",
+        f"--bind=logs={site['logs']}",
+        f"--bind=results={tmp_path / 'results'}",
+        "--run-id=g1",
+        "--slurm-partition=test-partition",
+        f"--slurm-scratch-template={SCRATCH}",
+        *extra,
+    ]
+
+
+def _second_checkpoint(tmp_path: Path, target_args: dict[str, object]) -> Path:
+    config = fake_config()
+    config["postprocess"]["target_args"] = target_args
+    return write_checkpoint(tmp_path / "ckpt dir" / "fcooper.zip", config=config)
+
+
+def _model_axis(tmp_path: Path, opencood: tuple[Path, Path], second: Path) -> list[str]:
+    manifest, checkpoint = opencood
+    axes: list[dict[str, object]] = [
+        {"name": "model", "values": ["cobevt-lidar-v2xset", SECOND]},
+        {"name": "max_agents", "values": [2, 3]},
+    ]
+    return _grid(
+        tmp_path,
+        manifest,
+        axes,
+        _opencood_experiment([{"path": THRESHOLD, "value": 0.5}]),
+        f"--checkpoint=cobevt-lidar-v2xset={checkpoint}",
+        f"--checkpoint={SECOND}={second}",
+    )
+
+
+def test_every_cell_of_a_grid_carries_the_overrides_checked_once_per_model(
+    tmp_path: Path, opencood: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    second = _second_checkpoint(tmp_path, {"score_threshold": 0.3})
+    main(_model_axis(tmp_path, opencood, second))
+    printed = capsys.readouterr().out
+    # Four cells, two models: one check each, against that model's own checkpoint.
+    assert printed.count("config overrides, checked against the checkpoint's own config") == 2
+    first_diff, second_diff = printed.split("\nmodel cobevt-lidar-v2xset:\n")[1].split(
+        f"\nmodel {SECOND}:\n"
+    )
+    assert "  postprocess.target_args.score_threshold: 0.2 -> 0.5\n" in first_diff
+    assert "  postprocess.target_args.score_threshold: 0.3 -> 0.5\n" in second_diff
+    out = tmp_path / "out"
+    script = (out / ".slurm" / "g1.array.sbatch").read_text(encoding="utf-8")
+    option = shlex.quote(f"config_overrides={_text((THRESHOLD, 0.5))}")
+    assert script.count(f"--option {option}") == 1  # the run line every task shares
+    record = json.loads((out / "g1.grid.json").read_text(encoding="utf-8"))
+    rows = [cell["experiment"]["config"]["overrides"] for cell in record["cells"]]
+    assert rows == [[{"path": THRESHOLD, "value": 0.5}]] * 4
+
+
+def test_a_grid_model_whose_config_cannot_take_the_overrides_is_refused_by_name(
+    tmp_path: Path, opencood: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    second = _second_checkpoint(tmp_path, {"another_key": 0.3})
+    with pytest.raises(SystemExit):
+        main(_model_axis(tmp_path, opencood, second))
+    error = capsys.readouterr().err
+    assert f"Model {SECOND}: The plugin refused the config overrides: " in error
+    assert "names a key the config does not have" in error
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_grid_holds_the_base_config_to_its_sha256(
+    tmp_path: Path, opencood: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifest, checkpoint = opencood
+    experiment = _opencood_experiment([{"path": THRESHOLD, "value": 0.5}], "a" * 64)
+    axes: list[dict[str, object]] = [{"name": "max_agents", "values": [2, 3]}]
+    bind = f"--bind=option-checkpoint={checkpoint}"
+    with pytest.raises(SystemExit):
+        main(_grid(tmp_path, manifest, axes, experiment, bind))
+    assert "written for another config" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
 
 
 # -- what a run records, and the cache key ---------------------------------------------------

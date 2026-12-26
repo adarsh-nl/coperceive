@@ -358,7 +358,8 @@ Written on `4bd653d`, which contains a3d (#357).
   is overridden too, naming them. The deny-list is every `core_method`, `yaml_parser`,
   `root_dir`/`validate_dir` (the engine sets them) and `wild_setting` (recorded only, never
   applied); an override of the score threshold together with the option `score_threshold` is
-  refused. The safe reader is unchanged; overrides never fall back to upstream's `load_yaml`.
+  refused. The safe reader is unchanged, and an `OrderedDict` it builds stays one in the
+  copy; overrides never fall back to upstream's `load_yaml`.
   The worker's `--config-overrides` mode reads the config member from the zip without
   extracting it, and applies the parser's bare-name rule without calling the parser; the
   values a parser computes are checked when the job loads the model, which the printed
@@ -371,7 +372,9 @@ Written on `4bd653d`, which contains a3d (#357).
   `model run` does. `model run --slurm` checks the form, not the checkpoint, so its plan
   stays a renderer like the app's. `model train` refuses a non-empty `config_overrides`: the
   option is shared by every OpenCOOD entry and the training entry does not read it
-  (training has its own `--override`).
+  (training has its own `--override`). `experiment grid` gives every cell the base's
+  overrides and runs the check once per model, against that model's checkpoint; with a
+  model axis a refusal names the model.
 - **Recorded**: the effective options hold the text, so `run.json`'s `provenance.options`
   and the cache key (options compared) have it; `repro export --capsule` writes the rows into
   the experiment's `config.overrides`, and the capsule check holds the two together in both
