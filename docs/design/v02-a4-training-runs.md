@@ -1,10 +1,10 @@
 # v0.2 item A4: training runs
 
 Written on 2026-12-22 against `release/v0.2.0` at `2e18f74`, and brought up to date on
-2026-12-24 after the first cluster run of a4a. This is the plan for the whole item; it lands
-with the first part (a4a) and later parts keep it up to date. Code is named by module and
-function, not by line, so the references stay true as the files change. Anything neither the
-code nor a recorded run settles is marked **unverified**.
+2026-12-24 after the first cluster run of a4a, and on 2026-12-25 for a4a2. This is the plan
+for the whole item; it lands with the first part (a4a) and later parts keep it up to date.
+Code is named by module and function, not by line, so the references stay true as the files
+change. Anything neither the code nor a recorded run settles is marked **unverified**.
 
 ## What the item is
 
@@ -47,7 +47,7 @@ Each part is its own pull request and can merge alone.
 | Part | What it adds | Needs |
 | --- | --- | --- |
 | a4a | The engine below the experiment layer, first half: the manifest's `train` block, the OpenCOOD plugin's training entry, `coperceive model train` (local, or a Slurm job script through the planner of `model run`), resume. This document. | nothing |
-| a4a2 | Second half, split off to keep a4a reviewable (it is written and tested, and waits for a4a to merge): the curve file with its follower and reader, the checkpoint list and best-checkpoint rule (`coperceive model checkpoints`), the `writes.curve` patterns of the train block. | a4a |
+| a4a2 | Second half, split off to keep a4a reviewable (this pull request, after a4a and its follow-up merged): the curve file with its follower and reader, the checkpoint list and best-checkpoint rule (`coperceive model checkpoints`), the `writes.curve` patterns of the train block. | a4a |
 | a4b | `coperceive experiment train`: a training block in the experiment and capsule format, mapped onto a4a's request; the run record; a checkpoint packaged for evaluation without hand work. | a4a2, the experiment commands (a3d), the capsule writer (a1b) |
 | a4c | The app's training screen: start through the shared confirmation dialog, live curves tailed over the existing SSH path, the checkpoint table with Resume and Evaluate; the app's renderer for the training job and its parity case. | a4b, the dialog (a3c) |
 | a4d | The write-up of the real run (train, resume once, evaluate the result) and what it shows needs polishing in resume. | a4a to a4c |
@@ -84,7 +84,8 @@ with the app's renderer. `model run --slurm` scripts are byte-identical before a
   a checkpoint into a new, empty run folder (another run id). It refuses the rest. `--epochs`
   counts all epochs, so a resume passes a larger number.
 - **A new start is refused where checkpoints are**, when it is run and when its job is
-  planned. A folder with only the log of a start that wrote no checkpoint is used again.
+  planned. A folder that holds no checkpoint (only the log and, with a4a2, the curve file of
+  a refused or failed start) is used again.
 - **Resume needs the pickle opt-in.** The installation loads the checkpoint with plain
   `torch.load`. The entry therefore asks for `--option trust_checkpoint_pickle=true`, the
   option the plugin already uses for the same risk.
@@ -109,10 +110,31 @@ with the app's renderer. `model run --slurm` scripts are byte-identical before a
   patterns live in the manifest, so the parent stays generic and runs no plugin code. The
   follower keeps no state: after a restart it reads the log from its start and writes only
   points later than the last one in the curve file, so a resumed run repeats nothing.
+- **Every train block has curve patterns (a4a2).** `writes.curve` is required, not
+  optional: every training plugin then has a curve and a best checkpoint, and the only two
+  train blocks (the OpenCOOD plugin's and the tests' fake trainer's) have one. Only its
+  validation line is optional, for a training that validates nothing.
 - **Best checkpoint (a4a2).** Epochs count from 1 in the curve file, so the validation
   point of epoch N belongs to checkpoint N. The best checkpoint has the best validation
   value for its own epoch; of equal values the earliest wins; without a validation value
   for any listed checkpoint there is no best one, and the command says so.
+- **One curve file per run folder (a4a2).** A second start in a folder whose first start
+  wrote no checkpoint (it was refused, or failed in its first epoch) continues the same
+  curve file by the same rule as a resume: steps the first attempt reached keep its values.
+  A start for another plugin or model than the file's header names is refused, so the
+  header stays true.
+  The alternative, a new curve file for such a start, would have to rename or remove a file
+  and gives a resume and a restart two different rules; the guide says to choose another
+  run id for a curve of one attempt. A later version can mark attempts with a new kind of
+  line, which a version 1 reader skips.
+- **Tests read lines built from the patterns themselves (a4a2).** The OpenCOOD manifest's
+  patterns have to spell out the shape of the installation's two kinds of log line, as the
+  train block already spells out the checkpoint file name: the bracketed counters, `||`
+  before each value, and the words of the validation sentence are interface facts the
+  patterns must state. The tests of those patterns use lines made only of those facts and a
+  generic progress-bar tail, with invented term names, invented numbers and number formats
+  of the tests' own. No line of a real log and no format string or line of the
+  installation's code is copied.
 
 ## Formats
 
@@ -122,7 +144,8 @@ with the app's renderer. `model run --slurm` scripts are byte-identical before a
 - **Job script:** `<out>/.slurm/<run id>.train.sbatch`, job name `train-<plugin>-<run id>`.
 - **Curve file (a4a2):** `coperceive-training-curve`, version 1; one JSON object per line: a
   header, then `train` and `validation` points with `epoch`, `iteration`, the named values
-  and `elapsed_s`; no path, host or user; 32 MiB at most. Its page comes with a4a2.
+  and `elapsed_s`; no path, host or user; 32 MiB at most. Its page is
+  `docs/spec/training-curve.md`.
 - **Checkpoint listing for programs (a4a2):** `model checkpoints --json`,
   `coperceive-training-checkpoints` version 1 (names, sizes, times, the best one; no path).
 
@@ -149,7 +172,7 @@ execution**.
 | environment `SLURM_PROCID`, `RANK`, `WORLD_SIZE`, `LOCAL_RANK` | switch on distributed training: removed before the module starts | with them removed, the module said it was not using distributed mode inside a Slurm job; a run with them kept was not tried |
 | eight data-loader workers, fixed in the module | the train block asks for eight CPUs | not visible in the log |
 | progress text of each training step, written by a progress bar: the epoch (counted from 0), the step and the number of steps in the epoch, then each named loss term with its value | a4a2: train points and their named loss terms | confirmed, epochs from 0; the text is written with carriage returns and reached the redirected log |
-| one sentence per validated epoch with the epoch (counted from 0) and the validation loss | a4a2: validation points (a loss; no accuracy metric) | confirmed, epochs from 0 |
+| one sentence per validated epoch with the epoch (counted from 0) and the validation loss | a4a2: validation points (a loss; no accuracy metric) | confirmed, epochs from 0; the progress bar ends without a line end, so the sentence follows the bar's last text in the same line of the log. The first replay of a4a2's follower over the log found no validation point for that reason; the follower now reads every match in a line |
 | event files written through `tensorboardX` | not read | one per start, in the run folder; each file name ends in the host name of the machine that trained, so a4b leaves them out of anything it packages |
 
 ## Risks
@@ -174,6 +197,11 @@ execution**.
   identical.
 - **Manifest patterns are regular expressions run by the parent (a4a2).** A manifest
   already names the command to run, so this adds no new trust; lines over 8 KiB are skipped.
+- **The curve file may fail while the training runs (a4a2).** A full disk or a quota stops
+  the following with one message; the training and its supervision go on, and anything
+  else that goes wrong while following stops the training before the error is reported, so
+  no training is left running on its own. A follower killed in the middle of a write leaves
+  half a line, which the next follower ends before it appends.
 
 ## Real verification
 
@@ -184,6 +212,10 @@ In general terms; commands, job ids, hardware and measured values go into the pu
    grows while the job runs; one resume for one more epoch; the result zipped and evaluated
    with `model run`. For a4a this ran without the curve file: one epoch, one resume for a
    second, and an evaluation of the zipped result. That the log grows while a job runs was
-   not observed (each log was read after its job had ended).
+   not observed (each log was read after its job had ended). a4a2 adds two checks: the
+   follower run over the log that a4a's run left (two attempts: the first epoch and the
+   resume), and a new short run of the same kind whose curve file is read while the job
+   runs, followed by `model checkpoints` on its run folder. Its pull request says which of
+   them ran.
 2. a4c: the same from the app's screen; a start from the desktop app on a Mac stays
    **unverified** here, with steps for the maintainer.
