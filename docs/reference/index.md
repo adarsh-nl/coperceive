@@ -12,5 +12,6 @@ Contracts for files Coperceive reads and writes. The command list is generated f
 - [Repair methods](../spec/repair-plugin.md)
 - [Model plugin](../spec/model-plugin.md)
 - [Feature capture](../spec/feature-capture.md)
+- [Training curve file](../spec/training-curve.md)
 - [JSON schemas](schemas.md)
 - [CLI](cli.md)

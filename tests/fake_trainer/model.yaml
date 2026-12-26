@@ -37,3 +37,10 @@ train:
     memory_gb: 3
   writes:
     checkpoints: "ckpt-{epoch}.bin"
+    curve:
+      train_line: '^step epoch=(?P<epoch>[0-9]+) it=(?P<iteration>[0-9]+)/(?P<of>[0-9]+)'
+      term: ' (?P<name>[a-z_]+)=(?P<value>[-+0-9.eE]+|nan)'
+      validation_line: '^validated epoch=(?P<epoch>[0-9]+) score=(?P<value>\S+)'
+      validation_metric: score
+      better: higher
+      epoch_base: 1

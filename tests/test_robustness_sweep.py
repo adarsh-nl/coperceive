@@ -229,6 +229,57 @@ def test_cli_refuses_a_grid_over_the_cell_limit(
     assert not out.exists()  # nothing is attempted for a refused grid
 
 
+def _refused_definition(definition: str, tmp_path: Path, max_cells: str) -> None:
+    """``robustness sweep`` with ``definition`` is refused with exit code 1."""
+    argv = [
+        "robustness",
+        "sweep",
+        definition,
+        "--manifest",
+        str(SWEEP_MANIFEST),
+        "--scenes",
+        str(tmp_path / "missing"),
+        "--out",
+        str(tmp_path / "out"),
+        "--max-cells",
+        max_cells,
+    ]
+    with pytest.raises(SystemExit) as info:
+        main(argv)
+    assert info.value.code == 1
+
+
+def test_cli_reads_a_definition_longer_than_a_file_name_as_the_definition(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Text the system cannot look up as a file (one name over 255 bytes, as the desktop
+    app passes a long sweep inline) is the definition itself: it reaches the cell limit
+    instead of failing on the name."""
+    values = ", ".join(f"{index / 40:.3f}" for index in range(1, 49))
+    definition = f"pose_noise_xy: [{values}]\nseeds: [0]"
+    assert len(definition.encode("utf-8")) > 255 and "/" not in definition
+    _refused_definition(definition, tmp_path, "4")
+    error = capsys.readouterr().err
+    assert "48 cells (48 perturbation combinations x 1 seed)" in error, error
+    assert "File name too long" not in error
+    assert not (tmp_path / "out").exists()
+
+
+def test_cli_never_reads_a_definition_that_starts_with_a_brace_from_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Text that starts with ``{`` is the definition even when a file of that name exists
+    in the working folder: here the text is not YAML, and the file's 2-cell grid would
+    have been refused by the cell limit instead."""
+    monkeypatch.chdir(tmp_path)
+    text = "{not a sweep"
+    (tmp_path / text).write_text("pose_noise_xy: [0, 1]\nseeds: [0]\n", encoding="utf-8")
+    _refused_definition(text, tmp_path, "1")
+    error = capsys.readouterr().err
+    assert "the sweep definition is not YAML" in error, error
+    assert "over the limit" not in error
+
+
 def test_a_bad_scene_split_is_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     argv = [
         "robustness",

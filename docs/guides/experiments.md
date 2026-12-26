@@ -48,7 +48,7 @@ The paths come from `--bind NAME=PATH`, one flag per path, under the binding nam
 | `python`, `logs`, `results` | The job's interpreter, Slurm log folder and per-job results folder. | `--slurm-python`, `--slurm-logs`, `--slurm-results` |
 | `raw`, `media-<n>`, `artifacts`, `eval_config`, `plugin_python` | As their `model run` flags. | `--raw-root`, `--media-root`, `--artifacts`, `--eval-config`, `--plugin-python` |
 
-`coperceive` cannot be bound: the job runs the coperceive that plans it. Model options that name no path are `--option K=V`; the run's partition, GPU request, node features and scratch template are the `--slurm-*` flags of `model run`, with the same environment variables.
+`coperceive` cannot be bound: the job runs the coperceive that plans it. Model options that name no path are `--option K=V`; the run's partition, GPU request, node features and scratch template are the `--slurm-*` flags of `model run`, with the same environment variables. The job's command line lists the options that name a path first, in one fixed order whatever order you bound them in (the checkpoint, then `ckpt_root`, then the others by name), and then the other options in the order you gave them; the desktop app writes them in the same order.
 
 ## Plan
 
@@ -123,6 +123,19 @@ coperceive experiment fetch <run_id> --out /home/<you>/predictions --to /home/<y
 
 `<to>` is a predictions root like any other: `coperceive eval report <run_id> --root <scenes> --predictions <to>` prints the run's table ([Evaluate predictions](evaluate.md)).
 
+## From the desktop app
+
+The desktop app can plan the same experiment: it maps the experiment and the same bindings onto the plan its New evaluation screen makes, and its job script then runs the job `coperceive experiment plan` writes, apart from the differences the app always has (it runs in place, without staging; [ADR 0021](../adr/0021-app-model-runs-follow-the-cli-slurm-job.md)). The two are compared in the tests, case by case. This is a preview: the experiment builder setting is off, and the app has no experiment screen yet.
+
+What changes in the app's job for an experiment:
+
+- the run line selects the experiment's scenes (`--scene-ids`) and records a protocol the experiment names, the default included (`--protocol default`), as the CLI's does;
+- the scoring step names the selected scenes (`--scenes`), because the app scores the scenes folder in place where the CLI scores the copy that holds only them ([ADR 0029](../adr/0029-experiment-plans-score-their-selected-scenes.md));
+- a fault spec is passed as the text coperceive wrote for it, unchanged. That text is a capsule's `job.perturbation`, so plan an experiment with a fault spec in the app from the capsule of a run (the app takes the capsule itself); the app checks that the text is laid out as coperceive writes it and says what the experiment's `fault` says (each number by its value, not by how it is spelled), and refuses anything else;
+- the time estimate counts only the selected scenes, and a selected scene that is not in the scenes folder is refused when the plan is checked, as `coperceive experiment plan` refuses it (with a container environment the app cannot look, and `model run` refuses it when the job starts).
+
+The app takes the bindings `scenes`, `raw`, `media-1`, `plugin_python` and `option-<name>`; the predictions folder, the interpreter, the log and results folders and the partition come from the server profile. It passes a checkpoint as the model option named `checkpoint` only. It refuses what it cannot honour or check, with what to do: config overrides, an evaluation config named only by its hash (with no preset or protocol to score under), a preset the cluster does not list or lists with another hash or another config hash, and a fault spec without its recorded text. The facts it does not read from the cluster's files (the dataset's hash, the checkpoint's size and hashes, the scene listing, the hash of the evaluation config of a protocol, the model's manifest hash, plugin version and code) are listed as notes; `coperceive experiment plan` checks them. A capsule exported from a scored run names its protocol and that config's hash, so the app plans it with that hash as a note.
+
 ## A grid of experiments
 
 A grid runs many experiments as one Slurm job array: for example two models of the zoo crossed
@@ -165,8 +178,8 @@ array](../robustness.md#one-job-array) does (cells, how many run at once, the ti
 task and the upper bound), then one line per cell with its run id and values, then writes
 the job script, the task map, the array's record and the grid's record
 `<out>/<run-id>.grid.json`, and prints the script. Each cell is planned exactly as `plan`
-plans its experiment, so every check above holds for each cell. Cells that cannot share one
-array are refused before anything is written, with the two cells and what differs: another
+plans its experiment, so every check of [Plan](#plan) holds for each cell. Cells that cannot
+share one array are refused before anything is written, with the two cells and what differs: another
 GPU request, CPUs, memory, node features or modules, other staged scene files (models that
 read other sensors), or a model that needs other models to run first. Split such a grid and
 plan each part with its own `--run-id`. `--max-cells` (default 64) caps the cells and
@@ -200,3 +213,4 @@ them, and an array task has no job spec. The desktop app does not write or submi
 - [Run a model](../models.md): `model run --slurm` and its job script.
 - [Repro card and capsule](../spec/repro-card.md): the experiment, run and job blocks.
 - [Evaluate on HPC from the app](evaluate-on-hpc.md): the desktop app's own submission. The app has no experiment screen yet.
+- [ADR 0029](../adr/0029-experiment-plans-score-their-selected-scenes.md): how an experiment's job from the app and from the command line compare.
