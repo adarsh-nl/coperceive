@@ -255,7 +255,7 @@ def submitted_record(out: Path, run_id: str, plan: SlurmPlan) -> ArrayRecord | N
     raise SlurmError(
         f"Job array {record.job_id} was submitted for run id {run_id!r}, and each of its "
         "tasks reads the task map when it starts, so its files are not replaced: the cells "
-        f"of this sweep are not the tasks of {out / record.task_map}, or that file or the "
+        f"planned now are not the tasks of {out / record.task_map}, or that file or the "
         f"script is missing or damaged. Use another --run-id, or delete "
         f"{record_path(out, run_id)} once that job has ended."
     )

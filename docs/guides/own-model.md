@@ -12,7 +12,7 @@ You can register a model codebase of your own, or someone else's, by its https a
 | Address | `https://github.com/<owner>/<repository>`, optionally ending in `.git`. No user name or token, no port, nothing after the repository name. SSH, `git://`, `http://`, `file://` and `ext::` addresses are refused, so only public repositories can be registered. |
 | Commit | The full 40-character commit id in lowercase, as `git rev-parse HEAD` prints it. Never a branch, a tag or a short id: those can point to another commit later. |
 | Package | The top-level Python package to import from the repository, for example `opencood`. |
-| Interpreter | Optional: the full path of the Python on the cluster that runs the model. It is checked and printed, not stored: a run sets its interpreter with its own option. Empty means the plugin's own. |
+| Interpreter | Optional: the full path of the Python on the cluster that runs the model, without spaces, control characters, `$`, backticks, double quotes, backslashes or `!` (it becomes part of the clone command, which a csh login shell would expand at a `!`). Empty means the plugin's own. The clone command records it beside the clone (see below); the experiment does not, because it is a path on one site. |
 
 An experiment records the forge, owner, repository name, commit and package (`model.code` in the [capsule format](../spec/repro-card.md)). It never records the address or a path, so a shared capsule says which code produced a result without naming your site.
 
@@ -57,6 +57,9 @@ Symbolic links: `coperceive-models` and the three folders between it and the clo
 | 6 | Files in the folder were changed, deleted or added. |
 | 7 | The clone failed, took too long or reached the 2 GiB file limit. |
 | 8 | Another account could change the folder or a folder above it, or a folder above it is a symbolic link. |
+| 9 | The interpreter could not be recorded beside the clone (the clone command only; the build command uses 13 for its own refusal). |
+
+When the checks pass, the command writes one more file, beside the clone and not in it: `<clone folder>.python`, one line with the interpreter you gave with `--python` (an empty line without it). Each run of the command writes it again, so running it with another `--python` changes the record; nothing else changes.
 
 ## Run a model from the clone
 
@@ -70,14 +73,16 @@ coperceive model run opencood \
   --model cobevt-lidar-v2xset \
   --option checkpoint=/path/to/checkpoint.zip \
   --option code_dir=/data/<you>/results/coperceive-models/github.com/<owner>/<repository>/<commit> \
-  --option code_package=<package> \
-  --plugin-python /path/to/envs/<environment>/bin/python
+  --option code_package=<package>
 ```
+
+Without `--plugin-python`, a run whose `code_dir` names a clone takes the interpreter recorded beside it, if the clone command was given one, and says so on its error output (`interpreter: <path>, recorded with the clone <folder>`). It then runs exactly as if you had given `--plugin-python <path>`: a Slurm job's `model run` line carries it, the job spec records it as the `plugin_python` binding and `run.json` as `provenance.plugin_python`. `--plugin-python` always wins. The record is read where you plan the run: with `--slurm`, the job's `model run` line carries the interpreter taken from the record as `--plugin-python`, or, when there was no record, `--no-recorded-python` (a switch not shown in the help), so the job runs what its job spec names even if a record appears or changes before the job starts. The app does not read the record when it plans a job: such a job's `model run` reads it on the cluster when the job starts. The record must be yours: if it, or one of the four folders from `coperceive-models` down to the one that holds the clone, could be changed by another account, or it does not hold one full interpreter path, the run is refused before anything starts. A clone made before the record existed has none, and the plugin's own interpreter is used.
 
 | Option | Meaning |
 |---|---|
 | `code_dir` | The clone folder exactly as `coperceive model clone` printed it. Any other folder is refused, so the code always comes from a pinned clone. Empty (the default) means the package installed in the environment, as before. |
 | `code_package` | The top-level package to import, for example `v2xvit`. Empty (the default) means `opencood`. |
+| `code_build` | `true` to take the package's compiled extension modules from the build folder of `coperceive model build` (next section). Needs `code_dir`. Default `false`. |
 
 The two options are for `model run` only. `coperceive model train opencood` refuses them with a value when the training starts (for a Slurm run, at the start of the job), before it writes the run's config: training always starts the `opencood` package installed in the environment.
 
@@ -89,7 +94,9 @@ When the run loads the model, and before anything from the folder is imported, t
 2. puts the folder on the import path after the plugin's own folder and before the environment's packages, switches off bytecode files (a `__pycache__` folder in the clone would make the next check refuse it), and imports the package;
 3. refuses the package unless it was imported from that folder, and after the model is built refuses it if any module of the package came from somewhere else. The message names both paths.
 
-Any refusal stops the run before it processes a frame; the check and the first location check come before the model is built. The plugin writes nothing into the clone. If the repository's own code writes files into its folder while it runs (a cache next to its sources, a log, a build product), the next run's check refuses the clone; remove the folder and run `coperceive model clone --run` again. The run's `plugin.log` has one line that says where the code came from, for example `code: v2xvit imported from <folder>/v2xvit, inside the code folder <folder> ...`, and `run.json` records both options under `provenance.options`.
+Any refusal stops the run before it processes a frame; the check and the first location check come before the model is built. The plugin writes nothing into the clone. If the repository's own code writes files into its folder while it runs (a cache next to its sources, a log, a build product), the next run's check refuses the clone; remove the folder and run `coperceive model clone --run` again. The run's `plugin.log` has one line that says where the code came from, for example `code: v2xvit imported from <folder>/v2xvit, inside the code folder <folder> ...`, and `run.json` records the options under `provenance.options`.
+
+`run.json` also records the commit in its own field, `provenance.code_commit`. The plugin checks the folder when it starts, without importing anything, and reports the commit it is at; every scene checks it again right before the import and refuses the folder if it changed, so the boxes of the run come from exactly that commit. `code_commit` is `null` when the run named no code folder (the package was the environment's own), and absent when the folder failed that first check (every scene then fails with the reason). `coperceive experiment fetch` compares it with the experiment's `model.code.commit` and warns when they differ, or when the run imported the environment's package instead.
 
 What the run needs:
 
@@ -98,16 +105,48 @@ What the run needs:
 - **A results folder whose full path, after following symbolic links, has no `:`.** The clone command accepts a folder with `:`, but the run's check refuses a clone inside it; clone into another results folder instead.
 - **For a Slurm run**, a results folder that compute nodes can read. `--slurm` passes both options to the job's `model run` unchanged; the check runs inside the job, just before the import.
 
-Not supported in this version: a repository that needs a build step in its own folder, such as compiled extensions built with `python setup.py build_ext --inplace`. The build writes files into the clone, and the check refuses a clone that holds files the commit does not have. Such a repository fails at the import with the name of the module it could not find.
+## Build compiled extensions beside the clone
+
+Some repositories import a compiled extension module that their commit holds only as source (a Cython `.pyx` file, for example): their instructions say to run `python <package>/utils/setup.py build_ext --inplace`. Building in the clone would write files the commit does not have, and the check refuses such a clone, naming the first such file (`holds files a build writes`). Build beside it instead:
+
+```bash
+coperceive model build \
+  --code-dir /data/<you>/results/coperceive-models/github.com/<owner>/<repository>/<commit> \
+  --setup <package>/utils/setup.py
+```
+
+It checks the values and prints the build folder, the interpreter and the exact command, and runs nothing. Add `--run` to run it. `--python` names the interpreter to build with; without it, the interpreter recorded with the clone is used, and the command refuses to plan without either. Build with the interpreter the model runs with: a compiled module loads only in the Python it was built for.
+
+The command:
+
+1. checks the clone as the clone command does (who can change it, its `.git` folder, its commit, its files);
+2. refuses if `<setup>` is not a file in the clone, or if the build folder `<clone folder>.build` exists already (remove it to build again);
+3. copies the clone's files, without `.git`, into `<clone folder>.build/src` with the interpreter's standard library;
+4. runs `<python> <setup> build_ext --inplace` in that copy, so every file the build writes lands in the copy;
+5. checks the clone again, also after a failed copy or build, and lists the compiled modules (`.so` or `.pyd` files) the build made.
+
+Running the setup script runs the repository's code under your account, like running the model does. It uses the compiler and the packages of the interpreter's environment; coperceive installs nothing. Run it where that environment and a compiler are available, for example in a short CPU job. It never writes into the clone and never deletes anything.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Built; the clone is still exactly its commit. |
+| 3 | The folder is not a clone made by `coperceive model clone`. |
+| 5, 6, 8 | As for the clone command, before the build, after it, or after a failed copy or build (the message says which). |
+| 10 | The setup script is not in the clone. |
+| 11 | The copy or the build failed (the messages above say why); the clone is still exactly its commit. Remove the build folder before you try again. |
+| 12 | The build made no compiled module. |
+| 13 | The build folder exists already (remove it to build again; nothing was built). |
+
+Then run the model with `--option code_build=true` next to `code_dir`. Before the import the plugin checks the build folder like the clone (a real folder, everything in it yours and writable by you only), and it takes from the build folder only compiled extension modules of the package that the clone itself does not provide; Python files always come from the clone. The `code:` line of `plugin.log` counts the modules that came from each folder.
 
 The check holds at the moment it runs. In a results folder others can write, someone could still swap the `coperceive-models` folder between the check and the import; the check right before the import makes that window short, and a results folder writable by you only closes it.
 
 ## What comes next
 
-The app's register form and confirmation dialog, and a run record that names the imported commit in its own field, are separate changes.
+The app's register form, its confirmation dialogs for the clone and the build commands, and the run dialog's details are a separate change.
 
 ## More detail
 
 - [Run a model](run-a-model.md)
 - [OpenCOOD plugin](../models/opencood.md)
-- `coperceive model clone --help` and the [CLI reference](../reference/cli.md)
+- `coperceive model clone --help`, `coperceive model build --help` and the [CLI reference](../reference/cli.md)

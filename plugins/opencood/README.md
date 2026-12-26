@@ -26,7 +26,7 @@ The plugin contract itself is [`docs/spec/model-plugin.md`](../../docs/spec/mode
 - `opencood_checkpoint.py` — archive hashing, safe extraction, discovery of `config.yaml` and the
   weights file inside the archive.
 - `opencood_config.py` — the safe reader for the archive's `config.yaml`: OpenCOOD's float
-  resolver, tuples and numpy values rebuilt as data, `yaml_parser` only as a
+  resolver, tuples, numpy values and `OrderedDict`s rebuilt as data, `yaml_parser` only as a
   `load_<name>_params` name; anything that would run code is refused.
 - `opencood_engine.py` — the thin OpenCOOD seam: loads the checkpoint's own config and weights and
   runs OpenCOOD's own dataset/preprocessing model-forward/postprocessing calls. OpenCOOD is
