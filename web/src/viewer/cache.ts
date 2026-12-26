@@ -17,6 +17,10 @@
  * for a sample survives even while the scheduler cancels the prefetch it no
  * longer wants. A rejected request key (a 404, a broken link) is not retried
  * until the cache is cleared, so a scene change (or a reload) starts clean.
+ *
+ * While Edit boxes has a patch open, frame documents come from that patch's patched-frame
+ * route instead (`setFrameSource`); point sweeps do not change, so only frames are dropped
+ * when the source or the patch's revision changes.
  */
 import { apiBase, authHeaders, errorDetail } from "../api/client";
 import { dropSweep, scenePath } from "./live";
@@ -49,6 +53,18 @@ export type FrameCacheStats = {
   loaded_bytes: number;
 };
 
+/** A patch whose patched frames replace the scene's own; `revision` changes with every append. */
+export type FrameSource = { sceneId: string; patchId: string; revision: string };
+
+/** The frame URL path of a sample: the scene's own, or the patched one of the source's scene. */
+export function framePath(sceneId: string, timeUs: number, source: FrameSource | null): string {
+  const scene = scenePath(sceneId); // a live session has its own address
+  if (source && source.sceneId === sceneId) {
+    return `${scene}/patches/${encodeURIComponent(source.patchId)}/frame?time_us=${timeUs}`;
+  }
+  return `${scene}/frame?time_us=${timeUs}`;
+}
+
 export type LoadOptions = {
   /**
    * Default true: this caller displays the result. A cancellable prefetch passes
@@ -79,6 +95,12 @@ export type FrameCache = {
   putFrame: (frame: FrameDocument) => void;
   /** Scene change: abort everything and forget every entry. */
   clear: () => void;
+  /**
+   * Where frame documents come from: null for the scene's own, or a patch. A different
+   * source or revision forgets the cached frames (point sweeps stay). A frame request in
+   * flight is asked again of the new source, so its callers get the new frame, not an error.
+   */
+  setFrameSource: (source: FrameSource | null) => void;
   /** The sample the viewer is on; eviction keeps it and its neighbours. */
   setPlayhead: (timeUs: number) => void;
   /** The client memory cap in bytes (state.json `client_memory_limit_bytes`). */
@@ -114,6 +136,8 @@ type Inflight = {
   /** Callers still attached (displaying or prefetching). */
   waiters: number;
   aborted: boolean;
+  /** A frame's HTTP request now; a new frame source aborts it and the frame is asked again. */
+  attempt?: AbortController;
   promise: Promise<unknown>;
 };
 
@@ -166,6 +190,8 @@ export function createFrameCache(
   let limit = limitBytes;
   let playheadUs = 0;
   let generation = 0;
+  let source: FrameSource | null = null;
+  let sourceKey = "";
   const stats = emptyCacheStats();
 
   const refreshBytes = () => {
@@ -331,25 +357,52 @@ export function createFrameCache(
       aborted: false,
       promise: Promise.resolve(),
     };
+    const gone = () => mine !== generation || entry.controller.signal.aborted;
     entry.promise = (async () => {
       try {
-        const response = await fetch(
-          `${apiBase()}${scenePath(sceneId)}/frame?time_us=${timeUs}`,
-          { headers: authHeaders(token), signal: entry.controller.signal },
-        );
-        if (!response.ok) {
-          throw new Error(await errorDetail(response));
+        // A new frame source while the sample loads (Edit boxes opened, closed or appended to a
+        // patch) asks the new source again: callers get the frame as it is now, never an error
+        // and never a frame of the old source.
+        for (;;) {
+          if (gone()) {
+            throw abortError("The scene changed while the frame was loading.");
+          }
+          const asked = sourceKey;
+          const attempt = new AbortController();
+          const stop = () => attempt.abort();
+          entry.controller.signal.addEventListener("abort", stop, { once: true });
+          entry.attempt = attempt;
+          let body: unknown;
+          try {
+            const response = await fetch(`${apiBase()}${framePath(sceneId, timeUs, source)}`, {
+              headers: authHeaders(token),
+              signal: attempt.signal,
+            });
+            if (!response.ok) {
+              throw new Error(await errorDetail(response));
+            }
+            body = (await response.json()) as unknown;
+          } catch (error) {
+            if (asked !== sourceKey && !gone()) {
+              continue;
+            }
+            throw error;
+          } finally {
+            entry.controller.signal.removeEventListener("abort", stop);
+          }
+          if (gone()) {
+            throw abortError("The scene changed while the frame was loading.");
+          }
+          if (asked !== sourceKey) {
+            continue;
+          }
+          if (!isFrame(body)) {
+            throw new Error("The frame document was incomplete.");
+          }
+          rememberFrame(key, timeUs, body);
+          onFrame?.(body);
+          return body;
         }
-        const body = (await response.json()) as unknown;
-        if (!isFrame(body)) {
-          throw new Error("The frame document was incomplete.");
-        }
-        if (mine !== generation || entry.controller.signal.aborted) {
-          throw abortError("The scene changed while the frame was loading.");
-        }
-        rememberFrame(key, timeUs, body);
-        onFrame?.(body);
-        return body;
       } finally {
         if (inflight.get(key) === entry) {
           inflight.delete(key);
@@ -445,6 +498,22 @@ export function createFrameCache(
       points.clear();
       frameBytes = 0;
       pointBytes = 0;
+      refreshBytes();
+    },
+    setFrameSource(next) {
+      const nextKey = next ? JSON.stringify([next.sceneId, next.patchId, next.revision]) : "";
+      if (nextKey === sourceKey) {
+        return;
+      }
+      source = next;
+      sourceKey = nextKey;
+      for (const entry of inflight.values()) {
+        if (entry.kind === "frame") {
+          entry.attempt?.abort();
+        }
+      }
+      frames.clear();
+      frameBytes = 0;
       refreshBytes();
     },
     setPlayhead(timeUs) {

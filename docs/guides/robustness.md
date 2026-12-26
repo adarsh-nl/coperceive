@@ -53,7 +53,10 @@ default account and QOS are not passed: `robustness sweep` has no option for the
    any scene ids and model options (`key=value`, one per line), the values of each fault
    field you vary, the seeds and how many tasks run at once (1 to 8, default 1). The
    plugin's own interpreter, a GPU request and node features are optional, as for
-   `--plugin-python`, `--slurm-gres` and `--slurm-constraint`.
+   `--plugin-python`, `--slurm-gres` and `--slurm-constraint`. The page offers the
+   seven fault fields of a sweep definition, which are not tied to one agent; to sweep one named
+   agent's faults ([an `agents` block](../robustness.md#axes-over-one-agents-faults)), use
+   the command line.
 3. **Write job array…** shows the exact command. It runs only when you choose
    **Write job array**; Cancel has the focus. The command writes the files and submits
    nothing. The page then shows the three limit lines coperceive printed (cells, how many
@@ -66,19 +69,50 @@ default account and QOS are not passed: `robustness sweep` has no option for the
    app learns the limits of the new plan only after the submission. If they changed in
    between (for example the manifest on the server was edited), the page says so then;
    cancel the array with `scancel <job id>` on the server if you do not want it.
-5. To see the state of each task, run the command the page shows under the job array on
-   the server: `coperceive robustness status --out <results folder>/sweeps/<run id>
-   --run-id <run id>` (with the server's coperceive command). It reads the array's record
-   and asks the scheduler, read only. The app does not read the tasks' states itself.
+5. **Refresh task states** asks the scheduler for the state of every task, read only: the
+   accounting (`sacct`), then the queue (`squeue`), whose answer wins for a task both list.
+   These are the questions `coperceive robustness status` asks (plus the job name and the
+   user, to check that the array is yours), and the app reads the answers by the same
+   rule, so each task's state is the one that command prints for the cell: pending,
+   running, completed, failed or cancelled, with the scheduler's own word when it says more
+   (for example "Failed (the scheduler says OUT_OF_MEMORY)"). A task neither lists is
+   unknown. When the answer is in, the page says the count line that command prints (for
+   example "pending 1, running 1, completed 2"), and the same note that command prints when
+   the accounting gave no answer. Once an array has ended, the queue no longer knows it
+   (`squeue` answers "Invalid job id specified"); the states are then the accounting's, and
+   neither the page nor that command adds a note for it. The page also shows that command,
+   to run it on the server.
+6. The **results matrix** lays the cells out by the values coperceive wrote in each task's
+   `--perturb=` argument: the first field that varies gives the rows, the second the
+   columns, and any other varied value and the seed are written in the cell. Each cell
+   says its task number, its state in words and its run id. A fault text in another form
+   (the JSON of [faults for one agent](#faults-for-one-agent)) is not laid out: the page
+   says so, and the task table gives each task its **Open run** instead.
+7. **Open run** on a completed cell copies that cell's run from the server into the app's
+   own predictions folder and opens it in the viewer on the sweep's scenes, as **Open
+   predictions** does for a run in Run history. Only a completed cell can be opened, and
+   only a cell of that sweep: any other run name is refused before anything runs. A task
+   of the array runs the model only; it does not score its run. The viewer's **Failures**
+   section lists a run's failure groups only once the run is scored, so the page says
+   which case you have: "Its failure groups are in the viewer's Failures section", or
+   "This run is not scored yet". The copy brings the scores and each object's outcome, so
+   the groups are the ones `coperceive eval failures --from-scores` gives for that run on
+   the server. To score the cells, run the sweep command once more
+   without the Slurm flags on the cluster (below), then press **Open run** again to copy
+   the scored run.
 
-Each row of the page's task table is one task: its fault as coperceive wrote it and its
-run. The app puts a sweep under `<results folder>/sweeps/<run id>` on the server and names
-it `sweep-<number>`; each cell's run is `<results folder>/sweeps/<run id>/<cell's run id>`.
-Each submitted sweep stays on the page, with its job id and its status command, while the
-app is open: editing the form or choosing another server starts a new sweep and leaves the
-submitted ones as they are. The app does not keep them when it closes, so note the job id
-and the status command to follow a sweep later. To score the cells and write `sweep.json`,
-run the sweep command once more without the Slurm flags on the cluster, as above.
+Each row of the page's task table is one task: its fault as coperceive wrote it, its run
+and its state. The app puts a sweep under `<results folder>/sweeps/<run id>` on the server
+and names it `sweep-<number>`; each cell's run is `<results folder>/sweeps/<run id>/<cell's
+run id>`. Each submitted sweep stays on the page while the app is open: editing the form or
+choosing another server starts a new sweep and leaves the submitted ones as they are. The
+app also keeps the last 20 submitted sweeps on this computer, one per server and run id,
+and lists them under **Submitted sweeps on this computer**; **Show** puts one back on the
+page to refresh its states and open its cells. The kept copy holds what the page showed
+(the command, the limits, the script, the task map and the job id), never a task's state,
+which is always asked again. To score the cells and write `sweep.json`, run the sweep
+command once more without the Slurm flags on the cluster, as above, once every cell is
+completed.
 
 ## Faults for one agent
 
@@ -88,7 +122,7 @@ To fault one named agent, pass the spec as JSON with an `agents` block. This mov
 coperceive model run ... --perturb '{"seed": 7, "agents": {"car-2": {"pose_offset_x": 0.5, "sensor_dropout": {"lidar": 0.5}}}}'
 ```
 
-The per-agent faults are a fixed pose offset (x, y, z, yaw), a time offset, sensor dropout and a LiDAR calibration offset and drift. The ego cannot be faulted, and the ids must exist in every scene of the run; a run or a job script with a wrong id is refused before it starts. Each fault is defined, with a worked example, in [Perturbations](../spec/perturbations.md#per-agent-faults-version-2). A sweep file cannot vary these fields.
+The per-agent faults are a fixed pose offset (x, y, z, yaw), a time offset, sensor dropout and a LiDAR calibration offset and drift. The ego cannot be faulted, and the ids must exist in every scene of the run; a run or a job script with a wrong id is refused before it starts. Each fault is defined, with a worked example, in [Perturbations](../spec/perturbations.md#per-agent-faults-version-2). A sweep file can vary them for a named agent, with an `agents` block: `agents: {'car-2': {pose_offset_x: [0, 0.5]}}` is one axis over car-2's offset ([Axes over one agent's faults](../robustness.md#axes-over-one-agents-faults)).
 
 ## Which models can be perturbed
 

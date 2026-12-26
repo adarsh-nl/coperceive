@@ -2,14 +2,18 @@
 """``coperceive robustness sweep``: a grid of seeded perturbations of one model and split.
 
 A sweep is a cartesian grid of perturbation axes (``pose_noise_xy: [0, 0.2, 0.5]``)
-crossed with a list of seeds. Every cell is one ``coperceive model run --perturb``
+crossed with a list of seeds. An axis may also be one field of one named agent's
+faults (``agents: {car-2: {pose_offset_x: [0, 0.5]}}``, version 2 of the fault spec).
+Every cell is one ``coperceive model run --perturb``
 of the same model over the same scenes, followed by the evaluation of that run
 under every eval config; the mAP of a cell is the pooled AP that ``coperceive eval
 report`` prints as its headline (the ``mAP@<t> all`` column of ``metrics.json``).
 
 Cells are the product of the axes and the seeds, generated in a fixed order: the
-axes in the canonical perturbation order, the values ascending, the seeds
-ascending. The run id of a cell is deterministic from the manifest digest, the
+axes in the canonical perturbation order, then the per-agent axes by agent id and
+field, the values ascending, the seeds ascending. A per-agent value of 0 is no fault,
+so a cell whose per-agent values are all 0 is a version 1 spec with its version 1
+text and run id. The run id of a cell is deterministic from the manifest digest, the
 model, the full spec and every option that changes the predictions, so re-running
 the same sweep reuses the same run directories: the scenes are skipped, and with
 ``--force`` they are re-emitted from the per-scene cache with no child work. The
@@ -18,9 +22,10 @@ when only those change; a cell scored without ``--preset`` keeps no
 ``evaluation.json`` from an earlier scoring, since that record would describe
 metrics it did not write.
 
-``sweep.json`` (format ``coperceive-robustness-sweep`` version 1, schema
+``sweep.json`` (format ``coperceive-robustness-sweep``, schema
 ``docs/spec/robustness-sweep.schema.json``) holds, with no wall-clock timestamp so
-the same command writes the same bytes:
+the same command writes the same bytes. It is version 1, and version 2 only for a grid
+with a per-agent axis, whose axes, cells and charts name the agent:
 
 * ``preset`` -- only for ``--preset``: the id and hash of the evaluation preset every
   cell was scored under (each cell's own ``metrics.json`` and ``evaluation.json`` record
@@ -48,8 +53,8 @@ import hashlib
 import json
 import math
 import statistics
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
 
@@ -64,7 +69,8 @@ from coperceive.evaluation.report import aggregate, ap_column, collect
 from coperceive.evaluation.requirements import RequirementResult, contradicted
 from coperceive.evaluation.scoring import discard_record, score_run
 from coperceive.model import Scene
-from coperceive.models.batch import BatchReport, RunOptions, run_batch, utc_now
+from coperceive.models.batch import BatchReport, RunOptions, run_batch, select_agents, utc_now
+from coperceive.models.faults import fault_ego
 from coperceive.models.slurm import (
     ARRAY_LIMIT_MAX,
     ArrayJob,
@@ -78,7 +84,14 @@ from coperceive.models.slurm import (
     write_plan,
     write_plan_files,
 )
-from coperceive.models.spec import Manifest, ModelSpec, manifest_sha256, select_model
+from coperceive.models.spec import (
+    Manifest,
+    ModelSpec,
+    check_options,
+    manifest_sha256,
+    select_model,
+)
+from coperceive.robustness.apply import check_agents
 from coperceive.robustness.array import (
     ArrayLimits,
     ArrayRecord,
@@ -93,13 +106,15 @@ from coperceive.robustness.array import (
     write_array_record,
 )
 from coperceive.robustness.repair import RepairError, RepairSelection, activate
-from coperceive.robustness.spec import PerturbationError, PerturbationSpec
+from coperceive.robustness.spec import CALIBRATION_AXES, PerturbationError, PerturbationSpec
 from coperceive.store import read_scene
 from coperceive.viewdata import scene_directories
 
 SWEEP_FILE = "sweep.json"
 SWEEP_FORMAT = "coperceive-robustness-sweep"
 SWEEP_VERSION = 1
+#: The version of a ``sweep.json`` whose grid has a per-agent axis; any other stays at 1.
+SWEEP_AGENTS_VERSION = 2
 DEFAULT_MAX_CELLS = 64
 DEFAULT_ARRAY_LIMIT = 1
 
@@ -114,6 +129,19 @@ AXES: tuple[str, ...] = (
     "agent_dropout",
 )
 SEED_KEY = "seeds"
+AGENTS_KEY = "agents"
+#: The per-agent fault fields a sweep can vary for a named agent, in the canonical order.
+#: ``sensor_dropout`` is varied per sensor, ``lidar_calibration`` per sensor, part and axis.
+AGENT_FIELDS: tuple[str, ...] = (
+    "pose_offset_x",
+    "pose_offset_y",
+    "pose_offset_z",
+    "pose_offset_yaw",
+    "time_offset_ms",
+    "sensor_dropout",
+    "lidar_calibration",
+)
+_CALIBRATION_PARTS = ("offset", "drift_per_s")
 
 UNITS: Mapping[str, str] = {
     "latency_frames": "frames",
@@ -123,6 +151,12 @@ UNITS: Mapping[str, str] = {
     "pose_noise_yaw": "deg",
     "max_agents": "agents",
     "agent_dropout": "fraction",
+    "pose_offset_x": "m",
+    "pose_offset_y": "m",
+    "pose_offset_z": "m",
+    "pose_offset_yaw": "deg",
+    "time_offset_ms": "ms",
+    "sensor_dropout": "fraction",
 }
 
 AxisValue = int | float
@@ -137,15 +171,55 @@ class SweepError(CoperceiveError):
 
 @dataclass(frozen=True)
 class SweepAxis:
-    """One varied perturbation field and its ascending values."""
+    """One varied perturbation field and its ascending values.
+
+    For a field of one named agent's faults, ``agent`` is its id and ``path`` the keys of
+    the value inside that agent's block: ``("pose_offset_x",)``, ``("sensor_dropout",
+    <sensor>)`` or ``("lidar_calibration", <sensor>, "offset" | "drift_per_s", <axis>)``.
+    ``name`` is then the field, ``path[0]``.
+    """
 
     name: str
     values: tuple[AxisValue, ...]
+    agent: str | None = None
+    path: tuple[str, ...] = ()
+
+    @property
+    def key(self) -> str:
+        """The axis in a cell's ``values``: the field of a version 1 axis, otherwise the agent
+        id and the path as one JSON list (which no field name can be)."""
+        if self.agent is None:
+            return self.name
+        return json.dumps([self.agent, *self.path], ensure_ascii=False)
+
+    @property
+    def label(self) -> str:
+        """The axis as a progress line names it: the field, or the quoted agent id and path."""
+        if self.agent is None:
+            return self.name
+        return ".".join([json.dumps(self.agent, ensure_ascii=False), *self.path])
+
+    @property
+    def unit(self) -> str:
+        if self.name != "lidar_calibration":
+            return UNITS[self.name]
+        unit = "m" if self.path[3] in ("x", "y", "z") else "deg"
+        return unit if self.path[2] == "offset" else f"{unit}/s"
+
+    def to_json(self) -> dict[str, object]:
+        """The axis in ``sweep.json``: name, unit and values, and for an agent's field the
+        agent id and the path."""
+        out: dict[str, object] = {"name": self.name, "unit": self.unit, "values": list(self.values)}
+        if self.agent is not None:
+            out["agent"] = self.agent
+            out["path"] = list(self.path)
+        return out
 
 
 @dataclass(frozen=True)
 class SweepCell:
-    """One point of the grid: the axis values and the seed that fixes every draw."""
+    """One point of the grid: the axis values (by ``SweepAxis.key``) and the seed that fixes
+    every draw."""
 
     index: int
     values: Mapping[str, AxisValue]
@@ -170,11 +244,16 @@ class SweepGrid:
     def cell_count(self) -> int:
         return self.combination_count * len(self.seeds)
 
+    @property
+    def has_agent_axes(self) -> bool:
+        """Whether an axis is a field of one named agent's faults."""
+        return any(axis.agent is not None for axis in self.axes)
+
     def combinations(self) -> tuple[dict[str, AxisValue], ...]:
         """Every cartesian point of the axes, in the canonical axis order."""
         rows: list[dict[str, AxisValue]] = [{}]
         for axis in self.axes:
-            rows = [{**row, axis.name: value} for row in rows for value in axis.values]
+            rows = [{**row, axis.key: value} for row in rows for value in axis.values]
         return tuple(rows)
 
     def cells(self) -> tuple[SweepCell, ...]:
@@ -183,7 +262,7 @@ class SweepGrid:
         index = 0
         for row in self.combinations():
             for seed in self.seeds:
-                cells.append(SweepCell(index, dict(row), _spec_for(row, seed)))
+                cells.append(SweepCell(index, dict(row), _spec_for(self.axes, row, seed)))
                 index += 1
         return tuple(cells)
 
@@ -208,22 +287,145 @@ def parse_grid(payload: object) -> SweepGrid:
             "for example pose_noise_xy: [0, 0.5] with seeds: [0, 1]"
         )
     node = cast(Mapping[object, object], payload)
-    known = set(AXES) | {SEED_KEY}
+    known = set(AXES) | {SEED_KEY, AGENTS_KEY}
     unknown = [key for key in node if key not in known]
     if unknown:
-        names = ", ".join(AXES + (SEED_KEY,))
+        names = ", ".join(AXES + (AGENTS_KEY, SEED_KEY))
         raise SweepError(f"unknown sweep key {str(unknown[0])!r}; sweep keys are {names}")
     axes: list[SweepAxis] = []
     for name in AXES:
         if name in node:
-            axes.append(SweepAxis(name, _axis_values(name, node[name])))
+            axes.append(SweepAxis(name, _axis_values(SweepAxis(name, ()), node[name])))
+    if AGENTS_KEY in node:
+        axes.extend(_agent_axes(node[AGENTS_KEY]))
     if not axes:
         names = ", ".join(AXES)
         raise SweepError(
-            f"the sweep definition has no perturbation axes; add at least one of {names}"
+            f"the sweep definition has no perturbation axes; add at least one of {names}, "
+            "or an agents block"
         )
     seeds = _seeds(node.get(SEED_KEY, [0]))
     return SweepGrid(tuple(axes), seeds)
+
+
+_AGENTS_EXAMPLE = "agents: {'car-2': {pose_offset_x: [0, 0.5]}}"
+
+
+def _agent_axes(raw: object) -> list[SweepAxis]:
+    """The per-agent axes of an ``agents`` block, in the canonical order: agents by id, then
+    the fields in ``AGENT_FIELDS`` order, sensors by id, calibration parts and axes in the
+    fault spec's order. The order of the YAML does not matter."""
+    blocks = _string_keys(raw, "sweep key 'agents'", "agent", _AGENTS_EXAMPLE)
+    if not blocks:
+        raise SweepError(f"sweep key 'agents' names no agent; for example {_AGENTS_EXAMPLE}")
+    axes: list[SweepAxis] = []
+    for agent in sorted(blocks):
+        where = f"agents {agent!r}"
+        block = _string_keys(blocks[agent], where, "fault", _AGENTS_EXAMPLE)
+        for name in block:
+            if name == "drop":
+                raise SweepError(
+                    f"{where}: drop cannot be swept, because a sweep axis is a list of numbers. "
+                    "To leave the agent out, run the spec with drop once (model run --perturb), "
+                    "or vary agent_dropout or max_agents"
+                )
+            if name not in AGENT_FIELDS:
+                raise SweepError(
+                    f"{where}: unknown fault {name!r}; the fields a sweep can vary are "
+                    + ", ".join(AGENT_FIELDS)
+                )
+        if not block:
+            raise SweepError(f"{where} has no fault to vary; for example {_AGENTS_EXAMPLE}")
+        for name in AGENT_FIELDS:
+            if name in block:
+                for path, values in _leaves(name, block[name], where):
+                    template = SweepAxis(name, (), agent, path)
+                    axes.append(replace(template, values=_axis_values(template, values)))
+    return axes
+
+
+def _leaves(name: str, raw: object, where: str) -> list[tuple[tuple[str, ...], object]]:
+    """Each value list under one field of an agent's block, with its path from the field."""
+    if name == "sensor_dropout":
+        example = f"{name}: {{lidar: [0, 0.5]}}"
+        sensors = _string_keys(raw, f"{where} {name}", "sensor", example)
+        out = [((name, sensor), sensors[sensor]) for sensor in sorted(sensors)]
+    elif name == "lidar_calibration":
+        example = f"{name}: {{lidar: {{offset: {{yaw: [0, 1]}}}}}}"
+        sensors = _string_keys(raw, f"{where} {name}", "sensor", example)
+        out = [
+            leaf
+            for sensor in sorted(sensors)
+            for leaf in _calibration_leaves(sensors[sensor], f"{where} {name} {sensor!r}", sensor)
+        ]
+    else:
+        return [((name,), raw)]
+    if not out:
+        raise SweepError(f"{where} {name} has no value list; for example {example}")
+    return out
+
+
+def _calibration_leaves(
+    raw: object, where: str, sensor: str
+) -> list[tuple[tuple[str, ...], object]]:
+    """The value lists of one LiDAR's calibration block: part, then axis, in the spec's order."""
+    example = "lidar_calibration: {lidar: {offset: {yaw: [0, 1]}}}"
+    parts = _string_keys(raw, where, "part", example)
+    for part in parts:
+        if part not in _CALIBRATION_PARTS:
+            raise SweepError(f"{where}: unknown key {part!r}; use offset and drift_per_s")
+    out: list[tuple[tuple[str, ...], object]] = []
+    for part in _CALIBRATION_PARTS:
+        if part not in parts:
+            continue
+        components = _string_keys(parts[part], f"{where} {part}", "axis", example)
+        for component in components:
+            if component not in CALIBRATION_AXES:
+                raise SweepError(
+                    f"{where} {part}: unknown key {component!r}; use x, y, z (metres) and "
+                    "roll, pitch, yaw (degrees)"
+                )
+        out.extend(
+            (("lidar_calibration", sensor, part, component), components[component])
+            for component in CALIBRATION_AXES
+            if component in components
+        )
+    return out
+
+
+#: What a key that is not text was read as, in the words of the refusal.
+_YAML_READS: dict[type[object], str] = {
+    bool: "true or false",
+    int: "a number",
+    float: "a number",
+    type(None): "null",
+}
+
+
+def _string_keys(raw: object, where: str, kind: str, example: str) -> dict[str, object]:
+    """A mapping whose keys are ids or names. A key YAML reads as something other than text
+    (``641`` a number, ``0641`` the octal number 417, ``on`` true) is refused. The message does
+    not echo the value YAML made of it, because that is not what was typed."""
+    if not isinstance(raw, Mapping):
+        raise SweepError(f"{where} must be a mapping; for example {example}")
+    out: dict[str, object] = {}
+    for key, value in cast(Mapping[object, object], raw).items():
+        if not isinstance(key, str):
+            article = "an" if kind[0] in "aeiou" else "a"
+            read = _YAML_READS.get(type(key), type(key).__name__)
+            advice = (
+                "exactly as the scene has it, for example '641': rather than 641:"
+                if kind in ("agent", "sensor")
+                else "exactly as the field is named"
+            )
+            raise SweepError(
+                f"{where}: {article} {kind} is not text (YAML reads it as {read}); write the "
+                f"{kind} in quotes {advice}"
+            )
+        if key == "":
+            raise SweepError(f"{where} has an empty {kind}; use the id from the scene")
+        out[key] = value
+    return out
 
 
 def check_cell_limit(grid: SweepGrid, max_cells: int) -> None:
@@ -240,35 +442,43 @@ def check_cell_limit(grid: SweepGrid, max_cells: int) -> None:
         )
 
 
-def _axis_values(name: str, raw: object) -> tuple[AxisValue, ...]:
+def _axis_values(axis: SweepAxis, raw: object) -> tuple[AxisValue, ...]:
+    """The ascending values of ``axis`` (its ``values`` are not read), each one checked by
+    the fault spec on its own."""
+    name = _axis_name(axis)
     if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
-        raise SweepError(
-            f"sweep axis {name!r} must be a list of numbers, for example {name}: [0, 1]"
-        )
+        example = f"{axis.name}: [0, 1]" if axis.agent is None else _AGENTS_EXAMPLE
+        raise SweepError(f"sweep axis {name} must be a list of numbers, for example {example}")
     values: list[AxisValue] = []
     for item in cast(Sequence[object], raw):
-        value = _axis_value(name, item)
+        value = _axis_value(axis, item)
         if any(value == seen for seen in values):
-            raise SweepError(f"sweep axis {name!r} repeats the value {value!r}")
+            raise SweepError(f"sweep axis {name} repeats the value {value!r}")
         values.append(value)
     if not values:
-        raise SweepError(f"sweep axis {name!r} has no values")
+        raise SweepError(f"sweep axis {name} has no values")
     return tuple(sorted(values, key=float))
 
 
-def _axis_value(name: str, raw: object) -> AxisValue:
+def _axis_value(axis: SweepAxis, raw: object) -> AxisValue:
+    name = _axis_name(axis)
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise SweepError(f"sweep axis {name!r} value {raw!r} is not a number")
+        raise SweepError(f"sweep axis {name} value {raw!r} is not a number")
     try:
-        spec = PerturbationSpec.from_json({name: raw, "seed": 0})
+        spec = PerturbationSpec.from_json(_spec_payload(((axis, raw),), 0))
     except PerturbationError as error:
-        raise SweepError(f"sweep axis {name!r} value {raw!r}: {error}") from None
-    value = getattr(spec, name)
+        raise SweepError(f"sweep axis {name} value {raw!r}: {error}") from None
+    # The spec keeps a per-agent value as a float (and drops it when it is 0).
+    value = getattr(spec, axis.name) if axis.agent is None else float(raw) + 0.0
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise SweepError(f"sweep axis {name!r} value {raw!r} is not a number")
+        raise SweepError(f"sweep axis {name} value {raw!r} is not a number")
     if not math.isfinite(float(value)):
-        raise SweepError(f"sweep axis {name!r} value {raw!r} is not finite")
+        raise SweepError(f"sweep axis {name} value {raw!r} is not finite")
     return value
+
+
+def _axis_name(axis: SweepAxis) -> str:
+    return repr(axis.name) if axis.agent is None else axis.label
 
 
 def _seeds(raw: object) -> tuple[int, ...]:
@@ -289,11 +499,33 @@ def _seeds(raw: object) -> tuple[int, ...]:
     return tuple(sorted(seeds))
 
 
-def _spec_for(values: Mapping[str, AxisValue], seed: int) -> PerturbationSpec:
+def _spec_for(
+    axes: Sequence[SweepAxis], values: Mapping[str, AxisValue], seed: int
+) -> PerturbationSpec:
+    pairs = tuple((axis, values[axis.key]) for axis in axes if axis.key in values)
     try:
-        return PerturbationSpec.from_json({**dict(values), "seed": seed})
+        return PerturbationSpec.from_json(_spec_payload(pairs, seed))
     except PerturbationError as error:  # the values were validated with a seed of 0
         raise SweepError(f"perturbation for seed {seed}: {error}") from None
+
+
+def _spec_payload(pairs: Sequence[tuple[SweepAxis, object]], seed: int) -> dict[str, object]:
+    """The fault spec object of one point of the grid: the version 1 fields by name, and each
+    per-agent value at its path in its agent's block. A per-agent value of 0 is no fault, so
+    the spec drops it, and a spec left without a per-agent fault is a version 1 spec."""
+    payload: dict[str, object] = {"seed": seed}
+    agents: dict[str, object] = {}
+    for axis, value in pairs:
+        if axis.agent is None:
+            payload[axis.name] = value
+            continue
+        block = agents.setdefault(axis.agent, {})
+        for step in axis.path[:-1]:
+            block = cast(dict[str, object], block).setdefault(step, {})
+        cast(dict[str, object], block)[axis.path[-1]] = value
+    if agents:
+        payload[AGENTS_KEY] = agents
+    return payload
 
 
 # --- the run --------------------------------------------------------------------------
@@ -429,6 +661,7 @@ def run_sweep(
     model = _prepare(options)
     _check_no_open_array(options)
     cells = options.grid.cells()
+    _check_agent_axes(options, model, _scenes_without_points(options), "Nothing was run.")
     options.out.mkdir(parents=True, exist_ok=True)
     created_utc = utc_now()
     results: list[SweepCellResult] = []
@@ -452,7 +685,7 @@ def run_sweep(
         result = SweepCellResult(cell, run_id, report, evaluations, requirements)
         results.append(result)
         if progress is not None:
-            progress(_progress_line(result, len(cells), options.evals))
+            progress(_progress_line(result, len(cells), options))
     aggregates = _aggregates(options, tuple(results))
     document = _document(options, model, tuple(results), aggregates)
     array = _array_block(options, [result.run_id for result in results])
@@ -461,6 +694,38 @@ def run_sweep(
     path = options.out / SWEEP_FILE
     _write_json(path, document)
     return SweepResult(document, tuple(results), aggregates, path)
+
+
+def _check_agent_axes(
+    options: SweepOptions, model: ModelSpec, scenes: Iterable[Scene], refusal: str
+) -> None:
+    """Refuse a per-agent axis that a selected scene cannot honour, whatever its values, before
+    the first cell runs or the first script is written. Each cell's run checks its own spec,
+    but a per-agent value of 0 is no fault: a cell whose per-agent values are all 0 has no
+    per-agent block, and an axis whose only value is 0 is in no cell's spec at all. So the
+    check uses one spec that sets every per-agent axis to 1 (a valid value of every per-agent
+    field) and therefore names every agent and sensor of the grid. The ego is the one a
+    faulted run of the model leaves untouched (``fault_ego``)."""
+    pairs = [(axis, 1.0) for axis in options.grid.axes if axis.agent is not None]
+    if not pairs:
+        return
+    try:
+        every_axis = PerturbationSpec.from_json(_spec_payload(pairs, 0))
+        effective = check_options(model, options.options)
+        for scene in scenes:
+            agent_ids = select_agents(scene, model, options.agent_ids)
+            ego = fault_ego(scene, model, agent_ids, effective)
+            if ego is not None:
+                check_agents(scene, every_axis, ego)
+    except CoperceiveError as error:
+        raise SweepError(f"{refusal} {error}") from None
+
+
+def _scenes_without_points(options: SweepOptions) -> Iterator[Scene]:
+    """The selected scenes, read one at a time without their sweeps."""
+    directories = _scene_directories(options.scenes, options.scene_ids)
+    for scene_id in _selected(directories, options.scene_ids):
+        yield read_scene(directories[scene_id], points=False)
 
 
 def _check_no_open_array(options: SweepOptions) -> None:
@@ -495,12 +760,13 @@ def emit_slurm_files(options: SweepOptions) -> tuple[PlanFiles, ...]:
     (``<run_id>.job.json``, as for any ``model run --slurm`` plan) or the one line that
     says why that cell has none."""
     model, scenes = _prepare_slurm(options)
-    written: list[PlanFiles] = []
+    # Every cell is planned before a file is written, so a cell its scenes refuse (a
+    # per-agent fault of an agent or a sensor a scene lacks) leaves no script behind.
+    plans: list[tuple[str, SlurmPlan]] = []
     for cell in options.grid.cells():
         run_id = run_id_for(options, model, cell.spec)
-        plan = _plan(options, model, scenes, run_id, cell.spec)
-        written.append(write_plan_files(plan, options.out, run_id))
-    return tuple(written)
+        plans.append((run_id, _plan(options, model, scenes, run_id, cell.spec)))
+    return tuple(write_plan_files(plan, options.out, run_id) for run_id, plan in plans)
 
 
 def _prepare_slurm(options: SweepOptions) -> tuple[ModelSpec, dict[str, Scene]]:
@@ -516,7 +782,9 @@ def _prepare_slurm(options: SweepOptions) -> tuple[ModelSpec, dict[str, Scene]]:
         raise SweepError(f"--run-id: {error}") from None
     directories = _scene_directories(options.scenes, options.scene_ids)
     selected = _selected(directories, options.scene_ids)
-    return model, {scene_id: read_scene(directories[scene_id]) for scene_id in selected}
+    scenes = {scene_id: read_scene(directories[scene_id]) for scene_id in selected}
+    _check_agent_axes(options, model, scenes.values(), "No script was written.")
+    return model, scenes
 
 
 def _plan(
@@ -831,14 +1099,15 @@ def _evaluate_cell(
     return out, requirements
 
 
-def _progress_line(result: SweepCellResult, total: int, evals: Sequence[EvalChoice]) -> str:
+def _progress_line(result: SweepCellResult, total: int, options: SweepOptions) -> str:
     values = ", ".join(
-        f"{name}={_format_number(float(value))}" for name, value in result.cell.values.items()
+        f"{axis.label}={_format_number(float(result.cell.values[axis.key]))}"
+        for axis in options.grid.axes
     )
     maps = "; ".join(
         f"{choice.name} {result.evaluations[choice.name].display_field} "
         f"{_format_map(result.evaluations[choice.name].display_value)}"
-        for choice in evals
+        for choice in options.evals
     )
     work = (
         f"{len(result.report.completed)} run, {len(result.report.skipped)} skipped, "
@@ -881,7 +1150,7 @@ def _document(
     assert options.manifest.source is not None
     document: dict[str, object] = {
         "format": SWEEP_FORMAT,
-        "format_version": SWEEP_VERSION,
+        "format_version": SWEEP_AGENTS_VERSION if options.grid.has_agent_axes else SWEEP_VERSION,
         "model": {
             "plugin": options.manifest.name,
             "model": model.key,
@@ -905,16 +1174,13 @@ def _document(
     if repair is not None:
         document["repair"] = repair  # only with --repair: without it the document is unchanged
     document["grid"] = {
-        "axes": [
-            {"name": axis.name, "unit": UNITS[axis.name], "values": list(axis.values)}
-            for axis in options.grid.axes
-        ],
+        "axes": [axis.to_json() for axis in options.grid.axes],
         "seeds": list(options.grid.seeds),
         "combinations": options.grid.combination_count,
         "cells": options.grid.cell_count,
     }
     document["cells"] = [_cell_json(result) for result in cells]
-    document["aggregates"] = [_aggregate_json(result, options.evals) for result in aggregates]
+    document["aggregates"] = [_aggregate_json(result, options) for result in aggregates]
     document["charts"] = _charts(options, aggregates)
     return document
 
@@ -951,14 +1217,14 @@ def _aggregates(
     groups: dict[tuple[AxisValue, ...], list[SweepCellResult]] = {}
     order: list[tuple[AxisValue, ...]] = []
     for result in cells:
-        key = tuple(result.cell.values[axis.name] for axis in options.grid.axes)
+        key = tuple(result.cell.values[axis.key] for axis in options.grid.axes)
         if key not in groups:
             groups[key] = []
             order.append(key)
         groups[key].append(result)
     rows: list[SweepAggregate] = []
     for index, key in enumerate(order):
-        values = {axis.name: value for axis, value in zip(options.grid.axes, key, strict=True)}
+        values = {axis.key: value for axis, value in zip(options.grid.axes, key, strict=True)}
         rows.append(SweepAggregate(index, values, _aggregate_evaluations(options, groups[key])))
     return tuple(rows)
 
@@ -975,11 +1241,11 @@ def _aggregate_evaluations(
     return out
 
 
-def _aggregate_json(result: SweepAggregate, evals: Sequence[EvalChoice]) -> dict[str, object]:
-    spec = _spec_for(result.values, 0).to_json()
+def _aggregate_json(result: SweepAggregate, options: SweepOptions) -> dict[str, object]:
+    spec = _spec_for(options.grid.axes, result.values, 0).to_json()
     spec["seed"] = None
     evaluations: dict[str, object] = {}
-    for choice in evals:
+    for choice in options.evals:
         fields = result.evaluations[choice.name]
         display_field = ap_column(choice.config.display_threshold)
         evaluations[choice.name] = {
@@ -1012,7 +1278,7 @@ def _charts(options: SweepOptions, aggregates: Sequence[SweepAggregate]) -> list
                 continue  # 0 is outside its range: no neutral slice is possible
             points: list[dict[str, object]] = []
             for value in axis.values:
-                aggregate_row = _slice(options.grid, aggregates, axis.name, value)
+                aggregate_row = _slice(options.grid, aggregates, axis, value)
                 if aggregate_row is None:
                     continue
                 points.append(
@@ -1023,10 +1289,12 @@ def _charts(options: SweepOptions, aggregates: Sequence[SweepAggregate]) -> list
                 )
             if not points:
                 continue  # another swept axis has no neutral value in this grid
-            charts.append(
+            chart: dict[str, object] = {"axis": axis.name, "unit": axis.unit}
+            if axis.agent is not None:
+                chart["agent"] = axis.agent
+                chart["path"] = list(axis.path)
+            chart.update(
                 {
-                    "axis": axis.name,
-                    "unit": UNITS[axis.name],
                     "eval": choice.name,
                     "metric": field,
                     "values": list(axis.values),
@@ -1034,24 +1302,25 @@ def _charts(options: SweepOptions, aggregates: Sequence[SweepAggregate]) -> list
                     "points": points,
                 }
             )
+            charts.append(chart)
     return charts
 
 
 def _baseline(grid: SweepGrid, aggregates: Sequence[SweepAggregate]) -> SweepAggregate | None:
     for aggregate_row in aggregates:
-        if all(aggregate_row.values[axis.name] == 0 for axis in grid.axes):
+        if all(aggregate_row.values[axis.key] == 0 for axis in grid.axes):
             return aggregate_row
     return None
 
 
 def _slice(
-    grid: SweepGrid, aggregates: Sequence[SweepAggregate], axis: str, value: AxisValue
+    grid: SweepGrid, aggregates: Sequence[SweepAggregate], axis: SweepAxis, value: AxisValue
 ) -> SweepAggregate | None:
-    others = [candidate for candidate in grid.axes if candidate.name != axis]
+    others = [candidate for candidate in grid.axes if candidate.key != axis.key]
     for aggregate_row in aggregates:
-        if aggregate_row.values[axis] != value:
+        if aggregate_row.values[axis.key] != value:
             continue
-        if all(aggregate_row.values[other.name] == 0 for other in others):
+        if all(aggregate_row.values[other.key] == 0 for other in others):
             return aggregate_row
     return None
 
@@ -1083,9 +1352,11 @@ def _write_json(path: Path, document: Mapping[str, object]) -> None:
 
 
 __all__ = [
+    "AGENT_FIELDS",
     "AXES",
     "DEFAULT_ARRAY_LIMIT",
     "DEFAULT_MAX_CELLS",
+    "SWEEP_AGENTS_VERSION",
     "SWEEP_FILE",
     "SWEEP_FORMAT",
     "SWEEP_VERSION",
