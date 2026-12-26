@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import HpcServers from "./HpcServers";
 import NewEvaluation from "./NewEvaluation";
 import RunHistory from "./RunHistory";
+import SweepArray from "./SweepArray";
 import DatasetView, { type SubmittedJob } from "./hpc/DatasetView";
 import type { ServerEntry } from "./hpc";
 import {
@@ -16,7 +17,7 @@ import {
 } from "./clusterDatasets";
 import { listServerProfiles } from "./local";
 
-export type WorkspaceTab = "servers" | "evaluation" | "history" | "dataset";
+export type WorkspaceTab = "servers" | "evaluation" | "history" | "sweeps" | "dataset";
 
 export interface ActiveDatasetPayload {
   profile: ServerEntry;
@@ -142,6 +143,7 @@ export default function HpcWorkspace() {
       </div>
       <div className="c-hpc-tab" hidden={tab !== "evaluation"}>{visited.has("evaluation") ? <NewEvaluation /> : null}</div>
       <div className="c-hpc-tab" hidden={tab !== "history"}>{visited.has("history") ? <RunHistory /> : null}</div>
+      <div className="c-hpc-tab" hidden={tab !== "sweeps"}>{visited.has("sweeps") ? <SweepArray /> : null}</div>
     </div>
   );
 }

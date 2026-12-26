@@ -11,15 +11,36 @@ decide whether that is enough, and both are statements of its manifest:
 - ``inputs.ego`` says which agent the model treats as the ego. The parent never faults the
   ego, so it has to mean the same agent as the model does. Without the key the ego is the
   first agent of the run, as it always was.
+
+``fault_models`` lists, for every installed plugin, which of its models a fault reaches and
+where a faulted run of each runs: the model list of the fault studio.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import Literal
 
 from coperceive.errors import CoperceiveError
 from coperceive.model import Scene
+from coperceive.models.registry import RegistryError, list_plugins, read_plugin
 from coperceive.models.spec import Manifest, ModelSpec
+
+FAULT_MODELS_FORMAT = "coperceive-fault-models"
+FAULT_MODELS_VERSION = 1
+
+#: What a fault spec does to a model, from its manifest's ``inputs.frame_inputs``.
+FaultSupport = Literal["applied", "refused", "not_declared"]
+
+_REFUSED_REASON = (
+    "The model reads its inputs from the raw files and nothing from the frames it is sent "
+    "(inputs.frame_inputs is empty in its manifest), so a fault cannot reach it."
+)
+_NOT_DECLARED_REASON = (
+    "The manifest does not say what the model reads from a frame (inputs.frame_inputs). A "
+    "fault changes the frames, so check that the detections changed before you read the "
+    "numbers."
+)
 
 
 class FaultRefused(CoperceiveError):
@@ -94,4 +115,97 @@ def fault_ego(
     return scene.agents[0].agent_id if scene.agents else None
 
 
-__all__ = ["FaultRefused", "check_fault_target", "fault_ego"]
+def fault_support(spec: ModelSpec) -> tuple[FaultSupport, str | None]:
+    """Whether a fault reaches this model, and why not or what to check (``None`` when it
+    reaches it). The same rule as :func:`check_fault_target`, without raising."""
+    declared = spec.inputs.frame_inputs
+    if declared is None:
+        return "not_declared", _NOT_DECLARED_REASON
+    if not declared:
+        return "refused", _REFUSED_REASON
+    return "applied", None
+
+
+def fault_models() -> dict[str, object]:
+    """Every installed model plugin, in name order, with each model a fault spec can or
+    cannot reach and where a faulted run of it runs. Read from the manifests only: no
+    plugin name is known here. A plugin whose manifest cannot be read is listed with the
+    reason and no models.
+
+    ``recompute`` is the studio's own choice, not the plugin's: in this version the fault
+    studio computes the preview of a fault itself and recomputes detections under a fault
+    only through a cluster job, whatever ``gpu`` says (``gpu`` is what the manifest asks
+    for that job). ``coperceive model run --perturb`` still runs wherever the plugin runs.
+    """
+    plugins: list[dict[str, object]] = []
+    for row in list_plugins():
+        found = read_plugin(row)
+        if isinstance(found, str):
+            plugins.append({"name": row.name, "error": " ".join(found.split()), "models": []})
+            continue
+        _path, manifest = found
+        models = [_fault_model(spec) for spec in manifest.models.values()]
+        plugins.append({"name": manifest.name, "error": None, "models": models})
+    return {
+        "format": FAULT_MODELS_FORMAT,
+        "format_version": FAULT_MODELS_VERSION,
+        "plugins": plugins,
+    }
+
+
+def installed_manifest(name: str) -> Manifest:
+    """The manifest of the installed plugin ``name``, read as :func:`fault_models` reads it:
+    a plugin that fails while it is imported, whatever it raises, is refused with its reason
+    instead of ending the request."""
+    rows = {row.name: row for row in list_plugins()}
+    row = rows.get(name)
+    if row is None:
+        known = ", ".join(rows) or "none"
+        raise RegistryError(f"no model plugin named {name!r}; known: {known}")
+    found = read_plugin(row)
+    if isinstance(found, str):
+        reason = " ".join(found.split())
+        raise RegistryError(
+            f"plugin {name!r} cannot be read: {reason}. Reinstall it, or leave plugin out to "
+            "preview without a model."
+        )
+    return found[1]
+
+
+def _fault_model(spec: ModelSpec) -> dict[str, object]:
+    support, reason = fault_support(spec)
+    zoo = spec.zoo
+    ego = spec.inputs.ego
+    frame_inputs = spec.inputs.frame_inputs
+    agents = spec.inputs.agents
+    rule = None if ego is None else {"option": ego.option, "first_of_type": ego.first_of_type}
+    summary = "Runs as a cluster job"
+    if support == "refused":
+        summary = "Faults cannot be applied to this model"
+    return {
+        "key": spec.key,
+        "title": None if zoo is None else zoo.title,
+        "dataset": None if zoo is None else zoo.dataset,
+        "modalities": list(spec.inputs.modalities),
+        "agent_types": None if agents is None else list(agents),
+        "frame_inputs": None if frame_inputs is None else list(frame_inputs),
+        "faults": support,
+        "reason": reason,
+        "summary": summary,
+        "recompute": None if support == "refused" else "cluster_job",
+        "gpu": spec.resources.gpu,
+        "ego": rule,
+    }
+
+
+__all__ = [
+    "FAULT_MODELS_FORMAT",
+    "FAULT_MODELS_VERSION",
+    "FaultRefused",
+    "FaultSupport",
+    "check_fault_target",
+    "fault_ego",
+    "fault_models",
+    "fault_support",
+    "installed_manifest",
+]

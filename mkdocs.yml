@@ -114,6 +114,7 @@ nav:
       - Repair methods: spec/repair-plugin.md
       - Model plugin: spec/model-plugin.md
       - Feature capture: spec/feature-capture.md
+      - Training curve file: spec/training-curve.md
       - JSON schemas: reference/schemas.md
       - CLI: reference/cli.md
   - Notes:
@@ -159,3 +160,4 @@ nav:
           - Plan parity, own resources and module lines (proposed): adr/0027-plan-parity-own-resources-and-module-lines.md
           - Repair methods (proposed): adr/0028-repair-extension-point.md
           - Plan parity for experiments (proposed): adr/0029-experiment-plans-score-their-selected-scenes.md
+          - Sweep job arrays from the app (proposed): adr/0030-app-sweep-arrays-run-the-cli.md
