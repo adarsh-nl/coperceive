@@ -26,6 +26,7 @@ from coperceive.evaluation.commands import EVAL_USER_ERRORS, print_preset, print
 from coperceive.evaluation.config import ConfigError
 from coperceive.evaluation.predictions import PredictionError
 from coperceive.evaluation.scoring import resolve_scoring, score_run
+from coperceive.model import Scene
 from coperceive.models.batch import (
     EXIT_EVAL,
     EXIT_OK,
@@ -57,6 +58,7 @@ from coperceive.models.registry import (
 )
 from coperceive.models.runner import PLUGIN_PYTHON_FLAG, check_plugin_python, plugin_interpreter
 from coperceive.models.slurm import (
+    ArrayJob,
     PlanFiles,
     SlurmError,
     SlurmPlan,
@@ -939,15 +941,51 @@ def plan_slurm(args: argparse.Namespace, manifest: Manifest, options: RunOptions
     """Plan and write the sbatch of ``model run --slurm``; submit nothing. Feature capture
     is refused here, before anything is read or written, for every command that plans such
     a job."""
+    job = plan_job(args, manifest, options)
+    plan = job.plan
+    files = write_plan_files(plan, Path(args.out), str(args.run_id))
+    lines = [f"wrote {files.script}"]
+    if files.job_spec is not None:
+        lines.append(f"wrote {files.job_spec}")
+    elif files.job_spec_note:
+        lines.append(files.job_spec_note)
+    lines.append(f"--time from {plan.estimate_source}")
+    lines.extend(job.notes)
+    return PlannedJob(plan, files, tuple(lines), job.logs_dir, job.results_dir)
+
+
+@dataclasses.dataclass(frozen=True)
+class JobPlan:
+    """A ``model run --slurm`` plan before anything is written: the plan, the two folders
+    the script names, and the lines that say where the run's own GPU request and node
+    features came from (none for the manifest's values)."""
+
+    plan: SlurmPlan
+    logs_dir: Path
+    results_dir: Path
+    notes: tuple[str, ...]
+
+
+def plan_job(
+    args: argparse.Namespace,
+    manifest: Manifest,
+    options: RunOptions,
+    *,
+    scenes: Mapping[str, Scene] | None = None,
+    array: ArrayJob | None = None,
+) -> JobPlan:
+    """The plan ``model run --slurm`` writes, written nowhere. ``scenes`` are the selected
+    scenes when the caller has read them already; ``array`` makes it one job array
+    (``plan_sbatch``)."""
     if options.capture_features or options.capture_max_bytes is not None:
         raise BatchError(
             "--capture-features is not written into a job script by --slurm. Run the "
             "same command without --slurm inside your own job to capture features."
         )
-    out = Path(args.out)
     spec = select_model(manifest, options.model)
     scenes_root = Path(args.scenes)
-    scenes = plan_scenes(scenes_root, options.scene_ids)
+    if scenes is None:
+        scenes = plan_scenes(scenes_root, options.scene_ids)
     site = _slurm_site(args)
     scratch_template, partition, gres, gres_source, constraint, constraint_source = site
     home = Path.home()
@@ -959,7 +997,7 @@ def plan_slurm(args: argparse.Namespace, manifest: Manifest, options: RunOptions
         scenes_root=scenes_root,
         scenes=scenes,
         run_id=str(args.run_id),
-        out_root=out,
+        out_root=Path(args.out),
         options=options,
         python=Path(args.slurm_python) if args.slurm_python else Path(sys.executable),
         logs_dir=logs_dir,
@@ -968,20 +1006,15 @@ def plan_slurm(args: argparse.Namespace, manifest: Manifest, options: RunOptions
         scratch_template=scratch_template,
         gres=gres,
         constraint=constraint,
+        array=array,
     )
-    files = write_plan_files(plan, out, str(args.run_id))
-    lines = [f"wrote {files.script}"]
-    if files.job_spec is not None:
-        lines.append(f"wrote {files.job_spec}")
-    elif files.job_spec_note:
-        lines.append(files.job_spec_note)
-    lines.append(f"--time from {plan.estimate_source}")
     # Said only for a value this run set itself; the manifest's values need no note.
+    notes: list[str] = []
     if gres is not None:
-        lines.append(f"--gres from {gres_source}")
+        notes.append(f"--gres from {gres_source}")
     if constraint is not None:
-        lines.append(f"--constraint from {constraint_source}")
-    return PlannedJob(plan, files, tuple(lines), logs_dir.resolve(), results_dir.resolve())
+        notes.append(f"--constraint from {constraint_source}")
+    return JobPlan(plan, logs_dir.resolve(), results_dir.resolve(), tuple(notes))
 
 
 def _slurm_site(args: argparse.Namespace) -> tuple[str, str, str | None, str, str | None, str]:
@@ -1346,8 +1379,10 @@ def environment_for_run(parent: Mapping[str, str] | None = None) -> dict[str, st
 
 
 __all__ = [
+    "JobPlan",
     "PlannedJob",
     "add_parser",
+    "plan_job",
     "plan_slurm",
     "prepare_run",
     "print_planned",
