@@ -2,11 +2,16 @@
 """The OpenCOOD plugin's training entry: the config it writes, what it refuses, and the
 whole ``coperceive model train`` path with the real manifest.
 
-No OpenCOOD is needed and none of its code, configs or output is here. ``_STAND_IN`` is a
-small module written for this test and installed as ``opencood.tools.train`` in a temporary
+No OpenCOOD is needed and none of its code or configs is here. ``_STAND_IN`` is a small
+module written for this test and installed as ``opencood.tools.train`` in a temporary
 folder: it takes the two arguments the entry passes, reads ``config.yaml`` from the model
 directory, writes one checkpoint file per epoch under the name the manifest's ``train``
-block gives, and prints lines of its own invention. ``_CONFIG`` is synthetic: it keeps only
+block gives, and writes a progress text per step and a sentence per epoch built to be
+matched by the line patterns of that block's ``curve`` key (the bracketed epoch and step
+counters, ``||`` before each named value, the words of the validation sentence), with
+invented term names and values, number formats of its own and nothing else of a real log or
+of the installation's code. Its bar ends without a line end, so each epoch's sentence
+follows the bar's last text in the same line. ``_CONFIG`` is synthetic: it keeps only
 the key names the entry sets or checks (the two roots, ``yaml_parser``, the three section
 names an override may change, and ``epoches``, ``batch_size``, ``save_freq`` and
 ``eval_freq`` under ``train_params``); every other key and every value is invented.
@@ -24,6 +29,7 @@ from typing import Any
 import pytest
 import yaml
 from coperceive.cli import main
+from coperceive.models.curve import read_curve
 from coperceive.models.spec import load_manifest
 
 from tests.opencood_plugin import MANIFEST, PLUGIN_DIR, load
@@ -53,12 +59,18 @@ with open(os.path.join(args.model_dir, "seen.json"), "w", encoding="utf-8") as h
     json.dump(seen, handle)
 if start:
     print("continuing after epoch %d" % start)
-for epoch in range(start + 1, config["train_params"]["epoches"] + 1):
+# Epochs count from 0 in the lines, as the manifest's curve block says (epoch_base: 0).
+for epoch in range(start, config["train_params"]["epoches"]):
     for step in (1, 2):
-        sys.stderr.write("stand-in step e=%d i=%d\\n" % (epoch, step))
-    with open(os.path.join(args.model_dir, "net_epoch%d.pth" % epoch), "wb") as handle:
+        text = "[epoch %d][%d/2] || Alpha: %.3f || Beta Term: 0.25" % (
+            epoch, step, 1.0 / (epoch + step))
+        sys.stderr.write("\\r" + text + ":  50%|#####     |")
+        sys.stderr.flush()
+    with open(os.path.join(args.model_dir, "net_epoch%d.pth" % (epoch + 1)), "wb") as handle:
         handle.write(b"stand-in weights")
-    print("stand-in validated e=%d" % epoch)
+    # The bar ends without a line end: the sentence follows its last text in the same line.
+    sys.stderr.write("At epoch %d, the validation loss is %.3f\\n" % (epoch, 1.0 / (epoch + 1)))
+    sys.stderr.flush()
 '''
 _CONFIG = """\
 name: synthetic_model
@@ -153,6 +165,11 @@ def _cli(site: dict[str, Path], *extra: str, run_id: str = "r1") -> list[str]:
     ]
 
 
+def _keys(run_dir: Path) -> list[tuple[str, int, int | None]]:
+    points = read_curve(run_dir / "curves.jsonl").points
+    return [(point.kind, point.epoch, point.iteration) for point in points]
+
+
 def _write(path: Path, text: str) -> str:
     path.write_text(text, encoding="utf-8")
     return str(path)
@@ -161,11 +178,11 @@ def _write(path: Path, text: str) -> str:
 # -- the whole path with the real manifest -------------------------------------------------
 
 
-def test_train_and_resume_through_the_real_manifest(
+def test_train_list_and_resume_through_the_real_manifest(
     site: dict[str, Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
     main(_cli(site, "--epochs", "2", "--seed", "5", "--override", "train_params.batch_size=5"))
-    assert "training exit 0: 2 checkpoints" in capsys.readouterr().out
+    assert "training exit 0: 6 curve points, 2 checkpoints" in capsys.readouterr().out
     run_dir = site["out"] / "r1"
     # The config the training read: plain YAML with the roots, the limit and the override.
     text = (run_dir / "config.yaml").read_text(encoding="utf-8")
@@ -200,11 +217,27 @@ def test_train_and_resume_through_the_real_manifest(
     }
     # The training's own output is the log: what it wrote to either stream.
     log = (run_dir / "train.log").read_text(encoding="utf-8")
-    assert "stand-in step e=2 i=2\n" in log and "stand-in validated e=2\n" in log
+    assert "[epoch 1][2/2] || Alpha" in log and "At epoch 1, the validation loss is" in log
     assert sorted(item.name for item in run_dir.glob("net_epoch*.pth")) == [
         "net_epoch1.pth",
         "net_epoch2.pth",
     ]
+    # Epochs are counted from 1 in the curve file, as the checkpoint files are numbered.
+    assert _keys(run_dir) == [
+        ("train", 1, 1),
+        ("train", 1, 2),
+        ("validation", 1, None),
+        ("train", 2, 1),
+        ("train", 2, 2),
+        ("validation", 2, None),
+    ]
+    first = read_curve(run_dir / "curves.jsonl").points[0]
+    assert first.values == {"alpha": 1.0, "beta_term": 0.25} and first.of == 2
+
+    listing = ["model", "checkpoints", "--manifest", str(site["manifest"])]
+    main([*listing, "--out", str(site["out"]), "--run-id", "r1"])
+    out = capsys.readouterr().out
+    assert "best: net_epoch2.pth (validation loss 0.5 at epoch 2, lower is better)" in out
 
     # Resuming unpickles a file with the installation's own loader: it needs the trust option.
     resume = ["--epochs", "3", "--resume-from", str(run_dir / "net_epoch2.pth")]
@@ -215,11 +248,14 @@ def test_train_and_resume_through_the_real_manifest(
     assert not (run_dir / "net_epoch3.pth").exists()
 
     main(_cli(site, *resume, "--option", "trust_checkpoint_pickle=true"))
-    assert "training exit 0: 3 checkpoints" in capsys.readouterr().out
+    assert "training exit 0: 3 curve points, 3 checkpoints" in capsys.readouterr().out
     assert json.loads((run_dir / "seen.json").read_text(encoding="utf-8"))["start"] == 2
     resumed = (run_dir / "train.log").read_text(encoding="utf-8")
-    assert resumed.startswith(log) and resumed.count("stand-in step e=3 i=1\n") == 1
-    assert resumed.count("stand-in step e=2 i=1\n") == 1  # nothing is trained twice
+    assert resumed.startswith(log) and resumed.count("[epoch 2][1/2]") == 1
+    assert resumed.count("[epoch 1][1/2]") == 1  # nothing is trained twice
+    keys = _keys(run_dir)
+    assert len(keys) == len(set(keys)) == 9
+    assert keys[6:] == [("train", 3, 1), ("train", 3, 2), ("validation", 3, None)]
     rewritten = yaml.safe_load((run_dir / "config.yaml").read_text(encoding="utf-8"))
     assert rewritten["train_params"]["epoches"] == 3
 
@@ -242,7 +278,8 @@ def test_resume_into_a_new_run_copies_the_checkpoint(
     assert (new / "net_epoch1.pth").read_bytes() == source.read_bytes()
     assert json.loads((new / "seen.json").read_text(encoding="utf-8"))["start"] == 1
     log = (new / "train.log").read_text(encoding="utf-8")
-    assert "stand-in step e=2 i=1\n" in log and "stand-in step e=1 " not in log
+    assert "[epoch 1][1/2]" in log and "[epoch 0][" not in log
+    assert _keys(new) == [("train", 2, 1), ("train", 2, 2), ("validation", 2, None)]
 
 
 def test_the_entry_removes_the_distributed_mode_variables(site: dict[str, Path]) -> None:
@@ -264,7 +301,7 @@ def test_the_entry_and_the_manifest_say_the_same(entry: Any) -> None:
     assert train.overrides == entry.OVERRIDE_SECTIONS
     assert entry.CHECKPOINT.fullmatch(train.checkpoints.replace("{epoch}", "12")) is not None
     assert train.needs == ("config", "train_root", "validate_root")
-    assert (train.gpu, train.cpus) == (True, 8)
+    assert (train.gpu, train.cpus, train.curve.epoch_base) == (True, 8, 0)
     # One rule for a parser name in the safe reader and in the entry.
     assert entry.PARSER_NAME.pattern == load("opencood_config")._PARSER_NAME.pattern
 
@@ -464,12 +501,15 @@ def test_a_refused_start_does_not_use_up_the_run_id(
     assert caught.value.code == 3
     assert "names a key the config does not have" in capsys.readouterr().err
     run_dir = site["out"] / "r1"
-    assert sorted(item.name for item in run_dir.iterdir()) == ["train.log"]
+    assert sorted(item.name for item in run_dir.iterdir()) == ["curves.jsonl", "train.log"]
+    assert _keys(run_dir) == []
     main(_cli(site, "--epochs", "1", "--override", "train_params.batch_size=4"))
-    assert "training exit 0: 1 checkpoint\n" in capsys.readouterr().out
+    assert "training exit 0: 3 curve points, 1 checkpoint\n" in capsys.readouterr().out
     log = (run_dir / "train.log").read_text(encoding="utf-8")
     assert "not started: the override train_params.batch_sise names a key" in log
-    assert log.endswith("stand-in validated e=1\n") and (run_dir / "net_epoch1.pth").is_file()
+    assert log.endswith("At epoch 0, the validation loss is 1.000\n")
+    assert _keys(run_dir) == [("train", 1, 1), ("train", 1, 2), ("validation", 1, None)]
+    assert (run_dir / "net_epoch1.pth").is_file()
 
 
 @pytest.mark.parametrize(
@@ -499,7 +539,8 @@ def test_the_code_options_of_model_run_are_refused_by_training(
     assert "of the opencood package installed in the environment of --plugin-python" in err
     assert named in err
     run_dir = site["out"] / "r1"
-    assert sorted(item.name for item in run_dir.iterdir()) == ["train.log"]
+    # The follower writes the curve file's header when the run starts, as for any refused start.
+    assert sorted(item.name for item in run_dir.iterdir()) == ["curves.jsonl", "train.log"]
     # Empty values are the defaults every run passes, and train as before.
     main(_cli(site, "--epochs", "1", "--option", "code_dir=", "--option", "code_package="))
-    assert "training exit 0: 1 checkpoint\n" in capsys.readouterr().out
+    assert "training exit 0: 3 curve points, 1 checkpoint\n" in capsys.readouterr().out

@@ -755,15 +755,18 @@ options:
 ## `coperceive model`
 
 ```text
-usage: coperceive model [-h] {list,inspect,check,run,train,perturb-inputs,clone,build,cache} ...
+usage: coperceive model [-h]
+       {list,inspect,check,run,train,checkpoints,perturb-inputs,clone,build,cache} ...
 
 positional arguments:
-  {list,inspect,check,run,train,perturb-inputs,clone,build,cache}
+  {list,inspect,check,run,train,checkpoints,perturb-inputs,clone,build,cache}
     list                Installed model plugins and the models each one registers.
     inspect             Print the validated manifest and interpreter.
     check               Run the conformance rules over a synthetic scene.
     run                 Run a model over scenes; write a predictions run.
-    train               Train a model through a plugin that declares training; keep its log.
+    train               Train a model through a plugin that declares training; keep its log and
+                        curves.
+    checkpoints         List a training run's checkpoints and name the best one.
     perturb-inputs      Write perturbed poses and the unchanged ground truth for an external
                         script.
     clone               Register a model codebase by https address and full commit; print its
@@ -952,9 +955,10 @@ usage: coperceive model train [-h] [--manifest MANIFEST] [--model MODEL] [--conf
        [plugin]
 
 Start the training entry of a plugin whose manifest has a train block, in the plugin's
-interpreter. The run folder <out>/<run-id> gets the training's own log (train.log) and its
-checkpoints. With --slurm the job script is written and printed instead and nothing runs; --submit
-also submits it. Resume is the same command with --resume-from.
+interpreter. The run folder <out>/<run-id> gets the training's own log (train.log), the curve file
+(curves.jsonl: one JSON object per training step and per validated epoch) and the checkpoints.
+With --slurm the job script is written and printed instead and nothing runs; --submit also submits
+it. Resume is the same command with --resume-from.
 
 positional arguments:
   plugin                Plugin name (entry point).
@@ -975,8 +979,9 @@ options:
                         the key must exist in the config and keep its kind. Repeatable.
   --option K=V
   --resume-from CHECKPOINT
-                        Continue from this checkpoint file of a run folder; the rest of the
-                        command stays the same. Pass a larger --epochs to train further.
+                        Continue from this checkpoint file ('model checkpoints' lists them); the
+                        rest of the command stays the same. Pass a larger --epochs to train
+                        further.
   --plugin-python PATH  The plugin's interpreter (full path to its python) instead of the
                         manifest's environment; checked before anything runs, passed to a Slurm
                         job as given.
@@ -1003,6 +1008,28 @@ options:
   --slurm-scratch-template SLURM_SCRATCH_TEMPLATE
                         Scratch template (required), as for 'model run' in Slurm mode, with the
                         same environment variable.
+```
+
+## `coperceive model checkpoints`
+
+```text
+usage: coperceive model checkpoints [-h] [--manifest MANIFEST] --out OUT --run-id RUN_ID [--json]
+       [plugin]
+
+The checkpoint files of the run folder <out>/<run-id> with epoch, size and time, and the best one:
+the checkpoint whose epoch has the best validation value in the run's curve file (of equal values
+the earliest). Without a validation value for any listed checkpoint none is called best, and the
+reason is printed.
+
+positional arguments:
+  plugin               Plugin name (entry point).
+
+options:
+  -h, --help  show this help message and exit
+  --manifest MANIFEST  Manifest file instead of a name.
+  --out OUT  Folder that holds training runs.
+  --run-id RUN_ID  The run id given to model train.
+  --json  One JSON document; no paths.
 ```
 
 ## `coperceive model perturb-inputs`
@@ -1661,7 +1688,8 @@ usage: coperceive robustness sweep [-h] [--manifest MANIFEST] [--model MODEL] --
 
 positional arguments:
   definition            Sweep definition: a YAML or JSON file path, or the YAML itself when it is
-                        not an existing file.
+                        not an existing file. Text that starts with { (after any leading white
+                        space) is always the definition itself.
   plugin                Plugin name (entry point).
 
 options:

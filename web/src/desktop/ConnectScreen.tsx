@@ -498,6 +498,7 @@ export default function ConnectScreen({ onConnected }: ConnectScreenProps) {
       servers: "Servers",
       evaluation: "New evaluation",
       history: "Run history",
+      sweeps: "Sweeps",
     } as Record<string, string>)[pageKey] ?? "HPC Workspace";
 
   return (
@@ -675,6 +676,7 @@ export default function ConnectScreen({ onConnected }: ConnectScreenProps) {
               ["servers", "Servers", hpcServers.length > 0 ? String(hpcServers.length) : undefined],
               ["evaluation", "New evaluation", undefined],
               ["history", "Run history", undefined],
+              ["sweeps", "Sweeps", undefined],
             ] as const
           ).map(([secKey, label, count]) => {
             const isSelected = activeTab === "remote" && hpcSubTab === secKey;

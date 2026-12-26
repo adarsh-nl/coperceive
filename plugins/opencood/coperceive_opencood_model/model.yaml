@@ -359,9 +359,10 @@ commands:
 # starts the training module of the user's own OpenCOOD installation in a run folder it
 # prepares; nothing of OpenCOOD is in this plugin. What the block says about that module
 # was read from an installation at the commit the zoo design note pins. One short cluster
-# run (whose installation's commit was not recorded) confirmed the checkpoint file name;
-# the eight data-loader workers were not visible in its log, so the CPU request rests on
-# reading alone. docs/design/v02-a4-training-runs.md lists each name and what ran.
+# run (whose installation's commit was not recorded) confirmed the checkpoint file name and
+# the two kinds of log line the curve patterns read, with epochs counted from 0; the eight
+# data-loader workers were not visible in its log, so the CPU request rests on reading
+# alone. docs/design/v02-a4-training-runs.md lists each name and what ran.
 train:
   command:
     [
@@ -387,6 +388,15 @@ train:
     memory_gb: 32    # ESTIMATE, not a measurement
   writes:
     checkpoints: "net_epoch{epoch}.pth"
+    curve:
+      # A progress-bar text per step: "[epoch E][I/N], || <name>: <value> || ...".
+      train_line: '\[epoch (?P<epoch>[0-9]+)\]\[(?P<iteration>[0-9]+)/(?P<of>[0-9]+)\]'
+      term: '\|\| (?P<name>[A-Za-z][A-Za-z0-9 _]{0,40}): (?P<value>[-+0-9.eE]+|nan|inf)'
+      # One sentence per validated epoch; validation reports a loss, no accuracy metric.
+      validation_line: 'At epoch (?P<epoch>[0-9]+), the validation loss is (?P<value>\S+)'
+      validation_metric: loss
+      better: lower
+      epoch_base: 0
 notes: >-
   OpenCOOD checkout commit, checkpoint archive contents, config names, and AP numbers are
   unverified from this repository; docs/models/opencood.md lists the read-only cluster checks
