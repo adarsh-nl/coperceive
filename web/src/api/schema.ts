@@ -4,6 +4,87 @@
  */
 
 export interface paths {
+    "/api/live/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live Status
+         * @description The session's configuration, each topic's state and counts, and the buffer.
+         */
+        get: operations["live_status_api_live_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/live/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live Items
+         * @description The converted items numbered above ``after``, oldest first, at most ``limit``.
+         */
+        get: operations["live_items_api_live_items_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/live/items/{seq}/points": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live Points
+         * @description A sweep as the scene format stores one: little-endian float32 ``x y z intensity``
+         *     per point, in the sensor's frame (``body_from_sensor`` in the status).
+         */
+        get: operations["live_points_api_live_items__seq__points_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/live/items/{seq}/image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live Image
+         * @description A camera image as the PNG file ``ros2 convert`` would write for it.
+         */
+        get: operations["live_image_api_live_items__seq__image_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -1787,6 +1868,180 @@ export interface components {
             /** Args */
             args?: string[];
         };
+        /** LiveAgent */
+        LiveAgent: {
+            /** Agent Id */
+            agent_id: string;
+            /** Type */
+            type: string;
+            fixed_pose: components["schemas"]["LivePose"] | null;
+        };
+        /** LiveBufferState */
+        LiveBufferState: {
+            /** Held Items */
+            held_items: number;
+            /** Held Bytes */
+            held_bytes: number;
+            /** Latest Seq */
+            latest_seq: number;
+            /** Oldest Seq */
+            oldest_seq: number | null;
+            /** Poses Per Topic */
+            poses_per_topic: number;
+            /** Sweeps Per Topic */
+            sweeps_per_topic: number;
+            /** Images Per Topic */
+            images_per_topic: number;
+            /** Max Bytes */
+            max_bytes: number;
+        };
+        /**
+         * LiveItemOut
+         * @description One converted message. A sweep's points and an image's PNG are fetched by ``seq``.
+         */
+        LiveItemOut: {
+            /** Seq */
+            seq: number;
+            /** Topic */
+            topic: string;
+            /** Agent Id */
+            agent_id: string;
+            /** Sensor Id */
+            sensor_id: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "pose" | "points" | "image";
+            /** Time Us */
+            time_us: number;
+            /** Receive Ns */
+            receive_ns: number;
+            pose: components["schemas"]["LivePose"] | null;
+            /** Points */
+            points: number | null;
+            /** Width */
+            width: number | null;
+            /** Height */
+            height: number | null;
+            /** Bytes */
+            bytes: number;
+        };
+        /**
+         * LiveItems
+         * @description Items above ``after``, oldest first; ``missed`` of those left the buffer unread.
+         */
+        LiveItems: {
+            /** Items */
+            items: components["schemas"]["LiveItemOut"][];
+            /** Latest Seq */
+            latest_seq: number;
+            /** Oldest Seq */
+            oldest_seq: number | null;
+            /** Missed */
+            missed: number;
+        };
+        /**
+         * LivePose
+         * @description A rigid transform as the scene format stores it: unit quaternion, metres.
+         */
+        LivePose: {
+            /** Qw */
+            qw: number;
+            /** Qx */
+            qx: number;
+            /** Qy */
+            qy: number;
+            /** Qz */
+            qz: number;
+            /** Tx */
+            tx: number;
+            /** Ty */
+            ty: number;
+            /** Tz */
+            tz: number;
+        };
+        /** LiveSensor */
+        LiveSensor: {
+            /** Agent Id */
+            agent_id: string;
+            /** Sensor Id */
+            sensor_id: string;
+            /**
+             * Modality
+             * @enum {string}
+             */
+            modality: "lidar" | "camera";
+            body_from_sensor: components["schemas"]["LivePose"];
+        };
+        /** LiveStatus */
+        LiveStatus: {
+            /** World Frame */
+            world_frame: string;
+            /**
+             * Stamp
+             * @enum {string}
+             */
+            stamp: "header" | "header_or_receive" | "receive";
+            /** Time Frames Topic */
+            time_frames_topic: string | null;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "starting" | "running" | "stopped";
+            /** Provider Problem */
+            provider_problem: string | null;
+            /** Agents */
+            agents: components["schemas"]["LiveAgent"][];
+            /** Sensors */
+            sensors: components["schemas"]["LiveSensor"][];
+            /** Topics */
+            topics: components["schemas"]["LiveTopicState"][];
+            buffer: components["schemas"]["LiveBufferState"];
+        };
+        /**
+         * LiveTopicState
+         * @description One configured topic: waiting for a publisher, subscribed, or refused (``problem``).
+         */
+        LiveTopicState: {
+            /** Topic */
+            topic: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "pose" | "point cloud" | "camera";
+            /** Agent Id */
+            agent_id: string;
+            /** Sensor Id */
+            sensor_id: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "waiting" | "subscribed" | "refused";
+            /** Type */
+            type: string | null;
+            /** Problem */
+            problem: string | null;
+            /** Read */
+            read: number;
+            /** Converted */
+            converted: number;
+            /** Skipped */
+            skipped: {
+                [key: string]: number;
+            };
+            /** Notes */
+            notes: {
+                [key: string]: number;
+            };
+            /** Frame Ids */
+            frame_ids: string[];
+            /** Evicted */
+            evicted: number;
+        };
         /** OverlayRequest */
         OverlayRequest: {
             /** Agent Id */
@@ -2466,6 +2721,120 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    live_status_api_live_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveStatus"];
+                };
+            };
+        };
+    };
+    live_items_api_live_items_get: {
+        parameters: {
+            query?: {
+                after?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveItems"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    live_points_api_live_items__seq__points_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                seq: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    live_image_api_live_items__seq__image_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                seq: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     health_api_health_get: {
         parameters: {
             query?: never;

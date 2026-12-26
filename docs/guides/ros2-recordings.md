@@ -2,6 +2,8 @@
 
 `coperceive ros2 convert` turns a recorded ROS 2 bag into one scene: each agent's poses, LiDAR sweeps and camera images. It needs no ROS 2 installation and imports nothing of ROS; it reads the recording file directly and never writes to it.
 
+`coperceive ros2 live` takes the same topics from a running ROS 2 system instead, through your own ROS 2 installation, and serves them on this machine: see [Live topics](#live-topics).
+
 **Not yet verified on a real recording.** The reader was written from memory of the public message definitions and is tested with synthetic recordings only. Check the first scene you convert against what you know of the drive, and treat a wrong-looking result as a defect to report.
 
 ## What is read
@@ -111,3 +113,49 @@ One line per configured topic gives the messages read, converted and skipped, th
 ## Limits
 
 One recording file becomes one scene, held in memory while it is written: at most 4 GiB of points, 4 GiB of PNG images, 256 MiB per message. For a long drive, convert parts of it with `--start` and `--end`, or record with a split size or duration and convert one `.db3` file at a time. A recording with a non-empty `-wal` or `-journal` file beside it is refused: it was probably not closed, and part of it may be only in that file. The design note `docs/design/v02-b10-ros2-bridge.md` lists every field that is read and every limit.
+
+## Live topics
+
+`coperceive ros2 live` subscribes to the topics of a topic configuration on a running ROS 2 system and serves what they carry on this machine's loopback address, `127.0.0.1`, only. You start it, and it runs until you stop it with Ctrl-C; nothing else starts it. The viewer does not show the live topics yet: read them through the routes below.
+
+**Not yet verified with a real ROS 2 system.** It is tested with a small stand-in for the ROS 2 Python client only. The calls it makes to that client are listed in the design note; check the first session against what you know your robots publish, and treat a wrong-looking result as a defect to report.
+
+### What it needs
+
+The ROS 2 Python client, `rclpy`, of your own ROS 2 installation, importable by the Python that runs Coperceive (3.11 or later). Coperceive installs nothing of ROS and downloads nothing: in a shell where `rclpy` cannot be imported, the command says so and stops before it opens a port. `rclpy` is built for one Python version, so a ROS 2 installation built for an older Python than 3.11 cannot be used.
+
+### Steps
+
+1. Use the topic configuration of `ros2 convert` (see [Configuration fields](#configuration-fields)). The same file serves both commands.
+2. In a shell where your ROS 2 setup file is sourced (for example `source /opt/ros/<distro>/setup.bash`, the place depends on your installation), start the session. `--root` is the folder of scenes the server also serves, as for `coperceive serve`; it may hold no scene yet:
+
+    ```bash
+    coperceive ros2 live --config topics.yaml --root /data/scenes
+    ```
+
+3. Read the state of every topic at `http://127.0.0.1:8731/api/live/status`. Stop with Ctrl-C.
+
+### What it does
+
+- **Topics.** Each configured topic waits until the ROS graph lists it (the graph is asked once a second), then is checked by its type as `ros2 convert` checks a recording's: a pose topic must be a `PoseStamped` or `Odometry`, a point cloud topic a `PointCloud2`, a camera topic an `Image`. A topic listed with another type, or with several types, is refused, and its state says why; the other topics go on. A refused topic is not looked at again: correct the configuration or the publisher and start the session again.
+- **Conversion.** Messages are taken in their serialised form and converted by the code of `ros2 convert`: the same frames, the same stamps (`time.stamp`), the same checks, the same reasons for what is skipped, and the same counts as in the summary of `ros2 convert`. The receive time that `time.stamp: receive` and `header_or_receive` use is this machine's clock when the ROS 2 client hands the message on. `time.frames` is accepted but not applied: every live item keeps its own time.
+- **Quality of service.** Topics are subscribed to with the ROS 2 client's sensor-data profile. As far as is known, and not verified with a real ROS 2 system (see the note at the top of this section), that profile keeps only the newest few messages that the session has not taken yet: when messages arrive faster than they are converted (large camera images become PNG files, which takes time), the client drops the older ones before the session sees them, and those are not counted.
+- **The buffer.** Converted items wait in memory, numbered from 1 in the order they were converted. Each pose topic keeps its newest 2000 items, each point cloud and camera topic its newest 20, and the sweeps and images of all topics together at most 512 MiB; past a limit the oldest leave first. Nothing waits for a reader: a reader that falls behind finds that the items it did not fetch in time are gone. `/api/live/items` says how many of the items after its `after` number it missed (`missed`), and a sweep or image that has left answers 410. A message larger than the whole buffer is skipped and counted.
+
+### Routes
+
+All of them are `GET` routes under `/api`, read only, with the token and address rules below.
+
+| Route | Answer |
+| --- | --- |
+| `/api/live/status` | The world frame, the stamp choice, each agent (with its fixed pose, if any), each sensor's place on its agent, each topic's state (`waiting`, `subscribed` or `refused`, with the problem), its counts (read, converted, skipped by reason, notes, `frame_id` values, items that left the buffer), whether the ROS 2 client is running, and the buffer's size and limits. |
+| `/api/live/items?after=N&limit=M` | The items numbered above `N` (default 0), oldest first, at most `M` (1 to 1000, default 200): topic, agent, sensor, kind (`pose`, `points` or `image`), time in microseconds, receive time, the pose (`world ← body`) of a pose, the number of points of a sweep, the size of an image. Then the newest number, the oldest number still held, and `missed`. |
+| `/api/live/items/{seq}/points` | One sweep as the scene format stores it: little-endian float32 `x y z intensity` per point, in the sensor's own frame (its place is in the status). |
+| `/api/live/items/{seq}/image` | One camera image as the PNG file `ros2 convert` would write for it. |
+
+On a server not started by `coperceive ros2 live` these routes answer 404, the desktop app's own server included: a live session is a second server beside it, on its own port, with its own token.
+
+### Address and token
+
+The server is the app's own server, bound to `127.0.0.1` only; there is no option for another address. `--port` chooses its port (default 8731), and `--port 0` with `--port-file PATH` lets the system pick a free one and writes `port=<n>` to that file, as `coperceive serve --port-file` does. With a token (`--token-file PATH`, a file you own with mode 0600 or 0400, or the `COPERCEIVE_TOKEN` environment variable), every `/api` request needs `Authorization: Bearer <token>`. Without one, only requests addressed to `127.0.0.1`, `localhost` or `[::1]` on the server's port are answered, as for `coperceive serve`. The session subscribes and reads: it publishes nothing to the ROS 2 system.
+

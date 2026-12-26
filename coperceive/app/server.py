@@ -49,6 +49,7 @@ from coperceive.app.jobs import (
 )
 from coperceive.app.lease import ViewerLease
 from coperceive.app.lease import renews as lease_renews
+from coperceive.app.live_routes import add_live_routes
 from coperceive.app.patch_views import (
     PatchedFrames,
     PatchEditRequest,
@@ -114,6 +115,7 @@ from coperceive.remote_view.scenes import RemoteScenes
 from coperceive.remote_view.stats import DEFAULT_CAPACITY, SampleStats
 from coperceive.repro.run_capsule import CapsuleRouteError, bundle_card, read_run_capsule
 from coperceive.rerun_export import RerunUnavailable, export_rerun
+from coperceive.ros2.live import LiveSession
 from coperceive.search.service import answer as scene_search_answer
 from coperceive.seen_by import adapter_name, seen_by_for_scene
 from coperceive.sequence_export import (
@@ -770,6 +772,7 @@ def create_app(
     loopback_port: int | None = None,
     bundle_info: str | Path | None = None,
     lease: ViewerLease | None = None,
+    live: LiveSession | None = None,
 ) -> FastAPI:
     """The app over ``root``.
 
@@ -788,6 +791,8 @@ def create_app(
     ``lease`` is the viewer job's lease (``coperceive serve --heartbeat-file``): renewed
     while authenticated ``/api`` requests arrive, so the job's watchdog ends it only
     once the viewer is idle.
+    ``live`` is the session of ``coperceive ros2 live``, which the ``/api/live`` routes
+    read; without it they answer 404.
     """
     root_path_obj = Path(root).resolve()
     root_path_obj.mkdir(parents=True, exist_ok=True)
@@ -850,6 +855,8 @@ def create_app(
     app.state.scene_index_lock = threading.Lock()
     # The cached scene with one annotation patch applied, for the patched frame route.
     app.state.patched_frames = PatchedFrames()
+    # The converted messages of a `coperceive ros2 live` session (coperceive/app/live_routes.py).
+    app.state.live = live
     static_dir = _STATIC if static is None else Path(static).resolve()
 
     # A pure ASGI guard, not BaseHTTPMiddleware: that wrapper hides the receive
@@ -868,6 +875,8 @@ def create_app(
         allow_anonymous=token is None,
         loopback_port=loopback_port,
     )
+
+    add_live_routes(app)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
