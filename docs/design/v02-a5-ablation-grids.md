@@ -36,10 +36,10 @@ cell opens its run and that run's failure groups. Verified with a real grid of a
 
 | Part | What it adds | Needs |
 | --- | --- | --- |
-| a5a (this part) | This note. For the grid that exists (the robustness sweep): one job array from the command line with a task map, the limits printed first, `--submit`, the array recorded in `sweep.json`, and `robustness status` per cell. | nothing |
+| a5a (first part) | This note. For the grid that exists (the robustness sweep): one job array from the command line with a task map, the limits printed first, `--submit`, the array recorded in `sweep.json`, and `robustness status` per cell. | nothing |
 | a5b | Grid axes over experiments: model or fusion method, agent count, the per-agent fault fields. A cell is an experiment; the task map carries what differs per cell. | the experiment commands (A3), the fault axes (A6) |
 | a5c | The app's job side: its renderer of the array's command with a parity case against the command line, and the confirmation dialog with the limits. Each task's state is shown on the server by `coperceive robustness status`, whose command the page gives. | a5a, the confirm dialog (A3) |
-| a5c2 | The app's results side: per-task status read by the app's job watcher (held to the command line's reader by one vector file), the results matrix of the cells by their fault values, whose cells open their run in the viewer (whose Failures section lists the run's failure groups), and submitted sweeps kept on the computer so a sweep can be opened again after a restart. Moved out of a5c to keep a5c under the size limit. | a5c, failure groups (B2) |
+| a5c2 (this part) | The app's results side: per-task status read by the app's job watcher (held to the command line's reader by one vector file), the results matrix of the cells by their fault values, whose cells open their run in the viewer (whose Failures section lists the run's failure groups once the cell is scored), and submitted sweeps kept on the computer so a sweep can be opened again after a restart. Moved out of a5c to keep a5c under the size limit. | a5c, failure groups (B2) |
 | a5d | The real 2 × 2 verification write-up, and what it changes in the docs. | a5a for the sweep grid, a5b for a grid over models |
 
 **The app side is parts a5c and a5c2.** a5a changes no app code: the app cannot emit or submit an
@@ -74,11 +74,65 @@ command built again is the confirmed text.
 sweep stays on the page while the app is open, with its job id and the command that shows each
 task's state on the server (`robustness status` of the profile's coperceive command, for the
 sweep's `--out` and run id); a form edit starts a new sweep. The app reads no task state in
-a5c. Part a5c2 adds per-task status in the job watcher (the questions `robustness status` asks,
-`sacct -X -P` then `squeue -r` with the queue winning, mapped by the one Slurm mapping, every
-line's job name and user checked, held to the Python reader by one vector file), the results
-matrix (first varied field as rows, the second as columns), **Open run** on a completed cell
-(the viewer, with its Failures section) and submitted sweeps kept on the computer.
+a5c; part a5c2 (below) adds it.
+
+## a5c2 in detail
+
+**Per-task status, from the command line's data.** **Refresh task states** calls
+`watch_array_tasks` (`src-tauri/src/job_watch.rs`) over the app's read-only SSH runner: the
+questions `robustness status` asks, `sacct -j <id> -n -X -P -o JobID,State` then `squeue -h -r
+-j <id> -o '%i|%T'`, with the job name and user added after the state so every line's owner is
+checked (the array's own job name, the profile's user; any other is refused). The queue wins
+for a task both list; a grouped accounting line (`<id>_[1-3%1]`) gives its state to each task
+it names that has no line of its own; a task neither lists is unknown, with no word. The app's
+`parse_array_task_states` and the Python one (`coperceive/hpc/scheduler.py`) are held to one
+vector file, `tests/fixtures/slurm_array_task_states.json`, which both test suites read, and
+words are mapped by the one Slurm mapping both already share. A Python test reads the app's
+two command strings from `job_watch.rs` and checks that each is the command line's argv,
+joined, with only the job name and user added to the output fields and the error stream
+dropped, so a flag changed on one side alone fails. The page says a state in the words
+`robustness status` prints (`pending`, ..., then `(the scheduler says <word>)` or `(the
+scheduler lists no such task)`), and after each refresh it says that command's count line
+(`pending 1, running 2`, in its order) in a live region; both are held to that command's
+source by web tests. Nothing is inferred from files or from other tasks, and nothing runs
+without the click.
+
+**The results matrix, from the task map.** The cells are the task map coperceive wrote,
+read by a5c's strict reader. Each cell's values are read from its one `--perturb=` argument
+(`field=value` pairs, coperceive's canonical text); the first field that varies, in
+coperceive's order with the seed last, gives the rows, the second the columns, and every
+other varied value and the seed are written in the cell. A fault text in any other form (the
+JSON of per-agent faults) is not laid out: the page says so, and the task table lists every
+task with its own **Open run** (the same rule: a completed task only). No value is computed or
+rounded by the app.
+
+**Open run.** A completed cell's button calls `open_sweep_cell`: `sweep_array::cell_paths`
+refuses any name that is not `<sweep run id>-<10 hex>` of that sweep, then checks the sweep's
+`--out`, scenes and raw folder as the viewer's stream checks a path; the run is copied by the
+same bounded copy as **Open predictions** (`run_predictions::copy_run`, whose name rule now
+also accepts a sweep cell's run id) into the app's own predictions folder for that dataset, and
+the viewer opens on it. Its Failures section asks the local server for the run's failure
+groups, which are `coperceive eval failures --from-scores` on the copied files. An array task
+runs the model only (its run is not scored: no `metrics.json`), and a cell is scored by the
+sweep command run once more without the Slurm flags. So the copy also reports whether a copied
+scene has `metrics.json` (`run_predictions::copy_run_scored`), and the page says either that
+the failure groups are in the Failures section or that the run is not scored yet, with what
+to run and that **Open run** copies it again afterwards. Nothing is written on the cluster,
+and nothing outside the app's own run folders.
+
+**Submitted sweeps on this computer.** After a submission (or a write that found the sweep
+already submitted), the page keeps the request and the plan it showed in the app window's
+storage (`coperceive-sweep-arrays`): at most 20, newest first, one per profile and run id; a
+damaged entry is left out; when the storage is full the oldest go first, and the page says when
+even the new one could not be kept. **Show** puts a kept sweep back on the page; its states are
+always asked again, never stored.
+
+**Options.** (a) Read the states by running `robustness status` on the server and parsing its
+lines: one more reader of a printed format, and the app could not check each line's owner. (b)
+The scheduler's lines, read by one rule in both languages, held by shared vectors. Chosen: (b),
+the way the app's job watcher already reads a whole job. For the matrix: (a) parse the
+definition the app wrote; (b) read the task map's `--perturb=` text. Chosen: (b), what each
+task actually runs, with one producer.
 
 **Plan parity.** `tests/fixtures/plan_parity/sweep_array_cases.json`: a 2 x 2 grid; a hostile
 case (space, quotes, `$`, backtick, leading `-`, non-ASCII, own GPU request, two seeds); a

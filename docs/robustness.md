@@ -409,7 +409,9 @@ Start the scoring run (the sweep command without the Slurm flags) only when `sta
 every cell `completed`. Like any sweep without `--slurm`, it runs the model itself, on the
 machine you start it on, for every scene of a cell whose predictions have not come home.
 
-The desktop app writes and submits the same job array from **HPC Workspace → Sweeps**: see
+The desktop app writes and submits the same job array from **HPC Workspace → Sweeps**, and
+reads each task's state with the questions `status` asks (plus the job name and user, to
+check the array is yours) and the same mapping: see
 [the guide](guides/robustness.md#from-the-desktop-app).
 
 ## Limitations
