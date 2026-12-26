@@ -201,7 +201,8 @@ export function experimentInput(choices: BuilderChoices): ExperimentInput | { er
       ? [`${TRUST_PICKLE_OPTION}=true`]
       : [];
   const experiment = {
-    dataset: { adapter: choices.adapter, manifest_sha256: null },
+    // Every key of the experiment format's dataset block, null when the screen does not know it.
+    dataset: { id: null, version: null, manifest_sha256: null, adapter: choices.adapter },
     split: {
       name: choices.split,
       scene_count: choices.sceneIds.length,

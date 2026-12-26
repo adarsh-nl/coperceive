@@ -117,6 +117,11 @@ for (const name of ["experiment_preset_own_request", "experiment_fault_v2"]) {
     });
     const experiment = made.experiment as Record<string, Record<string, unknown>>;
     // The fields the mapping (src-tauri/src/experiment_plan.rs) turns into the plan request.
+    // The written experiment must be one the command line reads: every key of the format's
+    // dataset block is there (the parity cases hold them all, as null when unknown).
+    assert.deepEqual(Object.keys(experiment.dataset).sort(), Object.keys(wanted.dataset).sort());
+    assert.equal(experiment.dataset.id, null);
+    assert.equal(experiment.dataset.version, null);
     assert.deepEqual(experiment.split.scene_ids, wanted.split.scene_ids);
     assert.equal(experiment.split.scene_count, wanted.split.scene_count);
     assert.deepEqual(experiment.model, wanted.model);
@@ -203,7 +208,7 @@ test("bindings, options and resources follow the model and the choices", () => {
   assert.deepEqual([plain.options, plain.gres, plain.constraint, plain.perturbation], [[], null, null, null]);
   const experiment = plain.experiment as Record<string, Record<string, unknown>>;
   assert.deepEqual(experiment.eval, { preset: null, protocol: null, config_sha256: null });
-  assert.deepEqual(experiment.dataset, { adapter: "v2xset", manifest_sha256: null });
+  assert.deepEqual(experiment.dataset, { id: null, version: null, manifest_sha256: null, adapter: "v2xset" });
 
   const full = input({
     trustCheckpointPickle: true,
