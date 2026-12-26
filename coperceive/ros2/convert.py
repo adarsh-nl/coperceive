@@ -174,6 +174,18 @@ def _count(table: dict[str, int], reason: str, amount: int = 1, rest: str = "rea
     table[key] = table.get(key, 0) + amount
 
 
+def merge_counts(row: TopicReport, scratch: TopicReport) -> None:
+    """Add what ``scratch`` counted for one message (skip reasons, notes, ``frame_id``
+    values) to ``row``, with the same limits as counting into ``row`` directly."""
+    for reason, number in scratch.skipped.items():
+        _count(row.skipped, reason, number)
+    for reason, number in scratch.notes.items():
+        _count(row.notes, reason, number)
+    for name in sorted(scratch.frame_ids):
+        if len(row.frame_ids) < 8:
+            row.frame_ids.add(name)
+
+
 def convert(
     bag_path: Path, config: BridgeConfig, out: Path, window: Window | None = None
 ) -> Report:
@@ -443,6 +455,48 @@ def _all_finite(values: array[float]) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class Converted:
+    """One message as scene data at ``time_us``: exactly one of the three is set."""
+
+    time_us: int
+    pose: SE3 | None = None  # world <- body
+    sweep: tuple[bytes, int] | None = None  # little-endian float32 x y z intensity, points
+    picture: tuple[bytes, int, int] | None = None  # PNG file bytes, width, height
+
+
+def convert_message(
+    row: TopicReport, data: bytes, receive_ns: int, config: BridgeConfig
+) -> Converted:
+    """One serialised message of the topic of ``row`` (its type is ``row.type``) as scene data.
+
+    The one conversion of a message, for a recording and for live topics alike. The
+    ``frame_id`` values, zero stamps and points left out are noted in ``row``; a message
+    that cannot be converted raises :class:`Unconvertible` with the reason to count.
+    """
+    try:
+        message = cdr.decode(row.type, data)
+    except cdr.CdrError as exc:
+        raise Unconvertible(f"not decoded: {exc}") from None
+    if len(row.frame_ids) < 8:
+        row.frame_ids.add(message.header.frame_id[:80])
+    if config.stamp == "header" and (message.header.sec, message.header.nanosec) == (0, 0):
+        _count(row.notes, _ZERO_STAMP)
+    time_us = stamp_us(message.header, receive_ns, config.stamp)
+    if time_us is None:
+        raise Unconvertible("the header stamp's nanosec is a second or more")
+    if isinstance(message, cdr.PoseMessage):
+        if message.header.frame_id != config.world_frame:
+            raise Unconvertible("frame_id is not the world_frame of the configuration")
+        return Converted(time_us, pose=pose_from_ros(message))
+    if isinstance(message, cdr.ImageMessage):
+        return Converted(time_us, picture=image_png(message))
+    blob, kept, dropped = points_from_cloud(message)
+    if dropped:
+        _count(row.notes, "points left out because x, y or z is not finite", dropped)
+    return Converted(time_us, sweep=(blob, kept))
+
+
 def _collect(
     bag: Bag, config: BridgeConfig, report: Report, since: int | None, until: int | None
 ) -> tuple[_Poses, _Sweeps, _Pictures]:
@@ -462,47 +516,30 @@ def _collect(
             if record.topic.serialization_format != CDR:
                 why = "the recording lists this topic with another serialization format too"
                 raise Unconvertible(why)
-            message = cdr.decode(record.topic.type, record.data)
-            if len(row.frame_ids) < 8:
-                row.frame_ids.add(message.header.frame_id[:80])
-            if config.stamp == "header" and (message.header.sec, message.header.nanosec) == (0, 0):
-                _count(row.notes, _ZERO_STAMP)
-            time_us = stamp_us(message.header, record.receive_ns, config.stamp)
-            if time_us is None:
-                raise Unconvertible("the header stamp's nanosec is a second or more")
-            if isinstance(message, cdr.PoseMessage):
-                if message.header.frame_id != config.world_frame:
-                    raise Unconvertible("frame_id is not the world_frame of the configuration")
-                poses[row.name].append((time_us, pose_from_ros(message)))
-                continue
-            if isinstance(message, cdr.ImageMessage):
-                picture = image_png(message)
-                held_images += len(picture[0])
-                if held_images > MAX_SCENE_IMAGE_BYTES:
-                    raise ConvertError(
-                        f"The camera images of this recording need more than "
-                        f"{MAX_SCENE_IMAGE_BYTES} bytes as PNG, and a scene is held in memory "
-                        "until it is written. Convert a part of it with --start and --end."
-                    )
-                pictures[row.name].append((time_us, picture))
-                continue
-            blob, kept, dropped = points_from_cloud(message)
-        except cdr.CdrError as exc:
-            _count(row.skipped, f"not decoded: {exc}")
-            continue
+            item = convert_message(row, record.data, record.receive_ns, config)
         except Unconvertible as exc:
             _count(row.skipped, str(exc))
             continue
-        if dropped:
-            _count(row.notes, "points left out because x, y or z is not finite", dropped)
-        held += len(blob)
-        if held > MAX_SCENE_POINT_BYTES:
-            raise ConvertError(
-                f"The point clouds of this recording need more than {MAX_SCENE_POINT_BYTES} "
-                "bytes, and a scene is held in memory until it is written. Convert a "
-                "shorter recording: choose a part of it with --start and --end."
-            )
-        sweeps[row.name].append((time_us, (blob, kept)))
+        if item.pose is not None:
+            poses[row.name].append((item.time_us, item.pose))
+        elif item.picture is not None:
+            held_images += len(item.picture[0])
+            if held_images > MAX_SCENE_IMAGE_BYTES:
+                raise ConvertError(
+                    f"The camera images of this recording need more than "
+                    f"{MAX_SCENE_IMAGE_BYTES} bytes as PNG, and a scene is held in memory "
+                    "until it is written. Convert a part of it with --start and --end."
+                )
+            pictures[row.name].append((item.time_us, item.picture))
+        elif item.sweep is not None:
+            held += len(item.sweep[0])
+            if held > MAX_SCENE_POINT_BYTES:
+                raise ConvertError(
+                    f"The point clouds of this recording need more than {MAX_SCENE_POINT_BYTES} "
+                    "bytes, and a scene is held in memory until it is written. Convert a "
+                    "shorter recording: choose a part of it with --start and --end."
+                )
+            sweeps[row.name].append((item.time_us, item.sweep))
     return poses, sweeps, pictures
 
 

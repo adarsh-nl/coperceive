@@ -1744,6 +1744,12 @@ def _resolve_token(args: argparse.Namespace) -> str | None:
     return token
 
 
+def resolve_token(args: argparse.Namespace) -> str | None:
+    """The bearer token by the rules of ``coperceive serve``: ``--token-file`` (checked as
+    above), else ``COPERCEIVE_TOKEN``, else the deprecated ``--token``; None for none."""
+    return _resolve_token(args)
+
+
 def _serve(args: argparse.Namespace) -> None:
     token = _resolve_token(args)
     if args.host not in _LOOPBACK and not token:
