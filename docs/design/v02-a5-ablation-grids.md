@@ -338,5 +338,6 @@ the first has left the queue. Each row still has a model axis, so it uses the ve
 map with two checkpoints. One 4-task array of a grid over models runs on stand-in
 schedulers only. Each row is submitted by `--submit`, then `grid-status` runs while it runs
 and at the end, and each cell's run folder is read (model key, checkpoint md5, fault spec,
-`metrics.json`). The two rows' grid records together name the four cells. **Unverified**
-until it has run.
+`metrics.json`). The two rows' grid records together name the four cells. It ran on
+2026-12-25 and 2026-12-26 (the a5b pull request has the results); `grid-status` was read only
+after each row had ended, so its view of waiting and running tasks is still **unverified**.
