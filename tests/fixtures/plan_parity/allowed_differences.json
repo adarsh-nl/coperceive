@@ -162,7 +162,9 @@
         "evaluate_after_run",
         "own_gres_and_constraint",
         "own_constraint_over_manifest",
-        "no_modules"
+        "no_modules",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -213,7 +215,9 @@
         "venv_script_command",
         "plugin_python_override",
         "evaluate_after_run",
-        "own_constraint_over_manifest"
+        "own_constraint_over_manifest",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -248,7 +252,9 @@
       "cases": [
         "no_raw_root",
         "own_gres_and_constraint",
-        "no_modules"
+        "no_modules",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -261,7 +267,9 @@
       "cases": [
         "no_raw_root",
         "own_gres_and_constraint",
-        "no_modules"
+        "no_modules",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -274,7 +282,9 @@
       "cases": [
         "no_raw_root",
         "own_gres_and_constraint",
-        "no_modules"
+        "no_modules",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -287,7 +297,9 @@
       "cases": [
         "no_raw_root",
         "own_gres_and_constraint",
-        "no_modules"
+        "no_modules",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -300,7 +312,9 @@
       "cases": [
         "no_raw_root",
         "own_gres_and_constraint",
-        "no_modules"
+        "no_modules",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -313,7 +327,9 @@
       "cases": [
         "no_raw_root",
         "own_gres_and_constraint",
-        "no_modules"
+        "no_modules",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -345,7 +361,9 @@
         "venv_script_command",
         "plugin_python_override",
         "evaluate_after_run",
-        "own_constraint_over_manifest"
+        "own_constraint_over_manifest",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -419,7 +437,9 @@
         "evaluate_after_run",
         "own_gres_and_constraint",
         "own_constraint_over_manifest",
-        "no_modules"
+        "no_modules",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -458,7 +478,9 @@
         "evaluate_after_run",
         "own_gres_and_constraint",
         "own_constraint_over_manifest",
-        "no_modules"
+        "no_modules",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -493,7 +515,9 @@
         "venv_script_command",
         "plugin_python_override",
         "evaluate_after_run",
-        "own_constraint_over_manifest"
+        "own_constraint_over_manifest",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -539,7 +563,9 @@
         "venv_script_command",
         "plugin_python_override",
         "evaluate_after_run",
-        "own_constraint_over_manifest"
+        "own_constraint_over_manifest",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -585,7 +611,9 @@
         "venv_script_command",
         "plugin_python_override",
         "evaluate_after_run",
-        "own_constraint_over_manifest"
+        "own_constraint_over_manifest",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -635,7 +663,9 @@
         "evaluate_after_run",
         "own_gres_and_constraint",
         "own_constraint_over_manifest",
-        "no_modules"
+        "no_modules",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -690,7 +720,9 @@
         "evaluate_after_run",
         "own_gres_and_constraint",
         "own_constraint_over_manifest",
-        "no_modules"
+        "no_modules",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -807,7 +839,9 @@
       "cases": [
         "evaluate_with_preset",
         "evaluate_with_preset_own_request",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -820,7 +854,9 @@
       "cases": [
         "evaluate_with_preset",
         "evaluate_with_preset_own_request",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -831,7 +867,8 @@
       "why": "The same eval run on the same run: the CLI scores the scenes and predictions it staged into scratch, the app reads the scenes in place and its run is already under $OUT_DIR. The argv is otherwise word for word (test_both_jobs_score_after_the_run_and_change_nothing_else).",
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
       "cases": [
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -870,6 +907,39 @@
       ]
     },
     {
+      "id": "scoring-eval-run-experiment-preset-cli",
+      "side": "cli",
+      "match": "  /opt/venv/bin/python -m coperceive eval run \"\\$RUN_ID\" --root \"\\$SCRATCH/scenes\" --predictions \"\\$SCRATCH/out\" --protocol default --preset coperceive-default-v1",
+      "kind": "intended",
+      "why": "The scoring line of an experiment that names its protocol and an evaluation preset: `--protocol default --preset coperceive-default-v1` on both sides, as the run line records the protocol; the rest of the line differs as in scoring-eval-run-cli, because the CLI scores the copy it staged into scratch.",
+      "cite": "docs/adr/0029-experiment-plans-score-their-selected-scenes.md; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines; src-tauri/src/experiment_plan.rs",
+      "cases": [
+        "experiment_preset_own_request"
+      ]
+    },
+    {
+      "id": "scoring-eval-run-experiment-preset-app",
+      "side": "app",
+      "match": "  /opt/venv/bin/python -m coperceive eval run plan-[0-9]+-[0-9a-f]+ --root /data/v2xset/scenes --predictions \"\\$OUT_DIR\" --scenes val03,val07 --protocol default --preset coperceive-default-v1",
+      "kind": "intended",
+      "why": "The scoring step of an experiment's job that selects scenes (split.scene_ids, the run line's --scene-ids): the app scores its run in place on the whole scenes folder, so it names the selected scenes with --scenes; the CLI stages only the selected scenes into scratch and scores that copy, which holds no others. The same scenes are scored on both sides; the rest of the line differs as in scoring-eval-run-cli and scoring-eval-run-app.",
+      "cite": "docs/adr/0029-experiment-plans-score-their-selected-scenes.md; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines; src-tauri/src/experiment_plan.rs",
+      "cases": [
+        "experiment_preset_own_request"
+      ]
+    },
+    {
+      "id": "scoring-eval-run-experiment-scenes-app",
+      "side": "app",
+      "match": "  /opt/venv/bin/python -m coperceive eval run plan-[0-9]+-[0-9a-f]+ --root /data/v2xset/scenes --predictions \"\\$OUT_DIR\" --scenes val00,val01",
+      "kind": "intended",
+      "why": "The scoring step of an experiment's job that selects scenes (split.scene_ids, the run line's --scene-ids): the app scores its run in place on the whole scenes folder, so it names the selected scenes with --scenes; the CLI stages only the selected scenes into scratch and scores that copy, which holds no others. The same scenes are scored on both sides; the rest of the line differs as in scoring-eval-run-cli and scoring-eval-run-app.",
+      "cite": "docs/adr/0029-experiment-plans-score-their-selected-scenes.md; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines; src-tauri/src/experiment_plan.rs",
+      "cases": [
+        "experiment_fault_v2"
+      ]
+    },
+    {
       "id": "scoring-copy-home",
       "side": "cli",
       "match": "  rsync -a \"\\$SCRATCH/out/(\\$RUN_ID/)?\" \\S+/",
@@ -879,7 +949,9 @@
       "cases": [
         "evaluate_with_preset",
         "evaluate_with_preset_own_request",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -892,7 +964,9 @@
       "cases": [
         "evaluate_with_preset",
         "evaluate_with_preset_own_request",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -905,7 +979,9 @@
       "cases": [
         "evaluate_with_preset",
         "evaluate_with_preset_own_request",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     },
     {
@@ -918,7 +994,9 @@
       "cases": [
         "evaluate_with_preset",
         "evaluate_with_preset_own_request",
-        "evaluate_after_run"
+        "evaluate_after_run",
+        "experiment_preset_own_request",
+        "experiment_fault_v2"
       ]
     }
   ],

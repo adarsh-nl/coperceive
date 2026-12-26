@@ -3,6 +3,7 @@
     "Rerun parity: a capsule of each case below is run again with coperceive repro rerun.",
     "tests/test_repro_rerun_parity.py plans the case of cases.json with coperceive model run --slurm, makes a capsule of its job spec (with the scenes listing, the raw listing and the checkpoint fingerprinted as coperceive repro export --capsule does), binds every name of the job to the path the case was planned with, and holds the rerun to the CLI's script: byte for byte with the same run id, and with only the run id's tokens changed for the default new run id.",
     "The CLI renderer is the reference (ADR 0021). The desktop app's side of the rerun adds its column here: the same capsule and bindings, its own script, compared through allowed_differences.json.",
+    "A case with an experiment block is planned with coperceive experiment plan and the same bindings, which writes its job spec through the same planning as model run --slurm: the selected scene ids, the fault spec text, the protocol and the evaluation preset are in that job spec, and the rerun is held to the experiment plan's script in the same two ways.",
     "The job array cases of sweep_array_cases.json have no entry here: a sweep's job array writes no job spec (the format describes one run), so no capsule can hold it and there is nothing to run again. tests/test_sweep_array_app_parity.py checks that the array writes none and that no array case is listed here."
   ],
   "new_run_id_suffix": "-rerun-1",
@@ -63,6 +64,12 @@
     },
     {
       "case": "no_modules"
+    },
+    {
+      "case": "experiment_preset_own_request"
+    },
+    {
+      "case": "experiment_fault_v2"
     }
   ]
 }
