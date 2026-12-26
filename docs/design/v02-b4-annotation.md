@@ -1,6 +1,6 @@
 # v0.2 B4: assisted cross-agent annotation
 
-Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; section 11 added on 2026-12-24 at `b874536`, section 12 on 2026-12-25 at `b1abe78`. B4 lands in about eight parts. This note is kept up to date by each part;
+Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; section 11 added on 2026-12-24 at `b874536`, section 12 on 2026-12-25 at `b1abe78`, section 13 on 2026-12-26 at `8322ead`. B4 lands in about eight parts. This note is kept up to date by each part;
 part 1 (the data model and the geometry, no UI and no HTTP route) is described in full, the later parts as a plan.
 
 ## 1. What existed on the base
@@ -156,7 +156,7 @@ nothing in between; there the caller gives the times, for example another agent'
 | 1 (this) | format, schema, checker, undo and redo log, `apply_patch`, propagation functions, `coperceive patches check`, guide | |
 | 2a | the patch writer and the prepared-scene copy (section 11): `coperceive patches new`, `coperceive patches apply --out`, `coperceive.patches.files` | `new_patch`, `load_patch`, `apply_patch`, `PATCHES_DIR` |
 | 2b (section 12) | routes: list patches, start one (through 2a's writer), append an entry, undo, redo, history, the patched frame (POST only for changes) | 2a's `patch_location` and `create_patch`; the frame document carries each box's key (`row_digest`) |
-| 3 | the viewer's edit mode behind a setting that is off: numeric fields, add, delete, undo and redo buttons, the history list | the operations and `frame`; `Patch.history` |
+| 3 (section 13) | the viewer's edit mode behind a setting that is off: numeric fields, add, delete, undo and redo buttons, the history list | 2b's routes and `row_digest`; the operations and `frame` |
 | 4 | propagation in the UI: "copy to the other agents", "fill between keyframes" | `propagate_to_agent`, `interpolate_track`, `PatchedScene.keyframes`; it appends the results as ordinary edits, decides whether one action is one undo step (an optional grouping key) and adds the operation that unmarks a keyframe |
 | 5 | model predictions as editable suggestions | `add`; an optional provenance key |
 | 6 | the review queue: it reads the agent-disagreement report, orders scenes by its scene score and samples by its per-sample scores, and turns a disagreement record into a box key by the record's agent, time and track id, or by `row_digest` for a box without one | `row_digest`, `BoxKey`; a "reviewed" mark as a new entry kind |
@@ -306,3 +306,93 @@ change in this part). Refused with the reason: scenes read from a cluster over S
 
 **Not in 2b.** The viewer's edit mode (part 3); a pose fingerprint in `scene` (section 10, for the part that first writes patches from
 the app's UI); a `--patches` folder for the server; caching row digests per scene.
+
+## 13. Part 3: the viewer's edit mode
+
+`web/src/viewer/AnnotationEditPanel.tsx` (the card), `annotationEdit.ts` (fields, request bodies and history lines; pure),
+`annotationApi.ts` (the requests), `annotationEditSetting.ts` (the setting) and a frame source in `cache.ts`. No change to the
+server, the patch format or the CLI: the card uses 2b's routes only.
+
+**The setting.** `annotation_editing` in the app's state, off by default, Settings → Viewer → **Edit boxes (preview)**, shown
+and changed in the main window only (the viewer window reads it through its preferences and may not write it, like the
+streaming settings). While it is off the viewer shows no card and asks the server nothing about patches. Part 7 turns it on.
+Options were a hidden key (like the experiment builder before its screen) or a row now. Chosen: a row, because this part is the
+screen; the row says it is a preview and what is missing.
+
+**One writer.** The browser never writes a patch. Opening a patch reads its history; every change is one `POST` with
+`expected_entries` set to the log length of the last history the card holds, and the answer (the new history) replaces it. A 409
+leaves the file as it is: the card shows the server's reason, reads the history again, says that it did, and leaves the change
+to be made again (it is never repeated by itself: the change was made against a state that no longer exists). A 400 shows the
+checker's or the apply step's message. While a request is on its way the action buttons are marked `aria-disabled` and do nothing.
+
+**What the 3D view draws.** While a patch is open the frame cache reads `.../patches/{patch_id}/frame` instead of `.../frame`,
+for every frame request of the scene. Its revision is the log length: a new length drops the cached frame documents (point sweeps
+stay, a patch does not change them) and the sample on screen is drawn again. A frame request still on its way when the source
+changes is not failed: its HTTP request is let go and the sample is asked again of the new source, and only that answer is kept
+and returned, so the playback buffer, the pose loader of Pose over time and the speed read-outs neither stop nor see an old
+state. The panels that show boxes are therefore the patched ones: the 3D view, the scene card's counts, the Selected card and the
+map around the selection follow the drawn frame, and the timeline's box count per sample (the telemetry series) is read again for
+every sample after each change. Options for that series were to retry an interrupted sample only (the samples read before the
+change would keep the old counts) or to read the scene again; chosen: read again, because it is the only one that is right, at
+the cost of one patched-frame request per sample and change, which the server answers from its one cached patched scene.
+Everything the server computes from the scene (scores, disagreement, payload sizes) uses the stored boxes. Closing the patch,
+turning the setting off or choosing another scene goes back to the scene's own frames.
+
+**Which key.** An edit names a scene's box by its `row` digest and a box the patch added by `added_by`, never by track id.
+Options were the track id where it is unique (a readable file) or the digest always. Chosen: the digest, because a track-id key
+is resolved against the boxes in effect when the patch is replayed, so undoing an older delete could make a later edit
+ambiguous and the undo would be refused. The history list names the box by its key and gives its agent and time. A box whose
+row is identical to another's cannot be named by any key: the card says so instead of offering fields. The card keeps its own
+selection by that key: a box chosen in its list (or just added) stays the selected one even where two boxes of one agent at one
+sample share a track id, and the list names each box by class, track id, agent, place (to 0.1 m) and key, so such boxes read
+apart. A box clicked in the 3D view is followed as the view outlines it: `followPick` and the outline now prefer the box at the
+picked place in the sample's list while it has the same agent and track id, and only then look the track id up, so the second
+of two boxes that share a track id stays picked (for a unique track id nothing changes).
+
+**Which frame.** Centre and rotation are always sent with `frame: "world"`, the frame every box is drawn in, so the fields hold
+the numbers on screen; the server converts them for a box stored in the body frame with the agent's pose at that sample. An
+added box is stored in the world frame. Options were the box's own frame (the frame document does not say which it is, and the
+numbers would not match the view) or the world. Because the file keeps world numbers, a scene prepared again with other poses
+keeps an edited box at the same place in the world; the pose fingerprint of section 10 is therefore still not added (it would
+change the format for a case that world-frame edits do not have).
+
+**Fields.** Centre x, y, z and size length, width, height in metres with three decimals, yaw in degrees with two, and the class.
+The fields of a box are refilled from its drawn values whenever the box or the sample changes. Apply sends one edit per changed
+group, in the order centre, size, yaw, class, so each is one undo step; within a changed group the numbers left as shown are sent
+with the box's exact values, not the rounded text. A new yaw keeps the box's roll and pitch (`R = Rz(yaw) · Ry(pitch) · Rx(roll)`,
+read back from the drawn rotation). The card refuses what the checker would: a number that is not finite or not in decimal
+notation, a size of 0 or less, an empty class, a class or track id over 200 characters and a note over 500, counted in characters
+(code points) as the checker counts them, not in UTF-16 units; a class of spaces is sent, as the checker accepts it. A note or a
+track id of spaces only counts as none (it is not sent), which is a choice of the card, not a refusal. The text rule (paths,
+hosts, addresses) stays the server's, whose message is shown, so the two cannot drift. An optional note goes with the next change
+and is cleared after it.
+
+**Add and delete.** Add box opens a form at the sample on screen: a copy of the selected box without its track id, or, with
+none selected, the first agent's place and heading with the size left empty; a new box is level (roll and pitch 0). Once the
+frame that holds it is drawn, the new box is selected. Delete box deletes the selected box and clears the selection. After an
+undo or a redo, and after a 409, a selected box without a track id is unselected, because a box put back or taken out moves the
+boxes after it in the sample's list and the viewer follows such a box by its place in that list.
+
+**Undo and redo** are buttons, each described by the entry it would act on (`undo_target`, `redo_target`), marked `aria-disabled`
+when there is none. There are no keyboard shortcuts for them: the platform's undo keys belong to the native Edit menu and to the text
+fields (section 10). **History** lists every log entry in order: what an edit did, with its numbers, the agent and the time, and
+`applied` or `undone` written out (an undone edit is also struck through; the word is the signal), each undo and redo with the
+edit it acted on, and the note.
+
+**Keyboard and screen readers.** Every control is a native button, field or list; the box list selects a box without the
+pointer, and Enter in a field applies. Each field has a label with its unit; a refused field is marked invalid and its problem,
+kept outside the label, is its description, so the field's name stays the label alone; the card's message is a live region. Keys
+typed into a field never reach the viewer's shortcuts. A button that cannot act during a request, or Undo and Redo with nothing
+to act on, is marked `aria-disabled` and does nothing, instead of `disabled`, which would drop the focus to the page. When the
+control with focus goes away (a patch opened, started or closed, a box deleted or added, the new-box form opened or cancelled),
+focus moves to the box list, the form's first list, **Add a box…** or the card's heading.
+
+**Not in part 3.** Propagation, keyframes and grouping several edits into one undo step (part 4); suggestions from predictions
+(part 5); the review queue (part 6); exporters and turning the setting on (part 7). Editing scenes read from a cluster or a
+bundle stays refused by the server, which the card shows.
+
+**Risks.** A sample with hundreds of boxes gives a long list; the 3D view's click is the quicker way there. Each change makes the
+viewer read every sample of the scene again for the timeline's box counts; on a long scene that is many small requests after each
+change (bounded by the scene's sample count; how long it takes on a real long scene is unverified). The fields round to a
+millimetre and a hundredth of a degree for display, so a change smaller than that cannot be typed. Every append makes the server
+apply the patch again for the next frame request (2b caches one patched scene per document).

@@ -99,6 +99,8 @@ export interface AppPersistentState {
   viewer_point_size?: number;
   /** Settings → Viewer → Camera view; absent = the last used view. */
   default_viewpoint?: string | null;
+  /** Settings → Viewer → Edit boxes (preview), main window only (default off). */
+  annotation_editing?: boolean;
 }
 
 export interface ViewerPreferences {
@@ -115,6 +117,8 @@ export interface ViewerPreferences {
   /** Settings → Viewer display defaults; Settings in the viewer window may write them. */
   viewer_point_size?: number;
   default_viewpoint?: string | null;
+  /** Edit boxes (preview); the viewer window only reads it. */
+  annotation_editing?: boolean;
 }
 
 export function hasDesktopController(): boolean {
