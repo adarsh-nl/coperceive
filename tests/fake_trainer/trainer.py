@@ -10,6 +10,8 @@ per epoch, comma separated. ``--mode`` injects a fault:
 - ``refuse``: exit 2 with a message before anything is trained or written as a checkpoint;
 - ``fail``: exit 7 after the first epoch of this invocation;
 - ``kill-self``: end this process with SIGKILL after the first step;
+- ``cut``: end the log with half a line (no line end) after the last epoch;
+- ``carriage``: end every step line with a carriage return instead of a line end;
 - ``signal-parent``: send SIGTERM to the parent after the first step, then wait;
 - ``wait``: wait 60 s after each step, so that a test can stop it during the first wait.
 
@@ -67,11 +69,12 @@ def main() -> int:
             return 2
         done = int(found.group(1))
         print(f"resumed after epoch {done}", flush=True)
+    end = "\r" if args.mode == "carriage" else "\n"
     for epoch in range(done + 1, args.epochs + 1):
         for step in range(1, iterations + 1):
             loss = round(1.0 / (epoch * 10 + step), 6)
             sys.stdout.write(
-                f"step epoch={epoch} it={step}/{iterations} loss={loss} aux_term={loss / 2}\n"
+                f"step epoch={epoch} it={step}/{iterations} loss={loss} aux_term={loss / 2}{end}"
             )
             sys.stdout.flush()
             if args.mode == "kill-self":
@@ -88,6 +91,9 @@ def main() -> int:
         if args.mode == "fail":
             print("fake trainer: failing as asked", flush=True)
             return 7
+    if args.mode == "cut":
+        sys.stdout.write("step epoch=99 it=1/3 loss=0.1")
+        sys.stdout.flush()
     return 0
 
 

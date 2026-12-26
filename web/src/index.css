@@ -2486,6 +2486,10 @@ button.c-scene-hit:focus-visible { outline-offset: -2px; }
   font-size: 12px;
   color: var(--text-subtle);
 }
+/* Sweeps: one row per task. */
+.c-sweep-tasks { border-collapse: collapse; width: 100%; }
+.c-sweep-tasks th,
+.c-sweep-tasks td { border: 1px solid var(--line-elevated); padding: 6px 8px; text-align: left; vertical-align: top; }
 .c-script {
   margin: 0;
   padding: 8px 10px;

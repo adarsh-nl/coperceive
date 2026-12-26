@@ -38,12 +38,54 @@ cell opens its run and that run's failure groups. Verified with a real grid of a
 | --- | --- | --- |
 | a5a (this part) | This note. For the grid that exists (the robustness sweep): one job array from the command line with a task map, the limits printed first, `--submit`, the array recorded in `sweep.json`, and `robustness status` per cell. | nothing |
 | a5b | Grid axes over experiments: model or fusion method, agent count, the per-agent fault fields. A cell is an experiment; the task map carries what differs per cell. | the experiment commands (A3), the fault axes (A6) |
-| a5c | The app: its own renderer of the array with a parity case against the command line, the confirmation dialog with the limits, per-task status, and the results matrix whose cells open the run and its failure groups. | a5a, the confirm dialog (A3), failure groups (B2) |
+| a5c | The app's job side: its renderer of the array's command with a parity case against the command line, and the confirmation dialog with the limits. Each task's state is shown on the server by `coperceive robustness status`, whose command the page gives. | a5a, the confirm dialog (A3) |
+| a5c2 | The app's results side: per-task status read by the app's job watcher (held to the command line's reader by one vector file), the results matrix of the cells by their fault values, whose cells open their run in the viewer (whose Failures section lists the run's failure groups), and submitted sweeps kept on the computer so a sweep can be opened again after a restart. Moved out of a5c to keep a5c under the size limit. | a5c, failure groups (B2) |
 | a5d | The real 2 × 2 verification write-up, and what it changes in the docs. | a5a for the sweep grid, a5b for a grid over models |
 
-**The app side is part a5c.** a5a changes no app code: the app cannot emit or submit an
+**The app side is parts a5c and a5c2.** a5a changes no app code: the app cannot emit or submit an
 array before a5c, and no app/CLI parity case exists for it until then. The command line
 stays the reference renderer, as for model runs (ADR 0021).
+
+## a5c in detail
+
+**The app renders the command; coperceive writes the job** ([ADR 0030](../adr/0030-app-sweep-arrays-run-the-cli.md)).
+`sweep_argv` (`src-tauri/src/sweep_array.rs`) builds `<profile's coperceive command>
+robustness sweep '<definition>' --manifest M --model K --scenes S [...] --out <results
+root>/sweeps/<run id> --run-id <run id> --slurm --slurm-array --slurm-array-limit N` with the
+profile's partition, results folder and scratch template, the optional GPU request and node
+features, and `--submit` for the second step. The definition is a JSON text of the varied
+fields in coperceive's order (`AXES`, held equal by tests in Rust and TypeScript) with the
+numbers as typed (digits, at most one point), then `seeds`; the command line reads text that
+starts with `{` (after any leading white space), or that cannot be looked up as a file, as the
+definition itself. The app
+writes no cell's run id (a digest) and no fault spec text. Every folder is absolute and inside
+the profile's folders, never `~`; every word is quoted with the shared `shell_quote`.
+
+**Two confirmed steps.** Write runs the command without `--submit`: coperceive prints the three
+limit lines first, any `warning: ...` on standard error, and writes the files; the app reads
+the script and task map back from `<out>/.slurm/` (`head -c`, at most 1 MiB, the task map by a
+strict reader whose count must be the limits'). Submit runs it with `--submit`: coperceive plans
+again, submits once and records the job id. Its dialog shows the limits of the written files,
+so limits that moved are known only after the submission, and the page says so then. Each step
+runs only after the shared dialog showed its exact command (Cancel focused) and only if the
+command built again is the confirmed text.
+
+**What is shown.** One row per task: its `--perturb=` argument and its run id. A submitted
+sweep stays on the page while the app is open, with its job id and the command that shows each
+task's state on the server (`robustness status` of the profile's coperceive command, for the
+sweep's `--out` and run id); a form edit starts a new sweep. The app reads no task state in
+a5c. Part a5c2 adds per-task status in the job watcher (the questions `robustness status` asks,
+`sacct -X -P` then `squeue -r` with the queue winning, mapped by the one Slurm mapping, every
+line's job name and user checked, held to the Python reader by one vector file), the results
+matrix (first varied field as rows, the second as columns), **Open run** on a completed cell
+(the viewer, with its Failures section) and submitted sweeps kept on the computer.
+
+**Plan parity.** `tests/fixtures/plan_parity/sweep_array_cases.json`: a 2 x 2 grid; a hostile
+case (space, quotes, `$`, backtick, leading `-`, non-ASCII, own GPU request, two seeds); a
+48-value case whose definition is longer than 255 bytes. The Rust test holds `sweep_argv` to
+each `app_argv`; `tests/test_sweep_array_app_parity.py` runs `app_argv` and the same sweep typed
+in a sweep file and requires the same files and printed lines, `limits_lines` first. An array
+writes no job spec, so the cases have no rerun entry (`rerun_cases.json` says why).
 
 ## a5a in detail
 
