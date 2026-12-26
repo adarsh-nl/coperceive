@@ -239,6 +239,134 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/scenes/{scene_id}/patches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Patches
+         * @description The scene's annotation patches, each with its number of log entries and whether it
+         *     still matches the scene's boxes; ``available`` false, with the reason, where this app
+         *     keeps no patches.
+         */
+        get: operations["scene_patches_api_scenes__scene_id__patches_get"];
+        put?: never;
+        /**
+         * Start Scene Patch
+         * @description ``coperceive patches new``: an empty patch of the scene as it is now, created only
+         *     where no file of that name exists (409 otherwise).
+         */
+        post: operations["start_scene_patch_api_scenes__scene_id__patches_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/patches/{patch_id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Patch History
+         * @description Every log entry of the patch as the file holds it, each edit applied or undone.
+         */
+        get: operations["scene_patch_history_api_scenes__scene_id__patches__patch_id__history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/patches/{patch_id}/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Append Scene Patch Edit
+         * @description Append one edit; it is written only when the patch with it passes the checker
+         *     and applies to the scene.
+         */
+        post: operations["append_scene_patch_edit_api_scenes__scene_id__patches__patch_id__entries_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/patches/{patch_id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Undo Scene Patch Edit
+         * @description Append an undo: the most recent edit in effect is taken out of effect.
+         */
+        post: operations["undo_scene_patch_edit_api_scenes__scene_id__patches__patch_id__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/patches/{patch_id}/redo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Redo Scene Patch Edit
+         * @description Append a redo: the most recently undone edit is put back into effect.
+         */
+        post: operations["redo_scene_patch_edit_api_scenes__scene_id__patches__patch_id__redo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/patches/{patch_id}/frame": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Patch Frame
+         * @description The frame document of the scene with the patch applied, with each box's key.
+         */
+        get: operations["scene_patch_frame_api_scenes__scene_id__patches__patch_id__frame_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scenes/{scene_id}/predictions/{run_id}/box-comparison": {
         parameters: {
             query?: never;
@@ -339,6 +467,31 @@ export interface paths {
          *     tables, kept per scene.
          */
         get: operations["run_failures_view_api_predictions__run_id__failures_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/predictions/{run_id}/capsule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Run Capsule
+         * @description The run's capsule, read only: ``<run>/capsule.json``, or for the run of an opened
+         *     bundle its ``repro/card.json``. A file is served only as a regular file inside that
+         *     folder, of at most 4 MiB, a repro card of version 1 or 2 of this run that
+         *     ``coperceive repro check`` accepts; otherwise ``state`` is ``refused`` with the
+         *     reason. Its scores are not compared with the run's. A run without one is
+         *     ``missing``, with the command that writes one for that run (``missing_reason``).
+         */
+        get: operations["run_capsule_api_predictions__run_id__capsule_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1883,6 +2036,143 @@ export interface components {
             /** Sensor Id */
             sensor_id?: string | null;
         };
+        /**
+         * PatchBoxKeyIn
+         * @description How an edit names its box: exactly one of the three keys.
+         */
+        PatchBoxKeyIn: {
+            /** Track Id */
+            track_id?: string | null;
+            /** Row */
+            row?: string | null;
+            /** Added By */
+            added_by?: string | null;
+        };
+        /**
+         * PatchEditRequest
+         * @description One edit to append; the fields an operation needs are the patch format's (the
+         *     checker refuses a missing or an extra one). ``expected_entries`` is the number of log
+         *     entries of the patch as the client last read it: a patch that has another number
+         *     changed meanwhile, and nothing is written (409).
+         */
+        PatchEditRequest: {
+            /** Expected Entries */
+            expected_entries: number;
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "set_center" | "set_rotation" | "set_size" | "set_class" | "add" | "delete" | "keyframe";
+            /** Agent Id */
+            agent_id: string;
+            /** Time Us */
+            time_us: number;
+            box?: components["schemas"]["PatchBoxKeyIn"] | null;
+            /** Frame */
+            frame?: ("body" | "world") | null;
+            /** Center */
+            center?: (number)[] | null;
+            /** Rotation */
+            rotation?: (number)[] | null;
+            /** Size Lwh */
+            size_lwh?: (number)[] | null;
+            /** Category */
+            category?: string | null;
+            /** Track Id */
+            track_id?: string | null;
+            /** Note */
+            note?: string | null;
+        };
+        /**
+         * PatchHistory
+         * @description A patch and its whole log. ``undo_target`` is the edit an undo would take out of
+         *     effect now and ``redo_target`` the edit a redo would put back (null: nothing to undo
+         *     or redo). After an append the new entry is the last row, with its id.
+         */
+        PatchHistory: {
+            /** Scene Id */
+            scene_id: string;
+            /** Patch Id */
+            patch_id: string;
+            /** Entries */
+            entries: number;
+            /** Edits In Effect */
+            edits_in_effect: number;
+            /** Undone */
+            undone: number;
+            /** Undo Target */
+            undo_target: string | null;
+            /** Redo Target */
+            redo_target: string | null;
+            /** History */
+            history: components["schemas"]["PatchHistoryRow"][];
+        };
+        /**
+         * PatchHistoryRow
+         * @description One log entry as the file holds it. ``state`` is ``applied`` or ``undone`` for an
+         *     edit and null for an undo or a redo; ``target`` is the edit an undo or redo acted on.
+         */
+        PatchHistoryRow: {
+            /** Entry */
+            entry: {
+                [key: string]: unknown;
+            };
+            /** State */
+            state: ("applied" | "undone") | null;
+            /** Target */
+            target: string | null;
+        };
+        /**
+         * PatchList
+         * @description The patches of one scene. ``available`` is false, with the ``reason``, where this
+         *     app keeps no patches (a cluster's scenes, a result bundle, a single scene folder).
+         */
+        PatchList: {
+            /** Scene Id */
+            scene_id: string;
+            /** Available */
+            available: boolean;
+            /** Reason */
+            reason: string | null;
+            /** Patches */
+            patches: components["schemas"]["PatchListEntry"][];
+        };
+        /**
+         * PatchListEntry
+         * @description A patch file of the scene. ``problem`` says why it is not a usable patch of the
+         *     scene (then the counts are null). ``matches_scene`` is false when the scene's boxes
+         *     changed after the patch was started: it no longer applies.
+         */
+        PatchListEntry: {
+            /** Patch Id */
+            patch_id: string;
+            /** Problem */
+            problem: string | null;
+            /** Entries */
+            entries: number | null;
+            /** Edits In Effect */
+            edits_in_effect: number | null;
+            /** Matches Scene */
+            matches_scene: boolean | null;
+        };
+        /**
+         * PatchStartRequest
+         * @description Start an empty patch of the scene as it is now, kept beside the scenes.
+         */
+        PatchStartRequest: {
+            /** Patch Id */
+            patch_id: string;
+        };
+        /**
+         * PatchStepRequest
+         * @description An undo or a redo, with ``expected_entries`` as for an edit.
+         */
+        PatchStepRequest: {
+            /** Expected Entries */
+            expected_entries: number;
+            /** Note */
+            note?: string | null;
+        };
         /** PayloadAgent */
         PayloadAgent: {
             /** Agent Id */
@@ -2163,6 +2453,37 @@ export interface components {
             world_from_sensor: components["schemas"]["PreviewPose"] | null;
             world_from_sensor_sent: components["schemas"]["PreviewPose"] | null;
             move: components["schemas"]["PreviewPose"] | null;
+        };
+        /** RunCapsule */
+        RunCapsule: {
+            /** Run Id */
+            run_id: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "present" | "missing" | "refused";
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "run" | "bundle";
+            /** Schema Version */
+            schema_version: number | null;
+            /** Sha256 */
+            sha256: string | null;
+            /** Size Bytes */
+            size_bytes: number | null;
+            /** Capsule */
+            capsule: {
+                [key: string]: unknown;
+            } | null;
+            /** Problem */
+            problem: string | null;
+            /** Command */
+            command: string | null;
+            /** Missing Reason */
+            missing_reason: ("job_spec" | "no_job_spec" | "no_provenance" | "bundle") | null;
         };
         /**
          * SceneIndexBuild
@@ -2833,6 +3154,248 @@ export interface operations {
             };
         };
     };
+    scene_patches_api_scenes__scene_id__patches_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_scene_patch_api_scenes__scene_id__patches_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchStartRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_patch_history_api_scenes__scene_id__patches__patch_id__history_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    append_scene_patch_edit_api_scenes__scene_id__patches__patch_id__entries_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchEditRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    undo_scene_patch_edit_api_scenes__scene_id__patches__patch_id__undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchStepRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    redo_scene_patch_edit_api_scenes__scene_id__patches__patch_id__redo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchStepRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_patch_frame_api_scenes__scene_id__patches__patch_id__frame_get: {
+        parameters: {
+            query: {
+                time_us: number;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     scene_box_comparison_api_scenes__scene_id__predictions__run_id__box_comparison_get: {
         parameters: {
             query: {
@@ -2995,6 +3558,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FailureMinerView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_capsule_api_predictions__run_id__capsule_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunCapsule"];
                 };
             };
             /** @description Validation Error */

@@ -27,8 +27,10 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import Headers
 
+from coperceive.adapters.scene_paths import ScenePathError, scene_path
 from coperceive.app import bundle_jobs
 from coperceive.app.box_comparison_models import BoxComparison
+from coperceive.app.capsule_models import RunCapsule
 from coperceive.app.contribution_models import ContributionFrame, ContributionView
 from coperceive.app.dataset_report_models import (
     DatasetReport,
@@ -48,6 +50,16 @@ from coperceive.app.jobs import (
 )
 from coperceive.app.lease import ViewerLease
 from coperceive.app.lease import renews as lease_renews
+from coperceive.app.patch_views import (
+    PatchedFrames,
+    PatchEditRequest,
+    PatchHistory,
+    PatchList,
+    PatchStartRequest,
+    PatchStepRequest,
+    history_view,
+    patch_list,
+)
 from coperceive.app.payload_models import PayloadSizes
 from coperceive.camera_images import served_candidates
 from coperceive.contributionview import frame_view as contribution_frame
@@ -84,6 +96,14 @@ from coperceive.paper_export import (
     repro_card_directory,
     resolve_dataset_id,
 )
+from coperceive.patches.files import (
+    PatchConflict,
+    PatchMissing,
+    append_entry,
+    create_patch,
+    read_patch_file,
+)
+from coperceive.patches.format import PatchError
 from coperceive.payload_sizes import PayloadError, check_ids, measure_payloads
 from coperceive.plot import (
     PlotError,
@@ -96,6 +116,7 @@ from coperceive.plot import (
 from coperceive.remote_view.client import StreamRefused, StreamUnavailable
 from coperceive.remote_view.scenes import RemoteScenes
 from coperceive.remote_view.stats import DEFAULT_CAPACITY, SampleStats
+from coperceive.repro.run_capsule import CapsuleRouteError, bundle_card, read_run_capsule
 from coperceive.rerun_export import RerunUnavailable, export_rerun
 from coperceive.robustness.preview import PreviewError, Sweeps, choose_ego, fault_preview
 from coperceive.robustness.spec import PerturbationError, load_perturbation
@@ -826,11 +847,15 @@ def create_app(
     # and their point sweeps and images come from `remote` (docs/datasets/cluster-datasets.md).
     app.state.remote = remote
     app.state.bundle_info = _load_bundle_info(bundle_info)
+    # The opened bundle's folder and run: its repro/card.json is that run's capsule.
+    app.state.bundle_card = bundle_card(bundle_info, app.state.bundle_info)
     # Bounded per-request timings for the viewer (GET /api/stream-stats); the
     # data plane is the sidecar -> StreamClient -> streamer, not Rust.
     app.state.stream_stats = _StreamHttpStats()
     # Held while a build step of the scene index runs: one step at a time.
     app.state.scene_index_lock = threading.Lock()
+    # The cached scene with one annotation patch applied, for the patched frame route.
+    app.state.patched_frames = PatchedFrames()
     static_dir = _STATIC if static is None else Path(static).resolve()
 
     # A pure ASGI guard, not BaseHTTPMiddleware: that wrapper hides the receive
@@ -999,6 +1024,77 @@ def create_app(
             directory = _bundle_local_scene(app, scene_id) or _scene_dir(app.state.root, scene_id)
         return _disagreement_view(app, scene, adapter_name(directory), limits).at(query.time_us)
 
+    @app.get("/api/scenes/{scene_id}/patches", response_model=PatchList)
+    def scene_patches(scene_id: str) -> dict[str, object]:
+        """The scene's annotation patches, each with its number of log entries and whether it
+        still matches the scene's boxes; ``available`` false, with the reason, where this app
+        keeps no patches."""
+        reason = _patches_unavailable(app)
+        if reason is not None:
+            if _scene_id_refused(scene_id):
+                raise HTTPException(status_code=400, detail="bad scene id")
+            return {"scene_id": scene_id, "available": False, "reason": reason, "patches": []}
+        scene = _patch_scene(app, scene_id)
+        return _patch_call(lambda: patch_list(app.state.root, scene))
+
+    @app.post("/api/scenes/{scene_id}/patches", response_model=PatchHistory)
+    def start_scene_patch(scene_id: str, body: PatchStartRequest) -> dict[str, object]:
+        """``coperceive patches new``: an empty patch of the scene as it is now, created only
+        where no file of that name exists (409 otherwise)."""
+        scene = _patch_scene(app, scene_id)
+
+        def start() -> dict[str, object]:
+            create_patch(app.state.root, scene, body.patch_id)
+            _path, document, patch = read_patch_file(app.state.root, scene_id, body.patch_id)
+            return history_view(scene_id, document, patch)
+
+        return _patch_call(start)
+
+    @app.get("/api/scenes/{scene_id}/patches/{patch_id}/history", response_model=PatchHistory)
+    def scene_patch_history(scene_id: str, patch_id: str) -> dict[str, object]:
+        """Every log entry of the patch as the file holds it, each edit applied or undone."""
+        _patch_scene(app, scene_id)
+
+        def read() -> dict[str, object]:
+            _path, document, patch = read_patch_file(app.state.root, scene_id, patch_id)
+            return history_view(scene_id, document, patch)
+
+        return _patch_call(read)
+
+    @app.post("/api/scenes/{scene_id}/patches/{patch_id}/entries", response_model=PatchHistory)
+    def append_scene_patch_edit(
+        scene_id: str, patch_id: str, body: PatchEditRequest
+    ) -> dict[str, object]:
+        """Append one edit; it is written only when the patch with it passes the checker
+        and applies to the scene."""
+        return _append(app, scene_id, patch_id, body.entry(), body.expected_entries)
+
+    @app.post("/api/scenes/{scene_id}/patches/{patch_id}/undo", response_model=PatchHistory)
+    def undo_scene_patch_edit(
+        scene_id: str, patch_id: str, body: PatchStepRequest
+    ) -> dict[str, object]:
+        """Append an undo: the most recent edit in effect is taken out of effect."""
+        return _append(app, scene_id, patch_id, body.entry("undo"), body.expected_entries)
+
+    @app.post("/api/scenes/{scene_id}/patches/{patch_id}/redo", response_model=PatchHistory)
+    def redo_scene_patch_edit(
+        scene_id: str, patch_id: str, body: PatchStepRequest
+    ) -> dict[str, object]:
+        """Append a redo: the most recently undone edit is put back into effect."""
+        return _append(app, scene_id, patch_id, body.entry("redo"), body.expected_entries)
+
+    @app.get("/api/scenes/{scene_id}/patches/{patch_id}/frame")
+    def scene_patch_frame(scene_id: str, patch_id: str, time_us: int) -> dict[str, object]:
+        """The frame document of the scene with the patch applied, with each box's key."""
+        scene = _patch_scene(app, scene_id)
+
+        def read() -> dict[str, object]:
+            _path, document, patch = read_patch_file(app.state.root, scene_id, patch_id)
+            frames: PatchedFrames = app.state.patched_frames
+            return frames.frame(scene, document, patch, time_us)
+
+        return _patch_call(read)
+
     @app.get(
         "/api/scenes/{scene_id}/predictions/{run_id}/box-comparison",
         response_model=BoxComparison,
@@ -1075,6 +1171,20 @@ def create_app(
             return run_failures(app.state.root, root, request)
 
         return _eval_view(read)
+
+    @app.get("/api/predictions/{run_id}/capsule", response_model=RunCapsule)
+    def run_capsule(run_id: str) -> dict[str, object]:
+        """The run's capsule, read only: ``<run>/capsule.json``, or for the run of an opened
+        bundle its ``repro/card.json``. A file is served only as a regular file inside that
+        folder, of at most 4 MiB, a repro card of version 1 or 2 of this run that
+        ``coperceive repro check`` accepts; otherwise ``state`` is ``refused`` with the
+        reason. Its scores are not compared with the run's. A run without one is
+        ``missing``, with the command that writes one for that run (``missing_reason``)."""
+        root = _predictions_root(app)
+        try:
+            return read_run_capsule(root, run_id, app.state.bundle_card)
+        except CapsuleRouteError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
     @app.get("/api/scenes/{scene_id}/payload-sizes", response_model=PayloadSizes)
     def scene_payload_sizes(scene_id: str, run_id: str | None = None) -> dict[str, object]:
@@ -1637,6 +1747,80 @@ def _cached_scene(app: FastAPI, scene_id: str) -> Scene:
     path = _scene_dir(app.state.root, scene_id)
     cache = app.state.scene_cache
     return cache.load(path)  # type: ignore[no-any-return]
+
+
+def _patches_unavailable(app: FastAPI) -> str | None:
+    """Why this app keeps no annotation patches, or None where it does."""
+    if app.state.remote is not None:
+        return (
+            "Annotation patches are kept beside scenes on this computer, and these scenes are "
+            "read from a cluster through a local cache, where a patch would be lost with the "
+            "cache. On the cluster, `coperceive patches new --patches DIR` keeps one in a "
+            "folder of your own."
+        )
+    if app.state.bundle_info is not None:
+        return (
+            "This is an opened result bundle, which is read-only, so no patch can be kept "
+            "beside its scenes. Open the dataset's own scenes folder to edit its boxes."
+        )
+    if (app.state.root / "manifest.json").is_file():
+        return (
+            "The app serves one scene folder, not a folder of scenes, so there is no place "
+            "beside the scene for its patches. Open the folder that holds the scene folder."
+        )
+    return None
+
+
+def _patch_scene(app: FastAPI, scene_id: str) -> Scene:
+    """The cached scene whose patches a route reads or writes: a real folder named by its
+    scene id directly inside the scenes folder (never a link), in an app that keeps patches."""
+    reason = _patches_unavailable(app)
+    if reason is not None:
+        raise HTTPException(status_code=400, detail=reason)
+    _scene_dir(app.state.root, scene_id)  # 400 for a bad id, 404 for a missing scene
+    try:
+        scene_path(app.state.root, scene_id)
+    except ScenePathError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{exc}. Patches are kept only for a scene whose folder is a real folder "
+            "in the scenes folder, never a link.",
+        ) from exc
+    scene = _cached_scene(app, scene_id)
+    if scene.scene_id != scene_id:
+        raise HTTPException(
+            status_code=400,
+            detail=f"the scene in folder {scene_id!r} records the scene id {scene.scene_id!r}, "
+            "so a patch of it could not be found again by its id. Name the folder after the "
+            "scene id, or prepare the scene again.",
+        )
+    return scene
+
+
+def _patch_call(action: Callable[[], dict[str, object]]) -> dict[str, object]:
+    """Run a patch read or write: no such patch is 404, a conflict 409, any other refusal 400."""
+    try:
+        return action()
+    except PatchMissing as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PatchConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PatchError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _append(
+    app: FastAPI, scene_id: str, patch_id: str, entry: dict[str, object], expected: int
+) -> dict[str, object]:
+    scene = _patch_scene(app, scene_id)
+
+    def write() -> dict[str, object]:
+        document, patch = append_entry(
+            app.state.root, scene, patch_id, entry, expected_entries=expected
+        )
+        return history_view(scene_id, document, patch)
+
+    return _patch_call(write)
 
 
 def _scene_id_refused(scene_id: str) -> bool:

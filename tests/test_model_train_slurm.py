@@ -21,6 +21,7 @@ from typing import Any, cast
 import pytest
 import yaml
 from coperceive.cli import main
+from coperceive.models.curve import list_checkpoints, read_curve
 from coperceive.models.slurm import (
     MODULE_GUARD,
     MODULE_PURGE_IF_PRESENT,
@@ -484,6 +485,8 @@ def test_the_emitted_script_trains_when_bash_runs_it(tmp_path: Path) -> None:
     names = sorted(item.name for item in run_dir.glob("ckpt-*.bin"))
     assert names == ["ckpt-1.bin", "ckpt-2.bin"]
     assert (run_dir / "train.log").read_text(encoding="utf-8").count("step epoch=") == 4
+    assert [item.epoch for item in list_checkpoints(run_dir, "ckpt-{epoch}.bin")] == [1, 2]
+    assert len(read_curve(run_dir / "curves.jsonl").points) == 6
     # The child read the staged copies (a linked folder arrives as the folder itself), and
     # the scratch folder is gone afterwards.
     argv = json.loads((run_dir / "argv.json").read_text(encoding="utf-8"))
