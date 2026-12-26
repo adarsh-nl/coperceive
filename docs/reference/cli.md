@@ -2196,7 +2196,8 @@ options:
 ```text
 usage: coperceive export bev [-h] --out OUT [--time-us TIME_US] [--maps MAPS] [--format {png,svg}]
        [--theme {dark,light}] [--color {agent,class}] [--colour-by {type,agent}] [--run RUN]
-       [--predictions PREDICTIONS] [--against RUN] [--agent AGENT] [--source SOURCE] scene
+       [--predictions PREDICTIONS] [--against RUN] [--agent AGENT] [--source SOURCE] [--radius-m M]
+       scene
 
 positional arguments:
   scene                 One schema 1 scene directory.
@@ -2221,15 +2222,18 @@ options:
   --run RUN  Draw the match rows of this evaluated run at the sample.
   --predictions PREDICTIONS
                         Predictions root. Defaults to <scene>/../predictions when it holds a run.
-  --against RUN  Draw --run (A) and this run (B) side by side on one extent, with the AP of
-                        both per distance and occlusion bin below, from their box comparison. Both
-                        runs must have evaluated the scene under one protocol and threshold list,
-                        as for eval compare.
+  --against RUN  Draw --run (A) and this run (B) in two panels on one extent, with the AP
+                        of both per distance and occlusion bin below, from their box comparison.
+                        Both runs must have evaluated the scene under one protocol and threshold
+                        list, as for eval compare.
   --agent AGENT  With --against: the agent of the output a two-run figure shows. Default:
                         the output the viewer opens on (a vehicle's single output, else the first
                         single one, else the first).
   --source SOURCE  With --against: the source (single or fused) of the output a two-run
                         figure shows.
+  --radius-m M  With --against: draw only what lies within M metres of the output's agent,
+                        a box by its centre, and count the boxes farther away. Default: every box
+                        the evaluations judged; ignored boxes outside that view are counted.
 ```
 
 ## `coperceive export overlay`
@@ -2270,7 +2274,8 @@ usage: coperceive export paper [-h] --out OUT [--run RUN] [--predictions PREDICT
        REPRO_CARD] [--bookmarks BOOKMARKS] [--frames FRAMES] [--decimals DECIMALS] [--bold-best |
        --no-bold-best] [--include-counts | --no-include-counts] [--metric
        {precision,recall,ap,recovered,lost_by_fusion}] [--qualitative] [--allow-dataset
-       ALLOW_DATASET] [--against RUN] [--agent AGENT] [--source SOURCE] [--colour-by {type,agent}]
+       ALLOW_DATASET] [--against RUN] [--agent AGENT] [--source SOURCE] [--radius-m M] [--colour-by
+       {type,agent}]
 
 options:
   -h, --help  show this help message and exit
@@ -2299,7 +2304,7 @@ options:
                         Opt in a dataset for qualitative frames. Fixtures are already allowed.
                         Griffin and CARLA can be named. OPV2V, V2XSet and V2V4Real are never
                         drawn.
-  --against RUN  Also draw --run (A) and this run (B) side by side for each qualitative
+  --against RUN  Also draw --run (A) and this run (B) in two panels for each qualitative
                         frame, and the AP of both per distance and occlusion bin for its scene.
                         Needs --qualitative and frames. Both runs must have evaluated the scene
                         under one protocol and threshold list, as for eval compare.
@@ -2308,6 +2313,9 @@ options:
                         single one, else the first).
   --source SOURCE  With --against: the source (single or fused) of the output a two-run
                         figure shows.
+  --radius-m M  With --against: draw only what lies within M metres of the output's agent,
+                        a box by its centre, and count the boxes farther away. Default: every box
+                        the evaluations judged; ignored boxes outside that view are counted.
   --colour-by {type,agent}
                         How each agent is coloured: type (the default) gives every agent the
                         colour of its type; agent gives each agent its own colour, the same as in

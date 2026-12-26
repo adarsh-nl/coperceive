@@ -1,6 +1,6 @@
 import { Menu } from "./controls";
 import { AGENT_COLOUR_OPTIONS, isAgentColourMode } from "./exportColours";
-import { PAPER_METRICS, bothRunsNote, type PaperComparison, type PaperOptions, toggleMetric, type PaperMetricId } from "./paperExport";
+import { PAPER_METRICS, bothRunsNote, radiusFrom, type PaperComparison, type PaperOptions, toggleMetric, type PaperMetricId } from "./paperExport";
 
 type PaperExportPanelProps = {
   options: PaperOptions;
@@ -102,6 +102,23 @@ export default function PaperExportPanel({
               onChange={() => onChange({ ...options, bothRuns: !options.bothRuns })}
             />
             Run A beside run B
+          </label>
+        ) : null}
+        {options.qualitative && options.bothRuns && comparison ? (
+          <label htmlFor="paper-both-runs-radius">
+            Radius around the agent (m)
+            <input
+              id="paper-both-runs-radius"
+              type="number"
+              min={1}
+              step="any"
+              placeholder="all"
+              value={options.bothRunsRadiusM ?? ""}
+              aria-describedby="paper-both-runs-note"
+              onChange={(event) =>
+                onChange({ ...options, bothRunsRadiusM: radiusFrom(event.target.value, options.bothRunsRadiusM) })
+              }
+            />
           </label>
         ) : null}
         <label htmlFor="paper-griffin">

@@ -155,6 +155,15 @@ def _add_against(parser: argparse.ArgumentParser, what: str) -> None:
         default=None,
         help="With --against: the source (single or fused) of the output a two-run figure shows.",
     )
+    parser.add_argument(
+        "--radius-m",
+        type=float,
+        default=None,
+        metavar="M",
+        help="With --against: draw only what lies within M metres of the output's agent, a box "
+        "by its centre, and count the boxes farther away. Default: every box the evaluations "
+        "judged; ignored boxes outside that view are counted.",
+    )
 
 
 def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
@@ -545,7 +554,7 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
     )
     _add_against(
         bev_export,
-        "Draw --run (A) and this run (B) side by side on one extent, with the AP of both per "
+        "Draw --run (A) and this run (B) in two panels on one extent, with the AP of both per "
         "distance and occlusion bin below, from their box comparison. Both runs must have "
         "evaluated the scene under one protocol and threshold list, as for eval compare.",
     )
@@ -630,7 +639,7 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
     )
     _add_against(
         paper_export,
-        "Also draw --run (A) and this run (B) side by side for each qualitative frame, and "
+        "Also draw --run (A) and this run (B) in two panels for each qualitative frame, and "
         "the AP of both per distance and occlusion bin for its scene. Needs --qualitative and "
         "frames. Both runs must have evaluated the scene under one protocol and threshold list, "
         "as for eval compare.",
@@ -1111,9 +1120,9 @@ def _export_bev(args: argparse.Namespace) -> None:
     predictions: tuple[PredictionDraw, ...] = ()
     run_id = args.run
     against = args.against
-    if against is None and (args.agent is not None or args.source is not None):
+    if against is None and (args.agent, args.source, args.radius_m) != (None, None, None):
         print(
-            "--agent and --source choose the output of a two-run figure; add --against RUN "
+            "--agent, --source and --radius-m belong to a two-run figure; add --against RUN "
             "or leave them out",
             file=sys.stderr,
         )
@@ -1180,7 +1189,7 @@ def _export_bev_pair(
     time_us: int,
     hdmap: HdMap | None,
 ) -> None:
-    """``export bev --run A --against B``: both runs side by side, with their bars."""
+    """``export bev --run A --against B``: both runs in two panels, with their bars."""
     from coperceive.comparison_figure import read_figure
     from coperceive.errors import CoperceiveError
     from coperceive.plot import PlotError, render_bev_pair
@@ -1208,6 +1217,7 @@ def _export_bev_pair(
             format=args.format if isinstance(args.format, str) else None,
             theme=args.theme,
             agent_colors=args.agent_colors,
+            radius_m=args.radius_m,
         )
     except (PlotError, CoperceiveError, ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
@@ -1219,7 +1229,8 @@ def _export_bev_pair(
         f"time_us {result.time_us} width {result.width} height {result.height} "
         f"points {result.points} map {int(result.map_drawn)} "
         f"output {pair.agent_id}/{pair.source} boxes_a {result.boxes[0]} "
-        f"boxes_b {result.boxes[1]}"
+        f"boxes_b {result.boxes[1]} outside_a {sum(result.outside[0].values())} "
+        f"outside_b {sum(result.outside[1].values())}"
     )
 
 
@@ -1278,6 +1289,7 @@ def _export_paper(args: argparse.Namespace) -> None:
             against=args.against,
             output_agent=args.agent,
             output_source=args.source,
+            radius_m=args.radius_m,
         )
         manifest = export_paper(Path(args.out), options, paper_inputs)
     except PaperExportError as exc:

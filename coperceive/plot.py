@@ -28,7 +28,9 @@ option existed; ``tests/test_plot_agent_colours.py`` holds it to a frozen copy.
 from __future__ import annotations
 
 import array
+import math
 import sys
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,7 +51,9 @@ from coperceive.comparison_figure import (
     STATUS_LETTERS,
     RunBars,
     RunPair,
+    check_radius,
     draw_bars,
+    outside_text,
     plain,
     run_handles,
 )
@@ -59,6 +63,18 @@ from coperceive.hdmap.opendrive import LAYER_LANE_CENTRE, LAYER_ROAD_EDGE, MapPo
 from coperceive.hdmap.store import HdMap
 from coperceive.images import open_image
 from coperceive.model import Agent, Annotation, Modality, Scene, Sensor
+from coperceive.pair_layout import (
+    BESIDE_IN,
+    LEFT_IN,
+    PAGE_HEIGHT_IN,
+    PAGE_WIDTH_IN,
+    SECOND_LEFT_IN,
+    Label,
+    Panels,
+    arrange_panels,
+    place_labels,
+    rect_of,
+)
 from coperceive.project import (
     ProjectionStatus,
     box_world_points,
@@ -98,15 +114,21 @@ _CASING_PT = 1.2
 # Width, in points, of the dark edge around an agent-coloured lidar point on the light theme.
 _POINT_EDGE_PT = 0.3
 _SAME_BOX_M = 0.01
-# The two-run figure, in inches: its width, the side of a panel and where each panel starts.
-_PAIR_WIDTH_IN = 10.0
-_PAIR_SIDE_IN = 4.15
-_PAIR_LEFT_IN = (0.7, 5.6)
-# The widest text it draws, in inches: over the whole page, over one panel (centred on the
-# right panel, 4.65 reach the page's edge) and beside an agent's marker (half a panel).
+# The two-run figure. The widest text it draws, in inches: over the whole page, over a panel
+# (what it may take beyond the panel's own width) and beside an agent's marker.
 _PAIR_PAGE_TEXT_IN = 9.6
-_PAIR_PANEL_TEXT_IN = 4.5
+_PAIR_PANEL_MORE_IN = 0.35
 _PAIR_NAME_IN = 2.0
+_PAIR_DPI = 200  # its lines and letters are finer than those of the one-run figure
+# Its boxes stand out from the lidar and the trails: a least width of the outlines, a wider
+# line in the panel's colour under them, and a rim in that colour around letters and names.
+_PAIR_BOX_PT = 1.5
+_PAIR_GROUND_PT = 4.5
+_PAIR_RIM_PT = 2.0
+_PAIR_LETTER_PT = 7.5
+_PAIR_NAME_PT = 6.5
+# Statuses the evaluation leaves out of its scores.
+_UNJUDGED = frozenset({"ignored", "below_threshold"})
 # Its legend: the font size in points, the most entries in a row, and what an entry takes
 # beside its text, in inches (matplotlib's default line, gap and column spacing, 4.8 em).
 _PAIR_LEGEND_PT = 8.0
@@ -196,8 +218,10 @@ class PlotResult:
 
 @dataclass(frozen=True)
 class PairResult:
-    """What :func:`render_bev_pair` drew. ``boxes`` is the count in panel A and in panel B;
-    ``extent_m`` is the (west, east, south, north) both panels share."""
+    """What :func:`render_bev_pair` drew. ``boxes`` is the count in panel A and in panel B,
+    ``outside`` the boxes of each run per status that are not drawn because they lie outside;
+    ``points`` counts the lidar points in view, and ``extent_m`` is the (west, east, south,
+    north) both panels share."""
 
     dest: Path
     format: str
@@ -207,6 +231,7 @@ class PairResult:
     map_drawn: bool
     points: int
     boxes: tuple[int, int]
+    outside: tuple[Mapping[str, int], Mapping[str, int]]
     extent_m: tuple[float, float, float, float]
 
 
@@ -405,39 +430,60 @@ def render_bev_pair(
     points: bool = True,
     draw_map: bool = True,
     agent_colors: str = "type",
+    radius_m: float | None = None,
 ) -> PairResult:
-    """Write two bird's-eye panels of one sample: run A on the left, run B on the right.
+    """Write two bird's-eye panels of one sample: run A left of run B, or above it.
 
     ``pair`` and ``bars`` come from one box comparison document
     (:mod:`coperceive.comparison_figure`); nothing is matched and no AP is computed here.
-    Both panels have the same square extent, which holds every box of either run and the
-    agents' positions, and the same map, lidar, trails and markers, so what differs is the
-    runs. A box is drawn in its status style with its status letter beside it, an agent's
-    marker with the words of its legend entry under it, and one legend under the panels
-    names the agents and the statuses. ``bars`` adds each run's AP per distance and
-    occlusion bin over the whole scene. ``agent_colors`` is as in :func:`render_bev`; with
-    ``type`` the legend and the markers name the agent types.
+    Both panels have the same extent, map, lidar, trails and markers, so what differs is the
+    runs. A box is drawn in its status style with its status letter, an agent's marker with
+    the words of its legend entry, and one legend names the agents and the statuses. ``bars``
+    adds each run's AP per distance and occlusion bin over the whole scene.
+
+    The boxes come first: the lidar is one pale grey, the map and the trails are faint, and
+    the arrangement of the panels is the one that draws the boxes largest
+    (:func:`coperceive.pair_layout.arrange_panels`). The extent holds every box either
+    evaluation judged and the agents' positions. An ignored box does not widen it. With
+    ``radius_m`` the panels show only what lies within that distance of the output's agent,
+    measured to a box's centre as the evaluation measures it. The text over a panel counts
+    the boxes left out, per status.
+
+    ``agent_colors`` is as in :func:`render_bev`; with ``type`` the legend and the markers
+    name the agent types.
     """
     fmt = _file_format(dest, format)
     colors = _theme(theme)
     inks = _agent_inks(scene, agent_colors)
-    casing = colors.text if inks is not None and theme == "light" else None
+    edge = colors.text if theme == "light" else None
+    casing = edge if inks is not None else None
     when = _sample_time(scene, pair.time_us)
-    wires = [_prediction_wires(prediction_draws(panel.rows))[0] for panel in pair.panels]
-    anchors = _anchors(scene.agents, when)
+    every = [_prediction_wires(prediction_draws(panel.rows))[0] for panel in pair.panels]
+    everyone = _anchors(scene.agents, when)
+    centre = _crop_centre(scene.agents, everyone, pair.agent_id, radius_m)
+
+    def near(x: float, y: float) -> bool:
+        return centre is None or math.dist((x, y), centre[:2]) <= centre[2]
+
+    placed = tuple(zip(scene.agents, everyone, strict=True))
+    far = [agent for agent, xy in placed if xy is not None and not near(*xy)]
+    agents = tuple(agent for agent, xy in placed if xy is None or near(*xy))
+    anchors = tuple(xy for _agent, xy in placed if xy is None or near(*xy))
+    wires = [tuple((item, ring) for item, ring in side if near(*item.center[:2])) for side in every]
+    rings = [ring for side in wires for _item, ring in side]
+    if centre is None:
+        judged = [ring for side in wires for item, ring in side if item.status not in _UNJUDGED]
+        rings = judged or rings
     window = [point for point in anchors if point is not None]
-    window.extend(corner for drawn in wires for _item, ring in drawn for corner in ring)
+    window.extend(corner for ring in rings for corner in ring)
     if not window:
         raise PlotError("nothing to plot at this sample")
-    bounds = _square(window)
-    sweeps = _lidar(scene, when, scene.agents, anchors) if points else ()
-    trails = _trails(scene.agents)
 
-    handles, labels = _agent_handles(scene.agents, inks, casing)
-    drawn = {item.status for side in wires for item, _ring in side}
+    handles, labels = _agent_handles(agents, inks, casing)
+    held = {item.status for side in every for item, _ring in side}
     for status, (letter, words) in STATUS_LETTERS.items():
-        if status in drawn:
-            handles.append(_status_handle(status))
+        if status in held:
+            handles.append(_status_handle(status, least=_PAIR_BOX_PT, casing=edge))
             labels.append(f"{letter}: {words}")
     if bars is not None:
         for letter, handle in zip(RUN_LETTERS, run_handles(colors.text, colors.axes), strict=True):
@@ -446,57 +492,89 @@ def render_bev_pair(
     labels = [plain(label) for label in labels]
     columns = _legend_columns(labels)
     rows = -(-len(handles) // columns)
-    # From the top, in inches: title, panels with their axis labels, legend, bars.
-    legend_top = 0.95 + _PAIR_SIDE_IN + 0.55
-    bars_top = legend_top + 0.25 + 0.2 * rows + 0.4
-    height = legend_top + 0.25 + 0.2 * rows if bars is None else bars_top + 1.9 + 0.95
-    figure = _figure_cls()(figsize=(_PAIR_WIDTH_IN, height), dpi=120, facecolor=colors.bg)
+
+    # From the top, in inches: title, panels with their titles and axes, legend, bars. A panel
+    # title has the run's name, its counts, and a line for the boxes outside. That line is not
+    # known before the panels are, so its room is kept whenever a box could be outside.
+    top = 0.42 if centre is None else 0.61
+    lines = 1 + max(len(panel.summary.split("\n")) for panel in pair.panels)
+    lines += centre is not None or bool(held & _UNJUDGED)
+    block, axis_in = 0.08 + 0.15 * lines, 0.55
+    foot = 0.25 + 0.2 * rows + (0.0 if bars is None else 0.4 + 1.9 + 0.95)
+    room = PAGE_HEIGHT_IN - top - block - axis_in - foot
+    panels = arrange_panels(window, room, block + axis_in)
+    bounds = panels.bounds
+    tops = [top + block] * 2
+    if panels.stacked:
+        tops[1] += panels.height_in + axis_in + block
+    legend_top = tops[1] + panels.height_in + axis_in
+    height = legend_top + foot
+    drawn = [tuple((item, ring) for item, ring in side if _within(ring, bounds)) for side in wires]
+    outside = [
+        Counter(item.status for item, _ring in all_of)
+        - Counter(item.status for item, _ring in shown)
+        for all_of, shown in zip(every, drawn, strict=True)
+    ]
+    clouds = _lidar(scene, when, scene.agents, everyone) if points else ()
+    seen = [
+        point[:2]
+        for _agent, cloud in clouds
+        for point in cloud
+        if _within((point[:2],), bounds) and near(*point[:2])
+    ]
+    trails = _trails(agents)
+
+    figsize = (PAGE_WIDTH_IN, height)
+    figure = _figure_cls()(figsize=figsize, dpi=_PAIR_DPI, facecolor=colors.bg)
 
     def place(left: float, top: float, wide: float, high: float) -> Axes:
         bottom = 1.0 - (top + high) / height
-        box = (left / _PAIR_WIDTH_IN, bottom, wide / _PAIR_WIDTH_IN, high / height)
+        box = (left / PAGE_WIDTH_IN, bottom, wide / PAGE_WIDTH_IN, high / height)
         axes = figure.add_axes(box)
         _style_axes(axes, colors)
         return axes
 
-    title = plain(f"{scene.scene_id} at {when} µs, output {pair.agent_id}/{pair.source}")
+    title = f"{scene.scene_id} at {when} µs, output {pair.agent_id}/{pair.source}"
+    if centre is not None:
+        # The output is named by the agent's id; markers and legend may show another name.
+        named = next(agent.display_name for agent in agents if agent.agent_id == pair.agent_id)
+        middle = pair.agent_id if named in (None, pair.agent_id) else f"{named} ({pair.agent_id})"
+        title += f"\nwithin {centre[2]:g} m of {middle}"
+        if far:
+            names = ", ".join(agent.display_name or agent.agent_id for agent in far)
+            title += f"; farther away: {names}"
+    title = plain(title)
     size = _fit(title, 11, _PAIR_PAGE_TEXT_IN)
     figure.suptitle(title, y=1.0 - 0.12 / height, va="top", fontsize=size, color=colors.text)
-    titles = [
-        plain(f"{letter}: {panel.run_id}\n{panel.summary}")
-        for letter, panel in zip(RUN_LETTERS, pair.panels, strict=True)
-    ]
+    titles: list[str] = []
+    for letter, panel, left_out in zip(RUN_LETTERS, pair.panels, outside, strict=True):
+        said = outside_text(left_out, radius_m)
+        parts = (f"{letter}: {panel.run_id}", panel.summary, said)
+        titles.append(plain("\n".join(part for part in parts if part)))
     # Both panels in one size, that of the longer line.
-    size = min(_fit(text, 9, _PAIR_PANEL_TEXT_IN) for text in titles)
+    size = min(_fit(text, 9, panels.width_in + _PAIR_PANEL_MORE_IN) for text in titles)
     map_drawn = False
-    point_count = 0
-    for left, text, side in zip(_PAIR_LEFT_IN, titles, wires, strict=True):
-        axes = place(left, 0.95, _PAIR_SIDE_IN, _PAIR_SIDE_IN)
+    for left, start, text, side in zip(panels.left_in, tops, titles, drawn, strict=True):
+        axes = place(left, start, panels.width_in, panels.height_in)
         if draw_map and hdmap is not None:
-            map_drawn = _draw_map(axes, hdmap, bounds, colors)
-        # Smaller, fainter points than in the one-run figure: the panels are half its size.
-        point_count = _draw_sweeps(axes, sweeps, inks, casing, size=2.0, alpha=0.5)
-        _draw_trails(axes, trails, inks, casing)
-        _draw_wires(axes, side)
-        for item, ring in side:
-            top = max(ring, key=lambda corner: corner[1])
-            axes.annotate(
-                STATUS_LETTERS[item.status][0],
-                top,
-                xytext=(0.0, 1.5),
-                textcoords="offset points",
-                ha="center",
-                va="bottom",
-                fontsize=6.5,
-                color=colors.text,
-                annotation_clip=True,
-                zorder=6,
-            )
-        _draw_markers(axes, scene.agents, anchors, inks, colors)
-        _draw_names(axes, scene.agents, anchors, inks, bounds, colors)
+            map_drawn = _draw_map(axes, hdmap, bounds, colors, alpha=0.4)
+        if seen:
+            # One opaque tone for every agent: points on top of each other get no darker.
+            xs, ys = zip(*seen, strict=True)
+            axes.scatter(xs, ys, s=1.0, c=colors.grid, linewidths=0, rasterized=True, zorder=2)
+        _draw_trails(axes, trails, inks, casing, width=1.0, alpha=0.5)
+        if centre is not None:
+            _draw_crop(axes, centre, colors)
+        _draw_ground(axes, [ring for _item, ring in side], colors)
+        _draw_wires(axes, side, least=_PAIR_BOX_PT, casing=edge)
+        _draw_markers(axes, agents, anchors, inks, colors, size=16)
+        _draw_texts(axes, side, agents, anchors, inks, panels, colors)
         axes.set_xlim(bounds[0], bounds[1])
         axes.set_ylim(bounds[2], bounds[3])
         axes.set_aspect("equal", adjustable="box")
+        # The default ticks also depend on rounding in the size, so two panels could differ.
+        axes.locator_params(axis="x", nbins=round(1.2 * panels.width_in))
+        axes.locator_params(axis="y", nbins=max(5, round(1.8 * panels.height_in)))
         axes.set_xlabel("east (m)")
         axes.set_ylabel("north (m)")
         axes.set_title(text, fontsize=size, color=colors.text)
@@ -512,13 +590,50 @@ def render_bev_pair(
         )
         _style_legend(legend, colors)
     if bars is not None:
-        for left, chart in zip(_PAIR_LEFT_IN, bars.charts, strict=True):
-            axes = place(left, bars_top, _PAIR_SIDE_IN, 1.9)
+        bars_top = height - 0.95 - 1.9
+        for left, chart in zip((LEFT_IN, SECOND_LEFT_IN), bars.charts, strict=True):
+            axes = place(left, bars_top, BESIDE_IN, 1.9)
             draw_bars(axes, chart, bars.ap_label, ink=colors.text, paper=colors.axes)
             axes.title.set_color(colors.text)
     width, tall = _write(figure, dest, fmt)
-    counts = (len(wires[0]), len(wires[1]))
-    return PairResult(dest, fmt, when, width, tall, map_drawn, point_count, counts, bounds)
+    return PairResult(
+        dest,
+        fmt,
+        when,
+        width,
+        tall,
+        map_drawn,
+        len(seen),
+        (len(drawn[0]), len(drawn[1])),
+        (outside[0], outside[1]),
+        bounds,
+    )
+
+
+def _crop_centre(
+    agents: tuple[Agent, ...],
+    anchors: tuple[tuple[float, float] | None, ...],
+    agent_id: str,
+    radius_m: float | None,
+) -> tuple[float, float, float] | None:
+    """East, north and radius of the crop around ``agent_id``; ``None`` without a radius."""
+    if radius_m is None:
+        return None
+    check_radius(radius_m)
+    for agent, xy in zip(agents, anchors, strict=True):
+        if agent.agent_id == agent_id and xy is not None:
+            return (*xy, float(radius_m))
+    raise PlotError(
+        f"agent {agent_id!r} has no position at this sample, so nothing can be measured from "
+        "it; leave the radius out or choose another sample"
+    )
+
+
+def _within(
+    places: Iterable[tuple[float, float]], bounds: tuple[float, float, float, float]
+) -> bool:
+    west, east, south, north = bounds
+    return all(west <= x <= east and south <= y <= north for x, y in places)
 
 
 def render_overlay(
@@ -899,9 +1014,6 @@ def _draw_sweeps(
     sweeps: tuple[tuple[Agent, tuple[tuple[float, float, float], ...]], ...],
     inks: Mapping[str, str] | None,
     casing: str | None,
-    *,
-    size: float = 6,
-    alpha: float = 0.9,
 ) -> int:
     count = 0
     for agent, cloud in sweeps:
@@ -912,12 +1024,12 @@ def _draw_sweeps(
         axes.scatter(
             xs,
             ys,
-            s=size,
+            s=6,
             c=_agent_color(agent, inks),
             # No edge without a casing: ``None`` is the value matplotlib assumes anyway.
             edgecolors=casing,
             linewidths=0 if casing is None else _POINT_EDGE_PT,
-            alpha=alpha,
+            alpha=0.9,
             rasterized=True,
             zorder=2,
         )
@@ -930,6 +1042,9 @@ def _draw_trails(
     trails: Mapping[Agent, tuple[tuple[float, float], ...]],
     inks: Mapping[str, str] | None,
     casing: str | None,
+    *,
+    width: float = 1.4,
+    alpha: float | None = None,
 ) -> None:
     for agent, trail in trails.items():
         if len(trail) < 1:
@@ -938,33 +1053,45 @@ def _draw_trails(
             [point[0] for point in trail],
             [point[1] for point in trail],
             color=_agent_color(agent, inks),
-            linewidth=1.4,
+            linewidth=width,
+            alpha=alpha,
             solid_capstyle="round",
             label=agent.agent_id,
             zorder=3,
         )
-        _case(drawn_trail, casing, 1.4)
+        _case(drawn_trail, casing, width)
 
 
 def _draw_wires(
-    axes: Axes, wires: Iterable[tuple[PredictionDraw, tuple[tuple[float, float], ...]]]
+    axes: Axes,
+    wires: Iterable[tuple[PredictionDraw, tuple[tuple[float, float], ...]]],
+    *,
+    least: float = 0.0,
+    casing: str | None = None,
 ) -> list[str]:
-    """Draw each row in its status style; the statuses drawn, in the order they came."""
+    """Draw each row in its status style; the statuses drawn, in the order they came.
+
+    ``least`` is a least line width for the boxes the evaluation judged, and ``casing`` puts an
+    edge under them: on a light ground the status colours alone are weak, amber most of all.
+    """
     statuses: list[str] = []
     for item, ring in wires:
         status_style = _STATUS_STYLES[item.status]
-        axes.add_patch(
+        judged = item.status not in _UNJUDGED
+        wide = max(status_style.linewidth, least if judged else 0.0)
+        wire = axes.add_patch(
             _polygon_cls()(
                 ring,
                 closed=True,
                 fill=False,
                 edgecolor=status_style.color,
                 linestyle=status_style.linestyle,
-                linewidth=status_style.linewidth,
+                linewidth=wide,
                 alpha=status_style.alpha,
                 zorder=4.5,
             )
         )
+        _case([wire], casing if judged else None, wide)
         if item.status not in statuses:
             statuses.append(item.status)
     return statuses
@@ -976,6 +1103,8 @@ def _draw_markers(
     anchors: tuple[tuple[float, float] | None, ...],
     inks: Mapping[str, str] | None,
     colors: _Theme,
+    *,
+    size: float = 28,
 ) -> None:
     for agent, xy in zip(agents, anchors, strict=True):
         if xy is None:
@@ -983,7 +1112,7 @@ def _draw_markers(
         axes.scatter(
             [xy[0]],
             [xy[1]],
-            s=28,
+            s=size,
             c=_agent_color(agent, inks),
             edgecolors=colors.text,
             linewidths=0.6,
@@ -991,50 +1120,123 @@ def _draw_markers(
         )
 
 
-def _draw_names(
+def _draw_ground(
+    axes: Axes, rings: Sequence[tuple[tuple[float, float], ...]], colors: _Theme
+) -> None:
+    """A solid line in the panel's colour under every box outline, so that points and trails
+    keep off the outline and the gaps of a dashed one stay empty."""
+    from matplotlib.collections import LineCollection
+
+    closed = [(*ring, ring[0], ring[1]) for ring in rings]
+    ground = LineCollection(closed, colors=colors.axes, linewidths=_PAIR_GROUND_PT, zorder=4.4)
+    axes.add_collection(ground, autolim=False)
+
+
+def _draw_crop(axes: Axes, centre: tuple[float, float, float], colors: _Theme) -> None:
+    """The circle of a radius, and nothing of the map and the trails beyond it."""
+    from matplotlib.patches import Circle
+
+    circle = Circle(centre[:2], centre[2], fill=False, edgecolor=colors.muted, linewidth=0.6)
+    circle.set_zorder(2.5)
+    axes.add_patch(circle)
+    for line in axes.lines:
+        line.set_clip_path(circle)
+
+
+def _draw_texts(
     axes: Axes,
+    wires: Sequence[tuple[PredictionDraw, tuple[tuple[float, float], ...]]],
     agents: tuple[Agent, ...],
     anchors: tuple[tuple[float, float] | None, ...],
     inks: Mapping[str, str] | None,
-    bounds: tuple[float, float, float, float],
+    panels: Panels,
     colors: _Theme,
 ) -> None:
-    """Write under each marker what the legend calls its colour: the agent, or its type.
+    """Write the status letter of each box, and at each marker what the legend calls its
+    colour: the agent, or its type, in italics, which no letter has.
 
-    In italics, which no status letter has. A name near a side of the panel runs towards
-    the middle; the margin of ``bounds`` leaves room for it below the lowest marker.
+    The places keep the texts off each other, the markers and the boxes where there is room
+    (:func:`coperceive.pair_layout.place_labels`); a text moved away gets a thin line to
+    what it belongs to.
     """
+    from matplotlib import patheffects
+
+    rim = [patheffects.withStroke(linewidth=_PAIR_RIM_PT, foreground=colors.axes)]
+    panel = (1.0, 72.0 * panels.width_in - 1.0, 1.0, 72.0 * panels.height_in - 1.0)
+    boxes = [tuple(panels.points(corner) for corner in ring) for _item, ring in wires]
+    names: list[tuple[str, tuple[float, float]]] = []
+    marks: list[tuple[tuple[float, float], ...]] = []
     for agent, xy in zip(agents, anchors, strict=True):
         if xy is None:
             continue
         name = agent.agent_type.value if inks is None else agent.display_name or agent.agent_id
-        name = plain(name)
-        across = (xy[0] - bounds[0]) / (bounds[1] - bounds[0])
+        names.append((plain(name), xy))
+        x, y = panels.points(xy)
+        west, east, south, north = x - 2.6, x + 2.6, y - 2.6, y + 2.6
+        marks.append(((west, south), (east, south), (east, north), (west, north)))
+    markers = [rect_of(mark) for mark in marks]
+    shapes = [rect_of(ring) for ring in boxes]
+    sizes = [_fit(name, _PAIR_NAME_PT, _PAIR_NAME_IN) for name, _xy in names]
+    named = [
+        _label(name, size, "normal", mark)
+        for (name, _xy), size, mark in zip(names, sizes, marks, strict=True)
+    ]
+    at_markers = place_labels(named, markers, shapes, panel)
+    letters = [
+        _label(STATUS_LETTERS[item.status][0], _PAIR_LETTER_PT, "bold", ring)
+        for (item, _ring), ring in zip(wires, boxes, strict=True)
+    ]
+    at_boxes = place_labels(letters, [*markers, *(at.rect for at in at_markers)], shapes, panel)
+    texts = [
+        (name, xy, size, "normal", "italic", at)
+        for (name, xy), size, at in zip(names, sizes, at_markers, strict=True)
+    ]
+    texts += [
+        (STATUS_LETTERS[item.status][0], item.center[:2], _PAIR_LETTER_PT, "bold", "normal", at)
+        for (item, _ring), at in zip(wires, at_boxes, strict=True)
+    ]
+    for text, xy, size, weight, slant, at in texts:
+        x, y = panels.points(xy)
+        line = {"arrowstyle": "-", "linewidth": 0.5, "color": colors.text, "shrinkA": 0.0}
         axes.annotate(
-            name,
+            text,
             xy,
-            xytext=(0.0, -4.5),
+            xytext=(at.at[0] - x, at.at[1] - y),
             textcoords="offset points",
-            ha="left" if across < 0.25 else "right" if across > 0.75 else "center",
-            va="top",
-            fontsize=_fit(name, 6.5, _PAIR_NAME_IN),
-            fontstyle="italic",
+            ha="center",
+            va="center_baseline",
+            fontsize=size,
+            fontweight=weight,
+            fontstyle=slant,
             color=colors.text,
+            path_effects=rim,
+            arrowprops={**line, "shrinkB": 0.0} if at.moved else None,
             zorder=6,
         )
 
 
-def _status_handle(status: str) -> Artist:
-    """The legend line of one status."""
+def _label(text: str, size: float, weight: str, ring: tuple[tuple[float, float], ...]) -> Label:
+    """The room ``text`` takes around the middle of its capitals. Heights are those of a
+    line of the default font; a letter may stand inside its box."""
+    width = 72.0 * _text_width(text, size, weight) + 1.5
+    return Label(width, 0.38 * size + 0.8, 0.62 * size + 0.8, ring, inside=weight == "bold")
+
+
+def _status_handle(status: str, *, least: float = 0.0, casing: str | None = None) -> Artist:
+    """The legend line of one status, as :func:`_draw_wires` draws it."""
     status_style = _STATUS_STYLES[status]
-    return _line2d_cls()(
+    judged = status not in _UNJUDGED
+    wide = max(status_style.linewidth, least if judged else 0.0)
+    line = _line2d_cls()(
         [0.0, 1.0],
         [0.0, 0.0],
         color=status_style.color,
         linestyle=status_style.linestyle,
-        linewidth=status_style.linewidth,
+        linewidth=wide,
         alpha=status_style.alpha,
     )
+    _case([line], casing if judged else None, wide)
+    return line
 
 
 def _style_legend(legend: Legend, colors: _Theme) -> None:
@@ -1079,16 +1281,23 @@ def _fit(text: str, size: float, inches: float) -> float:
     return size if widest <= inches else size * inches / widest
 
 
-def _text_width(line: str, size: float) -> float:
+def _text_width(line: str, size: float, weight: str = "normal") -> float:
     """The width in inches of one line at ``size`` points, from the glyphs of the font."""
+    from matplotlib.font_manager import FontProperties
     from matplotlib.textpath import TextPath
 
-    across = TextPath((0.0, 0.0), line, size=size).vertices[:, 0] if line.strip() else ()
+    font = FontProperties(weight=weight)
+    across = TextPath((0.0, 0.0), line, size, font).vertices[:, 0] if line.strip() else ()
     return float(max(across, default=0.0)) / 72.0
 
 
 def _draw_map(
-    axes: Axes, hdmap: HdMap, bounds: tuple[float, float, float, float], colors: _Theme
+    axes: Axes,
+    hdmap: HdMap,
+    bounds: tuple[float, float, float, float],
+    colors: _Theme,
+    *,
+    alpha: float | None = None,
 ) -> bool:
     drawn = False
     for item in hdmap.world_polylines(frozenset({LAYER_LANE_CENTRE, LAYER_ROAD_EDGE})):
@@ -1100,6 +1309,7 @@ def _draw_map(
             [point[1] for point in item.xyz],
             color=color,
             linewidth=0.9 if item.layer == LAYER_LANE_CENTRE else 0.7,
+            alpha=alpha,
             solid_capstyle="round",
             zorder=1,
         )
