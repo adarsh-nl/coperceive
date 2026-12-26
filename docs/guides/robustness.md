@@ -53,7 +53,10 @@ default account and QOS are not passed: `robustness sweep` has no option for the
    any scene ids and model options (`key=value`, one per line), the values of each fault
    field you vary, the seeds and how many tasks run at once (1 to 8, default 1). The
    plugin's own interpreter, a GPU request and node features are optional, as for
-   `--plugin-python`, `--slurm-gres` and `--slurm-constraint`.
+   `--plugin-python`, `--slurm-gres` and `--slurm-constraint`. The page offers the
+   seven fault fields of a sweep definition, which are not tied to one agent; to sweep one named
+   agent's faults ([an `agents` block](../robustness.md#axes-over-one-agents-faults)), use
+   the command line.
 3. **Write job array…** shows the exact command. It runs only when you choose
    **Write job array**; Cancel has the focus. The command writes the files and submits
    nothing. The page then shows the three limit lines coperceive printed (cells, how many
@@ -88,7 +91,7 @@ To fault one named agent, pass the spec as JSON with an `agents` block. This mov
 coperceive model run ... --perturb '{"seed": 7, "agents": {"car-2": {"pose_offset_x": 0.5, "sensor_dropout": {"lidar": 0.5}}}}'
 ```
 
-The per-agent faults are a fixed pose offset (x, y, z, yaw), a time offset, sensor dropout and a LiDAR calibration offset and drift. The ego cannot be faulted, and the ids must exist in every scene of the run; a run or a job script with a wrong id is refused before it starts. Each fault is defined, with a worked example, in [Perturbations](../spec/perturbations.md#per-agent-faults-version-2). A sweep file cannot vary these fields.
+The per-agent faults are a fixed pose offset (x, y, z, yaw), a time offset, sensor dropout and a LiDAR calibration offset and drift. The ego cannot be faulted, and the ids must exist in every scene of the run; a run or a job script with a wrong id is refused before it starts. Each fault is defined, with a worked example, in [Perturbations](../spec/perturbations.md#per-agent-faults-version-2). A sweep file can vary them for a named agent, with an `agents` block: `agents: {'car-2': {pose_offset_x: [0, 0.5]}}` is one axis over car-2's offset ([Axes over one agent's faults](../robustness.md#axes-over-one-agents-faults)).
 
 ## Which models can be perturbed
 

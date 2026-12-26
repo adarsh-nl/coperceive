@@ -142,10 +142,10 @@ Agent and sensor ids are free text, so the version 2 text can contain spaces, qu
 - The refusal is all or nothing. A model that declares that it reads only some inputs of a frame (for example poses but no points) is accepted with any spec, and a fault on an input it does not read has no effect on it.
 - Calibration faults are for LiDAR sweeps. Camera extrinsics are sent once per scene and are not faulted.
 - A time offset selects recorded samples. It cannot express a shift smaller than the agent's sample spacing.
-- A robustness sweep varies the eight version 1 fields only.
+- A robustness sweep varies the version 1 fields and, in an `agents` block of the sweep definition, the number fields of a named agent's block; `drop` is not a sweep axis ([Axes over one agent's faults](../robustness.md#axes-over-one-agents-faults)).
 - A run made with a 0.1 release on a scene whose first agent is a roadside unit, with an OpenCOOD model, applied its spec around the roadside unit: the model's own ego vehicle was perturbed. `ego_agent_id` in that run's `frames.json` shows it. Run it again to get the faults on the cooperating agents.
 - A run that needs another model's output first (`depends_on`) starts that model without the fault spec.
-- `coperceive eval failures --latency-run` accepts a run as a latency run only when its spec sets `latency_frames` or `latency_ms`. A run that is delayed only by a per-agent `time_offset_ms` is not accepted.
+- `coperceive eval failures --latency-run` accepts a run as a latency run when its spec sets `latency_frames` or `latency_ms`, or a `time_offset_ms` above 0 for a named agent.
 
 ## Models and faults
 
