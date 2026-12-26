@@ -25,6 +25,7 @@
             "ego_agent",
             "max_checkpoint_bytes",
             "score_threshold",
+            "transmit_bits",
             "trust_checkpoint_pickle"
           ],
           "raw_inputs": false,
@@ -65,6 +66,7 @@
             "ego_agent",
             "max_checkpoint_bytes",
             "score_threshold",
+            "transmit_bits",
             "trust_checkpoint_pickle"
           ],
           "raw_inputs": false,
@@ -105,6 +107,7 @@
             "ego_agent",
             "max_checkpoint_bytes",
             "score_threshold",
+            "transmit_bits",
             "trust_checkpoint_pickle"
           ],
           "raw_inputs": false,
@@ -145,6 +148,7 @@
             "ego_agent",
             "max_checkpoint_bytes",
             "score_threshold",
+            "transmit_bits",
             "trust_checkpoint_pickle"
           ],
           "raw_inputs": false,
@@ -182,6 +186,7 @@
             "ego_agent",
             "max_checkpoint_bytes",
             "score_threshold",
+            "transmit_bits",
             "trust_checkpoint_pickle"
           ],
           "raw_inputs": false,
@@ -219,6 +224,7 @@
             "ego_agent",
             "max_checkpoint_bytes",
             "score_threshold",
+            "transmit_bits",
             "trust_checkpoint_pickle"
           ],
           "raw_inputs": false,
