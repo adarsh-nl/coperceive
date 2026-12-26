@@ -28,7 +28,11 @@ from coperceive.evaluation.presets import get_preset
 from coperceive.evaluation.scoring import config_sha256
 from coperceive.hpc.scheduler import JobState, SchedulerError, SlurmAdapter
 from coperceive.models.batch import RunOptions, run_batch
-from coperceive.models.experiment_commands import copy_small_files, load_experiment
+from coperceive.models.experiment_commands import (
+    copy_small_files,
+    load_experiment,
+    model_run_argv,
+)
 from coperceive.models.protocol import PROTOCOL, Configured, ProtocolError, decode, encode
 from coperceive.models.spec import load_manifest
 from coperceive.repro.capsule import experiment_id, scene_ids_sha256
@@ -347,7 +351,7 @@ def test_awkward_paths_and_values_reach_the_script_unchanged(
         capsys,
         _plan_argv(site, path, f"--option={note}", manifest=manifest, binds=binds),
         _model_run_argv(
-            site, "--option", note, f"--option=checkpoint={checkpoint}", manifest=manifest
+            site, f"--option=checkpoint={checkpoint}", "--option", note, manifest=manifest
         ),
     )
     main(_plan_argv(site, path, f"--option={note}", manifest=manifest, binds=binds))
@@ -362,6 +366,34 @@ def test_awkward_paths_and_values_reach_the_script_unchanged(
     target = '"$SCRATCH/checkpoints/checkpoint/"'
     staging = next(text for text in script.splitlines() if text.endswith(f" {target}"))
     assert shlex.split(staging)[:3] == ["rsync", "-a", str(checkpoint.resolve())]
+
+
+def test_path_options_come_first_in_one_fixed_order_whatever_the_binding_order(
+    tmp_path: Path,
+) -> None:
+    """The checkpoint, then ckpt_root, then the other path options by name, then the other
+    options in the order given: the order the desktop app's plan writes them in, so the
+    two jobs agree however the options were bound."""
+    path = tmp_path / "experiment.json"
+    path.write_text(json.dumps(_experiment()), encoding="utf-8")
+    bindings = {
+        "scenes": tmp_path / "scenes",
+        "out": tmp_path / "out",
+        "option-zeta": tmp_path / "z",
+        "option-ckpt_root": tmp_path / "ckpts",
+        "option-alpha": tmp_path / "a",
+        "option-checkpoint": tmp_path / "net.pth",
+    }
+    argv = model_run_argv(load_experiment(path), bindings, run_id="r1", options=["b=1", "a=2"])
+    options = [word.removeprefix("--option=") for word in argv if word.startswith("--option=")]
+    assert options == [
+        f"checkpoint={tmp_path / 'net.pth'}",
+        f"ckpt_root={tmp_path / 'ckpts'}",
+        f"alpha={tmp_path / 'a'}",
+        f"zeta={tmp_path / 'z'}",
+        "b=1",
+        "a=2",
+    ]
 
 
 # name: (binding, or None for a Slurm flag; what to make there; model run flag; outcome).

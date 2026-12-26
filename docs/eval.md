@@ -331,6 +331,23 @@ In Run history, and in Job watch once a job has finished, **Show capsule** shows
 
 The app does not build the capsule itself. For a built-in model run it runs the cluster's own `coperceive repro export --capsule --allow-no-job-spec ... --stdout` over SSH, with the profile's coperceive command, on the run's own folder, scenes and checkpoint. The exact command is shown first in a confirmation dialog, with the focus on Cancel, and nothing runs until you choose **Build capsule**. The command reads the run's files, hashes the checkpoint, prints the capsule and writes nothing on the server. It may take up to two minutes; for a very large checkpoint, run the same command in a short batch job with `--out` instead. The cluster's coperceive must be 0.2.0 or later. A custom pipeline's run writes no `run.json`, so it gets its version 1 card, built on your computer as before (no command runs on the cluster), and **Save repro card**.
 
+### Capsule in the viewer
+
+The viewer's Predictions block has a **Capsule** fold that shows the capsule of the run on screen, in the same words as **Show capsule**. It reads `capsule.json` in the run's folder, so write the capsule there:
+
+```bash
+coperceive repro export det-v1 --capsule --root /path/scenes \
+    --predictions /path/scenes/predictions --out /path/scenes/predictions/det-v1/capsule.json
+```
+
+The command depends on the run, as the exporter's rules do, and the fold shows the one that works for the run on screen, with its run id:
+
+- **A model run with its job spec** (`coperceive model run --slurm` wrote it under the predictions root's `.slurm` folder): the command above.
+- **A model run without a job spec** (it ran on this computer, or it was submitted from the desktop app): add `--allow-no-job-spec`. The capsule then describes the run but holds no job. If the job spec lies elsewhere, pass `--job-spec FILE` instead.
+- **A run not made by `coperceive model run`** (its `run.json` has no provenance, for example imported predictions): it cannot have a capsule, and `--capsule` is refused. Leave `--capsule` out to write its version 1 repro card to the same file; the fold shows that card.
+
+For the run of an opened [result bundle](guides/bundles.md) it reads the bundle's `repro/card.json`. The file is checked as `repro check FILE` checks it, without `--predictions`: a link, a file over 4 MiB, a repro card of a version other than 1 and 2, a file that fails the check, and the capsule or version 1 card of another run are refused with the reason. The scores shown are the file's own; the viewer does not compare them with the run's current scores, so after you score a run again, run `coperceive repro check FILE --predictions PREDICTIONS --run-id RUN` to compare them, or export the capsule again. See [Capsule](viewer.md#capsule) in the viewer's page.
+
 ### Run a capsule's job again
 
 `coperceive repro rerun` writes the job script of a capsule's run again, on your cluster, and submits it only when you add `--submit`. (`coperceive export rerun` is unrelated: it writes a recording for the Rerun viewer.) The capsule names its paths but never stores them, so you say where each one is with `--bind NAME=PATH`:

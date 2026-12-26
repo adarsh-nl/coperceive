@@ -18,6 +18,11 @@ that differs by design in both, ``model run``, is then parsed by the real ``buil
 on both sides and compared field by field, and the app's options go through the manifest's
 ``check_options``.
 
+A case with an ``experiment`` is an experiment-derived plan: the CLI side is ``coperceive
+experiment plan`` with the case's paths as bindings (``_experiment_args``), the app side the
+experiment builder's mapping (``src-tauri/src/experiment_plan.rs``) of the same experiment
+and bindings, then the same plan functions.
+
 The ``refusals`` of cases.json are inputs the app refuses: plan_parity.rs holds the
 app to the exact message, and this file checks that ``model run --slurm`` takes the same
 input (so the refusal stays a listed difference, not a silent one).
@@ -34,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import difflib
 import io
 import json
@@ -48,8 +54,13 @@ from unittest import mock
 
 import pytest
 from coperceive.cli import build_parser, main
+from coperceive.evaluation.presets import get_preset
+from coperceive.evaluation.scoring import config_sha256
+from coperceive.model import Agent, AgentType
 from coperceive.models import registry, slurm
 from coperceive.models.spec import check_options, load_manifest, select_model
+from coperceive.robustness.spec import PerturbationSpec
+from coperceive.store import read_scene, write_scene
 
 from tests.test_eval_pipeline_dry_run import (
     _build_fixture,  # pyright: ignore[reportPrivateUsage]
@@ -119,6 +130,8 @@ def _cli_script(case: dict[str, Any], tmp_path: Path, *, with_ckpt_root: bool = 
     root = _under(tmp_path, case["root"])
     root.parent.mkdir(parents=True, exist_ok=True)
     scenes, raw, out = _build_fixture(root)
+    if "extra_agent" in case:
+        _add_agent(scenes, case["extra_agent"])
     profile = case["profile"]
     python = _under(tmp_path, case["python"])
     python.parent.mkdir(parents=True, exist_ok=True)
@@ -177,6 +190,7 @@ def _cli_script(case: dict[str, Any], tmp_path: Path, *, with_ckpt_root: bool = 
         if key in own
         for word in (flag, own[key])
     ]
+    inputs = [*raw_args, *media, *(ckpt if with_ckpt_root else []), *checkpoint_args, *options]
     args = [
         "model",
         "run",
@@ -187,11 +201,7 @@ def _cli_script(case: dict[str, Any], tmp_path: Path, *, with_ckpt_root: bool = 
         *(["--protocol", str(protocol)] if protocol is not None else []),
         "--scenes",
         str(scenes),
-        *raw_args,
-        *media,
-        *(ckpt if with_ckpt_root else []),
-        *checkpoint_args,
-        *options,
+        *inputs,
         *(["--evaluate"] if case.get("evaluate") else []),
         *(["--eval-preset", case["eval_preset"]] if "eval_preset" in case else []),
         *override,
@@ -212,11 +222,77 @@ def _cli_script(case: dict[str, Any], tmp_path: Path, *, with_ckpt_root: bool = 
         profile["scratch_template"],
         *resources,
     ]
+    if "experiment" in case:
+        args = _experiment_args(case, tmp_path, args)
     captured = io.StringIO()
     with contextlib.redirect_stdout(captured), patched:
         main(args)
     text = captured.getvalue()
     return _logical(text[text.index("#!/bin/bash") :], tmp_path, _code_root(case))
+
+
+# The ``model run`` flags an experiment case gives ``experiment plan`` as bindings, by the
+# job spec's names; the options that name a path are bindings too (``option-<name>``).
+_BIND_FLAGS = {
+    "--manifest": "manifest",
+    "--scenes": "scenes",
+    "--out": "out",
+    "--raw-root": "raw",
+    "--media-root": "media-1",
+    "--plugin-python": "plugin_python",
+    "--slurm-python": "python",
+    "--slurm-logs": "logs",
+    "--slurm-results": "results",
+}
+_PATH_OPTIONS = ("checkpoint", "ckpt_root")
+
+
+def _experiment_args(case: dict[str, Any], tmp_path: Path, model_run: list[str]) -> list[str]:
+    """``coperceive experiment plan`` for an experiment case: the case's experiment, with
+    the paths and options of its ``model run`` command (``model_run``) as bindings and
+    flags. The path options are bound in the order that command gives them (ckpt_root
+    before the checkpoint), not the app's: ``experiment plan`` writes them in one fixed
+    order whatever the binding order. The model, protocol, preset and scoring come from the
+    experiment."""
+    path = tmp_path / "experiment.json"
+    path.write_text(json.dumps(case["experiment"]), encoding="utf-8")
+    pairs = _flag_values(model_run)
+    assert dict(pairs)["--model"] == case["experiment"]["model"]["key"], case["name"]
+    binds = [f"--bind={_BIND_FLAGS[flag]}={value}" for flag, value in pairs if flag in _BIND_FLAGS]
+    options = [value for flag, value in pairs if flag == "--option"]
+    path_options = [option for option in options if option.partition("=")[0] in _PATH_OPTIONS]
+    binds += [f"--bind=option-{option}" for option in path_options]
+    rest = [f"--option={option}" for option in options if option not in path_options]
+    slurm = [f"{flag}={value}" for flag, value in pairs if flag in _SLURM_FLAGS]
+    return ["experiment", "plan", str(path), *binds, *rest, "--run-id", CASES["run_id"], *slurm]
+
+
+def _flag_values(argv: list[str]) -> list[tuple[str, str]]:
+    """``(flag, value)`` for every flag of a ``model run`` argument list that takes one."""
+    pairs: list[tuple[str, str]] = []
+    words = iter(argv)
+    for word in words:
+        if word.startswith("--") and word not in ("--slurm", "--evaluate"):
+            pairs.append((word, next(words)))
+    return pairs
+
+
+_SLURM_FLAGS = (
+    "--slurm-partition",
+    "--slurm-scratch-template",
+    "--slurm-gres",
+    "--slurm-constraint",
+)
+
+
+def _add_agent(scenes: Path, agent_id: str) -> None:
+    """A second agent in every fixture scene, after the ego vehicle, with the ego's pose
+    times: the agent an experiment case's fault spec names."""
+    for directory in sorted(path for path in scenes.iterdir() if path.is_dir()):
+        scene = read_scene(directory)
+        poses = scene.agents[0].poses
+        agents = (*scene.agents, Agent(agent_id, AgentType.INFRASTRUCTURE, poses))
+        write_scene(dataclasses.replace(scene, agents=agents), directory)
 
 
 def _app_script(name: str) -> str:
@@ -828,3 +904,82 @@ def test_both_sides_pass_the_plugin_interpreter_last_and_change_nothing_else(
         assert len(differing) == 1, (side, differing)
         ((line, base_line),) = differing
         assert line == f"{base_line} --plugin-python {case['plugin_python']}", (side, line)
+
+
+def _experiment_cases() -> list[dict[str, Any]]:
+    return [case for case in CASES["cases"] if "experiment" in case]
+
+
+def test_the_experiment_cases_hold_coperceives_own_fault_text_and_preset_hashes() -> None:
+    """The app takes a fault spec only as the text coperceive wrote for it, and checks a
+    preset against the hashes the cluster lists: in the experiment cases that text is the
+    CLI's own canonical text for the case's fault object, and the listed hashes are this
+    coperceive's, so the app is held to real values and not to the fixture's own."""
+    names = {case["name"] for case in _experiment_cases()}
+    assert names == {"experiment_preset_own_request", "experiment_fault_v2"}, names
+    for case in _experiment_cases():
+        fault = case["experiment"]["fault"]
+        if fault is None:
+            assert "perturbation" not in case, case["name"]
+            continue
+        assert PerturbationSpec.from_json(fault).canonical() == case["perturbation"]
+        assert case["extra_agent"] in fault["agents"], case["name"]
+    for listed in CASES["eval_presets"]:
+        preset = get_preset(listed["id"])
+        assert preset.sha256 == listed["sha256"], listed
+        assert config_sha256(preset.config) == listed["config_sha256"], listed
+    for case in _experiment_cases():
+        evaluation = case["experiment"]["eval"]
+        if evaluation["config_sha256"] is not None:
+            assert evaluation["preset"] is not None, case["name"]
+            (listed,) = [p for p in CASES["eval_presets"] if p["id"] == evaluation["preset"]["id"]]
+            assert evaluation["config_sha256"] == listed["config_sha256"], case["name"]
+
+
+def test_an_experiment_fault_spec_reaches_both_jobs_as_one_unchanged_word(
+    tmp_path: Path,
+) -> None:
+    """``experiment_fault_v2``: the agent id has single quotes, spaces, ``$``, a backtick
+    and a leading ``-`` (no double quote or non-ASCII letter, which the canonical text
+    escapes with a backslash that a job spec cannot hold). Both run lines carry the
+    recorded text as the one word after ``--perturb``, select the two scenes, and nothing
+    else of the job differs from the case without the fault but the scoring step's
+    selection (the field comparison of the main test holds the rest)."""
+    case = _case("experiment_fault_v2")
+    sides = {"cli": _cli_script(case, tmp_path), "app": _app_script(case["name"])}
+    for side, text in sides.items():
+        words = shlex.split(_run_line(text))
+        assert words[words.index("--perturb") + 1] == case["perturbation"], side
+        assert words[words.index("--scene-ids") + 1] == "val00,val01", side
+        assert "--protocol" not in words, side
+        if shutil.which("bash") is not None:
+            done = subprocess.run(["bash", "-n", "-c", text], capture_output=True, text=True)
+            assert done.returncode == 0, (side, done.stderr)
+    (score,) = [line for line in sides["app"].splitlines() if " eval run " in line]
+    assert shlex.split(score)[-2:] == ["--scenes", "val00,val01"], score
+
+
+def test_an_experiment_preset_and_named_protocol_reach_both_run_and_scoring_lines(
+    tmp_path: Path,
+) -> None:
+    """``experiment_preset_own_request``: the experiment names the default protocol and an
+    evaluation preset. Both run lines record ``--protocol default`` and select the two
+    scenes; both scoring steps end with ``--protocol default --preset <id>``, and the app's
+    names the two scenes before them. The path option comes before the other option on
+    both run lines."""
+    case = _case("experiment_preset_own_request")
+    preset = case["experiment"]["eval"]["preset"]["id"]
+    sides = {"cli": _cli_script(case, tmp_path), "app": _app_script(case["name"])}
+    for side, text in sides.items():
+        words = shlex.split(_run_line(text))
+        assert words[words.index("--protocol") + 1] == "default", side
+        assert words[words.index("--scene-ids") + 1] == "val03,val07", side
+        options = [words[at + 1] for at, word in enumerate(words) if word == "--option"]
+        assert [option.partition("=")[0] for option in options] == [
+            "checkpoint",
+            "trust_checkpoint_pickle",
+        ], (side, options)
+        (score,) = [line for line in text.splitlines() if " eval run " in line]
+        assert shlex.split(score)[-4:] == ["--protocol", "default", "--preset", preset], side
+    (score,) = [line for line in sides["app"].splitlines() if " eval run " in line]
+    assert shlex.split(score)[-6:-4] == ["--scenes", "val03,val07"], score

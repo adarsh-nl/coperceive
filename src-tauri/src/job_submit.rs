@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::hpc::{EnvironmentKind, JobState, ServerProfile};
 use crate::run_plan::{
     environment_lines, model_run_output_checks, quoted_command_with, requested_eval_preset,
-    strip_output_dir, validate_plan_id, validate_plugin_python, verify_plan_inputs, RunPlan,
-    EVAL_PROTOCOLS, PLUGIN_PYTHON_FLAG, WORK_IN_SCRATCH,
+    requested_perturb, requested_scene_ids, strip_output_dir, validate_plan_id,
+    validate_plugin_python, verify_plan_inputs, RunPlan, EVAL_PROTOCOLS, PLUGIN_PYTHON_FLAG,
+    WORK_IN_SCRATCH,
 };
 use crate::slurm_adapter::{RemoteRunner, map_slurm_state};
 use crate::ssh::shell_quote;
@@ -250,6 +251,7 @@ pub fn render_run_script(
         check_builtin_run_words(plan)?;
         check_plugin_python_words(plan)?;
     }
+    check_selection_words(plan)?;
     profile.validate()?;
     plan.environment.validate()?;
     validate_plan_destinations(profile)?;
@@ -824,9 +826,18 @@ fn evaluate_lines(plan: &RunPlan, wrap: &dyn Fn(String) -> String) -> Result<Vec
         ["eval", "run", plan.id.as_str(), "--root", scenes.as_str(), "--predictions", "$OUT_DIR"]
             .map(str::to_string),
     );
-    // The run's AP protocol, passed only when not the default, as on the run line.
-    if plan.eval_protocol.trim() == "legacy" {
-        words.extend(["--protocol".to_string(), "legacy".to_string()]);
+    // The scenes the run selected: the app scores the scenes folder in place, so it names
+    // them, where the CLI scores the copy that holds only them (ADR 0029).
+    if !plan.scene_ids.is_empty() {
+        words.extend(["--scenes".to_string(), plan.scene_ids.join(",")]);
+    }
+    // The run's AP protocol, passed only when not the default, as on the run line, or
+    // whenever the run line records it.
+    if plan.eval_protocol.trim() == "legacy" || plan.record_protocol {
+        words.extend([
+            "--protocol".to_string(),
+            plan.eval_protocol.trim().to_string(),
+        ]);
     }
     // The evaluation preset, last, as the CLI's scoring line ends with `--preset <id>`
     // (`coperceive/models/slurm.py` `evaluate_lines`). render_run_script checked the id.
@@ -880,6 +891,66 @@ fn check_plugin_python_words(plan: &RunPlan) -> Result<(), String> {
             plan.plugin_python
         ))
     }
+}
+
+/// A saved plan's scene selection, fault spec and recorded protocol are checked again, and
+/// against its run line: the scoring step is built from the plan's fields, so a run line
+/// that said otherwise would run other scenes than it scores. Each of `--scene-ids`,
+/// `--perturb` and `--protocol` appears at most once among the `model run` words, with the
+/// plan's value, and not at all when the plan records none (`--protocol` is recorded for
+/// the legacy protocol, and for the default one when `record_protocol` is set). A custom
+/// pipeline's plan records none of them.
+fn check_selection_words(plan: &RunPlan) -> Result<(), String> {
+    let rebuild = |error: String| format!("{error} Rebuild this plan before submitting.");
+    requested_scene_ids(&plan.scene_ids).map_err(rebuild)?;
+    requested_perturb(&plan.perturb).map_err(rebuild)?;
+    let protocol = plan.eval_protocol.trim();
+    let recorded = protocol == "legacy" || plan.record_protocol;
+    let builtin = plan.pipeline.source == "builtin";
+    if !builtin {
+        if !plan.scene_ids.is_empty() || !plan.perturb.is_empty() || plan.record_protocol {
+            return Err(rebuild(
+                "This saved plan records a scene selection, a fault spec or a protocol for a \
+                 custom pipeline, which takes none."
+                    .to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    let start = plan
+        .argv
+        .windows(2)
+        .position(|pair| pair[0] == "model" && pair[1] == "run");
+    let words = &plan.argv[start.map_or(0, |start| start + 2)..];
+    let scene_ids = plan.scene_ids.join(",");
+    for (flag, expected) in [
+        ("--scene-ids", scene_ids.as_str()),
+        ("--perturb", plan.perturb.as_str()),
+        ("--protocol", if recorded { protocol } else { "" }),
+    ] {
+        let given: Vec<usize> = words
+            .iter()
+            .enumerate()
+            .filter(|(_, word)| *word == flag || word.starts_with(&format!("{flag}=")))
+            .map(|(at, _)| at)
+            .collect();
+        let matches = match given.as_slice() {
+            [] => expected.is_empty(),
+            [at] => {
+                !expected.is_empty()
+                    && words[*at] == flag
+                    && words.get(at + 1).map(String::as_str) == Some(expected)
+            }
+            _ => false,
+        };
+        if !matches {
+            return Err(rebuild(format!(
+                "This saved plan's run line does not pass {flag} as the plan records it \
+                 ({expected:?})."
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn check_builtin_run_words(plan: &RunPlan) -> Result<(), String> {
@@ -1191,6 +1262,9 @@ mod tests {
             model_options: Vec::new(),
             eval_protocol: "default".to_string(),
             eval_preset: String::new(),
+            scene_ids: Vec::new(),
+            perturb: String::new(),
+            record_protocol: false,
             plugin_python: String::new(),
             work_dir: String::new(),
             evaluate: false,
@@ -1745,6 +1819,83 @@ mod tests {
         let mut missing = builtin_plan(&profile);
         missing.plugin_python = "/opt/envs/a/bin/python".to_string();
         assert!(render(&missing).contains("does not pass --plugin-python"));
+    }
+
+    /// A built-in plan with a scene selection, a fault spec and the default protocol
+    /// recorded, as save_run_plan writes it for an experiment.
+    fn with_selection(mut plan: RunPlan) -> RunPlan {
+        plan.scene_ids = vec!["val 1".to_string(), "val2".to_string()];
+        plan.perturb = "{\"agents\":{\"a'$`b\":{\"drop\":true}},\"seed\":3}".to_string();
+        plan.record_protocol = true;
+        let words = ["--protocol", "default", "--scene-ids", "val 1,val2", "--perturb"];
+        plan.argv.extend(words.map(str::to_string));
+        plan.argv.push(plan.perturb.clone());
+        plan
+    }
+
+    #[test]
+    fn a_saved_plans_selection_reaches_the_run_line_and_the_scoring_step_quoted() {
+        let profile = profile("ps");
+        let mut plan = with_selection(builtin_plan(&profile));
+        plan.evaluate = true;
+        let script = render_run_script(&profile, &plan, &SubmitOptions::default())
+            .expect("render")
+            .script;
+        let run_line =
+            script.lines().find(|line| line.contains(" model run --manifest ")).expect("run line");
+        assert!(
+            run_line.ends_with(&format!(
+                " --protocol default --scene-ids 'val 1,val2' --perturb {}",
+                shell_quote(&plan.perturb)
+            )),
+            "{run_line}"
+        );
+        let score = script.lines().find(|line| line.contains(" eval run ")).expect("scoring");
+        assert!(score.contains(" --scenes 'val 1,val2' --protocol default"), "{score}");
+    }
+
+    #[test]
+    fn a_saved_plan_whose_selection_is_bad_or_not_its_run_line_is_refused() {
+        let profile = profile("ps");
+        let render = |plan: &RunPlan| {
+            render_run_script(&profile, plan, &SubmitOptions::default()).expect_err("refused")
+        };
+        let good = with_selection(builtin_plan(&profile));
+        render_run_script(&profile, &good, &SubmitOptions::default()).expect("as saved");
+        let changes: [(fn(&mut RunPlan), &str); 8] = [
+            // Fields a hand edit made that the app never writes.
+            (|p| p.scene_ids.push("a,b".to_string()), "may not be empty or hold a comma"),
+            (|p| p.perturb = "-x".to_string(), "one line of printable ASCII"),
+            // Fields that are not what the run line passes.
+            (|p| p.scene_ids.truncate(1), "does not pass --scene-ids"),
+            (|p| p.perturb = "seed=1".to_string(), "does not pass --perturb"),
+            (|p| p.record_protocol = false, "does not pass --protocol"),
+            (|p| p.scene_ids.clear(), "does not pass --scene-ids"),
+            // A run line that passes a flag twice.
+            (
+                |p| p.argv.extend(["--perturb".to_string(), p.perturb.clone()]),
+                "does not pass --perturb",
+            ),
+            (
+                |p| p.argv.push(format!("--scene-ids={}", p.scene_ids.join(","))),
+                "does not pass --scene-ids",
+            ),
+        ];
+        for (change, expected) in changes {
+            let mut plan = good.clone();
+            change(&mut plan);
+            let error = render(&plan);
+            assert!(error.contains(expected), "{expected}: {error}");
+            assert!(error.ends_with("Rebuild this plan before submitting."), "{error}");
+        }
+        // A plan without the fields whose run line carries the words anyway.
+        let mut plain = builtin_plan(&profile);
+        plain.argv.extend(["--scene-ids".to_string(), "val2".to_string()]);
+        assert!(render(&plain).contains("does not pass --scene-ids"));
+        // A custom pipeline's plan records none of them.
+        let mut custom = plan(&profile);
+        custom.scene_ids = vec!["val2".to_string()];
+        assert!(render(&custom).contains("for a custom pipeline, which takes none"));
     }
 
     #[test]

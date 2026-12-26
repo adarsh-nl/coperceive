@@ -18,6 +18,8 @@ from __future__ import annotations
 import base64
 import contextlib
 import csv
+import getpass
+import hashlib
 import io
 import json
 import os
@@ -63,14 +65,21 @@ from coperceive.model import (
     Sensor,
     StampedPose,
 )
+from coperceive.repro.capsule import card_id, experiment_id
+from coperceive.repro.export import card_text
 from coperceive.se3 import SE3
 from coperceive.store import write_scene
 
+from tests.contribution_fixture import CLEAN as CONTRIBUTION_CLEAN
+from tests.contribution_fixture import RUNS as CONTRIBUTION_RUNS
+from tests.contribution_fixture import SCENE as SCENE_CONTRIBUTION
+from tests.contribution_fixture import write_set as write_contribution_set
 from tests.cooperative import cooperative_scene
 from tests.dataset_stats_fixture import agreeing_scene, known_scene, write_root
 from tests.disagreement_fixture import disagreement_scene
 from tests.eval_fixture import synthetic_predictions
 from tests.test_hdmap import _straight  # pyright: ignore[reportPrivateUsage]
+from tests.test_repro_capsule import capsule as synthetic_capsule
 from tests.test_scene_query_llm import FakeModel, chat
 
 REQUIRED = os.environ.get("COPERCEIVE_E2E_REQUIRED", "") not in {"", "0"}
@@ -4369,6 +4378,176 @@ def test_a_scene_switch_while_the_disagreement_answer_is_on_its_way_shows_the_ne
     assert page.locator(".marker-disagree").count() == 0  # no scored sample in that scene
 
 
+# ---- Agent contribution ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _ContributionViewer:
+    url: str
+    document: dict[str, Any]
+    csv: bytes
+
+
+@pytest.fixture(scope="module")
+def contribution_viewer(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_ContributionViewer]:
+    """tests/contribution_fixture.py: the clean run, a run without car-b and one without
+    rsu, and the document of `eval contribution report` beside the clean run."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    base = tmp_path_factory.mktemp("contribution")
+    document = write_contribution_set(base / "scenes", base / "contribution.csv")
+    app = create_app(root=base / "scenes", token=None, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-contribution-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    loaded = cast(dict[str, Any], json.loads(document.read_text(encoding="utf-8")))
+    csv_bytes = (base / "contribution.csv").read_bytes()
+    yield _ContributionViewer(f"http://127.0.0.1:{port}", loaded, csv_bytes)
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+@pytest.fixture
+def contributing(browser: Browser, contribution_viewer: _ContributionViewer) -> Iterator[_Session]:
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    try:
+        session = _Session(page, contribution_viewer.url)
+        page.goto(f"{session.base}/#/viewer", wait_until="networkidle")
+        session.wait_status(f"{SCENE_CONTRIBUTION} at 0 µs")
+        yield session
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def _contribution_rows(session: _Session) -> list[str]:
+    rows = session.page.locator("ol.contribution-list > li")
+    return [rows.nth(i).get_attribute("data-change") or "" for i in range(rows.count())]
+
+
+def _contribution_marks(session: _Session) -> list[list[object]]:
+    """[change, part, material type, dash size, key] of each drawn mark, while shown."""
+    return cast(
+        list[list[object]],
+        session.page.evaluate(
+            """() => {
+                const group = window.__COPERCEIVE_STAGE__.contribution;
+                if (!group.visible) return [];
+                return group.children.map((line) => [
+                    line.userData.change, line.userData.part, line.material.type,
+                    line.material.dashSize ?? null, group.userData.key,
+                ]);
+            }"""
+        ),
+    )
+
+
+def _turn_contribution_on(session: _Session) -> None:
+    toggle = session.page.get_by_role("switch", name="Show agent contribution")
+    assert toggle.get_attribute("aria-checked") == "false"
+    assert not any("/contribution" in url for url in session.requests), session.requests
+    toggle.focus()
+    session.page.keyboard.press("Enter")
+    assert toggle.get_attribute("aria-checked") == "true"
+
+
+def test_agent_contribution_table_equals_the_document_and_a_change_jumps_to_its_box(
+    contributing: _Session, contribution_viewer: _ContributionViewer
+) -> None:
+    """Off until asked. On, the table holds the document's numbers per agent (N_k, V_k,
+    the box counts and the mAP differences), the measure is stated with its formula, the
+    changes at the sample are listed and marked by pattern, a row's button marks its box and
+    centres the view on it, and Export CSV saves the report's table byte for byte."""
+    page = contributing.page
+    document = contribution_viewer.document
+    _turn_contribution_on(contributing)
+    table = page.locator("table.contribution-table tbody tr")
+    contributing.wait_for(lambda: table.count() == 2, "the per-agent table")
+    keys = ["0.5", "0.7"]
+    for index, agent in enumerate(document["agents"]):
+        row = table.nth(index)
+        assert row.get_attribute("data-agent") == agent["agent_id"]
+        cells = row.locator("td")
+        values = [cells.nth(i).get_attribute("data-value") for i in range(cells.count())]
+        wanted = [agent["frames_with_agent"], agent["net_detections"], agent["measure"]]
+        wanted += [agent["counts"][kind] for kind in ("kept", "moved", "lost", "gained")]
+        wanted += [agent["difference"]["ap"][key] for key in keys]
+        assert [None if v == "" else float(v or "nan") for v in values] == wanted
+    measure = page.locator(".contribution .panel-note", has_text="net detections added")
+    assert document["measure"]["formula"] in measure.inner_text()
+    assert "detections per frame" in measure.inner_text()
+
+    key = f"{SCENE_CONTRIBUTION}|0"
+    contributing.wait_for(
+        lambda: _contribution_rows(contributing) == ["moved", "lost", "gained"], "the changes"
+    )
+    contributing.wait_for(lambda: len(_contribution_marks(contributing)) == 4, "the marks")
+    assert _contribution_marks(contributing) == [
+        ["moved", "outline", "LineBasicMaterial", None, key],
+        ["lost", "outline", "LineDashedMaterial", 0.9, key],
+        ["gained", "outline", "LineDashedMaterial", 0.08, key],
+        ["moved", "link", "LineBasicMaterial", None, key],
+    ]
+    # Each legend row reads as words with a space between the name and its pattern.
+    lost_row = page.locator("ul[aria-label='Contribution legend'] > li").nth(2)
+    assert "Lost without the agent double outline in long dashes" in (lost_row.text_content() or "")
+    page.get_by_role("button", name="Go to box 2: Lost without the agent").click()
+    chosen = page.locator("ol.contribution-list > li[aria-current=true]")
+    contributing.wait_for(lambda: chosen.get_attribute("data-change") == "lost", "the chosen row")
+
+    def placed() -> object:
+        return page.evaluate(
+            """() => {
+                const stage = window.__COPERCEIVE_STAGE__;
+                const at = stage.highlight.position;
+                return [stage.highlight.visible, at.x, at.y, stage.controls.target.x];
+            }"""
+        )
+
+    # The lost box is B of the clean run, at (20, 0): marked, and the orbit centred on it.
+    contributing.wait_for(lambda: placed() == [True, 20, 0, 20], "the box to be marked")
+
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Export CSV of the agent contribution table").click()
+    assert download.value.suggested_filename == f"contribution-{CONTRIBUTION_CLEAN}.csv"
+    assert Path(download.value.path()).read_bytes() == contribution_viewer.csv
+
+
+def test_agent_contribution_follows_the_agent_and_the_sample_and_names_a_run_without_one(
+    contributing: _Session,
+) -> None:
+    """Choosing rsu shows its changes; Next change goes to the sample where the clean run's
+    box C is lost although rsu was not left out there, and says so. A run with no document
+    beside it gets the sentence that says how to write one."""
+    page = contributing.page
+    _turn_contribution_on(contributing)
+    choose = page.get_by_label("Boxes that change without")
+    contributing.wait_for(lambda: choose.count() == 1, "the agent choice")
+    choose.select_option("rsu")
+    contributing.wait_for(lambda: _contribution_rows(contributing) == ["lost"], "rsu's change")
+    assert page.get_by_role("button", name="Previous change").is_disabled()
+    page.get_by_role("button", name="Next change").click()
+    contributing.wait_status(f"{SCENE_CONTRIBUTION} at 100000 µs")
+    late = page.locator("ol.contribution-list > li")
+    said = "was not left out at this sample"
+    contributing.wait_for(lambda: said in late.inner_text(), "the note on the late change")
+    assert page.get_by_role("button", name="Next change").is_disabled()
+
+    run = page.locator("#prediction-run")
+    run.click()
+    page.get_by_role("option", name=CONTRIBUTION_RUNS["rsu"], exact=True).click()
+    note = page.locator(".contribution [role=status]")
+    contributing.wait_for(lambda: "has no contribution document" in note.inner_text(), "the note")
+    assert f"--json PREDICTIONS/{CONTRIBUTION_RUNS['rsu']}/contribution.json" in note.inner_text()
+    assert _contribution_marks(contributing) == []
+
+
 @pytest.fixture
 def search_viewer_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """A server of its own on its own copy of the scenes, for each test that uses it: the
@@ -5314,3 +5493,239 @@ def test_a_place_names_its_viewpoint_colouring_and_camera_and_a_link_carries_the
         assert session.errors == [], session.errors
     finally:
         context.close()
+
+
+CAPSULE_RUN = "synthetic"  # the evaluated run of the usual roots
+PLAIN_RUN = "plain-run"  # the same boxes, no capsule, not made by coperceive model run
+NO_SPEC_RUN = "no-spec-run"  # the same boxes, no capsule, a model run without a job spec
+EDITED_RUN = "edited-run"  # a capsule changed after it was written
+
+
+def _run_capsule(run_id: str) -> dict[str, Any]:
+    """The synthetic capsule of ``tests/test_repro_capsule.py`` as the capsule of ``run_id``."""
+    document = synthetic_capsule()
+    document["run"]["run_id"] = run_id
+    document["job"]["run_id"] = run_id
+    document["experiment"]["id"] = experiment_id(document["experiment"])
+    document["id"] = card_id(document)
+    return document
+
+
+def _pinned_home() -> Path:
+    return Path("/home/zz9999")
+
+
+@dataclass(frozen=True)
+class _CapsuleViewer:
+    url: str
+    capsule: dict[str, Any]
+    sha256: str
+
+
+@pytest.fixture
+def capsule_viewer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_CapsuleViewer]:
+    """The usual roots, with a capsule beside the evaluated run, two more runs of the same
+    boxes without one (one without provenance, one with provenance but no job spec) and a
+    fourth whose capsule was edited. The card check's leak scan reads this machine's
+    account and host names, so they are pinned. Its own server."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    monkeypatch.setattr(getpass, "getuser", lambda: "zz9999")
+    monkeypatch.setattr(socket, "gethostname", lambda: "node042.cluster.example")
+    monkeypatch.setattr(socket, "getfqdn", lambda: "node042.cluster.example")
+    monkeypatch.setattr(Path, "home", staticmethod(_pinned_home))
+    monkeypatch.setenv("USER", "zz9999")
+    monkeypatch.setenv("LOGNAME", "zz9999")
+    scenes, maps, predictions = _write_roots(tmp_path)
+    meta, boxes = synthetic_predictions(_full_scene())
+    rows = tuple(replace(b, scene_id=SCENE_FULL) for b in boxes)
+    provenance = {"plugin": "synthetic-plugin", "model": "fusion-a"}
+    for run_id in (PLAIN_RUN, NO_SPEC_RUN, EDITED_RUN):
+        made = provenance if run_id == NO_SPEC_RUN else None
+        write_run(predictions, run_id, replace(meta, run_id=run_id, provenance=made), rows)
+        report = evaluate_run(
+            scenes, predictions, run_id, DEFAULT_CONFIG, created_utc="2026-10-17T00:00:00Z"
+        )
+        assert report.evaluated == (SCENE_FULL,), report
+    document = _run_capsule(CAPSULE_RUN)
+    text = card_text(document)
+    (predictions / CAPSULE_RUN / "capsule.json").write_text(text, encoding="utf-8")
+    edited = _run_capsule(EDITED_RUN)
+    edited["run"]["counts"]["frames_run"] += 1
+    (predictions / EDITED_RUN / "capsule.json").write_text(card_text(edited), encoding="utf-8")
+    app = create_app(root=scenes, token=None, maps=maps, predictions=predictions, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-capsule-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    yield _CapsuleViewer(f"http://127.0.0.1:{port}", document, digest)
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def _capsule_axe_in_both_themes(page: Page, shown: str) -> None:
+    """The accessibility checks on the Capsule fold, in the light and the dark theme."""
+    for theme in ("light", "dark"):
+        page.emulate_media(color_scheme=theme)
+        page.wait_for_function(f"document.documentElement.dataset.theme === '{theme}'")
+        serious = _serious_axe(page, "details.pred-capsule")
+        assert serious == [], (shown, theme, serious)
+    page.emulate_media(color_scheme="light")
+
+
+def _choose_run(page: Page, session: _Session, run_id: str) -> None:
+    run = page.locator("#prediction-run")
+    run.click()
+    page.get_by_role("option", name=run_id, exact=True).click()
+    session.wait_for(lambda: run.inner_text().strip() == run_id, f"the run {run_id}")
+
+
+def test_the_predictions_panel_shows_the_runs_capsule_and_says_when_there_is_none(
+    browser: Browser, capsule_viewer: _CapsuleViewer
+) -> None:
+    """Capsule is closed and asks nothing until it is opened from the keyboard. It then
+    shows the run's capsule.json in plain language: the model, the job, the pooled scores
+    and the file's sha256 are the file's. A run without a capsule shows the command the
+    exporter accepts for that run and no alert: a version 1 card for a run not made by
+    coperceive model run, --allow-no-job-spec for a model run without a job spec. A capsule
+    edited after it was written is an alert that says why. Each of the three passes the
+    accessibility checks in both themes."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, capsule_viewer.url)
+    try:
+        session.open()
+        run = page.locator("#prediction-run")
+        session.wait_for(lambda: run.count() == 1, "the run menu")
+        _choose_run(page, session, CAPSULE_RUN)
+        fold = page.locator("details.pred-capsule")
+        session.wait_for(lambda: fold.count() == 1, "the Capsule fold")
+        assert fold.get_attribute("open") is None
+        assert not [url for url in session.requests if url.endswith("/capsule")]
+
+        fold.locator("summary").focus()
+        page.keyboard.press("Enter")
+        headings = fold.locator("h4")
+        session.wait_for(lambda: headings.count() >= 5, "the capsule's sections")
+        assert [headings.nth(i).inner_text() for i in range(5)] == [
+            "What ran",
+            "On what data",
+            "Which code",
+            "Fingerprints",
+            "Results",
+        ]
+        text = fold.inner_text()
+        capsule = capsule_viewer.capsule
+        model = capsule["experiment"]["model"]
+        assert (
+            f"Model {model['key']} of the {model['plugin']} plugin, "
+            f"version {model['plugin_version']}." in text
+        ), text
+        job = capsule["run"]["scheduler"]["job_id"]
+        assert f"Slurm job {job} on {capsule['run']['hardware']['gpu']}." in text, text
+        pooled = next(
+            row
+            for row in capsule["results"]["summary"]["rows"]
+            if row["agent_id"] is None and row["source"] is None
+        )
+        scores = ", ".join(
+            f"{score['map_all']:.3f} at BEV IoU {score['threshold']}" for score in pooled["scores"]
+        )
+        assert f"Mean AP over all classes and outputs: {scores}." in text, text
+        assert f"sha256 {capsule_viewer.sha256[:12]}" in text, text
+        assert "It records the planned job" in text, text
+        assert "are not compared with the run's current scores" in text, text
+        assert fold.locator("[role=alert]").count() == 0
+        _capsule_axe_in_both_themes(page, "a capsule")
+        asked = [url for url in session.requests if url.endswith("/capsule")]
+        assert asked == [f"/api/predictions/{CAPSULE_RUN}/capsule"], asked
+
+        _choose_run(page, session, PLAIN_RUN)
+        command = fold.locator("pre code")
+        session.wait_for(lambda: command.count() == 1, "the command for a run without one")
+        assert command.inner_text() == (
+            f"coperceive repro export {PLAIN_RUN} --root SCENES --predictions "
+            f"PREDICTIONS --out PREDICTIONS/{PLAIN_RUN}/capsule.json"
+        )
+        said = fold.inner_text()
+        assert "This run has no capsule, and it cannot have one" in said, said
+        assert "A version 1 repro card describes it instead." in said, said
+        assert fold.locator("[role=alert]").count() == 0
+        assert fold.locator("h4").count() == 0
+        _capsule_axe_in_both_themes(page, "the command for a run not made by model run")
+
+        _choose_run(page, session, NO_SPEC_RUN)
+        session.wait_for(
+            lambda: command.count() == 1 and NO_SPEC_RUN in command.inner_text(),
+            "the command for a model run without a job spec",
+        )
+        assert command.inner_text() == (
+            f"coperceive repro export {NO_SPEC_RUN} --capsule --root SCENES --predictions "
+            f"PREDICTIONS --allow-no-job-spec --out PREDICTIONS/{NO_SPEC_RUN}/capsule.json"
+        )
+        said = fold.inner_text()
+        assert "no job spec where planning writes one" in said, said
+        assert fold.locator("[role=alert]").count() == 0
+
+        _choose_run(page, session, EDITED_RUN)
+        alert = fold.locator("[role=alert]")
+        session.wait_for(lambda: alert.count() == 1, "the refusal of an edited capsule")
+        said = alert.inner_text()
+        assert said.startswith("The capsule cannot be shown. capsule.json in the run folder"), said
+        assert "the file was changed after it was written" in said, said
+        assert fold.locator("h4").count() == 0
+        _capsule_axe_in_both_themes(page, "the refusal of an edited capsule")
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_the_capsule_of_a_run_left_is_never_shown_when_its_answer_comes_late(
+    browser: Browser, capsule_viewer: _CapsuleViewer
+) -> None:
+    """The fold is open on one run while the server still answers for it, and another run
+    is chosen. The panel shows the second run's capsule only: the first answer, a refusal,
+    is dropped when it arrives. Asked again later, the first run's refusal is shown."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, capsule_viewer.url)
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:
+        held.append(route)
+
+    try:
+        page.route(f"**/api/predictions/{EDITED_RUN}/capsule", hold)
+        session.open()
+        session.wait_for(lambda: page.locator("#prediction-run").count() == 1, "the run menu")
+        _choose_run(page, session, EDITED_RUN)
+        fold = page.locator("details.pred-capsule")
+        session.wait_for(lambda: fold.count() == 1, "the Capsule fold")
+        fold.locator("summary").click()
+        session.wait_for(lambda: len(held) == 1, "the first run's capsule to be asked for")
+        assert fold.locator("[role=status]").inner_text() == "Reading the run's capsule…"
+
+        _choose_run(page, session, CAPSULE_RUN)
+        headings = fold.locator("h4")
+        session.wait_for(lambda: headings.count() >= 5, "the second run's capsule")
+        try:
+            held[0].continue_()  # the answer for the run left behind, if it is still wanted
+        except PlaywrightError:
+            pass  # the page let that request go when the run changed
+        page.wait_for_timeout(500)
+        assert fold.locator("[role=alert]").count() == 0
+        assert headings.count() >= 5
+        assert f"sha256 {capsule_viewer.sha256[:12]}" in fold.inner_text()
+
+        page.unroute(f"**/api/predictions/{EDITED_RUN}/capsule")
+        _choose_run(page, session, EDITED_RUN)
+        alert = fold.locator("[role=alert]")
+        session.wait_for(lambda: alert.count() == 1, "the first run's refusal, asked again")
+        assert "the file was changed after it was written" in alert.inner_text()
+        assert session.errors == [], session.errors
+    finally:
+        page.close()

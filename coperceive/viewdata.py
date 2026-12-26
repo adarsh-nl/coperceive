@@ -12,6 +12,7 @@ sample is omitted rather than interpolated.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +20,7 @@ import numpy as np
 from coperceive.diagnostics import annotation_center_world
 from coperceive.errors import CoperceiveError
 from coperceive.model import Annotation, BoxFrame, Modality, PointCloud, Scene, Sensor
+from coperceive.patches.format import BoxKey, row_digest
 from coperceive.se3 import SE3
 from coperceive.transform import lookup_pose
 
@@ -138,8 +140,18 @@ def pose_times(scene: Scene) -> tuple[int, ...]:
     return tuple(sorted({pose.time_us for agent in scene.agents for pose in agent.poses}))
 
 
-def frame_document(scene: Scene, time_us: int) -> dict[str, object]:
-    """One scrubber step: poses, box lines, and camera frustums. No point bytes."""
+def frame_document(
+    scene: Scene, time_us: int, *, keys: Sequence[BoxKey] | None = None
+) -> dict[str, object]:
+    """One scrubber step: poses, box lines, and camera frustums. No point bytes.
+
+    Each box carries ``row_digest``, the key that names it in an annotation patch
+    (:func:`coperceive.patches.format.row_digest` of its row). ``keys`` is given for a
+    patched scene, one per box of ``scene.annotations``
+    (:func:`coperceive.patches.apply.apply_patch_with_keys`): each box then carries the
+    digest of its row in the unpatched scene, or null and in ``added_by`` the id of the
+    edit that added it.
+    """
     agents: list[dict[str, object]] = []
     for agent in scene.agents:
         try:
@@ -164,7 +176,7 @@ def frame_document(scene: Scene, time_us: int) -> dict[str, object]:
         "time_us": time_us,
         "interpolated": False,
         "agents": agents,
-        "boxes": [_box_json(scene, ann) for ann in scene.annotations if ann.time_us == time_us],
+        "boxes": _boxes(scene, time_us, keys),
         "frustums": _frustums(scene, time_us),
         "point_sensors": point_sensors,
     }
@@ -279,6 +291,20 @@ def _aspect(sensor: Sensor) -> float:
     if sensor.cx is not None and sensor.cy is not None and sensor.cy != 0.0:
         return sensor.cx / sensor.cy
     return 1.0
+
+
+def _boxes(scene: Scene, time_us: int, keys: Sequence[BoxKey] | None) -> list[dict[str, object]]:
+    if keys is None:
+        return [
+            {**_box_json(scene, ann), "row_digest": row_digest(ann)}
+            for ann in scene.annotations
+            if ann.time_us == time_us
+        ]
+    return [
+        {**_box_json(scene, ann), "row_digest": key.row, "added_by": key.added_by}
+        for ann, key in zip(scene.annotations, keys, strict=True)
+        if ann.time_us == time_us
+    ]
 
 
 def _box_json(scene: Scene, ann: Annotation) -> dict[str, object]:

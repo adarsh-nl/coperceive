@@ -16,6 +16,11 @@
 //! `COPERCEIVE_UPDATE_PARITY=1` to rewrite them after a deliberate change, then review the
 //! diff.
 //!
+//! A case with an `experiment` is an experiment-derived plan: its request comes from the
+//! experiment builder's mapping (`experiment_plan_request`) of the case's experiment and
+//! bindings instead of New evaluation's fields; tests/test_plan_parity.py plans the same
+//! experiment with `coperceive experiment plan`.
+//!
 //! The `refusals` of cases.json are inputs the app refuses: each must be refused with
 //! exactly its `refused` message (`<stage>: <message>`), and has no render.
 //!
@@ -28,12 +33,20 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use coperceive_desktop::hpc::{DiscoveredPartition, EnvironmentKind, EnvironmentSetup, JobDefaults};
+use coperceive_desktop::experiment_plan::{
+    experiment_plan_request, ExperimentInput, ExperimentPlan,
+};
+use coperceive_desktop::hpc::{
+    DiscoveredPartition, EnvironmentKind, EnvironmentSetup, JobDefaults,
+};
 use coperceive_desktop::job_submit::{load_saved_plan, render_run_script, SubmitOptions};
-use coperceive_desktop::run_plan::{build_run_plan, list_builtin_pipelines, save_run_plan, RunPlanRequest};
+use coperceive_desktop::run_plan::{
+    build_run_plan, list_builtin_pipelines, save_run_plan, EvalPresetChoice, PipelineEntry,
+    RunPlanRequest,
+};
 use coperceive_desktop::server_profiles::{DiscoveredServer, ServerEntry, SshHostSettings};
 use coperceive_desktop::slurm_adapter::RemoteRunner;
-use coperceive_desktop::ssh::{standard_ssh_args, CommandResult};
+use coperceive_desktop::ssh::{shell_quote, standard_ssh_args, CommandResult};
 use serde_json::Value;
 
 const CLUSTER_B: &str = include_str!("fixtures/hpc/cluster-b.json");
@@ -51,6 +64,8 @@ struct FakeCluster {
     /// What the run's python reports (`coperceive-check:plan-python`): the case's
     /// coperceive root and its scenes' samples.
     python_facts: String,
+    /// The selection each `plan-python` probe was asked about: its last word, quoted.
+    facts_asked: Mutex<Vec<String>>,
     written: Mutex<Option<String>>,
 }
 
@@ -76,6 +91,8 @@ impl RemoteRunner for FakeCluster {
             return answered(self.model_list.clone());
         }
         if command.contains("coperceive-check:plan-python") {
+            let asked = command.trim_end_matches("; fi").rsplit(' ').next().unwrap_or("");
+            self.facts_asked.lock().unwrap().push(asked.to_string());
             return answered(self.python_facts.clone());
         }
         if command.contains("coperceive-check:plan-path") {
@@ -232,6 +249,7 @@ fn render(cases: &Value, case: &Value, entry: &ServerEntry) -> Result<String, St
             text(case, "coperceive_root"),
             case["samples"].as_u64().expect("cases.json: samples must be a number")
         ),
+        facts_asked: Mutex::new(Vec::new()),
         written: Mutex::new(None),
     };
     let profile = &entry.profile;
@@ -241,14 +259,70 @@ fn render(cases: &Value, case: &Value, entry: &ServerEntry) -> Result<String, St
         None => pipelines.into_iter().next(),
     }
     .ok_or_else(|| "list_builtin_pipelines: no built-in model was listed".to_string())?;
+    // An experiment case: the experiment builder's request for the case's experiment and
+    // bindings, and the run's own resources from the experiment's input.
+    let own = |key: &str| case["slurm"][key].as_str().map(str::to_string);
+    let (request, gres, constraint) = if case["experiment"].is_object() {
+        let planned = experiment_request(cases, case, entry, &pipeline)?;
+        (planned.request, planned.gres, planned.constraint)
+    } else {
+        (
+            form_request(case, entry, &pipeline, &scenes),
+            own("gres"),
+            own("constraint"),
+        )
+    };
+    let plan =
+        build_run_plan(&cluster, entry, &request).map_err(|e| format!("build_run_plan: {e}"))?;
+    let saved = save_run_plan(&cluster, entry, &plan, &request)
+        .map_err(|e| format!("save_run_plan: {e}"))?;
+    // The plan's facts probe counts the samples of the selected scenes only (its --time
+    // estimate): build and save asked it about exactly the request's selection. The fake
+    // answers with the case's fixed samples whatever it is asked.
+    let asked = cluster.facts_asked.lock().unwrap().clone();
+    let selection = shell_quote(&request.scene_ids.join(","));
+    if asked.iter().any(|ids| *ids != selection)
+        || (case["experiment"].is_object() && asked.len() != 2)
+    {
+        return Err(format!(
+            "plan-python: the probe was asked about {asked:?}, not {selection}"
+        ));
+    }
+    let loaded = load_saved_plan(&cluster, profile, &saved.id)
+        .map_err(|e| format!("load_saved_plan: {e}"))?;
+    // NewEvaluation.tsx's defaults: the plan's time estimate, the plan's GRES. A case's
+    // `slurm` holds the run's own GPU request and node features (Advanced; the CLI's
+    // --slurm-gres and --slurm-constraint).
+    let options = SubmitOptions {
+        walltime: loaded.time_estimate.clone().unwrap_or_default(),
+        cpus_per_task: None,
+        account: None,
+        qos: None,
+        gres: Some(gres.unwrap_or_else(|| loaded.gres.clone().unwrap_or_default())),
+        constraint,
+    };
+    let preview = render_run_script(profile, &loaded, &options)
+        .map_err(|e| format!("render_run_script: {e}"))?;
+    // The plan id is random (run_plan.rs, new_plan_id); the case fixes it.
+    Ok(preview.script.replace(&loaded.id, text(cases, "run_id")))
+}
+
+/// What NewEvaluation.tsx sends for a built-in model and the case's inputs.
+fn form_request(
+    case: &Value,
+    entry: &ServerEntry,
+    pipeline: &PipelineEntry,
+    scenes: &str,
+) -> RunPlanRequest {
+    let root = text(case, "root");
     // The model's options, as the form's extras (the CLI's --option k=v).
     let mut values = BTreeMap::new();
     let extras = strings(&case["extras"]);
     if !extras.is_empty() {
         values.insert("extras".to_string(), serde_json::json!(extras));
     }
-    // What NewEvaluation.tsx sends for a built-in model; Griffin takes no checkpoint.
-    let request = RunPlanRequest {
+    // Griffin takes no checkpoint.
+    RunPlanRequest {
         profile_id: entry.id.clone(),
         pipeline: pipeline.spec.clone(),
         pipeline_source: pipeline.source.clone(),
@@ -256,7 +330,7 @@ fn render(cases: &Value, case: &Value, entry: &ServerEntry) -> Result<String, St
         plugin_manifest: pipeline.plugin_manifest.clone(),
         values,
         checkpoint: case["checkpoint"].as_str().unwrap_or("").to_string(),
-        split: scenes,
+        split: scenes.to_string(),
         model: text(case, "model").to_string(),
         // `"raw_root": false` leaves the field empty: a model with no inputs.raw.
         raw_root: if case["raw_root"].as_bool() == Some(false) { String::new() } else { format!("{root}/raw") },
@@ -278,25 +352,74 @@ fn render(cases: &Value, case: &Value, entry: &ServerEntry) -> Result<String, St
         environment_override: None,
         // New evaluation's "Score the run after it finishes".
         evaluate: case["evaluate"].as_bool().unwrap_or(false),
-    };
-    let plan = build_run_plan(&cluster, entry, &request).map_err(|e| format!("build_run_plan: {e}"))?;
-    let saved = save_run_plan(&cluster, entry, &plan, &request).map_err(|e| format!("save_run_plan: {e}"))?;
-    let loaded = load_saved_plan(&cluster, profile, &saved.id).map_err(|e| format!("load_saved_plan: {e}"))?;
-    // NewEvaluation.tsx's defaults: the plan's time estimate, the plan's GRES. A case's
-    // `slurm` holds the run's own GPU request and node features (Advanced; the CLI's
-    // --slurm-gres and --slurm-constraint).
+        // New evaluation selects no scenes, passes no fault spec and records the protocol
+        // only when it is not the default.
+        scene_ids: Vec::new(),
+        perturb: String::new(),
+        record_protocol: false,
+    }
+}
+
+/// An experiment case's request: the case's experiment, with the bindings of its inputs
+/// (its scenes, raw and media roots, checkpoint, ckpt_root and plugin interpreter) and its
+/// own resources, mapped as the experiment builder maps them. The CLI side is `coperceive
+/// experiment plan` with the same bindings (tests/test_plan_parity.py).
+fn experiment_request(
+    cases: &Value,
+    case: &Value,
+    entry: &ServerEntry,
+    pipeline: &PipelineEntry,
+) -> Result<ExperimentPlan, String> {
+    let root = text(case, "root");
+    let mut bindings = BTreeMap::new();
+    bindings.insert("scenes".to_string(), format!("{root}/scenes"));
+    if case["raw_root"].as_bool() != Some(false) {
+        bindings.insert("raw".to_string(), format!("{root}/raw"));
+    }
+    if case["media_root"].as_bool() != Some(false) {
+        bindings.insert("media-1".to_string(), format!("{root}/raw"));
+    }
+    if let Some(checkpoint) = case["checkpoint"].as_str() {
+        bindings.insert("option-checkpoint".to_string(), checkpoint.to_string());
+    }
+    if case["ckpt_root"].as_bool() != Some(false) {
+        let ckpt_root = case["ckpt_root"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{root}/ckpts"));
+        bindings.insert("option-ckpt_root".to_string(), ckpt_root);
+    }
+    if let Some(python) = case["plugin_python"].as_str() {
+        bindings.insert("plugin_python".to_string(), python.to_string());
+    }
+    // The presets the cluster lists (`eval presets list --json`): ids and hashes.
+    let presets: Vec<EvalPresetChoice> = cases["eval_presets"]
+        .as_array()
+        .expect("cases.json: eval_presets")
+        .iter()
+        .map(|preset| EvalPresetChoice {
+            id: text(preset, "id").to_string(),
+            title: text(preset, "id").to_string(),
+            summary: String::new(),
+            sha256: text(preset, "sha256").to_string(),
+            approximates: None,
+            ranking_scope: String::new(),
+            gt_scope: String::new(),
+            config_sha256: preset["config_sha256"].as_str().map(str::to_string),
+        })
+        .collect();
     let own = |key: &str| case["slurm"][key].as_str().map(str::to_string);
-    let options = SubmitOptions {
-        walltime: loaded.time_estimate.clone().unwrap_or_default(),
-        cpus_per_task: None,
-        account: None,
-        qos: None,
-        gres: Some(own("gres").unwrap_or_else(|| loaded.gres.clone().unwrap_or_default())),
+    let input = ExperimentInput {
+        experiment: case["experiment"].clone(),
+        perturbation: case["perturbation"].as_str().map(str::to_string),
+        capsule: None,
+        bindings,
+        options: strings(&case["extras"]),
+        gres: own("gres"),
         constraint: own("constraint"),
     };
-    let preview = render_run_script(profile, &loaded, &options).map_err(|e| format!("render_run_script: {e}"))?;
-    // The plan id is random (run_plan.rs, new_plan_id); the case fixes it.
-    Ok(preview.script.replace(&loaded.id, text(cases, "run_id")))
+    experiment_plan_request(&entry.id, pipeline, &presets, &input)
+        .map_err(|e| format!("experiment_plan_request: {e}"))
 }
 
 /// Where a render first differs from the committed one, for the failure message.

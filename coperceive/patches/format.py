@@ -387,6 +387,22 @@ def _replay(
     return [tables[entry_id] for entry_id in done], history
 
 
+def next_targets(history: Iterable[HistoryRow]) -> tuple[str | None, str | None]:
+    """The edit that an ``undo`` appended now would take out of effect, and the edit that
+    a ``redo`` would put back, from a checked patch's history; None where there is none."""
+    done: list[str] = []
+    undone: list[str] = []
+    for row in history:
+        if row.entry == "edit":
+            done.append(row.id)
+            undone.clear()
+        elif row.entry == "undo" and done:
+            undone.append(done.pop())
+        elif row.entry == "redo" and undone:
+            done.append(undone.pop())
+    return (done[-1] if done else None), (undone[-1] if undone else None)
+
+
 def check_patch(document: object) -> list[str]:
     """Every problem that stops ``document`` being a version 1 patch. Empty: it is one.
 

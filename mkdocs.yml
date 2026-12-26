@@ -157,3 +157,4 @@ nav:
           - Fault spec version 2 (proposed): adr/0026-fault-spec-v2.md
           - Plan parity, own resources and module lines (proposed): adr/0027-plan-parity-own-resources-and-module-lines.md
           - Repair methods (proposed): adr/0028-repair-extension-point.md
+          - Plan parity for experiments (proposed): adr/0029-experiment-plans-score-their-selected-scenes.md
