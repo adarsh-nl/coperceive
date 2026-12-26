@@ -33,6 +33,7 @@ use coperceive_desktop::server_profiles::{self, ServerEntry, SshHostSettings};
 use coperceive_desktop::sidecar::SidecarSession;
 use coperceive_desktop::slurm_adapter::SshRunner;
 use coperceive_desktop::state::{self, AppPersistentState};
+use coperceive_desktop::sweep_array;
 
 pub struct AppState {
     pub sidecar: Mutex<Option<SidecarSession>>,
@@ -4027,6 +4028,51 @@ async fn open_predictions(
     })
 }
 
+/// The command line of a sweep's job array, as the confirmation dialog shows it: without
+/// `--submit` it writes the array's files, with it it submits the array. Runs nothing.
+#[tauri::command]
+async fn sweep_array_command(
+    profile_id: String,
+    request: sweep_array::SweepArrayRequest,
+    submit: bool,
+) -> Result<String, String> {
+    let entry = find_server_entry(&profile_id)?;
+    sweep_array::sweep_command(&entry.profile, &request, submit)
+}
+
+/// Runs the confirmed command that writes the sweep's job array on the login node and
+/// returns what the cluster's coperceive wrote. Nothing is submitted.
+#[tauri::command]
+async fn sweep_array_write(
+    profile_id: String,
+    request: sweep_array::SweepArrayRequest,
+    command: String,
+) -> Result<sweep_array::SweepArrayPlan, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        sweep_array::write_array(&runner, &entry.profile, &request, &command)
+    })
+    .await
+    .map_err(|error| format!("Could not write the job array: {error}. Try again."))?
+}
+
+/// Runs the confirmed command that submits the sweep's job array once.
+#[tauri::command]
+async fn sweep_array_submit(
+    profile_id: String,
+    request: sweep_array::SweepArrayRequest,
+    command: String,
+) -> Result<sweep_array::SweepArrayPlan, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        sweep_array::submit_array(&runner, &entry.profile, &request, &command)
+    })
+    .await
+    .map_err(|error| format!("Could not submit the job array: {error}. Try again."))?
+}
+
 /// Build a repro card for one finished run. The card is the same JSON
 /// `coperceive repro export` writes.
 #[tauri::command]
@@ -5386,6 +5432,9 @@ fn main() {
             preview_repro_card,
             capsule_command,
             preview_capsule,
+            sweep_array_command,
+            sweep_array_write,
+            sweep_array_submit,
             remote_view_cache,
             remote_scan,
             pick_save_path,
