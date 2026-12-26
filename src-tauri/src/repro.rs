@@ -400,6 +400,112 @@ pub fn parse_capsule(stdout: &str) -> Result<CapsulePreview, String> {
     }
 }
 
+/// A capsule file on this computer that the app's own coperceive checked, and what a rerun
+/// of its job in the app needs (`experiment_plan::rerun_capsule`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CapsuleImport {
+    pub path: String,
+    /// The file's text, for the plain-language summary.
+    pub text: String,
+    pub rerun: crate::experiment_plan::RerunCapsule,
+}
+
+/// Reads the capsule at `path` (an absolute path, at most
+/// `experiment_plan::CAPSULE_FILE_LIMIT` bytes of UTF-8 JSON of a repro card version 2) and
+/// runs the app's bundled `python -m coperceive repro check <path>` on it, the card check
+/// `coperceive repro rerun` runs first: schema, cross-field rules, ids and the leak scan.
+/// Refused with the checker's problem (the last line it prints), and when the file changed
+/// while it was checked. Runs nothing on a server.
+pub fn read_checked_capsule(
+    python: &Path,
+    path: &Path,
+) -> Result<(String, serde_json::Value), String> {
+    let text = read_capsule_text(path)?;
+    let card = capsule_document(&text)?;
+    let output = crate::platform::python_command(python)
+        .args(["-m", "coperceive", "repro", "check"])
+        .arg(path)
+        .output()
+        .map_err(|error| {
+            format!("Could not start the app's coperceive to check the capsule: {error}")
+        })?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let line = detail
+            .lines()
+            .map(str::trim)
+            .rev()
+            .find(|line| !line.is_empty())
+            .unwrap_or("the check stopped without a message");
+        return Err(format!(
+            "The capsule does not pass its check: {}. Export it again with coperceive repro \
+             export --capsule instead of editing it.",
+            line.trim_end_matches('.')
+        ));
+    }
+    // The checker read the file by its path: the text the app uses must be the one checked.
+    if read_capsule_text(path)? != text {
+        return Err(
+            "The capsule file changed while it was being checked. Choose it again once \
+             nothing writes to it."
+                .to_string(),
+        );
+    }
+    Ok((text, card))
+}
+
+fn read_capsule_text(path: &Path) -> Result<String, String> {
+    if !path.is_absolute() {
+        return Err("Choose the capsule file with Choose capsule.".to_string());
+    }
+    let shown = path.display();
+    let size = std::fs::metadata(path)
+        .map_err(|error| format!("Could not read the capsule {shown}: {error}."))?
+        .len();
+    if size > crate::experiment_plan::CAPSULE_FILE_LIMIT {
+        return Err(format!(
+            "{shown} is larger than {} MiB, which no capsule is. Choose the capsule file.",
+            crate::experiment_plan::CAPSULE_FILE_LIMIT >> 20
+        ));
+    }
+    std::fs::read_to_string(path).map_err(|error| {
+        format!("Could not read the capsule {shown}: {error}. A capsule is UTF-8 text.")
+    })
+}
+
+/// The document of a capsule file: JSON of one repro card of version 2.
+pub fn capsule_document(text: &str) -> Result<serde_json::Value, String> {
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|error| {
+        format!(
+            "The file is not JSON ({error}), so it is not a capsule. Choose the file Show \
+             capsule saved or coperceive repro export --capsule wrote."
+        )
+    })?;
+    if value.get("schema").and_then(|schema| schema.as_str()) != Some("coperceive-repro-card") {
+        return Err(
+            "The file is not a repro card, so it is not a capsule. Choose the file Show capsule \
+             saved or coperceive repro export --capsule wrote."
+                .to_string(),
+        );
+    }
+    match value
+        .get("schema_version")
+        .and_then(|version| version.as_u64())
+    {
+        Some(2) => Ok(value),
+        Some(1) => Err(
+            "The file is a repro card of version 1, which describes a run but records no job \
+             to run again. Open a capsule (version 2) instead."
+                .to_string(),
+        ),
+        _ => Err(
+            "The file is a repro card of a version this app does not read. Update the app, \
+             or export the capsule again with this app's coperceive."
+                .to_string(),
+        ),
+    }
+}
+
 fn push_plain(args: &mut Vec<String>, flag: &str, value: Option<&str>) {
     let Some(text) = value.map(str::trim).filter(|text| !text.is_empty()) else {
         return;
@@ -1010,5 +1116,140 @@ mod tests {
         ] {
             assert!(!is_slurm_duration(bad), "{bad}");
         }
+    }
+
+    // --- A capsule file on this computer (b6c) ---
+
+    /// A fresh folder for one test's files.
+    fn capsule_folder(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "coperceive-capsule-import-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    const CARD: &str =
+        "{\"schema\": \"coperceive-repro-card\", \"schema_version\": 2, \"job\": null}\n";
+
+    #[test]
+    fn a_capsule_file_is_refused_before_any_check_with_what_to_do() {
+        let dir = capsule_folder("refusals");
+        let relative = read_capsule_text(Path::new("capsule.json")).unwrap_err();
+        assert_eq!(relative, "Choose the capsule file with Choose capsule.");
+        let missing = dir.join("missing.json");
+        let error = read_capsule_text(&missing).unwrap_err();
+        assert!(error.starts_with("Could not read the capsule "), "{error}");
+        let large = dir.join("large.json");
+        let file = std::fs::File::create(&large).unwrap();
+        file.set_len(crate::experiment_plan::CAPSULE_FILE_LIMIT + 1)
+            .unwrap();
+        let error = read_capsule_text(&large).unwrap_err();
+        assert!(
+            error.ends_with("is larger than 64 MiB, which no capsule is. Choose the capsule file."),
+            "{error}"
+        );
+        let latin = dir.join("latin.json");
+        std::fs::write(&latin, b"{\"name\": \"caf\xe9\"}").unwrap();
+        let error = read_capsule_text(&latin).unwrap_err();
+        assert!(error.ends_with("A capsule is UTF-8 text."), "{error}");
+
+        let pick = "Choose the file Show capsule saved or coperceive repro export --capsule wrote.";
+        let error = capsule_document("not json").unwrap_err();
+        assert!(error.starts_with("The file is not JSON ("), "{error}");
+        assert!(error.ends_with(pick), "{error}");
+        let error = capsule_document("{\"schema\": \"other\"}").unwrap_err();
+        assert_eq!(
+            error,
+            format!("The file is not a repro card, so it is not a capsule. {pick}")
+        );
+        let card = |version: &str| {
+            format!("{{\"schema\": \"coperceive-repro-card\", \"schema_version\": {version}}}")
+        };
+        assert!(capsule_document(&card("1"))
+            .unwrap_err()
+            .ends_with("records no job to run again. Open a capsule (version 2) instead."));
+        for unknown in ["3", "\"2\"", "null"] {
+            assert!(
+                capsule_document(&card(unknown))
+                    .unwrap_err()
+                    .starts_with("The file is a repro card of a version this app does not read."),
+                "{unknown}"
+            );
+        }
+        assert_eq!(
+            capsule_document(&card("2")).unwrap()["schema_version"],
+            serde_json::json!(2)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stand-in for the bundled interpreter: a shell script that answers
+    /// `-m coperceive repro check <path>` with `body`.
+    #[cfg(unix)]
+    fn fake_python(dir: &Path, body: &str) -> std::path::PathBuf {
+        let python = dir.join("python");
+        crate::test_seams::write_executable_atomically(&python, &format!("#!/bin/sh\n{body}\n"))
+            .expect("write the fake python");
+        python
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_checker_decides_and_its_last_line_is_the_reason() {
+        let dir = capsule_folder("checker");
+        let capsule = dir.join("capsule.json");
+        std::fs::write(&capsule, CARD).unwrap();
+        // The checker is asked about exactly this file, and its answer is kept.
+        let asked = dir.join("asked");
+        let python = fake_python(
+            &dir,
+            &format!("printf '%s\\n' \"$@\" > '{}'\nexit 0", asked.display()),
+        );
+        let (text, card) = read_checked_capsule(&python, &capsule).unwrap();
+        assert_eq!(text, CARD);
+        assert_eq!(card["job"], serde_json::Value::Null);
+        let words = std::fs::read_to_string(&asked).unwrap();
+        let shown = capsule.display().to_string();
+        assert_eq!(
+            words.lines().collect::<Vec<_>>(),
+            ["-m", "coperceive", "repro", "check", shown.as_str()]
+        );
+        // A refusal: the last line the checker printed, then what to do.
+        let python = fake_python(
+            &dir,
+            "printf 'reading the card\\n\\nexperiment.id is not the id of its content.\\n\\n' >&2\nexit 1",
+        );
+        assert_eq!(
+            read_checked_capsule(&python, &capsule).unwrap_err(),
+            "The capsule does not pass its check: experiment.id is not the id of its content. \
+             Export it again with coperceive repro export --capsule instead of editing it."
+        );
+        let python = fake_python(&dir, "exit 1");
+        assert!(read_checked_capsule(&python, &capsule)
+            .unwrap_err()
+            .contains("check: the check stopped without a message. Export it again"));
+        // A file that changes while it is checked is refused: the app uses only checked text.
+        let python = fake_python(&dir, "printf ' ' >> \"$5\"\nexit 0");
+        assert_eq!(
+            read_checked_capsule(&python, &capsule).unwrap_err(),
+            "The capsule file changed while it was being checked. Choose it again once nothing \
+             writes to it."
+        );
+        // A file that is not a capsule never reaches the checker.
+        std::fs::write(&capsule, "{}").unwrap();
+        let python = fake_python(&dir, &format!("touch '{}'\nexit 0", asked.display()));
+        std::fs::remove_file(&asked).unwrap();
+        assert!(read_checked_capsule(&python, &capsule)
+            .unwrap_err()
+            .starts_with("The file is not a repro card"));
+        assert!(
+            !asked.exists(),
+            "the checker ran on a file that is not a capsule"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

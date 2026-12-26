@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-/** Remote HPC 6/6: the run history with cancel, re-run and open predictions. */
+/** Remote HPC 6/6: the run history with cancel, re-run, run again from a capsule and open predictions. */
 import { useEffect, useRef, useState } from "react";
 import {
   cancelRunJob,
@@ -14,7 +14,9 @@ import {
   historyCanRerun,
   historyStateLabel,
   evalProtocolLabel,
+  jobStateLabel,
   slurmSeconds,
+  submissionSummary,
   type JobSubmitOutcome,
   type RunHistoryEntry,
   type SubmissionPreview,
@@ -23,6 +25,9 @@ import {
 import { errorText } from "./errors";
 import BundlePanel from "./BundlePanel";
 import CapsulePanel from "./CapsulePanel";
+import CapsuleRerunPanel from "./CapsuleRerunPanel";
+import { samePlanBlocker, samePlanOptions } from "./capsuleRerun";
+import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { openBundleViewer, pickBundleFile } from "./local";
 import {
   Facts,
@@ -49,13 +54,6 @@ const TEST_REPRO_ENTRY: RunHistoryEntry = {
   started: null,
   ended: null,
   plan_available: true,
-};
-
-const RERUN_OPTIONS: SubmitOptions = {
-  walltime: "04:00:00",
-  cpus_per_task: null,
-  account: null,
-  qos: null,
 };
 
 const FILTERS: Array<{ key: string; label: string; match: (entry: RunHistoryEntry) => boolean }> = [
@@ -118,11 +116,12 @@ export default function RunHistory() {
   const [selectedJob, setSelectedJob] = useState<string | null>(null);
   const [rerun, setRerun] = useState<{
     entry: RunHistoryEntry;
+    options: SubmitOptions;
     preview: SubmissionPreview;
-    confirmed: boolean;
+    confirming: boolean;
     outcome: JobSubmitOutcome | null;
-    error: string;
   } | null>(null);
+  const [fromCapsule, setFromCapsule] = useState(false);
 
   useEffect(() => {
     void (async () => {
@@ -184,12 +183,16 @@ export default function RunHistory() {
     }
   };
 
+  // Re-run with same plan: the saved plan's script, rendered with the time limit the job
+  // had, is shown in the shared confirmation dialog; only its confirm button submits.
   const beginRerun = async (entry: RunHistoryEntry) => {
+    if (busy !== null) return;
     setBusy(entry.job_id);
     setError("");
     try {
-      const preview = await previewSubmission(profileId, entry.plan_id, RERUN_OPTIONS);
-      setRerun({ entry, preview, confirmed: false, outcome: null, error: "" });
+      const options = samePlanOptions(entry);
+      const preview = await previewSubmission(profileId, entry.plan_id, options);
+      setRerun({ entry, options, preview, confirming: true, outcome: null });
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -197,25 +200,18 @@ export default function RunHistory() {
     }
   };
 
+  // Called by the dialog once confirmed; a failure is thrown so the dialog says what happened.
   const submitRerun = async () => {
-    if (!rerun || !rerun.confirmed) return;
-    setBusy(rerun.entry.job_id);
-    setRerun({ ...rerun, error: "" });
-    try {
-      const outcome = await submitRunPlan(
-        profileId,
-        rerun.entry.plan_id,
-        RERUN_OPTIONS,
-        rerun.preview.preview_hash,
-        true,
-      );
-      setRerun({ ...rerun, outcome });
-      await load();
-    } catch (e) {
-      setRerun({ ...rerun, error: errorText(e) });
-    } finally {
-      setBusy(null);
-    }
+    if (!rerun) return;
+    const outcome = await submitRunPlan(
+      profileId,
+      rerun.entry.plan_id,
+      rerun.options,
+      rerun.preview.preview_hash,
+      true,
+    );
+    setRerun({ ...rerun, confirming: false, outcome });
+    void load();
   };
 
   const openBundleFile = async () => {
@@ -336,8 +332,16 @@ export default function RunHistory() {
             </button>
           </>
         ) : null}
-        {historyCanRerun(selected) ? (
-          <button type="button" className="c-secondary" disabled={busy !== null} onClick={() => void beginRerun(selected)}>
+        {historyCanRerun(selected) && samePlanBlocker(selected) ? (
+          <span className="c-step-note">{samePlanBlocker(selected)}</span>
+        ) : historyCanRerun(selected) ? (
+          // Not disabled while the plan is read: the confirmation gives the focus back to it.
+          <button
+            type="button"
+            className="c-secondary"
+            aria-busy={busy === selected.job_id}
+            onClick={() => void beginRerun(selected)}
+          >
             Re-run with same plan
           </button>
         ) : (
@@ -386,43 +390,37 @@ export default function RunHistory() {
           />
         </InspectorSection>
       ) : null}
-      {rerun && rerun.entry.job_id === selected.job_id ? (
+      {rerun && rerun.entry.job_id === selected.job_id && rerun.confirming ? (
+        <ConfirmCommandDialog
+          title="Submit this plan again?"
+          serverName={serverName || "the server"}
+          effect={`this sends the script below to the scheduler as one batch job named ${rerun.preview.job_name}, which writes into the run folder of job ${rerun.entry.job_id}`}
+          details={
+            <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
+              <li>{submissionSummary(rerun.preview)}</li>
+              <li>
+                Same plan, same run folder: coperceive model run skips each scene that already has its boxes and runs the
+                missing ones, so a run that stopped part-way is completed (and scored, when the plan scores). If every
+                scene already has its boxes, model run stops with exit 1 (&quot;already has every selected scene&quot;)
+                and the job ends failed, after scoring the run again when the plan scores. For a new run in its own
+                folder, plan it again in New evaluation.
+              </li>
+              <li>The GPU request and node features are the plan's defaults, not ones set under Advanced at the first submit.</li>
+            </ul>
+          }
+          command={{ state: "ready", text: rerun.preview.script }}
+          commandLabel="Job script"
+          confirmLabel="Submit job"
+          busyLabel="Submitting…"
+          onConfirm={submitRerun}
+          onCancel={() => setRerun(null)}
+        />
+      ) : null}
+      {rerun && rerun.entry.job_id === selected.job_id && rerun.outcome ? (
         <InspectorSection title="Re-run">
-          <span className="c-step-note">
-            A new submission of the saved plan. Nothing is submitted until you confirm the previewed script.
+          <span role="status" style={{ color: "var(--ok)" }}>
+            Resubmitted as job {rerun.outcome.job_id}: {jobStateLabel(rerun.outcome)}.
           </span>
-          <pre className="c-script">{rerun.preview.script}</pre>
-          {rerun.outcome ? (
-            <span style={{ color: "var(--ok)" }}>
-              Resubmitted as job {rerun.outcome.job_id} — {rerun.outcome.state.toUpperCase()}
-              {rerun.outcome.queue_reason ? ` (${rerun.outcome.queue_reason})` : ""}
-            </span>
-          ) : (
-            <>
-              <label style={{ display: "inline-flex", gap: "6px", alignItems: "center", fontSize: "12.5px" }}>
-                <input
-                  type="checkbox"
-                  checked={rerun.confirmed}
-                  onChange={(event) => setRerun({ ...rerun, confirmed: event.target.checked })}
-                />
-                I reviewed the script and want to submit it
-              </label>
-              <div style={{ display: "flex", gap: "8px" }}>
-                <button
-                  type="button"
-                  className="c-secondary"
-                  disabled={busy !== null || !rerun.confirmed}
-                  onClick={() => void submitRerun()}
-                >
-                  {busy !== null ? "Submitting…" : "Submit re-run"}
-                </button>
-                <button type="button" className="c-secondary" onClick={() => setRerun(null)}>
-                  Close
-                </button>
-              </div>
-            </>
-          )}
-          {rerun.error ? <span style={{ color: "var(--danger)" }}>{rerun.error}</span> : null}
         </InspectorSection>
       ) : null}
     </>
@@ -449,6 +447,9 @@ export default function RunHistory() {
         <button type="button" className="c-secondary" onClick={() => void openBundleFile()}>
           Open bundle…
         </button>
+        <button type="button" className="c-secondary" disabled={!profileId} onClick={() => setFromCapsule(true)}>
+          Run again from a capsule…
+        </button>
         {profiles.length === 0 ? null : <div role="group" aria-label="Filter runs by state" className="c-chips">
           {FILTERS.map((item) => {
             const count = (entries ?? []).filter(item.match).length;
@@ -472,6 +473,14 @@ export default function RunHistory() {
         <p role="alert" className="c-page-note" style={{ color: "var(--danger)" }}>
           {error}
         </p>
+      ) : null}
+      {fromCapsule && profileId ? (
+        <CapsuleRerunPanel
+          profileId={profileId}
+          serverName={serverName}
+          onSubmitted={() => void load()}
+          onClose={() => setFromCapsule(false)}
+        />
       ) : null}
       {bundleError ? (
         <p role="alert" className="c-page-note" style={{ color: "var(--danger)" }}>{bundleError}</p>

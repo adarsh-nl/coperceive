@@ -2,73 +2,103 @@
   "about": [
     "Rerun parity: a capsule of each case below is run again with coperceive repro rerun.",
     "tests/test_repro_rerun_parity.py plans the case of cases.json with coperceive model run --slurm, makes a capsule of its job spec (with the scenes listing, the raw listing and the checkpoint fingerprinted as coperceive repro export --capsule does), binds every name of the job to the path the case was planned with, and holds the rerun to the CLI's script: byte for byte with the same run id, and with only the run id's tokens changed for the default new run id.",
-    "The CLI renderer is the reference (ADR 0021). The desktop app's side of the rerun adds its column here: the same capsule and bindings, its own script, compared through allowed_differences.json.",
+    "The desktop app's column: app is the script the app's rerun of the same capsule must give, the case's committed app render, which test_plan_parity.py holds to the CLI's script through allowed_differences.json. src-tauri/tests/plan_parity.rs reruns each case in the app from the job spec rerun_app_jobs.json holds for it (test_repro_rerun_parity.py holds that file to the job spec the CLI writes) and compares the render with this file byte for byte; test_repro_rerun_parity.py compares the CLI's rerun with it through allowed_differences.json.",
     "A case with an experiment block is planned with coperceive experiment plan and the same bindings, which writes its job spec through the same planning as model run --slurm: the selected scene ids, the fault spec text, the protocol and the evaluation preset are in that job spec, and the rerun is held to the experiment plan's script in the same two ways."
   ],
   "new_run_id_suffix": "-rerun-1",
+  "plain_option_first": {
+    "about": "coperceive model run --slurm keeps its --option values in the order given, and so does its job spec. This is the job of case no_raw_root planned with --option trust_checkpoint_pickle=true given before --option checkpoint=...: tests/test_repro_rerun_parity.py holds the CLI's job spec of that command to no_raw_root's in rerun_app_jobs.json with option inserted first, and the CLI's rerun's model run line to app_run_line.to field by field (the option list in this order); src-tauri/tests/plan_parity.rs reruns that job in the app and holds its script to no_raw_root's committed app render with app_run_line.from replaced by app_run_line.to, byte for byte.",
+    "case": "no_raw_root",
+    "option": {"name": "trust_checkpoint_pickle", "value": "true"},
+    "app_run_line": {
+      "from": " --option checkpoint=/data/v2xset/checkpoints/cobevt.zip --model cobevt-lidar-v2xset --work \"$SCRATCH_DIR/work\"\n",
+      "to": " --option trust_checkpoint_pickle=true --model cobevt-lidar-v2xset --work \"$SCRATCH_DIR/work\" --option checkpoint=/data/v2xset/checkpoints/cobevt.zip\n"
+    }
+  },
   "cases": [
     {
-      "case": "base"
+      "case": "base",
+      "app": "app/base.sbatch"
     },
     {
-      "case": "legacy_protocol"
+      "case": "legacy_protocol",
+      "app": "app/legacy_protocol.sbatch"
     },
     {
-      "case": "ckpt_root_custom"
+      "case": "ckpt_root_custom",
+      "app": "app/ckpt_root_custom.sbatch"
     },
     {
-      "case": "mixed_partition"
+      "case": "mixed_partition",
+      "app": "app/mixed_partition.sbatch"
     },
     {
-      "case": "modules_no_gpu_discovery"
+      "case": "modules_no_gpu_discovery",
+      "app": "app/modules_no_gpu_discovery.sbatch"
     },
     {
-      "case": "modules_profile_other_python"
+      "case": "modules_profile_other_python",
+      "app": "app/modules_profile_other_python.sbatch"
     },
     {
-      "case": "venv_profile"
+      "case": "venv_profile",
+      "app": "app/venv_profile.sbatch"
     },
     {
-      "case": "venv_script_command"
+      "case": "venv_script_command",
+      "app": "app/venv_script_command.sbatch"
     },
     {
-      "case": "proxy_jump_modules"
+      "case": "proxy_jump_modules",
+      "app": "app/proxy_jump_modules.sbatch"
     },
     {
-      "case": "spaces_and_quotes"
+      "case": "spaces_and_quotes",
+      "app": "app/spaces_and_quotes.sbatch"
     },
     {
-      "case": "no_media_root"
+      "case": "no_media_root",
+      "app": "app/no_media_root.sbatch"
     },
     {
-      "case": "no_raw_root"
+      "case": "no_raw_root",
+      "app": "app/no_raw_root.sbatch"
     },
     {
-      "case": "plugin_python_override"
+      "case": "plugin_python_override",
+      "app": "app/plugin_python_override.sbatch"
     },
     {
-      "case": "evaluate_with_preset"
+      "case": "evaluate_with_preset",
+      "app": "app/evaluate_with_preset.sbatch"
     },
     {
-      "case": "evaluate_with_preset_own_request"
+      "case": "evaluate_with_preset_own_request",
+      "app": "app/evaluate_with_preset_own_request.sbatch"
     },
     {
-      "case": "evaluate_after_run"
+      "case": "evaluate_after_run",
+      "app": "app/evaluate_after_run.sbatch"
     },
     {
-      "case": "own_gres_and_constraint"
+      "case": "own_gres_and_constraint",
+      "app": "app/own_gres_and_constraint.sbatch"
     },
     {
-      "case": "own_constraint_over_manifest"
+      "case": "own_constraint_over_manifest",
+      "app": "app/own_constraint_over_manifest.sbatch"
     },
     {
-      "case": "no_modules"
+      "case": "no_modules",
+      "app": "app/no_modules.sbatch"
     },
     {
-      "case": "experiment_preset_own_request"
+      "case": "experiment_preset_own_request",
+      "app": "app/experiment_preset_own_request.sbatch"
     },
     {
-      "case": "experiment_fault_v2"
+      "case": "experiment_fault_v2",
+      "app": "app/experiment_fault_v2.sbatch"
     }
   ]
 }
