@@ -5218,6 +5218,13 @@
                 "type": "null"
               }
             ]
+          },
+          "repairs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Repairs"
           }
         },
         "type": "object",
@@ -5233,7 +5240,8 @@
           "summary",
           "recompute",
           "gpu",
-          "ego"
+          "ego",
+          "repairs"
         ],
         "title": "FaultModel"
       },
@@ -5287,13 +5295,21 @@
             },
             "type": "array",
             "title": "Plugins"
+          },
+          "repairs": {
+            "items": {
+              "$ref": "#/components/schemas/FaultRepair"
+            },
+            "type": "array",
+            "title": "Repairs"
           }
         },
         "type": "object",
         "required": [
           "format",
           "format_version",
-          "plugins"
+          "plugins",
+          "repairs"
         ],
         "title": "FaultModels"
       },
@@ -5463,6 +5479,56 @@
         ],
         "title": "FaultPreviewRequest",
         "description": "A fault spec and a frame. ``spec`` is the text ``--perturb`` takes (JSON object or\n``key=value`` pairs); ``plugin`` and ``model`` make the ego the one that model's rule\npicks, and ``ego_agent`` names the ego (with a model: the value of its ego option)."
+      },
+      "FaultRepair": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "builtin",
+              "package"
+            ],
+            "title": "Source"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "modalities": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modalities"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "source",
+          "version",
+          "modalities"
+        ],
+        "title": "FaultRepair",
+        "description": "A method ``--repair`` accepts. A package's method has no version or modalities here:\nlisting never imports it."
       },
       "GeometryRecord": {
         "properties": {

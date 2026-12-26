@@ -35,6 +35,7 @@ The **Settings** modal (`web/src/desktop/SettingsView.tsx`) stores app-wide pref
   - `256 MB`: `"Less memory; the buffer target may not be reached on dense scenes."`
   - `1024 MB`: `"More memory for the buffer on dense scenes."`
 - **Show streaming stats** (`show_stream_stats`, default: **off**): `"A small line under the status line: buffer ahead, MB/s and frame-load p50/p95."`
+- **Fault studio (preview)** (`fault_studio`, default: **off**; from v0.2, shown and changed in the main window only, the viewer window reads it): `"Shows Fault studio in the viewer: set faults per agent and see at once what a model would be sent at the sample shown (poses and LiDAR sweeps as sent), with no model run. A preview: recomputing detections under the faults is not in the viewer yet."` See [Fault studio](../viewer.md#fault-studio).
 
 ## Datasets
 

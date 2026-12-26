@@ -19,6 +19,7 @@ import { Button } from "./components/Button";
 import { IconButton } from "./components/IconButton";
 import { saveDatasetGrouping, useDatasetGrouping } from "./hpc/groupingSetting";
 import { saveCameraStrip, useCameraStripMode, type CameraStripMode } from "../viewer/cameraStripSetting";
+import { useFaultStudioSetting } from "../viewer/faultStudioSetting";
 import {
   BUFFER_TARGET_CHOICES,
   MEMORY_LIMIT_CHOICES_MB,
@@ -142,6 +143,7 @@ export function DesktopPreferences() {
   const [grouping, setGrouping] = useDatasetGrouping();
   const [cameraStrip, setCameraStrip] = useCameraStripMode();
   const [streaming, setStreaming] = useStreamingSettings();
+  const [faultStudio, setFaultStudio] = useFaultStudioSetting();
   const [viewerDefaults, setViewerDefaults] = useViewerDefaults();
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>(initialThemeChoice);
   const [reopenLast, setReopenLast] = useState<boolean>(D.general.reopen_last_session);
@@ -236,6 +238,8 @@ export function DesktopPreferences() {
     setViewerDefaults({ pointSize: D.viewer.viewer_point_size });
     setViewerDefaults({ defaultViewpoint: D.viewer.default_viewpoint });
     saveThemeChoice(D.viewer.theme_choice);
+    // Only the main window may change it (the viewer window shows no row for it).
+    if (!isViewerWindow()) setFaultStudio(D.viewer.fault_studio);
   };
 
   const resetDatasets = () => {
@@ -464,6 +468,16 @@ export function DesktopPreferences() {
             onChange={(checked) => setStreaming({ showStreamStats: checked })}
           />
         </div>
+        {isViewerWindow() ? null : (
+          <div style={{ borderTop: "1px solid var(--line-subtle)" }}>
+            <SettingRow
+              checked={faultStudio}
+              title="Fault studio (preview)"
+              description={`Shows Fault studio in the viewer: set faults per agent and see at once what a model would be sent at the sample shown (poses and LiDAR sweeps as sent), with no model run. A preview: recomputing detections under the faults is not in the viewer yet. ${defaultNote(onOff(D.viewer.fault_studio))}`}
+              onChange={setFaultStudio}
+            />
+          </div>
+        )}
       </SettingsGroup>
 
       <SettingsGroup title="Datasets" onReset={resetDatasets}>

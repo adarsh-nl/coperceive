@@ -102,6 +102,8 @@ export interface AppPersistentState {
   viewer_point_size?: number;
   /** Settings → Viewer → Camera view; absent = the last used view. */
   default_viewpoint?: string | null;
+  /** Settings → Viewer → Fault studio (preview), main window only (default off). */
+  fault_studio?: boolean;
 }
 
 export interface ViewerPreferences {
@@ -118,6 +120,8 @@ export interface ViewerPreferences {
   /** Settings → Viewer display defaults; Settings in the viewer window may write them. */
   viewer_point_size?: number;
   default_viewpoint?: string | null;
+  /** Fault studio (preview); the viewer window only reads it. */
+  fault_studio?: boolean;
 }
 
 export function hasDesktopController(): boolean {
