@@ -94,7 +94,14 @@ dropped, so a flag changed on one side alone fails. The page says a state in the
 `robustness status` prints (`pending`, ..., then `(the scheduler says <word>)` or `(the
 scheduler lists no such task)`), and after each refresh it says that command's count line
 (`pending 1, running 2`, in its order) in a live region; both are held to that command's
-source by web tests. Nothing is inferred from files or from other tasks, and nothing runs
+source by web tests. A failed question is a program that gave no answer on both sides: an
+ended array is an "Invalid job id specified" to `squeue`, with a nonzero exit, so both readers
+list `squeue` as unanswered and keep the accounting's states. The page says only the note
+`robustness status` prints after its count line, which is for a silent `sacct` alone; it adds
+none for the queue, which fails for every finished sweep. The vector file's `answers` (each
+program's output, error stream and exit status, with the states, the unanswered programs and
+the printed notes) hold the command line's `SlurmAdapter.array_task_states` with its own runner,
+the app's `watch_array_tasks` and the page's notes to the same cases. Nothing is inferred from files or from other tasks, and nothing runs
 without the click.
 
 **The results matrix, from the task map.** The cells are the task map coperceive wrote,
@@ -112,7 +119,12 @@ refuses any name that is not `<sweep run id>-<10 hex>` of that sweep, then check
 same bounded copy as **Open predictions** (`run_predictions::copy_run`, whose name rule now
 also accepts a sweep cell's run id) into the app's own predictions folder for that dataset, and
 the viewer opens on it. Its Failures section asks the local server for the run's failure
-groups, which are `coperceive eval failures --from-scores` on the copied files. An array task
+groups, which are `coperceive eval failures --from-scores` on the copied files. The copy
+therefore brings every file that grouping reads: besides `run.json` and each scene's boxes,
+scores and match table, each scene's `outcomes.json` (the objects' distances; without it every
+distance is unknown and the groups differ from the command's on the cluster) and the run's
+`perturbation.json` (its fault, when `run.json` records none). This applies to every Open
+predictions copy, not only a sweep's cell. An array task
 runs the model only (its run is not scored: no `metrics.json`), and a cell is scored by the
 sweep command run once more without the Slurm flags. So the copy also reports whether a copied
 scene has `metrics.json` (`run_predictions::copy_run_scored`), and the page says either that

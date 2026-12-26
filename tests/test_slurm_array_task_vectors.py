@@ -12,11 +12,13 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import stat
 from pathlib import Path
 from typing import Any
 
 import pytest
-from coperceive.hpc import SlurmAdapter, parse_array_task_states
+from coperceive.hpc import JobState, SlurmAdapter, parse_array_task_states
+from coperceive.robustness.array import ArrayStatus, CellStatus, run_scheduler
 
 REPO = Path(__file__).resolve().parents[1]
 VECTORS: dict[str, Any] = json.loads(
@@ -68,3 +70,51 @@ def test_the_app_asks_the_command_lines_two_questions() -> None:
         expected.append(f"{joined} 2>/dev/null")
     assert [argv[0] for argv in asked] == ["sacct", "squeue"]
     assert _app_questions() == expected
+
+
+def _answer_names() -> list[str]:
+    return [answer["name"] for answer in VECTORS["answers"]]
+
+
+@pytest.mark.parametrize("name", _answer_names())
+def test_each_answer_gives_the_states_and_notes_it_lists(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The programs answer as the vector says (stdout, error stream, exit status) and the
+    command line's own runner reads them: an ended array's queue fails with "Invalid job id
+    specified", which is a program that gave no answer, and no note is printed for it."""
+    (answer,) = [item for item in VECTORS["answers"] if item["name"] == name]
+    folder = tmp_path / "fake-scheduler"
+    folder.mkdir()
+    for program in ("sacct", "squeue"):
+        given = answer[program]
+        script = folder / program
+        script.write_text(
+            "#!/bin/sh\n"
+            f"printf '%s' {shlex.quote(given['stdout'])}\n"
+            f"printf '%s' {shlex.quote(given['stderr'])} >&2\n"
+            f"exit {int(given['exit'])}\n",
+            encoding="utf-8",
+        )
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", str(folder))
+    found = SlurmAdapter(run_scheduler).array_task_states(answer["job_id"], answer["tasks"])
+    printed = {str(index): [state.value, word] for index, (state, word) in found.states.items()}
+    assert printed == answer["states"], name
+    assert list(found.unanswered) == answer["unanswered"], name
+    cells: list[CellStatus] = []
+    for index in range(answer["tasks"]):
+        state, word = found.states.get(index, (JobState.UNKNOWN, None))
+        cells.append(CellStatus(index, f"cell-{index}", state, word))
+    lines = ArrayStatus(answer["job_id"], tuple(cells), found.unanswered).lines()
+    # The title, one line per cell and the count line come first; the notes after them.
+    assert list(lines[len(cells) + 2 :]) == answer["notes"], name
+
+
+def test_the_app_reads_the_same_answers() -> None:
+    source = (REPO / "src-tauri" / "src" / "job_watch.rs").read_text(encoding="utf-8")
+    assert "fn the_schedulers_answers_are_read_as_the_command_line_reads_them" in source
+    assert 'vectors["answers"]' in source
+    ended = VECTORS["answers"][0]
+    assert ended["squeue"]["exit"] != 0 and "Invalid job id" in ended["squeue"]["stderr"]
+    assert ended["unanswered"] == ["squeue"] and ended["notes"] == []

@@ -74,8 +74,11 @@ default account and QOS are not passed: `robustness sweep` has no option for the
    running, completed, failed or cancelled, with the scheduler's own word when it says more
    (for example "Failed (the scheduler says OUT_OF_MEMORY)"). A task neither lists is
    unknown. When the answer is in, the page says the count line that command prints (for
-   example "pending 1, running 1, completed 2"). The page also shows that command, to run
-   it on the server.
+   example "pending 1, running 1, completed 2"), and the same note that command prints when
+   the accounting gave no answer. Once an array has ended, the queue no longer knows it
+   (`squeue` answers "Invalid job id specified"); the states are then the accounting's, and
+   neither the page nor that command adds a note for it. The page also shows that command,
+   to run it on the server.
 6. The **results matrix** lays the cells out by the values coperceive wrote in each task's
    `--perturb=` argument: the first field that varies gives the rows, the second the
    columns, and any other varied value and the seed are written in the cell. Each cell
@@ -89,7 +92,9 @@ default account and QOS are not passed: `robustness sweep` has no option for the
    of the array runs the model only; it does not score its run. The viewer's **Failures**
    section lists a run's failure groups only once the run is scored, so the page says
    which case you have: "Its failure groups are in the viewer's Failures section", or
-   "This run is not scored yet". To score the cells, run the sweep command once more
+   "This run is not scored yet". The copy brings the scores and each object's outcome, so
+   the groups are the ones `coperceive eval failures --from-scores` gives for that run on
+   the server. To score the cells, run the sweep command once more
    without the Slurm flags on the cluster (below), then press **Open run** again to copy
    the scored run.
 

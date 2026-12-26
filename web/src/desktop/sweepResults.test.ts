@@ -112,8 +112,22 @@ test("each task's state is said in the command line's words", () => {
   assert.deepStrictEqual(unansweredNotes({ job_id: "4242", tasks: [], unanswered: ["sacct"] }), [
     "sacct gave no answer: a task that has left the queue shows as unknown, whatever its result.",
   ]);
-  assert.match(unansweredNotes({ job_id: "4242", tasks: [], unanswered: ["squeue"] })[0], /^squeue gave no answer/);
+  // The command line prints no note when only the queue fails, as it does for every ended array.
+  assert.deepStrictEqual(unansweredNotes({ job_id: "4242", tasks: [], unanswered: ["squeue"] }), []);
   assert.deepStrictEqual(unansweredNotes({ job_id: "4242", tasks: [], unanswered: [] }), []);
+});
+
+test("the page's notes are the ones `robustness status` prints for the same answers", () => {
+  // The answers file both readers are held to (tests/test_slurm_array_task_vectors.py and
+  // job_watch.rs): an ended array's queue fails with "Invalid job id specified".
+  const vectors = JSON.parse(
+    readFileSync(new URL("../../../tests/fixtures/slurm_array_task_states.json", import.meta.url), "utf8"),
+  ) as { answers: { name: string; job_id: string; unanswered: string[]; notes: string[] }[] };
+  assert.ok(vectors.answers.length >= 3);
+  for (const answer of vectors.answers) {
+    const watch = { job_id: answer.job_id, tasks: [], unanswered: answer.unanswered };
+    assert.deepStrictEqual(unansweredNotes(watch), answer.notes.map((note) => `${note}.`), answer.name);
+  }
 });
 
 test("a refresh says the count line of `robustness status`, in its order", () => {

@@ -1074,6 +1074,67 @@ mod tests {
     }
 
     #[test]
+    fn the_schedulers_answers_are_read_as_the_command_line_reads_them() {
+        // The same answers file the command line's SlurmAdapter.array_task_states is held
+        // to: an ended array's queue fails ("Invalid job id specified"), as it does there.
+        let vectors: serde_json::Value = serde_json::from_str(ARRAY_VECTORS).expect("vector file");
+        let answers = vectors["answers"].as_array().expect("answers");
+        assert!(answers.len() >= 3);
+        for answer in answers {
+            let name = answer["name"].as_str().unwrap();
+            let job_id = answer["job_id"].as_str().unwrap();
+            let runner = FakeRunner::default();
+            for (program, needle) in [
+                ("sacct", format!("sacct -j {job_id} -n -X -P")),
+                ("squeue", format!("squeue -h -r -j {job_id}")),
+            ] {
+                let given = &answer[program];
+                // The app also asks for the job name and the user after the state.
+                let stdout: String = given["stdout"]
+                    .as_str()
+                    .unwrap()
+                    .lines()
+                    .map(|line| format!("{line}|{ARRAY_NAME}|alice\n"))
+                    .collect();
+                runner.responses.lock().unwrap().push((
+                    needle,
+                    CommandResult {
+                        success: given["exit"].as_i64() == Some(0),
+                        stdout,
+                        stderr: given["stderr"].as_str().unwrap().to_string(),
+                    },
+                ));
+            }
+            let tasks = answer["tasks"].as_u64().unwrap() as usize;
+            let watch =
+                watch_array_tasks(&runner, &profile(), job_id, ARRAY_NAME, tasks).expect(name);
+            let found: std::collections::BTreeMap<String, (JobState, String)> = watch
+                .tasks
+                .iter()
+                .filter_map(|task| {
+                    let word = task.reported.clone()?;
+                    Some((task.index.to_string(), (task.state, word)))
+                })
+                .collect();
+            let states = answer["states"].as_object().unwrap();
+            let expected: std::collections::BTreeMap<String, (JobState, String)> = states
+                .iter()
+                .map(|(index, pair)| {
+                    let state: JobState = serde_json::from_value(pair[0].clone()).unwrap();
+                    (
+                        index.clone(),
+                        (state, pair[1].as_str().unwrap().to_string()),
+                    )
+                })
+                .collect();
+            assert_eq!(found, expected, "{name}");
+            let unanswered: Vec<String> =
+                serde_json::from_value(answer["unanswered"].clone()).unwrap();
+            assert_eq!(watch.unanswered, unanswered, "{name}");
+        }
+    }
+
+    #[test]
     fn each_task_of_an_array_has_its_own_state_and_the_queue_wins() {
         let runner = FakeRunner::default()
             .with(

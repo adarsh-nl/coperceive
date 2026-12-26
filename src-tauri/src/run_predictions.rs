@@ -30,9 +30,20 @@ use crate::ssh::{shell_quote, SshTarget};
 
 /// The files of a run the viewer reads (`coperceive/evaluation/predictions.py`
 /// `RUN_FILE`/`BOXES_FILE`, `coperceive/evaluation/evaluate.py` `METRICS_FILE`/
-/// `MATCHES_FILE`). Nothing else under the run directory is copied.
+/// `MATCHES_FILE`, `coperceive/evaluation/outcomes.py` `OUTCOMES_FILE`). The failure
+/// groups of the viewer's Failures section (`coperceive eval failures --from-scores`)
+/// take each object's distance from `outcomes.json` and the run's fault from `run.json`
+/// or, when that has none, the run's `perturbation.json`; without them the groups would
+/// differ from the command's on the cluster. Nothing else under the run directory is
+/// copied.
 pub const RUN_FILE: &str = "run.json";
-pub const SCENE_FILES: [&str; 3] = ["boxes.parquet", "metrics.json", "matches.parquet"];
+pub const RUN_FILES: [&str; 2] = [RUN_FILE, "perturbation.json"];
+pub const SCENE_FILES: [&str; 4] = [
+    "boxes.parquet",
+    "metrics.json",
+    "matches.parquet",
+    "outcomes.json",
+];
 
 /// The largest copy Open predictions makes (512 MiB); a larger run is refused, not
 /// truncated.
@@ -50,7 +61,7 @@ const COPY_SCRIPT: &str = "# coperceive-predictions-copy
 cd -- \"$1\" 2>/dev/null || { echo \"no prediction store at $1\" >&2; exit 3; }
 [ -d \"$2\" ] || { echo \"no run directory $2 in $1\" >&2; exit 3; }
 [ -f \"$2/run.json\" ] || { echo \"no run.json in $1/$2\" >&2; exit 4; }
-for f in \"$2/run.json\" \"$2\"/*/boxes.parquet \"$2\"/*/metrics.json \"$2\"/*/matches.parquet; do
+for f in \"$2/run.json\" \"$2/perturbation.json\" \"$2\"/*/boxes.parquet \"$2\"/*/metrics.json \"$2\"/*/matches.parquet \"$2\"/*/outcomes.json; do
   [ -f \"$f\" ] || continue
   n=$(wc -c < \"$f\" | tr -d ' ')
   printf 'F %s %s\\n' \"$n\" \"$f\"
@@ -286,8 +297,8 @@ pub struct CopiedFile {
     pub bytes: Vec<u8>,
 }
 
-/// Reads the copy script's output for `run_id`. Every path must be the run's
-/// `run.json` or `<scene>/<one of SCENE_FILES>`; the stream must end with `END`.
+/// Reads the copy script's output for `run_id`. Every path must be one of the run's
+/// `RUN_FILES` or `<scene>/<one of SCENE_FILES>`; the stream must end with `END`.
 pub fn parse_copy(data: &[u8], run_id: &str) -> Result<Vec<CopiedFile>, String> {
     let broken = |why: &str| format!("The predictions copy was cut short or changed while it ran ({why}); try again.");
     let mut files = Vec::new();
@@ -315,7 +326,7 @@ pub fn parse_copy(data: &[u8], run_id: &str) -> Result<Vec<CopiedFile>, String> 
             .ok_or_else(|| format!("The cluster sent a file outside run {run_id}: {path:?}."))?;
         let parts: Vec<&str> = relative.split('/').collect();
         let allowed = match parts.as_slice() {
-            [name] => *name == RUN_FILE,
+            [name] => RUN_FILES.contains(name),
             [scene, name] => valid_scene_dir(scene) && SCENE_FILES.contains(name),
             _ => false,
         };
@@ -755,6 +766,56 @@ mod tests {
         assert_eq!(run_bytes_local("sh", &script(), Duration::from_secs(20), COPY_LIMIT_BYTES).unwrap().code, Some(4));
         std::fs::remove_dir_all(&run).unwrap();
         assert_eq!(run_bytes_local("sh", &script(), Duration::from_secs(20), COPY_LIMIT_BYTES).unwrap().code, Some(3));
+        let _ = std::fs::remove_dir_all(&store);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_copy_brings_every_file_the_failure_groups_read() {
+        // A scored run as `eval run` leaves it: the per-object outcomes give the failure
+        // groups their distances, and the run's perturbation.json its fault.
+        let store = scratch("scored-script");
+        let run = store.join(RUN);
+        std::fs::create_dir_all(run.join("Town03-000")).unwrap();
+        std::fs::create_dir_all(run.join("perturbed/Town03-000")).unwrap();
+        std::fs::write(run.join("run.json"), b"{}").unwrap();
+        std::fs::write(run.join("perturbation.json"), b"{\"seed\": 0}").unwrap();
+        std::fs::write(run.join("environment.json"), b"{}").unwrap();
+        for name in SCENE_FILES {
+            std::fs::write(run.join("Town03-000").join(name), name.as_bytes()).unwrap();
+        }
+        std::fs::write(run.join("perturbed/Town03-000/frames.json"), b"{}").unwrap();
+        let args = vec![
+            "-c".to_string(),
+            COPY_SCRIPT.to_string(),
+            "sh".to_string(),
+            store.to_string_lossy().into_owned(),
+            RUN.to_string(),
+        ];
+        let output =
+            run_bytes_local("sh", &args, Duration::from_secs(20), COPY_LIMIT_BYTES).unwrap();
+        assert_eq!(output.code, Some(0), "{}", output.stderr);
+        let files = parse_copy(&output.stdout, RUN).unwrap();
+        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "run.json",
+                "perturbation.json",
+                "Town03-000/boxes.parquet",
+                "Town03-000/metrics.json",
+                "Town03-000/matches.parquet",
+                "Town03-000/outcomes.json",
+            ]
+        );
+        assert_eq!(files[5].bytes, b"outcomes.json");
+        // The script's list and the reader's list are one list.
+        for name in RUN_FILES {
+            assert!(COPY_SCRIPT.contains(&format!("\"$2/{name}\"")), "{name}");
+        }
+        for name in SCENE_FILES {
+            assert!(COPY_SCRIPT.contains(&format!("\"$2\"/*/{name}")), "{name}");
+        }
         let _ = std::fs::remove_dir_all(&store);
     }
 

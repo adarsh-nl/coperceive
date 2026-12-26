@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,7 @@ from fastapi.testclient import TestClient
 from tests.test_eval_compare import SCENE, evaluate_run, prepare_breakdown_scene
 
 ALL = "distance,occlusion,agents,class,pose_disagreement,timing_gap"
+REPO = Path(__file__).resolve().parents[1]
 
 
 def _client(root: Path, predictions: Path | None = None) -> Any:
@@ -235,6 +238,53 @@ def test_against_a_run_that_leaves_one_agent_out_names_the_agent(tmp_path: Path)
     assert client.get(_url("det-b", against="det-c")).json()["against_without_agent"] is None
     record("det-c")
     assert client.get(_url("det-c", against="det-b")).json()["against_without_agent"] is None
+
+
+def _copy_lists() -> tuple[list[str], list[str]]:
+    """The run files and per-scene files the desktop app's Open run copies from the cluster
+    (``RUN_FILES`` and ``SCENE_FILES`` in ``src-tauri/src/run_predictions.rs``)."""
+    source = (REPO / "src-tauri" / "src" / "run_predictions.rs").read_text(encoding="utf-8")
+    run_file = re.search(r'pub const RUN_FILE: &str = "([^"]+)";', source)
+    run_files = re.search(r"pub const RUN_FILES: \[&str; \d+\] = \[([^\]]*)\];", source)
+    scene_files = re.search(r"pub const SCENE_FILES: \[&str; \d+\] = \[([^\]]*)\];", source)
+    assert run_file and run_files and scene_files
+    items = re.findall(r'RUN_FILE\b|"[^"]+"', run_files.group(1))
+    run = [run_file.group(1) if item == "RUN_FILE" else item.strip('"') for item in items]
+    return run, re.findall(r'"([^"]+)"', scene_files.group(1))
+
+
+def test_a_run_the_app_copied_has_the_failure_groups_of_the_run_on_the_cluster(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Open run (Run history, Job watch, a sweep's cell) copies a run from the cluster into
+    the app's own predictions folder, and the viewer's Failures section asks the local server
+    for its groups. They are the groups `eval failures --from-scores` gives for the run where
+    it was evaluated: the copy brings each scene's outcomes.json (the objects' distances) and
+    the run's perturbation.json (its fault, when run.json has none)."""
+    root = _library(tmp_path)
+    run = root / "predictions" / "det-a"
+    fault = {"seed": 0, "pose_noise_xy": 0.5}
+    (run / "perturbation.json").write_text(json.dumps(fault), encoding="utf-8")
+    (run / "environment.json").write_text("{}", encoding="utf-8")
+    run_files, scene_files = _copy_lists()
+    copy = tmp_path / "app-predictions"
+    (copy / "det-a").mkdir(parents=True)
+    for name in run_files:
+        if (run / name).is_file():
+            shutil.copy2(run / name, copy / "det-a" / name)
+    for scene in (path for path in run.iterdir() if path.is_dir()):
+        for name in scene_files:
+            if (scene / name).is_file():
+                (copy / "det-a" / scene.name).mkdir(exist_ok=True)
+                shutil.copy2(scene / name, copy / "det-a" / scene.name / name)
+    assert (copy / "det-a" / SCENE / "outcomes.json").is_file()
+    assert not (copy / "det-a" / "environment.json").exists()
+    body = _client(root, copy).get(_url("det-a", group_by=ALL)).json()
+    document, said = _command(root, "det-a", ["--group-by", ALL], capsys)
+    assert document["distance_source"] == "outcomes"
+    assert document["groups"]["run_perturbation"] == fault
+    assert body["failures"] == document
+    assert body["notes"] == said
 
 
 def test_the_command_takes_bins_per_request_and_refuses_bins_it_cannot_use(

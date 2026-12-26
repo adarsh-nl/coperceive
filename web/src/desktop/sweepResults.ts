@@ -57,16 +57,16 @@ export function taskCountLine(watch: ArrayTasksWatch): string {
   return `Task states read for job array ${watch.job_id}: ${words.join(", ")}.`;
 }
 
-/** What a missing answer means for the states shown, one sentence per program. */
+/**
+ * What a missing answer means for the states shown: the note `coperceive robustness status`
+ * prints, and only that one. A silent accounting (`sacct`) leaves a task that has left the
+ * queue unknown. A failed queue question (`squeue`) says nothing: the queue no longer knows
+ * an array that has ended ("Invalid job id specified"), so it fails for every finished
+ * sweep, and the accounting's states are then the answer.
+ */
 export function unansweredNotes(watch: ArrayTasksWatch): string[] {
-  const notes: string[] = [];
-  if (watch.unanswered.includes("sacct")) {
-    notes.push("sacct gave no answer: a task that has left the queue shows as unknown, whatever its result.");
-  }
-  if (watch.unanswered.includes("squeue")) {
-    notes.push("squeue gave no answer: the states are the accounting's, which can lag behind the queue.");
-  }
-  return notes;
+  if (!watch.unanswered.includes("sacct")) return [];
+  return ["sacct gave no answer: a task that has left the queue shows as unknown, whatever its result."];
 }
 
 /** Only a completed task's run has come home and can be opened. */

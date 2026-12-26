@@ -2,7 +2,40 @@
   "about": [
     "How the state of each task of a Slurm job array is read from the scheduler's lines.",
     "tests/test_slurm_array_task_vectors.py holds coperceive/hpc/scheduler.py parse_array_task_states to these vectors; src-tauri/src/job_watch.rs holds parse_array_task_states of the desktop app to the same vectors, so the command line's robustness status and the app's job watcher read a task the same way.",
-    "Each text is in the form squeue -r -o '%i|%T' and sacct -X -P -o JobID,State share. states maps a task index to [the shared job state, the scheduler's own word]. A task not listed has no state."
+    "Each text is in the form squeue -r -o '%i|%T' and sacct -X -P -o JobID,State share. states maps a task index to [the shared job state, the scheduler's own word]. A task not listed has no state.",
+    "answers holds what the two programs answer, each with its exit status, output and error stream, and what both readers make of it: the states, the programs that gave no answer (unanswered) and the notes robustness status prints after its count line, which the app's page shows too (with a full stop). The command line's SlurmAdapter.array_task_states and the app's watch_array_tasks are held to them."
+  ],
+  "answers": [
+    {
+      "name": "an ended array: the accounting lists its tasks and the queue no longer knows the job",
+      "job_id": "4242",
+      "tasks": 2,
+      "sacct": {"exit": 0, "stdout": "4242_0|COMPLETED\n4242_1|FAILED\n", "stderr": ""},
+      "squeue": {"exit": 1, "stdout": "", "stderr": "slurm_load_jobs error: Invalid job id specified\n"},
+      "states": {"0": ["completed", "COMPLETED"], "1": ["failed", "FAILED"]},
+      "unanswered": ["squeue"],
+      "notes": []
+    },
+    {
+      "name": "a running array: both answer and the queue wins",
+      "job_id": "4242",
+      "tasks": 3,
+      "sacct": {"exit": 0, "stdout": "4242_0|COMPLETED\n4242_1|RUNNING\n4242_[2]|PENDING\n", "stderr": ""},
+      "squeue": {"exit": 0, "stdout": "4242_1|COMPLETING\n4242_2|RUNNING\n", "stderr": ""},
+      "states": {"0": ["completed", "COMPLETED"], "1": ["running", "COMPLETING"], "2": ["running", "RUNNING"]},
+      "unanswered": [],
+      "notes": []
+    },
+    {
+      "name": "a site that keeps no accounting: only the queue answers",
+      "job_id": "4242",
+      "tasks": 2,
+      "sacct": {"exit": 1, "stdout": "", "stderr": "sacct: no job accounting on this synthetic cluster\n"},
+      "squeue": {"exit": 0, "stdout": "4242_1|PENDING\n", "stderr": ""},
+      "states": {"1": ["pending", "PENDING"]},
+      "unanswered": ["sacct"],
+      "notes": ["sacct gave no answer: a task that has left the queue shows as unknown, whatever its result"]
+    }
   ],
   "vectors": [
     {
