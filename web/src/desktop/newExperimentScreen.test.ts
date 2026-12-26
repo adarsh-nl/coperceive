@@ -1,0 +1,464 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * New experiment: the chooser chain from a dataset the app has indexed to a submitted job.
+ *
+ * The screen is rendered in jsdom and every desktop command is answered here, so each call
+ * and its arguments are on record: the datasets come from the app's own scene index cache,
+ * the scenes from `dataset_status`, the models from the cluster's model list (the plan parity
+ * fixture's real OpenCOOD listing), the presets from `list_eval_presets`. The experiment the
+ * screen sends to `experiment_plan_request` is checked field by field, the mapping's notes
+ * are shown before submit and in the shared confirmation dialog, which opens on Cancel, and
+ * the job is submitted only from that dialog. Names, paths and hashes are made up.
+ */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { JSDOM } from "jsdom";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "http://127.0.0.1/",
+  pretendToBeVisual: true,
+});
+const globals = globalThis as unknown as Record<string, unknown>;
+globals.window = dom.window;
+globals.document = dom.window.document;
+globals.localStorage = dom.window.localStorage;
+Object.defineProperty(globals, "navigator", { value: dom.window.navigator, configurable: true });
+globals.HTMLElement = dom.window.HTMLElement;
+globals.Node = dom.window.Node;
+globals.Event = dom.window.Event;
+globals.CustomEvent = dom.window.CustomEvent;
+globals.MouseEvent = dom.window.MouseEvent;
+globals.KeyboardEvent = dom.window.KeyboardEvent;
+globals.getComputedStyle = dom.window.getComputedStyle;
+globals.requestAnimationFrame = (callback: FrameRequestCallback) => dom.window.setTimeout(() => callback(0), 0);
+globals.cancelAnimationFrame = (handle: number) => dom.window.clearTimeout(handle);
+globals.IS_REACT_ACT_ENVIRONMENT = true;
+
+const React = await import("react");
+const { act } = React;
+const { createRoot } = await import("react-dom/client");
+const { default: NewExperiment } = await import("./NewExperiment.tsx");
+const { emptyProfile } = await import("./hpc.ts");
+const { writeCachedIndex } = await import("./indexCache.ts");
+import type { ClusterIndexDocument } from "./clusterDatasets.ts";
+import type { ServerEntry } from "./hpc.ts";
+import type { BuiltinPlugin, PipelineEntry, RunPlan } from "./runPlan.ts";
+
+const fixtures = new URL("../../../tests/fixtures/plan_parity/", import.meta.url);
+const listing = JSON.parse(readFileSync(new URL("model_list_no_raw.json", fixtures), "utf8")) as {
+  plugins: BuiltinPlugin[];
+};
+const FAULT_TEXT = (
+  JSON.parse(readFileSync(new URL("cases.json", fixtures), "utf8")) as {
+    cases: { name: string; perturbation?: string }[];
+  }
+).cases.find((item) => item.name === "experiment_fault_v2")?.perturbation as string;
+
+const server: ServerEntry = {
+  id: "server-1",
+  schema_version: 1,
+  profile: { ...emptyProfile("Cluster A"), results_root: "/home/tester/results", scheduler: "slurm" },
+  discovered: null,
+  ssh: null,
+} as ServerEntry;
+
+const otherServer: ServerEntry = { ...server, id: "server-2", profile: { ...server.profile, name: "Cluster B" } };
+
+const pipeline: PipelineEntry = {
+  id: "opencood",
+  name: "opencood",
+  description: "",
+  source: "builtin",
+  spec: {} as PipelineEntry["spec"],
+  registration_path: null,
+  plugin_manifest: listing.plugins[0].manifest,
+  builtin: listing.plugins[0],
+};
+
+const RELATIVE = "coperceive-cache/v2xset/0123456789ab/test";
+const index: ClusterIndexDocument = {
+  schema: "coperceive-cluster-index-1",
+  adapter: "v2xset",
+  raw_root: "/data/v2xset",
+  split: "test",
+  params: { split: "test" },
+  licence: null,
+  fingerprint: { algorithm: "sha1-mtime-size-v1", digest: "ab", entries: 4, truncated: false },
+  cache: { relative_path: RELATIVE },
+  scene_count: 4,
+  scenes: ["s3", "s1", "s2", "s4"].map((scene_id) => ({
+    scene_id,
+    sample_count: 72,
+    duration_s: 7.2,
+    agent_count: 2,
+    sensors: { sensors: 2, camera_samples: 0, lidar_samples: 72 },
+  })),
+  errors: [],
+  truncated: false,
+  elapsed_ms: 1,
+};
+
+// A note only an experiment taken from a capsule would carry (one that states the checkpoint's
+// md5); an experiment built on the screen states no hash, so the real mapping notes nothing for
+// it. Answered here so that the test sees a note shown before submit and in the dialog.
+const NOTE = "checkpoint.md5 is not checked when the app plans the run; coperceive experiment plan on the cluster checks or notes it";
+const plan = {
+  schema: "coperceive-run-plan-1",
+  id: "plan-7",
+  profile_id: "server-1",
+  profile_name: "Cluster A",
+  eval_protocol: "default",
+  eval_preset: "coperceive-default-v1",
+  evaluate: true,
+  time_estimate: "00:20:00",
+  partition_max_time: null,
+  checks: [{ name: "split", label: "Scenes", ok: true, detail: "2 scenes found", hint: null, duration_ms: 1 }],
+  saved_path: null,
+} as unknown as RunPlan;
+const SCRIPT = "#!/bin/bash\n#SBATCH --job-name=coperceive-run-plan-7\necho '<b>model run</b>'\n";
+
+interface Call {
+  command: string;
+  args: Record<string, unknown>;
+}
+const calls: Call[] = [];
+// While set, experiment_plan_request waits for it: a choice can change while the mapping runs.
+let holdMapping: Promise<void> | null = null;
+
+(dom.window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+  invoke: async (command: string, args: Record<string, unknown> = {}) => {
+    calls.push({ command, args });
+    switch (command) {
+      case "list_server_profiles":
+        return [server, otherServer];
+      case "get_plugin_python_setting":
+        return null;
+      case "list_pipeline_options":
+        return [pipeline];
+      case "list_eval_presets":
+        return {
+          presets: [
+            {
+              id: "coperceive-default-v1",
+              title: "Coperceive default",
+              summary: "",
+              sha256: "f".repeat(64),
+              approximates: null,
+              ranking_scope: "per_frame",
+              gt_scope: "connected_union",
+              config_sha256: "c".repeat(64),
+            },
+          ],
+          unavailable: null,
+        };
+      case "dataset_status":
+        return {
+          schema: "coperceive-cluster-scene-status-1",
+          cache_root: `/home/tester/results/${RELATIVE}`,
+          adapter: "v2xset",
+          raw_root: "/data/v2xset",
+          split: "test",
+          updated_unix: 1,
+          scenes: [
+            { scene_id: "s1", state: "ready", reason: null, job_id: null, prepared_unix: 1, scene_dir: "s1" },
+            { scene_id: "s2", state: "ready", reason: null, job_id: null, prepared_unix: 1, scene_dir: "s2" },
+            { scene_id: "s3", state: "ready", reason: null, job_id: null, prepared_unix: 1, scene_dir: "s3" },
+            { scene_id: "s4", state: "stale", reason: "raw changed", job_id: null, prepared_unix: 1, scene_dir: "s4" },
+          ],
+        };
+      case "experiment_plan_request":
+        if (holdMapping) await holdMapping;
+        return { request: { model: "cobevt-lidar-v2xset", scene_ids: ["s3", "s2"] }, gres: "gpu:typea:1", constraint: null, notes: [NOTE] };
+      case "build_run_plan":
+        return plan;
+      case "save_run_plan":
+        return { ...plan, saved_path: "/home/tester/results/plans/plan-7.json" };
+      case "preview_submission":
+        return {
+          plan_id: "plan-7",
+          job_name: "coperceive-run-plan-7",
+          partition: "gpu-typea",
+          walltime: "00:20:00",
+          cpus_per_task: 8,
+          gres: "gpu:typea:1",
+          constraint: null,
+          script: SCRIPT,
+          preview_hash: "hash-of-render-1",
+        };
+      case "submit_run_plan":
+        return { job_id: "4242", state: "pending", queue_reason: "Priority", plan_id: "plan-7" };
+      case "job_watch_status":
+        return {
+          job_id: "4242",
+          plan_id: "plan-7",
+          job_name: "coperceive-run-plan-7",
+          state: "pending",
+          queue_reason: "Priority",
+          elapsed: null,
+          time_left: null,
+          node: null,
+        };
+      case "prediction_stream":
+        return { offset: 0, size: 0, boxes: 0, sources: [], progress: null, idle: true, latest: null };
+      default:
+        throw new Error(`unexpected command ${command}`);
+    }
+  },
+};
+
+const called = (command: string) => calls.filter((call) => call.command === command);
+
+function button(label: string): HTMLButtonElement {
+  const found = Array.from(document.querySelectorAll("button")).filter((item) => item.textContent === label);
+  assert.equal(found.length, 1, `one button labelled ${label}`);
+  return found[0];
+}
+
+function field<T extends HTMLElement>(selector: string): T {
+  const found = document.querySelector<T>(selector);
+  assert.ok(found, selector);
+  return found;
+}
+
+const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]');
+
+async function until(what: string, ready: () => boolean): Promise<void> {
+  for (let waited = 0; waited < 3000; waited += 10) {
+    if (ready()) return;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
+async function change(element: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, value: string): Promise<void> {
+  const prototype =
+    element instanceof dom.window.HTMLSelectElement
+      ? dom.window.HTMLSelectElement.prototype
+      : element instanceof dom.window.HTMLTextAreaElement
+        ? dom.window.HTMLTextAreaElement.prototype
+        : dom.window.HTMLInputElement.prototype;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(prototype, "value")?.set?.call(element, value);
+    element.dispatchEvent(new dom.window.Event(element instanceof dom.window.HTMLSelectElement ? "change" : "input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+async function click(target: HTMLElement, times = 1): Promise<void> {
+  await act(async () => {
+    for (let count = 0; count < times; count += 1) target.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+function box(text: string, within = "body"): HTMLInputElement {
+  const labels = Array.from(document.querySelectorAll(`${within} label`));
+  const label = labels.find((item) => (within === "body" ? (item.textContent ?? "").includes(text) : item.textContent === text));
+  const input = label?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+  assert.ok(input, `a checkbox labelled ${text}`);
+  return input;
+}
+
+test.after(() => {
+  dom.window.close();
+});
+
+test("the chooser chain builds the experiment, shows its notes and submits only from the dialog", async () => {
+  writeCachedIndex("server-1", "v2xset", "/data/v2xset", "test", index, 1_700_000_000);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  try {
+    await until("the dataset chooser", () => document.querySelector('select[aria-label="Dataset"]') !== null);
+    const datasetChoices = Array.from(field<HTMLSelectElement>('select[aria-label="Dataset"]').options).map((item) => item.textContent);
+    assert.deepEqual(datasetChoices, ["Choose a dataset…", "v2xset · /data/v2xset"]);
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    // One split indexed: it is chosen, and its prepared scenes are read from the cluster.
+    await until("the scenes", () => document.querySelectorAll("fieldset input[type=checkbox]").length === 3);
+    assert.deepEqual(called("dataset_status")[0].args, {
+      profileId: "server-1",
+      adapter: "v2xset",
+      rawRoot: "/data/v2xset",
+      split: "test",
+      cacheRelative: RELATIVE,
+    });
+    // The ready scenes in the index's order; the stale one is not offered.
+    const offered = Array.from(document.querySelectorAll("fieldset label")).map((item) => item.textContent);
+    assert.deepEqual(offered, ["s3", "s1", "s2"]);
+    await click(box("s1", "fieldset"));
+
+    // The models of the cluster's list, the scenes' own dataset first.
+    const model = field<HTMLSelectElement>('select[aria-label="Model"]');
+    assert.deepEqual(
+      Array.from(model.querySelectorAll("optgroup")).map((group) => group.label),
+      ["Trained on v2xset (the scenes' dataset)", "Trained on opv2v"],
+    );
+    assert.equal(button("Check plan").disabled, true, "no model chosen yet");
+    const modelStep = field('[aria-label="Step 4: Model"]');
+    assert.ok((modelStep.textContent ?? "").includes("Not done yet."), "a step says in words that it is not done");
+    await change(model, "opencood/cobevt-lidar-v2xset");
+    assert.ok((modelStep.textContent ?? "").includes("Done."), "and that it is done");
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/cobevt.zip");
+    assert.equal(box("trust_checkpoint_pickle=true").checked, false, "off by default");
+    await click(box("trust_checkpoint_pickle=true"));
+    await until("the presets", () => field<HTMLSelectElement>("#experiment-preset").options.length === 2);
+    await change(field("#experiment-preset"), "coperceive-default-v1");
+    await click(box("Inject the faults of a recorded fault spec"));
+    await change(field("#experiment-faults"), FAULT_TEXT);
+    assert.match(field("#experiment-faults-help").textContent ?? "", /Faults for one agent: seed=7; agent .*: pose offset \(x 0\.5 m, yaw 10°\)\./);
+
+    await click(button("Check plan"));
+    await until("the checked plan", () => document.querySelector('[aria-label="Plan notes"]') !== null);
+    const [mapping] = called("experiment_plan_request");
+    const input = mapping.args.input as {
+      experiment: Record<string, Record<string, unknown>>;
+      perturbation: string;
+      bindings: Record<string, string>;
+      options: string[];
+      gres: string | null;
+    };
+    assert.equal(mapping.args.profileId, "server-1");
+    assert.deepEqual(input.experiment.split.scene_ids, ["s3", "s2"]);
+    assert.deepEqual(input.experiment.model.key, "cobevt-lidar-v2xset");
+    assert.deepEqual(input.experiment.eval, {
+      preset: { id: "coperceive-default-v1", sha256: "f".repeat(64) },
+      protocol: "default",
+      config_sha256: null,
+    });
+    assert.equal(input.perturbation, FAULT_TEXT, "the recorded text, unchanged");
+    assert.deepEqual(input.bindings, {
+      scenes: `/home/tester/results/${RELATIVE}`,
+      "option-checkpoint": "/data/checkpoints/cobevt.zip",
+    });
+    assert.deepEqual(input.options, ["trust_checkpoint_pickle=true"]);
+    assert.equal(input.gres, null);
+    // The mapping's request is what is checked, unchanged.
+    assert.deepEqual(called("build_run_plan")[0].args.request, { model: "cobevt-lidar-v2xset", scene_ids: ["s3", "s2"] });
+    assert.equal(field('[aria-label="Plan notes"]').textContent, `${NOTE}.`);
+    assert.match(field('[aria-label="Plan"]').textContent ?? "", /Passed: Scenes: 2 scenes found/);
+
+    await click(button("Save plan and show the job script"));
+    await until("the job script", () => document.querySelector('pre[aria-label="Experiment job script"]') !== null);
+    assert.equal(field('pre[aria-label="Experiment job script"]').textContent, SCRIPT);
+    const [render] = called("preview_submission");
+    assert.deepEqual(render.args, {
+      profileId: "server-1",
+      planId: "plan-7",
+      options: { walltime: "00:20:00", cpus_per_task: null, account: null, qos: null, gres: "gpu:typea:1", constraint: null },
+    });
+    assert.equal(dialog(), null, "showing the script opens no dialog");
+    assert.deepEqual(called("submit_run_plan"), [], "and submits nothing");
+
+    // The dialog: the exact script, the facts and notes, the focus on Cancel; Esc submits nothing.
+    const opener = button("Submit job…");
+    opener.focus();
+    await click(opener);
+    let shown = dialog();
+    assert.ok(shown);
+    assert.equal(shown.querySelector("pre")?.textContent, SCRIPT);
+    assert.equal(shown.querySelector("b"), null, "markup in the script is text");
+    const text = shown.textContent ?? "";
+    assert.ok(text.includes("trust_checkpoint_pickle=true: its pickled objects run as code"), text);
+    assert.ok(text.includes(`Note: ${NOTE}.`), text);
+    assert.ok(text.includes("Faults for one agent: seed=7; agent"), text);
+    assert.ok(text.includes("pose offset (x 0.5 m, yaw 10°)"), "what the fault injects, in words");
+    assert.ok(text.includes("Checkpoint: cobevt.zip. Its size and hashes are not checked"), text);
+    assert.equal(document.activeElement?.textContent, "Cancel");
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    assert.equal(dialog(), null);
+    assert.deepEqual(called("submit_run_plan"), []);
+    assert.equal(document.activeElement, opener);
+
+    await click(button("Submit job…"));
+    shown = dialog();
+    assert.ok(shown);
+    const confirm = Array.from(shown.querySelectorAll("button")).find((item) => item.textContent === "Submit job");
+    assert.ok(confirm);
+    await click(confirm, 2);
+    await until("the dialog to close", () => dialog() === null);
+    assert.equal(called("submit_run_plan").length, 1, "a double click submits one job");
+    assert.deepEqual(called("submit_run_plan")[0].args, {
+      profileId: "server-1",
+      planId: "plan-7",
+      options: { walltime: "00:20:00", cpus_per_task: null, account: null, qos: null, gres: "gpu:typea:1", constraint: null },
+      previewHash: "hash-of-render-1",
+      confirmed: true,
+    });
+    await until("Job watch", () => document.querySelector('[aria-label="Job watch"]') !== null);
+    assert.match(document.body.textContent ?? "", /Submitted as job 4242/);
+
+    // A changed choice drops the plan and its script, so nothing stale can be submitted; Job
+    // watch keeps following the job that was submitted.
+    await click(box("s3", "fieldset"));
+    assert.equal(document.querySelector('pre[aria-label="Experiment job script"]'), null);
+    assert.equal(document.querySelector('[aria-label="Plan notes"]'), null);
+    assert.ok(document.querySelector('[aria-label="Job watch"]'));
+
+    // Another server chosen: Job watch still follows the job on the server it was sent to.
+    await change(field('select[aria-label="Server"]'), "server-2");
+    await until("the other server's model list", () => called("list_pipeline_options").length === 2);
+    assert.ok(document.querySelector('[aria-label="Job watch"]'));
+    const watched = called("job_watch_status");
+    assert.ok(watched.length > 0);
+    assert.deepEqual([...new Set(watched.map((call) => call.args.profileId))], ["server-1"]);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+test("a choice changed while the plan is being checked drops the result of the earlier choices", async () => {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  try {
+    await until("the dataset chooser", () => document.querySelector('select[aria-label="Dataset"]') !== null);
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the scenes", () => document.querySelectorAll("fieldset input[type=checkbox]").length === 3);
+    await change(field('select[aria-label="Model"]'), "opencood/cobevt-lidar-v2xset");
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/cobevt.zip");
+    const mapped = called("experiment_plan_request").length;
+    const built = called("build_run_plan").length;
+    let release = () => {};
+    holdMapping = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await click(button("Check plan"));
+    await until("the mapping to be asked", () => called("experiment_plan_request").length === mapped + 1);
+    // The user unticks a scene while the mapping still runs; then its answer arrives.
+    await click(box("s1", "fieldset"));
+    holdMapping = null;
+    release();
+    await until("the earlier plan to be built", () => called("build_run_plan").length === built + 1);
+    await until("Check plan to be free again", () => button("Check plan").disabled === false);
+    assert.equal(document.querySelector('[aria-label="Plan"]'), null, "no plan of the earlier choices");
+    assert.equal(document.querySelector('pre[aria-label="Experiment job script"]'), null);
+
+    // Checked again, the plan is the current choices'.
+    await click(button("Check plan"));
+    await until("the checked plan", () => document.querySelector('[aria-label="Plan"]') !== null);
+    const last = called("experiment_plan_request").at(-1)?.args.input as { experiment: { split: { scene_ids: string[] } } };
+    assert.deepEqual(last.experiment.split.scene_ids, ["s3", "s2"]);
+  } finally {
+    holdMapping = null;
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});

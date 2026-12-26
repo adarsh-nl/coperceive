@@ -574,3 +574,173 @@ def test_run_history_capsule_panel_by_keyboard(desktop_server_url: str) -> None:
         finally:
             ctx.close()
             browser.close()
+
+
+SWEEP_INIT_JS = r"""
+(() => {
+  const manifest = "/data/code/fake_model_plugin/model.yaml";
+  const entry = {
+    id: "builtin:fake", name: "fake", description: "", source: "builtin", spec: null,
+    registration_path: null, plugin_manifest: manifest,
+    builtin: { name: "fake", manifest, error: null, modules: [],
+               models: { default: { gpu: false, options: [] } } },
+  };
+  const command = (submit) =>
+    "coperceive robustness sweep " +
+    "'{\"latency_frames\":[0,1],\"pose_noise_xy\":[0,1.5],\"seeds\":[0]}'" +
+    " --manifest " + manifest + " --model default --scenes /data/scenes/prepared" +
+    " --slurm --slurm-array --slurm-array-limit 1" + (submit ? " --submit" : "");
+  const values = [["0", "0"], ["0", "1.5"], ["1", "0"], ["1", "1.5"]];
+  const cells = values.map(([latency, noise], index) => ({
+    index,
+    run_id: "sweep-1790000000-000000000" + index,
+    argv: ["--perturb=latency_frames=" + latency + ",pose_noise_xy=" + noise + ",seed=0"],
+  }));
+  const plan = (jobId) => ({
+    command: command(jobId !== null),
+    out: "/data/results/sweeps/sweep-1790000000",
+    limits: {
+      lines: [
+        "array job model-fake-sweep-1790000000: 4 cells, at most 1 running at once",
+        "time limit per task: 00:20:00",
+        "upper bound: 1.34 CPU hours (4 tasks x 00:20:00 x 1 CPU); a task that ends " +
+          "earlier uses less",
+      ],
+      job_name: "model-fake-sweep-1790000000", tasks: 4, at_once: 1,
+      time_limit: "00:20:00", bound: "1.34 CPU hours",
+    },
+    script: "#!/bin/bash\n#SBATCH --array=0-3%1\n",
+    task_map: "coperceive-array-tasks 1\n",
+    cells,
+    job_id: jobId,
+    warnings: ["warning: the manifest does not say whether the model reads its frames"],
+  });
+  window.__sweepCommand = command;
+  window.__sweepCalls = [];
+  const base = window.__TAURI_INTERNALS__.invoke;
+  window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+    window.__sweepCalls.push({ cmd, args });
+    if (cmd === "list_pipeline_options") return [entry];
+    if (cmd === "sweep_array_command") return command(args.submit);
+    if (cmd === "sweep_array_write") return plan(null);
+    if (cmd === "sweep_array_submit") return plan("4242");
+    return base(cmd, args);
+  };
+})();
+"""
+
+
+def test_sweeps_write_and_submit_by_keyboard(desktop_server_url: str) -> None:
+    """Sweeps: each command is confirmed first (focus on Cancel, Escape runs nothing), the
+    write shows the limits, the script and one row per task with its fault and run, the
+    submission shows the limits again and sends back the command on screen, a form edit keeps
+    the submitted array, and the page names the command that shows each task's state. No
+    serious axe finding."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        _require_or_skip(f"Playwright unavailable: {exc}")
+        return
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(viewport={"width": 1280, "height": 840}, color_scheme="dark")
+        ctx.add_init_script("window.__AUDIT_THEME__ = 'dark';")
+        ctx.add_init_script(TAURI_INIT_JS)
+        ctx.add_init_script(SWEEP_INIT_JS)
+        page = ctx.new_page()
+
+        def calls(name: str) -> list[dict[str, Any]]:
+            found = page.evaluate("() => window.__sweepCalls")
+            return [call for call in cast(list[dict[str, Any]], found) if call["cmd"] == name]
+
+        def active() -> str:
+            script = "() => document.activeElement?.textContent?.trim() ?? ''"
+            return cast(str, page.evaluate(script))
+
+        try:
+            page.goto(f"{desktop_server_url}/#/connect", wait_until="networkidle")
+            page.get_by_role("button", name=re.compile(r"^Sweeps\b")).first.click()
+            page.get_by_role("button", name="Read the cluster's models").click()
+            page.get_by_label("Plugin", exact=True).select_option(
+                value="/data/code/fake_model_plugin/model.yaml"
+            )
+            page.get_by_label("Model", exact=True).select_option(value="default")
+            page.get_by_label("Prepared scenes folder", exact=True).fill("/data/scenes/prepared")
+            page.get_by_label("Pose noise (x, y) (m)", exact=True).fill("0, 1.5")
+            page.get_by_label("Latency (frames)", exact=True).fill("0, 1")
+            page.get_by_role("status").filter(has_text="4 cells").wait_for(timeout=5000)
+
+            write = page.get_by_role("button", name="Write job array…")
+            dialog = page.get_by_role("alertdialog")
+            write.focus()
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            assert active() == "Cancel"
+            shown = page.evaluate("() => window.__sweepCommand(false)")
+            assert shown in dialog.inner_text()
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="detached", timeout=5000)
+            assert calls("sweep_array_write") == []
+
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            page.keyboard.press("Tab")
+            assert active() == "Write job array"
+            page.keyboard.press("Enter")
+            section = page.get_by_role("region", name="Job array")
+            section.wait_for(timeout=5000)
+            (sent,) = calls("sweep_array_write")
+            assert sent["args"]["command"] == shown
+            assert sent["args"]["request"]["axes"] == {
+                "latency_frames": ["0", "1"],
+                "pose_noise_xy": ["0", "1.5"],
+            }
+            text = section.inner_text()
+            assert "time limit per task: 00:20:00" in text
+            assert "upper bound: 1.34 CPU hours" in text
+            assert "warning: the manifest does not say whether the model reads its frames" in text
+            tasks = page.get_by_role("table", name="Tasks")
+            rows = tasks.get_by_role("row")
+            assert rows.count() == 5
+            last = rows.nth(4).inner_text()
+            assert "--perturb=latency_frames=1,pose_noise_xy=1.5,seed=0" in last
+            assert "sweep-1790000000-0000000003" in last
+
+            submit = page.get_by_role("button", name="Submit job array…")
+            submit.focus()
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            assert active() == "Cancel"
+            details = dialog.inner_text()
+            assert "at most 1 running at once" in details and "1.34 CPU hours" in details
+            page.keyboard.press("Tab")
+            assert active() == "Submit job array"
+            page.keyboard.press("Enter")
+            page.get_by_role("heading", name="Job array 4242").wait_for(timeout=5000)
+            (submitted,) = calls("sweep_array_submit")
+            expected = page.evaluate("() => window.__sweepCommand(true)")
+            assert submitted["args"]["command"] == expected
+
+            # Preparing the next sweep keeps the submitted array, its job id and the command
+            # that shows its tasks' states on the server.
+            page.get_by_label("Seeds", exact=True).fill("0, 1")
+            page.get_by_role("status").filter(has_text="8 cells").wait_for(timeout=5000)
+            assert page.get_by_role("heading", name="Job array 4242").is_visible()
+            assert page.get_by_role("button", name="Submit job array…").count() == 0
+            followed = page.get_by_role("region", name="Job array 4242")
+            status = (
+                "coperceive robustness status --out /data/results/sweeps/sweep-1790000000"
+                " --run-id sweep-1790000000"
+            )
+            assert followed.locator("code").inner_text() == status
+            assert "sweep-1790000000-0000000003" in followed.get_by_role("table").inner_text()
+
+            for theme in ("dark", "light"):
+                page.evaluate(f"document.documentElement.dataset.theme = {json.dumps(theme)};")
+                page.wait_for_timeout(100)
+                violations = _axe_serious_violations(page)
+                assert violations == [], f"axe serious/critical violations ({theme}): {violations}"
+        finally:
+            ctx.close()
+            browser.close()

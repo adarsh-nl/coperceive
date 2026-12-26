@@ -1,6 +1,6 @@
 # v0.2 B4: assisted cross-agent annotation
 
-Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; section 11 added on 2026-12-24 at `b874536`. B4 lands in about eight parts. This note is kept up to date by each part;
+Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; section 11 added on 2026-12-24 at `b874536`, section 12 on 2026-12-25 at `b1abe78`. B4 lands in about eight parts. This note is kept up to date by each part;
 part 1 (the data model and the geometry, no UI and no HTTP route) is described in full, the later parts as a plan.
 
 ## 1. What existed on the base
@@ -155,7 +155,7 @@ nothing in between; there the caller gives the times, for example another agent'
 | --- | --- | --- |
 | 1 (this) | format, schema, checker, undo and redo log, `apply_patch`, propagation functions, `coperceive patches check`, guide | |
 | 2a | the patch writer and the prepared-scene copy (section 11): `coperceive patches new`, `coperceive patches apply --out`, `coperceive.patches.files` | `new_patch`, `load_patch`, `apply_patch`, `PATCHES_DIR` |
-| 2b | routes: list patches, start one (through 2a's writer), append an entry, undo, redo, history, the patched frame (POST only for changes) | 2a's `patch_location` and `create_patch`; the frame document carries each box's key (`row_digest`) |
+| 2b (section 12) | routes: list patches, start one (through 2a's writer), append an entry, undo, redo, history, the patched frame (POST only for changes) | 2a's `patch_location` and `create_patch`; the frame document carries each box's key (`row_digest`) |
 | 3 | the viewer's edit mode behind a setting that is off: numeric fields, add, delete, undo and redo buttons, the history list | the operations and `frame`; `Patch.history` |
 | 4 | propagation in the UI: "copy to the other agents", "fill between keyframes" | `propagate_to_agent`, `interpolate_track`, `PatchedScene.keyframes`; it appends the results as ordinary edits, decides whether one action is one undo step (an optional grouping key) and adds the operation that unmarks a keyframe |
 | 5 | model predictions as editable suggestions | `add`; an optional provenance key |
@@ -251,3 +251,58 @@ chose), or to drop the image rows (the copy would no longer say which images bel
 **Not in 2a.** The copy is not checked against later edits of the scene: it is a snapshot. A write failure part way leaves files in
 `--out` without `COMPLETE.json` (and the claim file); the message says to delete them. Writing into a temporary folder and renaming it
 would need a folder beside `--out`, which may not be writable.
+
+## 12. Part 2b: the routes of the app's server
+
+Routes in `coperceive/app/server.py`, their models and documents in `coperceive/app/patch_views.py`; what they read and write is in
+`coperceive.patches.files` (`patch_folder`, `read_patch_file`, `list_patches`, `append_entry`, and 2a's `create_patch`), so the CLI and the
+server share one place rule, one checker and one writer.
+
+| Method | Path | |
+| --- | --- | --- |
+| GET | `/api/scenes/{scene_id}/patches` | the scene's patches, or `available: false` with the reason |
+| POST | `/api/scenes/{scene_id}/patches` | `create_patch`; 409 when the file exists |
+| GET | `.../patches/{patch_id}/history` | each raw log entry with its row's `state` and `target` (section 6), `undo_target`, `redo_target` |
+| POST | `.../patches/{patch_id}/entries`, `.../undo`, `.../redo` | `append_entry` |
+| GET | `.../patches/{patch_id}/frame?time_us=` | the frame document of `apply_patch_with_keys`' scene, with a `patch` block |
+
+**Who gives an entry its id.** The server: `e<n>`, `u<n>`, `r<n>`, with `n` the entry's place in the log counted from 1, or the next free
+number. Options were the client (two windows could pick the same id, and every client would have to know the id rule) or the server.
+Chosen: the server, under the writer's lock, so ids are unique by construction; the answer's last history row tells the client the id it
+needs for a later `added_by`.
+
+**Stale clients.** Every append carries `expected_entries`, the log length the client read. A different length is 409 and nothing is
+written. Options were last-writer-wins (two windows, or an editor and the app, would silently interleave edits made against different
+states) or this compare-and-append. Chosen because an undo appended against a log that changed meanwhile would undo someone else's edit.
+
+**One writer.** `append_entry` creates `<patch id>.json.writing` exclusively before it reads the patch, writes the new text into it,
+flushes it to disk and renames it over the patch (`os.replace`); a lock in the process makes requests of one server wait for each other
+instead of colliding. Options were an advisory lock (`fcntl` exists on Linux and macOS only, and the desktop app runs on Windows too),
+writing in place (a reader could see half a file), or a lock file separate from the temporary file (two files to clean up after a crash).
+Chosen: the temporary file is the lock, the pattern of 2a's `.COMPLETE.json.tmp`. Taking it before the read means a second process
+can never append on top of an older read. A crash leaves the file; every later change is refused with a message that names it and
+says to delete it when no other Coperceive is writing. `create_patch` takes the same file first, writes the new patch into it and links
+it to the patch's name (`os.link`, which never replaces a file), so a reader finds no patch or the whole new one and an append in that
+moment is a 409, not a refusal of a half-written file; where the file system has no hard links (FAT, some network shares) it writes a file
+created exclusively under that name while it holds the writer's file. In the process, reads of a patch file take the same lock as the
+writer, because Windows cannot replace a file that is open for reading; a replace that another program blocks is a 409 to try again.
+
+**What is written.** The new document must pass `check_patch` and the patch with the new entry must apply to the scene the server has
+open (`apply_patch`), so an entry that the checker or the apply step would refuse never reaches the file. Problems of the new entry are
+named without their `$.log[n]` place. The request models close every object, take numbers and text only as sent (a JSON string or
+`true` is never turned into a number, a whole number stays whole), and list the operations for the generated types; what they let through
+reaches the checker unchanged, and every other rule is the checker's, so the two cannot drift.
+
+**Box keys in the frame document.** Every box of `GET .../frame` gains `row_digest` (section 3). The patched frame names a box by the
+digest of its row in the unpatched scene (the `row` key keeps naming it after edits) or by `added_by`; `apply_patch_with_keys` returns
+these keys beside `apply_patch`'s result, so `PatchedScene` and its comparisons are unchanged. The patched scene is kept while the cached
+scene object and the patch's document stay the same, so playback applies a patch once. The cost of the digest is one sha256 of a short
+line per box and frame request; it is not cached (unmeasured, part of the real verification).
+
+**Where the server keeps no patches.** Only `<served folder>/annotation-patches`; the server has no `--patches` option (no setting
+change in this part). Refused with the reason: scenes read from a cluster over SSH (the local folder is a cache), an opened result bundle
+(read-only), a served folder that is itself a scene (there is no "beside"), a scene folder that is a link (`scene_path`), and every place
+`patch_location` refuses, the raw dataset behind a `raw` link included. A patch file that is a link is never read or written.
+
+**Not in 2b.** The viewer's edit mode (part 3); a pose fingerprint in `scene` (section 10, for the part that first writes patches from
+the app's UI); a `--patches` folder for the server; caching row digests per scene.

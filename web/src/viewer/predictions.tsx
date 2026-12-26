@@ -6,6 +6,7 @@ import { COOPERATIVE_VIEWS, STATUS_CHIPS, STATUS_STYLES, STATUS_WORDS, type Stat
 import { noiseLabel } from "./noiseLabel";
 import { perturbationSummary } from "./perturbationSummary";
 import { presetLabel, presetWarning } from "./presetWarning";
+import RunCapsule from "./RunCapsule";
 import { outputKey, type CooperativeCounts, type CooperativeView, type RunInfo, type RunTag } from "./predictionTypes";
 
 const COOPERATIVE_WORDS: Record<CooperativeView, string> = {
@@ -42,6 +43,8 @@ type PredictionsBlockProps = {
   score: number;
   scoreDefault: number | null;
   onScore: (value: number | null) => void;
+  /** The server's bearer token, for the run's capsule. */
+  token: string;
 };
 
 /** A 24 px line in a status style, the same dash and width ratios as the data layer. */
@@ -109,6 +112,7 @@ export default function PredictionsBlock({
   score,
   scoreDefault,
   onScore,
+  token,
 }: PredictionsBlockProps) {
   const run = runs?.find((item) => item.run_id === runId) ?? null;
   const others = (runs ?? []).filter((item) => item.run_id !== runId && item.evaluated);
@@ -286,6 +290,7 @@ export default function PredictionsBlock({
               </p>
             </>
           ) : null}
+          {run && !isDemoRun(run) ? <RunCapsule runId={run.run_id} token={token} /> : null}
         </div>
       ) : null}
     </details>

@@ -2,7 +2,7 @@
 
 An annotation patch is a JSON file of edits to the 3D boxes of one prepared scene: move, turn, resize or re-class a box, add one, delete one, or mark a keyframe. The scene and the raw dataset are never changed. Coperceive reads the scene, applies the patch in memory and works with the result.
 
-This page covers the file, the `coperceive patches new`, `check` and `apply` commands and the Python functions. Evaluation does not read patches: scores are computed against the scene's own boxes. To evaluate against corrected boxes, write a corrected copy of the scene (below) and evaluate that copy instead.
+This page covers the file, the `coperceive patches new`, `check` and `apply` commands, the routes of the app's server and the Python functions. Evaluation does not read patches: scores are computed against the scene's own boxes. To evaluate against corrected boxes, write a corrected copy of the scene (below) and evaluate that copy instead.
 
 ## Where a patch lives
 
@@ -109,6 +109,37 @@ No path, host name or account name belongs in a patch: it is kept beside a datas
 
 The log only grows. `{"id": "...", "entry": "undo"}` takes the most recent edit in effect out of effect; `{"entry": "redo"}` puts the most recently undone edit back. A new edit after an undo ends the chance to redo, and the undone edit stays in the file as history. An undo or a redo with nothing to act on makes the file invalid. Only the edits in effect are applied, in log order.
 
+## In the app's server
+
+The server that `coperceive serve` starts reads and writes the patches of the scenes it serves, through the same code as the commands: the same place beside the scenes, the same checks and the same writer. The viewer does not have an edit mode yet; these routes are what it will use. They need the server's token like every other `/api` route, and each `POST` also the `X-Coperceive-Request: 1` header. Changes are `POST` only.
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/api/scenes/{scene_id}/patches` | `{scene_id, available, reason, patches}`: each patch file of the scene, in the order of the patch ids, with `patch_id`, `entries`, `edits_in_effect` and `matches_scene` (false once the scene's boxes changed after the patch was started), or with its `problem` when it is not a usable patch of the scene. Listing creates nothing. |
+| POST | `/api/scenes/{scene_id}/patches` | `{"patch_id": "review-1"}`: `coperceive patches new` for that scene; the answer is the new patch's history. 409 when that patch exists. |
+| GET | `/api/scenes/{scene_id}/patches/{patch_id}/history` | `{scene_id, patch_id, entries, edits_in_effect, undone, undo_target, redo_target, history}`: every log entry as the file holds it (`entry`), each edit's `state` (`applied` or `undone`) and the edit each undo or redo acted on (`target`). `undo_target` is the edit an undo would take out of effect now, `redo_target` the one a redo would put back. |
+| POST | `/api/scenes/{scene_id}/patches/{patch_id}/entries` | One edit: the fields of its operation (table above, without `id` and `entry`) and `expected_entries`. Answers the history, with the new entry last. |
+| POST | `/api/scenes/{scene_id}/patches/{patch_id}/undo` | `{"expected_entries": 3}`, with an optional `note`: appends an `undo`. |
+| POST | `/api/scenes/{scene_id}/patches/{patch_id}/redo` | The same for a `redo`. |
+| GET | `/api/scenes/{scene_id}/patches/{patch_id}/frame?time_us=` | The scene's frame document at that sample with the patch applied, and a `patch` block: `patch_id`, `entries`, `edits_in_effect`, `edited`, `added`, `deleted` and the `keyframes` in effect. |
+
+An edit to append, for example:
+
+```json
+{"expected_entries": 0, "op": "set_center", "agent_id": "cav-a", "time_us": 1000000,
+ "box": {"track_id": "car-1"}, "frame": "world", "center": [-33.0, -1.5, 0.75]}
+```
+
+`expected_entries` is the number of log entries the patch had when you last read it. When the file has another number, someone changed it meanwhile: nothing is written, and the answer is 409; read the history again and repeat the change. The server gives each new entry its id: `e<n>` for an edit, `u<n>` for an undo and `r<n>` for a redo, where `n` is the entry's place in the log counted from 1 (the next free number if a hand-written entry took that id). An `add` names its box `{"added_by": "e<n>"}` in later edits.
+
+An entry is written only when the patch with it passes the same checks as `coperceive patches check --scenes` and applies to the scene; otherwise the answer is 400 with the checker's or the apply step's message, and the file is unchanged. A field that the request format does not know, a number given for a text, a text or `true` given for a number, or a time that is not a whole number is 422; numbers are written as you sent them. A scene or a patch that does not exist is 404.
+
+One writer at a time changes a patch file: it first creates `<patch id>.json.writing` beside it, exclusively, then reads and checks the patch, writes the new text into that file and renames it over the patch, so a reader finds the whole old file or the whole new one. Starting a patch takes the same file and then gives it the patch's name, so a reader finds no patch or the whole new one. A second writer that finds `.writing` stops with 409 and changes nothing. On Windows a file that another program has open cannot be replaced: the change is then a 409 too, and repeating it once the file is closed works. If a writer stopped part way (the computer turned off), that file stays and every change is refused with a message that names it: when no other Coperceive is changing the patch, delete it.
+
+**Box keys in the frame document.** Every box of `GET /api/scenes/{scene_id}/frame` carries `row_digest`, its row digest (above): the key that names it in an edit, and the only one for a box without a track id. In a patched frame each box carries `row_digest` and `added_by`: the digest of the box's row in the scene as stored, also after edits changed the box, and `null`; or, for a box an `add` created, `null` and the id of that edit.
+
+**Where the server keeps no patches.** Patches go only into `annotation-patches` beside the scenes of the served folder, with the rules of [Where a patch lives](#where-a-patch-lives); the server has no `--patches` folder. It refuses, and `GET .../patches` answers `available: false` with the reason, for scenes read from a cluster over SSH (the local folder is a cache, and a patch in it would be lost with it: on the cluster, use `coperceive patches new --patches DIR`), for an opened result bundle (read-only), and when the served folder is itself one scene folder. A scene whose folder is a link, a link in place of `annotation-patches`, of the scene's folder in it or of a patch file, and a patch folder that would lie inside a prepared scene or inside the raw dataset a scene's `raw` link leads to are refused with 400 and the reason. A patch file that is a link is never read or written: `GET .../patches` lists it with that problem, and starting a patch of that name is 409, as for any existing file.
+
 ## Propagation
 
 Two functions carry a box somewhere else. They compute boxes; they do not write them into a patch or a scene.
@@ -135,9 +166,9 @@ print(carried.reason or carried.body)  # "no pose: ..." or the box in cav-b's bo
 print([row_digest(box) for box in scene.annotations if box.track_id is None][:3])  # `row` keys
 ```
 
-`coperceive.patches.files` holds what the commands use: `patch_location(scenes, scene_id, patch_id, patches=None)` gives the path of a patch file and creates nothing, `create_patch(scenes, scene, patch_id, patches=None)` writes a new, empty patch, and `write_patched_copy(scene_folder, patch, out)` writes a corrected copy. Each raises `PatchError` with the reason and what to do.
+`coperceive.patches.files` holds what the commands and the server use: `patch_location(scenes, scene_id, patch_id, patches=None)` gives the path of a patch file and creates nothing (`patch_folder` the folder), `create_patch(scenes, scene, patch_id, patches=None)` writes a new, empty patch, `read_patch_file` and `list_patches` read them, `append_entry(scenes, scene, patch_id, entry, expected_entries=...)` appends one entry with the rules of [the app's server](#in-the-apps-server), and `write_patched_copy(scene_folder, patch, out)` writes a corrected copy. Each raises `PatchError` with the reason and what to do: `PatchConflict` when a patch exists, changed meanwhile or is being written, `PatchMissing` when there is no such patch.
 
-`patched.keyframes` lists the keyframes in effect; `interpolate_track(scene, first, second)` returns the boxes between two of them.
+`patched.keyframes` lists the keyframes in effect; `interpolate_track(scene, first, second)` returns the boxes between two of them. `apply_patch_with_keys(scene, patch)` also returns the key of each box of the result, and `next_targets(patch.history)` the edits an undo and a redo would act on.
 
 ## More detail
 

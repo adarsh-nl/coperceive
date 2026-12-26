@@ -38,7 +38,8 @@ positional arguments:
     robustness          Robustness sweeps of one model over one scene split.
     scenes              Index a folder of prepared scenes and search it with a query.
     disagreement        Report where the agents' ground truth disagrees, per scene.
-    ros2                Convert a recorded ROS 2 bag to a scene (no ROS 2 installation needed).
+    ros2                Convert a recorded ROS 2 bag to a scene (no ROS 2 installation needed), or
+                        serve the topics of a running ROS 2 system on this machine.
     cluster             Keep the cluster's copy of coperceive at the desktop app's release.
     download            Download a dataset.
     convert             Convert a raw dataset.
@@ -755,15 +756,18 @@ options:
 ## `coperceive model`
 
 ```text
-usage: coperceive model [-h] {list,inspect,check,run,train,perturb-inputs,clone,cache} ...
+usage: coperceive model [-h] {list,inspect,check,run,train,checkpoints,perturb-inputs,clone,cache}
+       ...
 
 positional arguments:
-  {list,inspect,check,run,train,perturb-inputs,clone,cache}
+  {list,inspect,check,run,train,checkpoints,perturb-inputs,clone,cache}
     list                Installed model plugins and the models each one registers.
     inspect             Print the validated manifest and interpreter.
     check               Run the conformance rules over a synthetic scene.
     run                 Run a model over scenes; write a predictions run.
-    train               Train a model through a plugin that declares training; keep its log.
+    train               Train a model through a plugin that declares training; keep its log and
+                        curves.
+    checkpoints         List a training run's checkpoints and name the best one.
     perturb-inputs      Write perturbed poses and the unchanged ground truth for an external
                         script.
     clone               Register a model codebase by https address and full commit; print its
@@ -950,9 +954,10 @@ usage: coperceive model train [-h] [--manifest MANIFEST] [--model MODEL] [--conf
        [plugin]
 
 Start the training entry of a plugin whose manifest has a train block, in the plugin's
-interpreter. The run folder <out>/<run-id> gets the training's own log (train.log) and its
-checkpoints. With --slurm the job script is written and printed instead and nothing runs; --submit
-also submits it. Resume is the same command with --resume-from.
+interpreter. The run folder <out>/<run-id> gets the training's own log (train.log), the curve file
+(curves.jsonl: one JSON object per training step and per validated epoch) and the checkpoints.
+With --slurm the job script is written and printed instead and nothing runs; --submit also submits
+it. Resume is the same command with --resume-from.
 
 positional arguments:
   plugin                Plugin name (entry point).
@@ -973,8 +978,9 @@ options:
                         the key must exist in the config and keep its kind. Repeatable.
   --option K=V
   --resume-from CHECKPOINT
-                        Continue from this checkpoint file of a run folder; the rest of the
-                        command stays the same. Pass a larger --epochs to train further.
+                        Continue from this checkpoint file ('model checkpoints' lists them); the
+                        rest of the command stays the same. Pass a larger --epochs to train
+                        further.
   --plugin-python PATH  The plugin's interpreter (full path to its python) instead of the
                         manifest's environment; checked before anything runs, passed to a Slurm
                         job as given.
@@ -1001,6 +1007,28 @@ options:
   --slurm-scratch-template SLURM_SCRATCH_TEMPLATE
                         Scratch template (required), as for 'model run' in Slurm mode, with the
                         same environment variable.
+```
+
+## `coperceive model checkpoints`
+
+```text
+usage: coperceive model checkpoints [-h] [--manifest MANIFEST] --out OUT --run-id RUN_ID [--json]
+       [plugin]
+
+The checkpoint files of the run folder <out>/<run-id> with epoch, size and time, and the best one:
+the checkpoint whose epoch has the best validation value in the run's curve file (of equal values
+the earliest). Without a validation value for any listed checkpoint none is called best, and the
+reason is printed.
+
+positional arguments:
+  plugin               Plugin name (entry point).
+
+options:
+  -h, --help  show this help message and exit
+  --manifest MANIFEST  Manifest file instead of a name.
+  --out OUT  Folder that holds training runs.
+  --run-id RUN_ID  The run id given to model train.
+  --json  One JSON document; no paths.
 ```
 
 ## `coperceive model perturb-inputs`
@@ -1637,9 +1665,11 @@ usage: coperceive robustness sweep [-h] [--manifest MANIFEST] [--model MODEL] --
 
 positional arguments:
   definition            Sweep definition: a YAML or JSON file path, or the YAML itself when it is
-                        not an existing file. Axes are perturbation fields with value lists, plus
-                        an optional agents block that sweeps one field of a named agent's faults,
-                        for example agents: {'car-2': {pose_offset_x: [0, 0.5]}}.
+                        not an existing file. Text that starts with { (after any leading white
+                        space) is always the definition itself. Axes are perturbation fields with
+                        value lists, plus an optional agents block that sweeps one field of a
+                        named agent's faults, for example agents: {'car-2': {pose_offset_x: [0,
+                        0.5]}}.
   plugin                Plugin name (entry point).
 
 options:
@@ -1847,12 +1877,15 @@ options:
 ## `coperceive ros2`
 
 ```text
-usage: coperceive ros2 [-h] {convert} ...
+usage: coperceive ros2 [-h] {convert,live} ...
 
 positional arguments:
-  {convert}
-    convert   Write one scene from the poses, point clouds and camera images of a rosbag2 SQLite
-              recording.
+  {convert,live}
+    convert       Write one scene from the poses, point clouds and camera images of a rosbag2
+                  SQLite recording.
+    live          Subscribe to the topics of a running ROS 2 system with your own ROS 2 Python
+                  client (rclpy) and serve what they carry, converted as ros2 convert converts it,
+                  on 127.0.0.1 only. Stops with Ctrl-C.
 
 options:
   -h, --help  show this help message and exit
@@ -1877,6 +1910,28 @@ options:
                    first message (the recording's receive time). Default: from the first message.
   --end SECONDS  Read only messages received less than this many seconds after the recording's
                    first message. Default: to the last message.
+```
+
+## `coperceive ros2 live`
+
+```text
+usage: coperceive ros2 live [-h] --config CONFIG --root ROOT [--port PORT] [--port-file PATH]
+       [--token-file PATH]
+
+options:
+  -h, --help  show this help message and exit
+  --config CONFIG  Topic configuration (YAML), the same file as for ros2 convert. See
+                     docs/guides/ros2-recordings.md.
+  --root ROOT  The folder of scenes the server also serves, as coperceive serve --root. It
+                     may hold no scene yet.
+  --port PORT  The port on 127.0.0.1 to serve on (default 8731; 0: a free port the system
+                     picks, reported with --port-file).
+  --port-file PATH  Write the port the server listens on to this file, as the one line port=<n>,
+                     as coperceive serve --port-file does. The folder must exist.
+  --token-file PATH  A file holding the bearer token every /api request must then carry: a regular
+                     file you own, mode 0600 or 0400. COPERCEIVE_TOKEN is read when this is not
+                     given. Without a token only requests to 127.0.0.1, localhost or [::1] on the
+                     server's port are answered.
 ```
 
 ## `coperceive cluster`

@@ -29,6 +29,7 @@ import type {
   SubmissionPreview,
   SubmitOptions,
 } from "./runPlan";
+import type { ExperimentInput, ExperimentPlan } from "./experimentBuilder";
 import { apiBase, authHeaders, errorDetail } from "../api/client";
 import type { components } from "../api/schema";
 import { formatViewLocation } from "../viewer/viewLocation";
@@ -73,6 +74,8 @@ export interface AppPersistentState {
   reopen_last_session?: boolean;
   /** A native notification when a watched cluster job ends (default off). */
   notify_job_finished?: boolean;
+  /** Settings → General → "Experiment builder (preview)" (default off; main window only). */
+  experiment_builder?: boolean;
   /** User's loop toggle choice. */
   last_loop?: boolean;
   /** Dataset view "Group scenes": "none" (default), "state" or "day". */
@@ -370,6 +373,22 @@ export async function buildRunPlan(
     return await invoke<RunPlan>("build_run_plan", { profileId, request });
   }
   throw new Error("Building a run plan is only available in the desktop app.");
+}
+
+/**
+ * The experiment builder's experiment as the plan request New evaluation sends (the
+ * cluster's model list and presets are read over SSH; nothing is planned, saved or
+ * submitted). The desktop shell refuses while the experiment builder setting is off.
+ */
+export async function experimentPlanRequest(
+  profileId: string,
+  input: ExperimentInput,
+): Promise<ExperimentPlan> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<ExperimentPlan>("experiment_plan_request", { profileId, input });
+  }
+  throw new Error("Planning an experiment is only available in the desktop app.");
 }
 
 /** Saves a checked plan under the profile's results_root. Nothing is submitted. */

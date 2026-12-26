@@ -4,6 +4,7 @@ import { useFocusTrap } from "./components/useFocusTrap";
 import { CarlaMapsSettings } from "./CarlaMapsSettings";
 import { ClusterDatasetSettings } from "./ClusterDatasetSettings";
 import { JobNotificationSetting } from "./JobNotificationSetting";
+import { ExperimentBuilderSetting } from "./ExperimentBuilderSetting";
 import { ModelRunSettings } from "./ModelRunSettings";
 import {
   getPersistentState,
@@ -256,6 +257,8 @@ export function DesktopPreferences() {
         />
         {/* Notifications are sent from the main window; the viewer window may not. */}
         {isViewerWindow() ? null : <JobNotificationSetting resetCount={generalResets} />}
+        {/* The experiment builder is turned on from the main window only. */}
+        {isViewerWindow() ? null : <ExperimentBuilderSetting resetCount={generalResets} />}
         {storageRoot && (
           <div
             style={{

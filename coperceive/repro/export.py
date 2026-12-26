@@ -173,7 +173,7 @@ def export_card(request: ExportRequest) -> dict[str, object]:
     card: dict[str, object] = {
         "schema": SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
-        "id": _card_id(run_id, created, predictions_sha),
+        "id": version_1_card_id(run_id, created, predictions_sha),
         "created_utc": created,
         "coperceive": {"version": version, "git_commit": git_commit},
         "dataset": dataset,
@@ -939,7 +939,9 @@ def repo_commit(root: Path) -> str | None:
     return None
 
 
-def _card_id(run_id: str, created: str, predictions: str | None) -> str:
+def version_1_card_id(run_id: str, created: str, predictions: str | None) -> str:
+    """The id of a version 1 card: a hash of the run id, ``created_utc`` and
+    ``predictions_sha256``, so a reader can tell whether a card is the card of a run."""
     material = f"{run_id}\n{created}\n{predictions or ''}".encode()
     return "card-" + hashlib.sha256(material).hexdigest()[:12]
 

@@ -18,6 +18,8 @@ from __future__ import annotations
 import base64
 import contextlib
 import csv
+import getpass
+import hashlib
 import io
 import json
 import os
@@ -43,6 +45,11 @@ from coperceive.dataset_stats.compute import dataset_stats
 from coperceive.dataset_stats.report import render_html
 from coperceive.dataset_stats.spec import SIDECAR, dump_stats, write_text
 from coperceive.diagnostics import shared_objects
+from coperceive.evaluation.box_comparison import (
+    DIFFERENCES,
+    build_box_comparison,
+    render_box_comparison,
+)
 from coperceive.evaluation.config import DEFAULT_CONFIG
 from coperceive.evaluation.evaluate import evaluate_run
 from coperceive.evaluation.predictions import write_run
@@ -63,6 +70,8 @@ from coperceive.model import (
     Sensor,
     StampedPose,
 )
+from coperceive.repro.capsule import card_id, experiment_id
+from coperceive.repro.export import card_text
 from coperceive.se3 import SE3
 from coperceive.store import write_scene
 
@@ -75,6 +84,7 @@ from tests.dataset_stats_fixture import agreeing_scene, known_scene, write_root
 from tests.disagreement_fixture import disagreement_scene
 from tests.eval_fixture import synthetic_predictions
 from tests.test_hdmap import _straight  # pyright: ignore[reportPrivateUsage]
+from tests.test_repro_capsule import capsule as synthetic_capsule
 from tests.test_scene_query_llm import FakeModel, chat
 
 REQUIRED = os.environ.get("COPERCEIVE_E2E_REQUIRED", "") not in {"", "0"}
@@ -88,7 +98,7 @@ def _unavailable(reason: str) -> NoReturn:
 
 
 try:
-    from playwright.sync_api import Browser, Page, Playwright, Route, sync_playwright
+    from playwright.sync_api import Browser, Locator, Page, Playwright, Route, sync_playwright
     from playwright.sync_api import Error as PlaywrightError
 except ImportError:  # pragma: no cover - the dev extra installs it
     if REQUIRED:
@@ -4381,6 +4391,7 @@ class _ContributionViewer:
     url: str
     document: dict[str, Any]
     csv: bytes
+    scenes: Path
 
 
 @pytest.fixture(scope="module")
@@ -4403,7 +4414,7 @@ def contribution_viewer(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_C
     assert server.started, "uvicorn did not start"
     loaded = cast(dict[str, Any], json.loads(document.read_text(encoding="utf-8")))
     csv_bytes = (base / "contribution.csv").read_bytes()
-    yield _ContributionViewer(f"http://127.0.0.1:{port}", loaded, csv_bytes)
+    yield _ContributionViewer(f"http://127.0.0.1:{port}", loaded, csv_bytes, base / "scenes")
     server.should_exit = True
     thread.join(timeout=10)
 
@@ -4541,6 +4552,168 @@ def test_agent_contribution_follows_the_agent_and_the_sample_and_names_a_run_wit
     contributing.wait_for(lambda: "has no contribution document" in note.inner_text(), "the note")
     assert f"--json PREDICTIONS/{CONTRIBUTION_RUNS['rsu']}/contribution.json" in note.inner_text()
     assert _contribution_marks(contributing) == []
+
+
+def _box_document(viewer: _ContributionViewer, a: str, b: str) -> dict[str, Any]:
+    """The route's body for runs ``a`` and ``b``, built here from the same files."""
+    built = build_box_comparison(viewer.scenes / "predictions", SCENE_CONTRIBUTION, a, b)
+    return cast(dict[str, Any], json.loads(render_box_comparison(built)))
+
+
+def _cells(row: Locator) -> list[object]:
+    """The data-value of each cell of a table row: a number, None when undefined, or text."""
+    cells = row.locator("td")
+    out: list[object] = []
+    for i in range(cells.count()):
+        value = cells.nth(i).get_attribute("data-value") or ""
+        out.append(None if value == "" else value if value == "no objects" else float(value))
+    return out
+
+
+def _drawn(session: _Session) -> dict[str, int]:
+    """Boxes drawn by the prediction layer, as "<run tag> <status>": count."""
+    return cast(
+        dict[str, int],
+        session.page.evaluate(
+            """() => {
+                const out = {};
+                for (const layer of window.__COPERCEIVE_STAGE__.predictions.children) {
+                    for (const line of layer.children) {
+                        const key = `${line.userData.runTag} ${line.userData.chip}`;
+                        out[key] = (out[key] ?? 0) + line.geometry.attributes.position.count / 24;
+                    }
+                }
+                return out;
+            }"""
+        ),
+    )
+
+
+def _pane(session: _Session, tag: str) -> list[list[str]]:
+    """[kind, row, status, difference, letter] of each box in one pane of the split view."""
+    boxes = session.page.locator(f"figure.comparison-pane[data-run={tag}] svg g")
+    return [
+        [
+            boxes.nth(i).get_attribute("data-kind") or "",
+            boxes.nth(i).get_attribute("data-row") or "",
+            boxes.nth(i).get_attribute("data-status") or "",
+            boxes.nth(i).get_attribute("data-difference") or "",
+            boxes.nth(i).locator("text").text_content() or "",
+        ]
+        for i in range(boxes.count())
+    ]
+
+
+def _bin_cells(line: dict[str, Any], key: str) -> list[object]:
+    runs = line["runs"]
+    ap = [
+        "no objects" if runs[side]["n_objects"] == 0 else runs[side]["ap"][key]["mean"]
+        for side in ("a", "b")
+    ]
+    delta = line["delta_b_minus_a"][key]["mean"]
+    classes = [line["differences"][kind] for kind in DIFFERENCES[:4]]
+    return [runs["a"]["n_objects"], runs["b"]["n_objects"], *ap, delta, *classes]
+
+
+def test_model_comparison_tables_equal_the_document_and_its_filter_and_split_view_draw_a_class(
+    contributing: _Session, contribution_viewer: _ContributionViewer
+) -> None:
+    """Off until asked, and until run B is chosen it says to choose one. Then the class
+    counts, each run's totals and the range and occlusion tables hold the document's
+    numbers, with "no objects" for an empty bin; the legend gives each status a line and a
+    letter. Choosing "Only A found" draws only those boxes in the 3D view and in both panes
+    of the split view, each with its status letter; "Draw every box" and turning the block
+    off draw everything again, and the block comes back on with no class chosen. The
+    document is read once for the pair while the block stays on."""
+    page = contributing.page
+    other = CONTRIBUTION_RUNS["car-b"]
+    document = _box_document(contribution_viewer, CONTRIBUTION_CLEAN, other)
+    [output] = document["outputs"]
+    assert (output["agent_id"], output["source"]) == ("ego", "fused")
+    frame = next(item for item in output["frames"] if item["time_us"] == 0)
+
+    toggle = page.get_by_role("switch", name="Show model comparison")
+    assert toggle.get_attribute("aria-checked") == "false"
+    toggle.focus()
+    page.keyboard.press("Enter")
+    note = page.locator(".comparison [role=status]")
+    contributing.wait_for(lambda: "Choose run B" in note.inner_text(), "the run B note")
+    contributing.wait_for(lambda: _drawn(contributing) != {}, "the prediction wires")
+    page.locator("#prediction-compare").click()
+    page.get_by_role("option", name=f"B: {other}", exact=True).click()
+    contributing.wait_for(
+        lambda: any(name.startswith("B ") for name in _drawn(contributing)), "run B's wires"
+    )
+    everything = _drawn(contributing)
+
+    classes = page.locator("table.comparison-classes tbody tr")
+    contributing.wait_for(lambda: classes.count() == len(DIFFERENCES), "the class table")
+    assert f"Run A {CONTRIBUTION_CLEAN} against run B {other}" in note.inner_text()
+    for index, kind in enumerate(DIFFERENCES):
+        row = classes.nth(index)
+        assert row.get_attribute("data-difference") == kind
+        wanted = [frame["counts"]["differences"][kind], output["totals"]["differences"][kind]]
+        assert _cells(row) == wanted, kind
+    runs = page.locator("table.comparison-runs tbody tr")
+    for index, side in enumerate(("a", "b")):
+        totals = output["totals"][side]
+        wanted = [totals[key] for key in ("tp", "fp", "miss", "ignored_gt")]
+        assert _cells(runs.nth(index)) == wanted, side
+    key = next(
+        name
+        for name in output["breakdowns"]["distance"][0]["runs"]["a"]["ap"]
+        if float(name) == document["runs"]["a"]["display_threshold"]
+    )
+    for kind in ("distance", "occlusion"):
+        rows = page.locator(f"table.comparison-{kind} tbody tr")
+        lines = output["breakdowns"][kind]
+        assert [rows.nth(i).get_attribute("data-bin") for i in range(rows.count())] == [
+            line["bin"] for line in lines
+        ]
+        assert [_cells(rows.nth(i)) for i in range(rows.count())] == [
+            _bin_cells(line, key) for line in lines
+        ]
+    empty = page.locator("table.comparison-occlusion td[data-value='no objects']")
+    assert empty.count() > 0  # the fixture's boxes carry no visibility: only unknown has some
+    legend = page.locator("ul[aria-label='Comparison status legend'] > li")
+    assert "T TP solid line" in (legend.nth(0).text_content() or "")
+    assert "M Miss short dashes" in (legend.nth(2).text_content() or "")
+    assert legend.nth(0).locator("svg.line-sample").count() == 2
+
+    # Only A found: A's true positives on those boxes and B's misses of them, nothing else.
+    only_a = {box["row"] for box in frame["ground_truth"] if box["difference"] == "only_a"}
+    found = [item["row"] for item in frame["predictions"]["a"] if item["gt_row"] in only_a]
+    assert only_a and found, "the fixture has a box only run A finds"
+    page.get_by_role("button", name="Only A found", exact=True).click()
+    wanted = {"A tp": len(found), "B miss": len(only_a)}
+    contributing.wait_for(lambda: _drawn(contributing) == wanted, "only those boxes")
+    page.get_by_role("switch", name="Show run A and run B side by side").click()
+    pane = page.locator("figure.comparison-pane[data-run=B] svg g")
+    contributing.wait_for(lambda: pane.count() == len(only_a), "the split view")
+    assert _pane(contributing, "A") == [
+        ["prediction", str(row), "tp", "only_a", "T"] for row in found
+    ]
+    assert _pane(contributing, "B") == [
+        ["gt", str(row), "miss", "only_a", "M"] for row in sorted(only_a)
+    ]
+    page.get_by_role("button", name="Draw every box").click()
+    contributing.wait_for(lambda: _drawn(contributing) == everything, "every box again")
+    page.get_by_role("button", name="Only A found", exact=True).click()
+    contributing.wait_for(lambda: _drawn(contributing) == wanted, "the filter again")
+    toggle.click()
+    contributing.wait_for(lambda: _drawn(contributing) == everything, "every box when off")
+    asked = [url for url in contributing.requests if "/box-comparison" in url]
+    assert asked == [
+        f"/api/scenes/{SCENE_CONTRIBUTION}/predictions/{CONTRIBUTION_CLEAN}/box-comparison"
+        f"?compare={other}"
+    ], asked
+    # Turning the block off cleared the choice: on again, no class is chosen.
+    toggle.click()
+    contributing.wait_for(lambda: classes.count() == len(DIFFERENCES), "the class table again")
+    pressed = page.locator("table.comparison-classes button[aria-pressed=true]")
+    assert pressed.count() == 0
+    assert _drawn(contributing) == everything
+    toggle.click()
 
 
 @pytest.fixture
@@ -5488,3 +5661,239 @@ def test_a_place_names_its_viewpoint_colouring_and_camera_and_a_link_carries_the
         assert session.errors == [], session.errors
     finally:
         context.close()
+
+
+CAPSULE_RUN = "synthetic"  # the evaluated run of the usual roots
+PLAIN_RUN = "plain-run"  # the same boxes, no capsule, not made by coperceive model run
+NO_SPEC_RUN = "no-spec-run"  # the same boxes, no capsule, a model run without a job spec
+EDITED_RUN = "edited-run"  # a capsule changed after it was written
+
+
+def _run_capsule(run_id: str) -> dict[str, Any]:
+    """The synthetic capsule of ``tests/test_repro_capsule.py`` as the capsule of ``run_id``."""
+    document = synthetic_capsule()
+    document["run"]["run_id"] = run_id
+    document["job"]["run_id"] = run_id
+    document["experiment"]["id"] = experiment_id(document["experiment"])
+    document["id"] = card_id(document)
+    return document
+
+
+def _pinned_home() -> Path:
+    return Path("/home/zz9999")
+
+
+@dataclass(frozen=True)
+class _CapsuleViewer:
+    url: str
+    capsule: dict[str, Any]
+    sha256: str
+
+
+@pytest.fixture
+def capsule_viewer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_CapsuleViewer]:
+    """The usual roots, with a capsule beside the evaluated run, two more runs of the same
+    boxes without one (one without provenance, one with provenance but no job spec) and a
+    fourth whose capsule was edited. The card check's leak scan reads this machine's
+    account and host names, so they are pinned. Its own server."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    monkeypatch.setattr(getpass, "getuser", lambda: "zz9999")
+    monkeypatch.setattr(socket, "gethostname", lambda: "node042.cluster.example")
+    monkeypatch.setattr(socket, "getfqdn", lambda: "node042.cluster.example")
+    monkeypatch.setattr(Path, "home", staticmethod(_pinned_home))
+    monkeypatch.setenv("USER", "zz9999")
+    monkeypatch.setenv("LOGNAME", "zz9999")
+    scenes, maps, predictions = _write_roots(tmp_path)
+    meta, boxes = synthetic_predictions(_full_scene())
+    rows = tuple(replace(b, scene_id=SCENE_FULL) for b in boxes)
+    provenance = {"plugin": "synthetic-plugin", "model": "fusion-a"}
+    for run_id in (PLAIN_RUN, NO_SPEC_RUN, EDITED_RUN):
+        made = provenance if run_id == NO_SPEC_RUN else None
+        write_run(predictions, run_id, replace(meta, run_id=run_id, provenance=made), rows)
+        report = evaluate_run(
+            scenes, predictions, run_id, DEFAULT_CONFIG, created_utc="2026-10-17T00:00:00Z"
+        )
+        assert report.evaluated == (SCENE_FULL,), report
+    document = _run_capsule(CAPSULE_RUN)
+    text = card_text(document)
+    (predictions / CAPSULE_RUN / "capsule.json").write_text(text, encoding="utf-8")
+    edited = _run_capsule(EDITED_RUN)
+    edited["run"]["counts"]["frames_run"] += 1
+    (predictions / EDITED_RUN / "capsule.json").write_text(card_text(edited), encoding="utf-8")
+    app = create_app(root=scenes, token=None, maps=maps, predictions=predictions, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-capsule-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    yield _CapsuleViewer(f"http://127.0.0.1:{port}", document, digest)
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def _capsule_axe_in_both_themes(page: Page, shown: str) -> None:
+    """The accessibility checks on the Capsule fold, in the light and the dark theme."""
+    for theme in ("light", "dark"):
+        page.emulate_media(color_scheme=theme)
+        page.wait_for_function(f"document.documentElement.dataset.theme === '{theme}'")
+        serious = _serious_axe(page, "details.pred-capsule")
+        assert serious == [], (shown, theme, serious)
+    page.emulate_media(color_scheme="light")
+
+
+def _choose_run(page: Page, session: _Session, run_id: str) -> None:
+    run = page.locator("#prediction-run")
+    run.click()
+    page.get_by_role("option", name=run_id, exact=True).click()
+    session.wait_for(lambda: run.inner_text().strip() == run_id, f"the run {run_id}")
+
+
+def test_the_predictions_panel_shows_the_runs_capsule_and_says_when_there_is_none(
+    browser: Browser, capsule_viewer: _CapsuleViewer
+) -> None:
+    """Capsule is closed and asks nothing until it is opened from the keyboard. It then
+    shows the run's capsule.json in plain language: the model, the job, the pooled scores
+    and the file's sha256 are the file's. A run without a capsule shows the command the
+    exporter accepts for that run and no alert: a version 1 card for a run not made by
+    coperceive model run, --allow-no-job-spec for a model run without a job spec. A capsule
+    edited after it was written is an alert that says why. Each of the three passes the
+    accessibility checks in both themes."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, capsule_viewer.url)
+    try:
+        session.open()
+        run = page.locator("#prediction-run")
+        session.wait_for(lambda: run.count() == 1, "the run menu")
+        _choose_run(page, session, CAPSULE_RUN)
+        fold = page.locator("details.pred-capsule")
+        session.wait_for(lambda: fold.count() == 1, "the Capsule fold")
+        assert fold.get_attribute("open") is None
+        assert not [url for url in session.requests if url.endswith("/capsule")]
+
+        fold.locator("summary").focus()
+        page.keyboard.press("Enter")
+        headings = fold.locator("h4")
+        session.wait_for(lambda: headings.count() >= 5, "the capsule's sections")
+        assert [headings.nth(i).inner_text() for i in range(5)] == [
+            "What ran",
+            "On what data",
+            "Which code",
+            "Fingerprints",
+            "Results",
+        ]
+        text = fold.inner_text()
+        capsule = capsule_viewer.capsule
+        model = capsule["experiment"]["model"]
+        assert (
+            f"Model {model['key']} of the {model['plugin']} plugin, "
+            f"version {model['plugin_version']}." in text
+        ), text
+        job = capsule["run"]["scheduler"]["job_id"]
+        assert f"Slurm job {job} on {capsule['run']['hardware']['gpu']}." in text, text
+        pooled = next(
+            row
+            for row in capsule["results"]["summary"]["rows"]
+            if row["agent_id"] is None and row["source"] is None
+        )
+        scores = ", ".join(
+            f"{score['map_all']:.3f} at BEV IoU {score['threshold']}" for score in pooled["scores"]
+        )
+        assert f"Mean AP over all classes and outputs: {scores}." in text, text
+        assert f"sha256 {capsule_viewer.sha256[:12]}" in text, text
+        assert "It records the planned job" in text, text
+        assert "are not compared with the run's current scores" in text, text
+        assert fold.locator("[role=alert]").count() == 0
+        _capsule_axe_in_both_themes(page, "a capsule")
+        asked = [url for url in session.requests if url.endswith("/capsule")]
+        assert asked == [f"/api/predictions/{CAPSULE_RUN}/capsule"], asked
+
+        _choose_run(page, session, PLAIN_RUN)
+        command = fold.locator("pre code")
+        session.wait_for(lambda: command.count() == 1, "the command for a run without one")
+        assert command.inner_text() == (
+            f"coperceive repro export {PLAIN_RUN} --root SCENES --predictions "
+            f"PREDICTIONS --out PREDICTIONS/{PLAIN_RUN}/capsule.json"
+        )
+        said = fold.inner_text()
+        assert "This run has no capsule, and it cannot have one" in said, said
+        assert "A version 1 repro card describes it instead." in said, said
+        assert fold.locator("[role=alert]").count() == 0
+        assert fold.locator("h4").count() == 0
+        _capsule_axe_in_both_themes(page, "the command for a run not made by model run")
+
+        _choose_run(page, session, NO_SPEC_RUN)
+        session.wait_for(
+            lambda: command.count() == 1 and NO_SPEC_RUN in command.inner_text(),
+            "the command for a model run without a job spec",
+        )
+        assert command.inner_text() == (
+            f"coperceive repro export {NO_SPEC_RUN} --capsule --root SCENES --predictions "
+            f"PREDICTIONS --allow-no-job-spec --out PREDICTIONS/{NO_SPEC_RUN}/capsule.json"
+        )
+        said = fold.inner_text()
+        assert "no job spec where planning writes one" in said, said
+        assert fold.locator("[role=alert]").count() == 0
+
+        _choose_run(page, session, EDITED_RUN)
+        alert = fold.locator("[role=alert]")
+        session.wait_for(lambda: alert.count() == 1, "the refusal of an edited capsule")
+        said = alert.inner_text()
+        assert said.startswith("The capsule cannot be shown. capsule.json in the run folder"), said
+        assert "the file was changed after it was written" in said, said
+        assert fold.locator("h4").count() == 0
+        _capsule_axe_in_both_themes(page, "the refusal of an edited capsule")
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_the_capsule_of_a_run_left_is_never_shown_when_its_answer_comes_late(
+    browser: Browser, capsule_viewer: _CapsuleViewer
+) -> None:
+    """The fold is open on one run while the server still answers for it, and another run
+    is chosen. The panel shows the second run's capsule only: the first answer, a refusal,
+    is dropped when it arrives. Asked again later, the first run's refusal is shown."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, capsule_viewer.url)
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:
+        held.append(route)
+
+    try:
+        page.route(f"**/api/predictions/{EDITED_RUN}/capsule", hold)
+        session.open()
+        session.wait_for(lambda: page.locator("#prediction-run").count() == 1, "the run menu")
+        _choose_run(page, session, EDITED_RUN)
+        fold = page.locator("details.pred-capsule")
+        session.wait_for(lambda: fold.count() == 1, "the Capsule fold")
+        fold.locator("summary").click()
+        session.wait_for(lambda: len(held) == 1, "the first run's capsule to be asked for")
+        assert fold.locator("[role=status]").inner_text() == "Reading the run's capsule…"
+
+        _choose_run(page, session, CAPSULE_RUN)
+        headings = fold.locator("h4")
+        session.wait_for(lambda: headings.count() >= 5, "the second run's capsule")
+        try:
+            held[0].continue_()  # the answer for the run left behind, if it is still wanted
+        except PlaywrightError:
+            pass  # the page let that request go when the run changed
+        page.wait_for_timeout(500)
+        assert fold.locator("[role=alert]").count() == 0
+        assert headings.count() >= 5
+        assert f"sha256 {capsule_viewer.sha256[:12]}" in fold.inner_text()
+
+        page.unroute(f"**/api/predictions/{EDITED_RUN}/capsule")
+        _choose_run(page, session, EDITED_RUN)
+        alert = fold.locator("[role=alert]")
+        session.wait_for(lambda: alert.count() == 1, "the first run's refusal, asked again")
+        assert "the file was changed after it was written" in alert.inner_text()
+        assert session.errors == [], session.errors
+    finally:
+        page.close()

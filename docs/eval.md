@@ -232,7 +232,7 @@ Nothing is matched again and the scene is not opened, so no point data is read. 
 
 The rules for setting two runs side by side are those of `eval compare`. Different threshold lists and different protocols are refused with the same sentences. A scene one of the runs has not evaluated is refused with the `eval run` command to use. Each of these stops the command before the table is printed and before any file is written. Any other config difference is written into `notes` as the `note:` line `eval compare` prints. When the two evaluations do not record the same evaluation preset, `notes` also holds the `warning:` line `eval compare` prints for them, which names both. A run that stopped early has the `<run>: partial: N of M scenes` line of `eval compare` there too, first. Read the numbers with those lines.
 
-The local server returns the same document from `GET /api/scenes/{scene_id}/predictions/{run_id}/box-comparison?compare=<run>`, with `run_id` as `a`. There the two rules are applied to the two evaluations of the scene. The viewer does not show it yet.
+The local server returns the same document from `GET /api/scenes/{scene_id}/predictions/{run_id}/box-comparison?compare=<run>`, with `run_id` as `a`. There the two rules are applied to the two evaluations of the scene. The server keeps the last few documents it built and serves one again while every file it was built from is unchanged (each run's `run.json`, the scene's `metrics.json`, `outcomes.json` and `matches.parquet`, and which of the run's scenes are evaluated); evaluating a run again builds it anew. The viewer shows it in its [model comparison](viewer.md#model-comparison) block: the class counts, a filter that draws one class of boxes, the range and occlusion tables and the two runs side by side.
 
 `coperceive eval failures <run_id> --root <scenes> [--top N] [--json [PATH]] [--weights FILE] [--latency-run RUN] [--from-scores] [--group-by CAUSES] [--list NAME] [--against RUN] [--distance-bins EDGES] [--visibility-bins EDGES] [--pose-bins EDGES] [--timing-bins EDGES]` ranks frames; the flags from `--group-by` on are described under [Failure groups and lists](#failure-groups-and-lists). A frame is one output at one scene time. Its badness is the sum, over operating-point false negatives and false positives, of `class_weight(category) * distance_weight(distance_m)`. Vulnerable classes (pedestrian, cyclist, bicycle, motorcycle, rider) weigh 2 by default and every other class weighs 1. Distance weighs 2 under 20 m, 1 from 20 m up to 50 m, 0.5 at 50 m and beyond, and 1 when the distance is unknown. Ignored boxes and predictions under the score threshold add nothing. The worst frame is rank 1. Equal badness is broken by scene, time, agent and source, so the order does not move between runs.
 
@@ -330,6 +330,23 @@ coperceive repro export plan-1790000000-aabbccddeeff --capsule --allow-no-job-sp
 In Run history, and in Job watch once a job has finished, **Show capsule** shows the run's capsule in plain language: what ran, on what data, which code, the fingerprints, the scores, whether it can run again, and every field it does not record. **Save capsule** writes the exporter's text unchanged, so the file is the one the command writes and its ids still match.
 
 The app does not build the capsule itself. For a built-in model run it runs the cluster's own `coperceive repro export --capsule --allow-no-job-spec ... --stdout` over SSH, with the profile's coperceive command, on the run's own folder, scenes and checkpoint. The exact command is shown first in a confirmation dialog, with the focus on Cancel, and nothing runs until you choose **Build capsule**. The command reads the run's files, hashes the checkpoint, prints the capsule and writes nothing on the server. It may take up to two minutes; for a very large checkpoint, run the same command in a short batch job with `--out` instead. The cluster's coperceive must be 0.2.0 or later. A custom pipeline's run writes no `run.json`, so it gets its version 1 card, built on your computer as before (no command runs on the cluster), and **Save repro card**.
+
+### Capsule in the viewer
+
+The viewer's Predictions block has a **Capsule** fold that shows the capsule of the run on screen, in the same words as **Show capsule**. It reads `capsule.json` in the run's folder, so write the capsule there:
+
+```bash
+coperceive repro export det-v1 --capsule --root /path/scenes \
+    --predictions /path/scenes/predictions --out /path/scenes/predictions/det-v1/capsule.json
+```
+
+The command depends on the run, as the exporter's rules do, and the fold shows the one that works for the run on screen, with its run id:
+
+- **A model run with its job spec** (`coperceive model run --slurm` wrote it under the predictions root's `.slurm` folder): the command above.
+- **A model run without a job spec** (it ran on this computer, or it was submitted from the desktop app): add `--allow-no-job-spec`. The capsule then describes the run but holds no job. If the job spec lies elsewhere, pass `--job-spec FILE` instead.
+- **A run not made by `coperceive model run`** (its `run.json` has no provenance, for example imported predictions): it cannot have a capsule, and `--capsule` is refused. Leave `--capsule` out to write its version 1 repro card to the same file; the fold shows that card.
+
+For the run of an opened [result bundle](guides/bundles.md) it reads the bundle's `repro/card.json`. The file is checked as `repro check FILE` checks it, without `--predictions`: a link, a file over 4 MiB, a repro card of a version other than 1 and 2, a file that fails the check, and the capsule or version 1 card of another run are refused with the reason. The scores shown are the file's own; the viewer does not compare them with the run's current scores, so after you score a run again, run `coperceive repro check FILE --predictions PREDICTIONS --run-id RUN` to compare them, or export the capsule again. See [Capsule](viewer.md#capsule) in the viewer's page.
 
 ### Run a capsule's job again
 
