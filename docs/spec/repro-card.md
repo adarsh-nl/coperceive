@@ -130,6 +130,7 @@ A version 1 `id` identifies one export; a version 2 `id` identifies the content.
 | `eval` | `preset` (`{id, sha256}` or `null`), `protocol` (`default`, `legacy` or `null`) and the `config_sha256` the scoring recorded. |
 | `fault` | The perturbation spec as the run recorded it, or `null`. |
 | `seeds` | `fault`: the seed of the fault spec, or `null`. `model`: one line that states the plugin's own seeding rule. It is a fact about the plugin version, not a value a user sets. |
+| `train` | Only in an experiment that trains a model (`coperceive experiment train`); left out of one that evaluates, so an experiment written without it keeps its JSON and its id. `epochs` (all epochs, finished ones included, at least 1, or `null` for the training config's own number), `seed` (0 to 4294967295, or `null`) and `resume` (`true` when the training continues from the checkpoint the `checkpoint` block names). A training's `config.overrides` are its `--override` values and `config.base_sha256` the hash of its training config. |
 
 ### `run`
 
@@ -145,6 +146,7 @@ A version 1 `id` identifies one export; a version 2 `id` identifies the content.
 | `outputs.boxes` | One `{scene_id, sha256, rows}` per scene: the sha256 of that scene's `boxes.parquet` and its row count. `null` when the files were not hashed. |
 | `eval_noise`, `trained_with_noise` | What the plugin reported (see [Model plugin](model-plugin.md)). `trained_with_noise` is a list of `{name, value}` rows. A plugin that reported nothing leaves the field `null` and listed in `unknown`. A plugin that reported that the checkpoint states nothing leaves `trained_with_noise` `null` and not listed. |
 | `loaded_model` | The model the plugin says it loaded from the checkpoint (`provenance.loaded_model`; for an OpenCOOD checkpoint, the model its config names), or `null` when the plugin did not say; `repro export --capsule` then lists it in `unknown`, as it does for the two fields above. A model key is only a label, so this is where a run under the wrong key shows. |
+| `training` | Only in the record of a training run (`coperceive experiment fetch` of a training); left out otherwise. `metric` and `better` are the plugin's validation rule; `checkpoints` lists each checkpoint file of the run folder by epoch, `{epoch, file_name, size_bytes, validation}`, where `epoch` is the number in the file name as the plugin writes it (0 included), with the validation value the curve file holds for that epoch or `null`; `best` is the checkpoint the plugin's rule chooses, or `null` when none can be; `files` are the run folder's files the plugin packages with a checkpoint, `{file_name, sha256}`; `curve` is the curve file's `sha256` with its `train_points` and `validation_points`, or `null` without a curve file. The status of such a record is `complete` for a completed job that wrote at least one checkpoint, `partial` for a job that ended otherwise after writing one, and `failed` for a training that wrote none, however its job ended. In such a record `counts`, `timings`, `outputs.boxes`, `hardware.gpu`, `code` and the noise fields are `null`: a training does not record them. |
 
 ### `job` and its bindings
 
@@ -250,6 +252,8 @@ The schema checks one field at a time. `coperceive repro check` and opening a bu
 - When `experiment.split.scene_ids` is present, `scene_count` is its length and `scene_ids_sha256` is its hash.
 - `metrics.by_scene` is left out only when `results.summary` is present.
 - `experiment.id` and `id` are the ids their content gives.
+- An experiment with a `train` block has `eval` all `null`, and `fault` and `seeds.fault` `null`: a training scores nothing and injects no fault. Its `train.resume` is `true` exactly when `checkpoint.file_name` names a checkpoint.
+- `run.training.best`, when set, is one of `run.training.checkpoints`, and no epoch is listed twice.
 
 A message of this check tells the user to export the capsule again, with `coperceive repro export --capsule` from the run folder.
 

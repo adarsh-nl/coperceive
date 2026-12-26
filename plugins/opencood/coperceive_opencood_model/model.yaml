@@ -377,6 +377,11 @@ train:
       validation_metric: loss
       better: lower
       epoch_base: 0
+    # `model package`: an archive model run reads holds the run's config.yaml and one
+    # checkpoint. The checkpoints of the one cluster run were zip archives (torch's format).
+    package:
+      files: [config.yaml]
+      checkpoint_format: zip
 notes: >-
   OpenCOOD checkout commit, checkpoint archive contents, config names, and AP numbers are
   unverified from this repository; docs/models/opencood.md lists the read-only cluster checks

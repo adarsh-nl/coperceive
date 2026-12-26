@@ -232,6 +232,8 @@ Optional. A plugin that can train declares it in a top-level `train` block. `cop
 | `curve.validation_metric` | str | no | `loss` | `[a-z0-9_]+`. The name under which the validation value is written. |
 | `curve.better` | str | no | `lower` | `lower` or `higher`: which validation value is better. |
 | `curve.epoch_base` | int | no | `1` | `0` or `1`: what the log counts its first epoch as. The [curve file](training-curve.md) always counts from 1. |
+| `package.files` | list str | no | `[]` | The files of the run folder (names of `[A-Za-z0-9_.-]` characters, each once) that `coperceive model package` writes into the archive beside one checkpoint, before it. Without a `package` block a checkpoint cannot be packaged. |
+| `package.checkpoint_format` | str | no | null | `zip`: a whole checkpoint is a zip archive, so `model package` reads its directory and checks every member's checksum and refuses one that fails as not whole (still being written, or cut off). Without it only an empty checkpoint is refused. Nothing is loaded or unpickled. |
 
 A log line is the text between two line ends or carriage returns; a line over 8 KiB is skipped. A line can hold more than one point (a progress bar that ends without a line end is followed by the next sentence of the log in the same line): every match of `train_line` and `validation_line` in it is read once, in the order of the text, and a match that overlaps an earlier one is not read (at the same place the step is read). The expressions are compiled when the manifest is read; one that does not compile or lacks a group is a manifest error.
 
@@ -270,7 +272,12 @@ train:
       validation_metric: loss
       better: lower
       epoch_base: 0
+    package:
+      files: [config.yaml]
+      checkpoint_format: zip
 ```
+
+`coperceive model package` writes the archive `<to>/<run-id>-<checkpoint name without its suffix>.zip`: the `package.files` in their order, then the checkpoint, each at the top of the archive, stored without compression, with the time 1980-01-01 00:00 and the mode 644, so the same files give the same bytes. It writes `<run-id>-<checkpoint name without its suffix>.provenance.json` beside it (format `coperceive-packaged-checkpoint`, version 1): `plugin`, `model` (the curve file header's), `run_id`, `experiment_id` and `job_id` (of a training that `experiment train` submitted, else `null`), `chosen` (`best` or `named`) with its `reason`, `metric` and `better`, `checkpoint` (`file_name`, `epoch`, `size_bytes`, `sha256`, `validation`), `files` (`file_name`, `sha256`), `archive` (`file_name`, `size_bytes`, `sha256`, `md5`, `members`) and `created_utc`. It holds no path.
 
 ## Protocol
 
@@ -469,6 +476,7 @@ coperceive model train <plugin> --out RUNS --run-id ID [--manifest FILE] [--mode
     [--override KEY=VALUE ...] [--option k=v ...] [--resume-from CHECKPOINT]
     [--slurm --slurm-time HH:MM:SS [--stage-data] [--submit]]
 coperceive model checkpoints <plugin> --out RUNS --run-id ID [--manifest FILE] [--json]
+coperceive model package <plugin> --out RUNS --run-id ID --to DIR [--manifest FILE] [--checkpoint FILE_NAME]
 coperceive model cache prune --out ROOT [--run-id ID] [--plugin NAME] [--model NAME]
 coperceive serve ... --model <plugin> [--model-name NAME] [--manifest FILE] [--eval-config FILE]
 ```

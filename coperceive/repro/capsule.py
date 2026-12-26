@@ -83,6 +83,7 @@ def capsule_problems(card: Mapping[str, object]) -> list[str]:
         *_binding_problems(card.get("job"), _object(card.get("run"))),
         *_agreement_problems(card, experiment),
         *_split_problems(_object(experiment.get("split"))),
+        *training_problems(experiment, _object(card.get("run"))),
     ]
     metrics = card.get("metrics")
     summary = _object(card.get("results")).get("summary")
@@ -191,6 +192,54 @@ def _split_problems(split: Mapping[str, object]) -> list[str]:
             "experiment.split.scene_ids_sha256 is not the hash of the scene ids listed beside "
             "it. Export the capsule again."
         )
+    return problems
+
+
+def training_problems(
+    experiment: Mapping[str, object], run: Mapping[str, object] | None = None
+) -> list[str]:
+    """The rules of a training: an experiment with a ``train`` block scores nothing and
+    injects no fault, and continues from a checkpoint exactly when it names one; a run
+    record's best checkpoint is one of its checkpoints, each epoch listed once."""
+    problems: list[str] = []
+    train = experiment.get("train")
+    if isinstance(train, dict):
+        block = cast(dict[str, object], train)
+        evaluation = _object(experiment.get("eval"))
+        if any(evaluation.get(key) is not None for key in ("preset", "protocol", "config_sha256")):
+            problems.append(
+                "experiment.eval is set, but the experiment trains (it has a train block) and a "
+                "training job scores nothing. Set preset, protocol and config_sha256 to null, and "
+                "evaluate the trained checkpoint in an experiment of its own."
+            )
+        seed = _object(experiment.get("seeds")).get("fault")
+        if experiment.get("fault") is not None or seed is not None:
+            problems.append(
+                "experiment.fault or seeds.fault is set, but a training job injects no fault. "
+                "Set both to null."
+            )
+        named = _object(experiment.get("checkpoint")).get("file_name") is not None
+        if bool(block.get("resume")) != named:
+            problems.append(
+                "experiment.train.resume says the training continues from a checkpoint, but "
+                "checkpoint.file_name names none. Name the checkpoint's file, or set "
+                "train.resume to false."
+                if block.get("resume")
+                else "experiment.checkpoint names a checkpoint, but train.resume is false: a "
+                "training that starts fresh loads none. Set train.resume to true, or the "
+                "checkpoint's fields to null."
+            )
+    record = _object((run or {}).get("training"))
+    if record:
+        epochs = [_object(item).get("epoch") for item in _list(record.get("checkpoints"))]
+        names = [_object(item).get("file_name") for item in _list(record.get("checkpoints"))]
+        if len(set(map(str, epochs))) != len(epochs):
+            problems.append("run.training.checkpoints lists an epoch more than once.")
+        if record.get("best") is not None and record.get("best") not in names:
+            problems.append(
+                f"run.training.best is {record.get('best')}, which run.training.checkpoints "
+                "does not list."
+            )
     return problems
 
 

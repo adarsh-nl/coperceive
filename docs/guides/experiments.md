@@ -1,6 +1,6 @@
 # Run an experiment on a cluster
 
-An experiment file says what to evaluate: the dataset and scenes, the model and its checkpoint, the evaluation rules and any faults. It holds no paths and no cluster names, so the same file works on any cluster. `coperceive experiment` turns it into one Slurm job, submits it when you say yes, follows it and brings the results back with a run record.
+An experiment file says what to evaluate or, with a `train` block, what to [train](#train): the dataset and scenes, the model and its checkpoint, the evaluation rules and any faults. It holds no paths and no cluster names, so the same file works on any cluster. `coperceive experiment` turns it into one Slurm job, submits it when you say yes, follows it and brings the results back with a run record.
 
 Run these commands on the cluster's login node, where Slurm's `sbatch`, `squeue` and `sacct` are. The job they write is exactly the job `coperceive model run --slurm --evaluate` writes for the same inputs ([Run a model](../models.md#slurm-mode-and-provenance-timings)); the command prints that `model run` command line, so you can compare.
 
@@ -117,11 +117,52 @@ coperceive experiment fetch <run_id> --out /home/<you>/predictions --to /home/<y
 
 - only regular files of the run's own kinds (`.json`, `.jsonl`, `.parquet`, `.log`, `.txt`, `.csv`) of at most 256 MiB each; anything else, links included, is listed as `not copied` and left where it is. Coperceive writes no scene data into a run folder;
 - `run-record.json`: the `run` block of a capsule, built field by field from `run.json`: status, the Slurm job id, the GPU model, counts, the five timings, each scene's `boxes.parquet` sha256 and rows, the noise the plugin reported, and `loaded_model`, the model the plugin says it loaded. A value the format cannot hold is `null`;
-- `experiment.json` (the experiment as submitted) and `job.json` (the job spec), the other two blocks of a capsule.
+- `experiment.json` (the experiment as submitted) and `job.json` (the job spec), the other two blocks of a capsule. A training has no job spec; how `fetch` reads a training is under [Train](#train).
 
 `fetch` never writes over files: a `<to>/<run_id>/` that holds files is refused. It reads `run.json` and the box files and builds the run record before it writes anything, so a run it refuses (no readable `run.json`, no run status, a box file that is not Parquet) leaves no folder behind. If it stops while it writes (a full disk, say), it says so: remove `<to>/<run_id>/` and fetch again. It warns when the checkpoint md5 the run recorded is not the experiment's, when the loaded model is not the model the key stands for in the manifest's `zoo` block, and when the plugin reports a code commit that is not `model.code`'s. A job that ended without bringing its run home is refused with the job's log file names.
 
 `<to>` is a predictions root like any other: `coperceive eval report <run_id> --root <scenes> --predictions <to>` prints the run's table ([Evaluate predictions](evaluate.md)).
+
+## Train
+
+An experiment that trains a model has a `train` block, and is planned with `coperceive experiment train` instead of `plan`. It becomes the job `coperceive model train --slurm` writes for the same request ([Train a model](train-a-model.md)):
+
+```json
+{
+  "dataset": {"id": null, "version": null, "manifest_sha256": null, "adapter": null},
+  "split": {"name": "train", "scene_count": null, "scene_ids": null, "scene_ids_sha256": null, "listing_sha256": null},
+  "model": {"plugin": "opencood", "plugin_version": null, "key": "fcooper-lidar-opv2v", "manifest_sha256": null, "code": null},
+  "checkpoint": {"file_name": null, "sha256": null, "md5": null, "size_bytes": null},
+  "config": {"base_sha256": null, "overrides": [{"path": ["train_params", "batch_size"], "value": 2}]},
+  "eval": {"preset": null, "protocol": null, "config_sha256": null},
+  "fault": null,
+  "seeds": {"fault": null, "model": null},
+  "train": {"epochs": 2, "seed": 7, "resume": false}
+}
+```
+
+```bash
+coperceive experiment train fcooper-train.json \
+  --bind out=/home/<you>/training \
+  --bind config=/home/<you>/configs/point_pillar_fcooper.yaml \
+  --bind train_root=/home/<you>/data/opv2v/train \
+  --bind validate_root=/home/<you>/data/opv2v/validate \
+  --bind plugin_python=/home/<you>/envs/opencood/bin/python \
+  --slurm-time 02:00:00 --slurm-partition <partition> \
+  --slurm-scratch-template '/scratch/$USER/$SLURM_JOB_ID'
+```
+
+- **The `train` block.** `epochs` counts all epochs, finished ones included (`null`: the config's own number); `seed` seeds the training's random generators (`null`: none given); `resume` is `true` when the training continues from the checkpoint the `checkpoint` block names. An experiment without the block evaluates, and `train` refuses it; `plan` and `submit` refuse an experiment with it, and so does the app's experiment builder.
+- **What a training takes from the rest of the experiment.** `model` (plugin and key); `config.overrides`, each one a section and a key (`["train_params", "batch_size"]`) and a number, `true` or `false`, passed in their order as `--override train_params.batch_size=2`; `config.base_sha256`, which must be the sha256 of the bound config file; and for a resume `checkpoint.file_name` and `size_bytes`, which must be those of the bound checkpoint. A training scores nothing and injects no fault, so `eval` must be all `null`, and `fault` and `seeds.fault` `null`. `dataset` and `split` say which data you trained on and are recorded as you state them: the training's data folders are the plugin's own layout, not prepared scenes, so planning cannot check them and prints a `note:` instead.
+- **Bindings.** `out` (the folder of training runs; the run is `<out>/<run_id>/`) is required. `config`, `train_root` and `validate_root` are the data the plugin's training needs, `resume_from` the checkpoint to continue from (only with `resume: true`, and then required). `manifest`, `python`, `logs` and `plugin_python` are as for `plan`. Model options are `--option K=V`; the OpenCOOD plugin needs `--option trust_checkpoint_pickle=true` for a resume.
+- **The job's own values.** `--slurm-time` is required: training has no estimate. `--stage-data`, `--slurm-partition`, `--slurm-gres`, `--slurm-constraint` and `--slurm-scratch-template` are `model train`'s flags.
+- **A submitted resume is a new run.** `--submit` never trains into a run folder that exists, so a resume submitted from an experiment gets a new run id and starts from a copy of the checkpoint, bound with `--bind resume_from=<earlier run>/net_epoch<N>.pth` (OpenCOOD continues from the newest checkpoint of the run folder it trains in, so any checkpoint can start a new run this way). To continue in the same run folder, use `model train --resume-from`.
+
+`train` refuses a run id that was submitted, with or without `--submit`. It prints the experiment id, any `note:` lines, `same job as: coperceive model train ...`, and then what `model train --slurm` prints: the file it wrote and the script. Nothing is submitted. With `--submit` it also refuses a run id whose run folder exists, before it writes anything; the script is still printed first, then the command asks before it calls `sbatch` (or takes `--yes`) and writes `<out>/.slurm/<run_id>.submission.json`. `experiment status <run_id> --out <out>` then follows the job.
+
+**The record of a training.** Once the job has ended, `experiment fetch <run_id> --out <out> --to <dir>` copies the run folder's small files (`train.log`, `curves.jsonl`; never the checkpoints or the event files) to `<dir>/<run_id>/` and writes `run-record.json` and `experiment.json`. The run record's `training` holds every checkpoint by epoch with the validation value the curve file has for its epoch, the best one by the plugin's rule, the sha256 of the files the plugin packages with a checkpoint (for OpenCOOD the run's `config.yaml`) and the curve file's sha256 and point counts. Its status is `complete` for a job that completed and wrote a checkpoint, `partial` for one that ended otherwise after writing a checkpoint, and `failed` for a training that wrote none, also when its job completed. Counts, timings and hardware are `null`: a training does not record them.
+
+**Evaluate the result.** `coperceive model package` writes the best checkpoint (or one you name) into the archive `model run` loads, with its provenance, and prints the `--bind option-checkpoint=...` and the `checkpoint` block for an evaluation experiment ([Package a checkpoint](train-a-model.md#package-a-checkpoint-for-evaluation)). `experiment plan` of that evaluation prints where the checkpoint came from.
 
 ## From the desktop app
 

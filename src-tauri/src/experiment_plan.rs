@@ -64,7 +64,8 @@ pub struct ExperimentPlan {
 }
 
 /// The keys of the experiment block that the app maps. Keys it does not read are left to
-/// the format's own check (`coperceive experiment plan`, `coperceive repro validate`).
+/// the format's own check (`coperceive experiment plan`, `coperceive repro validate`); a
+/// `train` key is refused before the block is read ([`TRAINING_REFUSED`]).
 #[derive(Debug, Deserialize)]
 struct Block {
     #[serde(default)]
@@ -126,6 +127,12 @@ struct Preset {
 struct Seeds {
     fault: Option<i64>,
 }
+
+/// What the app says about an experiment with a `train` block (a training, which
+/// `coperceive experiment train` plans), in the words `coperceive experiment plan` refuses it
+/// with; the refusal case of tests/fixtures/plan_parity/train_cases.json holds both to it.
+pub const TRAINING_REFUSED: &str = "The experiment trains a model (it has a train block), and \
+     an evaluation plan cannot run a training. Plan it with 'coperceive experiment train'.";
 
 /// What the app says while the experiment builder setting is off, as it is by default.
 pub const EXPERIMENT_BUILDER_OFF: &str = "The experiment builder is turned off in this app, so \
@@ -195,6 +202,10 @@ pub fn experiment_plan_request(
     input: &ExperimentInput,
 ) -> Result<ExperimentPlan, String> {
     let (experiment, perturbation) = input.resolved()?;
+    // A training is never planned as an evaluation, whatever else its block holds.
+    if experiment.get("train").is_some() {
+        return Err(TRAINING_REFUSED.to_string());
+    }
     let block: Block = serde_json::from_value(experiment).map_err(|error| {
         format!(
             "The experiment is not the experiment block of a capsule ({error}). Write it with \
@@ -966,6 +977,37 @@ mod tests {
     fn a_fault_text_without_a_fault_is_refused() {
         let error = refusal(|given| given.perturbation = Some("seed=0".to_string()));
         assert!(error.contains("no fault spec (fault is null)"), "{error}");
+    }
+
+    /// A training is refused, from an experiment or a capsule, with the text of the refusal
+    /// case that tests/test_experiment_train.py holds `coperceive experiment plan` and
+    /// `submit` to.
+    #[test]
+    fn an_experiment_that_trains_is_refused_in_the_clis_words() {
+        let cases: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/plan_parity/train_cases.json"
+        ))
+        .unwrap();
+        let refusals = cases["refusals"]
+            .as_array()
+            .expect("train_cases.json: refusals");
+        assert_eq!(refusals.len(), 1);
+        assert_eq!(refusals[0]["refused"], json!(TRAINING_REFUSED));
+        let train = refusals[0]["train"].clone();
+        assert!(train.is_object());
+        for value in [train.clone(), Value::Null] {
+            assert_eq!(
+                refusal(|g| g.experiment["train"] = value.clone()),
+                TRAINING_REFUSED
+            );
+        }
+        let mut block = experiment();
+        block["train"] = train;
+        let given = ExperimentInput {
+            capsule: Some(json!({"experiment": block})),
+            ..input(Value::Null)
+        };
+        assert_eq!(plan(&given).unwrap_err(), TRAINING_REFUSED);
     }
 
     #[test]
