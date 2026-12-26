@@ -1664,7 +1664,8 @@ usage: coperceive robustness sweep [-h] [--manifest MANIFEST] [--model MODEL] --
 
 positional arguments:
   definition            Sweep definition: a YAML or JSON file path, or the YAML itself when it is
-                        not an existing file.
+                        not an existing file. Text that starts with { (after any leading white
+                        space) is always the definition itself.
   plugin                Plugin name (entry point).
 
 options:
