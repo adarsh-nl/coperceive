@@ -910,6 +910,12 @@ SWEEP_INIT_JS = r"""
     run_id: "sweep-1790000000-000000000" + index,
     argv: ["--perturb=latency_frames=" + latency + ",pose_noise_xy=" + noise + ",seed=0"],
   }));
+  // The JSON form of per-agent faults, which the results matrix does not lay out.
+  const perAgent = values.map(([latency], index) => ({
+    index,
+    run_id: "sweep-1790000000-000000000" + index,
+    argv: ['--perturb={"seed":0,"agents":{"car-2":{"latency_frames":' + latency + "}}}"],
+  }));
   const plan = (jobId) => ({
     command: command(jobId !== null),
     out: "/data/results/sweeps/sweep-1790000000",
@@ -925,7 +931,7 @@ SWEEP_INIT_JS = r"""
     },
     script: "#!/bin/bash\n#SBATCH --array=0-3%1\n",
     task_map: "coperceive-array-tasks 1\n",
-    cells,
+    cells: window.__sweepPerAgent ? perAgent : cells,
     job_id: jobId,
     warnings: ["warning: the manifest does not say whether the model reads its frames"],
   });
@@ -938,6 +944,23 @@ SWEEP_INIT_JS = r"""
     if (cmd === "sweep_array_command") return command(args.submit);
     if (cmd === "sweep_array_write") return plan(null);
     if (cmd === "sweep_array_submit") return plan("4242");
+    if (cmd === "sweep_array_status") {
+      return {
+        job_id: "4242",
+        tasks: [
+          { index: 0, state: "completed", reported: "COMPLETED" },
+          { index: 1, state: "running", reported: "RUNNING" },
+          { index: 2, state: "pending", reported: "PENDING" },
+          { index: 3, state: "failed", reported: "OUT_OF_MEMORY" },
+        ],
+        unanswered: [],
+      };
+    }
+    if (cmd === "open_sweep_cell") {
+      const run = { run_id: args.runId, scenes: ["coop"], predictions_root: "/tmp/p",
+                    url: "http://127.0.0.1:1/" };
+      return { run, scored: window.__sweepScored !== false };
+    }
     return base(cmd, args);
   };
 })();
@@ -1048,7 +1071,214 @@ def test_sweeps_write_and_submit_by_keyboard(desktop_server_url: str) -> None:
                 " --run-id sweep-1790000000"
             )
             assert followed.locator("code").inner_text() == status
-            assert "sweep-1790000000-0000000003" in followed.get_by_role("table").inner_text()
+            tasks_followed = followed.get_by_role("table", name="Tasks")
+            assert "sweep-1790000000-0000000003" in tasks_followed.inner_text()
+
+            for theme in ("dark", "light"):
+                page.evaluate(f"document.documentElement.dataset.theme = {json.dumps(theme)};")
+                page.wait_for_timeout(100)
+                violations = _axe_serious_violations(page)
+                assert violations == [], f"axe serious/critical violations ({theme}): {violations}"
+        finally:
+            ctx.close()
+            browser.close()
+
+
+def test_sweeps_task_states_matrix_open_run_and_saved_by_keyboard(desktop_server_url: str) -> None:
+    """Sweeps, results side: the written array's cells in a matrix by their fault values (rows
+    the first varied field, columns the second), every task's state a word in its cell after a
+    read-only refresh, only a completed cell opens its run (the note names the viewer's
+    Failures section), and a submitted sweep is kept on this computer and shown again after a
+    reload. No serious axe finding."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        _require_or_skip(f"Playwright unavailable: {exc}")
+        return
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(viewport={"width": 1280, "height": 840}, color_scheme="dark")
+        ctx.add_init_script("window.__AUDIT_THEME__ = 'dark';")
+        ctx.add_init_script(TAURI_INIT_JS)
+        ctx.add_init_script(SWEEP_INIT_JS)
+        page = ctx.new_page()
+
+        def calls(name: str) -> list[dict[str, Any]]:
+            found = page.evaluate("() => window.__sweepCalls")
+            return [call for call in cast(list[dict[str, Any]], found) if call["cmd"] == name]
+
+        def confirm(button: str) -> None:
+            page.get_by_role("button", name=button).focus()
+            page.keyboard.press("Enter")
+            page.get_by_role("alertdialog").wait_for(timeout=5000)
+            page.keyboard.press("Tab")
+            page.keyboard.press("Enter")
+
+        try:
+            page.goto(f"{desktop_server_url}/#/connect", wait_until="networkidle")
+            page.get_by_role("button", name=re.compile(r"^Sweeps\b")).first.click()
+            page.get_by_role("button", name="Read the cluster's models").click()
+            page.get_by_label("Plugin", exact=True).select_option(
+                value="/data/code/fake_model_plugin/model.yaml"
+            )
+            page.get_by_label("Model", exact=True).select_option(value="default")
+            page.get_by_label("Prepared scenes folder", exact=True).fill("/data/scenes/prepared")
+            page.get_by_label("Pose noise (x, y) (m)", exact=True).fill("0, 1.5")
+            page.get_by_label("Latency (frames)", exact=True).fill("0, 1")
+            page.get_by_role("status").filter(has_text="4 cells").wait_for(timeout=5000)
+
+            confirm("Write job array…")
+            page.get_by_role("region", name="Job array").wait_for(timeout=5000)
+            matrix = page.get_by_role("table", name="Results matrix")
+            caption = matrix.locator("caption").inner_text()
+            assert caption == "Rows: Latency (frames). Columns: Pose noise (x, y) (m)."
+            headers = matrix.get_by_role("columnheader").all_inner_texts()
+            assert headers == ["Latency (frames)", "0", "1.5"]
+            corner = matrix.get_by_role("row").nth(2).get_by_role("cell").nth(1).inner_text()
+            assert "Task 3 · seed 0" in corner and "sweep-1790000000-0000000003" in corner
+            assert matrix.inner_text().count("Not submitted") == 4
+            assert matrix.get_by_role("button").count() == 0
+
+            confirm("Submit job array…")
+            page.get_by_role("heading", name="Job array 4242").wait_for(timeout=5000)
+            followed = page.get_by_role("region", name="Job array 4242")
+            matrix = followed.get_by_role("table", name="Results matrix")
+            assert matrix.inner_text().count("Not asked yet") == 4
+            name = "Open run sweep-1790000000-000000000{} in the viewer"
+            assert followed.get_by_role("button", name=name.format(0)).is_disabled()
+
+            refreshed = followed.get_by_role("status", name="Task states")
+            assert refreshed.inner_text() == ""
+            followed.get_by_role("button", name="Refresh task states").focus()
+            page.keyboard.press("Enter")
+            matrix.get_by_text("Failed (the scheduler says OUT_OF_MEMORY)").wait_for(timeout=5000)
+            # The count line of `robustness status`, announced in a live region.
+            counted = (
+                "Task states read for job array 4242: pending 1, running 1, completed 1, failed 1."
+            )
+            assert refreshed.inner_text() == counted
+            (asked,) = calls("sweep_array_status")
+            assert (asked["args"]["jobId"], asked["args"]["tasks"]) == ("4242", 4)
+            assert asked["args"]["jobName"] == "model-fake-sweep-1790000000"
+            for word in ("Completed", "Running", "Pending"):
+                assert word in matrix.inner_text(), word
+            tasks = followed.get_by_role("table", name="Tasks")
+            last = tasks.get_by_role("row").nth(4).inner_text()
+            assert "Failed (the scheduler says OUT_OF_MEMORY)" in last
+            for index in (1, 2, 3):
+                assert followed.get_by_role("button", name=name.format(index)).is_disabled()
+            opened = followed.get_by_role("button", name=name.format(0))
+            opened.focus()
+            page.keyboard.press("Enter")
+            note = followed.get_by_role("status").filter(has_text="Failures section")
+            note.wait_for(timeout=5000)
+            assert note.inner_text() == (
+                "Opened run sweep-1790000000-0000000000 in the viewer. Its failure groups are in "
+                "the viewer's Failures section."
+            )
+            (cell,) = calls("open_sweep_cell")
+            (submitted,) = calls("sweep_array_submit")
+            assert cell["args"]["runId"] == "sweep-1790000000-0000000000"
+            assert cell["args"]["request"] == submitted["args"]["request"]
+            # A cell the array ran but nothing has scored yet: the page says what to run.
+            page.evaluate("() => { window.__sweepScored = false; }")
+            opened.focus()
+            page.keyboard.press("Enter")
+            unscored = followed.get_by_role("status").filter(has_text="not scored yet")
+            unscored.wait_for(timeout=5000)
+            text = unscored.inner_text()
+            assert "without the Slurm flags on the cluster, then open the run again." in text
+            assert len(calls("open_sweep_cell")) == 2
+
+            script = "() => JSON.parse(localStorage.getItem('coperceive-sweep-arrays'))"
+            stored = page.evaluate(script)
+            assert [entry["plan"]["job_id"] for entry in stored] == ["4242"]
+            page.reload(wait_until="networkidle")
+            page.get_by_role("button", name=re.compile(r"^Sweeps\b")).first.click()
+            kept = page.get_by_role("region", name="Submitted sweeps on this computer")
+            label = re.compile(r"^Show sweep-\d+: job array 4242, 4 tasks on ")
+            show = kept.get_by_role("button", name=label)
+            show.focus()
+            page.keyboard.press("Enter")
+            page.get_by_role("heading", name="Job array 4242").wait_for(timeout=5000)
+            again = page.get_by_role("region", name="Job array 4242").inner_text()
+            assert "Kept on this computer since" in again
+            assert kept.count() == 0
+
+            for theme in ("dark", "light"):
+                page.evaluate(f"document.documentElement.dataset.theme = {json.dumps(theme)};")
+                page.wait_for_timeout(100)
+                violations = _axe_serious_violations(page)
+                assert violations == [], f"axe serious/critical violations ({theme}): {violations}"
+        finally:
+            ctx.close()
+            browser.close()
+
+
+def test_sweeps_per_agent_cells_open_from_the_task_table(desktop_server_url: str) -> None:
+    """Sweeps, a fault text the results matrix does not lay out (the JSON form of per-agent
+    faults): no matrix, the page says so, and each task's row has Open run, enabled only for
+    a completed task. No serious axe finding."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        _require_or_skip(f"Playwright unavailable: {exc}")
+        return
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(viewport={"width": 1280, "height": 840}, color_scheme="dark")
+        ctx.add_init_script("window.__AUDIT_THEME__ = 'dark';")
+        ctx.add_init_script(TAURI_INIT_JS)
+        ctx.add_init_script(SWEEP_INIT_JS)
+        ctx.add_init_script("window.__sweepPerAgent = true;")
+        page = ctx.new_page()
+
+        def confirm(button: str) -> None:
+            page.get_by_role("button", name=button).focus()
+            page.keyboard.press("Enter")
+            page.get_by_role("alertdialog").wait_for(timeout=5000)
+            page.keyboard.press("Tab")
+            page.keyboard.press("Enter")
+
+        try:
+            page.goto(f"{desktop_server_url}/#/connect", wait_until="networkidle")
+            page.get_by_role("button", name=re.compile(r"^Sweeps\b")).first.click()
+            page.get_by_role("button", name="Read the cluster's models").click()
+            page.get_by_label("Plugin", exact=True).select_option(
+                value="/data/code/fake_model_plugin/model.yaml"
+            )
+            page.get_by_label("Model", exact=True).select_option(value="default")
+            page.get_by_label("Prepared scenes folder", exact=True).fill("/data/scenes/prepared")
+            page.get_by_label("Pose noise (x, y) (m)", exact=True).fill("0, 1.5")
+            page.get_by_label("Latency (frames)", exact=True).fill("0, 1")
+            page.get_by_role("status").filter(has_text="4 cells").wait_for(timeout=5000)
+            confirm("Write job array…")
+            page.get_by_role("region", name="Job array").wait_for(timeout=5000)
+            confirm("Submit job array…")
+            page.get_by_role("heading", name="Job array 4242").wait_for(timeout=5000)
+            followed = page.get_by_role("region", name="Job array 4242")
+            assert followed.get_by_role("table", name="Results matrix").count() == 0
+            said = "the task table below lists each one, with Open run on a completed one."
+            assert said in followed.inner_text()
+
+            followed.get_by_role("button", name="Refresh task states").focus()
+            page.keyboard.press("Enter")
+            tasks = followed.get_by_role("table", name="Tasks")
+            tasks.get_by_text("Failed (the scheduler says OUT_OF_MEMORY)").wait_for(timeout=5000)
+            name = "Open run sweep-1790000000-000000000{} in the viewer"
+            for index in (1, 2, 3):
+                button = tasks.get_by_role("button", name=name.format(index))
+                assert button.is_disabled(), index
+            first = tasks.get_by_role("row").nth(1)
+            first.get_by_role("button", name=name.format(0)).focus()
+            page.keyboard.press("Enter")
+            note = followed.get_by_role("status").filter(has_text="Failures section")
+            note.wait_for(timeout=5000)
+            found = cast(list[dict[str, Any]], page.evaluate("() => window.__sweepCalls"))
+            runs = [call["args"]["runId"] for call in found if call["cmd"] == "open_sweep_cell"]
+            assert runs == ["sweep-1790000000-0000000000"]
 
             for theme in ("dark", "light"):
                 page.evaluate(f"document.documentElement.dataset.theme = {json.dumps(theme)};")

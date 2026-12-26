@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://coperceive.dev/spec/robustness-sweep.schema.json",
   "title": "coperceive robustness sweep",
-  "description": "Version 1 output of `coperceive robustness sweep`. One cell is one seeded perturbation of the model's inputs: a `model run --perturb` over the scene split, evaluated under every eval config. A cell's `mAP` values are the pooled AP that `eval report` prints as its headline (the `mAP@<t> all` column of `metrics.json`), named with that column. `aggregates` holds mean, sample standard deviation (n-1, 0 with one seed) and count over the seeds of one perturbation combination. `charts` holds mAP against one axis with every other swept axis at its neutral value 0; `max_agents` never appears as a chart axis because its valid range starts at 1, so it has no neutral value. The document has no timestamp: the same command on the same inputs writes the same bytes. The optional `slurm_array` is present when a Slurm job array for exactly these cells was emitted by `robustness sweep --slurm --slurm-array` under the same `--out` and run id; it does not prove that a cell ran in that array, and a document without it is as valid as before.",
+  "description": "Output of `coperceive robustness sweep` (version 1, or version 2 for a grid with a per-agent axis). One cell is one seeded perturbation of the model's inputs: a `model run --perturb` over the scene split, evaluated under every eval config. A cell's `mAP` values are the pooled AP that `eval report` prints as its headline (the `mAP@<t> all` column of `metrics.json`), named with that column. `aggregates` holds mean, sample standard deviation (n-1, 0 with one seed) and count over the seeds of one perturbation combination. `charts` holds mAP against one axis with every other swept axis at its neutral value 0; `max_agents` never appears as a chart axis because its valid range starts at 1, so it has no neutral value. The document has no timestamp: the same command on the same inputs writes the same bytes. The optional `slurm_array` is present when a Slurm job array for exactly these cells was emitted by `robustness sweep --slurm --slurm-array` under the same `--out` and run id; it does not prove that a cell ran in that array, and a document without it is as valid as before. Version 2 is written only for a grid with a per-agent axis: an axis over one field of one named agent's faults (version 2 of the fault spec, docs/spec/fault-spec.schema.json), which names the agent in `agent` and the place of the value in that agent's block in `path`; its cells may then hold version 2 fault specs. A grid without such an axis is written as version 1, as before, and a version 1 document names no agent.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -18,7 +18,7 @@
   ],
   "properties": {
     "format": {"type": "string", "const": "coperceive-robustness-sweep"},
-    "format_version": {"type": "integer", "const": 1},
+    "format_version": {"type": "integer", "enum": [1, 2]},
     "model": {"$ref": "#/$defs/model"},
     "dataset": {"$ref": "#/$defs/dataset"},
     "eval": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/evalChoice"}},
@@ -48,6 +48,15 @@
     "aggregates": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/aggregate"}},
     "charts": {"type": "array", "items": {"$ref": "#/$defs/chart"}},
     "slurm_array": {"$ref": "#/$defs/slurmArray"}
+  },
+  "if": {"properties": {"format_version": {"const": 1}}},
+  "then": {
+    "properties": {
+      "grid": {"properties": {"axes": {"items": {"properties": {"agent": false, "path": false}}}}},
+      "charts": {"items": {"properties": {"agent": false, "path": false}}},
+      "cells": {"items": {"properties": {"spec": {"properties": {"agents": false}}}}},
+      "aggregates": {"items": {"properties": {"spec": {"properties": {"agents": false}}}}}
+    }
   },
   "$defs": {
     "slurmArray": {
@@ -127,29 +136,63 @@
         "config": {"$ref": "#/$defs/evalConfig"}
       }
     },
+    "agentPath": {
+      "description": "Where the swept value sits in the agent's block of the fault spec: the field (pose_offset_x, pose_offset_y, pose_offset_z, pose_offset_yaw, time_offset_ms), the field and a sensor id (sensor_dropout), or lidar_calibration, a sensor id, offset or drift_per_s, and one of x, y, z, roll, pitch, yaw.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {"type": "string", "minLength": 1}
+    },
+    "axisName": {
+      "type": "string",
+      "enum": [
+        "latency_frames",
+        "latency_ms",
+        "packet_loss",
+        "pose_noise_xy",
+        "pose_noise_yaw",
+        "max_agents",
+        "agent_dropout"
+      ]
+    },
+    "agentField": {
+      "type": "string",
+      "enum": [
+        "pose_offset_x",
+        "pose_offset_y",
+        "pose_offset_z",
+        "pose_offset_yaw",
+        "time_offset_ms",
+        "sensor_dropout",
+        "lidar_calibration"
+      ]
+    },
+    "unit": {
+      "description": "The unit of a version 1 axis or chart, exactly as version 1 has it.",
+      "type": "string",
+      "enum": ["frames", "ms", "fraction", "m", "deg", "agents"]
+    },
+    "agentUnit": {
+      "description": "The unit of a per-agent axis or chart: m/s and deg/s are the drift of a LiDAR calibration error.",
+      "type": "string",
+      "enum": ["ms", "fraction", "m", "deg", "m/s", "deg/s"]
+    },
     "axis": {
+      "description": "One swept field. A version 1 axis is named by its field. A per-agent axis (version 2 only) also has the agent id and the path of its value; its name is the path's first item.",
       "type": "object",
       "additionalProperties": false,
       "required": ["name", "unit", "values"],
+      "dependentRequired": {"agent": ["path"], "path": ["agent"]},
       "properties": {
-        "name": {
-          "type": "string",
-          "enum": [
-            "latency_frames",
-            "latency_ms",
-            "packet_loss",
-            "pose_noise_xy",
-            "pose_noise_yaw",
-            "max_agents",
-            "agent_dropout"
-          ]
-        },
-        "unit": {
-          "type": "string",
-          "enum": ["frames", "ms", "fraction", "m", "deg", "agents"]
-        },
-        "values": {"type": "array", "minItems": 1, "items": {"type": "number"}}
-      }
+        "name": {"type": "string", "minLength": 1},
+        "unit": {"type": "string", "minLength": 1},
+        "values": {"type": "array", "minItems": 1, "items": {"type": "number"}},
+        "agent": {"type": "string", "minLength": 1},
+        "path": {"$ref": "#/$defs/agentPath"}
+      },
+      "if": {"required": ["agent"]},
+      "then": {"properties": {"name": {"$ref": "#/$defs/agentField"}, "unit": {"$ref": "#/$defs/agentUnit"}}},
+      "else": {"properties": {"name": {"$ref": "#/$defs/axisName"}, "unit": {"$ref": "#/$defs/unit"}}}
     },
     "grid": {
       "type": "object",
@@ -163,8 +206,14 @@
       }
     },
     "perturbation": {
+      "description": "The fault spec of a cell, or of a combination with seed null. A version 1 spec has the eight keys only; a version 2 spec, which only a version 2 document holds, also has format, format_version and agents as docs/spec/fault-spec.schema.json defines them.",
       "type": "object",
       "additionalProperties": false,
+      "dependentRequired": {
+        "agents": ["format", "format_version"],
+        "format": ["format_version", "agents"],
+        "format_version": ["agents"]
+      },
       "required": [
         "seed",
         "latency_frames",
@@ -183,7 +232,14 @@
         "pose_noise_xy": {"type": ["number", "null"], "minimum": 0},
         "pose_noise_yaw": {"type": ["number", "null"], "minimum": 0},
         "max_agents": {"type": ["integer", "null"], "minimum": 1},
-        "agent_dropout": {"type": ["number", "null"], "minimum": 0, "maximum": 1}
+        "agent_dropout": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "format": {"type": "string", "const": "coperceive-fault-spec"},
+        "format_version": {"type": "integer", "const": 2},
+        "agents": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {"type": "object", "minProperties": 1}
+        }
       }
     },
     "stats": {
@@ -270,22 +326,30 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["axis", "unit", "eval", "metric", "values", "baseline", "points"],
+      "dependentRequired": {"agent": ["path"], "path": ["agent"]},
+      "if": {"required": ["agent"]},
+      "then": {"properties": {"axis": {"$ref": "#/$defs/agentField"}, "unit": {"$ref": "#/$defs/agentUnit"}}},
+      "else": {
+        "properties": {
+          "unit": {"$ref": "#/$defs/unit"},
+          "axis": {
+            "type": "string",
+            "enum": [
+              "latency_frames",
+              "latency_ms",
+              "packet_loss",
+              "pose_noise_xy",
+              "pose_noise_yaw",
+              "agent_dropout"
+            ]
+          }
+        }
+      },
       "properties": {
-        "axis": {
-          "type": "string",
-          "enum": [
-            "latency_frames",
-            "latency_ms",
-            "packet_loss",
-            "pose_noise_xy",
-            "pose_noise_yaw",
-            "agent_dropout"
-          ]
-        },
-        "unit": {
-          "type": "string",
-          "enum": ["frames", "ms", "fraction", "m", "deg", "agents"]
-        },
+        "axis": {"type": "string", "minLength": 1},
+        "unit": {"type": "string", "minLength": 1},
+        "agent": {"type": "string", "minLength": 1},
+        "path": {"$ref": "#/$defs/agentPath"},
         "eval": {"type": "string", "minLength": 1},
         "metric": {"type": "string", "minLength": 1},
         "values": {"type": "array", "minItems": 1, "items": {"type": "number"}},

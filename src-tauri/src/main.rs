@@ -3990,42 +3990,82 @@ async fn open_predictions(
         .await
         .map_err(|error| format!("Could not read the run: {error}"))??
     };
-    // Copy the run into the stream server's predictions root before touching any
-    // running viewer, so a run without predictions changes nothing.
-    let local_root = stream_predictions_dir(&stream_session_key(&profile_id, &cache, &raw_root));
-    let scenes = {
-        let runner = run_predictions::SshBulkRunner { ssh_bin: ssh_bin(), target: entry.ssh_target()? };
-        let store = store.clone();
-        let plan_id = plan_id.clone();
+    show_cluster_run(
+        &app,
+        state.inner(),
+        &profile_id,
+        &entry,
+        &cache,
+        &raw_root,
+        &store,
+        &plan_id,
+    )
+    .await
+    .map(|(imported, _)| imported)
+}
+
+/// Copies `<store>/<run_id>` from the cluster into the stream server's predictions root of
+/// the dataset (`cache`, `raw_root`), then shows that run in the viewer. The copy comes
+/// before any running viewer is touched, so a run without predictions changes nothing.
+/// Also says whether the copied run is scored (a scene with `metrics.json`).
+#[allow(clippy::too_many_arguments)]
+async fn show_cluster_run(
+    app: &tauri::AppHandle,
+    state: &Arc<AppState>,
+    profile_id: &str,
+    entry: &ServerEntry,
+    cache: &str,
+    raw_root: &str,
+    store: &str,
+    run_id: &str,
+) -> Result<(ImportedPredictions, bool), String> {
+    use coperceive_desktop::run_predictions;
+    let local_root = stream_predictions_dir(&stream_session_key(profile_id, cache, raw_root));
+    let copied = {
+        let runner = run_predictions::SshBulkRunner {
+            ssh_bin: ssh_bin(),
+            target: entry.ssh_target()?,
+        };
+        let store = store.to_string();
+        let run_id = run_id.to_string();
         let local_root = local_root.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            run_predictions::copy_run(&runner, &store, &plan_id, &local_root)
+            run_predictions::copy_run_scored(&runner, &store, &run_id, &local_root)
         })
         .await
         .map_err(|error| format!("Could not copy the predictions: {error}"))??
     };
+    let scored = !copied.scored.is_empty();
+    let scenes = copied.scenes;
     let scene = scenes.first().cloned().ok_or_else(|| {
         format!(
-            "Run {plan_id} at {}/{plan_id} has no scene with predictions (no boxes.parquet).",
+            "Run {run_id} at {}/{run_id} has no scene with predictions (no boxes.parquet).",
             store.trim_end_matches('/')
         )
     })?;
-    let mut session = ensure_stream_session(&app, state.inner(), &profile_id, &entry, &cache, &raw_root)?;
-    let ctrl_port = state.ctrl_port.lock().ok().and_then(|port| *port).unwrap_or(0);
+    let mut session = ensure_stream_session(app, state, profile_id, entry, cache, raw_root)?;
+    let ctrl_port = state
+        .ctrl_port
+        .lock()
+        .ok()
+        .and_then(|port| *port)
+        .unwrap_or(0);
     let query = format!(
         "predictions={}&scene={}",
-        urlencoding_component(&plan_id),
+        urlencoding_component(run_id),
         urlencoding_component(&scene)
     );
-    if session.started.is_some() || !show_predictions_in_viewer(&app, state.inner(), &session.origin, &query) {
-        finish_stream_session(&app, state.inner(), &mut session, &cache, ctrl_port, Some(&query))?;
+    if session.started.is_some() || !show_predictions_in_viewer(app, state, &session.origin, &query)
+    {
+        finish_stream_session(app, state, &mut session, cache, ctrl_port, Some(&query))?;
     }
-    Ok(ImportedPredictions {
-        run_id: plan_id,
+    let imported = ImportedPredictions {
+        run_id: run_id.to_string(),
         scenes,
         predictions_root: session.predictions.to_string_lossy().into_owned(),
         url: format!("{}/#/viewer?{query}", session.origin),
-    })
+    };
+    Ok((imported, scored))
 }
 
 /// The command line of a sweep's job array, as the confirmation dialog shows it: without
@@ -4071,6 +4111,65 @@ async fn sweep_array_submit(
     })
     .await
     .map_err(|error| format!("Could not submit the job array: {error}. Try again."))?
+}
+
+/// The state of each task of a sweep's job array, read only (`sacct`, then `squeue`), as
+/// `coperceive robustness status` reads it.
+#[tauri::command]
+async fn sweep_array_status(
+    profile_id: String,
+    job_id: String,
+    job_name: String,
+    tasks: u32,
+) -> Result<coperceive_desktop::job_watch::ArrayTasksWatch, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        coperceive_desktop::job_watch::watch_array_tasks(
+            &runner,
+            &entry.profile,
+            &job_id,
+            &job_name,
+            tasks as usize,
+        )
+    })
+    .await
+    .map_err(|error| format!("Could not read the job array's state: {error}. Try again."))?
+}
+
+/// A sweep cell opened in the viewer, and whether its run is scored. An array task runs the
+/// model only, so a cell has failure groups once the sweep's scoring run has scored it.
+#[derive(Debug, Serialize)]
+struct OpenedSweepCell {
+    run: ImportedPredictions,
+    scored: bool,
+}
+
+/// Opens one finished cell of a sweep in the viewer: the run `<sweep's --out>/<cell run id>`
+/// on the sweep's scenes, copied into the app's own predictions folder as Open predictions
+/// copies a run. A name that is not a cell of this sweep is refused before anything runs.
+#[tauri::command]
+async fn open_sweep_cell(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    profile_id: String,
+    request: sweep_array::SweepArrayRequest,
+    run_id: String,
+) -> Result<OpenedSweepCell, String> {
+    let entry = find_server_entry(&profile_id)?;
+    let paths = sweep_array::cell_paths(&entry.profile, &request, &run_id)?;
+    let (run, scored) = show_cluster_run(
+        &app,
+        state.inner(),
+        &profile_id,
+        &entry,
+        &paths.scenes,
+        &paths.raw_root,
+        &paths.store,
+        &run_id,
+    )
+    .await?;
+    Ok(OpenedSweepCell { run, scored })
 }
 
 /// Build a repro card for one finished run. The card is the same JSON
@@ -5498,6 +5597,8 @@ fn main() {
             sweep_array_command,
             sweep_array_write,
             sweep_array_submit,
+            sweep_array_status,
+            open_sweep_cell,
             remote_view_cache,
             remote_scan,
             pick_save_path,

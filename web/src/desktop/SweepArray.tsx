@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Sweeps: a robustness sweep as one Slurm job array, written and submitted by the
- * cluster's own coperceive after the user confirmed each exact command, with the command
- * line that shows every task's state on the server.
+ * cluster's own coperceive after the user confirmed each exact command, then the state of
+ * every task, read only, laid out by the sweep's fault values (the results matrix). A
+ * completed cell opens its run in the viewer, whose Failures section lists that run's
+ * failure groups once the run is scored (the page says when it is not yet). Submitted
+ * sweeps are kept on this computer to be followed again.
  */
 import { useEffect, useId, useMemo, useState } from "react";
 import type React from "react";
@@ -24,10 +27,27 @@ import {
   sweepArrayCommand,
   sweepArraySubmit,
   sweepArrayWrite,
+  type ArrayCell,
   type SweepArrayPlan,
   type SweepArrayRequest,
   type SweepForm,
 } from "./sweepArrayPlan";
+import {
+  axisLabel,
+  openedCellNote,
+  openSweepCell,
+  rememberSweep,
+  savedSweeps,
+  sweepArrayStatus,
+  sweepMatrix,
+  taskCountLine,
+  taskStateText,
+  unansweredNotes,
+  type ArrayTaskState,
+  type ArrayTasksWatch,
+  type SavedSweep,
+} from "./sweepResults";
+import { OpenRunButton, SavedSweepList, SweepMatrixTable } from "./SweepResultsView";
 
 const EMPTY_FORM: SweepForm = {
   manifest: "",
@@ -46,7 +66,13 @@ const EMPTY_FORM: SweepForm = {
 
 type Asking = { submit: boolean; command: string };
 /** A sweep the page follows: submitted, so editing the form never drops it. */
-type Followed = { plan: SweepArrayPlan; profileId: string; serverName: string; note: string };
+type Followed = {
+  plan: SweepArrayPlan;
+  request: SweepArrayRequest;
+  profileId: string;
+  serverName: string;
+  note: string;
+};
 
 const followedKey = (entry: Followed) => `${entry.profileId}/${entry.plan.job_id ?? ""}`;
 
@@ -71,8 +97,25 @@ function Limits({ plan }: { plan: SweepArrayPlan }) {
   );
 }
 
-/** One job array: its limits, script, task map and a row per task. */
-function JobArray({ plan, note, children }: { plan: SweepArrayPlan; note: string; children: React.ReactNode }) {
+/**
+ * One job array: its limits, script, task map, the results matrix and a row per task. When
+ * the matrix cannot lay the cells out, `openButton` puts each task's Open run in its row.
+ */
+function JobArray({
+  plan,
+  note,
+  states,
+  results,
+  openButton,
+  children,
+}: {
+  plan: SweepArrayPlan;
+  note: string;
+  states: Map<number, ArrayTaskState> | null;
+  results: React.ReactNode;
+  openButton?: (cell: ArrayCell) => React.ReactNode;
+  children: React.ReactNode;
+}) {
   return (
     <section aria-label={plan.job_id ? `Job array ${plan.job_id}` : "Job array"} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
       <h3 style={{ margin: 0 }}>{plan.job_id ? `Job array ${plan.job_id}` : "Job array, written and not submitted"}</h3>
@@ -87,12 +130,14 @@ function JobArray({ plan, note, children }: { plan: SweepArrayPlan; note: string
         <pre className="c-script">{plan.task_map}</pre>
       </details>
       <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>{children}</div>
+      {results}
       <table aria-label="Tasks" className="c-sweep-tasks">
         <thead>
           <tr>
             <th scope="col">Task</th>
             <th scope="col">Its fault, as coperceive wrote it</th>
             <th scope="col">Run</th>
+            <th scope="col">State</th>
           </tr>
         </thead>
         <tbody>
@@ -101,11 +146,107 @@ function JobArray({ plan, note, children }: { plan: SweepArrayPlan; note: string
               <td>{cell.index}</td>
               <td className="c-mono">{cell.argv.join(" ")}</td>
               <td className="c-mono">{cell.run_id}</td>
+              <td>
+                {taskStateText(states?.get(cell.index), Boolean(plan.job_id))}
+                {openButton ? <div style={{ marginTop: "4px" }}>{openButton(cell)}</div> : null}
+              </td>
             </tr>
           ))}
         </tbody>
       </table>
     </section>
+  );
+}
+
+/**
+ * A submitted array the page follows: each task's state on request (read only), the
+ * results matrix, and Open run on a completed cell.
+ */
+function FollowedArray({ entry }: { entry: Followed }) {
+  const [watch, setWatch] = useState<ArrayTasksWatch | null>(null);
+  const [busy, setBusy] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const { plan } = entry;
+  const states = useMemo(() => new Map((watch?.tasks ?? []).map((task) => [task.index, task])), [watch]);
+  const laidOut = useMemo(() => sweepMatrix(plan.cells) !== null, [plan.cells]);
+
+  const refresh = async () => {
+    if (!plan.job_id) return;
+    setBusy("status");
+    setError("");
+    try {
+      setWatch(await sweepArrayStatus(entry.profileId, plan.job_id, plan.limits.job_name, plan.limits.tasks));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const open = async (cellRunId: string) => {
+    setBusy(cellRunId);
+    setError("");
+    setNote("");
+    try {
+      setNote(openedCellNote(await openSweepCell(entry.profileId, entry.request, cellRunId)));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  return (
+    <JobArray
+      plan={plan}
+      note={entry.note}
+      states={states}
+      results={
+        <>
+          {/* Always on the page, so a finished refresh is announced. */}
+          <div role="status" aria-label="Task states">
+            {watch ? (
+              <>
+                <p className="c-page-note" style={{ margin: 0 }}>
+                  {taskCountLine(watch)}
+                </p>
+                {unansweredNotes(watch).map((line) => (
+                  <p key={line} className="c-step-note" style={{ margin: 0 }}>
+                    {line}
+                  </p>
+                ))}
+              </>
+            ) : null}
+          </div>
+          {error ? (
+            <p role="alert" className="c-banner is-danger">
+              {error}
+            </p>
+          ) : null}
+          {/* Always on the page too, so the note after Open run is announced. */}
+          <div role="status" aria-label="Opened run">
+            {note ? <p className="c-page-note">{note}</p> : null}
+          </div>
+          <SweepMatrixTable cells={plan.cells} states={states} submitted busy={busy} onOpen={(id) => void open(id)} />
+        </>
+      }
+      openButton={
+        laidOut
+          ? undefined
+          : (cell) => (
+              <OpenRunButton cell={cell} task={states.get(cell.index)} busy={busy} onOpen={(id) => void open(id)} />
+            )
+      }
+    >
+      <button type="button" className="c-secondary" disabled={busy !== ""} onClick={() => void refresh()}>
+        {busy === "status" ? "Asking the scheduler…" : "Refresh task states"}
+      </button>
+      <p className="c-step-note" style={{ margin: 0 }}>
+        On {entry.serverName}, in <span className="c-mono">{plan.out}</span>. Refresh task states asks the scheduler,
+        read only, what this command asks on the server: <code className="c-mono">{statusCommand(plan)}</code>
+      </p>
+    </JobArray>
   );
 }
 
@@ -132,6 +273,7 @@ export default function SweepArray() {
   const [plan, setPlan] = useState<SweepArrayPlan | null>(null);
   const [planRequest, setPlanRequest] = useState<SweepArrayRequest | null>(null);
   const [followed, setFollowed] = useState<Followed[]>([]);
+  const [saved, setSaved] = useState<SavedSweep[]>(() => savedSweeps());
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
 
@@ -163,9 +305,16 @@ export default function SweepArray() {
     setPlan(null);
     setPlanRequest(null);
   };
-  const follow = (done: SweepArrayPlan, doneNote: string) => {
-    const entry: Followed = { plan: done, profileId, serverName, note: doneNote };
+  const show = (entry: Followed) =>
     setFollowed((current) => [entry, ...current.filter((known) => followedKey(known) !== followedKey(entry))]);
+  const follow = (done: SweepArrayPlan, doneRequest: SweepArrayRequest, doneNote: string) => {
+    const kept = rememberSweep({ profileId, serverName, request: doneRequest, plan: done, savedAt: Date.now() });
+    setSaved(kept.saved);
+    const keptNote = kept.kept
+      ? ""
+      : "The app could not keep this sweep on this computer (its storage is full or not available), so it stays " +
+        "on this page only until the app closes: note its job id.";
+    show({ plan: done, request: doneRequest, profileId, serverName, note: [doneNote, keptNote].filter(Boolean).join(" ") });
     setPlan(null);
     setPlanRequest(null);
     // The next sweep written on this page gets a run id of its own.
@@ -203,14 +352,14 @@ export default function SweepArray() {
     if (!asking.submit) {
       const written = await sweepArrayWrite(profileId, request, command);
       if (written.job_id) {
-        follow(written, `This sweep was already submitted as job array ${written.job_id}; its files are kept.`);
+        follow(written, request, `This sweep was already submitted as job array ${written.job_id}; its files are kept.`);
       } else {
         setPlan(written);
         setPlanRequest(request);
       }
     } else if (plan && planRequest) {
       const done = await sweepArraySubmit(profileId, planRequest, command);
-      follow(done, changedLimitsNote(plan.limits, done.limits) ?? "");
+      follow(done, planRequest, changedLimitsNote(plan.limits, done.limits) ?? "");
     }
     setAsking(null);
   };
@@ -276,7 +425,7 @@ export default function SweepArray() {
             {(id) => <input id={id} className="c-path-input" value={form.pluginPython} onChange={(event) => set({ pluginPython: event.target.value })} />}
           </Field>
           {SWEEP_AXES.map((axis) => (
-            <Field key={axis.name} label={`${axis.label} (${axis.unit})`} note={`${axis.name}: values separated by commas`}>
+            <Field key={axis.name} label={axisLabel(axis.name)} note={`${axis.name}: values separated by commas`}>
               {(id) => (
                 <input
                   id={id}
@@ -322,20 +471,35 @@ export default function SweepArray() {
           </p>
         ) : null}
         {plan ? (
-          <JobArray plan={plan} note="">
+          <JobArray
+            plan={plan}
+            note=""
+            states={null}
+            results={<SweepMatrixTable cells={plan.cells} states={new Map()} submitted={false} busy="" onOpen={() => undefined} />}
+          >
             <button type="button" className="c-primary-wide is-blue" onClick={() => void ask(true)}>
               Submit job array…
             </button>
           </JobArray>
         ) : null}
         {followed.map((entry) => (
-          <JobArray key={followedKey(entry)} plan={entry.plan} note={entry.note}>
-            <p className="c-step-note" style={{ margin: 0 }}>
-              On {entry.serverName}, in <span className="c-mono">{entry.plan.out}</span>. To see the state of each
-              task, run this on the server: <code className="c-mono">{statusCommand(entry.plan)}</code>
-            </p>
-          </JobArray>
+          <FollowedArray key={followedKey(entry)} entry={entry} />
         ))}
+        <SavedSweepList
+          entries={saved.filter(
+            (entry) =>
+              !followed.some((known) => known.profileId === entry.profileId && known.request.run_id === entry.request.run_id),
+          )}
+          onShow={(entry) =>
+            show({
+              plan: entry.plan,
+              request: entry.request,
+              profileId: entry.profileId,
+              serverName: entry.serverName,
+              note: `Kept on this computer since ${new Date(entry.savedAt).toLocaleString()}.`,
+            })
+          }
+        />
       </div>
       {asking ? (
         <ConfirmCommandDialog
