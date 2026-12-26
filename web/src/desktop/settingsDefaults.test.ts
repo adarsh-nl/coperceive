@@ -17,6 +17,7 @@ test("each global section resets to the Rust state defaults (impl Default for Ap
     viewer_point_size: 2,
     default_viewpoint: null,
     theme_choice: "system",
+    annotation_editing: false,
   });
   assert.deepEqual(SETTINGS_DEFAULTS.datasets, { dataset_grouping: "none" });
   assert.deepEqual(SETTINGS_DEFAULTS.updates, { auto_download_updates: true });

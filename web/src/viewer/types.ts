@@ -40,6 +40,11 @@ export type FrameBox = {
   center?: number[];
   size_lwh?: number[];
   pose?: Pose | null;
+  /** The key that names the box in an annotation patch: the digest of its stored row (in a
+   *  patched frame, of its row before the edits), or null for a box an `add` created. */
+  row_digest?: string | null;
+  /** In a patched frame: the id of the `add` edit that created the box, else null. */
+  added_by?: string | null;
 };
 export type FrameFrustum = {
   agent_id: string;
