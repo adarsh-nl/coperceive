@@ -249,6 +249,32 @@ export function readCachedIndex(
   return { document: found.document, saved_unix: found.saved_unix };
 }
 
+/** One server's cached index: which dataset and split it is of, and the document. */
+export interface CachedDatasetIndex extends CachedIndex {
+  adapter: string;
+  raw_root: string;
+  split: string | null;
+}
+
+/**
+ * Every cached index of one server (the experiment builder's datasets), this session's
+ * copies first, then the stored ones, one per dataset and split. Never runs a command.
+ */
+export function cachedIndexesOf(profileId: string): CachedDatasetIndex[] {
+  const found = new Map<string, StoredIndex>();
+  for (const entry of [...memory.values(), ...readStore()]) {
+    const key = keyOf(entry.profile_id, entry.adapter, entry.raw_root, entry.split);
+    if (entry.profile_id === profileId && !found.has(key)) found.set(key, entry);
+  }
+  return [...found.values()].map((entry) => ({
+    adapter: entry.adapter,
+    raw_root: entry.raw_root,
+    split: entry.split ?? null,
+    document: entry.document,
+    saved_unix: entry.saved_unix,
+  }));
+}
+
 /**
  * Keep this dataset's index as the one to show at the next open. Returns
  * whether it reached storage (false when the document is malformed or the

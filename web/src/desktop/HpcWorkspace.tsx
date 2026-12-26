@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-/** The HPC workspace: saved servers, dataset view, and evaluation run-plan panels. */
+/** The HPC workspace: saved servers, dataset view, and the evaluation and experiment run-plan panels. */
 import { useEffect, useState } from "react";
 import HpcServers from "./HpcServers";
 import NewEvaluation from "./NewEvaluation";
+import NewExperiment from "./NewExperiment";
+import { EXPERIMENT_BUILDER_EVENT } from "./experimentBuilderFlag";
 import RunHistory from "./RunHistory";
 import SweepArray from "./SweepArray";
 import DatasetView, { type SubmittedJob } from "./hpc/DatasetView";
@@ -17,7 +19,7 @@ import {
 } from "./clusterDatasets";
 import { listServerProfiles } from "./local";
 
-export type WorkspaceTab = "servers" | "evaluation" | "history" | "sweeps" | "dataset";
+export type WorkspaceTab = "servers" | "evaluation" | "experiment" | "history" | "sweeps" | "dataset";
 
 export interface ActiveDatasetPayload {
   profile: ServerEntry;
@@ -104,12 +106,18 @@ export default function HpcWorkspace() {
         void rememberClusterDataset(detail.profile.id, detail.dataset).catch(() => undefined);
       }
     };
+    // The experiment builder turned off while New experiment is shown: New evaluation instead.
+    const handleBuilder = (event: Event) => {
+      if ((event as CustomEvent<boolean>).detail !== true) setTab((tab) => (tab === "experiment" ? "evaluation" : tab));
+    };
     window.addEventListener("coperceive-open-evaluation", handleOpenEval);
     window.addEventListener("coperceive-hpc-section", handleSelectSection);
+    window.addEventListener(EXPERIMENT_BUILDER_EVENT, handleBuilder);
     window.addEventListener("coperceive-open-dataset", handleOpenDataset);
     return () => {
       window.removeEventListener("coperceive-open-evaluation", handleOpenEval);
       window.removeEventListener("coperceive-hpc-section", handleSelectSection);
+      window.removeEventListener(EXPERIMENT_BUILDER_EVENT, handleBuilder);
       window.removeEventListener("coperceive-open-dataset", handleOpenDataset);
     };
   }, []);
@@ -142,6 +150,7 @@ export default function HpcWorkspace() {
         ) : null}
       </div>
       <div className="c-hpc-tab" hidden={tab !== "evaluation"}>{visited.has("evaluation") ? <NewEvaluation /> : null}</div>
+      <div className="c-hpc-tab" hidden={tab !== "experiment"}>{visited.has("experiment") ? <NewExperiment /> : null}</div>
       <div className="c-hpc-tab" hidden={tab !== "history"}>{visited.has("history") ? <RunHistory /> : null}</div>
       <div className="c-hpc-tab" hidden={tab !== "sweeps"}>{visited.has("sweeps") ? <SweepArray /> : null}</div>
     </div>
