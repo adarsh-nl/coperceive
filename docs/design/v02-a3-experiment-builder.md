@@ -44,7 +44,7 @@ that is off until the last part turns it on.
 | a3c | One confirm-command dialog (exact command shown, focus starts on Cancel, Escape cancels, keyboard reachable) used by every action that runs something on the cluster, starting with New evaluation's submit. | nothing |
 | a3d | `coperceive experiment plan|submit|status|fetch`: an experiment file in the capsule format of item A1 is turned into the same plan `model run --slurm` renders; submit asks for confirmation; status reads the scheduler through the existing adapter; fetch writes the run record. Done: see "a3d in detail". | A1's experiment and run format, a3b |
 | a3e | The app's side of an experiment, without a screen: an experiment (or a capsule) and its bindings mapped onto the plan request New evaluation sends (`src-tauri/src/experiment_plan.rs`), the scene selection, fault spec text and named protocol in the app's plans, parity cases for experiment-derived plans, and the setting, off. Done: see "a3e in detail". | a3a, a3c, a3d |
-| a3e2 | The builder's screen: the chooser data (the zoo models of the cluster's model list grouped by the dataset they were trained on, the prepared scenes of a Library scene index) and the chooser chain on it (dataset, split, model, checkpoint, preset, faults), the plan's notes and the shared dialog before submit, results fetched into a run record. | a3e |
+| a3e2 | The builder's screen: the chooser data (the zoo models of the cluster's model list grouped by the dataset they were trained on, the prepared scenes of one of the scene indexes the HPC dataset view keeps for a server; not the Library's scene search index) and the chooser chain on it (dataset, split, model, checkpoint, preset, faults), the plan's notes and the shared dialog before submit, results fetched into a run record. Done: see "a3e2 in detail". | a3e |
 | a3f | Config overrides: read the checkpoint's own base config safely, validate each override against it, pass them to the plugin as one option, show a diff against the base in the app and the CLI. | a3d |
 
 ## Decisions
@@ -273,13 +273,59 @@ Written on `2916ccf`, which contains, among others, A1a and A1b, A2a to A2c, A3a
   from the main window. While it is off, the command `experiment_plan_request` refuses, and
   so do the plan commands (`build_run_plan`, `save_run_plan`) for a request that selects
   scenes, carries a fault spec or records its protocol: New evaluation's requests carry none
-  of these and plan as before. The screen and its Settings row come with a3e2; the last part
+  of these and plan as before. The screen and its Settings row came with a3e2; the last part
   of A3 turns it on.
-- **Chooser data (a3e2).** The models listed will be the entries the manifest ships (see the
-  zoo note), grouped by the dataset they were trained on (`zoo.dataset`); within a group they
-  are sorted by title. The scenes come from a Library scene index (its ready scenes), and the
-  presets from a2c's chooser (`list_eval_presets`). This moved from a3e to a3e2, where the
-  screen that uses it is, so that a3e ships no code without a caller.
+- **Chooser data (a3e2).** Moved from a3e to a3e2, where the screen that uses it is, so that
+  a3e ships no code without a caller; see "a3e2 in detail".
+
+## a3e2 in detail
+
+Written on `9eacccc`, which contains A3e and everything it was written on.
+
+- **Where it is.** `web/src/desktop/NewExperiment.tsx`, **New experiment** in the HPC
+  workspace, listed only while the setting `experiment_builder` is on. Its Settings row
+  (General, "Experiment builder (preview)", main window only, off, reset to off) saves the
+  setting first and then tells the sidebar. It is not in the Settings defaults table, which
+  lists the lasting settings: this one goes with A3's last part.
+- **The chooser data** (`web/src/desktop/experimentChoices.ts`). Datasets: the scene indexes
+  the HPC dataset view keeps for a server (one per dataset and split; `cachedIndexesOf` in
+  `indexCache.ts`); the screen indexes nothing. They are not the Library's scene search index
+  ([scene search](v02-b8-scene-search.md)), which would need an index run on the cluster, a
+  new remote read and its own parity. Scenes: the split's ready scenes (read-only `dataset
+  status`) in the index's order, in `<results folder>/<cache.relative_path>` written as the
+  desktop shell's `cache_dir` writes it. Models: the entries of the cluster's model list with
+  a `zoo` block (`BuiltinModel.zoo` in `run_plan.rs`: a missing key reads as empty, a block of
+  other types as none, so it never stops the list), grouped by `zoo.dataset`, the scenes'
+  dataset first, by title; a model without the block (Griffin's, a user's own) stays in New
+  evaluation. Presets: `list_eval_presets`.
+- **The chain is an experiment** (`web/src/desktop/experimentBuilder.ts`): the `experiment`
+  block of a capsule with its bindings (`scenes`, `raw` for a model that reads raw files,
+  `option-checkpoint`, `plugin_python`), `trust_checkpoint_pickle=true` only when its box is
+  ticked, and the run's own GPU request and node features. It states no hash or size. It is
+  scored under the default AP protocol, naming it only with a preset, as an exported capsule
+  does: the shapes of A3e's two parity cases. A unit test rebuilds both cases from the
+  screen's choices and finds every field that reaches the plan request equal; the facts the
+  screen cannot know (the evaluation config's hash, the checkpoint's size and hashes) are
+  null, which changes only the mapping's notes. So no new case is added; the legacy protocol
+  stays in New evaluation.
+- **Faults.** Only the text coperceive wrote (a capsule's `job.perturbation`, pasted): the
+  screen reads it to fill `fault` and `seeds.fault` and to say what each agent's fault is (in
+  the viewer's words), and passes it unchanged; the shell holds it to coperceive's canonical
+  layout and to the `fault` object, as for a capsule. The app writes no fault text; the test
+  uses the parity case's text. Every zoo entry the repository ships reads its frames; for a
+  plugin whose manifest says it reads none, `model run` refuses the fault when the job starts.
+- **Before submit.** **Check plan** sends the experiment to `experiment_plan_request` and its
+  request, unchanged, to `build_run_plan`; the checks are listed with "Passed" or "Needs
+  attention", and the mapping's notes one per line. **Save plan and show the job script**
+  renders the script with the mapping's GPU request and node features and the walltime.
+  **Submit job…** opens the shared confirmation dialog (a3c) with the exact script and the
+  model, scenes, preset, checkpoint (its size and hashes not checked), trust setting, faults
+  and notes of the choices the plan was made from; its focus starts on Cancel. A change of a
+  choice drops the plan, the script and the dialog, also while a check or save still runs.
+- **Results.** Job watch follows the job on the server it was sent to, as for New
+  evaluation's runs: state, logs, the scoring record, Open predictions and Show capsule. The
+  capsule's `run` block is the run record (`coperceive experiment fetch` writes the same
+  block, but reads the CLI's own submission record, so it does not fetch an app job).
 
 ## Risks
 
@@ -326,5 +372,10 @@ In general terms; job ids, dates, hardware and measured values go into the pull 
    with the CLI's script as the parity harness compares them, then that app script submitted
    on one GPU and its results read back. A submit from the desktop app on a Mac stays
    **unverified** here, with steps for the maintainer.
-4. a3f: one override (for example the score threshold through the general mechanism) on the
+4. a3e2: the screen's code path (the chooser data and the chain's experiment) driven in a CPU
+   job with the cluster's real model list, a real scene index and the status of its prepared
+   scenes, to build the a3d experiment; the experiment then goes through the app's mapping and
+   renderer and is compared with `coperceive experiment plan`'s script for the same
+   experiment. No GPU run unless that plan differs from a3e's verified one beyond the run id.
+5. a3f: one override (for example the score threshold through the general mechanism) on the
    same subset, with the diff shown and the changed value visible in the run record.

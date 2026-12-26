@@ -10,6 +10,7 @@ Short task pages. Each one links to the longer note that already lived in the re
 - [Robustness sweeps](robustness.md)
 - [Agent disagreement](agent-disagreement.md)
 - [Agent contribution](agent-contribution.md)
+- [Compare two models](compare-models.md)
 - [Run a model](run-a-model.md)
 - [Train a model](train-a-model.md)
 - [Bring your own model](own-model.md)
