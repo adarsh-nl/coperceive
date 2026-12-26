@@ -2279,6 +2279,12 @@ export interface components {
              * @default type
              */
             agent_colors: string;
+            /** Against */
+            against?: string | null;
+            /** Agent Id */
+            agent_id?: string | null;
+            /** Source */
+            source?: string | null;
         };
         /** PaperFrameIn */
         PaperFrameIn: {

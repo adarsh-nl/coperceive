@@ -1,6 +1,6 @@
 # Model comparison: two runs on one scene
 
-Status: part 1 (the comparison document, its route and its command-line output) and part 2 (the viewer block on that document, and a cache in the route) are implemented. Part 3 is planned here and not built. Line numbers are those of the base this part was written on; later commits move them.
+Status: all three parts are implemented: the comparison document with its route and command-line output, the viewer block on that document with a cache in the route, and the figure of two runs. Line numbers are those of the base this part was written on; later commits move them.
 
 The item: two runs on the same frame, side by side or overlaid, with every box marked true positive, false positive or false negative per run; accuracy split by range and occlusion; export as a paper figure that reuses the paper export and the export colours by agent.
 
@@ -33,9 +33,9 @@ So "every box marked per run" is already true box by box, by line style and on c
 |---|---|---|
 | b5a | The box comparison document: builder, JSON Schema, route, `eval compare --box-comparison`, docs | done |
 | b5b | Viewer panel on that document: counts per difference class, a difference filter for the drawn boxes, the range and occlusion tables with `n_objects` and `no objects`, a status legend with line style and a letter beside each colour, and a split view of run A and run B. It joins the document to the frame rows by `(agent_id, source, time_us, row)`, which the rows already carry. The route keeps the last few documents (see the Risks) | done |
-| b5c | Two-panel bird's-eye figure (A beside B, same extent, shared legend, run labels) in `plot.py` and the paper export, with the bars per bin for both runs; agent colours from `agent_palette`; with one run the figure stays byte-identical | planned |
+| b5c | Two-panel bird's-eye figure (A beside B, same extent, shared legend, run labels) in `plot.py` and the paper export, with the bars per bin for both runs; agent colours from `agent_palette`; with one run the figure stays byte-identical | done |
 
-b5b edits the viewer, so it went after the other viewer parts. b5c cannot be shown on OPV2V, V2XSet or V2V4Real scenes, because the paper export refuses to draw them (`coperceive/paper_export.py:47`).
+b5b edits the viewer, so it went after the other viewer parts. b5c's panels cannot be shown on OPV2V, V2XSet or V2V4Real scenes, because the paper export refuses to draw them (`coperceive/paper_export.py:47`); their bars can.
 
 ## This part: the box comparison document
 
@@ -82,6 +82,23 @@ b5b edits the viewer, so it went after the other viewer parts. b5c cannot be sho
 **The split view** is two bird's-eye SVG panes inside the block, not a split of the 3D viewport. The 3D view renders through two bloom composers into one canvas (`bloom.ts`); splitting it would touch the render loop, the picking and every overlay, and its cost is out of proportion to this part. The panes draw the output at the sample in the prediction layer's rules (`splitRows`, held equal to the layer's counts by a unit test), on one square extent, in pane units with the same dash patterns as the legend's line samples, and with each box's status letter beside it.
 
 **Colour is never the only signal**: each status has a line style (the prediction layer's), a letter (T, F, M, I) and a word in the legend, run B's dashes are shifted by half a step and the panes carry the letters. The classes are words in the table.
+
+## Part 3: the figure of two runs
+
+**Where.** `coperceive/comparison_figure.py` reads the document into plain values and draws one chart of bars; `render_bev_pair` in `coperceive/plot.py` draws the panels; `write_comparison_bars` in `coperceive/paper_plots.py` writes the bars alone. The drawing steps both bird's-eye figures share (lidar, trails, status outlines, markers) were moved out of `render_bev` unchanged and in the same order, so the figure of one run keeps its bytes; the frozen copy in `tests/plot_reference_base.py` checks it.
+
+**Surfaces.** `coperceive export bev --run A --against B` writes one figure with panels and bars. `coperceive export paper --against B`, and the Paper panel's **Run A beside run B**, add the panels per frame and the bars per scene as separate files.
+
+**From the document to a box.** The document has no geometry. The outline is that of the match row with the same output, time, kind and row number, and its stored status must be the document's; otherwise the figure is refused with the run to evaluate again.
+
+**Decisions.**
+
+- **One output per figure**, as in the viewer's split view: the bins exist per output, and the boxes of several outputs over each other hide the difference between the runs. The default is the output the viewer opens on.
+- **Only the output's boxes**, each once with its status letter. The figure of one run also draws every annotation in its agent's colour; at half the size, beside a second run, that hides the statuses. Agent colours stay on lidar, trails and markers, and each marker carries the legend's name for its colour, so it can be read without the colour. A lidar point or a trail cannot: names along them would cover the boxes.
+- **`--against`**, the name `eval failures` uses for a second run. `--compare` already names a file on `export paper`.
+- **Filled and hatched bars without a colour.** Every colour of the figure already means an agent or a status, and the two read in greyscale.
+- **Bars for every dataset, panels for allowed ones.** The licence rule covers frames. The bars hold scores alone, as the breakdown tables do.
+- **A refused pair stops the paper export** instead of leaving a note, because the figure was asked for by name.
 
 ## Decisions
 

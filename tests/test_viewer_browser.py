@@ -28,6 +28,7 @@ import socket
 import struct
 import threading
 import time
+import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -4714,6 +4715,54 @@ def test_model_comparison_tables_equal_the_document_and_its_filter_and_split_vie
     assert pressed.count() == 0
     assert _drawn(contributing) == everything
     toggle.click()
+
+
+def test_the_paper_export_offers_run_a_beside_run_b_once_a_run_is_compared(
+    contributing: _Session, contribution_viewer: _ContributionViewer
+) -> None:
+    """With Qualitative frames ticked the Paper panel has a "Run A beside run B" box. It is
+    off, and disabled with the way to enable it while no run B is chosen. Ticked by keyboard
+    it sends run B and the output shown, and the zip holds the two-run figures."""
+    page = contributing.page
+    other = CONTRIBUTION_RUNS["car-b"]
+    export = ".top-actions button:has-text('Export')"
+    page.click(export)
+    page.wait_for_selector("div[role='dialog'] h2:has-text('Export')", timeout=5000)
+    assert page.locator("#paper-both-runs").count() == 0
+    page.check("#paper-qualitative")
+    box = page.get_by_role("checkbox", name="Run A beside run B")
+    note = page.locator("#paper-both-runs-note")
+    assert box.is_disabled()
+    assert not box.is_checked()
+    assert "choose Run and Compare in the Predictions block" in (note.text_content() or "")
+    page.keyboard.press("Escape")
+    page.wait_for_selector("div[role='dialog'] h2:has-text('Export')", state="detached")
+
+    page.locator("#prediction-compare").click()
+    page.get_by_role("option", name=f"B: {other}", exact=True).click()
+    contributing.wait_for(
+        lambda: any(name.startswith("B ") for name in _drawn(contributing)), "run B's wires"
+    )
+    page.click(export)
+    contributing.wait_for(box.is_enabled, "the box to be offered")
+    assert f"{CONTRIBUTION_CLEAN} and {other}" in (note.text_content() or "")
+    assert "output ego fused" in (note.text_content() or "")
+    box.focus()
+    page.keyboard.press("Space")
+    assert box.is_checked()
+    with page.expect_request(
+        lambda request: request.method == "POST" and request.url.endswith("/export/paper")
+    ) as sent:
+        page.click("#export-paper")
+    response = sent.value.response()
+    assert response is not None and response.ok
+    asked = cast(dict[str, object], sent.value.post_data_json)
+    assert (asked["against"], asked["agent_id"], asked["source"]) == (other, "ego", "fused")
+    path = cast(dict[str, str], response.json())["path"]
+    with zipfile.ZipFile(contribution_viewer.scenes / path) as archive:
+        names = set(archive.namelist())
+    assert f"qualitative/{SCENE_CONTRIBUTION}_0_comparison.png" in names
+    assert f"figures/comparison_{SCENE_CONTRIBUTION}.svg" in names
 
 
 @pytest.fixture

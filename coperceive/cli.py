@@ -18,6 +18,8 @@ from coperceive.model import SCHEMA_VERSION
 
 if TYPE_CHECKING:
     from coperceive.bundle import BundleExportRequest
+    from coperceive.hdmap.store import HdMap
+    from coperceive.model import Scene
 
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
@@ -137,6 +139,21 @@ def _add_colour_by(parser: argparse.ArgumentParser, note: str) -> None:
         choices=choices,
         default=argparse.SUPPRESS,
         help=argparse.SUPPRESS,
+    )
+
+
+def _add_against(parser: argparse.ArgumentParser, what: str) -> None:
+    """``--against RUN`` with ``--agent`` and ``--source`` on one export command."""
+    parser.add_argument("--against", default=None, metavar="RUN", help=what)
+    choice = (
+        "of the output a two-run figure shows. Default: the output the viewer opens on (a "
+        "vehicle's single output, else the first single one, else the first)."
+    )
+    parser.add_argument("--agent", default=None, help=f"With --against: the agent {choice}")
+    parser.add_argument(
+        "--source",
+        default=None,
+        help="With --against: the source (single or fused) of the output a two-run figure shows.",
     )
 
 
@@ -526,6 +543,12 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
         default=None,
         help="Predictions root. Defaults to <scene>/../predictions when it holds a run.",
     )
+    _add_against(
+        bev_export,
+        "Draw --run (A) and this run (B) side by side on one extent, with the AP of both per "
+        "distance and occlusion bin below, from their box comparison. Both runs must have "
+        "evaluated the scene under one protocol and threshold list, as for eval compare.",
+    )
     bev_export.set_defaults(func=_export_bev)
     overlay_export = export_sub.add_parser(
         "overlay",
@@ -604,6 +627,13 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
         default=[],
         help="Opt in a dataset for qualitative frames. Fixtures are already allowed. "
         "Griffin and CARLA can be named. OPV2V, V2XSet and V2V4Real are never drawn.",
+    )
+    _add_against(
+        paper_export,
+        "Also draw --run (A) and this run (B) side by side for each qualitative frame, and "
+        "the AP of both per distance and occlusion bin for its scene. Needs --qualitative and "
+        "frames. Both runs must have evaluated the scene under one protocol and threshold list, "
+        "as for eval compare.",
     )
     _add_colour_by(paper_export, "Only the qualitative frames follow it.")
     paper_export.set_defaults(func=_export_paper)
@@ -1080,6 +1110,24 @@ def _export_bev(args: argparse.Namespace) -> None:
     time_us = args.time_us if isinstance(args.time_us, int) else None
     predictions: tuple[PredictionDraw, ...] = ()
     run_id = args.run
+    against = args.against
+    if against is None and (args.agent is not None or args.source is not None):
+        print(
+            "--agent and --source choose the output of a two-run figure; add --against RUN "
+            "or leave them out",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    if against is not None and run_id is None:
+        print("--against needs the first run too: add --run RUN", file=sys.stderr)
+        raise SystemExit(2)
+    if against is not None and args.color == "class":
+        print(
+            "--color class has no effect with --against: the boxes of a two-run figure take "
+            "the colour of their status; leave it out",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
     if isinstance(run_id, str):
         override = Path(args.predictions) if isinstance(args.predictions, str) else None
         store = predictions_root(scene_dir.resolve().parent, override)
@@ -1091,6 +1139,9 @@ def _export_bev(args: argparse.Namespace) -> None:
         if when is None:
             print("scene has no pose times", file=sys.stderr)
             raise SystemExit(2)
+        if isinstance(against, str):
+            _export_bev_pair(args, scene, store, run_id, against, when, hdmap)
+            return
         try:
             body = frame_rows(store, run_id, scene_dir.resolve().name, when, compare=None)
             predictions = prediction_draws(cast(list[dict[str, object]], body["rows"]))
@@ -1117,6 +1168,58 @@ def _export_bev(args: argparse.Namespace) -> None:
         f"time_us {result.time_us} width {result.width} height {result.height} "
         f"points {result.points} boxes {result.boxes} map {int(result.map_drawn)} "
         f"predictions {result.predictions}"
+    )
+
+
+def _export_bev_pair(
+    args: argparse.Namespace,
+    scene: Scene,
+    store: Path,
+    run_a: str,
+    run_b: str,
+    time_us: int,
+    hdmap: HdMap | None,
+) -> None:
+    """``export bev --run A --against B``: both runs side by side, with their bars."""
+    from coperceive.comparison_figure import read_figure
+    from coperceive.errors import CoperceiveError
+    from coperceive.plot import PlotError, render_bev_pair
+
+    try:
+        figure = read_figure(
+            store,
+            scene,
+            Path(args.scene).resolve().name,
+            run_a,
+            run_b,
+            time_us=time_us,
+            agent_id=args.agent,
+            source=args.source,
+        )
+        pair = figure.pair
+        if pair is None:
+            raise PlotError("nothing to plot at this sample")
+        result = render_bev_pair(
+            scene,
+            Path(args.out),
+            pair,
+            bars=figure.bars,
+            hdmap=hdmap,
+            format=args.format if isinstance(args.format, str) else None,
+            theme=args.theme,
+            agent_colors=args.agent_colors,
+        )
+    except (PlotError, CoperceiveError, ValueError, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(2) from exc
+    for note in figure.notes:
+        print(note)
+    print(f"wrote {result.dest}")
+    print(
+        f"time_us {result.time_us} width {result.width} height {result.height} "
+        f"points {result.points} map {int(result.map_drawn)} "
+        f"output {pair.agent_id}/{pair.source} boxes_a {result.boxes[0]} "
+        f"boxes_b {result.boxes[1]}"
     )
 
 
@@ -1172,6 +1275,9 @@ def _export_paper(args: argparse.Namespace) -> None:
             qualitative=bool(args.qualitative),
             allow_datasets=tuple(args.allow_dataset),
             agent_colors=args.agent_colors,
+            against=args.against,
+            output_agent=args.agent,
+            output_source=args.source,
         )
         manifest = export_paper(Path(args.out), options, paper_inputs)
     except PaperExportError as exc:

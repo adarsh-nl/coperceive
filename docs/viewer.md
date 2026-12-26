@@ -288,6 +288,24 @@ The POST bodies take `agent_colors`, `"type"` (the default, so an existing clien
 
 `coperceive export bev --run <run_id>` and a `run_id` in the bird's-eye POST draw the match rows of that evaluated run at the sample on top of the ground-truth boxes, in the status colours and line styles of [the predictions spec](spec/predictions.md#colours-and-styles); the legend names each status and a matched ground-truth box is dimmed to 40 %. The predictions root is `<scenes root>/predictions` when it holds a run, or `--predictions` (`coperceive serve --predictions`, `coperceive export bev --predictions`). Without one, the three prediction routes and a `run_id` answer 404 `no predictions root`.
 
+### Two runs side by side
+
+```bash
+coperceive export bev /path/scene --out /path/pair.svg --time-us 1118500000 \
+  --run det-v1 --against det-v2 --colour-by agent
+```
+
+`--against` sets a second run beside `--run`: run A (`--run`) in the left panel, run B (`--against`) in the right one. Without `--against` the figure is the one described above, unchanged.
+
+- **What it reads.** The [box comparison](eval.md#two-runs-on-one-scene-box-by-box) of the two runs, the document the [model comparison](#model-comparison) block shows. Every status, count and AP is the document's; the box outlines come from the match rows of the same boxes. If the two disagree, the command stops and names the run to evaluate again.
+- **Which runs.** Both must have evaluated the scene. Two runs that `eval compare` refuses (other thresholds, another protocol) are refused with its sentence. The lines it prints beside its numbers (a run that stopped early, another config or evaluation preset) are printed before `wrote`.
+- **Which output.** One agent and source: `--agent` and `--source`, or else the output the viewer opens on (a vehicle's `single`, else the first `single`, else the first). An output only one run has is refused, with a list of those both have.
+- **The panels** have the same square extent, which holds every box of either run and the agents' positions, in metres east and north. The map, lidar, trails and markers are the same in both. Each box is drawn once: a true positive (**T**), a false positive (**F**), a miss (**M**) or an ignored ground-truth box (**I**), with the line style of its status and its letter beside it. Under each agent's marker is, in italics, what the legend calls its colour: the agent's name, or its type with `--colour-by type`. In a greyscale print the statuses, the agents' markers and the two runs' bars can therefore be told apart; which agent a lidar point or a trail belongs to is shown by colour alone. Ground-truth boxes are not drawn a second time in their agent's colour, and ignored predictions and those under the score threshold are not drawn. The text under each run's name counts its boxes, and names ground truth that only the other run's evaluation holds.
+- **The bars** show each run's AP per distance bin and per occlusion bin over the whole scene, not the sample, at run A's display threshold. Run A is filled and run B hatched. Each bar carries its value and each bin its number of objects (`n`, per run when they differ). A bin without objects says **no objects** and has no bar; an AP of 0 has the label `0.000`. More than five bins (a dataset whose visibility is not a fraction has one per value) are not drawn: the chart says how many there are and names the command that lists them.
+- `--colour-by` colours lidar, trails and markers as in the other figures: `agent` uses the viewer's palette and names the agents in the legend, `type` names the agent types. `--color class` is refused, because the boxes take the colour of their status.
+
+The page's **Bird's-eye** button draws the one-run figure. In the app the two-run figure is part of the [paper export](spec/paper-export.md#two-runs-side-by-side).
+
 ## Measure
 
 The **Measure** button in the top bar, or the `M` key, turns measure mode on. Click a first place (end A) and a second place (end B) in the 3D view:
