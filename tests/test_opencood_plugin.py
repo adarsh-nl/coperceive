@@ -68,9 +68,9 @@ def test_manifest_declares_the_first_model_and_its_checkpoint_option() -> None:
         plugin_dir=PLUGIN_DIR,
         work_dir=Path("/tmp/work"),
         model=MODEL,
-        options={"checkpoint": "/data/cobevt_lidar.zip"},
+        options={"checkpoint": "/data/cobevt_lidar.zip", "code_dir": ""},
     )
-    assert argv[-1] == "/data/cobevt_lidar.zip"
+    assert argv[-3:] == ["/data/cobevt_lidar.zip", "--code-dir", ""]
     assert argv[argv.index("--checkpoint") + 1] == "/data/cobevt_lidar.zip"
 
 
