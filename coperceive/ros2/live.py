@@ -239,6 +239,10 @@ class LiveSession:
         self.topics: dict[str, LiveTopic] = {}
         self.provider_state = "starting"  # starting, running or stopped
         self.provider_problem: str | None = None
+        # Told of every message once it is counted: its topic, what it counted, and the
+        # item (None when it was skipped). A recording (coperceive/ros2/record.py) listens.
+        self.listener: Callable[[str, TopicReport, Converted | None], None] | None = None
+        self.unsaved: str | None = None  # the scene id of a recording not written yet
         self._lock = threading.Lock()  # the topics' counts, written by the provider's thread
         mounts: list[SensorMount] = []
         for agent in config.agents:
@@ -316,6 +320,9 @@ class LiveSession:
             if item is not None:
                 topic.report.converted += 1
             merge_counts(topic.report, scratch)
+        listener = self.listener
+        if listener is not None:
+            listener(name, scratch, item)
         if item is None:
             return
         left = self.buffer.add(topic, receive_ns, item)

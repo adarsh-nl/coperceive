@@ -151,6 +151,274 @@
         }
       }
     },
+    "/api/live/scene": {
+      "get": {
+        "summary": "Live Scene",
+        "description": "The session as the summary of a scene, without time steps: ``/api/live/steps``\ngives those as they are made.",
+        "operationId": "live_scene_api_live_scene_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Live Scene Api Live Scene Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/steps": {
+      "get": {
+        "summary": "Live Steps",
+        "description": "The time steps numbered above ``after``, and how the session is doing.",
+        "operationId": "live_steps_api_live_steps_get",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "After"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1200,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveSteps"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/frame": {
+      "get": {
+        "summary": "Live Frame",
+        "description": "One time step again, as ``/api/live/steps`` gives it.",
+        "operationId": "live_frame_api_live_frame_get",
+        "parameters": [
+          {
+            "name": "time_us",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Time Us"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Live Frame Api Live Frame Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/points": {
+      "get": {
+        "summary": "Live Step Points",
+        "description": "A sweep in the world at its step, as ``/api/scenes/{scene_id}/points`` gives one:\nlittle-endian float32 ``x y z``. 410 once it has left the live buffer.",
+        "operationId": "live_step_points_api_live_points_get",
+        "parameters": [
+          {
+            "name": "time_us",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Time Us"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "sensor_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sensor Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/recording": {
+      "post": {
+        "summary": "Start Live Recording",
+        "description": "Start recording into a new scene folder under the served root.",
+        "operationId": "start_live_recording_api_live_recording_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordingStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/recording/save": {
+      "post": {
+        "summary": "Save Live Recording",
+        "description": "Stop recording and write the scene with the code of ``ros2 convert``.",
+        "operationId": "save_live_recording_api_live_recording_save_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordingSave"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/recording/discard": {
+      "post": {
+        "summary": "Discard Live Recording",
+        "description": "Stop recording and forget what was recorded; nothing is written.",
+        "operationId": "discard_live_recording_api_live_recording_discard_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "summary": "Health",
@@ -6069,6 +6337,73 @@
         "title": "LivePose",
         "description": "A rigid transform as the scene format stores it: unit quaternion, metres."
       },
+      "LiveRecording": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "recording",
+              "writing",
+              "unsaved",
+              "saved"
+            ],
+            "title": "State"
+          },
+          "scene_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene Id"
+          },
+          "messages": {
+            "type": "integer",
+            "title": "Messages"
+          },
+          "held_bytes": {
+            "type": "integer",
+            "title": "Held Bytes"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "scene_id",
+          "messages",
+          "held_bytes",
+          "problem",
+          "summary"
+        ],
+        "title": "LiveRecording",
+        "description": "The session's one recording. ``unsaved``: it takes in nothing more and is kept in\nmemory until it is saved or discarded; ``problem`` says why."
+      },
       "LiveSensor": {
         "properties": {
           "agent_id": {
@@ -6184,6 +6519,106 @@
           "buffer"
         ],
         "title": "LiveStatus"
+      },
+      "LiveSteps": {
+        "properties": {
+          "frames": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Frames"
+          },
+          "last_step": {
+            "type": "integer",
+            "title": "Last Step"
+          },
+          "latest_step": {
+            "type": "integer",
+            "title": "Latest Step"
+          },
+          "max_steps": {
+            "type": "integer",
+            "title": "Max Steps"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "starting",
+              "running",
+              "stopped"
+            ],
+            "title": "Provider"
+          },
+          "provider_problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Problem"
+          },
+          "ended": {
+            "type": "boolean",
+            "title": "Ended"
+          },
+          "missed": {
+            "type": "integer",
+            "title": "Missed"
+          },
+          "late": {
+            "type": "integer",
+            "title": "Late"
+          },
+          "undrawn": {
+            "type": "integer",
+            "title": "Undrawn"
+          },
+          "unplaced": {
+            "type": "integer",
+            "title": "Unplaced"
+          },
+          "waited_for": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Waited For"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "recording": {
+            "$ref": "#/components/schemas/LiveRecording"
+          }
+        },
+        "type": "object",
+        "required": [
+          "frames",
+          "last_step",
+          "latest_step",
+          "max_steps",
+          "provider",
+          "provider_problem",
+          "ended",
+          "missed",
+          "late",
+          "undrawn",
+          "unplaced",
+          "waited_for",
+          "notes",
+          "recording"
+        ],
+        "title": "LiveSteps",
+        "description": "Time steps numbered above ``after``, oldest first, each as the frame document of a\nscene (``/api/scenes/{scene_id}/frame``) with ``unposed_sensors`` (sweeps whose agent has\nno pose at the step) and ``gone_sensors`` (sweeps that have left the live buffer)."
       },
       "LiveTopicState": {
         "properties": {
@@ -7822,6 +8257,36 @@
           "move"
         ],
         "title": "PreviewSensor"
+      },
+      "RecordingSave": {
+        "properties": {
+          "scene_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene Id"
+          }
+        },
+        "type": "object",
+        "title": "RecordingSave"
+      },
+      "RecordingStart": {
+        "properties": {
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene_id"
+        ],
+        "title": "RecordingStart"
       },
       "RunCapsule": {
         "properties": {

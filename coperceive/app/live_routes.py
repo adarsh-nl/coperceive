@@ -1,24 +1,32 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The ``/api/live`` routes: what a ``coperceive ros2 live`` session converted, read only.
+"""The ``/api/live`` routes: what a ``coperceive ros2 live`` session converted, the time
+steps the viewer draws, and the recording of the session into a new scene.
 
 They are added to every app by :func:`coperceive.app.server.create_app` and answer 404
 unless the server was started by ``coperceive ros2 live`` (``app.state.live``), so the
 app's own guard (token, Host and CSRF rules) covers them like every other ``/api`` route.
+Only the three recording routes write, and only a new scene folder under the served root.
 Nothing here imports ROS: the session (:mod:`coperceive.ros2.live`) holds converted items.
 """
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, cast
+from collections.abc import Callable
+from typing import Annotated, Literal, TypeVar, cast
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from coperceive.adapters.naming import display_names
+from coperceive.model import Agent
 from coperceive.ros2.live import LiveItem, LiveSession
+from coperceive.ros2.record import Recorder, RecordError, RecordingState
+from coperceive.ros2.timeline import LIVE_SCENE_ID, MAX_STEPS, LiveTimeline, NotOnTimeline
 from coperceive.se3 import SE3
 
 MAX_PAGE = 1000  # items in one answer of /api/live/items
+_T = TypeVar("_T")
 _NO_SESSION = (
     "There is no live ROS 2 session on this server. Start one with coperceive ros2 live, "
     "which serves these routes on its own address."
@@ -117,6 +125,47 @@ class LiveItems(BaseModel):
     missed: int
 
 
+class LiveRecording(BaseModel):
+    """The session's one recording. ``unsaved``: it takes in nothing more and is kept in
+    memory until it is saved or discarded; ``problem`` says why."""
+
+    state: Literal["idle", "recording", "writing", "unsaved", "saved"]
+    scene_id: str | None
+    messages: int
+    held_bytes: int
+    problem: str | None
+    summary: str | None  # of the saved scene, as ros2 convert prints it
+
+
+class LiveSteps(BaseModel):
+    """Time steps numbered above ``after``, oldest first, each as the frame document of a
+    scene (``/api/scenes/{scene_id}/frame``) with ``unposed_sensors`` (sweeps whose agent has
+    no pose at the step) and ``gone_sensors`` (sweeps that have left the live buffer)."""
+
+    frames: list[dict[str, object]]
+    last_step: int  # pass it as ``after`` in the next request
+    latest_step: int  # above last_step: ask again at once
+    max_steps: int  # the server keeps this many steps
+    provider: Literal["starting", "running", "stopped"]
+    provider_problem: str | None
+    ended: bool  # no step will follow latest_step
+    missed: int  # items that left the buffer because no viewer asked in time
+    late: int  # items that came after the timeline had gone past their time
+    undrawn: int  # sweeps on no step
+    unplaced: int  # items that left while their step waited, though a viewer kept up
+    waited_for: list[str]  # the topics the timeline waited for when those left
+    notes: list[str]  # topics that give nothing, each with the reason
+    recording: LiveRecording
+
+
+class RecordingStart(BaseModel):
+    scene_id: str
+
+
+class RecordingSave(BaseModel):
+    scene_id: str | None = None  # another name than the one it was started with
+
+
 def _pose(value: SE3) -> LivePose:
     return LivePose(
         qw=value.qw, qx=value.qx, qy=value.qy, qz=value.qz, tx=value.tx, ty=value.ty, tz=value.tz
@@ -148,6 +197,37 @@ def _session(app: FastAPI) -> LiveSession:
     return cast(LiveSession, session)
 
 
+def _notes(session: LiveSession) -> list[str]:
+    notes: list[str] = []
+    for topic in session.topic_states():
+        if topic.state == "waiting":
+            notes.append(f"{topic.name}: no publisher yet.")
+        elif topic.state == "refused":
+            notes.append(topic.problem or f"{topic.name} was refused.")
+        elif topic.read and not topic.converted:
+            reason = max(topic.skipped, key=lambda key: topic.skipped[key], default="skipped")
+            notes.append(f"{topic.name}: none of {topic.read} messages converted: {reason}.")
+    return notes
+
+
+def _recording(state: RecordingState) -> LiveRecording:
+    return LiveRecording.model_validate(state, from_attributes=True)
+
+
+def _on_timeline(read: Callable[[], _T]) -> _T:
+    try:
+        return read()
+    except NotOnTimeline as exc:
+        raise HTTPException(status_code=410 if exc.left else 404, detail=str(exc)) from None
+
+
+def _record(action: Callable[[], RecordingState]) -> LiveRecording:
+    try:
+        return _recording(action())
+    except RecordError as exc:
+        raise HTTPException(status_code=409 if exc.conflict else 400, detail=str(exc)) from None
+
+
 def _held(session: LiveSession, seq: int, kind: str) -> LiveItem:
     item = session.buffer.item(seq)
     if item is None:
@@ -166,7 +246,18 @@ def _held(session: LiveSession, seq: int, kind: str) -> LiveItem:
 
 
 def add_live_routes(app: FastAPI) -> None:
-    """Add the read-only ``/api/live`` routes to ``app``."""
+    """Add the ``/api/live`` routes to ``app``."""
+    live = cast(LiveSession | None, getattr(app.state, "live", None))
+    timeline = None if live is None else LiveTimeline(live)
+    recorder = None if live is None else Recorder(live, app.state.root)
+
+    def steps() -> LiveTimeline:
+        _session(app)  # 404 on a server without a session
+        return cast(LiveTimeline, timeline)
+
+    def recording() -> Recorder:
+        _session(app)
+        return cast(Recorder, recorder)
 
     @app.get("/api/live/status")
     def live_status() -> LiveStatus:
@@ -267,3 +358,90 @@ def add_live_routes(app: FastAPI) -> None:
         picture = _held(_session(app), seq, "image").data.picture
         png = b"" if picture is None else picture[0]
         return Response(content=png, media_type="image/png")
+
+    @app.get("/api/live/scene")
+    def live_scene() -> dict[str, object]:
+        """The session as the summary of a scene, without time steps: ``/api/live/steps``
+        gives those as they are made."""
+        session = _session(app)
+        agents = display_names(
+            [Agent(agent.agent_id, agent.agent_type, ()) for agent in session.config.agents]
+        )
+        return {
+            "scene_id": LIVE_SCENE_ID,
+            "world_frame": session.config.world_frame,
+            "clock_unit": "us",
+            "agents": [
+                {
+                    "agent_id": agent.agent_id,
+                    "agent_type": agent.agent_type.value,
+                    "display_name": agent.display_name,
+                }
+                for agent in agents
+            ],
+            "sensors": [
+                {
+                    "sensor_id": mount.sensor_id,
+                    "agent_id": mount.agent_id,
+                    "modality": mount.modality.value,
+                }
+                for mount in session.sensors
+            ],
+            "times_us": [],
+        }
+
+    @app.get("/api/live/steps")
+    def live_steps(
+        after: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=MAX_STEPS)] = 200,
+    ) -> LiveSteps:
+        """The time steps numbered above ``after``, and how the session is doing."""
+        page = steps().page(after, limit)
+        session = _session(app)
+        return LiveSteps(
+            frames=list(page.documents),
+            last_step=page.last,
+            latest_step=page.latest,
+            max_steps=MAX_STEPS,
+            provider=cast(Literal["starting", "running", "stopped"], session.provider_state),
+            provider_problem=session.provider_problem,
+            ended=page.ended,
+            missed=page.missed,
+            late=page.late,
+            undrawn=page.undrawn,
+            unplaced=page.unplaced,
+            waited_for=list(page.waited_for),
+            notes=_notes(session),
+            recording=_recording(recording().state()),
+        )
+
+    @app.get("/api/live/frame")
+    def live_frame(time_us: int) -> dict[str, object]:
+        """One time step again, as ``/api/live/steps`` gives it."""
+        return _on_timeline(lambda: steps().document(time_us))
+
+    @app.get(
+        "/api/live/points",
+        response_class=Response,
+        responses={200: {"content": {"application/octet-stream": {}}}},
+    )
+    def live_step_points(time_us: int, agent_id: str, sensor_id: str) -> Response:
+        """A sweep in the world at its step, as ``/api/scenes/{scene_id}/points`` gives one:
+        little-endian float32 ``x y z``. 410 once it has left the live buffer."""
+        blob = _on_timeline(lambda: steps().world_points(time_us, agent_id, sensor_id))
+        return Response(content=blob, media_type="application/octet-stream")
+
+    @app.post("/api/live/recording")
+    def start_live_recording(body: RecordingStart) -> LiveRecording:
+        """Start recording into a new scene folder under the served root."""
+        return _record(lambda: recording().start(body.scene_id))
+
+    @app.post("/api/live/recording/save")
+    def save_live_recording(body: RecordingSave) -> LiveRecording:
+        """Stop recording and write the scene with the code of ``ros2 convert``."""
+        return _record(lambda: recording().save(body.scene_id))
+
+    @app.post("/api/live/recording/discard")
+    def discard_live_recording() -> LiveRecording:
+        """Stop recording and forget what was recorded; nothing is written."""
+        return _record(lambda: recording().discard())

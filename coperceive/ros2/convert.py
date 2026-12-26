@@ -19,9 +19,9 @@ import shutil
 import sys
 from array import array
 from bisect import bisect_left
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from itertools import compress
 from operator import add
@@ -78,10 +78,11 @@ _NO_STEP = "no time step within time.frames.tolerance_ms"
 _NO_POSE = "time steps without a pose (outside the recorded poses, or in too wide a gap)"
 _AT_STEPS = "poses written at the time steps (recorded, or interpolated between two recorded)"
 _ZERO_STAMP = "header stamps that are zero (time.stamp: header_or_receive uses the receive time)"
+_BAG_CLOCK = "rosbag2 receive time"
 _STAMP_NOTES = {
     "header": "ROS 2 header stamp, sec * 1 000 000 + nanosec // 1000",
-    "header_or_receive": "ROS 2 header stamp; the rosbag2 receive time where the stamp is 0",
-    "receive": "rosbag2 receive time, nanoseconds // 1000 (header stamps not used)",
+    "header_or_receive": f"ROS 2 header stamp; the {_BAG_CLOCK} where the stamp is 0",
+    "receive": f"{_BAG_CLOCK}, nanoseconds // 1000 (header stamps not used)",
 }
 # PointField datatype -> an empty array of that element type (INT8 .. FLOAT64).
 _COLUMNS: dict[int, Callable[[], array[int] | array[float]]] = {
@@ -214,11 +215,11 @@ def convert(
     _plan(config, bag.topics(), bag.message_counts(since, until), report)
     poses, sweeps, pictures = _collect(bag, config, report, since, until)
     scene, files = _build(config, final.name, poses, sweeps, pictures, report)
-    _write(scene, files, final)
+    write_scene_folder(scene, files, final)
     return report
 
 
-def _write(scene: Scene, files: dict[str, bytes], final: Path) -> None:
+def write_scene_folder(scene: Scene, files: dict[str, bytes], final: Path) -> None:
     """Write through a sibling staging folder; a failure removes the folders this run made."""
     staging = final.with_name(f"{final.name}.{os.getpid()}.partial")  # hidden from the library
     made = [folder for folder in final.parents if not folder.exists()]  # deepest first
@@ -706,6 +707,30 @@ def _build(
         images=tuple(images),
     )
     return scene, files
+
+
+def scene_from_messages(
+    config: BridgeConfig,
+    scene_id: str,
+    messages: Iterable[tuple[str, Converted]],
+    report: Report,
+) -> tuple[Scene, dict[str, bytes]]:
+    """The scene :func:`convert` would build from these converted messages of a live session,
+    each with its topic, in the order they came. ``report`` has a row for every configured
+    topic. Only the clock's note differs: a live receive time is this computer's."""
+    poses: _Poses = {name: [] for name in report.topics}
+    sweeps: _Sweeps = {name: [] for name in report.topics}
+    pictures: _Pictures = {name: [] for name in report.topics}
+    for name, item in messages:
+        if item.pose is not None:
+            poses[name].append((item.time_us, item.pose))
+        elif item.sweep is not None:
+            sweeps[name].append((item.time_us, item.sweep))
+        elif item.picture is not None:
+            pictures[name].append((item.time_us, item.picture))
+    scene, files = _build(config, scene_id, poses, sweeps, pictures, report)
+    note = scene.clock.scale_note.replace(_BAG_CLOCK, "live receive time of this computer")
+    return replace(scene, clock=Clock(scene.clock.unit, note)), files
 
 
 def _wider(report: Report) -> str:

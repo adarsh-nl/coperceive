@@ -72,6 +72,7 @@ from coperceive.model import (
 )
 from coperceive.repro.capsule import card_id, experiment_id
 from coperceive.repro.export import card_text
+from coperceive.ros2.live import Limits, LiveSession
 from coperceive.se3 import SE3
 from coperceive.store import write_scene
 
@@ -83,6 +84,10 @@ from tests.cooperative import cooperative_scene
 from tests.dataset_stats_fixture import agreeing_scene, known_scene, write_root
 from tests.disagreement_fixture import disagreement_scene
 from tests.eval_fixture import synthetic_predictions
+from tests.ros2_live_drive import config as live_config
+from tests.ros2_live_drive import image as live_image
+from tests.ros2_live_drive import live_session, pose1, pose2
+from tests.ros2_live_drive import sweep as live_sweep
 from tests.test_hdmap import _straight  # pyright: ignore[reportPrivateUsage]
 from tests.test_repro_capsule import capsule as synthetic_capsule
 from tests.test_scene_query_llm import FakeModel, chat
@@ -5897,3 +5902,185 @@ def test_the_capsule_of_a_run_left_is_never_shown_when_its_answer_comes_late(
         assert session.errors == [], session.errors
     finally:
         page.close()
+
+
+@dataclass(frozen=True)
+class _LiveViewer:
+    """A server with a live ROS 2 session that the test feeds itself (no ROS)."""
+
+    url: str
+    root: Path
+    live: LiveSession
+
+    def feed(self, *steps_ms: int) -> None:
+        """One message of every topic per step; car2 sends no pose at 300 ms."""
+        for at in steps_ms:
+            rows = [pose1(at), live_sweep("car1", at), live_sweep("car2", at)]
+            rows += [live_sweep("rsu1", at, 1), live_image(at)]
+            if at != 300:
+                rows.append(pose2(at))
+            for topic, _, _, data in rows:
+                self.live.deliver(topic, data, time.time_ns())
+
+
+@pytest.fixture
+def live_viewer(tmp_path: Path) -> Iterator[_LiveViewer]:
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    live = live_session(live_config(), Limits(poses_per_topic=12, sweeps_per_topic=12))
+    app = create_app(root=tmp_path / "library", token=None, static=bundle, live=live)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-live-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield _LiveViewer(f"http://127.0.0.1:{port}", tmp_path / "library", live)
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def _open_live(page: Page, viewer: _LiveViewer) -> _Session:
+    session = _Session(page, viewer.url)
+    # Not "networkidle": the page of a live session keeps asking for new steps.
+    page.goto(f"{viewer.url}/#/viewer", wait_until="load")
+    session.wait_status("live:ros2 at")
+    return session
+
+
+def test_a_live_session_grows_the_timeline_and_is_recorded_with_the_keyboard(
+    browser: Browser, live_viewer: _LiveViewer, shots: Path
+) -> None:
+    """The playhead follows the newest step until it is moved, an earlier step stays, a
+    missing pose is named, and Record makes a scene that opens. Nothing asks the live routes
+    once another scene is open."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    live_viewer.feed(0, 100, 200)
+    session = _open_live(page, live_viewer)
+    panel = page.get_by_role("region", name="Live session")
+
+    def at(now: int, last: int) -> Callable[[], bool]:
+        names = ("aria-valuenow", "aria-valuemax")
+        return lambda: [session.slider(name) for name in names] == [now, last]
+
+    def points() -> int:
+        return int(page.evaluate("window.__LAST_DRAW__?.pointCount ?? -1"))
+
+    try:
+        session.wait_for(at(2, 2), "the three steps")
+        assert page.locator("#scene-id").inner_text() == "Live ROS 2 session"
+        assert "Live: showing the newest step." in panel.inner_text()
+        live_viewer.feed(300, 400)
+        session.wait_for(at(4, 4), "the playhead to follow the two new steps")
+        session.wait_for(lambda: points() == 5, "the points of all three agents")
+
+        page.locator("canvas.viewer-canvas").focus()
+        page.keyboard.press("ArrowLeft")
+        session.wait_for(at(3, 4), "the step without a pose of car2")
+        note = "Vehicle 2 has no pose at this step, so its sweep (lidar) is not drawn."
+        session.wait_for(lambda: note in panel.inner_text(), "the missing pose to be named")
+        session.wait_for(lambda: points() == 3, "the points of the two agents with a pose")
+        live_viewer.feed(500)
+        session.wait_for(at(3, 5), "the timeline to grow under a playhead that stays")
+        page.screenshot(path=str(shots / "live-session.png"))
+        panel.get_by_role("button", name="Go to the newest step").press("Enter")
+        session.wait_for(at(5, 5), "the newest step")
+
+        panel.get_by_label("Name of the new scene").fill("run-1")
+        panel.get_by_role("button", name="Record", exact=True).press("Enter")
+        session.wait_for(lambda: "Recording run-1" in panel.inner_text(), "the recording")
+        live_viewer.feed(600, 700)
+        panel.get_by_role("button", name="Stop and save").press("Enter")
+        session.wait_for(lambda: "Saved as run-1." in panel.inner_text(), "the saved scene")
+        assert (live_viewer.root / "run-1" / "COMPLETE.json").is_file()
+        panel.get_by_role("button", name="Open run-1").press("Enter")
+        session.wait_status("run-1 at")
+        session.wait_for(at(0, 1), "the two recorded steps")
+        assert panel.count() == 0
+        page.wait_for_timeout(500)  # the last live answer may still be under way
+        session.requests.clear()
+        page.wait_for_timeout(1000)
+        assert not [url for url in session.requests if url.startswith("/api/live")]
+
+        # A block left on needs a scene on disk: nothing is asked of it for the live steps.
+        _turn_disagreement_on(session)
+        session.wait_for(
+            lambda: any("/run-1/disagreement" in url for url in session.requests), "its answer"
+        )
+        page.locator("#scene-id").click()
+        page.locator("[role=option]", has_text="Live ROS 2 session").click()
+        session.wait_status("live:ros2 at")
+        page.wait_for_timeout(500)
+        asked = [url for url in session.requests if "/disagreement" in url]
+        assert [url for url in asked if "/run-1/" not in url] == []
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_live_page_that_falls_behind_says_so_and_stops_asking_at_the_end(
+    browser: Browser, live_viewer: _LiveViewer
+) -> None:
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    live_viewer.feed(0, 100)
+    session = _open_live(page, live_viewer)
+    panel = page.get_by_role("region", name="Live session")
+    try:
+        session.wait_for(lambda: session.slider("aria-valuemax") == 1, "the first steps")
+        assert "fell behind" not in panel.inner_text()
+        live_viewer.feed(*range(1000, 7000, 100))  # sixty steps at once; twelve are held
+        session.wait_for(lambda: "This page fell behind" in panel.inner_text(), "the notice")
+        assert re.search(r"it missed \d+ messages that left", panel.inner_text())
+        live_viewer.live.stopped("the ROS 2 client stopped: a test")
+        ended = "The live session has ended (the ROS 2 client stopped: a test)."
+        session.wait_for(lambda: ended in panel.inner_text(), "the end of the session")
+        assert panel.get_by_role("button", name="Record", exact=True).is_disabled()
+        page.wait_for_timeout(500)
+        session.requests.clear()
+        page.wait_for_timeout(1000)
+        assert not [url for url in session.requests if url.startswith("/api/live")]
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_save_refused_after_the_session_ended_goes_to_another_name(
+    browser: Browser, live_viewer: _LiveViewer
+) -> None:
+    """The page no longer reads an ended session, and still learns that its recording waits
+    for another name."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    live_viewer.feed(0, 100)
+    session = _open_live(page, live_viewer)
+    panel = page.get_by_role("region", name="Live session")
+    name = panel.get_by_label("Name of the new scene")
+    try:
+        name.fill("run-1")
+        panel.get_by_role("button", name="Record", exact=True).press("Enter")
+        session.wait_for(lambda: "Recording run-1" in panel.inner_text(), "the recording")
+        live_viewer.feed(200, 300)
+        live_viewer.live.stopped(None)
+        ended = "The live session has ended. No step will follow."
+        session.wait_for(lambda: ended in panel.inner_text(), "the end of the session")
+        page.wait_for_timeout(500)
+        (live_viewer.root / "run-1").mkdir()  # the name is taken meanwhile
+        panel.get_by_role("button", name="Stop and save").press("Enter")
+        session.wait_for(lambda: "run-1 is not saved yet." in panel.inner_text(), "the refusal")
+        assert "already holds run-1" in panel.get_by_role("alert").inner_text()
+        name.fill("run-2")
+        panel.get_by_role("button", name="Save", exact=True).press("Enter")
+        session.wait_for(lambda: "Saved as run-2." in panel.inner_text(), "the saved scene")
+        assert (live_viewer.root / "run-2" / "COMPLETE.json").is_file()
+        assert list((live_viewer.root / "run-1").iterdir()) == []
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_server_without_a_live_session_is_never_asked_for_one(session: _Session) -> None:
+    session.choose_scene(SCENE_BARE)
+    assert not [url for url in session.requests if "/api/live" in url]
+    assert session.page.get_by_role("region", name="Live session").count() == 0

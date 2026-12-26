@@ -886,7 +886,9 @@ def create_app(
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
-        return {"status": "ok", "root_path": root_path}
+        # The page opens the live session of `coperceive ros2 live` when this names one.
+        session = {} if live is None else {"live": "ros2"}
+        return {"status": "ok", "root_path": root_path, **session}
 
     @app.get("/api/stream-stats")
     def stream_stats() -> dict[str, object]:
