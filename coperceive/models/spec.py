@@ -174,6 +174,17 @@ class CheckpointSpec:
 
 
 @dataclass(frozen=True)
+class CodeSpec:
+    """A model whose code can come from a clone of ``coperceive model clone``.
+
+    ``option`` names the clone folder. A run that sets it and gives no ``--plugin-python``
+    takes the interpreter the clone command recorded beside that folder.
+    """
+
+    option: str
+
+
+@dataclass(frozen=True)
 class ZooEntry:
     """What a chooser lists for a model without running it (spec §Zoo entry).
 
@@ -204,6 +215,7 @@ class ModelSpec:
     options: Mapping[str, OptionSpec]
     checkpoint: CheckpointSpec | None = None
     zoo: ZooEntry | None = None
+    code: CodeSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -686,6 +698,7 @@ def _model(key: str, node: _Node) -> ModelSpec:
         options=options,
         checkpoint=_checkpoint(node.sub("checkpoint", optional=True), options, key),
         zoo=_zoo(node.sub("zoo", optional=True)),
+        code=_code(node.sub("code", optional=True), options, key),
     )
     node.done()
     return spec
@@ -993,6 +1006,29 @@ def _checkpoint(
     return CheckpointSpec(option=option)
 
 
+def _code(node: _Node | None, options: Mapping[str, OptionSpec], model_key: str) -> CodeSpec | None:
+    if node is None:
+        return None
+    option = node.str("option")
+    node.done()
+    spec = options.get(option)
+    if spec is None or spec.type != "str":
+        raise ModelSpecError(
+            f"{node.at('option')}: model {model_key} declares no str option {option!r}; the "
+            "code option names a clone folder"
+        )
+    return CodeSpec(option=option)
+
+
+def code_folder(spec: ModelSpec, options: Mapping[str, object]) -> str:
+    """The clone folder a run of ``spec`` with ``options`` names (the option the manifest's
+    ``code`` key names, else its default); empty for a model without one or a run without one."""
+    if spec.code is None:
+        return ""
+    value = options.get(spec.code.option, spec.options[spec.code.option].default)
+    return value if isinstance(value, str) else ""
+
+
 def _check_option_refs(models: Mapping[str, ModelSpec], refs: tuple[tuple[str, str], ...]) -> None:
     """``{option:NAME}`` must name an option every model of the manifest declares."""
     for command, name in refs:
@@ -1150,6 +1186,7 @@ __all__ = [
     "SPEC_VERSION",
     "TRAIN_NEEDS",
     "CheckpointSpec",
+    "CodeSpec",
     "Commands",
     "Dependency",
     "EgoRule",
@@ -1172,6 +1209,7 @@ __all__ = [
     "check_secret_name",
     "check_slurm_constraint",
     "checkpoint_pattern",
+    "code_folder",
     "load_manifest",
     "manifest_sha256",
     "option_text",

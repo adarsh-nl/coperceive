@@ -48,6 +48,7 @@ from coperceive.models.spec import (
     check_options,
     check_secret_name,
     check_slurm_constraint,
+    code_folder,
 )
 from coperceive.repro.environment import environment_capture_lines
 from coperceive.robustness.apply import check_agents
@@ -1602,6 +1603,10 @@ def _run_command(
     if options.plugin_python is not None:
         # Exactly as given: the node sees the path the user checked on the login node.
         argv.extend(["--plugin-python", shlex.quote(str(options.plugin_python))])
+    elif code_folder(spec, options.options):
+        # The plan took no interpreter from the clone's record, so the job never reads one:
+        # it runs the manifest's interpreter, as its job spec says.
+        argv.append("--no-recorded-python")
     if array:
         argv.append('"${CELL_ARGV[@]}"')
     return argv

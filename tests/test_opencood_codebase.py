@@ -612,7 +612,10 @@ class _RecordingEngine:
 
 
 def _configure(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, options: dict[str, str]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    options: dict[str, Any],
+    code_dir: str | None = None,
 ) -> tuple[Any, list[dict[str, Any]]]:
     worker_module = load("worker")
     emitted: list[dict[str, Any]] = []
@@ -622,7 +625,7 @@ def _configure(
     archive = write_checkpoint(tmp_path / "ck.zip")
     work = tmp_path / "work"
     work.mkdir()
-    worker = worker_module.Worker(MODEL, "")
+    worker = worker_module.Worker(MODEL, "", code_dir=code_dir)
     sensor_pose = {"qw": 1.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "tx": 0.0, "ty": 0.0, "tz": 0.0}
     worker._configure(  # noqa: SLF001 - the worker's own protocol step
         {

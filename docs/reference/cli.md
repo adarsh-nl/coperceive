@@ -756,11 +756,11 @@ options:
 ## `coperceive model`
 
 ```text
-usage: coperceive model [-h] {list,inspect,check,run,train,checkpoints,perturb-inputs,clone,cache}
-       ...
+usage: coperceive model [-h]
+       {list,inspect,check,run,train,checkpoints,perturb-inputs,clone,build,cache} ...
 
 positional arguments:
-  {list,inspect,check,run,train,checkpoints,perturb-inputs,clone,cache}
+  {list,inspect,check,run,train,checkpoints,perturb-inputs,clone,build,cache}
     list                Installed model plugins and the models each one registers.
     inspect             Print the validated manifest and interpreter.
     check               Run the conformance rules over a synthetic scene.
@@ -772,6 +772,8 @@ positional arguments:
                         script.
     clone               Register a model codebase by https address and full commit; print its
                         clone command.
+    build               Build a clone's compiled extensions in a folder beside it; print the
+                        command first.
     cache               The per-scene result cache of runs.
 
 options:
@@ -1069,11 +1071,33 @@ options:
                       tag.
   --package PACKAGE  The top-level Python package to import from the repository, for example
                       opencood.
-  --python PATH  Interpreter to run the model with (full path on the cluster). Checked and
-                      printed only; it is not stored, and the run's own interpreter option sets
-                      it.
+  --python PATH  Interpreter to run the model with (full path on the cluster). With --run it
+                      is recorded beside the clone (<folder>.python); a model run from that folder
+                      that gives no --plugin-python takes it from there.
   --results-root DIR  The cluster profile's results folder (full path); the clone goes under it.
   --run  Run the printed command here and now (each git step at most 600 s).
+```
+
+## `coperceive model build`
+
+```text
+usage: coperceive model build [-h] --code-dir DIR --setup PATH [--python PATH] [--run]
+
+Checks the clone folder that coperceive model clone printed, then prints the exact command that
+builds the repository's compiled extensions without writing into the clone: it checks the clone as
+the clone command does, copies its files into <folder>.build/src, runs '<python> <setup> build_ext
+--inplace' there and checks the clone again. Nothing runs without --run. Building runs the
+repository's setup script, so it runs that repository's code under your own account. A run takes
+the built modules with --option code_build=true.
+
+options:
+  -h, --help  show this help message and exit
+  --code-dir DIR  The clone folder that coperceive model clone printed.
+  --setup PATH  The repository's setup script, relative to the clone's top folder, for example
+                  <package>/utils/setup.py.
+  --python PATH  Interpreter to build with (full path), the one the model runs with. Default: the
+                  interpreter recorded beside the clone by coperceive model clone --python.
+  --run  Run the printed command here and now (at most 1800 s in all).
 ```
 
 ## `coperceive model cache`

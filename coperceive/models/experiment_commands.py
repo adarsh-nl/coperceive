@@ -1042,7 +1042,21 @@ def _fetch_warnings(
     if isinstance(code, dict):
         wanted_commit = cast(Mapping[str, object], code).get("commit")
     reported = provenance.get("git_commit")
-    if isinstance(wanted_commit, str) and isinstance(reported, str) and reported:
+    imported = provenance.get("code_commit")
+    if isinstance(wanted_commit, str) and "code_commit" in provenance:
+        # The commit the plugin checked and imported its model code from: compared in full.
+        if imported is None:
+            warnings.append(
+                "the run imported the model code installed in its environment, not the "
+                f"experiment's model code at commit {wanted_commit} (the run named no code "
+                "folder)"
+            )
+        elif imported != wanted_commit:
+            warnings.append(
+                f"the run imported model code at commit {imported}, the experiment names "
+                f"model code at commit {wanted_commit}"
+            )
+    elif isinstance(wanted_commit, str) and isinstance(reported, str) and reported:
         # The plugin may report a shortened commit: one that starts the other is the same.
         if not (wanted_commit.startswith(reported) or reported.startswith(wanted_commit)):
             warnings.append(

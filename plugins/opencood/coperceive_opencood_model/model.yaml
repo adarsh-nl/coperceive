@@ -145,7 +145,8 @@ models:
         description: >-
           trust the checkpoint archive to run code. It does three things. (1) When the
           plugin's safe reader refuses the archive's config.yaml (a !!python/ tag other than
-          tuples and numpy values, or a yaml_parser that is not a load_<name>_params name),
+          tuples, numpy values and OrderedDicts, or a yaml_parser that is not a
+          load_<name>_params name),
           the file is read with OpenCOOD's own load_yaml, which runs what it names. A config
           the safe reader accepts is still read safely. (2) On torch older than 2.6.0 (also
           2.6.0 pre-releases and unknown versions) every weights load needs this option,
@@ -176,7 +177,16 @@ models:
         description: >-
           the top-level Python package with OpenCOOD's layout to import, for example v2xvit;
           empty means opencood
+      code_build:
+        type: bool
+        default: false
+        description: >-
+          with code_dir, also import the package's compiled extension modules from the build
+          folder that `coperceive model build` made beside the clone (<code_dir>.build/src).
+          The worker checks that folder like the clone (only you can change it) and takes
+          from it only compiled modules the clone itself lacks. False means none.
     checkpoint: {option: checkpoint}
+    code: {option: code_dir}
   cobevt-lidar-opv2v-compressed:
     description: >-
       CoBEVT LiDAR intermediate fusion (OpenCOOD `point_pillar_cobevt`) trained on OPV2V, the
@@ -201,6 +211,7 @@ models:
     resources: *resources
     options: *options
     checkpoint: {option: checkpoint}
+    code: {option: code_dir}
   cobevt-lidar-opv2v:
     description: >-
       CoBEVT LiDAR intermediate fusion (OpenCOOD `point_pillar_cobevt`) trained on OPV2V, the
@@ -225,6 +236,7 @@ models:
     resources: *resources
     options: *options
     checkpoint: {option: checkpoint}
+    code: {option: code_dir}
   fcooper-lidar-opv2v:
     description: >-
       F-Cooper LiDAR intermediate fusion on PointPillar (OpenCOOD `point_pillar_fcooper`)
@@ -249,6 +261,7 @@ models:
     resources: *resources
     options: *options
     checkpoint: {option: checkpoint}
+    code: {option: code_dir}
   pointpillar-attentive-lidar-opv2v:
     description: >-
       PointPillar LiDAR with attentive intermediate fusion (OpenCOOD
@@ -300,6 +313,7 @@ models:
           model's member of the two-model archive as the strict-load review read it. Pass
           an empty value (--option checkpoint_weights=) for a single-model archive
     checkpoint: {option: checkpoint}
+    code: {option: code_dir}
   pointpillar-early-lidar-opv2v:
     description: >-
       PointPillar LiDAR with early fusion (OpenCOOD `point_pillar`, the plugin's
@@ -325,9 +339,11 @@ models:
     resources: *resources
     options: *options
     checkpoint: {option: checkpoint}
+    code: {option: code_dir}
 commands:
   # {option:checkpoint} reaches the worker before `configure`, so `hello` can report the
-  # archive's MD5 (the cache key) and the parent can verify it by hashing the same file.
+  # archive's MD5 (the cache key) and the parent can verify it by hashing the same file;
+  # {option:code_dir} likewise, so `hello` can report the commit of the code folder.
   batch:
     [
       "{python}",
@@ -336,6 +352,8 @@ commands:
       "{model}",
       "--checkpoint",
       "{option:checkpoint}",
+      "--code-dir",
+      "{option:code_dir}",
     ]
 # Training (`coperceive model train opencood`, docs/models/opencood.md "Train"). The entry
 # starts the training module of the user's own OpenCOOD installation in a run folder it
@@ -358,6 +376,8 @@ train:
       "{option:code_dir}",
       "--code-package",
       "{option:code_package}",
+      "--code-build",
+      "{option:code_build}",
     ]
   needs: [config, train_root, validate_root]
   # The config sections `--override` may change; the entry checks each key and its kind.
