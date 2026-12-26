@@ -1,0 +1,799 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * "New experiment" (v0.2 experiment builder, behind Settings → General → "Experiment
+ * builder (preview)"): choose a dataset the app has indexed, its prepared scenes, a model of
+ * the cluster's model list, its checkpoint, an evaluation preset and optional faults.
+ *
+ * The choices become an experiment (experimentBuilder.ts), which the desktop shell maps
+ * onto the plan request New evaluation sends (`experiment_plan_request`, the mapping the
+ * plan parity cases hold equal to `coperceive experiment plan`). The plan is then checked,
+ * saved and rendered as New evaluation's are, the job script and the mapping's notes are
+ * shown, and the job is submitted only from the shared confirmation dialog. Job watch
+ * follows it and reads its results.
+ */
+import { useEffect, useMemo, useRef, useState } from "react";
+import IdentifierInput from "./IdentifierInput";
+import JobWatch from "./JobWatch";
+import { Step } from "./NewEvaluation";
+import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
+import { InspectorSection, PageLayout, usePageHeader } from "./components/Page";
+import { datasetStatus } from "./clusterDatasets";
+import { cachedIndexesOf } from "./indexCache";
+import {
+  experimentPlanRequest,
+  getPluginPythonSetting,
+  listEvalPresets,
+  listPipelineOptions,
+  listServerProfiles,
+  previewSubmission,
+  saveRunPlan,
+  submitRunPlan,
+  buildRunPlan,
+} from "./local";
+import {
+  experimentScenes,
+  indexedDatasets,
+  zooModelGroupsFor,
+  type ExperimentScenes,
+  type ZooModelChoice,
+} from "./experimentChoices";
+import {
+  confirmationFacts,
+  experimentInput,
+  faultSummary,
+  modelTakes,
+  readFaultText,
+  TRUST_PICKLE_OPTION,
+  type BuilderChoices,
+  type ExperimentPlan,
+} from "./experimentBuilder";
+import {
+  DEFAULT_EVAL_PROTOCOL,
+  defaultWalltime,
+  evalPresetFitsProtocol,
+  evalPresetOptionLabel,
+  jobStateLabel,
+  submissionSummary,
+  walltimeProblem,
+  type EvalPresetChoices,
+  type JobSubmitOutcome,
+  type PipelineEntry,
+  type RunPlan,
+  type SubmissionPreview,
+} from "./runPlan";
+import type { ServerEntry } from "./hpc";
+import { errorText } from "./errors";
+
+const label = {
+  display: "block",
+  fontSize: "0.72rem",
+  letterSpacing: "0.04em",
+  textTransform: "uppercase",
+  color: "var(--text-subtle)",
+  margin: "0.4rem 0 0.25rem",
+} as const;
+
+const list = { margin: "0.25rem 0", paddingLeft: "1.1rem", fontSize: "0.82rem" } as const;
+
+type Scenes = { state: "idle" | "loading" } | { state: "error"; message: string } | ({ state: "ready" } & ExperimentScenes);
+// A checked mapping with what it was made from, and a submitted job with the server it went to.
+type Checked = { profileId: string; serverName: string; choices: BuilderChoices; mapped: ExperimentPlan };
+type Submitted = { outcome: JobSubmitOutcome; plan: RunPlan; walltime: string; profileId: string; serverName: string };
+
+export default function NewExperiment() {
+  const [profiles, setProfiles] = useState<ServerEntry[]>([]);
+  const [profileId, setProfileId] = useState("");
+  const [pipelines, setPipelines] = useState<PipelineEntry[] | null>(null);
+  const [presets, setPresets] = useState<EvalPresetChoices | null>(null);
+  const [indexRead, setIndexRead] = useState(0);
+  const [datasetKey, setDatasetKey] = useState("");
+  const [splitName, setSplitName] = useState("");
+  const [scenes, setScenes] = useState<Scenes>({ state: "idle" });
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [modelId, setModelId] = useState("");
+  const [checkpoint, setCheckpoint] = useState("");
+  const [trustPickle, setTrustPickle] = useState(false);
+  const [pluginPython, setPluginPython] = useState("");
+  const [presetId, setPresetId] = useState("");
+  const [withFaults, setWithFaults] = useState(false);
+  const [faultText, setFaultText] = useState("");
+  const [gres, setGres] = useState("");
+  const [constraint, setConstraint] = useState("");
+  // The checked mapping with what it was made from: the server and the choices of that moment.
+  const [checked, setChecked] = useState<Checked | null>(null);
+  const [plan, setPlan] = useState<RunPlan | null>(null);
+  const [walltime, setWalltime] = useState("");
+  const [preview, setPreview] = useState<SubmissionPreview | null>(null);
+  const [confirming, setConfirming] = useState<SubmissionPreview | null>(null);
+  // The last job submitted from this screen, on its server: Job watch follows it whatever is chosen next.
+  const [submitted, setSubmitted] = useState<Submitted | null>(null);
+  const [busy, setBusy] = useState<"check" | "prepare" | null>(null);
+  const [error, setError] = useState("");
+
+  const profile = profiles.find((entry) => entry.id === profileId) ?? null;
+  // The datasets the app has indexed on this server (the dataset view's scene indexes).
+  // indexRead grows with "Look again", after a dataset was opened in the dataset view meanwhile.
+  const datasets = useMemo(
+    () => (profileId ? indexedDatasets(cachedIndexesOf(profileId)) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [profileId, indexRead],
+  );
+  const dataset = datasets.find((entry) => `${entry.adapter}|${entry.rawRoot}` === datasetKey) ?? null;
+  const split = dataset?.splits.find((entry) => (entry.split ?? "all") === splitName) ?? null;
+  const groups = useMemo(
+    () => (pipelines && dataset ? zooModelGroupsFor(pipelines, dataset.adapter) : []),
+    [pipelines, dataset],
+  );
+  const models = groups.flatMap((group) => group.models);
+  const model: ZooModelChoice | null = models.find((entry) => `${entry.plugin}/${entry.key}` === modelId) ?? null;
+  const sceneIds = scenes.state === "ready" ? scenes.sceneIds.filter((id) => selected.has(id)) : [];
+  // The builder scores under the default AP protocol (New evaluation offers the legacy one).
+  const fittingPresets = (presets?.presets ?? []).filter((preset) =>
+    evalPresetFitsProtocol(preset, DEFAULT_EVAL_PROTOCOL),
+  );
+  const preset = fittingPresets.find((entry) => entry.id === presetId) ?? null;
+  const takesCheckpoint = modelTakes(model, "checkpoint");
+  const takesPickle = modelTakes(model, TRUST_PICKLE_OPTION);
+  const fault = withFaults && faultText.trim() !== "" ? readFaultText(faultText) : null;
+
+  const choices: BuilderChoices | null =
+    dataset && split && model && scenes.state === "ready"
+      ? {
+          adapter: dataset.adapter,
+          split: split.split,
+          sceneFolder: scenes.folder,
+          sceneIds,
+          rawRoot: dataset.rawRoot,
+          model,
+          checkpoint,
+          trustCheckpointPickle: trustPickle,
+          pluginPython,
+          preset,
+          faultText: withFaults ? faultText : null,
+          gres,
+          constraint,
+        }
+      : null;
+
+  // Any change of a choice drops the checked plan, its script and an open confirmation; a
+  // check or save still running for the earlier choices then shows nothing (generation).
+  const generation = useRef(0);
+  const changed = () => {
+    generation.current += 1;
+    setChecked(null);
+    setPlan(null);
+    setPreview(null);
+    setConfirming(null);
+    setError("");
+  };
+  // A choice's new value, after the checked plan is dropped.
+  const choose = <T,>(set: (value: T) => void) => (value: T) => {
+    changed();
+    set(value);
+  };
+
+  useEffect(() => {
+    void listServerProfiles()
+      .then((loaded) => {
+        setProfiles(loaded);
+        if (loaded.length > 0) setProfileId((current) => current || loaded[0].id);
+      })
+      .catch((e) => setError(errorText(e)));
+  }, []);
+
+  // A server's model list, presets and default plugin interpreter, read once per server.
+  useEffect(() => {
+    if (!profileId) return;
+    let current = true;
+    setPipelines(null);
+    setPresets(null);
+    setDatasetKey("");
+    setSplitName("");
+    setModelId("");
+    setPresetId("");
+    void listPipelineOptions(profileId)
+      .then((listed) => {
+        if (current) setPipelines(listed);
+      })
+      .catch((e) => {
+        if (!current) return;
+        setPipelines([]);
+        setError(errorText(e));
+      });
+    void listEvalPresets(profileId)
+      .then((listed) => {
+        if (current) setPresets(listed);
+      })
+      .catch((e) => {
+        if (current) setPresets({ presets: [], unavailable: errorText(e) });
+      });
+    void getPluginPythonSetting(profileId)
+      .then((value) => {
+        if (current) setPluginPython(typeof value === "string" ? value : "");
+      })
+      .catch(() => {
+        if (current) setPluginPython("");
+      });
+    return () => {
+      current = false;
+    };
+  }, [profileId]);
+
+  // The chosen split's prepared scenes, read from the cluster (read-only `dataset status`).
+  useEffect(() => {
+    setSelected(new Set());
+    if (!profile || !dataset || !split) {
+      setScenes({ state: "idle" });
+      return;
+    }
+    let current = true;
+    setScenes({ state: "loading" });
+    void datasetStatus(profile.id, {
+      adapter: dataset.adapter,
+      rawRoot: dataset.rawRoot,
+      split: split.split,
+      cacheRelative: split.index.cache.relative_path,
+    })
+      .then((status) => {
+        if (!current) return;
+        const found = experimentScenes(profile.profile.results_root, split.index, status.scenes);
+        if ("error" in found) {
+          setScenes({ state: "error", message: found.error });
+        } else {
+          setScenes({ state: "ready", ...found });
+          setSelected(new Set(found.sceneIds));
+        }
+      })
+      .catch((e) => {
+        if (current) setScenes({ state: "error", message: errorText(e) });
+      });
+    return () => {
+      current = false;
+    };
+    // The split object is rebuilt each render; its identity is the profile, dataset and split.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profileId, datasetKey, splitName]);
+
+  const checkPlan = async () => {
+    if (!profile || !choices) return;
+    const input = experimentInput(choices);
+    if ("error" in input) {
+      setError(input.error);
+      return;
+    }
+    changed();
+    const mine = generation.current;
+    const made = { profileId: profile.id, serverName: profile.profile.name, choices };
+    setBusy("check");
+    try {
+      const experiment = await experimentPlanRequest(made.profileId, input);
+      const built = await buildRunPlan(made.profileId, experiment.request);
+      if (generation.current !== mine) return;
+      setChecked({ ...made, mapped: experiment });
+      setPlan(built);
+      setWalltime(defaultWalltime(built));
+    } catch (e) {
+      if (generation.current === mine) setError(errorText(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const prepareSubmission = async () => {
+    if (!checked || !plan) return;
+    const problem = walltimeProblem(walltime, plan);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    const mine = generation.current;
+    const options = submitOptions();
+    setBusy("prepare");
+    setError("");
+    try {
+      const saved = plan.saved_path ? plan : await saveRunPlan(checked.profileId, plan, checked.mapped.request);
+      if (generation.current !== mine) return;
+      setPlan(saved);
+      const shown = await previewSubmission(checked.profileId, saved.id, options);
+      if (generation.current === mine) setPreview(shown);
+    } catch (e) {
+      if (generation.current === mine) setError(errorText(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const submitOptions = () => ({
+    walltime: walltime.trim(),
+    cpus_per_task: null,
+    account: null,
+    qos: null,
+    gres: checked?.mapped.gres ?? null,
+    constraint: checked?.mapped.constraint ?? null,
+  });
+
+  // Runs only from the confirmation dialog, for the script it showed; a refusal keeps it open.
+  const submit = async (shown: SubmissionPreview) => {
+    if (!checked || !plan) {
+      throw new Error(
+        "Nothing was submitted: this page no longer holds the server or the plan this script was made for. Check the plan again.",
+      );
+    }
+    try {
+      const { profileId: server, serverName } = checked;
+      const result = await submitRunPlan(server, plan.id, submitOptions(), shown.preview_hash, true);
+      setSubmitted({ outcome: result, plan, walltime: shown.walltime, profileId: server, serverName });
+      setConfirming(null);
+    } catch (e) {
+      throw new Error(errorText(e), { cause: e });
+    }
+  };
+
+  usePageHeader("experiment", {
+    meta: profile
+      ? `Build an experiment on ${profile.profile.name} · nothing is submitted until you confirm it`
+      : "Build an experiment on one of your servers",
+  });
+
+  // The dialog states the choices the plan was made from, never the ones on screen.
+  const facts = checked ? confirmationFacts(checked.choices, checked.mapped.notes) : [];
+  const datasetName = dataset ? `${dataset.adapter} · ${dataset.rawRoot}` : "";
+  const sceneValue =
+    scenes.state === "ready" ? `${sceneIds.length} of ${scenes.sceneIds.length} prepared scenes` : "";
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, fontSize: "13px" }}>
+      <PageLayout
+        inspectorLabel="Experiment"
+        inspector={
+          profiles.length === 0 ? null : (
+            <InspectorSection title="Experiment">
+              <dl className="c-pairs">
+                <dt>Server</dt>
+                <dd>{profile?.profile.name ?? "—"}</dd>
+                <dt>Dataset</dt>
+                <dd className="c-mono">{datasetName || "—"}</dd>
+                <dt>Scenes</dt>
+                <dd>{sceneValue || "—"}</dd>
+                <dt>Model</dt>
+                <dd>{model ? model.zoo.title : "—"}</dd>
+                <dt>Evaluation preset</dt>
+                <dd className={preset ? "c-mono" : undefined}>{preset ? preset.id : "None"}</dd>
+                <dt>Faults</dt>
+                <dd>{fault && !("error" in fault) ? faultSummary(fault) : "None"}</dd>
+              </dl>
+            </InspectorSection>
+          )
+        }
+      >
+        <div className="c-steps">
+          {error ? (
+            <div role="alert" className="c-banner is-danger" style={{ margin: "0 0 12px" }}>
+              {error}
+            </div>
+          ) : null}
+          {profiles.length === 0 ? (
+            <p className="c-page-note" style={{ padding: "12px 0" }}>
+              Add a server first in Servers, then come back to build an experiment.
+            </p>
+          ) : (
+            <>
+              <Step index={1} title="Server" value={profile?.profile.name ?? ""} done={Boolean(profile)} open>
+                <select
+                  aria-label="Server"
+                  className="c-select"
+                  value={profileId}
+                  onChange={(event) => choose(setProfileId)(event.target.value)}
+                >
+                  {profiles.map((entry) => (
+                    <option key={entry.id} value={entry.id}>
+                      {entry.profile.name}
+                    </option>
+                  ))}
+                </select>
+              </Step>
+
+              <Step index={2} title="Dataset and split" value={datasetName} done={Boolean(split)} open={Boolean(profile)}>
+                {datasets.length === 0 ? (
+                  <span className="c-step-note">
+                    No dataset of this server is indexed in this app yet. Open the dataset&apos;s folder
+                    under Servers, so that the app indexes its scenes, then choose Look again.
+                  </span>
+                ) : (
+                  <>
+                    <select
+                      aria-label="Dataset"
+                      className="c-select"
+                      value={datasetKey}
+                      onChange={(event) => {
+                        changed();
+                        setDatasetKey(event.target.value);
+                        const next = datasets.find((entry) => `${entry.adapter}|${entry.rawRoot}` === event.target.value);
+                        setSplitName(next?.splits.length === 1 ? (next.splits[0].split ?? "all") : "");
+                        setModelId("");
+                      }}
+                    >
+                      <option value="">Choose a dataset…</option>
+                      {datasets.map((entry) => (
+                        <option key={`${entry.adapter}|${entry.rawRoot}`} value={`${entry.adapter}|${entry.rawRoot}`}>
+                          {entry.adapter} · {entry.rawRoot}
+                        </option>
+                      ))}
+                    </select>
+                    {dataset ? (
+                      <select
+                        aria-label="Split"
+                        className="c-select"
+                        value={splitName}
+                        onChange={(event) => choose(setSplitName)(event.target.value)}
+                      >
+                        <option value="">Choose a split…</option>
+                        {dataset.splits.map((entry) => (
+                          <option key={entry.split ?? "all"} value={entry.split ?? "all"}>
+                            {entry.split ?? "all"} ({entry.index.scene_count} scenes indexed)
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="c-secondary"
+                  onClick={() => {
+                    changed();
+                    setIndexRead((count) => count + 1);
+                  }}
+                >
+                  Look again
+                </button>
+              </Step>
+
+              <Step index={3} title="Scenes" value={sceneValue} done={sceneIds.length > 0} open={Boolean(split)}>
+                {scenes.state === "loading" ? <span className="c-step-note">Reading the prepared scenes…</span> : null}
+                {scenes.state === "error" ? (
+                  <span role="alert" className="c-step-note">
+                    {scenes.message}
+                  </span>
+                ) : null}
+                {scenes.state === "ready" ? (
+                  <fieldset style={{ border: "none", margin: 0, padding: 0, maxHeight: "12rem", overflow: "auto" }}>
+                    <legend className="c-step-note">
+                      The prepared scenes of this split. The job runs and scores the ones you keep ticked.
+                    </legend>
+                    {scenes.sceneIds.map((id) => (
+                      <label key={id} style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                        <input
+                          type="checkbox"
+                          checked={selected.has(id)}
+                          onChange={(event) => {
+                            changed();
+                            const next = new Set(selected);
+                            if (event.target.checked) next.add(id);
+                            else next.delete(id);
+                            setSelected(next);
+                          }}
+                        />
+                        <span className="c-mono">{id}</span>
+                      </label>
+                    ))}
+                  </fieldset>
+                ) : null}
+              </Step>
+
+              <Step index={4} title="Model" value={model?.zoo.title ?? ""} done={Boolean(model)} open={sceneIds.length > 0}>
+                {pipelines === null ? <span className="c-step-note">Reading the cluster&apos;s model list…</span> : null}
+                {pipelines !== null && groups.length === 0 ? (
+                  <span className="c-step-note">
+                    The cluster lists no model that says what it was trained on (a zoo entry). Update
+                    coperceive on the cluster, or use New evaluation for other models.
+                  </span>
+                ) : null}
+                {groups.length > 0 ? (
+                  <select
+                    aria-label="Model"
+                    className="c-select"
+                    value={modelId}
+                    onChange={(event) => {
+                      changed();
+                      setModelId(event.target.value);
+                      setTrustPickle(false);
+                    }}
+                  >
+                    <option value="">Choose a model…</option>
+                    {groups.map((group) => (
+                      <optgroup
+                        key={group.dataset}
+                        label={`Trained on ${group.dataset}${group.dataset === dataset?.adapter ? " (the scenes' dataset)" : ""}`}
+                      >
+                        {group.models.map((entry) => (
+                          <option key={`${entry.plugin}/${entry.key}`} value={`${entry.plugin}/${entry.key}`}>
+                            {entry.zoo.title} · {entry.zoo.fusion} fusion
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                ) : null}
+                {model ? (
+                  <span className="c-step-note">
+                    {model.plugin} model {model.key}: {model.zoo.method}, {model.zoo.modalities.join(", ") || "no modality listed"}.
+                    {model.zoo.dataset !== dataset?.adapter
+                      ? ` It was trained on ${model.zoo.dataset}, not on ${dataset?.adapter}: the results are not in-domain.`
+                      : ""}
+                  </span>
+                ) : null}
+              </Step>
+
+              <Step
+                index={5}
+                title="Checkpoint"
+                value={takesCheckpoint ? checkpoint.trim() : model ? "not used" : ""}
+                done={Boolean(model) && (!takesCheckpoint || checkpoint.trim() !== "")}
+                open={Boolean(model)}
+              >
+                {takesCheckpoint ? (
+                  <>
+                    <label style={label} htmlFor="experiment-checkpoint">
+                      Checkpoint file on the cluster
+                    </label>
+                    <IdentifierInput
+                      id="experiment-checkpoint"
+                      className="c-path-input"
+                      value={checkpoint}
+                      placeholder="/data/checkpoints/model.zip"
+                      onChange={(event) => choose(setCheckpoint)(event.target.value)}
+                    />
+                  </>
+                ) : (
+                  <span className="c-step-note">This model takes no checkpoint file.</span>
+                )}
+                {takesPickle ? (
+                  <label style={{ display: "flex", gap: "6px", alignItems: "flex-start", marginTop: "0.4rem" }}>
+                    <input
+                      type="checkbox"
+                      checked={trustPickle}
+                      onChange={(event) => choose(setTrustPickle)(event.target.checked)}
+                    />
+                    <span>
+                      Load the checkpoint&apos;s pickled objects ({TRUST_PICKLE_OPTION}=true). An older
+                      torch needs it for some checkpoints; their pickled objects run as code, so use it
+                      only for a checkpoint you trust. Off by default.
+                    </span>
+                  </label>
+                ) : null}
+                <label style={label} htmlFor="experiment-plugin-python">
+                  Plugin interpreter (optional)
+                </label>
+                <IdentifierInput
+                  id="experiment-plugin-python"
+                  className="c-path-input"
+                  value={pluginPython}
+                  placeholder="from the model's manifest"
+                  onChange={(event) => choose(setPluginPython)(event.target.value)}
+                />
+              </Step>
+
+              <Step
+                index={6}
+                title="Evaluation"
+                value={preset ? preset.id : model ? "no preset" : ""}
+                done={Boolean(model)}
+                open={Boolean(model)}
+              >
+                <label style={label} htmlFor="experiment-preset">
+                  Evaluation preset
+                </label>
+                <select
+                  id="experiment-preset"
+                  className="c-select"
+                  value={preset ? preset.id : ""}
+                  disabled={presets === null}
+                  onChange={(event) => choose(setPresetId)(event.target.value)}
+                >
+                  <option value="">{presets === null ? "Reading the cluster's presets…" : "None: scored under the AP protocol alone"}</option>
+                  {fittingPresets.map((entry) => (
+                    <option key={entry.id} value={entry.id}>
+                      {evalPresetOptionLabel(entry)}
+                    </option>
+                  ))}
+                </select>
+                {presets?.unavailable ? <span className="c-step-note">{presets.unavailable}</span> : null}
+                <span className="c-step-note">
+                  The job always scores the run after the model has finished, under the default AP
+                  protocol (OpenCOOD-style). For the legacy protocol of v0.1.1, use New evaluation.
+                </span>
+              </Step>
+
+              <Step
+                index={7}
+                title="Faults"
+                value={withFaults ? "from a capsule's fault spec" : model ? "none" : ""}
+                done={Boolean(model) && (!withFaults || (fault !== null && !("error" in fault)))}
+                open={Boolean(model)}
+              >
+                <label style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                  <input
+                    type="checkbox"
+                    checked={withFaults}
+                    onChange={(event) => choose(setWithFaults)(event.target.checked)}
+                  />
+                  Inject the faults of a recorded fault spec
+                </label>
+                {withFaults ? (
+                  <>
+                    <label style={label} htmlFor="experiment-faults">
+                      Fault spec text (a capsule&apos;s job.perturbation)
+                    </label>
+                    <textarea
+                      id="experiment-faults"
+                      className="c-path-input"
+                      rows={3}
+                      spellCheck={false}
+                      autoCapitalize="off"
+                      autoCorrect="off"
+                      value={faultText}
+                      aria-describedby="experiment-faults-help"
+                      onChange={(event) => choose(setFaultText)(event.target.value)}
+                    />
+                    <span id="experiment-faults-help" className="c-step-note">
+                      Paste the text exactly as coperceive wrote it: the app passes it to the job
+                      unchanged and refuses a text that is not coperceive&apos;s own.
+                      {fault ? ` ${"error" in fault ? fault.error : faultSummary(fault)}` : ""}
+                    </span>
+                  </>
+                ) : null}
+              </Step>
+
+              <Step index={8} title="Resources (optional)" value={gres || constraint ? `${gres} ${constraint}`.trim() : ""} done={Boolean(model)} open={Boolean(model)}>
+                <label style={label} htmlFor="experiment-gres">
+                  GPU request
+                </label>
+                <IdentifierInput
+                  id="experiment-gres"
+                  className="c-path-input"
+                  value={gres}
+                  placeholder="the server's default, for example gpu:typea:1"
+                  onChange={(event) => choose(setGres)(event.target.value)}
+                />
+                <label style={label} htmlFor="experiment-constraint">
+                  Node features
+                </label>
+                <IdentifierInput
+                  id="experiment-constraint"
+                  className="c-path-input"
+                  value={constraint}
+                  placeholder="the model's own setting, for example feata|featb"
+                  onChange={(event) => choose(setConstraint)(event.target.value)}
+                />
+              </Step>
+
+              <div style={{ marginTop: "0.75rem" }}>
+                <button
+                  type="button"
+                  className="c-primary-wide is-blue"
+                  disabled={busy !== null || !choices || !model}
+                  onClick={() => void checkPlan()}
+                >
+                  {busy === "check" ? "Checking…" : "Check plan"}
+                </button>
+              </div>
+
+              {plan && checked ? (
+                <section aria-label="Plan" style={{ marginTop: "0.9rem" }}>
+                  <h4 style={{ margin: "0 0 0.25rem", fontSize: "0.95rem" }}>Plan checks</h4>
+                  <ul style={list}>
+                    {plan.checks.map((check) => (
+                      <li key={check.name}>
+                        <span aria-hidden="true">{check.ok ? "✓ " : "! "}</span>
+                        <strong>{check.ok ? "Passed" : "Needs attention"}:</strong> {check.label}: {check.detail}
+                        {!check.ok && check.hint ? ` ${check.hint}` : ""}
+                      </li>
+                    ))}
+                  </ul>
+                  <h4 style={{ margin: "0.5rem 0 0.25rem", fontSize: "0.95rem" }}>Notes</h4>
+                  {checked.mapped.notes.length === 0 ? (
+                    <p className="c-step-note">
+                      None: an experiment built here states no hash or size. The checkpoint&apos;s
+                      size and hashes are not checked before the run; the run&apos;s capsule records them.
+                    </p>
+                  ) : (
+                    <ul style={list} aria-label="Plan notes">
+                      {checked.mapped.notes.map((note) => (
+                        <li key={note}>{note}.</li>
+                      ))}
+                    </ul>
+                  )}
+                  <label style={label} htmlFor="experiment-walltime">
+                    Walltime
+                  </label>
+                  <IdentifierInput
+                    id="experiment-walltime"
+                    className="c-path-input"
+                    value={walltime}
+                    placeholder="HH:MM:SS"
+                    disabled={busy !== null}
+                    onChange={(event) => {
+                      setPreview(null);
+                      setWalltime(event.target.value);
+                    }}
+                  />
+                  <span className="c-step-note">
+                    {plan.time_estimate
+                      ? `coperceive model run --slurm estimates ${plan.time_estimate} for the selected scenes.`
+                      : "No estimate: enter a walltime."}
+                  </span>
+                  <div style={{ marginTop: "0.6rem" }}>
+                    <button type="button" className="c-secondary" disabled={busy !== null} onClick={() => void prepareSubmission()}>
+                      {busy === "prepare" ? "Preparing…" : "Save plan and show the job script"}
+                    </button>
+                  </div>
+                </section>
+              ) : null}
+
+              {preview && plan ? (
+                <section aria-label="Job script" style={{ marginTop: "0.9rem" }}>
+                  <p className="c-step-note">
+                    Saved to {plan.saved_path ?? "the cluster"}. Nothing was submitted. {submissionSummary(preview)}
+                  </p>
+                  <pre className="c-script" aria-label="Experiment job script">
+                    {preview.script}
+                  </pre>
+                  <button
+                    type="button"
+                    className="c-primary-wide is-blue"
+                    onClick={(event) => {
+                      event.currentTarget.focus();
+                      setConfirming(preview);
+                    }}
+                  >
+                    Submit job…
+                  </button>
+                  {confirming && checked ? (
+                    <ConfirmCommandDialog
+                      title="Submit this experiment?"
+                      serverName={checked.serverName}
+                      effect={`this sends the script below to the scheduler as one batch job named ${confirming.job_name}`}
+                      details={
+                        <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
+                          <li>{submissionSummary(confirming)}</li>
+                          {facts.map((fact) => (
+                            <li key={fact}>{fact}</li>
+                          ))}
+                        </ul>
+                      }
+                      command={{ state: "ready", text: confirming.script }}
+                      commandLabel="Job script"
+                      confirmLabel="Submit job"
+                      busyLabel="Submitting…"
+                      onConfirm={() => submit(confirming)}
+                      onCancel={() => setConfirming(null)}
+                    />
+                  ) : null}
+                </section>
+              ) : null}
+
+              {submitted ? (
+                <div className="c-banner" role="status" style={{ marginTop: "0.75rem" }}>
+                  Submitted as job <strong>{submitted.outcome.job_id}</strong>: {jobStateLabel(submitted.outcome)}
+                  <JobWatch
+                    key={submitted.outcome.job_id}
+                    profileId={submitted.profileId}
+                    planId={submitted.plan.id}
+                    initialOutcome={submitted.outcome}
+                    evalProtocol={submitted.plan.eval_protocol}
+                    evalPreset={submitted.plan.eval_preset}
+                    builtin
+                    evaluate
+                    serverName={submitted.serverName}
+                    timeLimit={submitted.walltime}
+                  />
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+      </PageLayout>
+    </div>
+  );
+}

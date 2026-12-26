@@ -38,7 +38,8 @@ positional arguments:
     robustness          Robustness sweeps of one model over one scene split.
     scenes              Index a folder of prepared scenes and search it with a query.
     disagreement        Report where the agents' ground truth disagrees, per scene.
-    ros2                Convert a recorded ROS 2 bag to a scene (no ROS 2 installation needed).
+    ros2                Convert a recorded ROS 2 bag to a scene (no ROS 2 installation needed), or
+                        serve the topics of a running ROS 2 system on this machine.
     cluster             Keep the cluster's copy of coperceive at the desktop app's release.
     download            Download a dataset.
     convert             Convert a raw dataset.
@@ -1873,12 +1874,15 @@ options:
 ## `coperceive ros2`
 
 ```text
-usage: coperceive ros2 [-h] {convert} ...
+usage: coperceive ros2 [-h] {convert,live} ...
 
 positional arguments:
-  {convert}
-    convert   Write one scene from the poses, point clouds and camera images of a rosbag2 SQLite
-              recording.
+  {convert,live}
+    convert       Write one scene from the poses, point clouds and camera images of a rosbag2
+                  SQLite recording.
+    live          Subscribe to the topics of a running ROS 2 system with your own ROS 2 Python
+                  client (rclpy) and serve what they carry, converted as ros2 convert converts it,
+                  on 127.0.0.1 only. Stops with Ctrl-C.
 
 options:
   -h, --help  show this help message and exit
@@ -1903,6 +1907,28 @@ options:
                    first message (the recording's receive time). Default: from the first message.
   --end SECONDS  Read only messages received less than this many seconds after the recording's
                    first message. Default: to the last message.
+```
+
+## `coperceive ros2 live`
+
+```text
+usage: coperceive ros2 live [-h] --config CONFIG --root ROOT [--port PORT] [--port-file PATH]
+       [--token-file PATH]
+
+options:
+  -h, --help  show this help message and exit
+  --config CONFIG  Topic configuration (YAML), the same file as for ros2 convert. See
+                     docs/guides/ros2-recordings.md.
+  --root ROOT  The folder of scenes the server also serves, as coperceive serve --root. It
+                     may hold no scene yet.
+  --port PORT  The port on 127.0.0.1 to serve on (default 8731; 0: a free port the system
+                     picks, reported with --port-file).
+  --port-file PATH  Write the port the server listens on to this file, as the one line port=<n>,
+                     as coperceive serve --port-file does. The folder must exist.
+  --token-file PATH  A file holding the bearer token every /api request must then carry: a regular
+                     file you own, mode 0600 or 0400. COPERCEIVE_TOKEN is read when this is not
+                     given. Without a token only requests to 127.0.0.1, localhost or [::1] on the
+                     server's port are answered.
 ```
 
 ## `coperceive cluster`

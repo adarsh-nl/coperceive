@@ -1,0 +1,14 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The model comparison block (ComparisonPanel.tsx). */
+.comparison .payload-table { font-size: 11.5px; }
+.comparison .payload-table th[scope="row"] { text-align: left; }
+.comparison .payload-table .chip { padding: 1px 6px; font-size: 11.5px; }
+.comparison-legend li { flex-wrap: wrap; }
+.comparison-legend.eval-legend li > span:nth-child(2) { min-width: 0.8rem; }
+.comparison-letter { min-width: 0.8rem; font-weight: 600; }
+.comparison-split { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
+.comparison-split > p { grid-column: 1 / -1; }
+.comparison-pane { margin: 0; min-width: 0; }
+.comparison-pane figcaption { overflow: hidden; font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.comparison-pane svg { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 2px; }
+.comparison-pane text { font-family: inherit; font-weight: 600; }

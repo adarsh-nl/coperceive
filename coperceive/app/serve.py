@@ -13,6 +13,7 @@ import uvicorn
 
 from coperceive.app.lease import ViewerLease
 from coperceive.app.server import create_app
+from coperceive.ros2.live import LiveSession
 
 
 def _bind(host: str, port: int) -> socket.socket:
@@ -68,6 +69,7 @@ def run(
     bundle_info: str | None = None,
     heartbeat_file: str | None = None,
     port_file: str | None = None,
+    live: LiveSession | None = None,
 ) -> None:
     remote = None
     if remote_stream_argv:
@@ -96,6 +98,8 @@ def run(
         bundle_info=bundle_info,
         # The viewer job's lease (remote_serve.sbatch), renewed while in use.
         lease=None if heartbeat_file is None else ViewerLease(heartbeat_file),
+        # The converted topics of `coperceive ros2 live`, which starts this server itself.
+        live=live,
     )
     if port_file is None:
         uvicorn.run(app, host=host, port=port, root_path=root_path)
