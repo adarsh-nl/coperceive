@@ -275,13 +275,16 @@ class Manifest:
 
 
 def load_manifest(path: Path) -> Manifest:
+    """The manifest in ``path``. Its ``source`` is always a full path: the plugin's folder is
+    taken from it, and the child starts in another folder than its parent. A link is not
+    resolved, so the plugin's folder is the one that holds the link."""
     try:
         payload = yaml.safe_load(path.read_text(encoding="utf-8"))
     except OSError as exc:
         raise ModelSpecError(f"cannot read {path}: {exc}") from exc
     except yaml.YAMLError as exc:
         raise ModelSpecError(f"{path}: not valid YAML: {exc}") from exc
-    return parse_manifest(payload, source=path)
+    return parse_manifest(payload, source=path.absolute())
 
 
 def parse_manifest(payload: object, *, source: Path | None) -> Manifest:
