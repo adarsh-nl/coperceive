@@ -89,6 +89,10 @@ from tests.cooperative import cooperative_scene
 from tests.dataset_stats_fixture import agreeing_scene, known_scene, write_root
 from tests.disagreement_fixture import disagreement_scene
 from tests.eval_fixture import synthetic_predictions
+from tests.fault_studio_fixture import CLEAN as STUDIO_CLEAN
+from tests.fault_studio_fixture import OTHER_SCENE as SCENE_STUDIO_B
+from tests.fault_studio_fixture import SCENE as SCENE_STUDIO
+from tests.fault_studio_fixture import write_set as write_studio_set
 from tests.test_hdmap import _straight  # pyright: ignore[reportPrivateUsage]
 from tests.test_repro_capsule import capsule as synthetic_capsule
 from tests.test_scene_query_llm import FakeModel, chat
@@ -6641,6 +6645,377 @@ def test_every_place_of_a_long_fill_is_reached_from_the_keyboard(
             page.wait_for_function(f"document.documentElement.dataset.theme === '{theme}'")
             serious = _serious_axe(page, "section[aria-label='Edit boxes']")
             assert serious == [], (theme, serious)
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+# -- fault studio ---------------------------------------------------------------------------
+
+# Served with a token, so the page's own requests are checked for it (made up for the test).
+STUDIO_TOKEN = "studio-test-token"
+STUDIO_AUTH = {"Authorization": f"Bearer {STUDIO_TOKEN}"}
+
+
+@pytest.fixture(scope="module")
+def studio_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """tests/fault_studio_fixture.py: three agents with LiDAR sweeps, a clean and a faulted run,
+    and a second scene without car-2."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    scenes = tmp_path_factory.mktemp("studio") / "scenes"
+    write_studio_set(scenes)
+    app = create_app(root=scenes, token=STUDIO_TOKEN, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-studio-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def _studio(browser: Browser, url: str, *, setting: bool, editing: bool = False) -> _Session:
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    page.add_init_script(f"sessionStorage.setItem('coperceive-token', {json.dumps(STUDIO_TOKEN)});")
+    state = {"annotation_editing": editing, "fault_studio": setting}
+    if setting or editing:
+        page.add_init_script(f"window.__COPERCEIVE_INITIAL_STATE__ = {json.dumps(state)};")
+    session = _Session(page, url)
+    page.goto(f"{url}/#/viewer", wait_until="networkidle")
+    session.wait_status(f"{SCENE_STUDIO} at 0 µs")
+    return session
+
+
+def _overlay(session: _Session) -> dict[str, Any]:
+    """The studio's group on the stage: its key, whether it is shown, and each part's positions."""
+    return cast(
+        dict[str, Any],
+        session.page.evaluate(
+            """() => {
+                const stage = window.__COPERCEIVE_STAGE__;
+                const group = stage.faultPreview;
+                const parts = {};
+                for (const child of group.children) {
+                    const at = child.geometry.getAttribute('position');
+                    parts[child.userData.part] = Array.from(at.array);
+                }
+                return {key: group.userData.key, visible: group.visible, parts,
+                        recorded: stage.points.material.visible};
+            }"""
+        ),
+    )
+
+
+def _moved(points: bytes, move: dict[str, float]) -> list[float]:
+    """``R · p + t`` of the move for each world point, in float64, then float32 as drawn."""
+    w, x, y, z = move["qw"], move["qx"], move["qy"], move["qz"]
+    out: list[float] = []
+    for px, py, pz in struct.iter_unpack("<3f", points):
+        tx, ty, tz = 2 * (y * pz - z * py), 2 * (z * px - x * pz), 2 * (x * py - y * px)
+        rx = px + w * tx + (y * tz - z * ty) + move["tx"]
+        ry = py + w * ty + (z * tx - x * tz) + move["ty"]
+        rz = pz + w * tz + (x * ty - y * tx) + move["tz"]
+        out += list(struct.unpack("<3f", struct.pack("<3f", rx, ry, rz)))
+    return out
+
+
+def _sent_points(session: _Session, answer: dict[str, Any], *, ego: bool) -> list[float]:
+    """The points route's sweeps of the answer's sent sensors, moved as the answer says."""
+    expected: list[float] = []
+    for agent in answer["agents"]:
+        if agent["ego"] and not ego:
+            continue
+        for sensor in agent["sensors"]:
+            if not (sensor["sent"] and sensor["recorded"] and sensor["move"] and sensor["points"]):
+                continue
+            query = (
+                f"time_us={sensor['data_time_us']}&agent_id={agent['agent_id']}"
+                f"&sensor_id={sensor['sensor_id']}"
+            )
+            points = session.page.request.get(
+                f"{session.base}/api/scenes/{SCENE_STUDIO}/points?{query}", headers=STUDIO_AUTH
+            ).body()
+            expected += _moved(points, sensor["move"])
+    return expected
+
+
+def _preview_after(session: _Session, action: Callable[[], None], has: str) -> dict[str, Any]:
+    """The body of the preview request the page sends after ``action`` with ``has`` in its spec,
+    checked for the token and the request header, and the route's answer to that same body."""
+    with session.page.expect_request(
+        lambda request: (
+            request.method == "POST"
+            and request.url.endswith(f"/{SCENE_STUDIO}/fault-preview")
+            and has in json.loads(request.post_data or "{}").get("spec", "")
+        )
+    ) as sent:
+        action()
+    headers = sent.value.all_headers()
+    assert headers.get("authorization") == f"Bearer {STUDIO_TOKEN}", headers
+    assert headers.get("x-coperceive-request") == "1", headers
+    body = cast(dict[str, Any], sent.value.post_data_json)
+    response = session.page.request.post(
+        f"{session.base}/api/scenes/{SCENE_STUDIO}/fault-preview",
+        data=json.dumps(body),
+        headers={**STUDIO_AUTH, "Content-Type": "application/json", "X-Coperceive-Request": "1"},
+    )
+    assert response.ok, response.text()
+    return cast(dict[str, Any], response.json())
+
+
+def test_the_fault_studio_is_there_only_with_its_setting_and_asks_nothing_until_shown(
+    browser: Browser, studio_url: str
+) -> None:
+    off = _studio(browser, studio_url, setting=False)
+    try:
+        assert off.page.locator("summary", has_text="Fault studio").count() == 0
+        assert not any("fault-" in url for url in off.requests), off.requests
+        assert off.errors == [], off.errors
+    finally:
+        off.page.close()
+    on = _studio(browser, studio_url, setting=True)
+    try:
+        toggle = on.page.get_by_role("switch", name="Show fault studio")
+        assert toggle.get_attribute("aria-checked") == "false"
+        on.page.wait_for_timeout(500)
+        assert not any("fault-" in url for url in on.requests), on.requests
+        assert on.errors == [], on.errors
+    finally:
+        on.page.close()
+
+
+def test_the_fault_studio_previews_two_faults_a_seed_and_a_reset_as_the_route_answers(
+    browser: Browser, studio_url: str
+) -> None:
+    """The ego listed and disabled with the reason, two faults on car-2, another seed, the three
+    ways to show it, reset, and the clean and faulted runs compared. The switch, the lists, the
+    first fields and Reset are reached with Tab and used from the keyboard (the agent and the
+    other fields are set with the mouse's equivalents). The drawn points are the points route's
+    sweeps moved as the route's answer says."""
+    session = _studio(browser, studio_url, setting=True)
+    page = session.page
+    try:
+        toggle = page.get_by_role("switch", name="Show fault studio")
+
+        def turn_on() -> None:
+            toggle.focus()
+            page.keyboard.press("Enter")
+
+        first = _preview_after(session, turn_on, "")
+        assert first["ego_agent_id"] == "car-1"
+        status = page.locator(".fault-studio [role=status]")
+        session.wait_for(lambda: "What a model would be sent at 0 µs" in status.inner_text(), "it")
+
+        agent = page.get_by_label("Agent to fault", exact=True)
+        ego = agent.locator("option[value='car-1']")
+        assert ego.is_disabled() and "(ego: never faulted)" in ego.inner_text()
+        reason = "is the ego (the first agent of the scene): faults are never applied to it"
+        assert reason in page.locator(".fault-studio").inner_text()
+        agent.select_option("car-2")
+        assert agent.input_value() == "car-2"
+
+        def tab_to(label: str) -> None:
+            page.keyboard.press("Tab")
+            field = page.locator(".fault-studio").get_by_label(label, exact=True)
+            assert field.evaluate("node => node === document.activeElement"), label
+
+        toggle.focus()
+        tab_to("Model")
+        tab_to("Agent to fault")
+        tab_to("Leave the agent out of every frame (drop; no other fault applies then)")
+        tab_to("Pose offset x (m, world x)")
+        page.keyboard.type("1.5")
+        for label in ("Pose offset y (m, world y)", "Pose offset z (m, world z)"):
+            tab_to(label)
+        tab_to("Pose offset yaw (deg, about world z)")
+        answer = _preview_after(session, lambda: page.keyboard.type("90"), '"pose_offset_yaw":90')
+        assert json.loads(answer["spec"]) == {
+            "agents": {"car-2": {"pose_offset_x": 1.5, "pose_offset_yaw": 90.0}},
+            "format": "coperceive-fault-spec",
+            "format_version": 2,
+            "seed": 0,
+        }
+        car2 = page.locator(".fault-agents li[data-agent='car-2']")
+        session.wait_for(lambda: "yaw 90.00°" in car2.inner_text(), "car-2's pose error")
+        assert "pose error x 1.50 m, y 0.00 m, z 0.00 m" in car2.inner_text()
+        session.wait_for(lambda: page.locator("code.fault-spec").inner_text() == answer["spec"], "")
+        sent = next(row for row in answer["agents"] if row["agent_id"] == "car-2")["sent_pose"]
+        assert (sent["tx"], sent["ty"], sent["tz"]) == (11.5, 0.0, 0.0)
+
+        def drawn(expected: list[float], recorded: bool) -> bool:
+            shown = _overlay(session)
+            got = shown["parts"].get("points", [])
+            return (
+                shown["key"] == f"{SCENE_STUDIO}|0"
+                and shown["visible"]
+                and shown["recorded"] is recorded
+                and len(got) == len(expected)
+                and all(abs(a - b) <= 1e-4 for a, b in zip(got, expected, strict=True))
+            )
+
+        both = _sent_points(session, answer, ego=False)
+        assert len(both) == 2 * 4 * 3  # car-2 and rsu, four points each
+        session.wait_for(lambda: drawn(both, True), "the sent sweeps over the recorded ones")
+        assert _overlay(session)["parts"]["link"] == [10, 0, 0, 11.5, 0, 0]
+
+        seeded = _preview_after(
+            session, lambda: page.get_by_label("Seed (a whole number ≥ 0)").fill("5"), '"seed":5'
+        )
+        assert '"seed":5' in seeded["spec"]
+        show = page.locator(".fault-studio").get_by_role("group", name="Show")
+        show.get_by_role("button", name="As sent").click()
+        every = _sent_points(session, seeded, ego=True)
+        session.wait_for(lambda: drawn(every, False), "only what the model would be sent")
+        show.get_by_role("button", name="Recorded").click()
+        session.wait_for(lambda: _overlay(session)["parts"] == {}, "the overlay to go")
+        assert _overlay(session)["recorded"] is True
+
+        def reset_from_keyboard() -> None:
+            page.get_by_role("button", name="Reset faults and seed").focus()
+            page.keyboard.press("Enter")
+
+        reset = _preview_after(session, reset_from_keyboard, "")
+        assert reset["spec"] == "seed=0"
+        session.wait_for(lambda: "pose error" not in car2.inner_text(), "the reset")
+        assert page.get_by_label("Pose offset x (m, world x)").input_value() == ""
+
+        assert page.get_by_label("Repair", exact=True).is_disabled()
+        panel = page.locator(".fault-studio").inner_text()
+        assert "Choose a model: a repair method must read" in panel
+        page.get_by_role("button", name="Compare in Model comparison").click()
+        run = page.locator("#prediction-run")
+        session.wait_for(lambda: run.inner_text().strip() == STUDIO_CLEAN, "the clean run")
+        comparing = page.get_by_role("switch", name="Show model comparison")
+        assert comparing.get_attribute("aria-checked") == "true"
+        # The block's own controls; its Show switch is the viewer's shared EyeToggle.
+        serious = cast(list[dict[str, Any]], _serious_axe(page, ".fault-body"))
+        assert serious == [], [(v["id"], [n["target"] for n in v["nodes"]]) for v in serious]
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_the_fault_studio_keeps_faults_with_the_scene_they_were_set_on(
+    browser: Browser, studio_url: str
+) -> None:
+    """Faults set on car-2 of one scene are not sent on a scene without car-2: that scene starts
+    with no faults, and its previews are answered rather than refused for an unknown agent."""
+    session = _studio(browser, studio_url, setting=True)
+    page = session.page
+    try:
+        toggle = page.get_by_role("switch", name="Show fault studio")
+        _preview_after(session, toggle.click, "")
+        page.get_by_label("Agent to fault", exact=True).select_option("car-2")
+        offset = page.get_by_label("Pose offset x (m, world x)")
+        _preview_after(session, lambda: offset.fill("1.5"), "car-2")
+        other: list[str] = []
+
+        def record(request: Any) -> None:
+            if request.method == "POST" and request.url.endswith(
+                f"/{SCENE_STUDIO_B}/fault-preview"
+            ):
+                other.append(request.post_data or "")
+
+        page.on("request", record)
+        session.choose_scene(SCENE_STUDIO_B)
+        status = page.locator(".fault-studio [role=status]")
+        done = "What a model would be sent at"
+        session.wait_for(lambda: done in status.inner_text(), "the preview of the other scene")
+        # The first answer names the ego; a request with an old block would follow it.
+        page.wait_for_timeout(600)
+        assert done in status.inner_text(), status.inner_text()
+        assert other and not any("car-2" in body for body in other), other
+        assert offset.input_value() == ""
+        assert page.locator(".fault-agents li[data-agent='car-3']").count() == 1
+        # Back on the first scene, its own faults are there again.
+        page.locator("#scene-id").click()
+        page.get_by_role("option", name=SCENE_STUDIO, exact=True).click()
+        session.wait_status(f"{SCENE_STUDIO} at")
+        session.wait_for(lambda: offset.input_value() == "1.5", "the first scene's faults again")
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_edit_boxes_and_the_fault_studio_each_need_their_setting_and_work_side_by_side(
+    browser: Browser, studio_url: str
+) -> None:
+    """Each setting alone shows only its own card and asks only its own routes. With both on,
+    a box moved through a patch is drawn and outlined at its new place while the studio's sent
+    sweeps stay as they were and are not asked for again; a fault changed afterwards moves the
+    sweeps and leaves the chosen box and its outline alone."""
+    studio_only = _studio(browser, studio_url, setting=True)
+    try:
+        assert studio_only.page.locator("summary", has_text="Fault studio").count() == 1
+        assert _edit_card(studio_only).count() == 0
+        assert not any("/patches" in url for url in studio_only.requests), studio_only.requests
+    finally:
+        studio_only.page.close()
+    editing_only = _studio(browser, studio_url, setting=False, editing=True)
+    try:
+        assert _edit_card(editing_only).count() == 1
+        assert editing_only.page.locator("summary", has_text="Fault studio").count() == 0
+        assert not any("fault-" in url for url in editing_only.requests), editing_only.requests
+    finally:
+        editing_only.page.close()
+
+    session = _studio(browser, studio_url, setting=True, editing=True)
+    page = session.page
+    try:
+
+        def outline() -> list[Any]:
+            script = """() => {
+                const mesh = window.__COPERCEIVE_STAGE__.highlight;
+                return [mesh.visible, mesh.position.x, mesh.position.y];
+            }"""
+            return cast(list[Any], page.evaluate(script))
+
+        def drawn(expected: list[float]) -> bool:
+            shown = _overlay(session)
+            got = shown["parts"].get("points", [])
+            return (
+                shown["visible"]
+                and len(got) == len(expected)
+                and all(abs(a - b) <= 1e-4 for a, b in zip(got, expected, strict=True))
+            )
+
+        def previews() -> int:
+            return sum("/fault-preview" in url for url in session.requests)
+
+        _preview_after(session, page.get_by_role("switch", name="Show fault studio").click, "")
+        page.get_by_label("Agent to fault", exact=True).select_option("car-2")
+        offset = page.get_by_label("Pose offset x (m, world x)")
+        answer = _preview_after(session, lambda: offset.fill("1.5"), '"pose_offset_x":1.5')
+        sent = _sent_points(session, answer, ego=False)
+        session.wait_for(lambda: drawn(sent), "the sent sweeps")
+        asked = previews()
+
+        _edit_card(session).get_by_label("New patch id").fill("beside-faults")
+        _press(session, "Start a patch")
+        _choose_box(session, "car a ")
+        session.wait_for(lambda: outline() == [True, 15, 0], "the chosen box outlined")
+        cx = _field(session, "Selected box", "cx")
+        cx.fill("16")
+        cx.press("Enter")
+        session.wait_for(lambda: outline() == [True, 16, 0], "the moved box outlined")
+        # Longer than the panel's wait after a change: a preview asked for again would show here.
+        page.wait_for_timeout(600)
+        assert drawn(sent), "the sent sweeps stay drawn over the patched frame"
+        assert previews() == asked, session.requests
+
+        again = _preview_after(session, lambda: offset.fill("2.5"), '"pose_offset_x":2.5')
+        moved = _sent_points(session, again, ego=False)
+        assert moved != sent
+        session.wait_for(lambda: drawn(moved), "the sweeps under the changed fault")
+        assert outline() == [True, 16, 0]
+        assert _chosen_box(session).startswith("car a ")
+        assert _history(session)[0].startswith("Edit e1: moved the box of row ")
         assert session.errors == [], session.errors
     finally:
         page.close()

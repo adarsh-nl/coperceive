@@ -201,6 +201,16 @@ _CAPSULE: Capsule = {
             {"name": "checkpoint", "value": {"binding": "option-checkpoint"}},
             {"name": "max_tokens", "value": "64"},
             {"name": "trust_checkpoint_pickle", "value": "false"},
+            # The experiment's three config overrides, as the one option value that carries
+            # them into the job (canonical JSON, sorted by path).
+            {
+                "name": "config_overrides",
+                "value": (
+                    '[{"path":["model","args","anchor"],"value":[3.9,1.6,1.56]},'
+                    '{"path":["model","args","max_tokens"],"value":64},'
+                    '{"path":["postprocess","order"],"value":["nms","score"]}]'
+                ),
+            },
         ],
         "flags": {
             "evaluate": True,

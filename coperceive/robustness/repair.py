@@ -210,6 +210,24 @@ def repair_names() -> tuple[str, ...]:
     return tuple(sorted({*_BUILTIN, *_entry_points()}))
 
 
+def listed_repairs() -> list[dict[str, object]]:
+    """Every name ``--repair`` accepts, in name order, for the fault studio's model list. A
+    built-in method comes with its version and what it reads from a frame; a package's
+    method by name only, with ``None`` for both, because listing never imports a package."""
+    rows: list[dict[str, object]] = []
+    for name in repair_names():
+        builtin = _BUILTIN.get(name)
+        if builtin is None:
+            rows.append({"name": name, "source": "package", "version": None, "modalities": None})
+            continue
+        method = builtin()
+        modalities = list(method.modalities)
+        rows.append(
+            {"name": name, "source": "builtin", "version": method.version, "modalities": modalities}
+        )
+    return rows
+
+
 def resolve_repair(name: str) -> RepairMethod:
     """The built-in method ``name``, or the one an installed package registers under it."""
     builtin = _BUILTIN.get(name)
@@ -595,6 +613,7 @@ __all__ = [
     "RepairSelection",
     "activate",
     "clear_cache",
+    "listed_repairs",
     "pose_error",
     "repair_document",
     "repair_names",

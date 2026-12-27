@@ -36,6 +36,7 @@ The **Settings** modal (`web/src/desktop/SettingsView.tsx`) stores app-wide pref
   - `1024 MB`: `"More memory for the buffer on dense scenes."`
 - **Show streaming stats** (`show_stream_stats`, default: **off**): `"A small line under the status line: buffer ahead, MB/s and frame-load p50/p95."`
 - **Edit boxes (preview)** (`annotation_editing`, default: **off**; from v0.2, shown and changed in the main window only, the viewer window reads it): `"Shows Edit boxes in the viewer: move, resize, turn, change the class of, add or delete a scene's boxes, copy a box to the other agents, and fill a track between keyframes, in an annotation patch kept beside the scenes, with undo, redo and a history. The scene and the dataset are never changed. A preview: writing a corrected dataset is not in the viewer yet."` See [Annotation patches in the viewer](../guides/annotation-patches.md#in-the-viewer).
+- **Fault studio (preview)** (`fault_studio`, default: **off**; from v0.2, shown and changed in the main window only, the viewer window reads it): `"Shows Fault studio in the viewer: set faults per agent and see at once what a model would be sent at the sample shown (poses and LiDAR sweeps as sent), with no model run. A preview: recomputing detections under the faults is not in the viewer yet."` See [Fault studio](../viewer.md#fault-studio).
 
 ## Datasets
 

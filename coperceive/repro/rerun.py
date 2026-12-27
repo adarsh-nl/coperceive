@@ -466,9 +466,18 @@ def _file_checks(
         )
     config = cast(dict[str, object], experiment["config"])
     if config.get("base_sha256") is not None or config.get("overrides"):
+        # The capsule check holds the job's config_overrides option to the overrides, so
+        # they run again; only the checkpoint's own config is not compared.
+        rerun = (
+            "; its overrides run again from the job's config_overrides option, and the "
+            "model's plugin checks them against the checkpoint's own config when the job "
+            "loads the model"
+            if config.get("overrides")
+            else ""
+        )
         unchecked.append(
-            "experiment.config: the model's base config and its overrides are not compared "
-            "with anything bound here"
+            "experiment.config: the model's base config is not compared with anything bound "
+            f"here{rerun}"
         )
     recorded = cast(dict[str, object], experiment["checkpoint"])
     keys = [key for key in ("sha256", "md5", "size_bytes") if recorded[key] is not None]

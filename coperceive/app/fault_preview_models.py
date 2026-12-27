@@ -131,6 +131,17 @@ class FaultModel(BaseModel):
     recompute: Literal["cluster_job"] | None
     gpu: bool
     ego: FaultModelEgo | None
+    repairs: list[str]
+
+
+class FaultRepair(BaseModel):
+    """A method ``--repair`` accepts. A package's method has no version or modalities here:
+    listing never imports it."""
+
+    name: str
+    source: Literal["builtin", "package"]
+    version: str | None
+    modalities: list[str] | None
 
 
 class FaultPlugin(BaseModel):
@@ -143,3 +154,4 @@ class FaultModels(BaseModel):
     format: Literal["coperceive-fault-models"]
     format_version: Literal[1]
     plugins: list[FaultPlugin]
+    repairs: list[FaultRepair]
