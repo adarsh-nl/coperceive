@@ -456,7 +456,20 @@ def test_the_limits_are_printed_before_anything_is_written(
     assert printed[6] == "#!/bin/bash"
     script = (_slurm(root) / "job.array.sbatch").read_text(encoding="utf-8")
     assert "#SBATCH --array=0-3%3\n" in script and "#SBATCH --time=00:20:00\n" in script
-    assert _record(root) == {
+    record = _record(root)
+    # What the cells were made from, for the scoring run (tests/test_sweep_array_scoring.py).
+    assert set(cast(dict[str, str], record.pop("made_from"))) == {
+        "coperceive",
+        "manifest_sha256",
+        "model",
+        "scenes_root",
+        "scenes",
+        "agents",
+        "source",
+        "raw_root",
+        "media_roots",
+    }
+    assert record == {
         "format": "coperceive-sweep-array",
         "format_version": 1,
         "script": ".slurm/job.array.sbatch",
@@ -865,7 +878,11 @@ def test_sweep_json_records_the_array_that_ran_its_cells(
     without = {key: value for key, value in document.items() if key != "slurm_array"}
     validate_schema(without, SCHEMA)
 
-    # A sweep over other cells under the same run id is not that array's: no block.
+    # A sweep over other cells under the same run id, whose runs are complete, is not that
+    # array's: no block. (tests/test_sweep_array_scoring.py: without those runs it is refused.)
+    _evaluate(root, "pose_noise_xy: [0.0, 2.0]", out="elsewhere")
+    for run in (root / "elsewhere").glob("job-*"):
+        shutil.copytree(run, root / "out" / run.name, dirs_exist_ok=True)
     _, other = _evaluate(root, "pose_noise_xy: [0.0, 2.0]")
     capsys.readouterr()
     assert list(other) == SWEEP_KEYS
@@ -1182,6 +1199,14 @@ def test_status_needs_a_submitted_array(
         record.write_text(good.replace(old, new).replace("null", '"4242"'), encoding="utf-8")
         code, _, error = _status(root, capsys)
         assert code == 1 and "is not a coperceive-sweep-array version 1 record" in error, new
+    # While a cell has no complete run, a sweep that cannot read the record runs no model.
+    argv = ["robustness", "sweep", TWO_CELLS, "--manifest", str(FAKE), "--run-id", "job"]
+    assert _code([*argv, "--scenes", str(root / "scenes"), "--out", str(root / "out")]) == 1
+    assert "Nothing was run or scored. " in capsys.readouterr().err
+    damaged = record.read_text(encoding="utf-8")
+    record.write_text(good, encoding="utf-8")
+    _evaluate(root)
+    record.write_text(damaged, encoding="utf-8")
     # Such a record never reaches sweep.json, which would then fail its own schema.
     _, document = _evaluate(root)
     assert list(document) == SWEEP_KEYS

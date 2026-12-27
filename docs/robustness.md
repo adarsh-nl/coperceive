@@ -129,8 +129,14 @@ same sweep therefore reuses each cell's run directory:
 
 - a plain re-run finds every scene already written and skips it (`skipped` in the per-cell
   progress line; no model work and no evaluation rewrite of the boxes);
-- `--force` re-emits the cells but answers every scene from the per-scene cache: the
-  progress line shows `1 cached` and `run.json` shows `cache_hits: 1, frames_run: 0`.
+- `--force` writes every cell again and answers each scene from the per-scene cache when it
+  can: the progress line then shows `1 cached` and `run.json` shows `cache_hits: 1,
+  frames_run: 0`. The model runs for every scene the cache cannot answer. That is every scene
+  of a run that a Slurm job made with a checkpoint file, because the job read a copy in its
+  scratch folder, and that path is part of what the cache entry was made with.
+  Scenes cached by a version that did not record the agents of a run are computed again once.
+- A cell whose `run.json` records other agents (`model run` wrote it again under the cell's run
+  id) is refused without `--force`, also when the cell belongs to a finished job array.
 
 Changing an option, the scene split or a cell's spec changes its run id, so two different
 predictions never share a run directory. Because the cells are plain runs, `coperceive eval report`,
@@ -340,8 +346,15 @@ runs on the CPU while each frame is built; to give a cell more time, use the per
 and submit its script yourself with a longer limit, for example
 `sbatch --time=02:00:00 <script>`.
 
-After the jobs copy their runs home, run the same command **without** the Slurm flags: every
-cell is already complete, so the sweep only evaluates and writes `sweep.json`.
+After the jobs copy their runs home, run the same command **without** the Slurm flags, and
+without `--force` if the jobs had it: every cell is already complete, so the sweep only
+evaluates and writes `sweep.json`. Use the same coperceive and plugin as for the jobs. A
+cell's run id includes the SHA-256 of the plugin's manifest file, so after an update that
+changed that file the same command names other cells. For a job array the command then
+refuses ([Scoring](#scoring-a-job-array)); for the per-cell form there is no record to hold it
+to, and the sweep runs the model again for every cell. An update that leaves the manifest file
+as it was is not noticed in either form: the cells are scored with the coperceive that is
+installed now.
 
 A cell with a per-agent fault passes its version 2 text, one line of JSON, to `model run`
 unchanged in both forms: as one single-quoted word after `--perturb` in a cell's own script,
@@ -441,7 +454,10 @@ that ends in `.array`: its script would take an array's file names.
 written script once and records the job id. Run the command without `--submit` first to
 read the limits and the script. The record is `<run-id>.array.json` (format
 `coperceive-sweep-array`, version 1): `script` and `task_map` (relative to `--out`),
-`tasks`, `limit`, `time_limit` and `job_id` (`null` until `--submit` has submitted it).
+`tasks`, `limit`, `time_limit` and `job_id` (`null` until `--submit` has submitted it), and
+`made_from`: the version of coperceive that wrote the array, the manifest's SHA-256 and a
+digest of each other thing a cell's run id is made from (the model, the scenes, each
+`--option`, ...), so that the scoring run can say what changed. It names no folder.
 
 After a submission the files are not replaced, because a waiting task reads the task map
 when it starts:
@@ -464,10 +480,10 @@ that file stays: until you have put the id into the record or cancelled the job,
 the file, the array is not written, submitted or reported again, and the scoring run (the
 sweep command without the Slurm flags) refuses to start.
 
-When the sweep is evaluated, `sweep.json` repeats the record as `slurm_array`, provided
-the task map names exactly the sweep's cells. The block says that this array was emitted
-for these cells, and its `job_id` that `--submit` submitted it; it does not prove that a
-cell's run came from the array:
+When the sweep is evaluated, `sweep.json` repeats the record (without `made_from`) as
+`slurm_array`, provided the task map names exactly the sweep's cells. The block says that this
+array was emitted for these cells, and its `job_id` that `--submit` submitted it; it does not
+prove that a cell's run came from the array:
 
 ```json
 "slurm_array": {"script": ".slurm/noise.array.sbatch", "task_map": ".slurm/noise.array.tasks.txt",
@@ -486,14 +502,60 @@ is `unknown` too; nothing is inferred from files. Run it on the machine the arra
 submitted from. If the site keeps no accounting, a task that has left the queue shows as
 `unknown`, and the output says so.
 
-Start the scoring run (the sweep command without the Slurm flags) only when `status` shows
-every cell `completed`. Like any sweep without `--slurm`, it runs the model itself, on the
-machine you start it on, for every scene of a cell whose predictions have not come home.
-
 The desktop app writes and submits the same job array from **HPC Workspace → Sweeps**, and
 reads each task's state with the questions `status` asks (plus the job name and user, to
 check the array is yours) and the same mapping: see
 [the guide](guides/robustness.md#from-the-desktop-app).
+
+#### Scoring a job array
+
+Start the scoring run (the sweep command without the Slurm flags) only when `status` shows
+every cell `completed`. Like any sweep without `--slurm`, it runs the model itself, on the
+machine you start it on, for every scene of a cell whose predictions have not come home. When
+an array is recorded for the run id it first prints one `warning:` line with the number of
+such cells, so that you can stop it.
+
+Leave out `--force` when you score, also when the array was written with it. With `--force`
+every cell counts as one that would run here, complete or not, because the cache usually has
+no answer for a run that a job brought home ([Results](#results)). For the array's own cells
+the command prints the `warning:` line and goes on.
+
+The model runs only for the array's own cells. When a cell that would run here is not a task
+of the recorded array, the command stops with exit code 1 before it reads a scene or starts a
+model. The usual cause is an update of coperceive or of the plugin, between the array and the
+scoring, that changed the plugin's manifest file: its SHA-256 is part of every cell's run id,
+so no finished cell would be recognised and all of them would run again. The message says how
+many cells are not the array's and what the record shows to be different, for example:
+
+```text
+What differs from the array: the plugin's manifest file (sha256 <first 12 digits> for the array, <first 12 digits> now).
+```
+
+It names the version of coperceive, the manifest, the model, the scenes and each `--option`
+from the record, and the fault values no task of the array has from the task map. A record
+written before `made_from` existed holds only the fault values, and the message then says
+that the rest is not recorded.
+
+An update that leaves the manifest file as it was changes no run id, so the command does not
+notice it: the finished cells are scored with the coperceive that is installed now, and
+nothing says that the array was made with another version. A scoring that succeeds is
+therefore no proof that nothing changed; `made_from` in the record has the version that wrote
+the array.
+
+When the command refuses, you can:
+
+- score with what the array was made with: the same coperceive, plugin manifest, definition
+  and options;
+- start a new sweep under another `--run-id`;
+- run the cells here after all: delete `<run-id>.array.json` once no task of the array is
+  waiting or running, and run the command again. There is no flag for it.
+
+Without `--force`, a cell whose run is complete is scored whatever the record names, because
+no model runs for it. A grid submitted row by row under one `--out` and run id can therefore
+be scored as one sweep.
+
+Do not update coperceive while tasks are waiting either: a task runs the coperceive folder
+that wrote the job, as that folder is when the task starts. Nothing checks this.
 
 ## Limitations
 

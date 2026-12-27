@@ -63,6 +63,14 @@ export type FrameFrustum = {
 };
 export type FrameSensor = { agent_id: string; sensor_id: string; count: number };
 export type FrameSensorKey = { agent_id: string; sensor_id: string };
+/** A box marked as a keyframe by an edit of the open annotation patch; `box` is the key that
+ *  names it in an edit. */
+export type PatchKeyframe = {
+  agent_id: string;
+  track_id: string;
+  time_us: number;
+  box: { row: string } | { added_by: string };
+};
 export type FrameDocument = {
   scene_id: string;
   time_us: number;
@@ -74,6 +82,8 @@ export type FrameDocument = {
   unposed_sensors?: FrameSensorKey[];
   /** …or because their points have left the live buffer. */
   gone_sensors?: FrameSensorKey[];
+  /** In a patched frame: what the patch did to the scene (the parts the viewer reads). */
+  patch?: { patch_id: string; entries: number; keyframes: PatchKeyframe[] };
 };
 
 export function isPose(value: unknown): value is Pose {
