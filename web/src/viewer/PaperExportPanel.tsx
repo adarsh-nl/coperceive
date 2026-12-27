@@ -1,10 +1,20 @@
 import { Menu } from "./controls";
 import { AGENT_COLOUR_OPTIONS, isAgentColourMode } from "./exportColours";
-import { PAPER_METRICS, type PaperOptions, toggleMetric, type PaperMetricId } from "./paperExport";
+import {
+  PAPER_METRICS,
+  type PaperCapsuleReport,
+  type PaperOptions,
+  toggleMetric,
+  type PaperMetricId,
+} from "./paperExport";
 
 type PaperExportPanelProps = {
   options: PaperOptions;
   disabled: boolean;
+  /** Why the server refused the capsule address; empty when it did not. */
+  addressProblem: string;
+  /** What the last export said about its capsules. */
+  capsuleReport: PaperCapsuleReport | null;
   onChange: (options: PaperOptions) => void;
   onExport: () => void;
 };
@@ -12,6 +22,8 @@ type PaperExportPanelProps = {
 export default function PaperExportPanel({
   options,
   disabled,
+  addressProblem,
+  capsuleReport,
   onChange,
   onExport,
 }: PaperExportPanelProps) {
@@ -110,9 +122,83 @@ export default function PaperExportPanel({
         licence decision is still open.
         {options.qualitative ? " Colour agents by applies to the qualitative frames." : ""}
       </p>
+      <PaperCapsules options={options} problem={addressProblem} onChange={onChange} />
       <button id="export-paper" type="button" className="ghost" onClick={onExport} disabled={disabled}>
         Export for paper
       </button>
+      {/* Always there: a screen reader announces a change inside a status region it knows. */}
+      <div id="paper-capsule-report" className="paper-capsule-report" role="status">
+        {capsuleReport ? <p>{capsuleReport.summary}</p> : null}
+        {capsuleReport && capsuleReport.lines.length > 0 ? (
+          <ul>
+            {capsuleReport.lines.map((line) => (
+              <li key={line.text}>
+                {line.text}
+                {line.command ? (
+                  <>
+                    {" "}
+                    This writes one: <code>{line.command}</code>
+                  </>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
     </fieldset>
+  );
+}
+
+function PaperCapsules({
+  options,
+  problem,
+  onChange,
+}: {
+  options: PaperOptions;
+  problem: string;
+  onChange: (options: PaperOptions) => void;
+}) {
+  const described = problem ? "paper-capsule-problem paper-capsule-help" : "paper-capsule-help";
+  return (
+    <div className="paper-capsules">
+      <label htmlFor="paper-capsules">
+        <input
+          id="paper-capsules"
+          type="checkbox"
+          checked={options.capsules}
+          onChange={() => onChange({ ...options, capsules: !options.capsules })}
+        />
+        Reproducibility capsules
+      </label>
+      {options.capsules ? (
+        <>
+          <label htmlFor="paper-capsule-address">
+            Web address (optional)
+            <input
+              id="paper-capsule-address"
+              type="url"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="https://"
+              value={options.capsuleAddress}
+              aria-invalid={problem ? true : undefined}
+              aria-describedby={described}
+              onChange={(event) => onChange({ ...options, capsuleAddress: event.target.value })}
+            />
+          </label>
+          {problem ? (
+            <p id="paper-capsule-problem" className="alert" role="alert">
+              {problem}
+            </p>
+          ) : null}
+          <p id="paper-capsule-help" className="paper-note">
+            The zip gets the capsule of each run in the tables, and the tables show its id. With the
+            address where you will publish the zip&rsquo;s contents, each id is a link. The address is
+            only written into the export. A capsule names the job&rsquo;s cluster settings, such as the
+            partition: read it before you publish it.
+          </p>
+        </>
+      ) : null}
+    </div>
   );
 }

@@ -575,6 +575,20 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
         default=[],
         help="A repro card JSON file or a directory of them. Repeatable.",
     )
+    paper_export.add_argument(
+        "--capsules",
+        action="store_true",
+        help="Put the capsule of each run in the tables (capsule.json in the run folder, or an "
+        "opened bundle's card) into the zip, and its id beside the results. A capsule names "
+        "the job's settings, such as the partition: read it before you publish it.",
+    )
+    paper_export.add_argument(
+        "--capsule-base-url",
+        default=None,
+        metavar="URL",
+        help="With --capsules: the http or https address where you will publish the zip's "
+        "contents. Each id then links to URL/capsules/<file>. Nothing is contacted.",
+    )
     paper_export.add_argument("--bookmarks", default=None, help="Bookmark list JSON. Optional.")
     paper_export.add_argument(
         "--frames",
@@ -1163,6 +1177,8 @@ def _export_paper(args: argparse.Namespace) -> None:
             degradation=None if args.degradation is None else Path(args.degradation),
             failures=None if args.failures is None else Path(args.failures),
             repro_cards=tuple(Path(item) for item in args.repro_card),
+            capsules=bool(args.capsules),
+            capsule_base_url=args.capsule_base_url,
             bookmarks=None if args.bookmarks is None else Path(args.bookmarks),
             frames_json=args.frames,
             decimals=args.decimals,

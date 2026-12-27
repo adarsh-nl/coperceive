@@ -2294,6 +2294,13 @@ export interface components {
             qualitative: boolean;
             /** Allow Datasets */
             allow_datasets?: string[];
+            /**
+             * Capsules
+             * @default false
+             */
+            capsules: boolean;
+            /** Capsule Base Url */
+            capsule_base_url?: string | null;
             /** Frames */
             frames?: components["schemas"]["PaperFrameIn"][];
             /**

@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   clampDecimals,
   defaultPaperOptions,
+  paperCapsuleReport,
   paperRequestBody,
   paperSavedNote,
   toggleMetric,
@@ -60,4 +61,67 @@ test("metric toggles keep a stable order", () => {
   assert.deepEqual(without.metrics, ["precision", "ap"]);
   const restored = toggleMetric(without, "recall");
   assert.deepEqual(restored.metrics, ["precision", "recall", "ap"]);
+});
+
+test("the request is what it was until capsules are chosen, and the address is optional", () => {
+  const options = { ...defaultPaperOptions(), capsuleAddress: " https://example.org/paper " };
+  assert.equal(options.capsules, false);
+  const plain = paperRequestBody(options, "det-a", null);
+  assert.equal("capsules" in plain, false);
+  assert.equal("capsule_base_url" in plain, false);
+  const chosen = paperRequestBody({ ...options, capsules: true }, "det-a", null);
+  assert.equal(chosen.capsules, true);
+  assert.equal(chosen.capsule_base_url, "https://example.org/paper");
+  const bare = paperRequestBody({ ...options, capsules: true, capsuleAddress: "  " }, "det-a", null);
+  assert.equal(bare.capsules, true);
+  assert.equal("capsule_base_url" in bare, false);
+});
+
+test("the capsule report counts the runs and names each one without a link", () => {
+  assert.equal(paperCapsuleReport(undefined), null);
+  assert.equal(paperCapsuleReport("no"), null);
+  assert.deepEqual(paperCapsuleReport({ linked: [], not_linked: [] })?.lines, []);
+  const report = paperCapsuleReport({
+    linked: [
+      { run_id: "a", tables: ["tables/metrics.tex"], not_compared: {} },
+      {
+        run_id: "b",
+        tables: ["tables/metrics.tex", "tables/comparison.tex", "tables/breakdowns.tex"],
+        not_compared: {
+          "tables/metrics.tex": "it holds no scores",
+          "tables/comparison.tex": "the AP of a bin is in no capsule",
+          "tables/breakdowns.tex": "the AP of a bin is in no capsule",
+        },
+      },
+    ],
+    not_linked: [
+      {
+        run_id: "c",
+        tables: ["tables/comparison.tex", "tables/breakdowns.tex"],
+        state: "missing",
+        reason: "the run folder has no capsule.json",
+        command: "coperceive repro export c",
+      },
+      { run_id: "a", tables: ["tables/comparison.tex"], state: "differs", reason: "it is old", command: null },
+    ],
+  });
+  assert.equal(
+    report?.summary,
+    "Capsules: 2 runs with a capsule in the zip, 1 run without one, 1 run with a capsule left out of a table.",
+  );
+  assert.deepEqual(report?.lines, [
+    {
+      text: "No capsule for c in comparison.tex and breakdowns.tex: the run folder has no capsule.json.",
+      command: "coperceive repro export c",
+    },
+    { text: "Capsule left out for a in comparison.tex: it is old.", command: null },
+    {
+      text: "The capsule of b is linked in metrics.tex, but not every number there was compared with it: it holds no scores.",
+      command: null,
+    },
+    {
+      text: "The capsule of b is linked in comparison.tex and breakdowns.tex, but not every number there was compared with it: the AP of a bin is in no capsule.",
+      command: null,
+    },
+  ]);
 });

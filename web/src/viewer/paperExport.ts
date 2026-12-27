@@ -18,6 +18,10 @@ export type PaperOptions = {
   allowCarla: boolean;
   /** How the qualitative frames colour agents; starts in the viewer's mode. */
   agentColours: AgentColourMode;
+  /** Put the capsule of each run of the tables into the zip. */
+  capsules: boolean;
+  /** Where the author will publish the zip's contents; empty for no links. */
+  capsuleAddress: string;
 };
 
 export type PaperFrame = {
@@ -37,6 +41,8 @@ export type PaperRequest = {
   allow_datasets: string[];
   frames: PaperFrame[];
   agent_colors: AgentColourMode;
+  capsules?: true;
+  capsule_base_url?: string;
 };
 
 export function defaultPaperOptions(): PaperOptions {
@@ -49,6 +55,8 @@ export function defaultPaperOptions(): PaperOptions {
     allowGriffin: false,
     allowCarla: false,
     agentColours: VIEWER_AGENT_COLOURS,
+    capsules: false,
+    capsuleAddress: "",
   };
 }
 
@@ -87,6 +95,7 @@ export function paperRequestBody(
   if (options.allowCarla) {
     allowDatasets.push("carla");
   }
+  const address = options.capsuleAddress.trim();
   return {
     run_id: runId,
     decimals: clampDecimals(options.decimals),
@@ -97,9 +106,73 @@ export function paperRequestBody(
     allow_datasets: allowDatasets,
     frames: options.qualitative && frame ? [frame] : [],
     agent_colors: options.agentColours,
+    ...(options.capsules ? { capsules: true as const } : {}),
+    ...(options.capsules && address ? { capsule_base_url: address } : {}),
   };
 }
 
 export function paperSavedNote(fileName: string): string {
   return `Ready for Overleaf. Saved to ${fileName}.`;
+}
+
+export type PaperCapsuleLine = { text: string; command: string | null };
+
+/** What an export said about its capsules: a sentence with the counts, then one line per run
+ * whose capsule is missing, was left out, or is linked beside numbers it was not compared with. */
+export type PaperCapsuleReport = { summary: string; lines: PaperCapsuleLine[] };
+
+function records(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
+    : [];
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function runs(count: number): string {
+  return count === 1 ? "1 run" : `${count} runs`;
+}
+
+function tablesOf(tables: unknown): string {
+  const names = Array.isArray(tables)
+    ? tables.filter((name): name is string => typeof name === "string")
+    : [];
+  return names.map((name) => name.replace(/^tables\//, "")).join(" and ");
+}
+
+/** Reads the answer's `capsules` object; `null` when the export was not asked for capsules. */
+export function paperCapsuleReport(capsules: unknown): PaperCapsuleReport | null {
+  if (typeof capsules !== "object" || capsules === null) {
+    return null;
+  }
+  const answer = capsules as { linked?: unknown; not_linked?: unknown };
+  const linked = records(answer.linked);
+  const others = records(answer.not_linked);
+  if (linked.length === 0 && others.length === 0) {
+    return { summary: "The export has no table with scores, so it holds no capsule.", lines: [] };
+  }
+  const missing = new Set(others.filter((item) => item.state === "missing").map((item) => item.run_id));
+  const left = new Set(others.filter((item) => item.state !== "missing").map((item) => item.run_id));
+  const parts = [`${runs(linked.length)} with a capsule in the zip`, `${runs(missing.size)} without one`];
+  if (left.size > 0) {
+    parts.push(`${runs(left.size)} with a capsule left out of a table`);
+  }
+  const lines = others.map((item) => ({
+    text: `${item.state === "missing" ? "No capsule" : "Capsule left out"} for ${text(item.run_id)} in ${tablesOf(item.tables)}: ${text(item.reason)}.`,
+    command: text(item.command) || null,
+  }));
+  for (const item of linked) {
+    // Table name to the reason; tables with the same reason share a line.
+    const reasons = Object.entries((item.not_compared ?? {}) as Record<string, unknown>);
+    for (const reason of new Set(reasons.map(([, why]) => text(why)))) {
+      const tables = reasons.filter(([, why]) => text(why) === reason).map(([name]) => name);
+      lines.push({
+        text: `The capsule of ${text(item.run_id)} is linked in ${tablesOf(tables)}, but not every number there was compared with it: ${reason}.`,
+        command: null,
+      });
+    }
+  }
+  return { summary: `Capsules: ${parts.join(", ")}.`, lines };
 }

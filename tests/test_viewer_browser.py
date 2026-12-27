@@ -29,6 +29,7 @@ import struct
 import threading
 import time
 import urllib.request
+import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -75,7 +76,7 @@ from coperceive.patches.apply import apply_patch_with_keys
 from coperceive.patches.files import append_entry, create_patch
 from coperceive.patches.format import load_patch, new_patch, read_document, row_digest
 from coperceive.repro.capsule import card_id, experiment_id
-from coperceive.repro.export import card_text
+from coperceive.repro.export import ExportRequest, card_text, export_card
 from coperceive.se3 import SE3
 from coperceive.store import read_scene, write_scene
 from coperceive.viewdata import frame_document
@@ -5697,6 +5698,8 @@ class _CapsuleViewer:
     url: str
     capsule: dict[str, Any]
     sha256: str
+    scenes: Path
+    predictions: Path
 
 
 @pytest.fixture
@@ -5741,7 +5744,7 @@ def capsule_viewer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[
         time.sleep(0.05)
     assert server.started, "uvicorn did not start"
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    yield _CapsuleViewer(f"http://127.0.0.1:{port}", document, digest)
+    yield _CapsuleViewer(f"http://127.0.0.1:{port}", document, digest, scenes, predictions)
     server.should_exit = True
     thread.join(timeout=10)
 
@@ -6677,6 +6680,93 @@ def test_edit_boxes_and_the_fault_studio_each_need_their_setting_and_work_side_b
         assert outline() == [True, 16, 0]
         assert _chosen_box(session).startswith("car a ")
         assert _history(session)[0].startswith("Edit e1: moved the box of row ")
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_the_paper_panel_packs_capsules_when_asked_and_says_which_runs_have_none(
+    browser: Browser, capsule_viewer: _CapsuleViewer
+) -> None:
+    """Off by default. Ticked, the export says the run has no capsule and shows the command;
+    a refused address is an error at its own field, in the server's words, and goes away when
+    the field is changed; and once the card is written the export says it is in the zip."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, capsule_viewer.url)
+    try:
+        session.open()
+        run = page.locator("#prediction-run")
+        session.wait_for(lambda: run.count() == 1, "the run menu")
+        _choose_run(page, session, PLAIN_RUN)
+        page.click(".top-actions button:has-text('Export')")
+        page.wait_for_selector("div[role='dialog'] h2:has-text('Export')", timeout=5000)
+        report = page.locator("#paper-capsule-report")
+        problem = page.locator("#paper-capsule-problem")
+        address = page.locator("#paper-capsule-address")
+
+        def export() -> dict[str, Any]:
+            with page.expect_request(
+                lambda request: request.method == "POST" and request.url.endswith("/export/paper")
+            ) as sent:
+                page.click("#export-paper")
+            assert sent.value.response() is not None
+            enabled = page.locator("#export-paper")
+            session.wait_for(lambda: enabled.is_enabled(), "the export to finish")
+            return cast(dict[str, Any], sent.value.post_data_json)
+
+        def no_serious_problem_in_either_theme() -> None:
+            for theme in ("light", "dark"):
+                page.emulate_media(color_scheme=theme)
+                page.wait_for_function(f"document.documentElement.dataset.theme === '{theme}'")
+                assert _serious_axe(page, ".paper-export") == [], theme
+
+        assert not page.locator("#paper-capsules").is_checked()
+        assert address.count() == 0
+        assert "capsules" not in export()
+        # The region is there before it has anything to say, so its text is announced.
+        assert report.get_attribute("role") == "status"
+        assert report.inner_text() == ""
+
+        page.locator("#paper-capsules").focus()
+        page.keyboard.press("Space")
+        session.wait_for(lambda: address.count() == 1, "the address field")
+        asked = export()
+        assert asked["capsules"] is True and "capsule_base_url" not in asked
+        session.wait_for(lambda: report.inner_text() != "", "the capsule report")
+        said = report.inner_text()
+        assert "Capsules: 0 runs with a capsule in the zip, 1 run without one." in said, said
+        assert f"coperceive repro export {PLAIN_RUN} --root SCENES" in said, said
+        no_serious_problem_in_either_theme()
+
+        address.fill("https://someone:hunter2@example.org")
+        export()
+        session.wait_for(lambda: problem.count() == 1, "the problem beside the field")
+        assert "holds an account name or a password" in problem.inner_text()
+        assert address.get_attribute("aria-invalid") == "true"
+        assert "paper-capsule-problem" in (address.get_attribute("aria-describedby") or "")
+        assert report.inner_text() == ""
+        no_serious_problem_in_either_theme()
+        address.fill("https://example.org/paper")
+        session.wait_for(lambda: problem.count() == 0, "the problem to go away")
+
+        card = export_card(
+            ExportRequest(
+                run_id=PLAIN_RUN,
+                scenes_root=capsule_viewer.scenes,
+                predictions_root=capsule_viewer.predictions,
+                created_utc="2026-12-01T00:00:00Z",
+            )
+        )
+        written = capsule_viewer.predictions / PLAIN_RUN / "capsule.json"
+        written.write_text(card_text(card), encoding="utf-8")
+        assert export()["capsule_base_url"] == "https://example.org/paper"
+        session.wait_for(lambda: report.inner_text() != "", "the second report")
+        assert report.inner_text().strip() == (
+            "Capsules: 1 run with a capsule in the zip, 0 runs without one."
+        )
+        saved = capsule_viewer.scenes / "exports" / f"{SCENE_FULL}-paper.zip"
+        with zipfile.ZipFile(saved) as archive:
+            assert archive.read(f"capsules/run-{PLAIN_RUN}.json") == written.read_bytes()
         assert session.errors == [], session.errors
     finally:
         page.close()
