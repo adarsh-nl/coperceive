@@ -314,7 +314,10 @@ is never modified, and a multi-GB extraction does not stay under `<out>/.work` o
 Other options: `score_threshold` (float, negative means the checkpoint config's own value),
 `device` (torch device; empty uses the parent's choice, `cuda:0` when it exposes a GPU),
 `ego_agent` (agent id to attribute the fused rows to; empty uses the first vehicle, see
-[How the input is built](#how-the-input-is-built)), and the weights/archive options below.
+[How the input is built](#how-the-input-is-built)), `transmit_bits` (measure the features
+agents transmit, or quantise them; off by default, see
+[Measure and quantise transmitted features](#measure-and-quantise-transmitted-features)), and
+the weights/archive options below.
 
 ### Config overrides
 
@@ -719,6 +722,85 @@ coperceive model run opencood \
   more than at the flipped cells, and every cell was square: rows run along y and columns
   along x, as the format says.
 
+## Measure and quantise transmitted features
+
+In an intermediate-fusion model every agent but the ego sends features to the ego.
+`--option transmit_bits=N` counts the bytes of what each of them sends, per frame, and can
+send fewer bits:
+
+| `transmit_bits` | Counted | Boxes |
+| --- | --- | --- |
+| `0` (default) | nothing | as always |
+| `32` | the float32 values | the same as with `0` |
+| `16`, `8`, `4`, `2` | the values quantised to that many bits | those of a model whose ego received exactly the quantised features |
+
+```bash
+coperceive model run opencood \
+  --scenes /path/to/staged-scenes \
+  --out /path/to/predictions \
+  --run-id opencood-cobevt-8bit \
+  --model cobevt-lidar-v2xset \
+  --option checkpoint=/path/to/cobevt_lidar.zip \
+  --option transmit_bits=8
+```
+
+Use one run id per value, then score the runs as usual to see what each width costs in
+accuracy.
+
+- **Where the sizes go.** `<out>/<run-id>/<scene>/transmitted.json`: bytes per frame and
+  agent. `run.json` `provenance.transmitted_features` lists the scenes with their totals, and
+  the command prints one line. The record that is counted, with its 32-byte header, the
+  quantisation and the file are specified in
+  [Transmitted features](../spec/transmitted-features.md).
+- **Measured, not computed.** The plugin writes each agent's features as bytes during the
+  forward pass and counts them. With fewer than 32 bits it also reads them back, and the
+  model goes on with what was read.
+- **What is counted, by the model class the checkpoint's config builds:**
+
+    | Registered models | What each agent but the ego sends |
+    | --- | --- |
+    | CoBEVT and F-Cooper entries whose config sets a compression | the output of the trained compressor's encoder |
+    | the same models without compression | the features the fusion module is given |
+    | PointPillar attentive fusion | one tensor per backbone scale, all added up: the block's output, or its compressor's encoder output |
+    | PointPillar early fusion | refused: the agents send raw points. The viewer's [What agents send](../guides/what-agents-send.md) measures those |
+
+    Any other model class is refused by name before a frame runs. Run it without the option.
+    A class is recognised by its name and its modules, as OpenCOOD has them at the commit
+    this page names. With your own code (`code_dir`), a class of the same name may send
+    something else: compare the `layers` in `transmitted.json` with its forward pass.
+- **The ego** receives and sends nothing: its own features are never counted or quantised. A
+  frame where it is alone has no senders. An agent that is not sent to the model is not
+  listed: one beyond the model's communication range, one over the checkpoint's limit on the
+  number of agents (`max_cav`; the nearest are kept), one with no sweep at that time, or one
+  that `--agents` leaves out.
+- **Attentive fusion with a compressed scale.** There OpenCOOD's own forward pass computes the
+  next scale from the compressor's decoded output. Below 32 bits every agent but the ego
+  therefore computes its next scale from the quantised form of what it sent, so the boxes
+  carry that effect too, and not only a receiver's loss. Scales without compression do not
+  have it: an agent goes on from its own unquantised features. Of the registered models, only
+  the archive of `pointpillar-attentive-lidar-opv2v` holds such a model, and its default is
+  the other one.
+- **Together with `--capture-features`,** below 32 bits: for CoBEVT and F-Cooper the captured
+  agent maps show the quantised features, as the fusion received them. For attentive fusion
+  they show the first scale before it is quantised, so the map does not show what the option
+  did to it; when that scale is compressed, they show what its compressor decoded from the
+  quantised features.
+- **When a frame cannot be measured** (features that are not finite cannot be quantised; the
+  model kept fewer agents than were sent), the frame is answered with an error, and the scene
+  fails with that reason. No size is ever written as zero.
+- **Bit width is not the compression ratio.** The ratio (`model.args.compression`) is part of
+  the trained weights, so one checkpoint has one ratio. The two OPV2V CoBEVT entries with
+  and without compression are different training runs: say so when you compare them.
+- **Cluster jobs.** `--slurm` writes the option into the job like any other. In the desktop
+  app, open **New evaluation**, choose `opencood` under **Pipeline**, enter the model's name
+  in **Model key**, and type `transmit_bits=8` in the **extras** field; the job passes the
+  same `--option`. The app checks only that the model has an option of that name, not the
+  value: `transmit_bits=3` is refused by `coperceive model run` when the job starts, after the
+  wait in the queue, and no frame is run. **New experiment** has no field for this option. The
+  app does not copy `transmitted.json` back yet: read it in the run's folder on the cluster.
+- **Unverified until a real run:** the bytes of any real checkpoint, the accuracy at each
+  width, that the boxes at 32 equal those at 0 on a GPU, and the time the option adds.
+
 ## Train
 
 `coperceive model train opencood` starts **your own OpenCOOD training**: the module
@@ -1029,6 +1111,12 @@ Checked by this repository's tests:
   refuses. They use a stand-in model with the hook interface and need no torch; three tests
   use torch itself and, like the plugin's other torch tests, run where it is installed (the
   CI `test` jobs).
+- `tests/test_transmitted_features.py`: transmitted features. The record worked by hand at
+  each bit width, its length and error bound, the transmission points of each known model
+  class and the refusal of any other, that 32 bits change nothing, that the ego is never
+  quantised, that a sender's next scale starts from its own features, the worker's messages
+  with and without the option, and the parent's file, `run.json` entry, cache and refusals.
+  Two tests use torch itself.
 - `tests/test_opencood_faults.py`, `tests/test_fault_plugin_boundary.py` and
   `tests/test_fault_boundary_runs.py`: a fault spec across the plugin boundary. The
   manifest's `frame_inputs` and `ego` declarations; the ego the parent leaves untouched on

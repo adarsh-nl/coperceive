@@ -1,10 +1,10 @@
 # ROS 2 recordings
 
-`coperceive ros2 convert` turns a recorded ROS 2 bag into one scene: each agent's poses, LiDAR sweeps and camera images. It needs no ROS 2 installation and imports nothing of ROS; it reads the recording file directly and never writes to it.
+`coperceive ros2 convert` turns a recorded ROS 2 bag into one scene: each agent's poses, LiDAR sweeps, camera images and detected boxes. It needs no ROS 2 installation and imports nothing of ROS; it reads the recording file directly and never writes to it.
 
 `coperceive ros2 live` takes the same topics from a running ROS 2 system instead, through your own ROS 2 installation, and serves them on this machine: see [Live topics](#live-topics).
 
-**Not yet verified on a real recording.** The reader was written from memory of the public message definitions and is tested with synthetic recordings only. Check the first scene you convert against what you know of the drive, and treat a wrong-looking result as a defect to report.
+**Not yet verified on a real recording.** The reader follows the public message definitions and is tested with synthetic recordings only. Check the first scene you convert against what you know of the drive, and treat a wrong-looking result as a defect to report.
 
 ## What is read
 
@@ -14,7 +14,8 @@
 | Poses | `geometry_msgs/msg/PoseStamped` and `nav_msgs/msg/Odometry` (the pose; covariance and twist are not read). |
 | Point clouds | `sensor_msgs/msg/PointCloud2` with fields named `x`, `y`, `z` (32- or 64-bit float) and, if present, `intensity`. |
 | Camera images | `sensor_msgs/msg/Image` in the encodings `rgb8`, `bgr8`, `rgba8`, `bgra8`, `mono8` and `mono16`. Each image is written as a PNG file inside the scene folder. Other encodings (Bayer patterns, YUV, the `8UC3` and `16UC1` style types whose meaning is not stated, depth images in floating point) are skipped and counted with their name. Compressed images (`sensor_msgs/msg/CompressedImage`) are not read. |
-| Not read yet | Detections, camera calibration (`CameraInfo`), `tf`. Other topics in the recording are counted in the summary and left alone. |
+| Boxes | `vision_msgs/msg/Detection3DArray` of `vision_msgs` 1, 2, 3 and 4. They are written as a detector's predictions, or as ground truth only when you say so: see [Detected boxes](#detected-boxes). |
+| Not read yet | Camera calibration (`CameraInfo`), `tf`. Other topics in the recording are counted in the summary and left alone. |
 
 ## Steps
 
@@ -73,7 +74,7 @@ An unknown key is an error, so a typing mistake is never silently ignored.
 | `agents[].type` | yes | `vehicle`, `uav`, `infrastructure` or `other`. |
 | `agents[].pose.frame` | yes | `world`: the pose places the agent's body (x forward, y left, z up) in the world frame. |
 | `agents[].pose.topic` | one of the two | A `PoseStamped` or `Odometry` topic. |
-| `agents[].pose.fixed` | one of the two | `translation: [x, y, z]` in metres and `rotation_xyzw: [x, y, z, w]`, for an agent that never moves. It is written at the times of the agent's own point clouds and camera images, or at the time steps of `time.frames`; an agent with a fixed pose and none of these is refused. |
+| `agents[].pose.fixed` | one of the two | `translation: [x, y, z]` in metres and `rotation_xyzw: [x, y, z, w]`, for an agent that never moves. It is written at the times of the agent's own point clouds, camera images and detections, or at the time steps of `time.frames`; an agent with a fixed pose and none of these is refused. |
 | `agents[].point_clouds[].topic` | yes | A `PointCloud2` topic. A topic has one role on one agent. |
 | `agents[].point_clouds[].sensor` | yes | The sensor's id in the scene. Unique on the agent. |
 | `agents[].point_clouds[].frame` | yes | `body` when the points are in the agent's body frame; `sensor` when they are in the sensor's own frame, and then `body_from_sensor` says where the sensor sits. |
@@ -82,6 +83,15 @@ An unknown key is an error, so a typing mistake is never silently ignored.
 | `agents[].cameras[].sensor` | yes | The camera's id in the scene. Unique on the agent, among its point cloud sensors too. |
 | `agents[].cameras[].frame` | yes | Which frame `body_from_sensor` places. `optical`: the camera's optical frame, x right, y down, z forward (out of the lens), which is the usual ROS convention for an optical frame and the scene's own camera frame. `link`: a camera frame with x forward, y left, z up, which the converter turns into the optical frame. |
 | `agents[].cameras[].body_from_sensor` | yes | Where that frame sits on the agent: `translation` and `rotation_xyzw`, as for `fixed`. |
+| `agents[].detections[].topic` | yes | A `Detection3DArray` topic. |
+| `agents[].detections[].frame` | yes | `body` or `sensor`, as for point clouds, or `world`: the boxes are in the world frame, and a message whose `frame_id` is not `world_frame` is skipped. |
+| `agents[].detections[].body_from_sensor` | with `frame: sensor` | As for point clouds. |
+| `agents[].detections[].classes` | yes | A mapping from the detector's class ids to the scene's classes, for example `{"0": car, "1": pedestrian}`. Ids are compared as text; a number is read as its digits. A box of a class that is not listed is left out, and the summary names the class. |
+| `agents[].detections[].source` | unless `ground_truth` | The name of the boxes in the predictions run, for example `single` for the agent's own detector or `fused` for a cooperative one. Unique on the agent. |
+| `agents[].detections[].min_score` | no | Boxes with a lower score are left out. |
+| `agents[].detections[].ground_truth` | no | `true`: the topic holds the truth (for example from a simulator or a labelling tool), and its boxes become the scene's annotations. Then `source` and `min_score` are not allowed. At most one such topic on an agent. |
+| `agents[].detections[].shared_ids` | no | Only with `ground_truth: true`. `true`: the same id on two agents is the same object. Without it an id is written as `<agent>/<id>`, because two robots that number their objects from 1 do not mean the same ones. |
+| `agents[].detections[].layout` | sometimes | `vision_msgs_1`, `vision_msgs_2`, `vision_msgs_3` or `vision_msgs_4`: the major version of `vision_msgs` the publisher was built with. Needed for a recording that does not carry its message definitions, and for `ros2 live`. |
 | `time.stamp` | no | `header` (default): the message header's stamp. `header_or_receive`: the recording's receive time where the header's stamp is zero. `receive`: always the receive time. With `header`, the summary counts the stamps that are zero: if a topic's stamps are all zero, only one of its messages can be kept, and `header_or_receive` is the setting to use. |
 | `time.frames` | no | Common time steps: `topic` (one of the point cloud topics), `tolerance_ms` and `max_pose_gap_ms`. See below. |
 
@@ -102,17 +112,64 @@ Each converted image is a PNG file at `images/<agent>/<sensor>/<time in microsec
 
 Before an image is copied, its sizes are checked against the message: at most 16 384 pixels a side and 67 108 864 pixels, a row length (`step`) of at least the width times the bytes of one pixel, and `step` times the height equal to the bytes of the image. An image that fails a check is skipped with the reason.
 
+## Detected boxes
+
+A detector's boxes are its output, not the truth, and evaluation reads a scene's annotations as ground truth. So the boxes of a `detections` topic never become annotations unless the configuration says `ground_truth: true` for that topic:
+
+```yaml
+version: 1
+world_frame: map
+agents:
+  - id: car1
+    type: vehicle
+    pose: {topic: /car1/odom, frame: world}
+    detections:
+      - topic: /car1/detections
+        frame: sensor
+        body_from_sensor: {translation: [0.0, 0.0, 1.8], rotation_xyzw: [0, 0, 0, 1]}
+        classes: {"0": car, "1": pedestrian}
+        source: single
+        min_score: 0.1
+        layout: vision_msgs_4
+      - topic: /simulator/car1/objects
+        frame: world
+        classes: {car: car, walker: pedestrian}
+        ground_truth: true
+        layout: vision_msgs_4
+```
+
+- **A detector's boxes** go to a [predictions run](../spec/predictions.md) beside the scene: `/data/scenes/predictions/ros2-detections/yard-run-3/boxes.parquet` for the scene `/data/scenes/yard-run-3`. `--run NAME` chooses another run name. More scenes may be added to a run when they come from the same topics with the same `source`, `classes` (each id with its class) and `min_score`, which `run.json` records; otherwise the command asks for another name. `frame` and `body_from_sensor` are not compared, because a sensor's place may change between recordings. Nothing is written over: when the run already holds the scene, for example after a conversion that was interrupted, the command names the folder and says what to do.
+- **Ground truth boxes** go into the scene's annotations. The scene format has no score, so theirs is not kept.
+
+The summary says for every topic which of the two was done, and how many boxes were written. The scene's `manifest.json` says it too, in the agent's `platform` (`ros2_predictions_<source>` or `ros2_ground_truth`), and `run.json` states that its boxes are a detector's output.
+
+To see a detector's boxes in the viewer, score the run first; the viewer draws runs that have been scored:
+
+```bash
+coperceive eval run ros2-detections --root /data/scenes
+```
+
+Without ground truth in the scene every box counts as a false alarm, so such a scoring says nothing about the detector. With ground truth, a time step that has ground truth and no message of the detector counts its objects as missed. A run covers a scene as a whole: when one of two detector topics had no message converted, the scene is still in the run because of the other, and evaluation counts all ground truth of the agent in it as missed by the silent one, if that one has boxes in another scene of the run. The summary says so at the silent topic; to keep it out of the count, convert the scene with another `--run` name and without that topic.
+
+**Which layout.** The message has changed between versions of `vision_msgs`. Recordings made with ROS 2 Iron or later carry the definitions of their messages; the converter reads the layout there, and a definition it does not know, or cannot read, is refused, as are two that differ. An older recording carries none: then `layout` says it, and without `layout` the command stops and asks for it. ROS 2 Dashing to Foxy released version 2, Galactic version 3, Humble and later version 4; versions 3 and 4 are the same for this message. With a wrong `layout` messages are almost always skipped as `not decoded`, but a message without boxes looks the same in every version.
+
+**What is taken of a box.** The class with the highest score, and that score. The centre, the size (x, y, z of the box's own axes: length, width, height) and the whole orientation, placed through `body_from_sensor`. Evaluation compares headings only, so the summary counts boxes that lean more than 5 degrees. The id the tracker gave, when it gave one. Not read: the pose and covariance of each class, and the point cloud older versions carry.
+
+**What is left out, and counted.** A box whose own header names another frame than the message; without a finite score; of a class that is not listed; below `min_score`; whose orientation is not a unit quaternion (an all-zero one, for example); whose centre is not finite or whose size is not above zero.
+
+**Times.** A message of boxes takes its time as a sweep does, `time.frames` included. A message at a time where its agent has no recorded pose is skipped and counted, because its boxes have no place in the world; the summary then warns, and names `time.frames` when it is not set. An agent with a fixed pose has it at the time of every message of boxes, so none is skipped for that reason.
+
 ## A part of a recording
 
 `--start SECONDS` and `--end SECONDS` read only the messages received from `--start` up to, not including, `--end` seconds after the first message of the recording file. The times are the recording's receive times, so the choice is made before any message is decoded, and the bytes of messages outside it are never read. The scene's times are still the stamps `time.stamp` chooses, so a message stamped just inside the part but received just outside it is left out. Either option may be given alone. The seconds may have decimals; digits finer than a nanosecond are rounded. The summary prints the part that was read, with the first message's receive time in nanoseconds. Topics that are not read are counted inside the part too.
 
 ## The summary
 
-One line per configured topic gives the messages read, converted and skipped, then one line per reason (for example `skipped 3: frame_id is not the world_frame of the configuration`, or `points left out because x, y or z is not finite: 12`) and the `frame_id` values seen on that topic. With `time.frames`, "converted" on a pose topic counts the recorded poses that were read, and the line `poses written at the time steps` gives the number in the scene. The topics of the recording that were not read are counted by type, with their messages. What cannot be converted is counted and left out; nothing is guessed. A message whose bytes do not fit the expected layout is skipped as `not decoded`.
+One line per configured topic gives the messages read, converted and skipped, then one line per reason (for example `skipped 3: frame_id is not the world_frame of the configuration`, or `points left out because x, y or z is not finite: 12`) and the `frame_id` values seen on that topic. With `time.frames`, "converted" on a pose topic counts the recorded poses that were read, and the line `poses written at the time steps` gives the number in the scene. The topics of the recording that were not read are counted by type, with their messages. For a `detections` topic, the class ids that are not in `classes`, the layout and where it was read, and where the boxes were written. What cannot be converted is counted and left out; nothing is guessed. A message whose bytes do not fit the expected layout is skipped as `not decoded`.
 
 ## Limits
 
-One recording file becomes one scene, held in memory while it is written: at most 4 GiB of points, 4 GiB of PNG images, 256 MiB per message. For a long drive, convert parts of it with `--start` and `--end`, or record with a split size or duration and convert one `.db3` file at a time. A recording with a non-empty `-wal` or `-journal` file beside it is refused: it was probably not closed, and part of it may be only in that file. The design note `docs/design/v02-b10-ros2-bridge.md` lists every field that is read and every limit.
+One recording file becomes one scene, held in memory while it is written: at most 4 GiB of points, 4 GiB of PNG images, 1 000 000 boxes, 256 MiB per message. For a long drive, convert parts of it with `--start` and `--end`, or record with a split size or duration and convert one `.db3` file at a time. A recording with a non-empty `-wal` or `-journal` file beside it is refused: it was probably not closed, and part of it may be only in that file. The design note `docs/design/v02-b10-ros2-bridge.md` lists every field that is read and every limit.
 
 ## Live topics
 
@@ -137,10 +194,10 @@ The ROS 2 Python client, `rclpy`, of your own ROS 2 installation, importable by 
 
 ### What it does
 
-- **Topics.** Each configured topic waits until the ROS graph lists it (the graph is asked once a second), then is checked by its type as `ros2 convert` checks a recording's: a pose topic must be a `PoseStamped` or `Odometry`, a point cloud topic a `PointCloud2`, a camera topic an `Image`. A topic listed with another type, or with several types, is refused, and its state says why; the other topics go on. A refused topic is not looked at again: correct the configuration or the publisher and start the session again.
+- **Topics.** Each configured topic waits until the ROS graph lists it (the graph is asked once a second), then is checked by its type as `ros2 convert` checks a recording's: a pose topic must be a `PoseStamped` or `Odometry`, a point cloud topic a `PointCloud2`, a camera topic an `Image`, a detections topic a `Detection3DArray`. Live messages do not carry their definition, so a detections topic without `layout` in the configuration is refused. A topic listed with another type, or with several types, is refused, and its state says why; the other topics go on. A refused topic is not looked at again: correct the configuration or the publisher and start the session again.
 - **Conversion.** Messages are taken in their serialised form and converted by the code of `ros2 convert`: the same frames, the same stamps (`time.stamp`), the same checks, the same reasons for what is skipped, and the same counts as in the summary of `ros2 convert`. The receive time that `time.stamp: receive` and `header_or_receive` use is this machine's clock when the ROS 2 client hands the message on. `time.frames` is accepted but not applied: every live item keeps its own time.
 - **Quality of service.** Topics are subscribed to with the ROS 2 client's sensor-data profile. As far as is known, and not verified with a real ROS 2 system (see the note at the top of this section), that profile keeps only the newest few messages that the session has not taken yet: when messages arrive faster than they are converted (large camera images become PNG files, which takes time), the client drops the older ones before the session sees them, and those are not counted.
-- **The buffer.** Converted items wait in memory, numbered from 1 in the order they were converted. Each pose topic keeps its newest 2000 items, each point cloud and camera topic its newest 20, and the sweeps and images of all topics together at most 512 MiB; past a limit the oldest leave first. Nothing waits for a reader: a reader that falls behind finds that the items it did not fetch in time are gone. `/api/live/items` says how many of the items after its `after` number it missed (`missed`), and a sweep or image that has left answers 410. A message larger than the whole buffer is skipped and counted.
+- **The buffer.** Converted items wait in memory, numbered from 1 in the order they were converted. Each pose topic keeps its newest 2000 items, each point cloud and camera topic its newest 20, each detections topic its newest 200, and the sweeps, images and boxes (counted as 1 KiB each) of all topics together at most 512 MiB; past a limit the oldest leave first. Nothing waits for a reader: a reader that falls behind finds that the items it did not fetch in time are gone. `/api/live/items` says how many of the items after its `after` number it missed (`missed`), and a sweep, image or message of boxes that has left answers 410. A message larger than the whole buffer is skipped and counted.
 
 ### Routes
 
@@ -148,10 +205,11 @@ All of them are `GET` routes under `/api`, read only, with the token and address
 
 | Route | Answer |
 | --- | --- |
-| `/api/live/status` | The world frame, the stamp choice, each agent (with its fixed pose, if any), each sensor's place on its agent, each topic's state (`waiting`, `subscribed` or `refused`, with the problem), its counts (read, converted, skipped by reason, notes, `frame_id` values, items that left the buffer), whether the ROS 2 client is running, and the buffer's size and limits. |
-| `/api/live/items?after=N&limit=M` | The items numbered above `N` (default 0), oldest first, at most `M` (1 to 1000, default 200): topic, agent, sensor, kind (`pose`, `points` or `image`), time in microseconds, receive time, the pose (`world ← body`) of a pose, the number of points of a sweep, the size of an image. Then the newest number, the oldest number still held, and `missed`. |
+| `/api/live/status` | The world frame, the stamp choice, each agent (with its fixed pose, if any), each sensor's place on its agent, each topic's state (`waiting`, `subscribed` or `refused`, with the problem), its counts (read, converted, skipped by reason, notes, `frame_id` values, items that left the buffer; for detections also the source, whether the configuration calls them ground truth, and class ids that are not listed), whether the ROS 2 client is running, and the buffer's size and limits. |
+| `/api/live/items?after=N&limit=M` | The items numbered above `N` (default 0), oldest first, at most `M` (1 to 1000, default 200): topic, agent, sensor, kind (`pose`, `points`, `image` or `boxes`), time in microseconds, receive time, the pose (`world ← body`) of a pose, the number of points of a sweep, the size of an image, the number of boxes. Then the newest number, the oldest number still held, and `missed`. |
 | `/api/live/items/{seq}/points` | One sweep as the scene format stores it: little-endian float32 `x y z intensity` per point, in the sensor's own frame (its place is in the status). |
 | `/api/live/items/{seq}/image` | One camera image as the PNG file `ros2 convert` would write for it. |
+| `/api/live/items/{seq}/boxes` | The boxes of one detections message: class, score, id, centre, size and rotation, in the frame the answer names (`body` or `world`), with `ground_truth` and `source` as the configuration gives them. |
 
 On a server not started by `coperceive ros2 live` these routes answer 404, the desktop app's own server included: a live session is a second server beside it, on its own port, with its own token.
 

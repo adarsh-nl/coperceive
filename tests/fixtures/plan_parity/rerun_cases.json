@@ -66,6 +66,10 @@
       "app": "app/no_raw_root.sbatch"
     },
     {
+      "case": "opencood_transmit_bits",
+      "app": "app/opencood_transmit_bits.sbatch"
+    },
+    {
       "case": "plugin_python_override",
       "app": "app/plugin_python_override.sbatch"
     },

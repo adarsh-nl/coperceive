@@ -14,6 +14,13 @@ it act against the parent, for the tests of what the parent refuses:
 - ``loop``: replaces its folder for the scene by a link to itself;
 - ``overspend``: ignores the byte budget it was given;
 - ``fail``: answers every frame from 100,000 us on with an error (the scene then fails).
+
+Under ``transmit-model.yaml`` it also takes the plugin's ``transmit_bits`` option and drives
+its ``opencood_transmit.TransmitSession``; there ``misbehave`` can be
+
+- ``zero``: reports 0 bytes for an agent;
+- ``stranger``: reports bytes for an agent the scene does not have;
+- ``switch``: reports another bit width from 100,000 us on.
 """
 
 from __future__ import annotations
@@ -48,6 +55,7 @@ def _load(name: str, path: Path) -> Any:
 
 fakes = _load("feature_fakes", HERE / "feature_fakes.py")
 features = _load("opencood_features", PLUGIN / "opencood_features.py")
+transmit = _load("opencood_transmit", PLUGIN / "opencood_transmit.py")
 
 
 def _emit(payload: dict[str, Any]) -> None:
@@ -65,6 +73,7 @@ class Worker:
     def __init__(self) -> None:
         self.engine = fakes.FakeEngine(fakes.PointPillarCoBEVT())
         self.capture = features.CaptureSession(_log)
+        self.transmit = transmit.TransmitSession(_log)
         self.config: dict[str, Any] = {}
 
     def run(self) -> int:
@@ -89,6 +98,7 @@ class Worker:
             if kind == "configure":
                 self.config = message
                 configured: dict[str, Any] = {"type": "configured", "scene_id": message["scene_id"]}
+                self.transmit.configure(message["options"].get("transmit_bits", 0), self.engine)
                 capture = self.capture.configure(message, self.engine, MODEL)
                 if capture is not None:
                     configured["capture"] = capture
@@ -98,6 +108,7 @@ class Worker:
             elif kind == "bye":
                 break
         self.capture.close()
+        self.transmit.close()
         return 0
 
     def _frame(self, message: dict[str, Any]) -> None:
@@ -122,12 +133,22 @@ class Worker:
             "frame": "world",
         }
         self.capture.begin()
+        self.transmit.begin()
         self.engine.model(fakes.features_for(len(members), time_us))
+        self.transmit.finish_frame(members)
         if fault == "overspend":
             self.capture.remaining = 1 << 40
         self.capture.finish_frame(time_us, members, members[0], first)
         result: dict[str, Any] = {"type": "result", "id": message["id"], "boxes": [box]}
         result.update(self.capture.result_fields())
+        result.update(self.transmit.result_fields())
+        sent: dict[str, Any] = result.get("transmitted", {})
+        if fault == "zero":
+            sent["agents"] = dict.fromkeys(sent["agents"], 0)
+        if fault == "stranger":
+            sent["agents"]["nobody"] = 7
+        if fault == "switch" and time_us >= 100_000:
+            sent["bits"] = 4
         names: list[str] = result.get("artifacts", [])
         if fault == "escape" and names:
             outside = Path(self.config["work_dir"]).parent / "escaped.features.json"
