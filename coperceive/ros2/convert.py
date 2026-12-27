@@ -5,6 +5,8 @@ Poses: ROS axes are x forward, y left, z up, right-handed, which is the scene's 
 convention, so a pose changes only its quaternion order (ROS x, y, z, w; scene qw, qx, qy,
 qz). Times are integer microseconds: ``sec * 1_000_000 + nanosec // 1000``. Point clouds
 are decoded by their own field table; camera images become PNG files beside the scene.
+Detected boxes become a predictions run beside the scene, or annotations when the
+configuration says that a topic is ground truth (``coperceive/ros2/detections.py``).
 What cannot be converted is counted with its reason and left out: nothing is guessed.
 Rules and limits: ``docs/design/v02-b10-ros2-bridge.md``.
 """
@@ -21,8 +23,9 @@ from array import array
 from bisect import bisect_left
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
+from functools import partial
 from itertools import compress
 from operator import add
 from pathlib import Path
@@ -33,9 +36,13 @@ from PIL import Image
 from coperceive._version import version
 from coperceive.adapters.naming import display_names
 from coperceive.adapters.scene_paths import ScenePathError, safe_scene_id
+from coperceive.diagnostics import shared_objects
+from coperceive.evaluation.predictions import PredictionBox
 from coperceive.model import (
     SCHEMA_VERSION,
     Agent,
+    Annotation,
+    BoxFrame,
     Clock,
     ImageRef,
     Modality,
@@ -44,7 +51,7 @@ from coperceive.model import (
     Sensor,
     StampedPose,
 )
-from coperceive.ros2 import cdr
+from coperceive.ros2 import cdr, detections
 from coperceive.ros2.bag import MAX_MESSAGE_BYTES, Bag, Topic, open_bag
 from coperceive.ros2.config import BridgeConfig, SensorTopic, wxyz_from_ros
 from coperceive.se3 import SE3, slerp
@@ -53,6 +60,7 @@ from coperceive.store import write_scene
 ADAPTER = "ros2-recording"  # the adapter name COMPLETE.json records
 MAX_SCENE_POINT_BYTES = 4 * 1024**3  # converted sweeps held in memory until the scene is written
 MAX_SCENE_IMAGE_BYTES = 4 * 1024**3  # PNG bytes of the converted images, held the same way
+MAX_SCENE_BOXES = 1_000_000  # converted boxes, held the same way
 MAX_POINT_STEP = 4096  # bytes of one point of a PointCloud2
 MAX_IMAGE_SIDE = 16_384  # pixels of an image's width or height
 MAX_IMAGE_PIXELS = 64 * 1024**2  # pixels of one image (width x height)
@@ -62,6 +70,7 @@ MAX_REASONS = 12  # distinct reasons kept per table; the rest are counted under 
 POSE_TYPES = ("geometry_msgs/msg/PoseStamped", "nav_msgs/msg/Odometry")
 CLOUD_TYPES = ("sensor_msgs/msg/PointCloud2",)
 IMAGE_TYPES = ("sensor_msgs/msg/Image",)
+DETECTION_TYPES = (detections.DETECTIONS,)
 CDR = "cdr"  # the one serialization format of a topic that is decoded
 # Image encoding -> (bytes of one pixel, Pillow mode, the source byte of each output byte).
 ENCODINGS: dict[str, tuple[int, str, tuple[int, ...]]] = {
@@ -77,6 +86,7 @@ _NEARER = "another message of this topic is at, or nearer to, the same time step
 _NO_STEP = "no time step within time.frames.tolerance_ms"
 _NO_POSE = "time steps without a pose (outside the recorded poses, or in too wide a gap)"
 _AT_STEPS = "poses written at the time steps (recorded, or interpolated between two recorded)"
+_NO_BOX_POSE = "no pose of the agent at the time of its boxes"
 _ZERO_STAMP = "header stamps that are zero (time.stamp: header_or_receive uses the receive time)"
 _STAMP_NOTES = {
     "header": "ROS 2 header stamp, sec * 1 000 000 + nanosec // 1000",
@@ -98,6 +108,7 @@ _T = TypeVar("_T")
 _Poses = dict[str, list[tuple[int, SE3]]]  # by topic: (time_us, world <- body)
 _Sweeps = dict[str, list[tuple[int, tuple[bytes, int]]]]  # by topic: (time_us, (bytes, points))
 _Pictures = dict[str, list[tuple[int, tuple[bytes, int, int]]]]  # (time_us, (png, width, height))
+_Boxes = dict[str, list[tuple[int, tuple[detections.Box, ...]]]]  # by topic: (time_us, boxes)
 
 
 class ConvertError(ValueError):
@@ -151,6 +162,9 @@ class TopicReport:
     skipped: dict[str, int] = field(default_factory=dict[str, int])  # reason -> messages
     notes: dict[str, int] = field(default_factory=dict[str, int])  # other counts, by what
     frame_ids: set[str] = field(default_factory=set[str])
+    unmapped: set[str] = field(default_factory=set[str])  # class ids of boxes left out
+    layout: str = ""  # of a recording's detections topic; "": the configuration's
+    facts: list[str] = field(default_factory=list[str])  # said once, under the counts
 
 
 @dataclass
@@ -163,8 +177,11 @@ class Report:
     sweeps: int = 0
     points: int = 0
     images: int = 0
+    ground_truth: int = 0  # boxes written as annotations
+    predictions: int = 0  # boxes written to the predictions run
     unposed: int = 0  # sweeps at a time where their agent has no pose
     unposed_images: int = 0  # the same for camera images
+    unposed_boxes: int = 0  # the same for messages of boxes, which are not written
     window: str = ""  # the summary's line for a time window, empty without one
     framed: bool = False  # the configuration has time.frames
 
@@ -184,16 +201,25 @@ def merge_counts(row: TopicReport, scratch: TopicReport) -> None:
     for name in sorted(scratch.frame_ids):
         if len(row.frame_ids) < 8:
             row.frame_ids.add(name)
+    for name in sorted(scratch.unmapped):
+        if len(row.unmapped) < 8:
+            row.unmapped.add(name)
 
 
 def convert(
-    bag_path: Path, config: BridgeConfig, out: Path, window: Window | None = None
+    bag_path: Path,
+    config: BridgeConfig,
+    out: Path,
+    window: Window | None = None,
+    run_id: str | None = None,
 ) -> Report:
     """Write the scene to ``out`` (new, or an empty folder), whose name becomes the scene's
-    id, and say what was converted. Nothing is created before the scene is built."""
+    id, and say what was converted. Nothing is created before the scene is built. A detector's
+    boxes go to the predictions run ``run_id`` in the folder ``predictions`` beside ``out``."""
     bag = open_bag(bag_path)
     final = out.resolve()
     _check_output(out, final, bag)
+    run = detections.plan_run(config, final, bag.folder, run_id)
     report = Report(final.name, framed=config.frames is not None)
     since: int | None = None
     until: int | None = None
@@ -212,9 +238,12 @@ def convert(
         end = "the end of the file" if window.end_s is None else f"{window.end_s:f} s after it"
         report.window = f"time window: only messages received from {start} up to {end} are read"
     _plan(config, bag.topics(), bag.message_counts(since, until), report)
-    poses, sweeps, pictures = _collect(bag, config, report, since, until)
-    scene, files = _build(config, final.name, poses, sweeps, pictures, report)
-    _write(scene, files, final)
+    _choose_layouts(config, bag, report)
+    poses, sweeps, pictures, boxes = _collect(bag, config, report, since, until)
+    scene, files = _build(config, final.name, poses, sweeps, pictures, report, boxes)
+    scene, predicted = _with_boxes(config, scene, sweeps, boxes, report, run)
+    with detections.written_run(None if predicted is None else run, predicted or ()):
+        _write(scene, files, final)
     return report
 
 
@@ -293,13 +322,16 @@ def _plan(
             wanted[entry.topic] = ("point cloud", CLOUD_TYPES)
         for entry in agent.cameras:
             wanted[entry.topic] = ("camera", IMAGE_TYPES)
+        for entry in agent.detections:
+            wanted[entry.topic] = ("detections", DETECTION_TYPES)
     problems: list[str] = []
     for name, (role, types) in wanted.items():
         topic = available.get(name)
         if topic is None:
             problems.append(f"{name} is not in the recording")
         elif topic.type not in types:
-            problems.append(f"{name} has type {topic.type!a}: a {role} is {' or '.join(types)}")
+            needs = "detections are" if role == "detections" else f"a {role} is"
+            problems.append(f"{name} has type {topic.type!a}: {needs} {' or '.join(types)}")
         elif topic.serialization_format != CDR:
             problems.append(f"{name} is serialised as {topic.serialization_format!a}, not cdr")
         else:
@@ -312,11 +344,22 @@ def _plan(
         )
     for name, topic in available.items():
         if name not in wanted:
-            known = topic.type in cdr.DECODERS
+            known = topic.type in cdr.DECODERS or topic.type in DETECTION_TYPES
             why = "not in the configuration" if known else "type not read by this converter"
             what = f"type {ascii(topic.type[:80])} ({why})"
             _count(report.unread, what, 1, "types")
             _count(report.unread_messages, what, counts.get(name, 0), "types")
+
+
+def _choose_layouts(config: BridgeConfig, bag: Bag, report: Report) -> None:
+    """Settle which layout of ``Detection3DArray`` each detections topic has, before a message
+    is read."""
+    entries = [entry for agent in config.agents for entry in agent.detections]
+    definitions = bag.message_definitions(detections.DETECTIONS) if entries else []
+    for entry in entries:
+        layout, where = detections.choose_layout(entry, definitions)
+        report.topics[entry.topic].layout = layout
+        report.topics[entry.topic].facts.append(f"layout: {layout} (from {where})")
 
 
 def stamp_us(header: cdr.Header, receive_ns: int, mode: str) -> int | None:
@@ -457,12 +500,13 @@ def _all_finite(values: array[float]) -> bool:
 
 @dataclass(frozen=True)
 class Converted:
-    """One message as scene data at ``time_us``: exactly one of the three is set."""
+    """One message as scene data at ``time_us``: exactly one of the four is set."""
 
     time_us: int
     pose: SE3 | None = None  # world <- body
     sweep: tuple[bytes, int] | None = None  # little-endian float32 x y z intensity, points
     picture: tuple[bytes, int, int] | None = None  # PNG file bytes, width, height
+    boxes: tuple[detections.Box, ...] | None = None  # in the frame of the topic's configuration
 
 
 def convert_message(
@@ -474,8 +518,12 @@ def convert_message(
     ``frame_id`` values, zero stamps and points left out are noted in ``row``; a message
     that cannot be converted raises :class:`Unconvertible` with the reason to count.
     """
+    entry = config.detection_topic(row.name)
     try:
-        message = cdr.decode(row.type, data)
+        if entry is None:
+            message = cdr.decode(row.type, data)
+        else:
+            message = detections.decode(row.layout or entry.layout or "", data)
     except cdr.CdrError as exc:
         raise Unconvertible(f"not decoded: {exc}") from None
     if len(row.frame_ids) < 8:
@@ -485,9 +533,17 @@ def convert_message(
     time_us = stamp_us(message.header, receive_ns, config.stamp)
     if time_us is None:
         raise Unconvertible("the header stamp's nanosec is a second or more")
-    if isinstance(message, cdr.PoseMessage):
+    in_world = entry is not None and entry.frame is BoxFrame.WORLD
+    if in_world or isinstance(message, cdr.PoseMessage):
         if message.header.frame_id != config.world_frame:
             raise Unconvertible("frame_id is not the world_frame of the configuration")
+    if isinstance(message, detections.DetectionArray):
+        found: tuple[detections.Box, ...] = ()
+        if entry is not None:  # always: only these topics are decoded as detections
+            note = partial(_count, row.notes)
+            found = detections.boxes_from_ros(message, entry, note, row.unmapped)
+        return Converted(time_us, boxes=found)
+    if isinstance(message, cdr.PoseMessage):
         return Converted(time_us, pose=pose_from_ros(message))
     if isinstance(message, cdr.ImageMessage):
         return Converted(time_us, picture=image_png(message))
@@ -499,12 +555,13 @@ def convert_message(
 
 def _collect(
     bag: Bag, config: BridgeConfig, report: Report, since: int | None, until: int | None
-) -> tuple[_Poses, _Sweeps, _Pictures]:
+) -> tuple[_Poses, _Sweeps, _Pictures, _Boxes]:
     """Decode every message of the configured topics (in the time window, when one is set)."""
     poses: _Poses = {name: [] for name in report.topics}
     sweeps: _Sweeps = {name: [] for name in report.topics}
     pictures: _Pictures = {name: [] for name in report.topics}
-    held = held_images = 0
+    boxes: _Boxes = {name: [] for name in report.topics}
+    held = held_images = held_boxes = 0
     for record in bag.messages(report.topics.keys(), since, until):
         row = report.topics[record.topic.name]
         row.read += 1
@@ -540,7 +597,16 @@ def _collect(
                     "shorter recording: choose a part of it with --start and --end."
                 )
             sweeps[row.name].append((item.time_us, item.sweep))
-    return poses, sweeps, pictures
+        elif item.boxes is not None:
+            held_boxes += len(item.boxes)
+            if held_boxes > MAX_SCENE_BOXES:
+                raise ConvertError(
+                    f"The detections of this recording hold more than {MAX_SCENE_BOXES} boxes, and "
+                    "a scene is held in memory until it is written. Convert a part of it with "
+                    "--start and --end, or set min_score."
+                )
+            boxes[row.name].append((item.time_us, item.boxes))
+    return poses, sweeps, pictures, boxes
 
 
 def _nearest(steps: list[int], time_us: int, tolerance_us: int) -> int | None:
@@ -618,8 +684,10 @@ def _build(
     sweeps: _Sweeps,
     pictures: _Pictures,
     report: Report,
+    boxes: _Boxes | None = None,
 ) -> tuple[Scene, dict[str, bytes]]:
-    """The scene, and the image files to write beside it by their scene-relative paths."""
+    """The scene, and the image files to write beside it by their scene-relative paths. Of
+    ``boxes`` only the times are used, for a fixed pose: :func:`_with_boxes` writes them."""
     frames = config.frames
     steps: list[int] | None = None
     if frames is not None:
@@ -653,6 +721,8 @@ def _build(
             seen.extend(refs)
         if isinstance(agent.pose, SE3):
             own = {cloud.time_us for cloud in mine} | {image.time_us for image in seen}
+            if boxes is not None:
+                own.update(when for entry in agent.detections for when, _ in boxes[entry.topic])
             wanted = steps if steps is not None else sorted(own)
             samples = [(time_us, agent.pose) for time_us in wanted]
         else:
@@ -689,8 +759,10 @@ def _build(
         )
     note = _STAMP_NOTES[config.stamp]
     if frames is not None:
+        boxed = any(agent.detections for agent in config.agents)
         note += (
-            f"; sweeps and images moved to the nearest stamp of {frames.topic} within "
+            f"; sweeps{', images and boxes' if boxed else ' and images'} moved to the nearest "
+            f"stamp of {frames.topic} within "
             f"{frames.tolerance_us} us, poses interpolated at those stamps"
         )
     scene = Scene(
@@ -706,6 +778,84 @@ def _build(
         images=tuple(images),
     )
     return scene, files
+
+
+def _with_boxes(
+    config: BridgeConfig,
+    scene: Scene,
+    sweeps: _Sweeps,
+    boxes: _Boxes,
+    report: Report,
+    run: detections.PlannedRun | None,
+) -> tuple[Scene, list[PredictionBox] | None]:
+    """The scene with the ground truth boxes as annotations, and a detector's boxes as rows of
+    the predictions run: None when no message of a detector was converted, because an empty
+    run would say that it looked and found nothing. Messages find their time as sweeps do; one
+    at a time where its agent has no pose is counted: its boxes have no place there."""
+    steps: list[int] | None = None
+    if config.frames is not None:
+        steps = sorted({time_us for time_us, _ in sweeps[config.frames.topic]})
+    tolerance_us = 0 if config.frames is None else config.frames.tolerance_us
+    annotations: list[Annotation] = []
+    predicted: list[PredictionBox] = []
+    looked = False  # a detector's message was converted
+    agents: list[Agent] = []
+    for agent, written in zip(config.agents, scene.agents, strict=True):
+        posed = {pose.time_us for pose in written.poses}
+        said = dict(written.platform)
+        for entry in agent.detections:
+            row = report.topics[entry.topic]
+            number = 0
+            for time_us, found in _place(boxes[entry.topic], steps, tolerance_us, row):
+                if time_us not in posed:
+                    row.converted -= 1
+                    _count(row.skipped, _NO_BOX_POSE)
+                    report.unposed_boxes += 1
+                    continue
+                number += len(found)
+                for box in found:
+                    if entry.ground_truth:
+                        annotations.append(
+                            detections.annotation(written.agent_id, entry, time_us, box)
+                        )
+                    else:
+                        predicted.append(
+                            detections.prediction(
+                                scene.scene_id, written.agent_id, entry, time_us, box
+                            )
+                        )
+            if row.converted == 0:
+                row.facts.append("no message was converted, so nothing is written for this topic")
+            elif run is None or entry.ground_truth:
+                row.facts.append(
+                    f"boxes {number}: written as ground truth, into the scene's annotations, "
+                    "because the configuration says ground_truth: true"
+                )
+                said["ros2_ground_truth"] = entry.topic
+                report.ground_truth += number
+            else:
+                looked = True
+                where = f"predictions run {run.meta.run_id}, source {entry.source}"
+                row.facts.append(
+                    f"boxes {number}: written as a detector's output, not as ground truth, into "
+                    f"the {where}"
+                )
+                said[f"ros2_predictions_{entry.source}"] = f"{entry.topic} ({where})"
+                report.predictions += number
+        agents.append(replace(written, platform=tuple(said.items())))
+    for entry in (entry for agent in config.agents for entry in agent.detections):
+        row = report.topics[entry.topic]
+        if looked and row.converted == 0 and not entry.ground_truth:
+            row.facts.append(
+                "another detections topic was written, so the predictions run covers this scene: "
+                f"if source {entry.source} of this agent has boxes in another scene of the run, "
+                "evaluation counts this agent's ground truth here as missed by it"
+            )
+    objects = shared_objects(annotations)
+    return (
+        replace(scene, agents=tuple(agents), annotations=tuple(annotations), objects=objects),
+        predicted if looked else None,
+    )
 
 
 def _wider(report: Report) -> str:
@@ -727,31 +877,45 @@ def format_report(report: Report) -> str:
         if row.frame_ids:
             names = ", ".join(sorted(ascii(name) for name in row.frame_ids))
             lines.append(f"  frame_id: {names}")
+        if row.unmapped:
+            names = ", ".join(sorted(ascii(name) for name in row.unmapped))
+            lines.append(f"  class ids not in classes: {names}")
+        lines.extend(f"  {fact}" for fact in row.facts)
     for what, number in report.unread.items():
         messages = report.unread_messages[what]
         lines.append(f"topics not read: {number} ({messages} messages) of {what}")
     if report.window:
         lines.append(report.window)
     images = f", camera images {report.images}" if report.images else ""
+    if any(row.role == "detections" for row in report.topics.values()):
+        images += (
+            f", ground truth boxes {report.ground_truth}, predicted boxes {report.predictions}"
+        )
     lines.append(
         f"scene {report.scene_id}: poses {report.poses}, point sweeps {report.sweeps}, "
         f"points {report.points}{images}"
     )
+    advice = (
+        "See the counts of time steps without a pose above."
+        if report.framed
+        else "Every message keeps its own time: this fits a recording whose poses are "
+        "stamped with the scan times. For another recording, add time.frames to the "
+        "configuration."
+    )
     if report.unposed:
         lines.append(
             f"warning: {report.unposed} point sweeps are at a time where their agent has no "
-            "pose, and the viewer shows a sweep only where it has one. "
-            + (
-                "See the counts of time steps without a pose above."
-                if report.framed
-                else "Every message keeps its own time: this fits a recording whose poses are "
-                "stamped with the scan times. For another recording, add time.frames to the "
-                "configuration."
-            )
+            f"pose, and the viewer shows a sweep only where it has one. {advice}"
         )
     if report.unposed_images:
         lines.append(
             f"warning: {report.unposed_images} camera images are at a time where their agent "
             "has no pose, and the viewer shows an image only where it has one."
+        )
+    if report.unposed_boxes:
+        steps = "" if report.framed else " Its time steps are the stamps of a point cloud topic."
+        lines.append(
+            f"warning: {report.unposed_boxes} messages of boxes are at a time where their agent "
+            f"has no pose, so their boxes are not written. {advice}{steps}"
         )
     return "\n".join(lines)

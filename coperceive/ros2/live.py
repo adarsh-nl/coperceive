@@ -28,6 +28,7 @@ from coperceive.ros2.bag import MAX_MESSAGE_BYTES
 from coperceive.ros2.config import BridgeConfig
 from coperceive.ros2.convert import (
     CLOUD_TYPES,
+    DETECTION_TYPES,
     IMAGE_TYPES,
     POSE_TYPES,
     Converted,
@@ -36,6 +37,7 @@ from coperceive.ros2.convert import (
     convert_message,
     merge_counts,
 )
+from coperceive.ros2.detections import LAYOUT_ADVICE
 from coperceive.se3 import SE3
 
 NODE_NAME = "coperceive_live"
@@ -47,7 +49,9 @@ ROLE_TYPES: dict[str, tuple[str, ...]] = {
     "pose": POSE_TYPES,
     "point cloud": CLOUD_TYPES,
     "camera": IMAGE_TYPES,
+    "detections": DETECTION_TYPES,
 }
+BOX_BYTES = 1024  # what one converted box counts for in the buffer: about its size in memory
 _NOT_BYTES = "the ROS 2 client passed a message object, not its serialised bytes"
 
 
@@ -57,16 +61,19 @@ class LiveError(ValueError):
 
 @dataclass(frozen=True)
 class Limits:
-    """How much the buffer holds: items per topic by role, and bytes of sweeps and images."""
+    """How much the buffer holds: items per topic by role, and bytes of all but the poses."""
 
     poses_per_topic: int = 2000
     sweeps_per_topic: int = 20
     images_per_topic: int = 20
     max_bytes: int = 512 * 1024**2
+    detections_per_topic: int = 200
 
     def per_topic(self, role: str) -> int:
         if role == "pose":
             return self.poses_per_topic
+        if role == "detections":
+            return self.detections_per_topic
         return self.sweeps_per_topic if role == "point cloud" else self.images_per_topic
 
 
@@ -75,9 +82,9 @@ class LiveTopic:
     """One configured topic: whose it is, what the ROS graph says of it, what was converted."""
 
     name: str
-    role: str  # pose, point cloud or camera, as in the summary of ros2 convert
+    role: str  # pose, point cloud, camera or detections, as in the summary of ros2 convert
     agent_id: str
-    sensor_id: str | None  # None for a pose topic
+    sensor_id: str | None  # None for a pose or detections topic
     report: TopicReport  # its type stays "" until the ROS graph names one
     state: str = "waiting"  # waiting, subscribed or refused
     problem: str | None = None
@@ -99,6 +106,8 @@ class LiveItem:
     def kind(self) -> str:
         if self.data.pose is not None:
             return "pose"
+        if self.data.boxes is not None:
+            return "boxes"
         return "points" if self.data.sweep is not None else "image"
 
     @property
@@ -107,7 +116,9 @@ class LiveItem:
 
 
 def data_bytes(data: Converted) -> int:
-    """Bytes of a converted sweep or PNG file; 0 for a pose."""
+    """Bytes of a converted sweep or PNG file, and about those of boxes; 0 for a pose."""
+    if data.boxes is not None:
+        return BOX_BYTES * len(data.boxes)
     if data.sweep is not None:
         return len(data.sweep[0])
     return 0 if data.picture is None else len(data.picture[0])
@@ -219,6 +230,7 @@ class TopicState:
     notes: dict[str, int]
     frame_ids: tuple[str, ...]
     evicted: int
+    unmapped: tuple[str, ...]  # class ids of boxes left out
 
 
 @dataclass(frozen=True)
@@ -253,6 +265,8 @@ class LiveSession:
                     self._topic(entry.topic, role, agent.agent_id, entry.sensor_id)
                     mount = entry.body_from_sensor
                     mounts.append(SensorMount(agent.agent_id, entry.sensor_id, modality, mount))
+            for box_topic in agent.detections:
+                self._topic(box_topic.topic, "detections", agent.agent_id, None)
         self.sensors = tuple(mounts)
 
     def _topic(self, name: str, role: str, agent_id: str, sensor_id: str | None) -> None:
@@ -264,16 +278,23 @@ class LiveSession:
         topic = self.topics[name]
         accepted = ROLE_TYPES[topic.role]
         with self._lock:
+            entry = self.config.detection_topic(name)
+            needs = "detections are" if entry is not None else f"a {topic.role} is"
             if len(types) != 1:
                 listed = ", ".join(ascii(kind[:80]) for kind in sorted(types)[:8])
                 topic.problem = (
                     f"{name} is published with several types ({listed}). Publish it with one "
-                    f"type: a {topic.role} is {' or '.join(accepted)}."
+                    f"type: {needs} {' or '.join(accepted)}."
                 )
             elif types[0] not in accepted:
                 topic.problem = (
-                    f"{name} has type {ascii(types[0][:80])}: a {topic.role} is "
+                    f"{name} has type {ascii(types[0][:80])}: {needs} "
                     f"{' or '.join(accepted)}. Correct the topic in the configuration."
+                )
+            elif entry is not None and entry.layout is None:
+                topic.problem = (
+                    f"{name}: a live message does not carry the definition of its type, whose "
+                    f"layout differs between versions of vision_msgs. {LAYOUT_ADVICE}"
                 )
             else:
                 return types[0]
@@ -349,6 +370,7 @@ class LiveSession:
                     dict(topic.report.notes),
                     tuple(sorted(topic.report.frame_ids)),
                     topic.evicted,
+                    tuple(sorted(topic.report.unmapped)),
                 )
                 for topic in self.topics.values()
             ]

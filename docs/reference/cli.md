@@ -2079,8 +2079,8 @@ usage: coperceive ros2 [-h] {convert,live} ...
 
 positional arguments:
   {convert,live}
-    convert       Write one scene from the poses, point clouds and camera images of a rosbag2
-                  SQLite recording.
+    convert       Write one scene from the poses, point clouds, camera images and detected boxes
+                  of a rosbag2 SQLite recording.
     live          Subscribe to the topics of a running ROS 2 system with your own ROS 2 Python
                   client (rclpy) and serve what they carry, converted as ros2 convert converts it,
                   on 127.0.0.1 only. Stops with Ctrl-C.
@@ -2092,7 +2092,8 @@ options:
 ## `coperceive ros2 convert`
 
 ```text
-usage: coperceive ros2 convert [-h] --config CONFIG --out OUT [--start SECONDS] [--end SECONDS] bag
+usage: coperceive ros2 convert [-h] --config CONFIG --out OUT [--start SECONDS] [--end SECONDS]
+       [--run RUN_ID] bag
 
 positional arguments:
   bag              The recording: one .db3 file, or the rosbag2 folder that holds it. It is opened
@@ -2100,7 +2101,7 @@ positional arguments:
 
 options:
   -h, --help  show this help message and exit
-  --config CONFIG  Topic configuration (YAML): which topic is which agent's pose or point cloud.
+  --config CONFIG  Topic configuration (YAML): which topic is which agent's pose, sensor or boxes.
                    See docs/guides/ros2-recordings.md.
   --out OUT  The scene folder to write; its name becomes the scene's id. It must be new or
                    empty, and outside the recording's folder.
@@ -2108,6 +2109,10 @@ options:
                    first message (the recording's receive time). Default: from the first message.
   --end SECONDS  Read only messages received less than this many seconds after the recording's
                    first message. Default: to the last message.
+  --run RUN_ID  The predictions run that gets the boxes of detections topics, in the folder
+                   predictions beside the scene (default ros2-detections). A detector's boxes are
+                   never written as ground truth; a topic marked ground_truth: true in the
+                   configuration becomes the scene's annotations instead.
 ```
 
 ## `coperceive ros2 live`
