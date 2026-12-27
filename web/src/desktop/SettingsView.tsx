@@ -20,6 +20,7 @@ import { IconButton } from "./components/IconButton";
 import { saveDatasetGrouping, useDatasetGrouping } from "./hpc/groupingSetting";
 import { saveCameraStrip, useCameraStripMode, type CameraStripMode } from "../viewer/cameraStripSetting";
 import { useAnnotationEditing } from "../viewer/annotationEditSetting";
+import { useFaultStudioSetting } from "../viewer/faultStudioSetting";
 import {
   BUFFER_TARGET_CHOICES,
   MEMORY_LIMIT_CHOICES_MB,
@@ -144,6 +145,7 @@ export function DesktopPreferences() {
   const [cameraStrip, setCameraStrip] = useCameraStripMode();
   const [streaming, setStreaming] = useStreamingSettings();
   const [boxEditing, setBoxEditing] = useAnnotationEditing();
+  const [faultStudio, setFaultStudio] = useFaultStudioSetting();
   const [viewerDefaults, setViewerDefaults] = useViewerDefaults();
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>(initialThemeChoice);
   const [reopenLast, setReopenLast] = useState<boolean>(D.general.reopen_last_session);
@@ -238,8 +240,9 @@ export function DesktopPreferences() {
     setViewerDefaults({ pointSize: D.viewer.viewer_point_size });
     setViewerDefaults({ defaultViewpoint: D.viewer.default_viewpoint });
     saveThemeChoice(D.viewer.theme_choice);
-    // Only the main window may change it (the viewer window shows no row for it).
+    // Only the main window may change these two (the viewer window shows no rows for them).
     if (!isViewerWindow()) setBoxEditing(D.viewer.annotation_editing);
+    if (!isViewerWindow()) setFaultStudio(D.viewer.fault_studio);
   };
 
   const resetDatasets = () => {
@@ -475,6 +478,16 @@ export function DesktopPreferences() {
               title="Edit boxes (preview)"
               description={`Shows Edit boxes in the viewer: move, resize, turn, change the class of, add or delete a scene's boxes in an annotation patch kept beside the scenes, with undo, redo and a history. The scene and the dataset are never changed. A preview: copying boxes to other agents and writing a corrected dataset are not in the viewer yet. ${defaultNote(onOff(D.viewer.annotation_editing))}`}
               onChange={setBoxEditing}
+            />
+          </div>
+        )}
+        {isViewerWindow() ? null : (
+          <div style={{ borderTop: "1px solid var(--line-subtle)" }}>
+            <SettingRow
+              checked={faultStudio}
+              title="Fault studio (preview)"
+              description={`Shows Fault studio in the viewer: set faults per agent and see at once what a model would be sent at the sample shown (poses and LiDAR sweeps as sent), with no model run. A preview: recomputing detections under the faults is not in the viewer yet. ${defaultNote(onOff(D.viewer.fault_studio))}`}
+              onChange={setFaultStudio}
             />
           </div>
         )}
