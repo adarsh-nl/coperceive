@@ -2,37 +2,30 @@
 # pyright: reportUnknownMemberType=false
 """Vector paper figures: precision-recall, breakdown bars, two-run bars, degradation curves.
 
-Every figure uses :mod:`coperceive.plot_style`. PDF and SVG are written with a
-fixed timestamp so two exports of the same numbers are the same bytes.
+Every figure is drawn and saved in :func:`coperceive.plot_style.paper_style`, whose settings
+end with it. PDF and SVG are written with a fixed timestamp so two exports of the same
+numbers are the same bytes.
 """
 
 from __future__ import annotations
 
-import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from coperceive.comparison_figure import RunBars, draw_bars, plain, run_handles
-from coperceive.plot_style import rc_params, series_color
+from coperceive.plot_style import paper_style, series_color
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
 
-_SOURCE_DATE = "0"
-
 
 def _figure() -> Figure:
-    os.environ.setdefault("SOURCE_DATE_EPOCH", _SOURCE_DATE)
     try:
-        import matplotlib
         from matplotlib.figure import Figure as RuntimeFigure
     except ImportError as exc:
         raise RuntimeError("matplotlib is required for paper figures") from exc
-    matplotlib.use("Agg", force=False)
-    for key, value in rc_params().items():
-        matplotlib.rcParams[key] = value  # pyright: ignore[reportArgumentType]
     figure: Figure = RuntimeFigure(figsize=(6.2, 3.6), dpi=120)
     return figure
 
@@ -57,6 +50,7 @@ def _save(figure: Figure, stem: Path) -> tuple[Path, Path]:
     return pdf, svg
 
 
+@paper_style()
 def write_pr_curves(
     series: Sequence[tuple[str, Sequence[tuple[float, float]]]],
     stem: Path,
@@ -86,6 +80,7 @@ def write_pr_curves(
     return _save(figure, stem)
 
 
+@paper_style()
 def write_grouped_bars(
     bins: Sequence[str],
     series: Sequence[tuple[str, Sequence[float | None]]],
@@ -121,6 +116,7 @@ def write_grouped_bars(
     return _save(figure, stem)
 
 
+@paper_style()
 def write_comparison_bars(bars: RunBars, stem: Path) -> tuple[Path, Path]:
     """Two runs on one scene: each run's AP per distance bin and per occlusion bin."""
     figure = _figure()
@@ -141,6 +137,7 @@ def write_comparison_bars(bars: RunBars, stem: Path) -> tuple[Path, Path]:
     return _save(figure, stem)
 
 
+@paper_style()
 def write_degradation(
     series: Sequence[tuple[str, Sequence[tuple[float, float]]]],
     stem: Path,

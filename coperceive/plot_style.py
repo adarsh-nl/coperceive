@@ -8,6 +8,12 @@ bird's-eye and camera figures keep their own viewer theme.
 
 from __future__ import annotations
 
+import importlib.util
+import os
+import threading
+from collections.abc import Generator
+from contextlib import contextmanager
+
 # Black, orange, sky blue, bluish green, yellow, blue, vermillion, reddish purple.
 PALETTE: tuple[str, ...] = (
     "#000000",
@@ -31,6 +37,13 @@ SERIES: tuple[str, ...] = (
     "#000000",
     "#F0E442",
 )
+
+
+# matplotlib has one table of settings for the process, and the app draws in several threads.
+# Without this, two paper figures drawn at once could leave their settings behind.
+_SETTINGS = threading.RLock()
+# Where matplotlib reads the date it writes into a PDF or SVG; without it, that is the time.
+_DATE = "SOURCE_DATE_EPOCH"
 
 
 def series_color(index: int) -> str:
@@ -64,3 +77,31 @@ def rc_params() -> dict[str, object]:
         "svg.hashsalt": "coperceive-paper",
         "axes.unicode_minus": False,
     }
+
+
+@contextmanager
+def paper_style() -> Generator[None, None, None]:
+    """Draw and save with :func:`rc_params`, then put every setting back, also after an error.
+
+    The date in a PDF or SVG is fixed too, so the same numbers give the same bytes, unless
+    ``SOURCE_DATE_EPOCH`` already names one. That variable is of the whole process: left
+    behind, it would date every later figure to 1970.
+
+    Without matplotlib it changes nothing: what draws says that matplotlib is missing.
+    """
+    if importlib.util.find_spec("matplotlib") is None:
+        yield
+        return
+    import matplotlib
+
+    with _SETTINGS, matplotlib.rc_context():  # pyright: ignore[reportUnknownMemberType]
+        undated = _DATE not in os.environ
+        if undated:
+            os.environ[_DATE] = "0"
+        try:
+            for key, value in rc_params().items():
+                matplotlib.rcParams[key] = value  # pyright: ignore[reportArgumentType]
+            yield
+        finally:
+            if undated:
+                os.environ.pop(_DATE, None)
