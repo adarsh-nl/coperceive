@@ -71,9 +71,10 @@ from coperceive.model import (
     Sensor,
     StampedPose,
 )
-from coperceive.patches.apply import apply_patch_with_keys
-from coperceive.patches.files import append_entry, create_patch
+from coperceive.patches.apply import apply_patch, apply_patch_with_keys
+from coperceive.patches.files import append_entry, append_step, create_patch
 from coperceive.patches.format import load_patch, new_patch, read_document, row_digest
+from coperceive.patches.propagate import interpolate_track, propagate_to_agent
 from coperceive.repro.capsule import card_id, experiment_id
 from coperceive.repro.export import card_text
 from coperceive.se3 import SE3
@@ -5968,13 +5969,17 @@ class _EditViewer:
 
 @pytest.fixture
 def edit_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
-    """A server over the edit scene with two patches beside it: review-1, empty, and old,
+    """A server over the edit scene, as :func:`_serve_edits` sets it up."""
+    yield from _serve_edits(tmp_path, _edit_scene())
+
+
+def _serve_edits(tmp_path: Path, scene: Scene) -> Iterator[_EditViewer]:
+    """A server over ``scene`` with two patches beside it: review-1, empty, and old,
     started for boxes that the scene no longer has."""
     bundle = _bundle_dir()
     if bundle is None:
         _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
     scenes = tmp_path / "scenes"
-    scene = _edit_scene()
     write_scene(scene, scenes / SCENE_EDIT)
     (scenes / SCENE_EDIT / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
     create_patch(scenes, scene, "review-1")
@@ -5995,6 +6000,56 @@ def edit_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
     yield _EditViewer(f"http://127.0.0.1:{port}", scenes)
     server.should_exit = True
     thread.join(timeout=10)
+
+
+def _propagate_scene(last_us: int = 400_000) -> Scene:
+    """The edit scene's id with four agents, a sample every 100000 µs. The vehicle ``ego``,
+    at (2, 0, 0) turned 90 degrees, has track 7 at 0, 300000 and ``last_us`` µs; ``mast`` has
+    it at 0 µs too. ``uav`` and ``other`` have no box; ``uav`` has no pose after 100000 µs."""
+    every = tuple(range(0, last_us + 1, 100_000))
+    turned = SE3.from_rpy_deg(0.0, 0.0, 90.0).translation(2.0, 0.0, 0.0)
+
+    def agent(name: str, kind: AgentType, pose: SE3, times: tuple[int, ...] = every) -> Agent:
+        return Agent(name, kind, tuple(StampedPose(t, pose) for t in times))
+
+    def box(name: str, time_us: int, center: tuple[float, float, float]) -> Annotation:
+        size = (4.0, 1.8, 1.5)
+        return Annotation(name, time_us, "7", "car", center, size, SE3.identity(), None)
+
+    annotations = (
+        box("ego", 0, (6.0, 1.0, 0.75)),
+        box("ego", 300_000, (9.5, 1.0, 0.75)),
+        box("ego", last_us, (10.0, 3.0, 0.75)),
+        box("mast", 0, (5.0, 0.0, -3.0)),
+    )
+    agents = (
+        agent("ego", AgentType.VEHICLE, turned),
+        agent("other", AgentType.VEHICLE, SE3.identity().translation(12.0, 3.0, 0.0)),
+        agent("uav", AgentType.UAV, SE3.identity().translation(0.0, 0.0, 20.0), every[:2]),
+        agent("mast", AgentType.INFRASTRUCTURE, SE3.identity().translation(-4.0, 6.0, 4.0)),
+    )
+    return Scene(
+        schema_version=SCHEMA_VERSION,
+        scene_id=SCENE_EDIT,
+        world_frame="ENU",
+        clock=Clock("us", "propagation fixture, 10 Hz"),
+        agents=display_names(agents),
+        sensors=(Sensor("lidar_top", "ego", Modality.LIDAR, SE3.identity()),),
+        annotations=annotations,
+        objects=shared_objects(annotations),
+    )
+
+
+@pytest.fixture
+def propagate_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
+    """A server over the four-agent scene, as :func:`_serve_edits` sets it up."""
+    yield from _serve_edits(tmp_path, _propagate_scene())
+
+
+@pytest.fixture
+def long_track_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
+    """The same with 31 samples, 29 of them between the first and the last box of track 7."""
+    yield from _serve_edits(tmp_path, _propagate_scene(3_000_000))
 
 
 def _scene_files(viewer: _EditViewer) -> dict[str, bytes]:
@@ -6306,6 +6361,290 @@ def test_a_change_to_a_patch_that_changed_meanwhile_is_refused_and_the_history_r
         _wait_entries(session, edit_viewer, 2)
         assert edit_viewer.log()[1]["category"] == "truck"
         assert "Applied 1 change." in card.locator("[role=status]").inner_text()
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def _open_patch_at_box(session: _Session, starts: str, entries: int = 0) -> None:
+    _wait_listed(session)
+    card = _edit_card(session)
+    card.get_by_role("button", name="Open review-1").click()
+    said = f"{entries} entries in the log"
+    session.wait_for(lambda: said in card.inner_text(), "the open patch")
+    _choose_box(session, starts)
+
+
+def _plan(session: _Session, starts: str) -> Locator:
+    """The group that says what a copy or a fill would add, once it is on screen."""
+    group = _edit_card(session).locator("[role=group].edit-plan")
+    session.wait_for(
+        lambda: group.count() == 1 and group.inner_text().startswith(starts), f"plan {starts!r}"
+    )
+    return group
+
+
+def _go_to_sample(session: _Session, key: str, time_us: int) -> None:
+    session.page.locator("[role=slider][aria-label=Sample]").focus()
+    session.page.keyboard.press(key)
+    session.wait_status(f"{SCENE_EDIT} at {time_us} µs")
+
+
+def test_copy_and_fill_show_what_will_change_and_each_is_one_step_of_undo(
+    browser: Browser, propagate_viewer: _EditViewer
+) -> None:
+    """A box is copied to the agents chosen and a track is filled between two keyframes,
+    from the keyboard. Each first says how many boxes, for which agents and samples, and why
+    a place gets none, with nothing written; the boxes are propagate_to_agent's and
+    interpolate_track's; one Undo takes each back whole."""
+    viewer = propagate_viewer
+    scene_files = _scene_files(viewer)
+    scene = read_scene(viewer.scenes / SCENE_EDIT, points=False)
+    start, _middle, end = scene.annotations[:3]
+    session = _open_edit_page(browser, viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    copy = card.get_by_role("button", name="Copy to the other agents…")
+    try:
+        _open_patch_at_box(session, "car 7 · Vehicle 1")
+        assert "Mark a track's box as a keyframe at two samples" in card.inner_text()
+        copy.focus()
+        page.keyboard.press("Enter")
+        plan = _plan(session, "Copy car 7 of Vehicle 1 at 0 µs to the other agents")
+        title = plan.locator("h5")
+        session.wait_for(lambda: _focused(title), "focus on the plan")
+        text = plan.inner_text()
+        assert "Adds 2 boxes of class car with track id 7, in one step of undo." in text
+        assert "1 place gets none, for the reason given. Nothing is written yet." in text
+        assert "RSU 1: no box. agent mast at 0 us already has a box with track id '7'" in text
+        assert viewer.log() == []
+        drone = plan.get_by_role("checkbox", name="Drone 1: add a box")
+        drone.focus()
+        page.keyboard.press("Space")
+        session.wait_for(lambda: "Adds 1 box of" in plan.inner_text(), "the drone left out")
+        page.keyboard.press("Space")
+        session.wait_for(lambda: "Adds 2 boxes of" in plan.inner_text(), "the drone back")
+        for theme in ("light", "dark"):
+            page.emulate_media(color_scheme=theme)
+            page.wait_for_function(f"document.documentElement.dataset.theme === '{theme}'")
+            serious = _serious_axe(page, "section[aria-label='Edit boxes']")
+            assert serious == [], (theme, serious)
+        plan.get_by_role("button", name="Add 2 boxes").focus()
+        page.keyboard.press("Enter")
+        session.wait_for(lambda: len(viewer.log()) == 2, "two entries in the file")
+        assert [(entry["op"], entry["group"]) for entry in viewer.log()] == [("add", "e1")] * 2
+        added = apply_patch(scene, load_patch(read_document(viewer.patch))).scene.annotations[4:]
+        assert added == tuple(
+            propagate_to_agent(scene, start, agent_id).body for agent_id in ("other", "uav")
+        )
+        line = "Edits e1 to e2, one step: added 2 boxes of class car with track id 7"
+        where = " · Vehicle 2, Drone 1 at 0 µs · applied"
+        session.wait_for(lambda: _history(session) == [line + where], "one line for the step")
+        session.wait_for(lambda: _focused(copy), "focus back on the button that opened the plan")
+        session.wait_for(lambda: len(_box_options(session)) == 5, "the copies drawn")
+
+        _press(session, "Undo")
+        session.wait_for(
+            lambda: _history(session)[-1:] == ["Undo u3 of e1 to e2"], "one undo for both"
+        )
+        session.wait_for(lambda: len(_box_options(session)) == 3, "both copies gone")
+        assert apply_patch(scene, load_patch(read_document(viewer.patch))).scene == scene
+
+        # Keyframes at 0 and 400000 µs, then the samples between them.
+        _press(session, "Mark as keyframe")
+        session.wait_for(lambda: "This box is a keyframe." in card.inner_text(), "the first mark")
+        _go_to_sample(session, "End", 400_000)
+        _choose_box(session, "car 7 · Vehicle 1")
+        _press(session, "Mark as keyframe")
+        between = card.get_by_label("Between keyframes")
+        session.wait_for(lambda: between.count() == 1, "the two keyframes offered")
+        pair = "Track 7 · Vehicle 1 · 0 to 400000 µs (0.400 s apart)"
+        assert between.locator("option").all_inner_texts() == [pair]
+        _press(session, "Fill between keyframes…")
+        plan = _plan(session, "Fill track 7 of Vehicle 1 from 0 to 400000 µs (0.400 s apart)")
+        places = plan.locator("li").all_inner_texts()
+        assert places[:2] == ["100000 µs: add a box", "200000 µs: add a box"]
+        assert places[2].startswith("300000 µs: no box. agent ego at 300000 us already has a box")
+        assert len(viewer.log()) == 5
+        plan.get_by_role("button", name="Add 2 boxes").click()
+        session.wait_for(lambda: len(viewer.log()) == 7, "the fill in the file")
+        added = apply_patch(scene, load_patch(read_document(viewer.patch))).scene.annotations[4:]
+        assert added == interpolate_track(scene, start, end)[:2]
+        line = "Edits e6 to e7, one step: added 2 boxes of class car with track id 7"
+        where = " · Vehicle 1 at 100000 to 200000 µs · applied"
+        session.wait_for(lambda: _history(session)[-1] == line + where, "one line for the fill")
+        _press(session, "Undo")
+        session.wait_for(
+            lambda: _history(session)[-1] == "Undo u8 of e6 to e7", "one undo for the fill"
+        )
+        assert apply_patch(scene, load_patch(read_document(viewer.patch))).scene == scene
+
+        _press(session, "Remove keyframe mark")
+        session.wait_for(lambda: len(viewer.log()) == 9, "the mark removed in the file")
+        assert viewer.log()[-1]["op"] == "clear_keyframe"
+        session.wait_for(lambda: between.count() == 0, "no pair of keyframes any more")
+        assert _scene_files(viewer) == scene_files
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_copy_planned_for_a_patch_that_changed_meanwhile_writes_nothing(
+    browser: Browser, propagate_viewer: _EditViewer
+) -> None:
+    """Another writer appends while the plan is on screen: Add is answered 409, nothing is
+    written, the plan goes away because it no longer holds, and the card reads the patch
+    again. Asked again, the plan is made from the patch as it is now."""
+    viewer = propagate_viewer
+    scene = read_scene(viewer.scenes / SCENE_EDIT, points=False)
+    session = _open_edit_page(browser, viewer, editing=True)
+    card = _edit_card(session)
+    try:
+        _open_patch_at_box(session, "car 7 · Vehicle 1")
+        _press(session, "Copy to the other agents…")
+        plan = _plan(session, "Copy car 7")
+        moved: dict[str, object] = {
+            "entry": "edit",
+            "op": "set_center",
+            "agent_id": "ego",
+            "time_us": 0,
+            "box": {"track_id": "7"},
+            "frame": "world",
+            "center": [1.0, 9.0, 0.75],
+        }
+        append_entry(viewer.scenes, scene, "review-1", moved, expected_entries=0)
+        plan.get_by_role("button", name="Add 2 boxes").click()
+        status = card.locator("[role=status]").first
+        session.wait_for(lambda: "changed after it was read" in status.inner_text(), "the refusal")
+        assert "The viewer read the patch again" in status.inner_text()
+        assert len(viewer.log()) == 1
+        session.wait_for(lambda: plan.count() == 0, "the old plan gone")
+        session.wait_for(
+            lambda: not _focused(session.page.locator("body")), "focus kept in the card"
+        )
+        cx = _field(session, "Selected box", "cx")
+        session.wait_for(lambda: cx.input_value() == "1.000", "the other writer's box drawn")
+        _press(session, "Copy to the other agents…")
+        _plan(session, "Copy car 7").get_by_role("button", name="Add 2 boxes").click()
+        session.wait_for(lambda: len(viewer.log()) == 3, "the copies in the file")
+        added = apply_patch(scene, load_patch(read_document(viewer.patch))).scene.annotations[4:]
+        world = [propagate_to_agent(scene, box, "ego").world for box in added]
+        assert [box is not None and box.center for box in world] == [
+            pytest.approx((1.0, 9.0, 0.75), abs=1e-9)
+        ] * 2
+        assert session.errors == [], session.errors
+    finally:
+        session.page.close()
+
+
+def test_copy_and_fill_wait_until_a_change_is_drawn(
+    browser: Browser, propagate_viewer: _EditViewer
+) -> None:
+    """After an append the sample on screen is the old one until its patched frame arrives.
+    Meanwhile a second press of Mark as keyframe writes nothing, a copy is not planned for a
+    box that is about to change, and the card says what it waits for."""
+    viewer = propagate_viewer
+    session = _open_edit_page(browser, viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    mark = card.get_by_role("button", name="Mark as keyframe")
+    copy = card.get_by_role("button", name="Copy to the other agents…")
+    plan = card.locator("[role=group].edit-plan")
+    held: list[Route] = []
+    holding = True
+
+    def hold(route: Route) -> None:
+        if holding:
+            held.append(route)
+        else:
+            route.continue_()
+
+    def patched_frame(url: str) -> bool:
+        return "/patches/review-1/frame" in url
+
+    try:
+        _open_patch_at_box(session, "car 7 · Vehicle 1")
+        session.wait_for(lambda: mark.get_attribute("aria-disabled") != "true", "the patch drawn")
+        page.route(patched_frame, hold)
+        mark.focus()
+        page.keyboard.press("Enter")
+        session.wait_for(lambda: "Marked the box as a keyframe." in card.inner_text(), "the mark")
+        undo = card.get_by_role("button", name="Undo", exact=True)
+        session.wait_for(lambda: undo.get_attribute("aria-disabled") != "true", "the answer read")
+        session.wait_for(lambda: len(held) > 0, "the patched frame asked for")
+        assert "wait until this sample is drawn with the patch as it is now" in card.inner_text()
+        for button in (mark, copy):
+            assert button.get_attribute("aria-disabled") == "true"
+            button.focus()
+            page.keyboard.press("Enter")
+        page.wait_for_timeout(300)
+        assert len(viewer.log()) == 1
+        assert plan.count() == 0
+        assert _focused(copy)
+
+        holding = False
+        for route in held:
+            route.continue_()
+        session.wait_for(lambda: "This box is a keyframe." in card.inner_text(), "the mark drawn")
+        assert "wait until this sample is drawn" not in card.inner_text()
+        session.wait_for(lambda: _focused(copy), "focus kept on the button")
+        page.keyboard.press("Enter")
+        title = _plan(session, "Copy car 7 of Vehicle 1 at 0 µs").locator("h5")
+        session.wait_for(lambda: _focused(title), "focus on the plan")
+        # A step to a sample without the box takes the plan away, but not the focus.
+        page.keyboard.press("ArrowRight")
+        session.wait_for(lambda: plan.count() == 0, "the plan gone with its sample")
+        head = card.get_by_role("heading", name="Copy and fill")
+        session.wait_for(lambda: _focused(head), "focus on the section's heading")
+        assert len(viewer.log()) == 1
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_every_place_of_a_long_fill_is_reached_from_the_keyboard(
+    browser: Browser, long_track_viewer: _EditViewer
+) -> None:
+    """A fill of 29 samples lists more places than fit. Its items hold no control, so the
+    list itself is a stop for Tab, shows the focus and scrolls to its last reason."""
+    viewer = long_track_viewer
+    scene = read_scene(viewer.scenes / SCENE_EDIT, points=False)
+    marks: list[dict[str, object]] = [
+        {
+            "entry": "edit",
+            "op": "keyframe",
+            "agent_id": "ego",
+            "time_us": time_us,
+            "box": {"track_id": "7"},
+        }
+        for time_us in (0, 3_000_000)
+    ]
+    append_step(viewer.scenes, scene, "review-1", marks, expected_entries=0)
+    session = _open_edit_page(browser, viewer, editing=True)
+    page = session.page
+    try:
+        _open_patch_at_box(session, "car 7 · Vehicle 1", entries=2)
+        _press(session, "Fill between keyframes…")
+        plan = _plan(session, "Fill track 7 of Vehicle 1 from 0 to 3000000 µs (3.000 s apart)")
+        assert "Adds 28 boxes of class car" in plan.inner_text()
+        session.wait_for(lambda: _focused(plan.locator("h5")), "focus on the plan")
+        places = plan.get_by_role("list", name="Places")
+        assert places.locator("li").count() == 29
+        assert places.evaluate("list => list.scrollHeight > list.clientHeight + 40")
+        # Set on the element: not every browser makes a scrolling box focusable by itself.
+        assert places.get_attribute("tabindex") == "0"
+        page.keyboard.press("Tab")
+        assert _focused(places)
+        assert places.evaluate("list => getComputedStyle(list).outlineStyle") == "solid"
+        page.keyboard.press("End")
+        at_end = "list => list.scrollTop + list.clientHeight >= list.scrollHeight - 1"
+        session.wait_for(lambda: bool(places.evaluate(at_end)), "the last place in view")
+        assert f"{SCENE_EDIT} at 0 µs" in session.status()  # the key scrolled the list only
+        for theme in ("light", "dark"):
+            page.emulate_media(color_scheme=theme)
+            page.wait_for_function(f"document.documentElement.dataset.theme === '{theme}'")
+            serious = _serious_axe(page, "section[aria-label='Edit boxes']")
+            assert serious == [], (theme, serious)
         assert session.errors == [], session.errors
     finally:
         page.close()

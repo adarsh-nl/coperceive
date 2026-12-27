@@ -14,6 +14,7 @@ import {
   historyLines,
   identicalRow,
   lastEntryId,
+  lineWhere,
   listedSummary,
   patchIdProblem,
   patchSummary,
@@ -28,6 +29,7 @@ import {
   type PatchList,
 } from "./annotationEdit";
 import { appendEdit, appendStep, listPatches, readHistory, startPatch, type Answer } from "./annotationApi";
+import AnnotationPropagatePanel from "./AnnotationPropagatePanel";
 import type { FrameSource } from "./cache";
 import { toPick, type PickRecord } from "./inspect";
 import type { FrameDocument, SceneSummary } from "./types";
@@ -162,9 +164,9 @@ function BoxInputs<F extends BoxFields>({
 /**
  * Edit boxes (Settings → Viewer → Edit boxes (preview)): open or start an annotation patch
  * of the scene, change the selected box's centre, size, yaw or class, add or delete a box,
- * undo and redo, and read the patch's history. Every change is one entry that the app's
- * server appends to the patch file for the log the viewer last read; the scene and the
- * dataset are never changed.
+ * copy a box to the other agents, fill a track between keyframes, undo and redo, and read the
+ * patch's history. Every change is one step that the app's server appends to the patch file
+ * for the log the viewer last read; the scene and the dataset are never changed.
  */
 export default function AnnotationEditPanel({ sceneId, frame, agents, names, pick, token, onPick, onSource, onPause }: Props) {
   // The answer to list request `n`; a newer request shows "Reading" until its answer arrives.
@@ -580,18 +582,31 @@ export default function AnnotationEditPanel({ sceneId, frame, agents, names, pic
             Add a box…
           </button>
         )}
+        <AnnotationPropagatePanel
+          sceneId={sceneId}
+          open={open}
+          frame={frame}
+          selected={fieldsReady ? selected : null}
+          signature={signature}
+          names={names}
+          token={token}
+          note={note}
+          busy={busy}
+          run={run}
+          change={change}
+          onDone={(text) => {
+            setNote("");
+            setMessage({ kind: "done", text });
+          }}
+          onError={(text) => setMessage({ kind: "error", text })}
+        />
         <h4 className="edit-history-head">History</h4>
         {lines.length === 0 ? <p className="muted">The patch has no entries yet.</p> : null}
         <ol className="edit-history" aria-label="Patch history">
           {lines.map((line) => (
             <li key={line.id} data-state={line.state || undefined}>
               <span className="edit-line">{line.text}</span>
-              {line.agentId !== null && line.timeUs !== null ? (
-                <span className="muted">
-                  {" "}
-                  · {names.get(line.agentId) ?? line.agentId} at {line.timeUs} µs
-                </span>
-              ) : null}
+              {lineWhere(line, names) ? <span className="muted"> · {lineWhere(line, names)}</span> : null}
               {line.state ? <span className="edit-state"> · {line.state}</span> : null}
               {line.note ? <span className="muted edit-note"> · “{line.note}”</span> : null}
             </li>

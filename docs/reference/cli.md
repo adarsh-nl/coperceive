@@ -1421,7 +1421,8 @@ options:
   -h, --help  show this help message and exit
   --scenes SCENES  Directory of scene directories. The scene is the directory named by its scene
                    id. The patch is applied in memory and nothing is written.
-  --history  Also print every log entry: each edit as applied or undone, each undo and redo.
+  --history  Also print every log entry: each edit as applied or undone, with the first edit
+                   of its step when several edits are undone together, and each undo and redo.
 ```
 
 ## `coperceive remote`
