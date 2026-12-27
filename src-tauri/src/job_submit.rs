@@ -15,10 +15,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::hpc::{EnvironmentKind, JobState, ServerProfile};
 use crate::run_plan::{
-    environment_lines, model_run_output_checks, quoted_command_with, requested_capture,
-    requested_eval_preset, requested_perturb, requested_scene_ids, strip_output_dir,
-    validate_plan_id, validate_plugin_python, verify_plan_inputs, RunPlan, CAPTURE_FLAG,
-    CAPTURE_MAX_BYTES_FLAG, EVAL_PROTOCOLS, PLUGIN_PYTHON_FLAG, WORK_IN_SCRATCH,
+    environment_lines, model_run_output_checks, quoted_command_with, repair_words,
+    requested_capture, requested_eval_preset, requested_perturb, requested_repair,
+    requested_scene_ids, strip_output_dir, validate_plan_id, validate_plugin_python,
+    verify_plan_inputs, RunPlan, CAPTURE_FLAG, CAPTURE_MAX_BYTES_FLAG, EVAL_PROTOCOLS,
+    PLUGIN_PYTHON_FLAG, WORK_IN_SCRATCH,
 };
 use crate::slurm_adapter::{RemoteRunner, map_slurm_state};
 use crate::ssh::shell_quote;
@@ -938,20 +939,23 @@ fn check_capture_words(plan: &RunPlan) -> Result<(), String> {
 /// that said otherwise would run other scenes than it scores. Each of `--scene-ids`,
 /// `--perturb` and `--protocol` appears at most once among the `model run` words, with the
 /// plan's value, and not at all when the plan records none (`--protocol` is recorded for
-/// the legacy protocol, and for the default one when `record_protocol` is set). A custom
+/// the legacy protocol, and for the default one when `record_protocol` is set). The words
+/// that start with `--repair` are exactly the plan's repair, in its order. A custom
 /// pipeline's plan records none of them.
 fn check_selection_words(plan: &RunPlan) -> Result<(), String> {
     let rebuild = |error: String| format!("{error} Rebuild this plan before submitting.");
     requested_scene_ids(&plan.scene_ids).map_err(rebuild)?;
     requested_perturb(&plan.perturb).map_err(rebuild)?;
+    requested_repair(plan.repair.as_ref(), &plan.perturb).map_err(rebuild)?;
     let protocol = plan.eval_protocol.trim();
     let recorded = protocol == "legacy" || plan.record_protocol;
     let builtin = plan.pipeline.source == "builtin";
     if !builtin {
-        if !plan.scene_ids.is_empty() || !plan.perturb.is_empty() || plan.record_protocol {
+        let faulted = !plan.perturb.is_empty() || plan.repair.is_some();
+        if !plan.scene_ids.is_empty() || faulted || plan.record_protocol {
             return Err(rebuild(
-                "This saved plan records a scene selection, a fault spec or a protocol for a \
-                 custom pipeline, which takes none."
+                "This saved plan records a scene selection, a fault spec, a repair or a protocol \
+                 for a custom pipeline, which takes none."
                     .to_string(),
             ));
         }
@@ -989,6 +993,17 @@ fn check_selection_words(plan: &RunPlan) -> Result<(), String> {
                  ({expected:?})."
             )));
         }
+    }
+    let repair = repair_words(plan.repair.as_ref());
+    if !words
+        .iter()
+        .filter(|word| word.starts_with("--repair"))
+        .eq(&repair)
+    {
+        return Err(rebuild(format!(
+            "This saved plan's run line does not pass --repair as the plan records it \
+             ({repair:?})."
+        )));
     }
     Ok(())
 }
@@ -1304,6 +1319,7 @@ mod tests {
             eval_preset: String::new(),
             scene_ids: Vec::new(),
             perturb: String::new(),
+            repair: None,
             record_protocol: false,
             plugin_python: String::new(),
             capture_features: false,
@@ -1987,6 +2003,115 @@ mod tests {
             )),
             "{run_line}"
         );
+    }
+
+    #[test]
+    fn a_saved_plans_repair_reaches_the_run_line_quoted_and_only_as_the_plan_records_it() {
+        let profile = profile("ps");
+        let mut good = with_selection(builtin_plan(&profile));
+        let options = ["a=x y", "b=it's $HOME"].map(str::to_string).to_vec();
+        good.repair = Some(crate::run_plan::RepairChoice {
+            name: "echo".to_string(),
+            options,
+        });
+        good.argv.extend(repair_words(good.repair.as_ref()));
+        let render = |plan: &RunPlan| render_run_script(&profile, plan, &SubmitOptions::default());
+        let script = render(&good).expect("render").script;
+        let words = " --repair=echo '--repair-option=a=x y' '--repair-option=b=it'\\''s $HOME'";
+        assert!(script.lines().any(|line| line.ends_with(words)), "{script}");
+        let changes: [(fn(&mut RunPlan), &str); 6] = [
+            // What the plan records is not what the run line passes.
+            (|p| p.repair = None, "does not pass --repair as"),
+            (
+                |p| p.repair.as_mut().unwrap().name = "other".to_string(),
+                "does not pass --repair as",
+            ),
+            (
+                |p| p.repair.as_mut().unwrap().options.reverse(),
+                "does not pass --repair as",
+            ),
+            (
+                |p| p.argv.push("--repair=other".to_string()),
+                "does not pass --repair as",
+            ),
+            (
+                |p| p.argv.extend(["--repair", "other"].map(str::to_string)),
+                "does not pass --repair as",
+            ),
+            // A field the app never writes.
+            (
+                |p| p.repair.as_mut().unwrap().options.push("x".to_string()),
+                "Write it as K=V",
+            ),
+        ];
+        for (change, expected) in changes {
+            let mut plan = good.clone();
+            change(&mut plan);
+            let error = render(&plan).expect_err(expected);
+            assert!(error.contains(expected), "{expected}: {error}");
+            assert!(
+                error.ends_with("Rebuild this plan before submitting."),
+                "{error}"
+            );
+        }
+        let mut custom = plan(&profile);
+        custom.repair = good.repair.clone();
+        custom.perturb = good.perturb.clone();
+        assert!(render(&custom)
+            .expect_err("custom")
+            .contains("which takes none"));
+    }
+
+    /// A repair and a feature capture on one saved run line, in the words and the order
+    /// `tests/test_repair.py` holds the CLI's job line to: the fault spec, the repair, then the
+    /// capture. Each check takes its own words and still sees when they are not the plan's.
+    #[test]
+    fn a_saved_plan_with_a_repair_and_a_capture_is_submitted_as_saved_and_checked_for_both() {
+        let profile = profile("ps");
+        let mut repaired = with_selection(builtin_plan(&profile));
+        repaired.repair = Some(crate::run_plan::RepairChoice {
+            name: "echo-test".to_string(),
+            options: vec!["window=2".to_string()],
+        });
+        repaired.argv.extend(repair_words(repaired.repair.as_ref()));
+        let good = with_capture(repaired, Some(500_000));
+        let render = |plan: &RunPlan| render_run_script(&profile, plan, &SubmitOptions::default());
+        let script = render(&good)
+            .expect("both, as the plan records them")
+            .script;
+        let words = format!(
+            " --perturb {} --repair=echo-test --repair-option=window=2 --capture-features \
+             --capture-max-bytes 500000",
+            shell_quote(&good.perturb)
+        );
+        assert!(
+            script.lines().any(|line| line.ends_with(&words)),
+            "{script}"
+        );
+        let changes: [(fn(&mut RunPlan), &str); 4] = [
+            (|p| p.repair = None, "does not pass --repair as"),
+            (
+                |p| p.argv.push("--repair-option=window=3".to_string()),
+                "does not pass --repair as",
+            ),
+            (
+                |p| {
+                    p.capture_features = false;
+                    p.capture_max_bytes = None;
+                },
+                "does not pass --capture-features and --capture-max-bytes",
+            ),
+            (
+                |p| p.capture_max_bytes = Some(1),
+                "does not pass --capture-features and --capture-max-bytes",
+            ),
+        ];
+        for (change, expected) in changes {
+            let mut plan = good.clone();
+            change(&mut plan);
+            let error = render(&plan).expect_err(expected);
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
     }
 
     #[test]
