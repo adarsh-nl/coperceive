@@ -463,9 +463,14 @@ server, with no Slurm job and no remote viewer session:
 - **What crosses the link.** The run is a prediction store at `<run output>/<plan>`
   (`model run --out <run output> --run-id <plan>`). One SSH command
   (`# coperceive-predictions-copy`, the paths as arguments) sends the files the
-  viewer reads, and nothing else: `run.json`, and per scene `boxes.parquet`,
-  `metrics.json` and `matches.parquet`. The copy is byte-exact, capped at 512 MiB
-  (a larger run is refused, not cut), and lands in the server's predictions root
+  viewer reads, and nothing else: `run.json` and the run's `perturbation.json`, and
+  per scene `boxes.parquet`, `metrics.json`, `matches.parquet` and `outcomes.json`.
+  `outcomes.json` (each object's distance) and `perturbation.json` (the run's fault,
+  when `run.json` records none) are what the viewer's Failures section needs to give
+  the same failure groups as `coperceive eval failures --from-scores` on the cluster.
+  The copy is byte-exact, capped at 512 MiB (a larger run is refused, not cut; in a
+  scored run `outcomes.json` can be the largest of these files, so a scored run with
+  many scenes reaches the cap sooner), and lands in the server's predictions root
   `<viewing cache>/mirror/<dataset>/predictions/<plan>`. That root is passed to
   every streamed server (`--predictions`), so a new run appears without a restart.
 - **Then** the viewer opens on the run's first scene (`#/viewer?predictions=<plan>&scene=<scene>`).

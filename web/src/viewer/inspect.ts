@@ -112,7 +112,16 @@ export function visibleAgents(pick: PickRecord, boxes: readonly FrameBox[]): str
   return [...found];
 }
 
+/**
+ * The picked box in this frame: the box at the pick's place in the list while it is still
+ * the same agent's box with the same track id (so the second of two boxes that share a
+ * track id stays picked), else the agent's box with that track id, else the box at that place.
+ */
 export function followPick(frame: FrameDocument, pick: PickRecord): PickRecord | null {
+  const atIndex = frame.boxes[pick.index];
+  if (pick.trackId && atIndex && atIndex.agent_id === pick.agentId && atIndex.track_id === pick.trackId) {
+    return toPick(atIndex, pick.index);
+  }
   if (pick.trackId) {
     const index = frame.boxes.findIndex((box) => box.agent_id === pick.agentId && box.track_id === pick.trackId);
     if (index >= 0) {

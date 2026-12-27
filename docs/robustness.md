@@ -70,6 +70,53 @@ coperceive robustness sweep 'pose_noise_xy: [0.2, 0.5, 1.0]
 seeds: [0, 1, 2]' --manifest det.yaml --scenes /data/scenes --out /data/sweeps --run-id noise
 ```
 
+### Axes over one agent's faults
+
+An `agents` block sweeps the per-agent faults of
+[version 2 of the perturbation spec](spec/perturbations.md#per-agent-faults-version-2): each
+value list is one axis, a field of one named agent. The block has the shape of the spec's
+own `agents` block, with a list of values where the spec has one value:
+
+```yaml
+# 2 x 2 x 2 = 8 cells: noise on every agent, and car-2's pose offset and LiDAR dropout.
+pose_noise_xy: [0.0, 0.2]
+agents:
+  car-2:
+    pose_offset_x: [0.0, 0.5]          # metres along world x
+    sensor_dropout: {lidar: [0.0, 0.5]}
+seeds: [0]
+```
+
+| field | unit | accepted values |
+| --- | --- | --- |
+| `pose_offset_x`, `pose_offset_y`, `pose_offset_z` | m | any finite number (world axes) |
+| `pose_offset_yaw` | deg | any finite number (about world z) |
+| `time_offset_ms` | ms | number, `>= 0` |
+| `sensor_dropout: {<sensor id>: [...]}` | fraction | number in `[0, 1]` |
+| `lidar_calibration: {<sensor id>: {offset: {<axis>: [...]}, drift_per_s: {<axis>: [...]}}}` | m or deg; m/s or deg/s for the drift | any finite number; `<axis>` is `x`, `y`, `z`, `roll`, `pitch` or `yaw` |
+
+- The ids are the scene's, as text. YAML reads an unquoted `641:` as a number (and `0641:` as
+  the octal number 417, `on:` as true), so such an id is written in quotes (`'641':`); a key
+  that YAML does not read as text is refused with that advice.
+- The per-agent axes come after the seven axes above, ordered by agent id, then by field in
+  the order of the table, then by sensor id, then `offset` before `drift_per_s` and the axes
+  in the order `x, y, z, roll, pitch, yaw`. The order in the file does not change the cells.
+- A value of 0 is no fault, as in the spec. A cell whose per-agent values are all 0 is a
+  version 1 spec with its version 1 text and run id, so it is the same run as the matching
+  cell of the same sweep without the `agents` block, and is not run twice in one `--out`.
+- `drop` is not a sweep axis, because an axis is a list of numbers; vary `agent_dropout` or
+  `max_agents`, or run the spec with `drop` once with `model run --perturb`.
+- Every value is checked by the fault spec on its own, and the message names the axis as the
+  quoted agent id and its path, for example `"car-2".time_offset_ms`.
+- Before the first cell runs, and before the first script is written with `--slurm`, every
+  selected scene is checked against every per-agent axis, whatever its values: an axis of the
+  ego, of an agent a scene does not have, or of a sensor that agent does not have is refused,
+  also when its only value is 0, and nothing is run or written. The message names the scene
+  and says what to change: for a missing agent or sensor it lists the scene's ids, and
+  `--scene-ids` selects the scenes that have them.
+- The per-agent faults are applied to model inputs only, as every perturbation; the progress
+  line names each per-agent axis the same way (`"car-2".pose_offset_x=0.5`).
+
 ## Results
 
 Each cell gets a deterministic run id: `<run-id prefix>-<digest>` (the digest is opaque;
@@ -159,10 +206,36 @@ would name a preset and a config the new `metrics.json` files were not scored un
 
 The file is written to `<out>/sweep.json` and its contract is
 [`docs/spec/robustness-sweep.schema.json`](spec/robustness-sweep.schema.json): format
-`coperceive-robustness-sweep`, version `1`. It has no wall-clock timestamp, so the same
-command on the same inputs writes the same bytes. A sweep for whose cells a
+`coperceive-robustness-sweep`, version `1`, or version `2` for a grid with an
+[axis over one agent's faults](#axes-over-one-agents-faults). It has no wall-clock timestamp,
+so the same command on the same inputs writes the same bytes. A sweep for whose cells a
 [job array](#one-job-array) was emitted under the same `--out` and run id has one more key,
 `slurm_array`; every other document is as before.
+
+Version 2 differs from version 1 only where a per-agent axis appears, and a sweep without an
+`agents` block writes version 1, byte for byte as before:
+
+- an axis of `grid.axes` and an entry of `charts` for a per-agent field carry `agent` (the
+  id) and `path`, the place of the value in that agent's block of the fault spec:
+  `["pose_offset_x"]`, `["sensor_dropout", "<sensor>"]` or
+  `["lidar_calibration", "<sensor>", "offset", "yaw"]`. Its `name` (`axis` in a chart) is the
+  field, the first item of `path`;
+- a cell's `spec` is the recorded version 2 spec when one of its per-agent values is not 0
+  (with `format`, `format_version` and `agents`), and `canonical` is then its one-line JSON
+  text, the text `--perturb` takes;
+- the `unit` of a per-agent axis or chart can also be `m/s` or `deg/s` (the drift of a
+  LiDAR calibration); a version 1 axis or chart keeps the units of version 1.
+
+```json
+"axes": [
+  {"name": "pose_noise_xy", "unit": "m", "values": [0.0, 0.2]},
+  {"name": "pose_offset_x", "unit": "m", "values": [0.0, 0.5],
+   "agent": "car-2", "path": ["pose_offset_x"]}
+]
+```
+
+A reader that knows only version 1 should refuse version 2 rather than read
+`cells[].spec[axis.name]`, which a per-agent axis does not have.
 
 ```json
 {
@@ -269,6 +342,13 @@ and submit its script yourself with a longer limit, for example
 
 After the jobs copy their runs home, run the same command **without** the Slurm flags: every
 cell is already complete, so the sweep only evaluates and writes `sweep.json`.
+
+A cell with a per-agent fault passes its version 2 text, one line of JSON, to `model run`
+unchanged in both forms: as one single-quoted word after `--perturb` in a cell's own script,
+and as one line of the task map in a job array. An agent or sensor id with spaces, quotes,
+`$`, backticks or letters outside ASCII reaches the run as it is written in the scene: the
+text escapes quotes, backslashes and characters outside ASCII the way JSON does, and nothing
+in it is expanded by the job's shell.
 
 ### One script per cell
 
@@ -410,7 +490,9 @@ Start the scoring run (the sweep command without the Slurm flags) only when `sta
 every cell `completed`. Like any sweep without `--slurm`, it runs the model itself, on the
 machine you start it on, for every scene of a cell whose predictions have not come home.
 
-The desktop app writes and submits the same job array from **HPC Workspace → Sweeps**: see
+The desktop app writes and submits the same job array from **HPC Workspace → Sweeps**, and
+reads each task's state with the questions `status` asks (plus the job name and user, to
+check the array is yours) and the same mapping: see
 [the guide](guides/robustness.md#from-the-desktop-app).
 
 ## Limitations
@@ -425,8 +507,10 @@ The desktop app writes and submits the same job array from **HPC Workspace → S
   time limit of the slowest cell.
 - A chart slice needs the neutral value 0 in every other swept axis; the full grid is always
   available in `aggregates`.
-- A sweep varies the seven axes above. The per-agent faults of version 2 of the
-  [perturbation spec](spec/perturbations.md#per-agent-faults-version-2) are not sweep axes.
+- A sweep varies the seven axes above and, in an `agents` block, the number fields of the
+  per-agent faults of version 2 of the
+  [perturbation spec](spec/perturbations.md#per-agent-faults-version-2); `drop` is not an
+  axis. A per-agent axis is for the scenes that have that agent.
 - A sweep of a model that reads raw files itself (the Griffin models) is refused before the
   first cell, because a perturbation of the frames cannot reach it. A plugin whose manifest
   does not say what it reads gets one `warning:` line

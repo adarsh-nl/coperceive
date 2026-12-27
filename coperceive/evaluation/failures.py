@@ -31,8 +31,9 @@ Tags, and the case that does not receive them:
 * ``fusion_disagreement`` — ground truth the single output matched and the
   fused output missed, on the fused frame, and only when both statuses exist.
 * ``latency_sensitive`` — the same ground-truth key is a true positive here and
-  a false negative in a latency run. The tag is omitted unless that run is
-  passed in; it is not guessed.
+  a false negative in a latency run (one whose spec delays other agents, or one
+  named agent by a per-agent ``time_offset_ms``). The tag is omitted unless that
+  run is passed in; it is not guessed.
 
 Ranking is badness descending, then scene, time, agent and source. Ties do
 not move between runs.
@@ -185,10 +186,22 @@ def weights_from_json(payload: Mapping[str, object]) -> FailureWeights:
 
 
 def declares_latency(document: Mapping[str, object]) -> bool:
-    """True when a perturbation object delays other agents."""
+    """True when a perturbation object delays other agents: ``latency_frames`` or
+    ``latency_ms`` above 0, or (version 2) a ``time_offset_ms`` above 0 for a named agent."""
     frames = document.get("latency_frames")
     millis = document.get("latency_ms")
-    return _is_positive(frames) or _is_positive(millis)
+    return _is_positive(frames) or _is_positive(millis) or _delays_an_agent(document.get("agents"))
+
+
+def _delays_an_agent(agents: object) -> bool:
+    if not isinstance(agents, Mapping):
+        return False
+    blocks = cast(Mapping[object, object], agents).values()
+    return any(
+        isinstance(block, Mapping)
+        and _is_positive(cast(Mapping[object, object], block).get("time_offset_ms"))
+        for block in blocks
+    )
 
 
 def mine_failures(
