@@ -292,11 +292,12 @@ experiment commands (A3d) and the version 2 fault spec (A6a, A6b).
 - **Cells.** The product of the axes, the first axis outermost, the values in the file's
   order. A cell is the base experiment with its values: a model value replaces `model.key`
   (another model gets the file name and size of its own checkpoint, no hashes, no
-  `model.code` and no `config.base_sha256`); a fault value goes into the fault spec, whose
-  seed is `seeds.fault`. A cell's run id is the grid's run id and the 12 hex digits of its
-  experiment id.
+  `model.code` and no `config.base_sha256`; the base's config overrides stay); a fault value
+  goes into the fault spec, whose seed is `seeds.fault`. A cell's run id is the grid's run id
+  and the 12 hex digits of its experiment id.
 - **Planning.** Each cell is planned exactly as `experiment plan` plans it (the `model run`
-  argv, `run_arguments`, `prepare_run`, `check_bound`, and the single job's `plan_sbatch`),
+  argv, `run_arguments`, `prepare_run`, `check_bound`, the check of the config overrides,
+  once per model, and the single job's `plan_sbatch`),
   so every refusal of one run holds for each cell; nothing is written until every cell and
   the array are planned. `plan_slurm` was split into `plan_job` (no files) and the write.
 - **One array.** The cells must share the header and the staged files (partition, GPU

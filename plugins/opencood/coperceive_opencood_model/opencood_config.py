@@ -34,18 +34,23 @@ Anything else, any other ``python/`` tag or a ``yaml_parser`` expression, raises
 :class:`ConfigRefused`; the engine turns that into an error naming ``trust_checkpoint_pickle``,
 the one option under which upstream's own loader may parse the file.
 
-Standard library, PyYAML and numpy only, all present in an OpenCOOD environment.
+Standard library, PyYAML and numpy only, all present in an OpenCOOD environment. The sibling
+module ``opencood_overrides`` is imported only when a config is read with overrides, so this
+file still loads on its own (``scripts/hpc/zoo_strict_load.py`` loads it by its path).
 """
 
 from __future__ import annotations
 
 import re
 from collections import OrderedDict
-from typing import Any, cast
+from typing import IO, TYPE_CHECKING, Any, Dict, List, Tuple, cast
 
 import numpy as np
 import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
+
+if TYPE_CHECKING:
+    import opencood_overrides
 
 _PYTHON = "tag:yaml.org,2002:python/"
 _APPLY = _PYTHON + "object/apply:"
@@ -287,17 +292,24 @@ for _module in _NUMPY_MODULES:
     CheckpointConfigLoader.add_constructor(_APPLY + _module + "._reconstruct", _construct_ndarray)
 
 
-def apply_yaml_parser(param: dict[Any, Any], yaml_utils: object) -> object:
-    """Upstream's ``eval(param["yaml_parser"])(param)``, restricted to a parser *name*."""
+def parser_name(param: dict[Any, Any], module: str = "opencood.hypes_yaml.yaml_utils") -> str:
+    """The config's ``yaml_parser``, which must be the bare name of a parser function of
+    ``module``; :class:`ConfigRefused` otherwise. Nothing is imported or called."""
     value = param["yaml_parser"]
     name = value.strip() if isinstance(value, str) else ""
-    # The module passed in names the package (opencood, or the code_package option).
-    module = str(getattr(yaml_utils, "__name__", "") or "opencood.hypes_yaml.yaml_utils")
     if not _PARSER_NAME.fullmatch(name):
         raise ConfigRefused(
             f"names yaml_parser {value!r}, which is not the bare name of a "
             f"load_<name>_params function of {module}"
         )
+    return name
+
+
+def apply_yaml_parser(param: dict[Any, Any], yaml_utils: object) -> object:
+    """Upstream's ``eval(param["yaml_parser"])(param)``, restricted to a parser *name*."""
+    # The module passed in names the package (opencood, or the code_package option).
+    module = str(getattr(yaml_utils, "__name__", "") or "opencood.hypes_yaml.yaml_utils")
+    name = parser_name(param, module)
     parser = getattr(yaml_utils, name, None)
     if not callable(parser):
         raise ConfigError(
@@ -307,14 +319,52 @@ def apply_yaml_parser(param: dict[Any, Any], yaml_utils: object) -> object:
     return parser(param)
 
 
+def parse_config(handle: IO[bytes]) -> object:
+    """The config as the file holds it, read by :class:`CheckpointConfigLoader`; its
+    ``yaml_parser`` is not applied."""
+    return yaml.load(handle, Loader=CheckpointConfigLoader)  # noqa: S506 - a SafeLoader
+
+
 def load_checkpoint_config(path: str, yaml_utils: object) -> object:
     """Parse ``path`` with :class:`CheckpointConfigLoader` and apply its ``yaml_parser``.
 
     Raises :class:`ConfigRefused` for anything only upstream's loader would build, and
     ``yaml.YAMLError``/``OSError``/:class:`ConfigError` (or the parser's own error) otherwise.
     """
+    return read_with_overrides(path, yaml_utils, [])[0]
+
+
+def read_with_overrides(
+    path: str, yaml_utils: object, overrides: List[opencood_overrides.Override]
+) -> Tuple[object, List[Dict[str, Any]]]:
+    """``load_checkpoint_config`` with config overrides, and the overrides as checked.
+
+    The overrides are checked against the values the file holds and set before its
+    ``yaml_parser`` runs; one the parser sets back is refused after it. A refusal is a
+    :class:`ConfigError` naming each value (never :class:`ConfigRefused`: trusting the
+    checkpoint does not make an override fit).
+    """
     with open(path, "rb") as handle:  # PyYAML detects UTF-8/UTF-16 itself
-        param = yaml.load(handle, Loader=CheckpointConfigLoader)  # noqa: S506 - a SafeLoader
-    if isinstance(param, dict) and "yaml_parser" in param:
-        return apply_yaml_parser(param, yaml_utils)
-    return param
+        param = parse_config(handle)
+    rows: List[Dict[str, Any]] = []
+    applied: List[opencood_overrides.Override] = []
+    if not overrides:
+        if isinstance(param, dict) and "yaml_parser" in param:
+            param = apply_yaml_parser(param, yaml_utils)
+        return param, rows
+    import opencood_overrides  # noqa: PLC0415 - only with overrides (see the module docstring)
+
+    if not isinstance(param, dict):
+        raise ConfigError("is not a mapping, so it has no values to override")
+    try:
+        rows = opencood_overrides.check(param, overrides)
+        param, applied = opencood_overrides.apply(param, overrides)
+    except opencood_overrides.OverrideRefused as exc:
+        raise ConfigError(f"cannot take the config overrides: {exc}") from None
+    if "yaml_parser" in param:
+        param = apply_yaml_parser(param, yaml_utils)
+    try:
+        opencood_overrides.check_applied(param, applied)
+    except opencood_overrides.OverrideRefused as exc:
+        raise ConfigError(f"cannot take the config overrides: {exc}") from None
+    return param, rows
