@@ -272,21 +272,36 @@ CONFIG_LOADER_TRUSTED = "opencood load_yaml (trusted)"
 
 
 def _read_config(
-    yaml_utils: Any, config_path: str, *, trust: bool, log: Callable[[str], None]
-) -> tuple[object, str]:
-    """The checkpoint config as data, and which loader read it (for ``plugin.log``).
+    yaml_utils: Any,
+    config_path: str,
+    *,
+    trust: bool,
+    log: Callable[[str], None],
+    overrides: list | None = None,
+) -> tuple[object, str, list]:
+    """The checkpoint config as data, which loader read it (for ``plugin.log``) and the
+    config overrides as checked (``[{path, base, value}]``).
 
     ``opencood_config`` reads it without running anything it names. Upstream's ``load_yaml``
     (PyYAML's full loader + ``eval(yaml_parser)``, i.e. code from the archive) is used only
     when that safe reader refuses the file *and* ``trust_checkpoint_pickle`` is set; without
-    the option the refusal is an error naming it, raised before any weights are read.
+    the option the refusal is an error naming it, raised before any weights are read. Config
+    overrides are set before the parser runs, which only the safe reader allows, so a run
+    with overrides never falls back to upstream's loader.
     """
     # Imported here: it needs PyYAML, and `hello` must work in an environment without it.
     import opencood_config  # noqa: PLC0415
 
     try:
-        return opencood_config.load_checkpoint_config(config_path, yaml_utils), CONFIG_LOADER_SAFE
+        loaded, rows = opencood_config.read_with_overrides(config_path, yaml_utils, overrides or [])
+        return loaded, CONFIG_LOADER_SAFE, rows
     except opencood_config.ConfigRefused as refused:
+        if overrides:
+            raise EngineError(
+                f"the checkpoint config {config_path} {refused}. Config overrides are set "
+                "before the config's parser runs, which only this plugin's safe reader can "
+                "do; run this checkpoint without config overrides"
+            ) from None
         if not trust:
             raise EngineError(
                 f"the checkpoint config {config_path} {refused}. OpenCOOD's own load_yaml would "
@@ -300,7 +315,7 @@ def _read_config(
     except Exception as exc:  # noqa: BLE001 - a bad file or the parser's own error
         raise EngineError(f"cannot read the checkpoint config {config_path}: {exc}") from None
     try:
-        return yaml_utils.load_yaml(config_path), CONFIG_LOADER_TRUSTED
+        return yaml_utils.load_yaml(config_path), CONFIG_LOADER_TRUSTED, []
     except Exception as exc:  # noqa: BLE001 - the user's parser reports its own error
         raise EngineError(f"cannot read the checkpoint config {config_path}: {exc}") from None
 
@@ -492,6 +507,7 @@ class OpenCOODEngine:
         score_threshold: float = -1.0,
         allow_partial_weights: bool = False,
         trust_checkpoint_pickle: bool = False,
+        config_overrides: list | None = None,
         log=None,
         package: str = "opencood",
     ) -> None:
@@ -508,9 +524,23 @@ class OpenCOODEngine:
             raise EngineError(f"{package}.hypes_yaml.yaml_utils.load_yaml is not available")
         if not callable(getattr(self._train_utils, "create_model", None)):
             raise EngineError(f"{package}.tools.train_utils.create_model is not available")
-        loaded, self.config_loader = _read_config(
-            yaml_utils, config_path, trust=bool(trust_checkpoint_pickle), log=self._log
+        # Imported here, beside opencood_config: both are read only once a model is built.
+        import opencood_overrides  # noqa: PLC0415
+
+        overrides = list(config_overrides or [])
+        try:
+            opencood_overrides.score_threshold_conflict(overrides, score_threshold)
+        except opencood_overrides.OverrideRefused as exc:
+            raise EngineError(f"config overrides: {exc}") from None
+        loaded, self.config_loader, self.config_overrides = _read_config(
+            yaml_utils,
+            config_path,
+            trust=bool(trust_checkpoint_pickle),
+            log=self._log,
+            overrides=overrides,
         )
+        for line in opencood_overrides.log_lines(self.config_overrides):
+            self._log(line)
         if not isinstance(loaded, dict):
             raise EngineError(f"the checkpoint config {config_path} is not a mapping")
         # Recorded from the config as loaded, before anything below edits a copy of it.
@@ -685,6 +715,7 @@ class OpenCOODEngine:
             "weights": "partial allowed" if self.partial_weights else "strict",
             "pickle_fallback": "allowed" if self.trust_checkpoint_pickle else "refused",
             "config_loader": self.config_loader,
+            "config_overrides": str(len(self.config_overrides)),
             "trained_with_noise": (
                 "unknown (no wild_setting)"
                 if self.trained_with_noise is None

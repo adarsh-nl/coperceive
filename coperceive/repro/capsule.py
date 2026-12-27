@@ -23,6 +23,9 @@ CARD_ID_EXCLUDES = ("id", "created_utc")
 #: The key of an experiment block that its ``id`` does not cover.
 EXPERIMENT_ID_EXCLUDES = ("id",)
 _CHECKPOINT_KEYS = ("file_name", "sha256", "md5", "size_bytes")
+#: The model option that carries an experiment's config overrides into its job (the model
+#: plugin spec's config overrides; ``coperceive.models.overrides`` owns the format).
+OVERRIDES_OPTION = "config_overrides"
 
 
 def canonical_json(value: object, what: str = "value") -> str:
@@ -39,6 +42,23 @@ def canonical_json(value: object, what: str = "value") -> str:
             "Use JSON values only: finite numbers, text, true, false, null, lists, and "
             "objects with text keys."
         ) from None
+
+
+def overrides_text(overrides: Iterable[Mapping[str, object]]) -> str:
+    """The one text that carries config overrides into a job: JSON with sorted keys and no
+    spaces of the ``{path, value}`` rows sorted by path, non-ASCII letters as themselves (so
+    the text needs no backslash); the empty text for none. A value JSON cannot write is a
+    ``ReproError``."""
+    body = [{"path": item.get("path"), "value": item.get("value")} for item in overrides]
+    body.sort(key=lambda item: [str(key) for key in cast(list[object], item["path"] or [])])
+    if not body:
+        return ""
+    try:
+        return json.dumps(
+            body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        )
+    except (TypeError, ValueError) as error:
+        raise ReproError(f"The config overrides cannot be written as JSON ({error}).") from None
 
 
 def content_id(prefix: str, value: object, what: str = "value") -> str:
@@ -83,6 +103,7 @@ def capsule_problems(card: Mapping[str, object]) -> list[str]:
         *_binding_problems(card.get("job"), _object(card.get("run"))),
         *_agreement_problems(card, experiment),
         *_split_problems(_object(experiment.get("split"))),
+        *_override_problems(card.get("job"), experiment),
     ]
     metrics = card.get("metrics")
     summary = _object(card.get("results")).get("summary")
@@ -170,6 +191,39 @@ def _disagreement(outer: str, inner: str) -> str:
         f"{outer} and {inner} state the same fact and differ. A capsule writes both from one "
         "value; export the capsule again instead of editing it."
     )
+
+
+def _override_problems(job: object, experiment: Mapping[str, object]) -> list[str]:
+    """The job carries exactly the experiment's config overrides, in both directions: an
+    experiment with ``config.overrides`` has a job whose ``config_overrides`` option (the
+    one option value of the model plugin spec) is their canonical JSON, and a job that
+    carries the option carries the experiment's. A capsule without a job reruns nothing."""
+    if not isinstance(job, dict):
+        return []
+    rows = [_object(item) for item in _list(cast(dict[str, object], job).get("options"))]
+    found = [row.get("value") for row in rows if row.get("name") == OVERRIDES_OPTION]
+    items = [_object(item) for item in _list(_object(experiment.get("config")).get("overrides"))]
+    try:
+        wanted = overrides_text(items)
+    except ReproError as error:
+        return [f"experiment.config.overrides: {error}"]
+    if not found and not wanted:
+        return []
+    if not found:
+        return [
+            f"experiment.config.overrides gives {canonical_json(wanted)}, but job.options has "
+            f"no {OVERRIDES_OPTION} option: a rerun of the job would not apply the overrides "
+            "the experiment states. Export the capsule again from the run instead of editing "
+            "it."
+        ]
+    carried = found[0]
+    if carried == wanted:
+        return []
+    return [
+        f"job.options {OVERRIDES_OPTION} is {canonical_json(carried)}, but "
+        f"experiment.config.overrides gives {canonical_json(wanted)}: the job would not run "
+        "the overrides the experiment states. Export the capsule again instead of editing it."
+    ]
 
 
 def _split_problems(split: Mapping[str, object]) -> list[str]:

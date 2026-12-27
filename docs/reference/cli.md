@@ -757,13 +757,14 @@ options:
 
 ```text
 usage: coperceive model [-h]
-       {list,inspect,check,run,train,checkpoints,perturb-inputs,clone,build,cache} ...
+       {list,inspect,check,overrides,run,train,checkpoints,perturb-inputs,clone,build,cache} ...
 
 positional arguments:
-  {list,inspect,check,run,train,checkpoints,perturb-inputs,clone,build,cache}
+  {list,inspect,check,overrides,run,train,checkpoints,perturb-inputs,clone,build,cache}
     list                Installed model plugins and the models each one registers.
     inspect             Print the validated manifest and interpreter.
     check               Run the conformance rules over a synthetic scene.
+    overrides           Check config overrides against a checkpoint's own config; print the diff.
     run                 Run a model over scenes; write a predictions run.
     train               Train a model through a plugin that declares training; keep its log and
                         curves.
@@ -829,6 +830,31 @@ options:
   --work WORK  Work root; default a temporary directory.
   --raw-root RAW_ROOT  Raw release for models with raw inputs.
   --option K=V
+  --plugin-python PATH  The plugin's interpreter (full path to its python) instead of the
+                        manifest's environment; checked before anything runs, passed to a Slurm
+                        job as given.
+```
+
+## `coperceive model overrides`
+
+```text
+usage: coperceive model overrides [-h] [--manifest MANIFEST] [--model MODEL] [--option K=V] [--json]
+       [--plugin-python PATH] [plugin]
+
+Asks the plugin to read the checkpoint's own config (no model is built and no weights are read)
+and to check the overrides in --option config_overrides=JSON: each key must exist there, the value
+must be of the base value's kind, and keys that name code are refused. Prints each value of the
+base config beside its override. 'experiment plan' and 'experiment submit' run the same check.
+
+positional arguments:
+  plugin                Plugin name (entry point).
+
+options:
+  -h, --help  show this help message and exit
+  --manifest MANIFEST  Manifest file instead of a name.
+  --model MODEL  The model key, as for model run.
+  --option K=V  The model's options as for model run: its checkpoint and config_overrides.
+  --json  Print the diff as JSON.
   --plugin-python PATH  The plugin's interpreter (full path to its python) instead of the
                         manifest's environment; checked before anything runs, passed to a Slurm
                         job as given.
@@ -1157,9 +1183,10 @@ usage: coperceive experiment plan [-h] [--bind NAME=PATH] [--run-id RUN_ID] [--o
        [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint
        SLURM_CONSTRAINT] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] FILE
 
-Checks the experiment file and the bound paths, prints the equivalent 'model run' command line,
-then writes and prints exactly the job script and job spec that command writes. Nothing is
-submitted.
+Checks the experiment file and the bound paths, has the model's plugin check the experiment's
+config overrides against the checkpoint's own config and prints the diff, prints the equivalent
+'model run' command line, then writes and prints exactly the job script and job spec that command
+writes. Nothing is submitted.
 
 positional arguments:
   FILE                  The experiment file (JSON).
@@ -1170,7 +1197,8 @@ options:
                         out (required), manifest, python, logs, results, raw, media-<n>,
                         artifacts, eval_config, plugin_python, option-<name>. Repeat for each.
   --run-id RUN_ID  Run id; default the experiment id and the current UTC time.
-  --option K=V  A model option that names no path, as model run --option.
+  --option K=V  A model option that names no path, as model run --option. Config overrides
+                        come from the experiment file's config.overrides, not from this option.
   --slurm-partition SLURM_PARTITION
                         As model run --slurm-partition.
   --slurm-gres SLURM_GRES
@@ -1202,7 +1230,8 @@ options:
                         out (required), manifest, python, logs, results, raw, media-<n>,
                         artifacts, eval_config, plugin_python, option-<name>. Repeat for each.
   --run-id RUN_ID  Run id; default the experiment id and the current UTC time.
-  --option K=V  A model option that names no path, as model run --option.
+  --option K=V  A model option that names no path, as model run --option. Config overrides
+                        come from the experiment file's config.overrides, not from this option.
   --slurm-partition SLURM_PARTITION
                         As model run --slurm-partition.
   --slurm-gres SLURM_GRES
@@ -1274,7 +1303,8 @@ options:
                         artifacts, eval_config, plugin_python, option-<name>. Repeat for each.
   --run-id RUN_ID  Run id of the grid; a cell's run id adds its experiment's digits. Default
                         grid and the current UTC time.
-  --option K=V  A model option that names no path, as model run --option.
+  --option K=V  A model option that names no path, as model run --option. Config overrides
+                        come from the experiment file's config.overrides, not from this option.
   --slurm-partition SLURM_PARTITION
                         As model run --slurm-partition.
   --slurm-gres SLURM_GRES

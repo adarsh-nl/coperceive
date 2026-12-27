@@ -74,13 +74,58 @@ Before anything is written, the experiment is held against what you bound, and a
 - `eval.config_sha256`, when given, is the hash of the evaluation config the job would score with (the preset's, when the experiment names one);
 - `seeds.fault` is the fault spec's seed, or `null` without a fault spec.
 
-A different `model.manifest_sha256` or `plugin_version` is a `note:` line, not a refusal: an edit of any entry of a manifest changes the file's hash. These are not checked when planning: `split.listing_sha256`, the checkpoint's `sha256` and `md5` (hashing a large checkpoint is slow on a login node; `fetch` compares the md5 the run recorded), `config.base_sha256` (the job runs the checkpoint's own config) and `model.code` (`fetch` compares its commit with the one the plugin reports). Each of `listing_sha256`, the checkpoint's `sha256` (a run records only its checkpoint's md5), `base_sha256` and `model.code`, when set, prints a `note:` line, so nothing in the file is dropped without a word.
+A different `model.manifest_sha256` or `plugin_version` is a `note:` line, not a refusal: an edit of any entry of a manifest changes the file's hash. These are not checked when planning: `split.listing_sha256`, the checkpoint's `sha256` and `md5` (hashing a large checkpoint is slow on a login node; `fetch` compares the md5 the run recorded), `config.base_sha256` for a model whose plugin cannot read its checkpoint's config (see [Config overrides](#config-overrides) for one that can) and `model.code` (`fetch` compares its commit with the one the plugin reports). Each of `listing_sha256`, the checkpoint's `sha256` (a run records only its checkpoint's md5), `base_sha256` and `model.code`, when set, prints a `note:` line, so nothing in the file is dropped without a word.
 
 A file that does not fit the format is refused with every problem it has, one per line, so one run shows all there is to fix.
 
 A fault spec (`fault`) is checked as `model run --perturb` checks it, with the same message: a model whose manifest says it reads nothing from its frames (`inputs.frame_inputs` is an empty list) is refused before anything is written, because the faults could not reach it (set `fault` and `seeds.fault` to `null`, or choose another model); a manifest that does not say gets one `warning:` line and the job is planned.
 
-An evaluation preset (`eval.preset`) becomes `model run --eval-preset <id>`: the job scores under it and the result records it. A preset this coperceive does not have is refused, and so is one whose `sha256` is not this coperceive's for the same id (its rules changed since the experiment was written): the message names both hashes. `coperceive eval presets list` prints the ids and hashes this coperceive has. A preset and an `eval.protocol` that say different things are refused as `model run` refuses them. Config overrides cannot be honoured by a job of this version and are refused rather than dropped (set `config.overrides` to `[]`).
+An evaluation preset (`eval.preset`) becomes `model run --eval-preset <id>`: the job scores under it and the result records it. A preset this coperceive does not have is refused, and so is one whose `sha256` is not this coperceive's for the same id (its rules changed since the experiment was written): the message names both hashes. `coperceive eval presets list` prints the ids and hashes this coperceive has. A preset and an `eval.protocol` that say different things are refused as `model run` refuses them.
+
+## Config overrides
+
+`config.overrides` changes values of the checkpoint's own config for this run, for example the score threshold of an OpenCOOD checkpoint:
+
+```json
+"config": {
+  "base_sha256": null,
+  "overrides": [{"path": ["postprocess", "target_args", "score_threshold"], "value": 0.3}]
+}
+```
+
+`path` is the list of keys from the top of the config, never a dotted string. No schema of such a config exists, so the checkpoint's own config is the schema, and `plan` and `submit` ask the model's plugin to check each override against it before anything is written:
+
+- every key of the path exists in the config, and the last one holds a value, not a section;
+- the value is of the kind the config holds: a whole number stays a whole number, a decimal takes any number, `true` or `false` a boolean, text stays text, and a list takes a list of the same length whose items fit;
+- a key that names code is refused (for OpenCOOD every `core_method`, which chooses the model, dataset, pre- and post-processor classes, and `yaml_parser`, which names the parser function), and so is a value the plugin sets itself or never applies (OpenCOOD's `root_dir`, `validate_dir` and `wild_setting`);
+- an override changes only the place its path names, so a value the config file shares with other places (a YAML anchor) is refused unless you override every one of those places; the message names them;
+- text values hold no path, address, backslash, `@` or double quote, and all overrides together fit in one option value of 2048 characters.
+
+Every override that fails is named at once, and nothing is written. When they pass, `plan` prints the diff before the `same job as:` line, each value of the base config beside its override:
+
+```text
+config overrides, checked against the checkpoint's own config (cobevt.zip: cobevt-lidar/config.yaml, sha256 <hex>):
+  postprocess.target_args.score_threshold: 0.2 -> 0.3
+  checked again when the job loads the model: a value that the config's own parser computes is refused then
+```
+
+The check reads the config as the file holds it and runs nothing it names, so a value that the config's own parser computes (for OpenCOOD, for example, a grid size it derives from the range and the voxel size) passes here and is refused when the job loads the model; override the values it is computed from instead.
+
+`config.base_sha256`, when given, must be that sha256 (the config file's bytes inside the archive): overrides written for another config are refused. For a model whose plugin cannot read its config, `base_sha256` stays a `note:` line and overrides are refused (set `config.overrides` to `[]`).
+
+The job carries the overrides as one model option, `--option config_overrides=<JSON>`, in one canonical form: sorted keys, no spaces, the overrides sorted by path, non-ASCII letters as themselves. The same overrides are therefore always the same bytes, in the job line, in the run's `run.json` (`provenance.options.config_overrides`) and in the cache key, so a run with overrides never reuses the cached results of a run without them, or with others. The option comes from the experiment file only: `--option config_overrides=...` on `experiment plan` is refused. The plugin checks the overrides again when the job loads the model, sets them before the config's own parser runs (so values computed from them follow), and refuses one that parser sets back; its `plugin.log` has one `config override <path>: <base> -> <value>` line each. A capsule of the run (`coperceive repro export --capsule`) records them as the experiment's `config.overrides` and keeps the same text in its job's options, and `coperceive repro rerun` runs them again. The capsule check refuses a capsule whose experiment and job disagree about the overrides, in either direction, so a rerun never runs without them.
+
+The same check without an experiment:
+
+```bash
+coperceive model overrides opencood --model cobevt-lidar-v2xset \
+  --option checkpoint=/home/<you>/checkpoints/cobevt.zip \
+  --option 'config_overrides=[{"path":["postprocess","target_args","score_threshold"],"value":0.3}]'
+```
+
+prints the same diff (`--json` for programs), and `model run --option config_overrides=...` runs it. `model run --slurm` writes the option into the job as given after checking its form; it does not read the checkpoint, so check the overrides first with `model overrides` or plan the run as an experiment. A relative checkpoint path is read from the folder you run the command in, as for `model run`, and with `--option code_dir=<clone folder>` the check runs with the interpreter recorded beside the clone, as `model run` does.
+
+Config overrides are for evaluation runs. `coperceive model train` refuses `--option config_overrides=...`, because a training entry does not read it: change a training value with `--override SECTION.KEY=VALUE`, or in the training config file.
 
 ## Submit
 
@@ -153,7 +198,7 @@ What changes in the app's job for an experiment:
 - a fault spec is passed as the text coperceive wrote for it, unchanged. That text is a capsule's `job.perturbation`, so take it from the capsule of a run; the app checks that the text is laid out as coperceive writes it and says what the experiment's `fault` says (each number by its value, not by how it is spelled), and refuses anything else;
 - the time estimate counts only the selected scenes, and a selected scene that is not in the scenes folder is refused when the plan is checked, as `coperceive experiment plan` refuses it (with a container environment the app cannot look, and `model run` refuses it when the job starts).
 
-The app takes the bindings `scenes`, `raw`, `media-1`, `plugin_python` and `option-<name>`; the predictions folder, the interpreter, the log and results folders and the partition come from the server profile. It passes a checkpoint as the model option named `checkpoint` only. It refuses what it cannot honour or check, with what to do: config overrides, an evaluation config named only by its hash (with no preset or protocol to score under), a preset the cluster does not list or lists with another hash or another config hash, and a fault spec without its recorded text. The facts it does not read from the cluster's files (the dataset's hash, the checkpoint's size and hashes, the scene listing, the hash of the evaluation config of a protocol, the model's manifest hash, plugin version and code) are listed as notes; `coperceive experiment plan` checks them. A capsule exported from a scored run names its protocol and that config's hash, so the app plans it with that hash as a note.
+The app takes the bindings `scenes`, `raw`, `media-1`, `plugin_python` and `option-<name>`; the predictions folder, the interpreter, the log and results folders and the partition come from the server profile. It passes a checkpoint as the model option named `checkpoint` only. It refuses what it cannot honour or check, with what to do: config overrides (it cannot check them against the checkpoint's own config; plan such an experiment with `coperceive experiment plan`), an evaluation config named only by its hash (with no preset or protocol to score under), a preset the cluster does not list or lists with another hash or another config hash, and a fault spec without its recorded text. The facts it does not read from the cluster's files (the dataset's hash, the checkpoint's size and hashes, the scene listing, the hash of the evaluation config of a protocol, the model's manifest hash, plugin version and code) are listed as notes; `coperceive experiment plan` checks them. A capsule exported from a scored run names its protocol and that config's hash, so the app plans it with that hash as a note.
 
 ## A grid of experiments
 
@@ -197,8 +242,10 @@ array](../robustness.md#one-job-array) does (cells, how many run at once, the ti
 task and the upper bound), then one line per cell with its run id and values, then writes
 the job script, the task map, the array's record and the grid's record
 `<out>/<run-id>.grid.json`, and prints the script. Each cell is planned exactly as `plan`
-plans its experiment, so every check of [Plan](#plan) holds for each cell. Cells that cannot
-share one array are refused before anything is written, with the two cells and what differs: another
+plans its experiment, so every check of [Plan](#plan) holds for each cell. The base
+experiment's [config overrides](#config-overrides) apply to every cell; they are checked once
+per model against that model's checkpoint, and each diff is printed after the cells. Cells
+that cannot share one array are refused before anything is written, with the two cells and what differs: another
 GPU request, CPUs, memory, node features or modules, other staged scene files (models that
 read other sensors), or a model that needs other models to run first. Split such a grid and
 plan each part with its own `--run-id`. `--max-cells` (default 64) caps the cells and

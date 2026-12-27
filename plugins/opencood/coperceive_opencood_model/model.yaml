@@ -185,6 +185,15 @@ models:
           folder that `coperceive model build` made beside the clone (<code_dir>.build/src).
           The worker checks that folder like the clone (only you can change it) and takes
           from it only compiled modules the clone itself lacks. False means none.
+      config_overrides:
+        type: str
+        default: ""
+        description: >-
+          values of the checkpoint's own config to change for this run, as canonical JSON
+          [{"path":["section","key"],"value":V}] sorted by path; each key must exist in the
+          config, each value must be of the kind the config holds, and keys that name code
+          (core_method, yaml_parser) are refused. Empty means the checkpoint's own config.
+          Check them first with coperceive model overrides.
     checkpoint: {option: checkpoint}
     code: {option: code_dir}
   cobevt-lidar-opv2v-compressed:
@@ -355,6 +364,11 @@ commands:
       "--code-dir",
       "{option:code_dir}",
     ]
+  # `coperceive model overrides` and `experiment plan` run this before a job: it reads the
+  # archive's config without extracting the archive or building a model, and checks the
+  # config overrides against it (docs/models/opencood.md "Config overrides").
+  config_overrides:
+    ["{python}", "{plugin_dir}/worker.py", "--model", "{model}", "--config-overrides"]
 # Training (`coperceive model train opencood`, docs/models/opencood.md "Train"). The entry
 # starts the training module of the user's own OpenCOOD installation in a run folder it
 # prepares; nothing of OpenCOOD is in this plugin. What the block says about that module
