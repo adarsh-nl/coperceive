@@ -85,6 +85,8 @@ Validation (`coperceive predictions import`, `coperceive eval run`, and `write_r
 
 `<file>` is JSON lines (one object per box with the column names above) or a Parquet file with those columns. An optional `scene_id` column names the scene per row; without it `--scene` is required. The command validates every row, writes `boxes.parquet` per scene and `run.json`, and refuses to overwrite a scene that already has `boxes.parquet` unless `--force`. `categories` defaults to the set of categories seen; `sources` defaults to the set of sources seen with the note `imported`.
 
+`coperceive ros2 convert` writes a run in this format too, for the boxes a detector published in a ROS 2 recording ([ROS 2 recordings](../guides/ros2-recordings.md#detected-boxes)); its `run.json` says that they are a detector's output.
+
 `coperceive.evaluation.predictions.write_run(root, run_id, meta, rows)` is the same for a training script: `meta` is a `RunMeta`, `rows` an iterable of `PredictionBox`, grouped by scene by the function.
 
 ## Evaluation config

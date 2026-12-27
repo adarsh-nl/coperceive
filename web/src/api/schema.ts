@@ -85,6 +85,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/live/items/{seq}/boxes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live Boxes
+         * @description The boxes of a detections message as ``ros2 convert`` would write them, except that
+         *     a ground truth box keeps the id it was published with.
+         */
+        get: operations["live_boxes_api_live_items__seq__boxes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -2052,6 +2073,62 @@ export interface components {
             type: string;
             fixed_pose: components["schemas"]["LivePose"] | null;
         };
+        /**
+         * LiveBox
+         * @description One box: centre and size in metres, a unit quaternion, in the frame ``LiveBoxes`` names.
+         */
+        LiveBox: {
+            /** Category */
+            category: string;
+            /** Score */
+            score: number;
+            /** Track Id */
+            track_id: string | null;
+            /** Center */
+            center: [
+                number,
+                number,
+                number
+            ];
+            /** Size Lwh */
+            size_lwh: [
+                number,
+                number,
+                number
+            ];
+            /** Qw */
+            qw: number;
+            /** Qx */
+            qx: number;
+            /** Qy */
+            qy: number;
+            /** Qz */
+            qz: number;
+        };
+        /**
+         * LiveBoxes
+         * @description The boxes of one detections message. ``ground_truth`` is what the configuration says of
+         *     the topic; without it they are a detector's output, named by ``source``.
+         */
+        LiveBoxes: {
+            /** Seq */
+            seq: number;
+            /** Agent Id */
+            agent_id: string;
+            /** Time Us */
+            time_us: number;
+            /**
+             * Frame
+             * @enum {string}
+             */
+            frame: "body" | "world";
+            /** Ground Truth */
+            ground_truth: boolean;
+            /** Source */
+            source: string | null;
+            /** Boxes */
+            boxes: components["schemas"]["LiveBox"][];
+        };
         /** LiveBufferState */
         LiveBufferState: {
             /** Held Items */
@@ -2068,12 +2145,15 @@ export interface components {
             sweeps_per_topic: number;
             /** Images Per Topic */
             images_per_topic: number;
+            /** Detections Per Topic */
+            detections_per_topic: number;
             /** Max Bytes */
             max_bytes: number;
         };
         /**
          * LiveItemOut
-         * @description One converted message. A sweep's points and an image's PNG are fetched by ``seq``.
+         * @description One converted message. The points of a sweep, the PNG of an image and the boxes of a
+         *     detections message are fetched by ``seq``.
          */
         LiveItemOut: {
             /** Seq */
@@ -2088,7 +2168,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "pose" | "points" | "image";
+            kind: "pose" | "points" | "image" | "boxes";
             /** Time Us */
             time_us: number;
             /** Receive Ns */
@@ -2096,6 +2176,8 @@ export interface components {
             pose: components["schemas"]["LivePose"] | null;
             /** Points */
             points: number | null;
+            /** Boxes */
+            boxes: number | null;
             /** Width */
             width: number | null;
             /** Height */
@@ -2187,7 +2269,7 @@ export interface components {
              * Role
              * @enum {string}
              */
-            role: "pose" | "point cloud" | "camera";
+            role: "pose" | "point cloud" | "camera" | "detections";
             /** Agent Id */
             agent_id: string;
             /** Sensor Id */
@@ -2217,6 +2299,12 @@ export interface components {
             frame_ids: string[];
             /** Evicted */
             evicted: number;
+            /** Unmapped Classes */
+            unmapped_classes: string[];
+            /** Ground Truth */
+            ground_truth: boolean | null;
+            /** Source */
+            source: string | null;
         };
         /** OverlayRequest */
         OverlayRequest: {
@@ -3110,6 +3198,37 @@ export interface operations {
                 };
                 content: {
                     "image/png": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    live_boxes_api_live_items__seq__boxes_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                seq: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveBoxes"];
                 };
             };
             /** @description Validation Error */
