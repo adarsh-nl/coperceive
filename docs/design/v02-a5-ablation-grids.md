@@ -41,7 +41,7 @@ cell opens its run and that run's failure groups. Verified with a real grid of a
 | a5c (done, above) | The app's job side: its renderer of the array's command with a parity case against the command line, and the confirmation dialog with the limits. Each task's state is shown on the server by `coperceive robustness status`, whose command the page gives. | a5a, the confirm dialog (A3) |
 | a5c2 (done, above) | The app's results side: per-task status read by the app's job watcher (held to the command line's reader by one vector file), the results matrix of the cells by their fault values, whose cells open their run in the viewer (whose Failures section lists the run's failure groups once the cell is scored), and submitted sweeps kept on the computer so a sweep can be opened again after a restart. Moved out of a5c to keep a5c under the size limit. | a5c, failure groups (B2) |
 | a5d (this part, below) | What the real arrays showed, what is still not seen, and the one defect they exposed: scoring a finished array after an update no longer runs its cells again. | a5a, a5b, a5c2; a real sweep over a per-agent fault (A6) |
-| a5e (open) | A capsule (job spec and run record) per array task, and `experiment fetch` for the cells of a grid. Not taken into a5d: the capsule's job block describes one script that runs one run, so it needs an array block in the format, in both copies of its schema, and `experiment fetch` reads the record of one submitted job. | a5b |
+| a5e (done, below) | A capsule for every run of a job array: the job spec of each task, the `array` block that says which task of which array a run was, and `repro rerun` of it as a single job, from the command line and from the app. `experiment fetch` for the cells of a grid. | a5b |
 
 **The app side is parts a5c and a5c2.** a5a changes no app code: the app cannot emit or submit an
 array before a5c, and no app/CLI parity case exists for it until then. The command line
@@ -151,8 +151,9 @@ task actually runs, with one producer.
 case (space, quotes, `$`, backtick, leading `-`, non-ASCII, own GPU request, two seeds); a
 48-value case whose definition is longer than 255 bytes. The Rust test holds `sweep_argv` to
 each `app_argv`; `tests/test_sweep_array_app_parity.py` runs `app_argv` and the same sweep typed
-in a sweep file and requires the same files and printed lines, `limits_lines` first. An array
-writes no job spec, so the cases have no rerun entry (`rerun_cases.json` says why).
+in a sweep file and requires the same files and printed lines, `limits_lines` first. A
+capsule describes one run, never a whole array, so the cases have no rerun entry
+(`rerun_cases.json` says why); a5e holds the rerun of one cell in its own fixture.
 
 ## a5d in detail
 
@@ -315,6 +316,9 @@ page shows them: `docs/robustness.md`, "One job array").
 
 ### No job spec for the array
 
+*Superseded by [a5e](#a5e-in-detail), which adds the array block this section left open. The
+options and the reason it was put off are kept as they were written.*
+
 Every planned job writes a job spec, `<run_id>.job.json`, beside its script (item A1): the
 values the script was rendered from, for a capsule that can run it again. The per-cell form
 keeps doing so for each cell. The array form writes none, and `plan_sbatch` makes none for
@@ -423,9 +427,142 @@ experiment commands (A3d) and the version 2 fault spec (A6a, A6b).
 - **Task map version 2 only when needed.** Options were a second per-task file, a staging
   line in shell code per cell, or one more line per task in the map. Chosen: the map, read
   with `read -r` like every other value; version 1 stays byte-identical for sweeps.
-- **No job spec per task** (as a5a): a5e adds capsules for array tasks.
+- **No job spec per task** in a5b (as a5a): a5e, below, adds them.
 - **The app's arrays (a5c, a5c2) are robustness sweeps**: the app does not write or submit a
   grid; the command line is the reference renderer.
+
+## a5e in detail
+
+Written on 2026-12-27. A cell's run could be scored and compared, but its capsule had no job,
+and the runs of a grid had to be copied home by hand.
+
+### What a cell's capsule says, and what its rerun gives
+
+- Options. (a) A capsule per cell, whose job is that cell as a single job, with a block that
+  names the array it ran in. (b) A capsule of the whole array, whose rerun submits every cell
+  again. (c) Both.
+- Chosen: (a). A capsule describes one run: one run id, one experiment, one set of results and
+  box hashes. An array has many of each, so (b) needs a second document type with its own ids,
+  check, summary and app reader. It is not small, and its use, running the grid again, is
+  already served by the grid file or the sweep definition, which is short and holds no path.
+  (b) stays possible: the block names the array, so a later document could list its cells.
+- `repro rerun` of a cell's capsule gives a job that runs that cell with the model command its
+  task ran: scenes, options, fault, seed, evaluation and resources. It is a job of its own,
+  submits no other cell, and its own job spec has no `array` block. The command and the app's
+  page say which task of which array the run was, so nobody takes the new script for the one
+  that ran.
+- The block is `job.array`: `kind` (`sweep` or `grid`), the sweep's or grid's `run_id`,
+  `task_index`, `tasks`, `job_id` (the array's job number) and `script_sha256` (the array's
+  script). Names, numbers and a hash: no path, host, account or partition. `job.script_sha256`
+  is `null`, because no script of that run alone existed, and `run.scheduler.array_task_id`
+  repeats the index, also in a capsule without a job. The capsule check holds them to each
+  other.
+- To reverse: stop writing the block. A capsule that has one stays readable.
+
+### An optional key in version 2, not a version 3
+
+- Options. (a) A new version of the format. (b) An optional key inside version 2. (c) No
+  key, and a line in `unknown` or in a note.
+- Chosen: (b). The format's rule is that version 2 may change until v0.2.0 is released, and
+  that a key which is left out when it says nothing keeps every earlier file's bytes and ids
+  (`eval_preset`, `code.package`, `train` and `training` were added so). A capsule without an
+  array is written as before. (c) would let a reader drop the fact.
+- An older reader. v0.1.x reads a version 2 file as an envelope only and shows no job. A
+  development build of version 2 from before this part refuses a capsule that has the block,
+  because the schema takes no unknown key, and says so; it cannot read it and leave the
+  array out.
+- Both schema copies are the same bytes, and the app checks a capsule with the command line's
+  own check before it reads it.
+- To reverse: remove the key before the release; after it, that would be version 3.
+
+### Where a task's job spec comes from
+
+- Options. (a) Derive it at export from the array's script, record and task map. (b) One
+  `<cell>.job.json` per cell at planning. (c) One file per array at planning, a line per cell.
+- (a) fails on what those files do not hold: the scratch template as segments, which option
+  names a path, whether the GPU request was the run's own, the estimate, the manifest's hash
+  and the commit. Reading them back out of a shell script would be a second, weaker renderer.
+- (b) adds a file per cell (up to a thousand) and takes the very names that a sweep planned
+  with one script per cell uses, so the two could not be told apart.
+- Chosen: (c), `<id>.array.jobs.jsonl`. Planning an array already plans every cell as its own
+  job, to refuse what a cell cannot do and to find the slowest limit; the job spec of that
+  plan is what is kept, with the array's time limit and the block. There is no second
+  renderer. A few kilobytes per cell in one file; the script, the task map and the record keep
+  their bytes. The file is written after the script and before the record, and a submitted
+  array's file is kept like the others.
+- The first line holds the sha256 of the script and of the task map, and a reader refuses a
+  file that does not match the ones beside it, or whose lines do not agree with the first.
+- **Which array a run belongs to** is asked of the run, not guessed from names: `run.json` now
+  records `slurm_array` (the array's job number and the task's index, or `null` in a single
+  job). The exporter then takes the job spec only from the array's file, and only when the
+  array's record names the same job number and the task at that index has the run's id. A
+  `<cell>.job.json` from an earlier per-cell emission is not looked at.
+- **A record without a job number, or no record, is refused.** The hashes only tie the file to
+  the files beside it, and planning again replaces them all together. The cells' ids do not
+  protect either: a grid's do not contain the `--option` values. So the number in the record is
+  the only thing that ties the files to a run. Options were to accept such a record (it is the
+  state after a submission by hand, but also after the record was deleted and the array
+  planned again), or to refuse it. Chosen: refuse. After a submission by hand the user puts the
+  number `sbatch` printed into the record, which also protects the files from a later plan. A
+  user who deletes the record to use the id again exports the capsules first; the messages that
+  offer the deletion for that purpose say so.
+- **What `run.json` records is compared too**: the model, the manifest's hash, every option the
+  job spec gives as text, the config overrides, the fault spec, the agents and, when the job
+  names them, the scenes. A difference is refused. `experiment fetch` applies the same rules
+  before it writes a `job.json`.
+- **Scoring keeps the answer.** The sweep command without the Slurm flags scores the runs and
+  writes each `run.json` again, although it runs no model. Such a command keeps the recorded job
+  number, `slurm_array` and scenes, which describe the boxes; otherwise every scored cell would
+  look like a run of the scoring process.
+- **Runs made before this part** have no `slurm_array`. When an array beside such a run has a
+  task of its id, it cannot be told whether the array or a single job made the run, and the
+  exporter refuses to choose; `--allow-no-job-spec` writes the capsule without a job. The
+  alternative, to take the array's files when the cell is in the task map, would be right most
+  of the time and wrong without a word otherwise.
+- **What is left.** A user can put a job number into the record of files that another plan
+  wrote: planned, submitted by hand, planned again, and only then the first number entered. A
+  second plan that differs in something `run.json` is compared on is still refused. One that
+  differs only in the Slurm request, the evaluation flags, the interpreter, or an option that
+  the second plan leaves out (it could be the manifest's default) is not noticed. The message that
+  asks for the number says to enter it only if the array was not planned again since.
+- To reverse: stop writing the file; the exporter then refuses as it does for an old array.
+
+### Fetch for the cells of a grid
+
+- `experiment fetch <grid run id>` reads the grid's own record (which names every cell and its
+  experiment) and the status reader of `grid-status`. Without a job number in the record
+  (submitted by hand) it asks for `--job-id`; for a run id it does not know it says what to
+  pass. Options were a new command, `grid-fetch`, or the same one. Chosen: the same one, since
+  what it brings home is the same three blocks per run.
+- A task copies its run home to `<out>/<cell run id>/`, so that is the source. The rules for
+  files are those of one run (kinds, 256 MiB per file, no link followed). The boxes stay
+  behind unless `--predictions` is given: a grid has many runs. The fetch of one run still
+  copies them, so its output does not change.
+- Only a completed task is copied. A failed one is named with the folder that holds what it
+  left, because a partial run among finished cells would be read as a result.
+- `job.json` is written by the exporter's rules above. A grid fetched with `--job-id` has no
+  number in its record, so its cells come without `job.json` and the command says what to do.
+- A run whose `run.json` has no `slurm_array` was made by an earlier coperceive. Options: refuse
+  it as the exporter does, or take its results without saying which task it was. Chosen: take
+  them, with a warning, `array_task_id` `null` and no `job.json`. The results are the user's
+  and nothing false is written. A run made outside Slurm, or by another job, is refused.
+- The fetch is repeatable. Options for a file that is already there: refuse the cell as the
+  fetch of one run does (then a half-finished grid could be fetched only once), write over it,
+  or compare. Chosen: compare. The same bytes are left, a missing file is added, a different
+  one leaves the whole cell untouched and is named. Files are moved into place whole.
+- The command ends with an error only when a completed cell could not be taken; cells that are
+  unfinished or failed are states, not errors of the fetch.
+- To reverse: remove the branch in `fetch`; no file format depends on it.
+
+### Both sides
+
+The app is part of a5e: its rerun reads the same job shape, so a cell's job needs no new code
+there, only the page's words. `tests/fixtures/plan_parity/array_cell_cases.json` holds a cell
+of a sweep with a fault, and a cell of a grid that runs another model than the first cell with
+its own options and config overrides. Python plans the real array, holds the kept job spec to
+the fixture and compares the command line's rerun with the app's script through the listed
+differences; Rust runs the same job spec again in the app and compares the script byte for
+byte.
 
 ## Decisions
 

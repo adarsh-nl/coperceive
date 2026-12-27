@@ -148,8 +148,9 @@ def test_the_apps_command_writes_the_job_the_user_would_write(name: str, tmp_pat
     stem = f"{run_id}.array"
     expected = {f"{stem}.sbatch", f"{stem}.tasks.txt", f"{stem}.json"}
     assert expected <= set(app_files), sorted(app_files)
-    # A job array writes no job spec (the format describes one run).
+    # A job array writes no single run's job spec; its tasks' specs are in one file.
     assert not [file for file in app_files if file.endswith(".job.json")]
+    assert f"{stem}.jobs.jsonl" in app_files
     # The limits come first, in the words the app reads.
     assert app_printed.splitlines()[:3] == case["limits_lines"]
     record = cast(dict[str, object], json.loads(app_files[f"{stem}.json"]))
@@ -225,8 +226,9 @@ def test_one_case_passes_a_definition_longer_than_a_file_name() -> None:
 
 def test_an_array_case_is_not_a_rerun_case_because_an_array_has_no_job_spec() -> None:
     """Every plan parity case of cases.json is replayed from a capsule (rerun_cases.json). An
-    array case is not: an array writes no job spec, so no capsule can hold it. The rerun list
-    says so, and it names no array case."""
+    array case is not: a capsule describes one run, so none holds a whole array. The rerun
+    list says so, and it names no array case (tests/test_array_cell_parity.py replays one
+    task)."""
     rerun = [item["case"] for item in RERUN["cases"]]
     assert not set(_names()) & set(rerun)
     assert any("sweep_array_cases.json" in line for line in RERUN["about"])

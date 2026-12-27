@@ -296,6 +296,7 @@ def provenance_json(
     ``eval_noise``, ``trained_with_noise`` and ``loaded_model`` only when the child
     reported them, ``trained_with_noise`` possibly as null; ``repair`` only with --repair;
     ``feature_capture`` only for a run with stored features or one that asked for them;
+    ``slurm_array`` only inside a Slurm job, null when the job is not a task of a job array;
     ``code_commit`` only when the child's ``hello`` carried it, possibly as null:
     ``code_commit`` is ``{"code_commit": ...}`` then, else empty or ``None``; ``agents`` in the
     same form, only when it holds for every finished scene of the run folder)."""
@@ -325,6 +326,8 @@ def provenance_json(
         "dependencies": {k: dict(v) for k, v in dependencies.items()},
         "slurm_job_id": parent_env.get("SLURM_JOB_ID"),
     }
+    if parent_env.get("SLURM_JOB_ID"):
+        body["slurm_array"] = _slurm_array(parent_env)
     if agents:
         body["agents"] = agents.get("agents")
     if perturbation is not None:
@@ -348,6 +351,27 @@ def provenance_json(
     if code_commit:
         body["code_commit"] = code_commit.get("code_commit")
     return body
+
+
+def _slurm_array(parent_env: Mapping[str, str]) -> dict[str, object] | None:
+    """The job array this process is a task of, as Slurm names it to each task: the array's
+    job number and the task's index. ``None`` in a single job, which a run made before this
+    was recorded cannot say (it has no such key)."""
+    job, task = (parent_env.get(f"SLURM_ARRAY_{name}_ID", "") for name in ("JOB", "TASK"))
+    if not all(value.isascii() and value.isdigit() for value in (job, task)):
+        return None
+    return {"job_id": job, "task_id": int(task)}
+
+
+def _keep_job(provenance: dict[str, object], stored: Mapping[str, object] | None) -> None:
+    """For a run that only skipped finished scenes (scoring a sweep whose cells a job array
+    ran): the job that made their boxes, as the stored run names it, not this process's."""
+    if stored is None:
+        return
+    provenance["slurm_job_id"] = stored.get("slurm_job_id")
+    provenance.pop("slurm_array", None)
+    if "slurm_array" in stored:
+        provenance["slurm_array"] = stored["slurm_array"]
 
 
 def _restored_code_commit(
@@ -787,6 +811,7 @@ def run_batch(
 
     def meta_now(final_status: str, final_reason: str | None) -> RunMeta:
         wall = time.monotonic() - started
+        idle = bool(skipped) and child is None and not completed and not failed
         frames = counters["frames"]
         provenance = provenance_json(
             manifest,
@@ -796,7 +821,7 @@ def run_batch(
             started_utc=created_utc,
             ended_utc=utc_now(),
             status=final_status,
-            completed=completed,
+            completed=sorted(finished) if idle else completed,
             reason=final_reason,
             options=effective,
             cache_hits=counters["hits"],
@@ -824,6 +849,8 @@ def run_batch(
                 else None
             ),
         )
+        if idle:
+            _keep_job(provenance, stored)
         return run_meta_for(
             manifest, spec, run_id=run_id, created_utc=created_utc, provenance=provenance
         )

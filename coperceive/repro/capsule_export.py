@@ -4,7 +4,8 @@
 A capsule is made from these files and nothing else: the run folder
 (``<predictions>/<run_id>``: ``run.json``, and for each scene ``boxes.parquet``,
 ``metrics.json`` and ``matches.parquet``), the job spec that planning wrote beside the job
-script (``<predictions>/.slurm/<run_id>.job.json``) with the scenes listing beside it, the
+script (``<predictions>/.slurm/<run_id>.job.json``; for a run that was a task of a job array,
+its line of ``<array run id>.array.jobs.jsonl``) with the scenes listing beside it, the
 checkpoint file the run loaded, and what the version 1 exporter reads for the version 1
 fields (the scenes folder's ``dataset.json`` and the small files of the run folder, such as
 ``environment.json``). The version 1 fields come from the version 1 exporter;
@@ -26,7 +27,7 @@ import json
 import math
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -36,8 +37,16 @@ from coperceive.evaluation.evaluate import METRICS_FILE, read_metrics
 from coperceive.evaluation.predictions import RunMeta, read_run_meta
 from coperceive.evaluation.predictions import predictions_root as default_predictions_root
 from coperceive.evaluation.report import LEGACY_LABEL, config_protocol_label
+from coperceive.models.array_jobs import (
+    ArrayCell,
+    array_jobs_path,
+    array_stem,
+    read_array_cells,
+    task_job,
+)
 from coperceive.repro.capsule import (
     OVERRIDES_OPTION,
+    array_run_id,
     canonical_json,
     card_id,
     experiment_id,
@@ -47,6 +56,8 @@ from coperceive.repro.experiment import JobSpec
 from coperceive.repro.export import ExportRequest, check_card, export_card
 from coperceive.repro.schema import CAPSULE_VERSION, ReproError, fits
 from coperceive.repro.summary import build_summary
+from coperceive.robustness.array import read_array_record, record_path
+from coperceive.robustness.spec import load_perturbation
 
 #: The largest file each fingerprint reads. A larger file is refused, never read in part.
 BOXES_LIMIT = 2 << 30
@@ -62,11 +73,18 @@ _HEX64 = re.compile(r"[a-f0-9]{64}")
 _JOB_ID = re.compile(r"[0-9]{1,18}")
 _TIMINGS = ("staging_s", "conversion_s", "inference_s", "per_sample_s", "wall_s")
 _STATUSES = ("complete", "partial", "failed")
+#: How a manifest's bool option may be written (``coperceive.models.spec.check_options``).
+_TRUE, _FALSE = ("true", "1", "yes", "on"), ("false", "0", "no", "off")
 _NO_SPEC = (
     "A capsule needs the job spec that coperceive model run --slurm writes beside the job "
     "script. Pass --job-spec if it lies elsewhere. A run without one (a run on this machine, "
     "or one planned before job specs existed) can be exported as a version 1 card: leave "
     "out --capsule."
+)
+_NO_TASK_SPEC = (
+    "A run of a job array takes its job spec only from the files its array was planned with. "
+    "Run the cell again with this coperceive for a capsule that can be run again, or pass "
+    "--allow-no-job-spec for one that describes the run without its job."
 )
 
 
@@ -75,10 +93,11 @@ class CapsuleRequest:
     """What ``repro export --capsule`` was given. ``job_spec`` defaults to the file beside
     the job script; ``checkpoint`` to the path the run recorded.
 
-    With ``allow_no_job_spec``, a run that has no job spec at the default place gets a
-    capsule whose ``job`` is ``null`` (it describes the run and cannot be run again), and
-    ``time_limit``, ``gpus`` and ``memory`` record the scheduler request, as for a version 1
-    card. A job spec that is there is still used, and its request wins."""
+    With ``allow_no_job_spec``, a run that has no job spec at the default place (or, for a
+    task of a job array, none that can be shown to be its own) gets a capsule whose ``job``
+    is ``null`` (it describes the run and cannot be run again), and ``time_limit``, ``gpus``
+    and ``memory`` record the scheduler request, as for a version 1 card. A job spec that is
+    there is still used, and its request wins."""
 
     run_id: str
     scenes_root: Path
@@ -205,11 +224,7 @@ def export_capsule(request: CapsuleRequest) -> dict[str, object]:
             "capsule format has no field for a repair method, so a capsule would describe "
             "another run. Keep the run's run.json and repair.json files as its record."
         )
-    spec_path = request.job_spec or store / SLURM_FOLDER / f"{meta.run_id}.job.json"
-    described_only = (
-        request.allow_no_job_spec and request.job_spec is None and not spec_path.exists()
-    )
-    job = None if described_only else _job(spec_path, meta.run_id, provenance)
+    job, folder, stem = _planned_job(request, store, meta.run_id, provenance)
     scored = _scored_metrics(run_dir)
     unknown: list[str] = []
     checkpoint = _checkpoint(provenance, request.checkpoint, unknown)
@@ -221,8 +236,8 @@ def export_capsule(request: CapsuleRequest) -> dict[str, object]:
         time_limit, gpus, memory = request.time_limit, request.gpus, request.memory
         unknown.extend(["job", "experiment.split.listing_sha256"])
     else:
-        listing = _listing(spec_path.parent, meta.run_id, "scenes.txt")
-        _fill_bindings(job, checkpoint, listing, spec_path.parent, meta.run_id)
+        listing = _listing(folder, stem, "scenes.txt")
+        _fill_bindings(job, checkpoint, listing, folder, stem)
         slurm = cast(dict[str, object], job["slurm"])
         time_limit = cast(str, slurm["time"])
         gpus = cast("str | None", slurm["gres"])
@@ -310,9 +325,169 @@ def export_capsule(request: CapsuleRequest) -> dict[str, object]:
     return capsule
 
 
+@dataclass(frozen=True)
+class ArrayTaskId:
+    """The array's job number and the task's index, as the run recorded them."""
+
+    job_id: str
+    task_id: int
+
+
+def array_task(provenance: Mapping[str, object]) -> ArrayTaskId | None:
+    """The job array task the run says it was; ``None`` for any other run."""
+    recorded = provenance.get("slurm_array")
+    if not isinstance(recorded, dict):
+        return None
+    block = cast(dict[str, object], recorded)
+    job_id, task_id = block.get("job_id"), block.get("task_id")
+    if not isinstance(job_id, str) or not _JOB_ID.fullmatch(job_id) or _count(task_id) is None:
+        raise ReproError(
+            "run.json records a job array (provenance.slurm_array) without its job number and "
+            "task index, so the run cannot be matched to a task. Run the model again with this "
+            "coperceive."
+        )
+    return ArrayTaskId(job_id, cast(int, task_id))
+
+
+def planned_spec_path(store: Path, run_id: str, provenance: Mapping[str, object]) -> Path | None:
+    """Where planning wrote the run's job spec: ``<run_id>.job.json``, or the file of the job
+    array the run was a task of. ``None`` when that cannot be told: ``run.json`` does not say
+    whether a job array made the run (an earlier coperceive wrote it, or no Slurm job did), and
+    one beside the runs has a task of its id, so a ``<run_id>.job.json`` may describe another
+    plan of the cell."""
+    array_id = array_run_id(run_id)
+    if array_task(provenance) is not None:
+        # An id that is no cell's has no array file; the path then names one that is not there.
+        return array_jobs_path(store, array_id or run_id)
+    if "slurm_array" not in provenance and array_id is not None:
+        task_map = store / SLURM_FOLDER / f"{array_stem(array_id)}.tasks.txt"
+        try:
+            if f"\t{run_id}\t" in task_map.read_text(encoding="utf-8"):
+                return None
+        except (OSError, ValueError):
+            pass
+    return store / SLURM_FOLDER / f"{run_id}.job.json"
+
+
+def _planned_job(
+    request: CapsuleRequest, store: Path, run_id: str, provenance: Mapping[str, object]
+) -> tuple[dict[str, object] | None, Path, str]:
+    """The run's ``job`` block (``None``: the capsule only describes the run), with the folder
+    and the first part of the name of the listings beside the job spec."""
+    task = array_task(provenance)
+    given, folder = request.job_spec, store / SLURM_FOLDER
+    describe = request.allow_no_job_spec and given is None
+    path = planned_spec_path(store, run_id, provenance)
+    if path is None:
+        if describe:
+            return None, folder, run_id
+        raise ReproError(
+            f"The run.json of {run_id} does not say whether a job array made the run (an earlier "
+            "coperceive wrote it, or it ran outside Slurm), and a job array planned beside it "
+            "has a task of the same id. So it cannot be told whether the array or a job of its "
+            f"own made the run, and no job spec is taken for it. {_NO_TASK_SPEC}"
+        )
+    if task is not None and given is None:
+        try:
+            job, stem = _array_job(store, run_id, task, provenance)
+        except ReproError:
+            if describe:
+                return None, folder, run_id
+            raise
+        return job, folder, stem
+    if describe and not path.exists():
+        return None, folder, run_id
+    spec = given or path
+    job = _job(spec, run_id, provenance)
+    array = cast("dict[str, object] | None", job.get("array"))
+    planned = None if array is None else (array["job_id"], array["task_index"])
+    if planned != (None if task is None else (task.job_id, task.task_id)):
+        ran = (
+            "by a job of its own"
+            if task is None
+            else f"as task {task.task_id} of job array {task.job_id}"
+        )
+        raise ReproError(
+            f"The job spec at {spec} is not that of the job that made run {run_id}: the run was "
+            f"made {ran}. {_NO_SPEC if task is None else _NO_TASK_SPEC}"
+        )
+    return job, spec.parent, run_id if array is None else array_stem(str(array["run_id"]))
+
+
+def check_submitted_as(store: Path, array_id: str, job_id: str) -> None:
+    """Refuse the files of the array ``array_id`` unless its record says that they were
+    submitted as job array ``job_id``. Only that number ties them to a run: planning the array
+    again replaces them all together, and a grid's cells keep their run ids then, also when
+    the new plan gives the model other options."""
+    record, path = read_array_record(store, array_id), record_path(store, array_id)
+    if record is None:
+        raise ReproError(
+            f"There is no {path}, the record of the job array that the files beside it were "
+            "submitted as: it was deleted or not copied along. So nothing says that they are "
+            f"the files of job array {job_id}, which made the run. If you have a copy of the "
+            "record, put it back."
+        )
+    if record.job_id is None:
+        raise ReproError(
+            f"{path} holds no job number, so nothing says that the files beside it are the ones "
+            f"job array {job_id} ran. If you submitted that script by hand and have not planned "
+            "the array again since, put the number sbatch printed in place of null in the "
+            f'record ("job_id": "{job_id}").'
+        )
+    if record.job_id != job_id:
+        raise ReproError(
+            f"The files of the array {array_id} beside the run are those of job array "
+            f"{record.job_id}, and the run was made by job array {job_id}: the array was "
+            "planned again since."
+        )
+
+
+def submitted_cells(store: Path, array_id: str, job_id: str) -> tuple[ArrayCell, ...]:
+    """The cells of the job array ``job_id`` as it was planned (``check_submitted_as``)."""
+    check_submitted_as(store, array_id, job_id)
+    return read_array_cells(store, array_id)
+
+
+def own_task_job(
+    cells: Sequence[ArrayCell], run_id: str, task: ArrayTaskId, provenance: Mapping[str, object]
+) -> dict[str, object]:
+    """The job spec of the run ``run_id``, which was ``task`` of the array of ``cells``.
+    Another cell at that index, a cell without a job spec and a job spec that plans something
+    else than ``run.json`` records are refused."""
+    cell = cells[task.task_id] if task.task_id < len(cells) else None
+    if cell is None or cell.run_id != run_id:
+        raise ReproError(
+            f"Task {task.task_id} of the array beside the run is not {run_id}: the files "
+            "describe another array."
+        )
+    job = task_job(cell, task.job_id)
+    if job is None:
+        raise ReproError(f"Planning found no job spec for run {run_id} ({cell.note}).")
+    return _matched(job, f"The job spec of task {task.task_id}", run_id, provenance)
+
+
+def _array_job(
+    store: Path, run_id: str, task: ArrayTaskId, provenance: Mapping[str, object]
+) -> tuple[dict[str, object], str]:
+    """The job spec of the array task ``task`` from the files its array was planned with, and
+    the first part of those files' names."""
+    array_id = array_run_id(run_id)
+    if array_id is None:
+        raise ReproError(
+            f"Run {run_id} was a task of job array {task.job_id}, but its id is not a cell's of "
+            "a sweep or a grid, so coperceive did not plan that array and has no job spec for "
+            f"it. {_NO_TASK_SPEC}"
+        )
+    try:
+        cells = submitted_cells(store, array_id, task.job_id)
+        return own_task_job(cells, run_id, task, provenance), array_stem(array_id)
+    except CoperceiveError as error:
+        raise ReproError(f"{error} {_NO_TASK_SPEC}") from None
+
+
 def _job(path: Path, run_id: str, provenance: Mapping[str, object]) -> dict[str, object]:
-    """The job spec at ``path`` as the ``job`` block, after the schema and two checks that
-    tie it to the run: the same model and the same plugin manifest."""
+    """The job spec at ``path`` as the ``job`` block, after the schema and the checks that
+    tie it to the run."""
     if not path.is_file():
         raise ReproError(f"No job spec for run {run_id} at {path}. {_NO_SPEC}")
     if path.stat().st_size > JOB_SPEC_LIMIT:
@@ -325,9 +500,17 @@ def _job(path: Path, run_id: str, provenance: Mapping[str, object]) -> dict[str,
             f"The job spec at {path} cannot be used ({error}). Plan the job again with "
             "coperceive model run --slurm instead of editing the file."
         ) from None
+    return _matched(job, f"The job spec at {path}", run_id, provenance)
+
+
+def _matched(
+    job: dict[str, object], what: str, run_id: str, provenance: Mapping[str, object]
+) -> dict[str, object]:
+    """``job`` when it plans the run's own model and plugin manifest and, for a task of a job
+    array, everything else ``run.json`` records of the plan; refused otherwise."""
     if job["model"] != provenance.get("model"):
         raise ReproError(
-            f"The job spec at {path} plans model {job['model']}, but run {run_id} ran "
+            f"{what} plans model {job['model']}, but run {run_id} ran "
             f"{provenance.get('model')}: it belongs to another plan. Pass --job-spec with the "
             "job spec of this run."
         )
@@ -336,11 +519,59 @@ def _job(path: Path, run_id: str, provenance: Mapping[str, object]) -> dict[str,
     recorded = provenance.get("manifest_sha256")
     if manifest is not None and manifest["sha256"] not in (None, recorded):
         raise ReproError(
-            f"The plugin manifest changed between planning and the run: the job spec at {path} "
-            f"hashed it as {manifest['sha256']}, run.json as {recorded}. A rerun of that job "
-            "would not run what this run ran, so no capsule is written."
+            f"The plugin manifest changed between planning and the run. {what} hashed it as "
+            f"{manifest['sha256']}, run.json as {recorded}. A rerun of that job "
+            "would not run what this run ran, so it is not used."
+        )
+    difference = _recorded_difference(job, provenance) if job.get("array") is not None else None
+    if difference is not None:
+        raise ReproError(
+            f"{what} is not that of run {run_id}: {difference}. It belongs to another plan of "
+            "the array."
         )
     return job
+
+
+def _recorded_difference(job: Mapping[str, object], provenance: Mapping[str, object]) -> str | None:
+    """The first thing ``run.json`` records otherwise than ``job`` plans it: an option given as
+    text, the fault spec, the agents or the scenes. An option only the run has is not seen: it
+    can be a default of the manifest, which a job spec does not repeat."""
+    options = provenance.get("options")
+    ran = cast(dict[str, object], options) if isinstance(options, dict) else {}
+    rows = cast(list[dict[str, object]], job["options"])
+    planned = {OVERRIDES_OPTION: "", **{str(row["name"]): row["value"] for row in rows}}
+    for name, value in planned.items():
+        recorded = ran.get(name, "" if name == OVERRIDES_OPTION else None)
+        if isinstance(value, str) and not _same_option(value, recorded):
+            return f"it plans option {name} as {value!r}, and the run had {recorded!r}"
+    text = job["perturbation"]
+    fault = None if text is None else load_perturbation(str(text)).to_json()
+    if canonical_json(fault) != canonical_json(provenance.get("perturbation")):
+        return f"it plans the fault spec {text}, and the run recorded another one"
+    agents = cast("list[str] | None", job["agents"])
+    wanted = None if agents is None else sorted(set(agents))
+    if "agents" in provenance and provenance["agents"] != wanted:
+        return f"it plans the agents {wanted}, and the run had {provenance['agents']}"
+    scenes, completed = job["scene_ids"], provenance.get("completed_scenes")
+    if isinstance(scenes, list) and isinstance(completed, list):
+        other = set(cast(list[str], completed)) ^ set(cast(list[str], scenes))
+        if provenance.get("status") != "complete":  # it may have stopped before some scenes
+            other -= set(cast(list[str], scenes))
+        if other:
+            return f"scene {min(other)} is in only one of the plan and the run"
+    return None
+
+
+def _same_option(text: str, recorded: object) -> bool:
+    """Whether the option text of a plan is the typed value ``run.json`` records for it."""
+    if isinstance(recorded, bool):
+        return text.strip().lower() in (_TRUE if recorded else _FALSE)
+    if isinstance(recorded, (int, float)):
+        try:
+            return float(text) == recorded
+        except ValueError:
+            return False
+    return text == recorded
 
 
 def _checkpoint(
@@ -383,9 +614,9 @@ def _checkpoint(
     return {"file_name": name, "sha256": digest.sha256, "md5": md5, "size_bytes": digest.size}
 
 
-def _listing(folder: Path, run_id: str, suffix: str) -> str:
+def _listing(folder: Path, stem: str, suffix: str) -> str:
     """The sha256 of the listing of staged files that planning wrote beside the job script."""
-    path = folder / f"{run_id}.{suffix}"
+    path = folder / f"{stem}.{suffix}"
     remedy = (
         "It is written beside the job script together with the job spec; copy the two "
         "together and export again."
@@ -399,7 +630,7 @@ def _fill_bindings(
     checkpoint: Mapping[str, object],
     listing: str,
     folder: Path,
-    run_id: str,
+    stem: str,
 ) -> None:
     """Planning leaves the hash of the large inputs out. The capsule fills it from the run:
     the scenes (and the raw files) by their listing, the staged checkpoint by its bytes."""
@@ -407,8 +638,8 @@ def _fill_bindings(
     named = {str(item["name"]): item for item in bindings}
     if "scenes" in named:
         named["scenes"]["sha256"] = listing
-    if "raw" in named and (folder / f"{run_id}.raw.txt").is_file():
-        named["raw"]["sha256"] = _listing(folder, run_id, "raw.txt")
+    if "raw" in named and (folder / f"{stem}.raw.txt").is_file():
+        named["raw"]["sha256"] = _listing(folder, stem, "raw.txt")
     staged = [
         item
         for item in bindings
@@ -521,6 +752,7 @@ def _run(
         )
     job_id = provenance.get("slurm_job_id")
     job_id = job_id if isinstance(job_id, str) and _JOB_ID.fullmatch(job_id) else None
+    task = array_task(provenance)
     timings = provenance.get("timings")
     timings = cast(dict[str, object], timings) if isinstance(timings, dict) else {}
     completed = provenance.get("completed_scenes")
@@ -533,7 +765,7 @@ def _run(
         "scheduler": {
             "kind": "local" if job_id is None else "slurm",
             "job_id": job_id,
-            "array_task_id": None,
+            "array_task_id": None if task is None else task.task_id,
         },
         "hardware": {"gpu": _fitting(provenance.get("gpu"), "label", unknown, "run.hardware.gpu")},
         "code": {

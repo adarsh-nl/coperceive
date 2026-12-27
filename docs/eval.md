@@ -317,7 +317,7 @@ coperceive repro check capsule.json --predictions /path/scenes/predictions --run
 
 `coperceive bundle export ... --capsule` puts the same capsule, byte for byte, into a result bundle instead of the version 1 card (see [Result bundles](guides/bundles.md)).
 
-A run without a job spec (a run on this machine, a run the desktop app submitted, or one planned before job specs existed) is refused, with what to do. Add `--allow-no-job-spec` to export its capsule anyway: `job` is then `null`, so the capsule describes the run (scores, fingerprints, commits) but cannot make its job again, and `--time-limit`, `--gpus` and `--memory` record what the job asked the scheduler for. A job spec that is there is still used, and its values win. Or export a version 1 card without `--capsule`.
+A run without a job spec (a run on this machine, a run the desktop app submitted, one planned before job specs existed, or a task of a job array whose files [cannot be shown to be the ones that ran](spec/repro-card.md)) is refused, with what to do. Add `--allow-no-job-spec` to export its capsule anyway: `job` is then `null`, so the capsule describes the run (scores, fingerprints, commits) but cannot make its job again, and `--time-limit`, `--gpus` and `--memory` record what the job asked the scheduler for. A job spec that is there is still used, and its values win. Or export a version 1 card without `--capsule`.
 
 ```bash
 coperceive repro export plan-1790000000-aabbccddeeff --capsule --allow-no-job-spec \
@@ -344,8 +344,8 @@ coperceive repro export det-v1 --capsule --root /path/scenes \
 
 The command depends on the run, as the exporter's rules do, and the fold shows the one that works for the run on screen, with its run id:
 
-- **A model run with its job spec** (`coperceive model run --slurm` wrote it under the predictions root's `.slurm` folder): the command above.
-- **A model run without a job spec** (it ran on this computer, or it was submitted from the desktop app): add `--allow-no-job-spec`. The capsule then describes the run but holds no job. If the job spec lies elsewhere, pass `--job-spec FILE` instead.
+- **A model run with its job spec** (`coperceive model run --slurm` wrote it under the predictions root's `.slurm` folder; for a cell of a sweep or a grid submitted as a job array, the array's own file there holds it): the command above.
+- **A model run without a job spec** (it ran on this computer, it was submitted from the desktop app, or it was a task of a job array that kept no job specs, was planned again since, or has no job number in its record): add `--allow-no-job-spec`. The capsule then describes the run but holds no job. If the job spec lies elsewhere, pass `--job-spec FILE` instead.
 - **A run not made by `coperceive model run`** (its `run.json` has no provenance, for example imported predictions): it cannot have a capsule, and `--capsule` is refused. Leave `--capsule` out to write its version 1 repro card to the same file; the fold shows that card.
 
 For the run of an opened [result bundle](guides/bundles.md) it reads the bundle's `repro/card.json`. The file is checked as `repro check FILE` checks it, without `--predictions`: a link, a file over 4 MiB, a repro card of a version other than 1 and 2, a file that fails the check, and the capsule or version 1 card of another run are refused with the reason. The scores shown are the file's own; the viewer does not compare them with the run's current scores, so after you score a run again, run `coperceive repro check FILE --predictions PREDICTIONS --run-id RUN` to compare them, or export the capsule again. See [Capsule](viewer.md#capsule) in the viewer's page.

@@ -36,7 +36,7 @@ CAPSULES = "capsules"
 #: A leaderboard capsule holds no per-scene list, so it stays small; a larger file is refused.
 CAPSULE_LIMIT = 1024 * 1024
 #: What the leaderboard form clears: the dotted field and the value it gets there. The first
-#: seven name a site, the next three name scenes. The last two are free-form and may name
+#: eight name a site, the next three name scenes. The last two are free-form and may name
 #: either: the pipeline's arguments (their values hold the same root-relative paths as
 #: ``paths``) and the plugin's own report (its metrics file, copied whole).
 CLEARED: tuple[tuple[str, object], ...] = (
@@ -47,6 +47,7 @@ CLEARED: tuple[tuple[str, object], ...] = (
     ("environment.modules", []),
     ("paths", []),
     ("run.scheduler.job_id", None),
+    ("run.scheduler.array_task_id", None),
     ("split.scene_ids", None),
     ("experiment.split.scene_ids", None),
     ("run.outputs.boxes", None),

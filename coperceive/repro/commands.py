@@ -70,8 +70,9 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     export.add_argument(
         "--job-spec",
         default=None,
-        help="With --capsule: the job spec, when it is not PREDICTIONS/.slurm/RUN_ID.job.json. "
-        "The scenes listing is read from beside it.",
+        help="With --capsule: the job spec, when it is not PREDICTIONS/.slurm/RUN_ID.job.json "
+        "(for a task of a job array, that array's own file there). The scenes listing is read "
+        "from beside it.",
     )
     export.add_argument(
         "--checkpoint",
@@ -86,8 +87,10 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help="With --capsule: when the run has no job spec beside its job script (a run the "
         "desktop app submitted, or one planned before job specs existed), write the capsule "
         "with job set to null instead of refusing. Such a capsule describes the run and cannot "
-        "be run again. --time-limit, --gpus and --memory then record the scheduler request; a "
-        "job spec that is there is still used and its request wins.",
+        "be run again. The same holds for a task of a job array whose files cannot be shown to "
+        "be the ones that ran: the array kept no job specs, was planned again since, or its "
+        "record is gone or holds no job number. --time-limit, --gpus and --memory then record "
+        "the scheduler request; a job spec that is there is still used and its request wins.",
     )
     export.set_defaults(func=_guard(_export))
 
@@ -124,8 +127,9 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         "file, the evaluation preset and config, the coperceive commit), and render the job "
         "as coperceive model run --slurm does, with the time limit and its estimate taken from "
         "the capsule. The same bindings and the same run id give the same script, byte for "
-        "byte. It is for running a model's job again on the cluster; coperceive export rerun "
-        "is something else: it writes a file for the Rerun viewer.",
+        "byte. The capsule of a run that was one task of a job array gives a single job that "
+        "runs that one cell. It is for running a model's job again on the cluster; coperceive "
+        "export rerun is something else: it writes a file for the Rerun viewer.",
     )
     rerun.add_argument("capsule", help="Path to a capsule (repro card version 2) with a job.")
     rerun.add_argument(

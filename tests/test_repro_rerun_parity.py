@@ -135,6 +135,8 @@ def _capsule_of(job: dict[str, Any], folder: Path, checkpoint: str | None) -> di
             card["experiment"]["config"]["overrides"] = json.loads(row["value"])
     card["job"] = job
     card["run"]["run_id"] = run_id
+    if "array" in job:  # the run was one task of a job array
+        card["run"]["scheduler"]["array_task_id"] = job["array"]["task_index"]
     card["experiment"]["id"] = experiment_id(card["experiment"])
     card["id"] = card_id(card)
     assert check_card(card) == []
