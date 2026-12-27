@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from coperceive.comparison_figure import ComparisonFigureError, RunPair, RunPanel
+from coperceive.comparison_figure import RunPair, RunPanel
 from coperceive.model import (
     SCHEMA_VERSION,
     Agent,
@@ -39,7 +39,7 @@ from coperceive.pair_layout import (
     place_labels,
     rect_of,
 )
-from coperceive.plot import PlotError, render_bev_pair
+from coperceive.plot import render_bev_pair
 from coperceive.se3 import SE3
 from matplotlib.figure import Figure
 from matplotlib.patches import Polygon
@@ -81,7 +81,6 @@ ROAD = (
     (-5.0, -80.0, 90.0, "ignored", "ignored"),
     (62.0, -9.0, 0.0, "ignored", "ignored"),
 )
-LETTERS = {"tp": "T", "fp": "F", "miss": "M", "ignored": "I"}
 
 
 def _cloud(agent_id: str, seed: int, count: int = 22_000) -> PointCloud:
@@ -270,19 +269,12 @@ def measure(figure: Any, path: Path, dark_ink: bool) -> list[tuple[str, float, f
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
 @pytest.mark.parametrize("colours", ["agent", "type"])
-@pytest.mark.parametrize("radius_m", [None, 40.0])
 def test_every_outline_and_letter_stands_out_from_a_dense_sweep(
-    scene: Scene,
-    tmp_path: Path,
-    drawn: list[Any],
-    theme: str,
-    colours: str,
-    radius_m: float | None,
+    scene: Scene, tmp_path: Path, drawn: list[Any], theme: str, colours: str
 ) -> None:
-    dest = tmp_path / f"road-{theme}-{colours}-{radius_m or 'all'}.png"
-    options: Any = {} if radius_m is None else {"radius_m": radius_m}
-    result = render_bev_pair(scene, dest, road_pair(), theme=theme, agent_colors=colours, **options)
-    assert result.points > (40_000 if radius_m is None else 20_000)
+    dest = tmp_path / f"road-{theme}-{colours}.png"
+    result = render_bev_pair(scene, dest, road_pair(), theme=theme, agent_colors=colours)
+    assert result.points > 40_000
     measured = measure(drawn[0], dest, dark_ink=theme == "light")
     assert len(measured) == sum(result.boxes)
     assert {letter for letter, _share, _contrast in measured} >= {"T", "F", "M"}
@@ -309,13 +301,10 @@ def test_a_car_is_large_enough_to_see_on_a_long_road(
     assert CAR[0] * 72.0 * inches / (east - west) >= 13.0
 
 
-@pytest.mark.parametrize("radius_m", [None, 40.0])
 def test_no_letter_or_name_covers_another_a_marker_or_leaves_its_panel(
-    scene: Scene, tmp_path: Path, drawn: list[Any], radius_m: float | None
+    scene: Scene, tmp_path: Path, drawn: list[Any]
 ) -> None:
-    render_bev_pair(
-        scene, tmp_path / "road.png", road_pair(), agent_colors="agent", radius_m=radius_m
-    )
+    render_bev_pair(scene, tmp_path / "road.png", road_pair(), agent_colors="agent")
     (figure,) = drawn
     renderer = figure.canvas.get_renderer()
     for panel in figure.axes[:2]:
@@ -329,10 +318,6 @@ def test_no_letter_or_name_covers_another_a_marker_or_leaves_its_panel(
                 assert not box.overlaps(second), (text, other)
             for name in names:
                 assert not box.contains(*panel.transData.transform(name.xy)), (text, "marker")
-
-
-def _counts(rows: Sequence[Any]) -> Counter[str]:
-    return Counter(str(row["status"]) for row in rows)
 
 
 def _titles(figure: Any) -> list[list[str]]:
@@ -356,75 +341,34 @@ def test_ignored_boxes_do_not_shrink_the_view_and_the_ones_outside_are_counted(
             assert west <= ring[:, 0].min() and ring[:, 0].max() <= east
             assert south <= ring[:, 1].min() and ring[:, 1].max() <= north
     for title in _titles(drawn[0]):
-        assert title[-1] == "not drawn, outside this view: 2 I"
+        assert title[-1] == "not drawn, outside this view: 2 ignored"
 
 
-@pytest.mark.parametrize("radius_m", [12.5, 40.0, 95.0, 500.0])
-def test_a_radius_draws_the_boxes_within_it_and_counts_every_other_one(
-    scene: Scene, tmp_path: Path, drawn: list[Any], radius_m: float
-) -> None:
-    pair = road_pair()
-    result = render_bev_pair(scene, tmp_path / "near.svg", pair, radius_m=radius_m)
-    for side, panel in enumerate(pair.panels):
-        # By hand: the distance of a box is that of its centre from the ego.
-        distances = [math.dist(box[:2], POSITIONS["ego"]) for box in ROAD if box[3 + side] != "-"]
-        beyond = [row for row, away in zip(panel.rows, distances, strict=True) if away > radius_m]
-        assert dict(result.outside[side]) == dict(_counts(beyond))
-        assert result.boxes[side] + len(beyond) == len(panel.rows)
-        axes = drawn[0].axes[side]
-        letters = Counter(text.get_text() for text in parts(axes)[1])
-        left_out = {LETTERS[status]: count for status, count in result.outside[side].items()}
-        everything = Counter(LETTERS[str(row["status"])] for row in panel.rows)
-        assert letters + Counter(left_out) == everything, "drawn or counted, never neither"
-        said = _titles(drawn[0])[side][-1]
-        if beyond:
-            listed = ", ".join(f"{left_out[key]} {key}" for key in "TFMI" if key in left_out)
-            assert said == f"not drawn, farther than {radius_m:g} m: {listed}"
-        else:
-            assert said == f"no box is farther than {radius_m:g} m"
-    assert drawn[0].axes[0].get_xlim() == drawn[0].axes[1].get_xlim()
-    assert drawn[0].axes[0].get_ylim() == drawn[0].axes[1].get_ylim()
+def _legend(figure: Any) -> list[str]:
+    (legend,) = figure.legends
+    return [text.get_text() for text in legend.get_texts()]
 
 
-def test_a_radius_names_the_agents_beyond_it_and_enlarges_the_boxes(
+def test_the_legend_names_ignored_boxes_only_when_one_is_drawn(
     scene: Scene, tmp_path: Path, drawn: list[Any]
 ) -> None:
-    pair = road_pair()
-    whole = render_bev_pair(scene, tmp_path / "all.svg", pair)
-    near = render_bev_pair(scene, tmp_path / "near.svg", pair, radius_m=30.0)
-    west, east = near.extent_m[:2]
-    assert east - west < 0.5 * (whole.extent_m[1] - whole.extent_m[0])
-    assert near.points < whole.points
-    title = drawn[1].texts[0].get_text().splitlines()
-    assert title[1] == "within 30 m of ego; farther away: helper"
-    for axes in drawn[1].axes[:2]:
-        for points in axes.collections[0].get_offsets():
-            assert math.dist(points, POSITIONS["ego"]) <= 30.0
-
-    # An agent whose marker shows another name than its id is named by both.
-    shown = {"ego": "Vehicle 1", "helper": "Vehicle 2", "mast": None}
-    agents = tuple(replace(agent, display_name=shown[agent.agent_id]) for agent in scene.agents)
-    renamed = replace(scene, agents=agents)
-    render_bev_pair(renamed, tmp_path / "named.svg", pair, radius_m=30.0)
-    title = drawn[2].texts[0].get_text().splitlines()
-    assert title[1] == "within 30 m of Vehicle 1 (ego); farther away: Vehicle 2"
-
-
-@pytest.mark.parametrize("radius_m", [0.0, -5.0, math.nan, math.inf])
-def test_a_radius_that_is_no_distance_is_refused(
-    scene: Scene, tmp_path: Path, radius_m: float
-) -> None:
-    with pytest.raises(ComparisonFigureError, match="number of metres above 0"):
-        render_bev_pair(scene, tmp_path / "none.svg", road_pair(), radius_m=radius_m)
-    assert not (tmp_path / "none.svg").exists()
-
-
-def test_a_radius_around_an_agent_without_a_position_is_refused(
-    scene: Scene, tmp_path: Path
-) -> None:
-    pair = replace(road_pair(), agent_id="nobody")
-    with pytest.raises(PlotError, match="'nobody' has no position at this sample"):
-        render_bev_pair(scene, tmp_path / "none.svg", pair, radius_m=20.0)
+    entry = "I: ignored ground truth"
+    near = [box for box in ROAD if box[3] != "ignored" or box[0] == 62.0]
+    away = [box for box in ROAD if box[3] != "ignored" or box[0] != 62.0]
+    results = [
+        render_bev_pair(scene, tmp_path / f"{index}.svg", road_pair(boxes))
+        for index, boxes in enumerate((near, away))
+    ]
+    # Both runs have ignored boxes in both figures; in the second one all are outside.
+    assert [dict(side) for side in results[0].outside] == [{}, {}]
+    assert [dict(side) for side in results[1].outside] == [{"ignored": 2}, {"ignored": 2}]
+    judged = ["T: true positive", "F: false positive", "M: miss"]
+    assert _legend(drawn[0])[-4:] == [*judged, entry]
+    assert _legend(drawn[1])[-3:] == judged
+    assert entry not in _legend(drawn[1])
+    for figure, count in zip(drawn, (1, 0), strict=True):
+        for panel in figure.axes[:2]:
+            assert [text.get_text() for text in parts(panel)[1]].count("I") == count
 
 
 def test_only_ignored_boxes_are_still_all_drawn(scene: Scene, tmp_path: Path) -> None:

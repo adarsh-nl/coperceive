@@ -75,7 +75,7 @@ coperceive export paper --out paper.zip --predictions PREDICTIONS --scenes SCENE
   --frames '[{"scene_id": "SCENE_ID", "time_us": TIME_US}]'
 ```
 
-`--against` names a second run. For each frame the zip also holds the two bird's-eye panels of [Two runs side by side](../viewer.md#two-runs-side-by-side) (run A is `--run`, run B is `--against`), and for each scene of those frames the bars of both runs per distance and occlusion bin. They are separate files, so a paper can place them apart. `--agent` and `--source` choose the output they show, and `--radius-m` limits the panels to that many metres around the output's agent.
+`--against` names a second run. For each frame the zip also holds the two bird's-eye panels of [Two runs side by side](../viewer.md#two-runs-side-by-side) (run A is `--run`, run B is `--against`), and for each scene of those frames the bars of both runs per distance and occlusion bin. They are separate files, so a paper can place them apart. `--agent` and `--source` choose the output they show.
 
 - The option needs `--run`, `--predictions`, `--qualitative` and at least one frame (`--frames` or bookmarks). It says which one is missing.
 - Two runs that cannot be compared stop the export with the sentence of `coperceive eval compare`, and no zip is written: a zip without the figure would look complete.
@@ -83,4 +83,4 @@ coperceive export paper --out paper.zip --predictions PREDICTIONS --scenes SCENE
 - The two-run files are added to the zip; every table and figure of run A is the same with and without them. In `manifest.json`, `run_ids` lists both runs and `inputs` has `box_comparison`. `notes` also holds the lines of the box comparison: a run that stopped early, another config or evaluation preset. Read the bars with them.
 - The bars use no colour: run A is filled and run B hatched.
 
-In the app, the Paper panel's **Run A beside run B** box does the same for the frame shown. It appears with **Qualitative frames** and needs a run under **Run** and one under **Compare** in the Predictions block; the output is the one shown there. **Radius around the agent (m)** is `--radius-m`; left empty, the panels show every box the evaluations judged, as the command does. `POST /api/scenes/{id}/export/paper` takes `against`, `agent_id`, `source` and `radius_m`.
+In the app, the Paper panel's **Run A beside run B** box does the same for the frame shown. It appears with **Qualitative frames** and needs a run under **Run** and one under **Compare** in the Predictions block; the output is the one shown there. `POST /api/scenes/{id}/export/paper` takes `against`, `agent_id` and `source`.

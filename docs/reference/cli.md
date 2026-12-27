@@ -2199,8 +2199,7 @@ options:
 ```text
 usage: coperceive export bev [-h] --out OUT [--time-us TIME_US] [--maps MAPS] [--format {png,svg}]
        [--theme {dark,light}] [--color {agent,class}] [--colour-by {type,agent}] [--run RUN]
-       [--predictions PREDICTIONS] [--against RUN] [--agent AGENT] [--source SOURCE] [--radius-m M]
-       scene
+       [--predictions PREDICTIONS] [--against RUN] [--agent AGENT] [--source SOURCE] scene
 
 positional arguments:
   scene                 One schema 1 scene directory.
@@ -2234,9 +2233,6 @@ options:
                         single one, else the first).
   --source SOURCE  With --against: the source (single or fused) of the output a two-run
                         figure shows.
-  --radius-m M  With --against: draw only what lies within M metres of the output's agent,
-                        a box by its centre, and count the boxes farther away. Default: every box
-                        the evaluations judged; ignored boxes outside that view are counted.
 ```
 
 ## `coperceive export overlay`
@@ -2277,8 +2273,7 @@ usage: coperceive export paper [-h] --out OUT [--run RUN] [--predictions PREDICT
        REPRO_CARD] [--bookmarks BOOKMARKS] [--frames FRAMES] [--decimals DECIMALS] [--bold-best |
        --no-bold-best] [--include-counts | --no-include-counts] [--metric
        {precision,recall,ap,recovered,lost_by_fusion}] [--qualitative] [--allow-dataset
-       ALLOW_DATASET] [--against RUN] [--agent AGENT] [--source SOURCE] [--radius-m M] [--colour-by
-       {type,agent}]
+       ALLOW_DATASET] [--against RUN] [--agent AGENT] [--source SOURCE] [--colour-by {type,agent}]
 
 options:
   -h, --help  show this help message and exit
@@ -2316,9 +2311,6 @@ options:
                         single one, else the first).
   --source SOURCE  With --against: the source (single or fused) of the output a two-run
                         figure shows.
-  --radius-m M  With --against: draw only what lies within M metres of the output's agent,
-                        a box by its centre, and count the boxes farther away. Default: every box
-                        the evaluations judged; ignored boxes outside that view are counted.
   --colour-by {type,agent}
                         How each agent is coloured: type (the default) gives every agent the
                         colour of its type; agent gives each agent its own colour, the same as in

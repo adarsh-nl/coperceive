@@ -18,7 +18,6 @@ that reads in a greyscale print.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -244,27 +243,11 @@ def _panel(
     return RunPanel(run_id, tuple(drawn), summary)
 
 
-def check_radius(radius_m: float) -> None:
-    """Refuse a radius that is not a distance."""
-    if not (math.isfinite(radius_m) and radius_m > 0.0):
-        raise ComparisonFigureError(
-            f"the radius of a two-run figure is {radius_m:g}; give a number of metres above 0"
-        )
-
-
-def outside_text(outside: Mapping[str, int], radius_m: float | None) -> str:
-    """The line over a panel for the boxes it leaves out, in the letters of the legend.
-
-    With a radius the line is always there, so a panel never looks complete by silence."""
-    counted = [
-        f"{outside[status]} {letter}"
-        for status, (letter, _words) in STATUS_LETTERS.items()
-        if outside.get(status)
-    ]
-    where = "outside this view" if radius_m is None else f"farther than {radius_m:g} m"
-    if counted:
-        return f"not drawn, {where}: {', '.join(counted)}"
-    return "" if radius_m is None else f"no box is {where}"
+def outside_text(outside: Mapping[str, int]) -> str:
+    """The line over a panel for the boxes it leaves out, by status in words (the legend
+    explains only the letters that are drawn); empty when it leaves out none."""
+    counted = [f"{outside[status]} {status}" for status in STATUS_LETTERS if outside.get(status)]
+    return f"not drawn, outside this view: {', '.join(counted)}" if counted else ""
 
 
 def _count(number: int, one: str, many: str | None = None) -> str:

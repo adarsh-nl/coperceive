@@ -20,8 +20,6 @@ export type PaperOptions = {
   agentColours: AgentColourMode;
   /** Also draw run A beside run B for the qualitative frame, when a run B is compared. */
   bothRuns: boolean;
-  /** Metres around the output's agent the two-run panels show; null shows every judged box. */
-  bothRunsRadiusM: number | null;
 };
 
 /** The compared run (run B) and the output the viewer shows, for the two-run figures. */
@@ -48,8 +46,6 @@ export type PaperRequest = {
   against?: string;
   agent_id?: string;
   source?: string;
-  /** Set only with two-run figures of a limited radius. */
-  radius_m?: number;
 };
 
 export function defaultPaperOptions(): PaperOptions {
@@ -63,14 +59,7 @@ export function defaultPaperOptions(): PaperOptions {
     allowCarla: false,
     agentColours: VIEWER_AGENT_COLOURS,
     bothRuns: false,
-    bothRunsRadiusM: null,
   };
-}
-
-/** The radius typed in the panel: a number above 0, or null for an empty field. */
-export function radiusFrom(text: string, before: number | null): number | null {
-  const value = Number(text);
-  return text.trim() === "" ? null : Number.isFinite(value) && value > 0 ? value : before;
 }
 
 export function clampDecimals(value: number): number {
@@ -120,12 +109,7 @@ export function paperRequestBody(
     frames: options.qualitative && frame ? [frame] : [],
     agent_colors: options.agentColours,
     ...(options.qualitative && options.bothRuns && runId && frame && comparison
-      ? {
-          against: comparison.against,
-          agent_id: comparison.agentId,
-          source: comparison.source,
-          ...(options.bothRunsRadiusM === null ? {} : { radius_m: options.bothRunsRadiusM }),
-        }
+      ? { against: comparison.against, agent_id: comparison.agentId, source: comparison.source }
       : {}),
   };
 }
@@ -138,9 +122,7 @@ export function bothRunsNote(runA: string, comparison: PaperComparison | null): 
   return (
     `Run A beside run B adds the AP of ${runA} and ${comparison.against} per range and occlusion bin, ` +
     `for the output ${comparison.agentId} ${comparison.source}. The figure of both at this sample follows ` +
-    "the rule for the qualitative frames: it is added for fixtures, for Griffin and CARLA once allowed here, and for no other dataset. " +
-    "A radius limits it to that many metres around the output's agent and counts the boxes farther away; " +
-    "without one it shows every box the evaluations judged."
+    "the rule for the qualitative frames: it is added for fixtures, for Griffin and CARLA once allowed here, and for no other dataset."
   );
 }
 

@@ -4755,9 +4755,6 @@ def test_the_paper_export_offers_run_a_beside_run_b_once_a_run_is_compared(
     box.focus()
     page.keyboard.press("Space")
     assert box.is_checked()
-    radius = page.get_by_role("spinbutton", name="Radius around the agent (m)")
-    assert radius.input_value() == ""
-    radius.fill("25")
     with page.expect_request(
         lambda request: request.method == "POST" and request.url.endswith("/export/paper")
     ) as sent:
@@ -4766,7 +4763,6 @@ def test_the_paper_export_offers_run_a_beside_run_b_once_a_run_is_compared(
     assert response is not None and response.ok
     asked = cast(dict[str, object], sent.value.post_data_json)
     assert (asked["against"], asked["agent_id"], asked["source"]) == (other, "ego", "fused")
-    assert asked["radius_m"] == 25
     path = cast(dict[str, str], response.json())["path"]
     with zipfile.ZipFile(contribution_viewer.scenes / path) as archive:
         names = set(archive.namelist())

@@ -6,7 +6,6 @@ import {
   defaultPaperOptions,
   paperRequestBody,
   paperSavedNote,
-  radiusFrom,
   toggleMetric,
 } from "./paperExport.ts";
 
@@ -80,23 +79,7 @@ test("run A beside run B is sent only for a qualitative frame of two evaluated r
   ];
   for (const item of without) {
     // The request of one run is the one sent before two-run figures existed.
-    assert.deepEqual(Object.keys(item).filter((key) => ["against", "agent_id", "source", "radius_m"].includes(key)), []);
-  }
-});
-
-test("a radius is sent with the two-run figures only, and an empty field sends none", () => {
-  const frame = { scene_id: "synth_001", time_us: 0 };
-  const comparison = { against: "det-b", agentId: "vehicle", source: "fused" };
-  const options = { ...defaultPaperOptions(), qualitative: true, bothRuns: true };
-  assert.equal(options.bothRunsRadiusM, null);
-  assert.equal("radius_m" in paperRequestBody(options, "det-a", frame, comparison), false);
-  const near = { ...options, bothRunsRadiusM: 40 };
-  assert.equal(paperRequestBody(near, "det-a", frame, comparison).radius_m, 40);
-  assert.equal("radius_m" in paperRequestBody({ ...near, bothRuns: false }, "det-a", frame, comparison), false);
-  assert.equal(radiusFrom("52.5", null), 52.5);
-  assert.equal(radiusFrom("", 40), null);
-  for (const bad of ["0", "-3", "abc"]) {
-    assert.equal(radiusFrom(bad, 40), 40);
+    assert.deepEqual(Object.keys(item).filter((key) => ["against", "agent_id", "source"].includes(key)), []);
   }
 });
 
@@ -106,8 +89,7 @@ test("the two-run note names both runs, the output and the dataset rule, or says
   assert.match(note, /adds the AP of det-a and det-b .* output vehicle fused\./);
   // The bars are always added; the figure is not promised for a dataset whose frames are refused.
   assert.match(note, /figure of both at this sample follows the rule for the qualitative frames/);
-  assert.match(note, /for Griffin and CARLA once allowed here, and for no other dataset\. /);
-  assert.match(note, /counts the boxes farther away; without one it shows every box the evaluations judged\.$/);
+  assert.match(note, /for Griffin and CARLA once allowed here, and for no other dataset\.$/);
   assert.match(bothRunsNote("det-a", null), /choose Run and Compare in the Predictions block/);
   assert.match(bothRunsNote("", comparison), /needs two evaluated runs/);
 });

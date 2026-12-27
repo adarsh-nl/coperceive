@@ -507,11 +507,9 @@ class PaperExportRequest(BaseModel):
     agent_colors: str = "type"
     # A second run to draw beside ``run_id`` in the qualitative frames, and the output
     # (agent and source) of those figures; without one, the output the viewer opens on.
-    # ``radius_m`` keeps their panels to that many metres around the output's agent.
     against: str | None = None
     agent_id: str | None = None
     source: str | None = None
-    radius_m: float | None = None
 
 
 class ViewSequenceRequest(BaseModel):
@@ -1537,7 +1535,6 @@ def create_app(
                     against=body.against,
                     output_agent=body.agent_id,
                     output_source=body.source,
-                    radius_m=body.radius_m,
                 ),
             )
         except PaperExportError as exc:

@@ -155,15 +155,6 @@ def _add_against(parser: argparse.ArgumentParser, what: str) -> None:
         default=None,
         help="With --against: the source (single or fused) of the output a two-run figure shows.",
     )
-    parser.add_argument(
-        "--radius-m",
-        type=float,
-        default=None,
-        metavar="M",
-        help="With --against: draw only what lies within M metres of the output's agent, a box "
-        "by its centre, and count the boxes farther away. Default: every box the evaluations "
-        "judged; ignored boxes outside that view are counted.",
-    )
 
 
 def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
@@ -1120,9 +1111,9 @@ def _export_bev(args: argparse.Namespace) -> None:
     predictions: tuple[PredictionDraw, ...] = ()
     run_id = args.run
     against = args.against
-    if against is None and (args.agent, args.source, args.radius_m) != (None, None, None):
+    if against is None and (args.agent, args.source) != (None, None):
         print(
-            "--agent, --source and --radius-m belong to a two-run figure; add --against RUN "
+            "--agent and --source choose the output of a two-run figure; add --against RUN "
             "or leave them out",
             file=sys.stderr,
         )
@@ -1217,7 +1208,6 @@ def _export_bev_pair(
             format=args.format if isinstance(args.format, str) else None,
             theme=args.theme,
             agent_colors=args.agent_colors,
-            radius_m=args.radius_m,
         )
     except (PlotError, CoperceiveError, ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
@@ -1289,7 +1279,6 @@ def _export_paper(args: argparse.Namespace) -> None:
             against=args.against,
             output_agent=args.agent,
             output_source=args.source,
-            radius_m=args.radius_m,
         )
         manifest = export_paper(Path(args.out), options, paper_inputs)
     except PaperExportError as exc:
