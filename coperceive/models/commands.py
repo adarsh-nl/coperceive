@@ -1027,6 +1027,8 @@ def _run(args: argparse.Namespace) -> None:
             )
     if report.features is not None:
         print(report.features)
+    if report.transmitted is not None:
+        print(report.transmitted)
     if report.completed == () and report.skipped and not options.force:
         print(
             f"run {args.run_id!r} already has every selected scene; use --force to redo it",

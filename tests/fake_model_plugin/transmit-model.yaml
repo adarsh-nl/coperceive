@@ -1,0 +1,30 @@
+# The transmitted-feature fixture: the worker of feature-model.yaml with the OpenCOOD plugin's
+# transmit_bits option, over the same torch-free stand-in model. Tests only.
+spec_version: 1
+name: fake
+version: "0.0.1"
+licence:
+  notice: "fixture, no licence"
+environment:
+  current: true
+models:
+  capturing:
+    description: one car ahead of the first agent, and transmitted sizes when asked (tests only)
+    inputs:
+      modalities: [camera]
+      frames: single
+    outputs:
+      categories: [car]
+      score_note: constant 0.9
+      sources:
+        single: fake-features
+    resources:
+      gpu: false
+      cpus: 1
+      memory_gb: 1
+      seconds_per_sample: 0.01
+    options:
+      misbehave: {type: str, default: "", description: a fault to inject (tests only)}
+      transmit_bits: {type: int, default: 0, choices: [0, 32, 16, 8, 4, 2]}
+commands:
+  batch: ["{python}", "{plugin_dir}/feature_worker.py", "--model", "{model}"]

@@ -8,8 +8,9 @@ and the guide [What agents send](../guides/what-agents-send.md).
 
 The item asks for what each agent of a cooperative scene sends per frame (boxes, features,
 raw points) with its measured size, and for accuracy against bandwidth across runs. Feature
-maps of intermediate fusion are measured by a later item (A10) that does not exist yet. This
-part covers what every prepared scene and run already holds: raw points and boxes.
+maps of intermediate fusion are measured by another item (A10, [communication
+budget](v02-a10-communication-budget.md)); part b7b below reads its sizes. This part
+covers what every prepared scene and run already holds: raw points and boxes.
 
 ## What exists
 
