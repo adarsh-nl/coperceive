@@ -94,7 +94,7 @@ function Recording({ live, onSaved, onOpen }: Pick<Props, "live" | "onSaved" | "
             </button>
             {discarding ? (
               <>
-                <button type="button" disabled={busy} onClick={() => void run("discard")}>
+                <button type="button" className="ghost" disabled={busy} onClick={() => void run("discard")}>
                   Discard it for good
                 </button>
                 <button type="button" className="ghost" onClick={() => setDiscarding(false)}>
@@ -108,7 +108,7 @@ function Recording({ live, onSaved, onOpen }: Pick<Props, "live" | "onSaved" | "
             )}
           </>
         ) : (
-          <button type="button" disabled={busy || now.state === "writing" || live.steps?.ended} onClick={() => void run("start", name)}>
+          <button type="button" className="ghost" disabled={busy || now.state === "writing" || live.steps?.ended} onClick={() => void run("start", name)}>
             Record
           </button>
         )}
@@ -150,12 +150,12 @@ export default function LivePanel({ live, frame, name, following, onNewest, onSa
       <p role="status">{state}</p>
       <div className="live-actions">
         {following || !steps?.latest_step ? null : (
-          <button type="button" onClick={onNewest}>
+          <button type="button" className="ghost" onClick={onNewest}>
             Go to the newest step
           </button>
         )}
         {lost ? (
-          <button type="button" onClick={live.retry}>
+          <button type="button" className="ghost" onClick={live.retry}>
             Try again
           </button>
         ) : null}
