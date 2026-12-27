@@ -25,7 +25,7 @@ The Pages build runs `npm ci` and `npm run build` before Python is set up and ne
 | Part | Content |
 |---|---|
 | b12a | The validator and the board document (`coperceive/repro/leaderboard.py`, `coperceive repro leaderboard prepare|check|build`), the static page in the site build, the guide, this note. The board shipped empty (section 7). |
-| b12b | The label of the project's own runs (section 6), the choice of runs on the Griffin dataset and the licence record it rests on (section 7), the page's text for both states of the board. No value reported in a paper (section 6). |
+| b12b | The label of the project's own runs (section 6), the choice of runs on the Griffin dataset and the licence record it rests on (section 7), the page's text for both states of the board, and the first three entries. No value reported in a paper (section 6). |
 
 ## 4. What a submission is, and where it lives
 
