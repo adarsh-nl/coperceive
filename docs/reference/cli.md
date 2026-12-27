@@ -885,7 +885,9 @@ options:
   --out OUT  Predictions root.
   --run-id RUN_ID
   --model MODEL
-  --agents AGENTS  Comma-separated agent ids.
+  --agents AGENTS  Comma-separated agent ids; default: every agent of a type the model takes.
+                        Recorded in run.json: a run id whose scenes were written with other agents
+                        is refused without --force, and with --slurm always.
   --source SOURCE
   --scene-ids SCENE_IDS
                         Comma-separated scene ids.
@@ -919,7 +921,9 @@ options:
   --no-cache
   --hash-inputs
   --work WORK
-  --force
+  --force  Write the selected scenes again. A scene comes from the run's cache when
+                        it was computed with the same checkpoint, manifest, options, agents,
+                        faults and repair; add --no-cache to run the model for every scene.
   --perturb PERTURB  Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7,
                         or one JSON object (needed for per-agent faults; see the Perturbations
                         page of the docs). Refused for a model whose manifest says that it reads

@@ -403,3 +403,40 @@ def test_a_wrong_made_from_is_a_damaged_record(root: Path, value: object) -> Non
     _record_path(root).write_text(json.dumps(record), encoding="utf-8")
     with pytest.raises(SlurmError, match="is not a coperceive-sweep-array version 1 record"):
         read_array_record(root / "out", "job")
+
+
+def test_a_cell_of_the_array_that_was_written_again_with_other_agents_is_not_scored(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The two rules together. The array's record holds the run ids, which are made from
+    ``--agents``; what a cell's run.json says about its agents still counts. A complete cell is
+    not run here, so the record has nothing against it, and the cell itself is refused."""
+    run_ids = _emit(root)
+    assert _score(root) == 0
+    text = (root / "out" / ".slurm" / "job.array.tasks.txt").read_text(encoding="utf-8")
+    task = read_array_task_map(text)[0]
+    argv = ["model", "run", "--manifest", str(_manifest(root)), "--run-id", task.run_id]
+    argv += ["--scenes", str(root / "scenes"), "--out", str(root / "out"), "--force"]
+    main([*argv, "--agents", "vehicle", *task.argv])
+
+    before = _files(root)
+    capsys.readouterr()
+    assert _score(root) == 1
+    captured = capsys.readouterr()
+    assert f'run {task.run_id!r} was written with --agents ["vehicle"]' in captured.err
+    assert "this run is asked without --agents" in captured.err
+    assert "the model runs" not in captured.err  # it is no missing cell: nothing is run for it
+    assert _files(root) == before
+
+    # Other agents for the whole sweep are other run ids: the array's record refuses those.
+    error = _refusal(root, capsys, TWO_CELLS, "--agents", "vehicle")
+    assert "What differs from the array: the agents (--agents). To score" in error
+
+    # --force writes the array's cells again, says so first, and the sweep is whole again.
+    capsys.readouterr()
+    assert _score(root, TWO_CELLS, "--force") == 0
+    assert "They are tasks of the job array recorded in" in capsys.readouterr().err
+    record = json.loads((root / "out" / task.run_id / "run.json").read_text(encoding="utf-8"))
+    assert record["provenance"]["agents"] is None
+    document = json.loads((root / "out" / "sweep.json").read_text(encoding="utf-8"))
+    assert [cell["run_id"] for cell in document["cells"]] == run_ids
