@@ -8,7 +8,8 @@
 //! [`experiment_plan_request`] maps the same experiment and the same bindings onto the
 //! [`RunPlanRequest`] New evaluation sends, so the plan the app builds, saves and renders
 //! runs the job the CLI writes. The plan parity cases named `experiment_*` hold the two
-//! equal.
+//! equal; the one with a repair is planned with `coperceive model run --slurm`, because
+//! `coperceive experiment plan` takes no repair.
 //!
 //! What an app plan cannot honour is refused, never dropped. A fault spec travels only as
 //! the text coperceive wrote for it (a capsule's `job.perturbation`): the app checks that
@@ -20,9 +21,15 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::hpc::ServerProfile;
+use crate::job_submit::{load_saved_plan, render_run_script, SubmissionPreview, SubmitOptions};
 use crate::run_plan::{
-    EvalPresetChoice, PipelineEntry, RunPlanRequest, DEFAULT_EVAL_PROTOCOL, EVAL_PROTOCOLS,
+    build_run_plan, list_builtin_pipelines, read_eval_presets, save_run_plan, EvalPresetChoice,
+    PipelineEntry, RepairChoice, RunPlan, RunPlanRequest, BUILTIN_REPAIR, DEFAULT_EVAL_PROTOCOL,
+    EVAL_PROTOCOLS,
 };
+use crate::server_profiles::ServerEntry;
+use crate::slurm_adapter::RemoteRunner;
 
 /// The experiment, and everything besides its block that a plan of it needs.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -51,6 +58,10 @@ pub struct ExperimentInput {
     pub gres: Option<String>,
     #[serde(default)]
     pub constraint: Option<String>,
+    /// The run's repair method (the CLI's `--repair` and `--repair-option`). The experiment
+    /// format has no field for one, so it stands beside the experiment, as the resources do.
+    #[serde(default)]
+    pub repair: Option<RepairChoice>,
 }
 
 /// The plan request of an experiment, the run's own resources for its submission, and one
@@ -64,7 +75,8 @@ pub struct ExperimentPlan {
 }
 
 /// The keys of the experiment block that the app maps. Keys it does not read are left to
-/// the format's own check (`coperceive experiment plan`, `coperceive repro validate`).
+/// the format's own check (`coperceive experiment plan`, `coperceive repro validate`); a
+/// `train` key is refused before the block is read ([`TRAINING_REFUSED`]).
 #[derive(Debug, Deserialize)]
 struct Block {
     #[serde(default)]
@@ -127,17 +139,26 @@ struct Seeds {
     fault: Option<i64>,
 }
 
+/// What the app says about an experiment with a `train` block (a training, which
+/// `coperceive experiment train` plans), in the words `coperceive experiment plan` refuses it
+/// with; the refusal case of tests/fixtures/plan_parity/train_cases.json holds both to it.
+pub const TRAINING_REFUSED: &str = "The experiment trains a model (it has a train block), and \
+     an evaluation plan cannot run a training. Plan it with 'coperceive experiment train'.";
+
 /// What the app says while the experiment builder setting is off, as it is by default.
 pub const EXPERIMENT_BUILDER_OFF: &str = "The experiment builder is turned off in this app, so \
-     it plans no experiment and no plan with a scene selection, a fault spec or a recorded \
-     protocol. Plan the experiment on the cluster with coperceive experiment plan instead.";
+     it plans no experiment and no plan with a scene selection, a fault spec, a repair method \
+     or a recorded protocol. Plan the experiment on the cluster with coperceive experiment plan \
+     instead, or with coperceive model run --slurm when it has a repair method.";
 
 /// Refuses the plan request fields only an experiment sets (a scene selection, a fault spec,
-/// a recorded protocol) while the experiment builder is off, so that no request reaches
-/// them before the builder is turned on.
+/// a repair, a recorded protocol) while the experiment builder is off, so that no request
+/// reaches them before the builder is turned on.
 pub fn experiment_fields_allowed(request: &RunPlanRequest, builder_on: bool) -> Result<(), String> {
-    let set =
-        !request.scene_ids.is_empty() || !request.perturb.is_empty() || request.record_protocol;
+    let set = !request.scene_ids.is_empty()
+        || !request.perturb.is_empty()
+        || request.repair.is_some()
+        || request.record_protocol;
     if set && !builder_on {
         return Err(EXPERIMENT_BUILDER_OFF.to_string());
     }
@@ -195,6 +216,10 @@ pub fn experiment_plan_request(
     input: &ExperimentInput,
 ) -> Result<ExperimentPlan, String> {
     let (experiment, perturbation) = input.resolved()?;
+    // A training is never planned as an evaluation, whatever else its block holds.
+    if experiment.get("train").is_some() {
+        return Err(TRAINING_REFUSED.to_string());
+    }
     let block: Block = serde_json::from_value(experiment).map_err(|error| {
         format!(
             "The experiment is not the experiment block of a capsule ({error}). Write it with \
@@ -267,13 +292,17 @@ pub fn experiment_plan_request(
         evaluate: true,
         scene_ids: block.split.scene_ids.clone().unwrap_or_default(),
         perturb,
+        repair: input.repair.clone(),
         record_protocol: protocol.is_some(),
+        option_order: Vec::new(),
     };
+    let mut notes = unchecked_notes(&block, config_checked, "coperceive experiment plan");
+    notes.extend(input.repair.as_ref().map(repair_note));
     Ok(ExperimentPlan {
         request,
         gres: input.gres.clone(),
         constraint: input.constraint.clone(),
-        notes: unchecked_notes(&block, config_checked),
+        notes,
     })
 }
 
@@ -653,11 +682,31 @@ fn extras(bound: &BTreeMap<String, String>, options: &[String]) -> Result<Vec<St
     Ok(extras)
 }
 
+/// What the app cannot know of a repair when it plans the run, and who checks it. What the
+/// built-in method reads is held against the model when the plan is built, if the cluster
+/// lists what the model reads (`run_plan::check_repair_reads`); what another method reads is
+/// known only on the cluster.
+fn repair_note(repair: &RepairChoice) -> String {
+    let (builtin, data) = BUILTIN_REPAIR;
+    let reads = if repair.name == builtin {
+        format!("that a model listed without its modalities carries the {data} data it reads")
+    } else {
+        "that it can read what this model's frames carry".to_string()
+    };
+    format!(
+        "the app does not check that the cluster has the repair method {}, that the method takes \
+         these options, {reads}, or that faults reach this model; coperceive model run checks \
+         these when the job starts, and a refusal ends the job before the model runs",
+        repair.name
+    )
+}
+
 /// One note for each fact of the experiment the app does not check when it plans the run.
-/// `coperceive experiment plan` checks the scenes, dataset, checkpoint and evaluation config
-/// facts against the bound files and notes the others. `config_checked`: the evaluation
-/// config's hash was held against the cluster's preset.
-fn unchecked_notes(block: &Block, config_checked: bool) -> Vec<String> {
+/// `checker` (`coperceive experiment plan`, or `coperceive repro rerun` for a rerun) checks
+/// the scenes, dataset, checkpoint and evaluation config facts against the bound files and
+/// notes the others. `config_checked`: the evaluation config's hash was held against the
+/// cluster's preset.
+fn unchecked_notes(block: &Block, config_checked: bool, checker: &str) -> Vec<String> {
     let dataset = block
         .dataset
         .as_ref()
@@ -706,11 +755,752 @@ fn unchecked_notes(block: &Block, config_checked: bool) -> Vec<String> {
         .filter(|(_, given)| *given)
         .map(|(field, _)| {
             format!(
-                "{field} is not checked when the app plans the run; coperceive experiment plan \
-                 on the cluster checks or notes it"
+                "{field} is not checked when the app plans the run; {checker} on the cluster \
+                 checks or notes it"
             )
         })
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// A capsule's job, run again from the app (item B6, part b6c)
+// ---------------------------------------------------------------------------
+//
+// `coperceive repro rerun` plans a capsule's `job` block again with the CLI's renderer. The
+// app reads the same block, maps it onto the request New evaluation sends (the job's own
+// scenes, options, fault text, protocol and preset) and the submit options that ask the
+// scheduler for what the job asked for, then builds, saves and renders the plan under a new
+// plan id as for any plan. The app's script differs from the CLI's only on the lines ADR 0021
+// lists; the plan parity cases hold that for every rerun case (the app column).
+
+/// The largest capsule file the app reads, as `coperceive repro rerun` (`CAPSULE_LIMIT`).
+pub const CAPSULE_FILE_LIMIT: u64 = 64 << 20;
+
+/// The names of a capsule's job whose path the server profile gives a rerun in the app,
+/// with what gives it. The app never asks for these and never takes them from the user.
+const PROFILE_BINDINGS: [(&str, &str); 6] = [
+    (
+        "manifest",
+        "The plugin manifest that the cluster's model list names.",
+    ),
+    (
+        "python",
+        "The interpreter of the server profile's coperceive command.",
+    ),
+    (
+        "coperceive",
+        "The coperceive that the server profile's command runs.",
+    ),
+    (
+        "out",
+        "A new run folder under the profile's results folder, named after the new plan.",
+    ),
+    (
+        "results",
+        "Not needed: the app's job writes the run in its run folder and copies nothing home.",
+    ),
+    (
+        "logs",
+        "The logs folder in your home folder on the cluster.",
+    ),
+];
+
+/// What the app says when a capsule's job needs the plan fields that only the experiment
+/// builder turns on (a scene selection, a fault spec or a named default protocol).
+pub const RERUN_BUILDER_OFF: &str = "This capsule's job selects scenes, applies a fault spec \
+     or names its protocol, which the app plans only while its experiment builder is turned \
+     on, and it is off. Run it again on the cluster with coperceive repro rerun and the same \
+     paths instead.";
+
+const NO_JOB: &str = "The capsule records no job, so there is no job script to write again. \
+     The common cause is a run submitted from the desktop app, which records none: plan such a \
+     run again in New evaluation, or finish one that stopped part-way with Re-run with same plan \
+     in Run history.";
+
+/// One name of a capsule's job, and where a rerun in the app takes its path from.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RerunBinding {
+    pub name: String,
+    /// `file`, `dir` or `interpreter`, as the job records it.
+    pub kind: String,
+    /// The last part of the path when the job was planned: a hint, never a path.
+    pub file_name: Option<String>,
+    /// What gives the path when the server profile does; None for a path you give.
+    pub from_profile: Option<String>,
+}
+
+/// What the app reads of a capsule before it plans the rerun.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RerunCapsule {
+    pub capsule_id: String,
+    /// The run id the capsule's job was planned under.
+    pub rerun_of: String,
+    pub plugin: String,
+    pub model: String,
+    pub bindings: Vec<RerunBinding>,
+}
+
+/// A capsule, and the path on the cluster the user gave for each name of its job that the
+/// server profile does not give.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct RerunInput {
+    pub capsule: Value,
+    #[serde(default)]
+    pub bindings: BTreeMap<String, String>,
+}
+
+/// The plan request of a capsule's job, the submit options that ask the scheduler for what
+/// the job asked for, and one note for each fact of the capsule the app does not check.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RerunPlan {
+    pub request: RunPlanRequest,
+    pub options: SubmitOptions,
+    pub notes: Vec<String>,
+}
+
+/// A rerun the app has planned and saved under a new plan id: the script as it will be
+/// submitted (`preview`), the options that render it, and the notes for the confirmation.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CapsuleRerun {
+    pub capsule_id: String,
+    pub rerun_of: String,
+    pub plan_id: String,
+    pub options: SubmitOptions,
+    pub preview: SubmissionPreview,
+    pub notes: Vec<String>,
+}
+
+/// The keys of a capsule's `job` block that a rerun reads (docs/spec/repro-card.md).
+#[derive(Debug, Deserialize)]
+struct Job {
+    kind: String,
+    renderer: Renderer,
+    run_id: String,
+    model: Option<String>,
+    scene_ids: Option<Vec<String>>,
+    agents: Option<Vec<String>>,
+    source: Option<String>,
+    options: Vec<JobOption>,
+    flags: Flags,
+    perturbation: Option<String>,
+    slurm: JobSlurm,
+    bindings: Vec<JobBinding>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Renderer {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct JobOption {
+    name: String,
+    value: OptionValue,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum OptionValue {
+    Text(String),
+    Binding { binding: String },
+}
+
+#[derive(Debug, Deserialize)]
+struct Flags {
+    evaluate: bool,
+    eval_protocol: Option<String>,
+    cache: bool,
+    hash_inputs: bool,
+    auto_dependencies: bool,
+    force: bool,
+    frame_timeout_s: Option<f64>,
+    run_timeout_s: Option<f64>,
+    #[serde(default)]
+    eval_preset: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JobSlurm {
+    partition: String,
+    gres: Option<String>,
+    constraint: Option<String>,
+    own_constraint: bool,
+    cpus: u32,
+    mem_gb: u32,
+    time: String,
+    modules: Vec<String>,
+    interpreter_module: Option<String>,
+    scratch_template: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JobBinding {
+    name: String,
+    kind: String,
+    file_name: Option<String>,
+}
+
+/// A capsule's job and experiment block, and the capsule's id; refused, with what to do,
+/// when the app cannot write that job again.
+fn capsule_job(card: &Value) -> Result<(Job, Block, String), String> {
+    if card.get("schema_version").and_then(Value::as_u64) != Some(2) {
+        return Err(
+            "This file is not a capsule (repro card version 2), and only a capsule records \
+             the job of a run. Export one with coperceive repro export --capsule."
+                .to_string(),
+        );
+    }
+    let job = match card.get("job") {
+        None | Some(Value::Null) => return Err(NO_JOB.to_string()),
+        Some(job) => job.clone(),
+    };
+    let job: Job = serde_json::from_value(job).map_err(|error| {
+        format!(
+            "The capsule's job block is not one this app reads ({error}). Check the file with \
+             coperceive repro check."
+        )
+    })?;
+    if job.kind != "model-run" || job.renderer.name != "cli" {
+        return Err(format!(
+            "The capsule's job is a {} job written by the {} renderer; the app runs again only \
+             a job that coperceive model run --slurm or experiment plan wrote. Run it again on \
+             the cluster with coperceive repro rerun.",
+            job.kind, job.renderer.name
+        ));
+    }
+    let (experiment, _) = from_capsule(card)?;
+    let block: Block = serde_json::from_value(experiment).map_err(|error| {
+        format!(
+            "The capsule's experiment block is not one this app reads ({error}). Check the \
+             file with coperceive repro check."
+        )
+    })?;
+    refuse_job_flags(&job)?;
+    for row in &job.options {
+        if let OptionValue::Binding { binding } = &row.value {
+            if *binding != format!("option-{}", row.name) {
+                return Err(format!(
+                    "The capsule's option {} names the path {binding}, not option-{}, which \
+                     this app does not read. Run it again on the cluster with coperceive \
+                     repro rerun.",
+                    row.name, row.name
+                ));
+            }
+        }
+    }
+    let id = card.get("id").and_then(Value::as_str).unwrap_or("");
+    Ok((job, block, id.to_string()))
+}
+
+/// A flag of `coperceive model run` that a job the app writes never passes.
+fn refuse_job_flags(job: &Job) -> Result<(), String> {
+    let flags = &job.flags;
+    let planned = [
+        (job.agents.is_some(), "--agents"),
+        (job.source.is_some(), "--source"),
+        (flags.force, "--force"),
+        (!flags.cache, "--no-cache"),
+        (flags.hash_inputs, "--hash-inputs"),
+        (!flags.auto_dependencies, "--no-auto-dependencies"),
+        (flags.frame_timeout_s.is_some(), "--frame-timeout"),
+        (flags.run_timeout_s.is_some(), "--run-timeout"),
+    ];
+    match planned.iter().find(|(set, _)| *set) {
+        Some((_, flag)) => Err(format!(
+            "The capsule's job was planned with {flag}, which a job the app writes never \
+             passes, so the app cannot write the same job. Run it again on the cluster with \
+             coperceive repro rerun."
+        )),
+        None => Ok(()),
+    }
+}
+
+/// What gives the path of a job's name in the app: the server profile (Some), you (None),
+/// or nothing (refused, as the app's job cannot take it).
+fn binding_source(name: &str) -> Result<Option<&'static str>, String> {
+    if let Some((_, what)) = PROFILE_BINDINGS.iter().find(|(known, _)| *known == name) {
+        return Ok(Some(*what));
+    }
+    let given = matches!(name, "scenes" | "raw" | "media-1" | "plugin_python")
+        || name
+            .strip_prefix("option-")
+            .is_some_and(|key| !key.is_empty());
+    if given {
+        return Ok(None);
+    }
+    Err(format!(
+        "The capsule's job names {name}, which a job the app writes cannot take (it takes the \
+         scenes, raw and first media folders, the plugin's interpreter and model options that \
+         name a path). Run it again on the cluster with coperceive repro rerun."
+    ))
+}
+
+/// Each name of a capsule's job and where a rerun in the app takes its path from, without
+/// asking the cluster anything; refused when the app cannot write that job again.
+pub fn rerun_capsule(card: &Value) -> Result<RerunCapsule, String> {
+    let (job, block, capsule_id) = capsule_job(card)?;
+    let bindings = job
+        .bindings
+        .iter()
+        .map(|binding| {
+            Ok::<_, String>(RerunBinding {
+                name: binding.name.clone(),
+                kind: binding.kind.clone(),
+                file_name: binding.file_name.clone(),
+                from_profile: binding_source(&binding.name)?.map(str::to_string),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(RerunCapsule {
+        capsule_id,
+        rerun_of: job.run_id,
+        plugin: block.model.plugin,
+        model: job.model.unwrap_or_default(),
+        bindings,
+    })
+}
+
+/// The plan request for a capsule's job on the built-in plugin `pipeline`, with the
+/// cluster's evaluation presets, and the submit options that ask for the job's own time
+/// limit, GPU request, CPUs and node features. Nothing is asked of the cluster here.
+pub fn rerun_plan_request(
+    profile_id: &str,
+    pipeline: &PipelineEntry,
+    presets: &[EvalPresetChoice],
+    input: &RerunInput,
+) -> Result<RerunPlan, String> {
+    let (job, block, _) = capsule_job(&input.capsule)?;
+    let paths = rerun_paths(&job, &input.bindings)?;
+    let plugin = match (&pipeline.builtin, pipeline.source.as_str()) {
+        (Some(plugin), "builtin") if plugin.name == block.model.plugin => plugin,
+        _ => {
+            return Err(format!(
+                "The capsule's job runs a model of the plugin {}, but the chosen plugin is {}. \
+                 Choose the installed plugin the capsule names.",
+                block.model.plugin, pipeline.name
+            ))
+        }
+    };
+    let model = job.model.clone().unwrap_or_default();
+    if !plugin.models.contains_key(&model) {
+        let keys: Vec<&str> = plugin.models.keys().map(String::as_str).collect();
+        return Err(format!(
+            "The cluster's plugin {} has no model {model:?}, which the capsule's job runs; its \
+             models are {}. Update the cluster's coperceive, or open a capsule of one of these \
+             models.",
+            plugin.name,
+            keys.join(", ")
+        ));
+    }
+    let text: Vec<String> = job
+        .options
+        .iter()
+        .filter_map(|row| match &row.value {
+            OptionValue::Text(value) => Some(format!("{}={value}", row.name)),
+            OptionValue::Binding { .. } => None,
+        })
+        .collect();
+    let extras = extras(&paths.options, &text)?;
+    let mut values = BTreeMap::new();
+    if !extras.is_empty() {
+        values.insert("extras".to_string(), Value::from(extras));
+    }
+    let (eval_preset, config_checked, mut notes) = rerun_preset(&job.flags, &block.eval, presets)?;
+    // The CLI writes --protocol on the run line only when the job was planned with one;
+    // the app writes it for `legacy` always and for `default` only when asked to record it.
+    let (protocol, record_protocol) = match job.flags.eval_protocol.as_deref() {
+        None => (DEFAULT_EVAL_PROTOCOL, false),
+        Some(DEFAULT_EVAL_PROTOCOL) => (DEFAULT_EVAL_PROTOCOL, true),
+        Some(name) if EVAL_PROTOCOLS.contains(&name) => (name, false),
+        Some(name) => {
+            return Err(format!(
+                "The capsule's job scores under the protocol {name:?}; coperceive knows {}. \
+                 Run it again with the coperceive the job was planned with.",
+                EVAL_PROTOCOLS.join(" and ")
+            ))
+        }
+    };
+    let perturb = match &job.perturbation {
+        None => String::new(),
+        Some(text) if canonical_fault_text(text) => text.clone(),
+        Some(_) => {
+            return Err(
+                "The capsule's fault spec text (job.perturbation) is not the text coperceive \
+                 writes for a fault spec. Export the capsule again with coperceive instead of \
+                 editing it."
+                    .to_string(),
+            )
+        }
+    };
+    let scene_ids = job.scene_ids.clone().unwrap_or_default();
+    if job.scene_ids.as_ref().is_some_and(Vec::is_empty) {
+        return Err(
+            "The capsule's job selects an empty list of scenes, which no job runs. Export the \
+             capsule again from its run with coperceive repro export --capsule."
+                .to_string(),
+        );
+    }
+    if scene_ids.iter().any(|id| id.contains(',')) {
+        return Err(
+            "The capsule's job selects a scene id with a ',', which model run cannot select. \
+             Run it again on the cluster with coperceive repro rerun."
+                .to_string(),
+        );
+    }
+    notes.extend(
+        unchecked_notes(&block, config_checked, "coperceive repro rerun")
+            .into_iter()
+            // The checkpoint's sha256 is held against the file the cluster hashes when the
+            // plan is built (`rerun_plan_problems`).
+            .filter(|note| !note.starts_with("checkpoint.sha256 ")),
+    );
+    if !block.config.overrides.is_empty() {
+        // The capsule check holds the job's option to the experiment's overrides, so the
+        // recorded text runs again as it is; only the checkpoint's own config is not read.
+        notes.push(
+            "config.overrides is not checked against the checkpoint's own config when the app \
+             plans the run; the job passes the recorded config_overrides option again, and the \
+             model's plugin checks it when the job loads the model"
+                .to_string(),
+        );
+    }
+    let request = RunPlanRequest {
+        profile_id: profile_id.to_string(),
+        pipeline: pipeline.spec.clone(),
+        pipeline_source: pipeline.source.clone(),
+        registration_path: pipeline.registration_path.clone(),
+        plugin_manifest: pipeline.plugin_manifest.clone(),
+        values,
+        checkpoint: paths.options.get("checkpoint").cloned().unwrap_or_default(),
+        split: paths.scenes,
+        model,
+        raw_root: paths.raw,
+        media_root: paths.media,
+        ckpt_root: paths.options.get("ckpt_root").cloned().unwrap_or_default(),
+        eval_protocol: protocol.to_string(),
+        eval_preset,
+        plugin_python: paths.plugin_python,
+        environment_override: None,
+        evaluate: job.flags.evaluate,
+        scene_ids,
+        perturb,
+        // A run with a repair method has no job spec, so no capsule's job names one.
+        repair: None,
+        record_protocol,
+        // `model run` keeps its options in the order given, so the job's order is kept.
+        option_order: job.options.iter().map(|row| row.name.clone()).collect(),
+    };
+    let slurm = &job.slurm;
+    let options = SubmitOptions {
+        walltime: slurm.time.clone(),
+        cpus_per_task: Some(slurm.cpus),
+        account: None,
+        qos: None,
+        // The job's GPU request as recorded, also when it was the manifest's: the scheduler
+        // is asked for what the job asked for ("" is a job without a GPU).
+        gres: Some(slurm.gres.clone().unwrap_or_default()),
+        constraint: slurm.constraint.clone().filter(|_| slurm.own_constraint),
+    };
+    Ok(RerunPlan {
+        request,
+        options,
+        notes,
+    })
+}
+
+/// The paths of a rerun: one for each name of the job that the profile does not give,
+/// exactly those, each given; a missing one is refused and listed, never guessed.
+fn rerun_paths(job: &Job, given: &BTreeMap<String, String>) -> Result<Paths, String> {
+    let mut wanted: Vec<&JobBinding> = Vec::new();
+    for binding in &job.bindings {
+        if binding_source(&binding.name)?.is_none() {
+            wanted.push(binding);
+        }
+    }
+    let names: Vec<&str> = wanted.iter().map(|binding| binding.name.as_str()).collect();
+    if let Some(extra) = given.keys().find(|name| !names.contains(&name.as_str())) {
+        return Err(format!(
+            "{extra} is not a name of the capsule's job that takes a path from you; those \
+             are {}.",
+            names.join(", ")
+        ));
+    }
+    let missing: Vec<String> = wanted
+        .iter()
+        .filter(
+            |binding| !matches!(given.get(&binding.name), Some(path) if !path.trim().is_empty()),
+        )
+        .map(|binding| match &binding.file_name {
+            Some(file) => format!("{} (named {file} when the job was planned)", binding.name),
+            None => binding.name.clone(),
+        })
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "A rerun needs a path on the cluster for every name the capsule's job records, and \
+             never guesses one. Give a path for: {}.",
+            missing.join("; ")
+        ));
+    }
+    Paths::of(given)
+}
+
+/// The evaluation preset of the job's scoring step, whether its config hash was held
+/// against the cluster's list, and a note when the capsule does not record the preset's
+/// hash. A job and an experiment that name different presets are refused.
+fn rerun_preset(
+    flags: &Flags,
+    eval: &Eval,
+    presets: &[EvalPresetChoice],
+) -> Result<(String, bool, Vec<String>), String> {
+    match (flags.eval_preset.as_deref(), &eval.preset) {
+        (None, None) => Ok((String::new(), false, Vec::new())),
+        (Some(id), Some(named)) if named.id == id => {
+            let (id, checked) = checked_preset(eval, presets)?;
+            Ok((id, checked, Vec::new()))
+        }
+        (Some(id), None) => {
+            if !presets.iter().any(|choice| choice.id == id) {
+                return Err(format!(
+                    "The capsule's job scores with the evaluation preset {id}, which the \
+                     cluster's coperceive does not list. Update the cluster's coperceive."
+                ));
+            }
+            Ok((
+                id.to_string(),
+                false,
+                vec![format!(
+                    "eval.preset is not recorded, so the rules of preset {id} are not checked \
+                     when the app plans the run; coperceive repro rerun on the cluster compares \
+                     them"
+                )],
+            ))
+        }
+        (job, named) => Err(format!(
+            "The capsule's job scores with the evaluation preset {}, but its experiment names \
+             {}. Export the capsule again with coperceive instead of editing it.",
+            job.unwrap_or("none"),
+            named.as_ref().map_or("none", |preset| preset.id.as_str())
+        )),
+    }
+}
+
+/// Whether `text` is laid out as coperceive writes a `--perturb` text: version 2 JSON or
+/// the version 1 pairs (as [`fault_matches`] reads them). The text is passed on unchanged.
+fn canonical_fault_text(text: &str) -> bool {
+    if text.starts_with('{') {
+        canonical_json_layout(text) && serde_json::from_str::<Value>(text).is_ok()
+    } else {
+        canonical_pairs(text).is_some()
+    }
+}
+
+/// What the plan and its script must keep of the capsule's job, once the app has built the
+/// plan and rendered the script: the checkpoint the cluster hashed is the one the capsule
+/// records, and the script asks the scheduler for what the job asked for, with the same
+/// modules and the profile's scratch folder the job used. One sentence for each difference.
+pub fn rerun_plan_problems(
+    card: &Value,
+    profile: &ServerProfile,
+    plan: &RunPlan,
+    script: &str,
+) -> Vec<String> {
+    let Ok((job, block, _)) = capsule_job(card) else {
+        return vec![
+            "The capsule's job can no longer be read. Open the capsule again; check it with \
+             coperceive repro check."
+                .to_string(),
+        ];
+    };
+    let mut problems = Vec::new();
+    if let (Some(wanted), false) = (&block.checkpoint.sha256, plan.checkpoint.path.is_empty()) {
+        let found = plan.checkpoint.sha256.as_deref().unwrap_or("unknown");
+        if found != wanted.as_str() {
+            problems.push(format!(
+                "The checkpoint at {} has sha256 {found}, but the capsule's run loaded one of \
+                 sha256 {wanted}. Bind option-checkpoint to the file the run loaded.",
+                plan.checkpoint.path
+            ));
+        }
+    }
+    let slurm = &job.slurm;
+    let header: BTreeMap<&str, &str> = script
+        .lines()
+        .filter_map(|line| line.strip_prefix("#SBATCH --")?.split_once('='))
+        .collect();
+    let memory = format!("{}G", slurm.mem_gb);
+    let cpus = slurm.cpus.to_string();
+    let constraint = slurm
+        .constraint
+        .as_ref()
+        .map(|value| format!("\"{value}\""));
+    let wanted: [(&str, Option<&str>); 6] = [
+        ("partition", Some(slurm.partition.as_str())),
+        ("gres", slurm.gres.as_deref()),
+        ("cpus-per-task", Some(cpus.as_str())),
+        ("mem", Some(memory.as_str())),
+        ("time", Some(slurm.time.as_str())),
+        ("constraint", constraint.as_deref()),
+    ];
+    for (key, want) in wanted {
+        let found = header.get(key).copied();
+        if found == want {
+            continue;
+        }
+        let shown = |value: Option<&str>| {
+            value.map_or(format!("no --{key}"), |value| format!("--{key}={value}"))
+        };
+        let remedy = if key == "partition" {
+            format!(
+                "Set the server profile's partition to {}, or run it again on the cluster with \
+                 coperceive repro rerun.",
+                slurm.partition
+            )
+        } else {
+            "The server profile or the cluster's model list gives another value; run it again \
+             on the cluster with coperceive repro rerun, which asks for the recorded one."
+                .to_string()
+        };
+        problems.push(format!(
+            "The capsule's job asked the scheduler for {}, and the app's job would ask for {}. \
+             {remedy}",
+            shown(want),
+            shown(found)
+        ));
+    }
+    // `model run` keeps its options in the order given: the run line must pass the job's
+    // options in the job's order, as the CLI's rerun does.
+    let given: Vec<&str> = plan
+        .argv
+        .windows(2)
+        .filter(|pair| pair[0] == "--option")
+        .map(|pair| {
+            pair[1]
+                .split_once('=')
+                .map_or(pair[1].as_str(), |(name, _)| name)
+        })
+        .collect();
+    let named: Vec<&str> = job.options.iter().map(|row| row.name.as_str()).collect();
+    if given != named {
+        let words = |names: &[&str]| {
+            if names.is_empty() {
+                "none".to_string()
+            } else {
+                names.join(", ")
+            }
+        };
+        problems.push(format!(
+            "The capsule's job passed the model options {} in this order, and the app's job \
+             would pass {}. Run it again on the cluster with coperceive repro rerun.",
+            words(&named),
+            words(&given)
+        ));
+    }
+    let loaded: std::collections::BTreeSet<&str> = script
+        .lines()
+        .filter_map(|line| line.strip_prefix("module load "))
+        .flat_map(str::split_whitespace)
+        .collect();
+    let recorded: std::collections::BTreeSet<&str> = slurm
+        .modules
+        .iter()
+        .chain(&slurm.interpreter_module)
+        .map(String::as_str)
+        .collect();
+    if loaded != recorded {
+        let list = |set: &std::collections::BTreeSet<&str>| {
+            if set.is_empty() {
+                "none".to_string()
+            } else {
+                set.iter().copied().collect::<Vec<_>>().join(", ")
+            }
+        };
+        problems.push(format!(
+            "The capsule's job loaded the modules {}, and the app's job would load {}. Make the \
+             server profile's modules the job's, or run it again on the cluster with \
+             coperceive repro rerun.",
+            list(&recorded),
+            list(&loaded)
+        ));
+    }
+    let scratch = format!("/{}", slurm.scratch_template.join("/"));
+    if profile.scratch_template.trim_end_matches('/') != scratch {
+        problems.push(format!(
+            "The capsule's job used the scratch folder {scratch}, and the server profile's is \
+             {}. Set the profile's scratch folder to {scratch}, or run it again on the cluster \
+             with coperceive repro rerun.",
+            profile.scratch_template
+        ));
+    }
+    problems
+}
+
+/// Plans a capsule's job again from the app with `bindings` (the paths the user gave):
+/// the cluster's plugin and, when the job scores with one, its evaluation presets are read
+/// (read only), the plan is built, checked against the capsule (`rerun_plan_problems`),
+/// saved under a new plan id and rendered. Nothing is submitted: the script goes into the
+/// confirmation dialog, then through `submit_saved_plan` with the returned options.
+pub fn plan_capsule_rerun(
+    runner: &dyn RemoteRunner,
+    entry: &ServerEntry,
+    card: &Value,
+    bindings: &BTreeMap<String, String>,
+    builder_on: bool,
+) -> Result<CapsuleRerun, String> {
+    let (job, block, capsule_id) = capsule_job(card)?;
+    let profile = &entry.profile;
+    let pipeline = list_builtin_pipelines(runner, profile)
+        .into_iter()
+        .find(|item| item.source == "builtin" && item.name == block.model.plugin)
+        .ok_or_else(|| {
+            format!(
+                "The cluster lists no installed model plugin {:?}, which the capsule's job \
+                 runs. Install it on the cluster, or choose another server profile.",
+                block.model.plugin
+            )
+        })?;
+    let presets = if job.flags.eval_preset.is_some() || block.eval.preset.is_some() {
+        read_eval_presets(runner, profile)?.presets
+    } else {
+        Vec::new()
+    };
+    let input = RerunInput {
+        capsule: card.clone(),
+        bindings: bindings.clone(),
+    };
+    let rerun = rerun_plan_request(&entry.id, &pipeline, &presets, &input)?;
+    experiment_fields_allowed(&rerun.request, builder_on)
+        .map_err(|_| RERUN_BUILDER_OFF.to_string())?;
+    let built = build_run_plan(runner, entry, &rerun.request)?;
+    if let Some(failed) = built.checks.iter().find(|check| !check.ok) {
+        return Err(format!(
+            "The plan's check \"{}\" failed: {}. Nothing was saved or submitted.",
+            failed.label,
+            failed.detail.trim_end_matches('.')
+        ));
+    }
+    let refused = |plan: &RunPlan, script: &str| {
+        let problems = rerun_plan_problems(card, profile, plan, script);
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("{} Nothing was submitted.", problems.join(" ")))
+        }
+    };
+    let first = render_run_script(profile, &built, &rerun.options)?;
+    refused(&built, &first.script)?;
+    let saved = save_run_plan(runner, entry, &built, &rerun.request)?;
+    let loaded = load_saved_plan(runner, profile, &saved.id)?;
+    let preview = render_run_script(profile, &loaded, &rerun.options)?;
+    refused(&loaded, &preview.script)?;
+    Ok(CapsuleRerun {
+        capsule_id,
+        rerun_of: job.run_id,
+        plan_id: loaded.id,
+        options: rerun.options,
+        preview,
+        notes: rerun.notes,
+    })
 }
 
 #[cfg(test)]
@@ -969,6 +1759,37 @@ mod tests {
     fn a_fault_text_without_a_fault_is_refused() {
         let error = refusal(|given| given.perturbation = Some("seed=0".to_string()));
         assert!(error.contains("no fault spec (fault is null)"), "{error}");
+    }
+
+    /// A training is refused, from an experiment or a capsule, with the text of the refusal
+    /// case that tests/test_experiment_train.py holds `coperceive experiment plan` and
+    /// `submit` to.
+    #[test]
+    fn an_experiment_that_trains_is_refused_in_the_clis_words() {
+        let cases: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/plan_parity/train_cases.json"
+        ))
+        .unwrap();
+        let refusals = cases["refusals"]
+            .as_array()
+            .expect("train_cases.json: refusals");
+        assert_eq!(refusals.len(), 1);
+        assert_eq!(refusals[0]["refused"], json!(TRAINING_REFUSED));
+        let train = refusals[0]["train"].clone();
+        assert!(train.is_object());
+        for value in [train.clone(), Value::Null] {
+            assert_eq!(
+                refusal(|g| g.experiment["train"] = value.clone()),
+                TRAINING_REFUSED
+            );
+        }
+        let mut block = experiment();
+        block["train"] = train;
+        let given = ExperimentInput {
+            capsule: Some(json!({"experiment": block})),
+            ..input(Value::Null)
+        };
+        assert_eq!(plan(&given).unwrap_err(), TRAINING_REFUSED);
     }
 
     #[test]
@@ -1233,6 +2054,47 @@ mod tests {
     }
 
     #[test]
+    fn a_repair_reaches_the_request_with_a_note_of_what_the_app_does_not_check() {
+        let mut given = input(experiment());
+        let before = plan(&given).unwrap();
+        assert_eq!(before.request.repair, None);
+        // What the app does check of the built-in method is not said of it.
+        let reads = [
+            (
+                "echo-test",
+                "that it can read what this model's frames carry",
+            ),
+            (
+                "bev-grid-search",
+                "that a model listed without its modalities carries the lidar data it reads",
+            ),
+        ];
+        for (name, unread) in reads {
+            let repair = RepairChoice {
+                name: name.to_string(),
+                options: vec!["a=x y".to_string()],
+            };
+            given.repair = Some(repair.clone());
+            let planned = plan(&given).unwrap();
+            assert_eq!(planned.request.repair, Some(repair));
+            let (note, others) = planned.notes.split_last().unwrap();
+            assert_eq!(others, before.notes);
+            let has =
+                format!("the app does not check that the cluster has the repair method {name}, ");
+            assert!(note.starts_with(&has), "{note}");
+            for fact in [
+                "that the method takes these options",
+                unread,
+                "that faults reach this model",
+                "coperceive model run checks these when the job starts",
+            ] {
+                assert!(note.contains(fact), "{fact}: {note}");
+            }
+            assert!(note.ends_with("before the model runs"), "{note}");
+        }
+    }
+
+    #[test]
     fn the_fields_only_an_experiment_sets_are_refused_while_the_builder_is_off() {
         let request = plan(&input(experiment())).unwrap().request;
         assert_eq!(
@@ -1247,14 +2109,475 @@ mod tests {
             Ok(()),
             "New evaluation's"
         );
-        let changes: [fn(&mut RunPlanRequest); 2] = [
+        let changes: [fn(&mut RunPlanRequest); 3] = [
             |r| r.perturb = "seed=0".to_string(),
+            |r| r.repair = Some(RepairChoice::default()),
             |r| r.record_protocol = true,
         ];
         for change in changes {
             let mut one = plain.clone();
             change(&mut one);
-            assert!(experiment_fields_allowed(&one, false).is_err());
+            assert_eq!(
+                experiment_fields_allowed(&one, false),
+                Err(EXPERIMENT_BUILDER_OFF.to_string())
+            );
         }
+    }
+
+    // --- Rerun from a capsule (b6c) ---
+
+    /// A job spec as `coperceive experiment plan` writes one for the A3d experiment's job
+    /// (two scenes, the checkpoint as a path option beside a plain one, the run's own GPU
+    /// request and node features), in the shape of the parity fixtures.
+    fn job() -> Value {
+        let binding = |name: &str, kind: &str, file: Option<&str>| {
+            json!({"name": name, "kind": kind, "role": null, "relative": null,
+                   "file_name": file, "sha256": null})
+        };
+        json!({
+            "kind": "model-run",
+            "renderer": {"name": "cli", "coperceive_commit": null},
+            "run_id": "run-a",
+            "model": "cobevt-lidar-v2xset",
+            "scene_ids": ["scene-b", "scene-a"],
+            "agents": null,
+            "source": null,
+            "options": [
+                {"name": "checkpoint", "value": {"binding": "option-checkpoint"}},
+                {"name": "trust_checkpoint_pickle", "value": "true"}
+            ],
+            "flags": {"evaluate": true, "eval_protocol": null, "cache": true,
+                      "hash_inputs": false, "auto_dependencies": true, "force": false,
+                      "frame_timeout_s": null, "run_timeout_s": null},
+            "perturbation": null,
+            "slurm": {"job_name": "model-opencood-run-a", "partition": "gpu-typea",
+                      "gres": "gpu:typea:1", "own_gres": true, "constraint": "feata|featb",
+                      "own_constraint": true, "cpus": 8, "mem_gb": 16, "time": "00:20:00",
+                      "modules": [], "interpreter_module": "python/3.9.18",
+                      "scratch_template": ["scratch", "$USER", "$SLURM_JOB_ID"],
+                      "estimate": {"samples": 144, "models": []}},
+            "bindings": [
+                binding("manifest", "file", Some("model.yaml")),
+                binding("scenes", "dir", Some("test")),
+                binding("out", "dir", Some("predictions")),
+                binding("python", "interpreter", Some("python")),
+                binding("logs", "dir", Some("logs")),
+                binding("results", "dir", Some("results")),
+                binding("coperceive", "dir", None),
+                binding("plugin_python", "interpreter", Some("python")),
+                binding("option-checkpoint", "file", Some("cobevt.zip"))
+            ],
+            "script_sha256": null
+        })
+    }
+
+    fn rerun_card() -> Value {
+        json!({"schema": "coperceive-repro-card", "schema_version": 2,
+               "id": "card-0123456789ab", "experiment": experiment(), "job": job()})
+    }
+
+    fn rerun_paths() -> BTreeMap<String, String> {
+        [
+            ("scenes", "/data/v2xset/scenes"),
+            ("option-checkpoint", "/data/v2xset/checkpoints/cobevt.zip"),
+            ("plugin_python", "/opt/envs/opencood/bin/python"),
+        ]
+        .iter()
+        .map(|(name, path)| (name.to_string(), path.to_string()))
+        .collect()
+    }
+
+    fn rerun_of(card: &Value, paths: BTreeMap<String, String>) -> Result<RerunPlan, String> {
+        let input = RerunInput {
+            capsule: card.clone(),
+            bindings: paths,
+        };
+        rerun_plan_request("profile-1", &opencood(), &presets(), &input)
+    }
+
+    fn rerun_refusal(change: impl Fn(&mut Value)) -> String {
+        let mut card = rerun_card();
+        change(&mut card);
+        rerun_of(&card, rerun_paths()).expect_err("refused")
+    }
+
+    #[test]
+    fn a_capsules_job_becomes_the_request_and_asks_the_scheduler_for_what_it_asked_for() {
+        let planned = rerun_of(&rerun_card(), rerun_paths()).unwrap();
+        let request = &planned.request;
+        assert_eq!(request.model, "cobevt-lidar-v2xset");
+        assert_eq!(request.split, "/data/v2xset/scenes");
+        assert_eq!(request.scene_ids, ["scene-b", "scene-a"]);
+        assert_eq!(request.checkpoint, "/data/v2xset/checkpoints/cobevt.zip");
+        assert_eq!(request.plugin_python, "/opt/envs/opencood/bin/python");
+        assert_eq!(
+            request.values["extras"],
+            json!(["trust_checkpoint_pickle=true"])
+        );
+        assert_eq!(
+            request.option_order,
+            ["checkpoint", "trust_checkpoint_pickle"]
+        );
+        // A job that gave a plain option before the checkpoint (`model run --slurm
+        // --option trust_checkpoint_pickle=true --option checkpoint=...`) keeps that order.
+        let mut plain_first = rerun_card();
+        let options = plain_first["job"]["options"].as_array_mut().unwrap();
+        options.reverse();
+        assert_eq!(
+            rerun_of(&plain_first, rerun_paths())
+                .unwrap()
+                .request
+                .option_order,
+            ["trust_checkpoint_pickle", "checkpoint"]
+        );
+        assert!(request.evaluate);
+        assert_eq!(
+            (request.eval_protocol.as_str(), request.record_protocol),
+            ("default", false),
+            "a job planned without --protocol is written without it"
+        );
+        assert_eq!(
+            (request.eval_preset.as_str(), request.perturb.as_str()),
+            ("", "")
+        );
+        let options = &planned.options;
+        assert_eq!(
+            options.walltime, "00:20:00",
+            "the time limit is the job's, never estimated"
+        );
+        assert_eq!(options.cpus_per_task, Some(8));
+        assert_eq!(options.gres.as_deref(), Some("gpu:typea:1"));
+        assert_eq!(options.constraint.as_deref(), Some("feata|featb"));
+        assert_eq!(planned.notes.len(), 1, "{:?}", planned.notes);
+        assert!(planned.notes[0].starts_with("checkpoint.size_bytes is not checked"));
+        let tail = "coperceive repro rerun on the cluster checks or notes it";
+        assert!(planned.notes[0].ends_with(tail), "{:?}", planned.notes);
+        // The manifest's node features stay the manifest's: no own constraint is sent.
+        let mut card = rerun_card();
+        card["job"]["slurm"]["own_constraint"] = json!(false);
+        assert_eq!(
+            rerun_of(&card, rerun_paths()).unwrap().options.constraint,
+            None
+        );
+        // A job without a GPU asks for none.
+        card["job"]["slurm"]["gres"] = Value::Null;
+        assert_eq!(
+            rerun_of(&card, rerun_paths())
+                .unwrap()
+                .options
+                .gres
+                .as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn the_server_profile_gives_six_names_and_you_give_a_path_for_the_others() {
+        let read = rerun_capsule(&rerun_card()).unwrap();
+        assert_eq!(read.capsule_id, "card-0123456789ab");
+        assert_eq!(read.rerun_of, "run-a");
+        assert_eq!(read.plugin, "opencood");
+        assert_eq!(read.model, "cobevt-lidar-v2xset");
+        let given: Vec<&str> = read
+            .bindings
+            .iter()
+            .filter(|binding| binding.from_profile.is_none())
+            .map(|binding| binding.name.as_str())
+            .collect();
+        assert_eq!(given, ["scenes", "plugin_python", "option-checkpoint"]);
+        assert_eq!(read.bindings.len() - given.len(), PROFILE_BINDINGS.len());
+    }
+
+    #[test]
+    fn a_missing_path_is_refused_and_listed_and_never_guessed() {
+        let mut paths = rerun_paths();
+        paths.remove("scenes");
+        paths.insert("plugin_python".to_string(), "  ".to_string());
+        let error = rerun_of(&rerun_card(), paths).unwrap_err();
+        assert!(
+            error.contains(
+                "Give a path for: scenes (named test when the job was planned); plugin_python \
+                 (named python when the job was planned)."
+            ),
+            "{error}"
+        );
+        // A name the profile gives, or one the job does not have, is refused too.
+        for name in ["out", "media-1"] {
+            let mut paths = rerun_paths();
+            paths.insert(name.to_string(), "/data/x".to_string());
+            let error = rerun_of(&rerun_card(), paths).unwrap_err();
+            assert!(
+                error.starts_with(&format!("{name} is not a name")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_a_job_the_app_writes_cannot_take_is_refused_with_what_to_do() {
+        type Change = fn(&mut Value);
+        let cases: [(&str, Change); 11] = [
+            ("planned with --agents", |c| {
+                c["job"]["agents"] = json!(["ego"])
+            }),
+            ("planned with --force", |c| {
+                c["job"]["flags"]["force"] = json!(true)
+            }),
+            ("planned with --no-cache", |c| {
+                c["job"]["flags"]["cache"] = json!(false)
+            }),
+            ("planned with --run-timeout", |c| {
+                c["job"]["flags"]["run_timeout_s"] = json!(60)
+            }),
+            ("names artifacts, which a job", |c| {
+                c["job"]["bindings"][1]["name"] = json!("artifacts")
+            }),
+            ("names media-2, which a job", |c| {
+                c["job"]["bindings"][1]["name"] = json!("media-2")
+            }),
+            ("written by the app renderer", |c| {
+                c["job"]["renderer"]["name"] = json!("app")
+            }),
+            ("records no job", |c| c["job"] = Value::Null),
+            ("not a capsule", |c| c["schema_version"] = json!(1)),
+            ("names the path option-x", |c| {
+                c["job"]["options"][0]["value"]["binding"] = json!("option-x")
+            }),
+            ("not the text coperceive", |c| {
+                c["job"]["perturbation"] = json!("seed=0, latency_frames=2")
+            }),
+        ];
+        for (expected, change) in cases {
+            let error = rerun_refusal(change);
+            assert!(error.contains(expected), "{expected:?} not in {error:?}");
+            assert!(error.ends_with('.'), "{error}");
+        }
+        let error = rerun_refusal(|c| c["job"]["flags"]["eval_protocol"] = json!("other"));
+        assert!(error.contains("protocol \"other\""), "{error}");
+    }
+
+    #[test]
+    fn the_jobs_protocol_preset_and_fault_text_reach_the_request_unchanged() {
+        let mut card = rerun_card();
+        card["job"]["flags"]["eval_protocol"] = json!("default");
+        let request = rerun_of(&card, rerun_paths()).unwrap().request;
+        assert_eq!(
+            (request.eval_protocol.as_str(), request.record_protocol),
+            ("default", true)
+        );
+        card["job"]["flags"]["eval_protocol"] = json!("legacy");
+        let request = rerun_of(&card, rerun_paths()).unwrap().request;
+        assert_eq!(
+            (request.eval_protocol.as_str(), request.record_protocol),
+            ("legacy", false)
+        );
+        // A preset the experiment names too, with the cluster's hashes: no note.
+        card["job"]["flags"]["eval_preset"] = json!("coperceive-default-v1");
+        card["experiment"]["eval"] = json!({"preset": {"id": "coperceive-default-v1",
+            "sha256": PRESET_SHA}, "protocol": "legacy", "config_sha256": CONFIG_SHA});
+        let planned = rerun_of(&card, rerun_paths()).unwrap();
+        assert_eq!(planned.request.eval_preset, "coperceive-default-v1");
+        assert!(
+            !planned.notes.iter().any(|note| note.starts_with("eval.")),
+            "{:?}",
+            planned.notes
+        );
+        // A preset only the job names: planned, with a note; another one is refused.
+        card["experiment"]["eval"]["preset"] = Value::Null;
+        card["experiment"]["eval"]["config_sha256"] = Value::Null;
+        let planned = rerun_of(&card, rerun_paths()).unwrap();
+        assert!(
+            planned.notes[0].starts_with("eval.preset is not recorded"),
+            "{:?}",
+            planned.notes
+        );
+        card["experiment"]["eval"]["preset"] = json!({"id": "other-v1", "sha256": PRESET_SHA});
+        let error = rerun_of(&card, rerun_paths()).unwrap_err();
+        assert!(
+            error.contains("but its experiment names other-v1"),
+            "{error}"
+        );
+        // The fault text in coperceive's layout is passed on byte for byte.
+        for text in [FAULT_TEXT, "latency_frames=2,pose_noise_xy=0.2,seed=0"] {
+            let mut card = rerun_card();
+            card["job"]["perturbation"] = json!(text);
+            assert_eq!(
+                rerun_of(&card, rerun_paths()).unwrap().request.perturb,
+                text
+            );
+        }
+    }
+
+    #[test]
+    fn a_jobs_scene_selection_is_held_back_while_the_experiment_builder_is_off() {
+        let request = rerun_of(&rerun_card(), rerun_paths()).unwrap().request;
+        assert!(experiment_fields_allowed(&request, false).is_err());
+        let mut card = rerun_card();
+        card["job"]["scene_ids"] = Value::Null;
+        let request = rerun_of(&card, rerun_paths()).unwrap().request;
+        assert!(request.scene_ids.is_empty());
+        assert_eq!(
+            experiment_fields_allowed(&request, false),
+            Ok(()),
+            "a plain model run"
+        );
+    }
+
+    /// A rerun repeats the recorded job, so the config overrides it carries run again as the
+    /// same text, in the job's place, also while the experiment builder is off. A new plan
+    /// from the same capsule's experiment is another run, which the app still refuses: it
+    /// cannot check overrides against the checkpoint's own config.
+    #[test]
+    fn a_jobs_config_overrides_run_again_unchanged_and_a_new_plan_with_them_is_refused() {
+        // Spaces, both quotes, `$`, backticks, commas, brackets and braces, `=`, a leading
+        // `-` and a non-ASCII letter.
+        let text = "[{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` {a,b}=c \u{e9}\"},\
+                    {\"path\":[\"postprocess\",\"score_threshold\"],\"value\":0.3}]";
+        let mut card = rerun_card();
+        let without = rerun_of(&card, rerun_paths()).unwrap();
+        card["experiment"]["config"]["overrides"] = serde_json::from_str(text).unwrap();
+        card["job"]["scene_ids"] = Value::Null;
+        card["job"]["options"]
+            .as_array_mut()
+            .unwrap()
+            .insert(1, json!({"name": "config_overrides", "value": text}));
+        assert!(rerun_capsule(&card).is_ok(), "the page opens the capsule");
+        let planned = rerun_of(&card, rerun_paths()).unwrap();
+        assert_eq!(
+            planned.request.values["extras"],
+            json!([
+                format!("config_overrides={text}"),
+                "trust_checkpoint_pickle=true"
+            ])
+        );
+        assert_eq!(
+            planned.request.option_order,
+            ["checkpoint", "config_overrides", "trust_checkpoint_pickle"]
+        );
+        assert_eq!(experiment_fields_allowed(&planned.request, false), Ok(()));
+        // One note more than the same job without overrides: what was not checked, and what
+        // checks it.
+        let (last, others) = planned.notes.split_last().unwrap();
+        assert_eq!(others, without.notes);
+        assert_eq!(
+            last,
+            "config.overrides is not checked against the checkpoint's own config when the app \
+             plans the run; the job passes the recorded config_overrides option again, and the \
+             model's plugin checks it when the job loads the model"
+        );
+        let error = plan(&input(card["experiment"].clone())).unwrap_err();
+        assert!(
+            error.starts_with("The experiment overrides values of the model's config"),
+            "{error}"
+        );
+    }
+
+    /// The header and module lines the app renders for the job of [`job`], on a profile
+    /// whose scratch folder is the job's.
+    fn rerun_script() -> String {
+        [
+            "#!/bin/bash",
+            "#SBATCH --job-name=coperceive-run-plan-1",
+            "#SBATCH --partition=gpu-typea",
+            "#SBATCH --gres=gpu:typea:1",
+            "#SBATCH --cpus-per-task=8",
+            "#SBATCH --mem=16G",
+            "#SBATCH --time=00:20:00",
+            "#SBATCH --constraint=\"feata|featb\"",
+            "module purge",
+            "module load python/3.9.18",
+        ]
+        .join("\n")
+    }
+
+    fn rerun_profile_and_plan() -> (ServerProfile, RunPlan) {
+        let entry: ServerEntry =
+            serde_json::from_str(include_str!("../tests/fixtures/hpc/cluster-b.json")).unwrap();
+        let mut profile = entry.profile;
+        profile.scratch_template = "/scratch/$USER/$SLURM_JOB_ID/".to_string();
+        let mut plan = RunPlan::default();
+        plan.checkpoint.path = "/data/v2xset/checkpoints/cobevt.zip".to_string();
+        plan.checkpoint.sha256 = Some("55".repeat(32));
+        plan.argv = [
+            "--run-id",
+            "plan-1",
+            "--option",
+            "checkpoint=/data/v2xset/checkpoints/cobevt.zip",
+            "--model",
+            "cobevt-lidar-v2xset",
+            "--option",
+            "trust_checkpoint_pickle=true",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        (profile, plan)
+    }
+
+    #[test]
+    fn the_plan_and_its_script_must_keep_the_jobs_checkpoint_request_modules_and_scratch() {
+        let mut card = rerun_card();
+        card["experiment"]["checkpoint"]["sha256"] = json!("55".repeat(32));
+        let (profile, plan) = rerun_profile_and_plan();
+        let script = rerun_script();
+        assert_eq!(
+            rerun_plan_problems(&card, &profile, &plan, &script),
+            Vec::<String>::new()
+        );
+        let constraint = "#SBATCH --constraint=\"feata|featb\"\n";
+        let changed: [(String, &str); 6] = [
+            (
+                script.replace("=gpu-typea", "=other"),
+                "Set the server profile's partition to gpu-typea",
+            ),
+            (
+                script.replace("--mem=16G", "--mem=64G"),
+                "for --mem=16G, and the app's job would ask for --mem=64G",
+            ),
+            (
+                script.replace(constraint, ""),
+                "would ask for no --constraint",
+            ),
+            (
+                script.replace("--time=00:20:00", "--time=04:00:00"),
+                "--time=04:00:00",
+            ),
+            (
+                format!("{script}\nmodule load cuda/11.8"),
+                "would load cuda/11.8, python/3.9.18",
+            ),
+            (
+                script.replace("module load python/3.9.18", ""),
+                "would load none",
+            ),
+        ];
+        for (text, expected) in changed {
+            let problems = rerun_plan_problems(&card, &profile, &plan, &text);
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(
+                problems[0].contains(expected),
+                "{expected:?} not in {problems:?}"
+            );
+        }
+        // The options in another order than the job's.
+        let mut reordered = plan.clone();
+        reordered.argv.swap(3, 7);
+        let problems = rerun_plan_problems(&card, &profile, &reordered, &script);
+        assert_eq!(
+            problems,
+            ["The capsule's job passed the model options checkpoint, trust_checkpoint_pickle in \
+              this order, and the app's job would pass trust_checkpoint_pickle, checkpoint. Run \
+              it again on the cluster with coperceive repro rerun."]
+        );
+        // Another checkpoint than the run loaded, and another scratch folder.
+        let mut other = plan.clone();
+        other.checkpoint.sha256 = Some("66".repeat(32));
+        let problems = rerun_plan_problems(&card, &profile, &other, &script);
+        let bind = "Bind option-checkpoint to the file the run loaded";
+        assert!(problems[0].contains(bind), "{problems:?}");
+        let mut elsewhere = profile.clone();
+        elsewhere.scratch_template = "/work/alice".to_string();
+        let problems = rerun_plan_problems(&card, &elsewhere, &plan, &script);
+        let scratch = "Set the profile's scratch folder to /scratch/$USER/$SLURM_JOB_ID";
+        assert!(problems[0].contains(scratch), "{problems:?}");
     }
 }

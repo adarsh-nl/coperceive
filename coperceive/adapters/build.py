@@ -113,6 +113,20 @@ class SceneRef:
 
 
 @dataclass(frozen=True)
+class LabelFile:
+    """One raw file that holds boxes of a scene, as the adapter reads it.
+
+    ``path`` is relative to the raw root, with ``/``. ``times`` are the samples whose boxes
+    the file holds; ``boxes`` are in the file's order, which is the prepared scene's order.
+    """
+
+    agent_id: str
+    path: str
+    times: tuple[int, ...]
+    boxes: tuple[Annotation, ...]
+
+
+@dataclass(frozen=True)
 class CheckReport:
     scenes: int
     errors: tuple[str, ...]
@@ -148,6 +162,8 @@ class ManifestAdapter:
         # While one agent is built: each record file parsed once (poses, sensors
         # and boxes all read the same per-frame record in OPV2V/V2XSet).
         self._records: dict[Path, dict[str, object]] | None = None
+        # While labels() reads an export: its files are used instead of the raw ones.
+        self._overlay: Path | None = None
 
     # -- discovery ---------------------------------------------------------------
 
@@ -311,6 +327,56 @@ class ManifestAdapter:
                 for parts in read_text_rows(path):
                     counts[len(parts)] = counts.get(len(parts), 0) + 1
         return tuple(sorted(counts.items()))
+
+    def labels(
+        self,
+        raw_root: Path,
+        scene_id: str,
+        params: Mapping[str, str],
+        *,
+        overlay: Path | None = None,
+    ) -> tuple[LabelFile, ...]:
+        """Every label file of one scene, in the order :meth:`load` reads the boxes.
+
+        No image, point or calibration file is read. A file that also exists under
+        ``overlay``, by the same relative name, is read from there instead: that is how an
+        export of the labels is read as if it had been copied over the raw dataset.
+        """
+        checked = self._params(params)
+        spec = self.spec.streams.boxes
+        if spec is None or spec.reader == "json_table":
+            raise BuildError(f"adapter {self.name!r} has no label file per sample")
+        glob = self.spec.scenes.glob
+        if glob is None:
+            known = {ref.scene_id: ref.samples for ref in self.scenes(raw_root, params)}
+        else:
+            found = glob.path.discover(raw_root, dict(checked), "scene")
+            known = {str(hit["scene"]): () for hit in found}
+        if scene_id not in known:
+            raise BuildError(f"the raw dataset has no scene {scene_id!r}")
+        out: list[LabelFile] = []
+        self._overlay = overlay
+        try:
+            if glob is None:
+                agents = self._agents(raw_root, scene_id, checked)
+                per_agent = [(ctx, known[scene_id]) for ctx in agents]
+            else:
+                per_agent = self._agent_samples(raw_root, scene_id, checked)
+            for ctx, samples in per_agent:
+                self._records = {}
+                times = self._poses(raw_root, ctx, samples, None)[1]
+                for sample in samples:
+                    values = _with_sample(ctx.values, sample)
+                    file = self._path(raw_root, spec.path, values)
+                    if sample not in times or (spec.missing == "skip" and not file.is_file()):
+                        continue
+                    boxes = self._boxes(raw_root, ctx, (sample,), (), times, None, None)
+                    name = spec.path.expand(values)
+                    out.append(LabelFile(ctx.agent_id, name, (times[sample],), tuple(boxes)))
+        finally:
+            self._records = None
+            self._overlay = None
+        return tuple(out)
 
     # -- building ----------------------------------------------------------------
 
@@ -971,7 +1037,12 @@ class ManifestAdapter:
 
     def _path(self, raw_root: Path, template: Template, values: Mapping[str, object]) -> Path:
         try:
-            return confine(raw_root, template.expand(values))
+            relative = template.expand(values)
+            if self._overlay is not None:
+                own = confine(self._overlay, relative)
+                if own.is_file():
+                    return own
+            return confine(raw_root, relative)
         except PathError as exc:
             raise BuildError(str(exc)) from None
 

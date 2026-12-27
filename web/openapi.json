@@ -151,6 +151,46 @@
         }
       }
     },
+    "/api/live/items/{seq}/boxes": {
+      "get": {
+        "summary": "Live Boxes",
+        "description": "The boxes of a detections message as ``ros2 convert`` would write them, except that\na ground truth box keeps the id it was published with.",
+        "operationId": "live_boxes_api_live_items__seq__boxes_get",
+        "parameters": [
+          {
+            "name": "seq",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Seq"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveBoxes"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "summary": "Health",
@@ -6425,6 +6465,151 @@
         ],
         "title": "LiveAgent"
       },
+      "LiveBox": {
+        "properties": {
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "track_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track Id"
+          },
+          "center": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Center"
+          },
+          "size_lwh": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Size Lwh"
+          },
+          "qw": {
+            "type": "number",
+            "title": "Qw"
+          },
+          "qx": {
+            "type": "number",
+            "title": "Qx"
+          },
+          "qy": {
+            "type": "number",
+            "title": "Qy"
+          },
+          "qz": {
+            "type": "number",
+            "title": "Qz"
+          }
+        },
+        "type": "object",
+        "required": [
+          "category",
+          "score",
+          "track_id",
+          "center",
+          "size_lwh",
+          "qw",
+          "qx",
+          "qy",
+          "qz"
+        ],
+        "title": "LiveBox",
+        "description": "One box: centre and size in metres, a unit quaternion, in the frame ``LiveBoxes`` names."
+      },
+      "LiveBoxes": {
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "title": "Seq"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "frame": {
+            "type": "string",
+            "enum": [
+              "body",
+              "world"
+            ],
+            "title": "Frame"
+          },
+          "ground_truth": {
+            "type": "boolean",
+            "title": "Ground Truth"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "boxes": {
+            "items": {
+              "$ref": "#/components/schemas/LiveBox"
+            },
+            "type": "array",
+            "title": "Boxes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "seq",
+          "agent_id",
+          "time_us",
+          "frame",
+          "ground_truth",
+          "source",
+          "boxes"
+        ],
+        "title": "LiveBoxes",
+        "description": "The boxes of one detections message. ``ground_truth`` is what the configuration says of\nthe topic; without it they are a detector's output, named by ``source``."
+      },
       "LiveBufferState": {
         "properties": {
           "held_items": {
@@ -6462,6 +6647,10 @@
             "type": "integer",
             "title": "Images Per Topic"
           },
+          "detections_per_topic": {
+            "type": "integer",
+            "title": "Detections Per Topic"
+          },
           "max_bytes": {
             "type": "integer",
             "title": "Max Bytes"
@@ -6476,6 +6665,7 @@
           "poses_per_topic",
           "sweeps_per_topic",
           "images_per_topic",
+          "detections_per_topic",
           "max_bytes"
         ],
         "title": "LiveBufferState"
@@ -6510,7 +6700,8 @@
             "enum": [
               "pose",
               "points",
-              "image"
+              "image",
+              "boxes"
             ],
             "title": "Kind"
           },
@@ -6542,6 +6733,17 @@
               }
             ],
             "title": "Points"
+          },
+          "boxes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Boxes"
           },
           "width": {
             "anyOf": [
@@ -6581,12 +6783,13 @@
           "receive_ns",
           "pose",
           "points",
+          "boxes",
           "width",
           "height",
           "bytes"
         ],
         "title": "LiveItemOut",
-        "description": "One converted message. A sweep's points and an image's PNG are fetched by ``seq``."
+        "description": "One converted message. The points of a sweep, the PNG of an image and the boxes of a\ndetections message are fetched by ``seq``."
       },
       "LiveItems": {
         "properties": {
@@ -6798,7 +7001,8 @@
             "enum": [
               "pose",
               "point cloud",
-              "camera"
+              "camera",
+              "detections"
             ],
             "title": "Role"
           },
@@ -6880,6 +7084,35 @@
           "evicted": {
             "type": "integer",
             "title": "Evicted"
+          },
+          "unmapped_classes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unmapped Classes"
+          },
+          "ground_truth": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ground Truth"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
           }
         },
         "type": "object",
@@ -6896,7 +7129,10 @@
           "skipped",
           "notes",
           "frame_ids",
-          "evicted"
+          "evicted",
+          "unmapped_classes",
+          "ground_truth",
+          "source"
         ],
         "title": "LiveTopicState",
         "description": "One configured topic: waiting for a publisher, subscribed, or refused (``problem``)."
@@ -7044,6 +7280,39 @@
             "type": "string",
             "title": "Agent Colors",
             "default": "type"
+          },
+          "against": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Against"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
           }
         },
         "type": "object",

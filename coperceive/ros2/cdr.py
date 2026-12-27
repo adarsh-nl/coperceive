@@ -3,9 +3,9 @@
 
 Standard library only; nothing of ROS is imported. A recording is an untrusted file: every
 length read from a message is checked against the bytes that remain, and against the limits
-below, before anything is sliced or allocated. The layouts were written from memory of the
-public interface definitions and are not yet checked against a reference copy; they are
-listed field by field in ``docs/design/v02-b10-ros2-bridge.md``.
+below, before anything is sliced or allocated. The layouts were compared with the public
+interface definitions on 2026-12-27, not yet with a real recording; they are listed field by
+field, with the sources, in ``docs/design/v02-b10-ros2-bridge.md``.
 
 Plain CDR as ROS 2 writes it: a 4-byte encapsulation header (representation identifier,
 options), then the body. A primitive is aligned to its own size, counted from the start of
@@ -63,6 +63,9 @@ class Reader:
 
     def i32(self, what: str) -> int:
         return self._number("i", 4, what)
+
+    def i64(self, what: str) -> int:
+        return self._number("q", 8, what)
 
     def f64s(self, count: int, what: str, *, skip: bool = False) -> tuple[float, ...]:
         """``count`` float64 values of a struct or a fixed array (``skip``: pass over them)."""
@@ -165,7 +168,7 @@ class ImageMessage:
 Message = PoseMessage | PointCloud2 | ImageMessage
 
 
-def _header(reader: Reader) -> Header:
+def read_header(reader: Reader) -> Header:
     sec = reader.i32("header.stamp.sec")
     nanosec = reader.u32("header.stamp.nanosec")
     return Header(sec, nanosec, reader.string("header.frame_id"))
@@ -177,11 +180,11 @@ def _pose(reader: Reader, header: Header, what: str) -> PoseMessage:
 
 
 def _pose_stamped(reader: Reader) -> PoseMessage:
-    return _pose(reader, _header(reader), "pose")
+    return _pose(reader, read_header(reader), "pose")
 
 
 def _odometry(reader: Reader) -> PoseMessage:
-    header = _header(reader)
+    header = read_header(reader)
     reader.string("child_frame_id")
     message = _pose(reader, header, "pose.pose")
     reader.f64s(36, "pose.covariance", skip=True)
@@ -190,8 +193,8 @@ def _odometry(reader: Reader) -> PoseMessage:
     return message
 
 
-def _point_cloud2(reader: Reader) -> PointCloud2:
-    header = _header(reader)
+def read_point_cloud2(reader: Reader) -> PointCloud2:
+    header = read_header(reader)
     height = reader.u32("height")
     width = reader.u32("width")
     fields: list[PointField] = []
@@ -211,7 +214,7 @@ def _point_cloud2(reader: Reader) -> PointCloud2:
 
 
 def _image(reader: Reader) -> ImageMessage:
-    header = _header(reader)
+    header = read_header(reader)
     height = reader.u32("height")
     width = reader.u32("width")
     encoding = reader.string("encoding")
@@ -223,7 +226,7 @@ def _image(reader: Reader) -> ImageMessage:
 DECODERS: dict[str, Callable[[Reader], Message]] = {
     "geometry_msgs/msg/PoseStamped": _pose_stamped,
     "nav_msgs/msg/Odometry": _odometry,
-    "sensor_msgs/msg/PointCloud2": _point_cloud2,
+    "sensor_msgs/msg/PointCloud2": read_point_cloud2,
     "sensor_msgs/msg/Image": _image,
 }
 

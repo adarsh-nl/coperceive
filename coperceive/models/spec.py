@@ -243,6 +243,16 @@ class TrainCurve:
 
 
 @dataclass(frozen=True)
+class TrainPackage:
+    """``train.writes.package``: how one checkpoint of a run becomes the archive a model run
+    loads (spec §Training): the run folder's files the archive holds beside it, and whether
+    a whole checkpoint is itself a zip archive (so a cut-off one can be told apart)."""
+
+    files: tuple[str, ...]
+    checkpoint_format: str | None  # "zip", or None when nothing is known about the file
+
+
+@dataclass(frozen=True)
 class TrainSpec:
     """The optional ``train`` block: a plugin that can train says how its entry is started,
     what it needs and what it writes into the run folder (spec §Training)."""
@@ -255,6 +265,7 @@ class TrainSpec:
     memory_gb: int
     checkpoints: str  # a checkpoint's file name with {epoch} once
     curve: TrainCurve
+    package: TrainPackage | None = None
 
 
 @dataclass(frozen=True)
@@ -1136,6 +1147,7 @@ def _train(node: _Node | None) -> TrainSpec | None:
             "with {epoch} once, for example ckpt-{epoch}.bin"
         )
     curve = _train_curve(writes.sub("curve"))
+    package = _train_package(writes.sub("package", optional=True))
     writes.done()
     node.done()
     return TrainSpec(
@@ -1147,7 +1159,25 @@ def _train(node: _Node | None) -> TrainSpec | None:
         memory_gb=memory_gb,
         checkpoints=checkpoints,
         curve=curve,
+        package=package,
     )
+
+
+def _train_package(node: _Node | None) -> TrainPackage | None:
+    if node is None:
+        return None
+    files = node.strs("files", optional=True)
+    for name in files:
+        if _ARTIFACT_NAME.fullmatch(name) is None or name in {".", ".."}:
+            raise ModelSpecError(
+                f"{node.at('files')}: {name!r}: expected a file name of [A-Za-z0-9_.-] "
+                "characters directly inside the run folder"
+            )
+    if len(set(files)) != len(files):
+        raise ModelSpecError(f"{node.at('files')}: a file is named twice")
+    checkpoint_format = node.opt_str("checkpoint_format", choices=("zip",))
+    node.done()
+    return TrainPackage(files=files, checkpoint_format=checkpoint_format)
 
 
 def _train_curve(node: _Node | None) -> TrainCurve:
@@ -1250,6 +1280,7 @@ __all__ = [
     "Outputs",
     "Resources",
     "TrainCurve",
+    "TrainPackage",
     "TrainSpec",
     "ZooEntry",
     "check_artifact_name",

@@ -27,4 +27,4 @@ Model plugins are separate processes with their own environment and a line proto
 
 - A repair method can read anything the parent process can read; the documentation and the command help say to install only methods one trusts.
 - A repaired run cannot be described by a capsule until the capsule format gains a field for a repair: such a plan gets no job spec, and capsule export refuses the run.
-- The desktop app does not request repaired runs until the studio part that adds its side of the command and the parity case.
+- The desktop app requests a repaired run from its New experiment screen. It names the method and leaves the check of the name, the options and what a package's method reads to `coperceive model run`, because it does not know which methods the cluster has.

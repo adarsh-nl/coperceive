@@ -27,6 +27,7 @@ MESSAGE_TYPES = {
     "geometry_msgs": ("PoseStamped",),
     "nav_msgs": ("Odometry",),
     "sensor_msgs": ("PointCloud2", "Image"),
+    "vision_msgs": ("Detection3DArray",),
 }
 
 

@@ -72,6 +72,7 @@ from coperceive.models.spec import (
     manifest_sha256,
     select_model,
 )
+from coperceive.models.transmitted import TransmittedError, TransmittedStore, scene_sizes
 from coperceive.robustness.apply import check_agents, export_perturbed_inputs
 from coperceive.robustness.repair import (
     REPAIR_FILE,
@@ -167,6 +168,8 @@ class BatchReport:
     repair_missing: tuple[str, ...] = ()
     # One line about feature capture, only for a run that asked for it.
     features: str | None = None
+    # One line about transmitted-feature sizes, only when this invocation wrote some.
+    transmitted: str | None = None
     # Finished scenes were skipped, and run.json does not say with which agents they were made.
     agents_unknown: bool = False
 
@@ -290,12 +293,14 @@ def provenance_json(
     repair: Mapping[str, object] | None = None,
     feature_capture: Mapping[str, object] | None = None,
     code_commit: Mapping[str, object] | None = None,
+    transmitted_features: Mapping[str, object] | None = None,
     agents: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Every key of spec §Provenance (``plugin_python`` only when it was given;
     ``eval_noise``, ``trained_with_noise`` and ``loaded_model`` only when the child
     reported them, ``trained_with_noise`` possibly as null; ``repair`` only with --repair;
     ``feature_capture`` only for a run with stored features or one that asked for them;
+    ``transmitted_features`` only for a run with a scene whose sizes the child reported;
     ``code_commit`` only when the child's ``hello`` carried it, possibly as null:
     ``code_commit`` is ``{"code_commit": ...}`` then, else empty or ``None``; ``agents`` in the
     same form, only when it holds for every finished scene of the run folder)."""
@@ -345,6 +350,8 @@ def provenance_json(
         body["plugin_python"] = str(plugin_python)
     if feature_capture is not None:
         body["feature_capture"] = dict(feature_capture)
+    if transmitted_features is not None:
+        body["transmitted_features"] = dict(transmitted_features)
     if code_commit:
         body["code_commit"] = code_commit.get("code_commit")
     return body
@@ -737,6 +744,8 @@ def run_batch(
             max_bytes=options.capture_max_bytes or DEFAULT_MAX_BYTES,
             stored=cast("Mapping[str, object]", earlier) if isinstance(earlier, Mapping) else None,
         )
+    # The bytes of features the agents transmitted, for a child that reports them.
+    transmitted = TransmittedStore(out_root / run_id, stored)
     # Filled when a child is first needed: a run served from the cache runs no dependency.
     dependencies: dict[str, dict[str, str]] = {}
     if cache is None and options.cache:
@@ -816,6 +825,7 @@ def run_batch(
             repair=None if repair is None else repair.record(),
             feature_capture=features.provenance() if features is not None else None,
             code_commit=code,
+            transmitted_features=transmitted.provenance(),
             # With --force the folder can still hold scenes of other agents: those not
             # selected, not reached yet or failed. It then has no one list to record.
             agents=(
@@ -852,6 +862,7 @@ def run_batch(
                 features.forget(scene_id)
             else:
                 discard_scene(out_root / run_id, scene_id)
+            transmitted.forget(scene_id)
             scene = read_scene(directories[scene_id])
             agent_ids = select_agents(scene, spec, options.agent_ids)
             ego: str | None = None
@@ -910,6 +921,8 @@ def run_batch(
             if hit is not None:
                 rows = _rows_of(scene, hit)
                 validate_boxes(scene, meta, rows)
+                if transmitted.put(scene_sizes(scene_id, hit, agent_ids)):
+                    meta = meta_now("complete", None)
                 write_run(out_root, run_id, meta, rows, force=options.force, scene_ids=(scene_id,))
                 # A scene without selected agents has no frames, so never a repair.json.
                 kept = _kept_repair(repair_path, scene.scene_id, repair, same_agents=same_agents)
@@ -968,6 +981,8 @@ def run_batch(
             # configured: if the parent dies before the final write, a cached rerun can restore it.
             meta = meta_now("complete", None)
             validate_boxes(scene, meta, run.rows)
+            if transmitted.put(scene_sizes(scene_id, run.results, agent_ids)):
+                meta = meta_now("complete", None)
             if features is not None:
                 features.finish_scene()  # run.json lists the scene's features from here on
                 meta = meta_now("complete", None)
@@ -995,7 +1010,7 @@ def run_batch(
         if selected and len(outcomes) < len(selected):
             failed.append(selected[len(outcomes)])
             outcomes.append(SceneOutcome(selected[len(outcomes)], 0, 0, False, exc.reason))
-    except (RunnerError, PredictionError, ModelSpecError) as exc:
+    except (RunnerError, PredictionError, ModelSpecError, TransmittedError) as exc:
         status, reason = "partial", f"plugin_error: {exc}"
         if selected and len(outcomes) < len(selected):
             failed.append(selected[len(outcomes)])
@@ -1023,6 +1038,7 @@ def run_batch(
             if block is not None and features is not None
             else None
         ),
+        transmitted=transmitted.describe(),
         agents_unknown=bool(skipped) and not same_agents,
     )
 

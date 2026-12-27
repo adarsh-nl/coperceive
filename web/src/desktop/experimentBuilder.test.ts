@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The experiment builder's choices as an experiment. The two experiment cases of the plan
+ * The experiment builder's choices as an experiment. The experiment cases of the plan
  * parity fixture (which src-tauri/tests/plan_parity.rs maps with the app's mapping and
- * tests/test_plan_parity.py plans with `coperceive experiment plan`) are rebuilt here from
- * the screen's choices: the screen's experiment, bindings, options, fault text and resources
- * are the case's in every field the mapping reads, so the job the screen submits is a
- * parity case's job. Names and paths are placeholders.
+ * tests/test_plan_parity.py plans with `coperceive experiment plan`, or, for the case with a
+ * repair, with `coperceive model run --slurm`, because `experiment plan` takes none) are
+ * rebuilt here from the screen's choices: the screen's experiment, bindings, options, fault
+ * text and resources are the case's in every field the mapping reads, so the job the screen
+ * submits is a parity case's job. Names and paths are placeholders.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  BUILTIN_REPAIR,
   confirmationFacts,
   experimentInput,
   faultSummary,
@@ -180,6 +182,53 @@ test("a text coperceive did not write is refused with what to do", () => {
     const made = experimentInput(choices({ faultText: text }));
     assert.ok("error" in made, text);
   }
+});
+
+test("the repair fields for the parity case with a repair are that case's repair, beside the same experiment", () => {
+  const repaired = parity.cases.find((item: any) => item.name === "experiment_fault_repair");
+  assert.equal(BUILTIN_REPAIR, parity.builtin_repair.name, "the name the CLI has");
+  const rows = repaired.repair.options.map((option: string) => {
+    const at = option.indexOf("=");
+    return { name: option.slice(0, at), value: option.slice(at + 1) };
+  });
+  const faulted = { faultText: repaired.perturbation as string };
+  const made = input({ ...faulted, repair: { name: ` ${repaired.repair.name} `, options: [...rows, { name: "", value: "" }] } });
+  assert.deepEqual(made.repair, repaired.repair);
+  // Nothing else of the input changes, and empty fields are no repair.
+  const plain = input(faulted);
+  assert.deepEqual({ ...made, repair: null }, plain);
+  assert.equal(plain.repair, null);
+  assert.deepEqual(input({ ...faulted, repair: { name: " ", options: [{ name: "", value: "" }] } }), plain);
+});
+
+test("a repair that cannot be passed is refused with what to do", () => {
+  const faultText = "latency_ms=100.0,seed=3";
+  const options = (...rows: [string, string][]) => rows.map(([name, value]) => ({ name, value }));
+  const refusals: [Partial<BuilderChoices>, RegExp][] = [
+    [{ faultText, repair: { name: "", options: options(["cell_m", "1"]) } }, /^Enter the repair method the options are for/],
+    [{ faultText, repair: { name: "m", options: options(["", "0.5"]) } }, /^Name the repair option with the value 0\.5/],
+    [{ faultText, repair: { name: "m", options: options(["a=b", "c"]) } }, /in their own fields\.$/],
+    [{ faultText, repair: { name: "m", options: options(["a", "1"], ["b", ""], ["a", "2"]) } }, /^The repair option a is given twice/],
+    [{ faultText: null, repair: { name: "m", options: [] } }, /^A repair corrects faulted poses: add a fault spec/],
+  ];
+  for (const [overrides, expected] of refusals) {
+    const made = experimentInput(choices(overrides));
+    assert.ok("error" in made, String(expected));
+    assert.match(made.error, expected);
+  }
+});
+
+test("the confirmation says in words what a repair does, and that the run has no capsule", () => {
+  const faultText = "latency_ms=100.0,seed=3";
+  const plain = confirmationFacts(choices({ faultText }), []).join("\n");
+  assert.ok(!/repair/i.test(plain) && plain.includes("the run's capsule records them"), plain);
+  const repair = { name: BUILTIN_REPAIR, options: [{ name: "cell_m", value: "0.5" }, { name: "window_m", value: "1" }] };
+  const facts = confirmationFacts(choices({ faultText, repair }), []);
+  assert.ok(facts.includes("Repair: bev-grid-search corrects the faulted poses before the model sees them, with cell_m=0.5, window_m=1."));
+  assert.ok(facts.includes("A repaired run has no capsule: the capsule format has no field for a repair."));
+  assert.ok(!facts.join("\n").includes("the run's capsule records them"));
+  const bare = confirmationFacts(choices({ faultText, repair: { name: "m", options: [] } }), []);
+  assert.ok(bare.includes("Repair: m corrects the faulted poses before the model sees them, with its default options."));
 });
 
 test("missing choices are refused, each with what to do", () => {

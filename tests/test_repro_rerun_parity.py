@@ -9,6 +9,13 @@ a synthetic capsule with the fingerprints ``repro export --capsule`` would fill 
 planned with. The rerun must write the CLI's script byte for byte under the same run id, and
 the same script with only the run id's tokens changed under its default new run id. Nothing
 here submits a job.
+
+The app column: the desktop app reruns the same capsule into its own script.
+``src-tauri/tests/plan_parity.rs`` maps each case's job spec, as ``rerun_app_jobs.json``
+holds it, onto the app's plan and holds the render to the case's committed app script byte for
+byte. This file holds ``rerun_app_jobs.json`` to the job spec the CLI writes now (apart from
+the fields that change with every commit or manifest edit, which the app's rerun does not
+read), and the CLI's rerun script to that app script through ``allowed_differences.json``.
 """
 
 from __future__ import annotations
@@ -18,7 +25,10 @@ import getpass
 import hashlib
 import io
 import json
+import shlex
+import shutil
 import socket
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -29,13 +39,47 @@ from coperceive.models import slurm
 from coperceive.models.batch import RunOptions
 from coperceive.models.slurm import SlurmPlan
 from coperceive.models.spec import Manifest, ModelSpec
-from coperceive.repro.capsule import card_id, experiment_id
+from coperceive.repro.capsule import card_id, experiment_id, overrides_text
 from coperceive.repro.export import check_card
 
-from tests.test_plan_parity import CASES, PARITY, _case, _cli_script, _code_root, _logical, _under
+from tests.test_plan_parity import (
+    CASES,
+    LEDGER,
+    PARITY,
+    _app_script,
+    _applies,
+    _case,
+    _cli_script,
+    _code_root,
+    _entry_matches,
+    _logical,
+    _one_sided_lines,
+    _parse,
+    _run_line,
+    _under,
+)
 from tests.test_repro_capsule import capsule
 
 RERUN: dict[str, Any] = json.loads((PARITY / "rerun_cases.json").read_text(encoding="utf-8"))
+APP_JOBS_PATH = PARITY / "rerun_app_jobs.json"
+
+
+def _app_jobs() -> dict[str, Any]:
+    if not APP_JOBS_PATH.is_file():
+        return {}
+    return json.loads(APP_JOBS_PATH.read_text(encoding="utf-8"))["jobs"]
+
+
+def _app_column(job: dict[str, Any]) -> dict[str, Any]:
+    """The job spec as ``rerun_app_jobs.json`` holds it: the commit of the checkout that
+    planned it, the script's hash and the bindings' hashes are null, because they change
+    with every commit or manifest edit and the app's rerun reads none of them."""
+    held: dict[str, Any] = json.loads(json.dumps(job))
+    held["renderer"]["coperceive_commit"] = None
+    held["script_sha256"] = None
+    for binding in held["bindings"]:
+        binding["sha256"] = None
+    return held
 
 
 @pytest.fixture(autouse=True)
@@ -131,15 +175,48 @@ def _rerun(capsule_path: Path, binds: list[str], *more: str) -> str:
 
 
 def test_the_rerun_cases_are_every_plan_parity_case() -> None:
-    """A case added to ``cases.json`` is held by the rerun too, or this fails."""
-    assert [item["case"] for item in RERUN["cases"]] == [item["name"] for item in CASES["cases"]]
+    """A case added to ``cases.json`` is held by the rerun too, or this fails. The only
+    exceptions are the cases of ``no_job_spec``, each with its reason; the next test holds
+    each of them to it."""
+    excepted = {item["case"] for item in RERUN["no_job_spec"]}
+    names = [item["name"] for item in CASES["cases"]]
+    assert excepted <= set(names)
+    assert [item["case"] for item in RERUN["cases"]] == [n for n in names if n not in excepted]
 
 
-@pytest.mark.parametrize("name", [item["case"] for item in RERUN["cases"]])
-def test_a_capsule_of_each_parity_case_is_run_again_into_the_clis_script(
-    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "item", RERUN["no_job_spec"], ids=[i["case"] for i in RERUN["no_job_spec"]]
+)
+def test_a_case_without_a_rerun_really_has_no_job_spec(
+    item: dict[str, Any], tmp_path: Path
 ) -> None:
-    case = _case(name)
+    """An excepted case is one whose plan writes the job script and no job spec, for the
+    reason the exception gives; once such a run has a job spec, the case must move to
+    ``cases``."""
+    case = _case(item["case"])
+    assert "repair" in case and "--repair" in item["why"], item
+    _cli_script(case, tmp_path)
+    (script,) = tmp_path.rglob("*.sbatch")
+    assert script.name == f"{CASES['run_id']}.sbatch"
+    assert not list(tmp_path.rglob("*.job.json")), item
+
+
+def test_every_rerun_case_has_its_app_column() -> None:
+    """Each case names the app script its app rerun must give, which is the case's committed
+    app render (held to the CLI's script through allowed_differences.json), and
+    ``rerun_app_jobs.json`` holds the job spec the app reruns it from, for exactly these
+    cases."""
+    for item in RERUN["cases"]:
+        assert item.get("app") == f"app/{item['case']}.sbatch", item
+        assert (PARITY / item["app"]).is_file(), item
+    assert sorted(_app_jobs()) == sorted(item["case"] for item in RERUN["cases"])
+
+
+def _plan_case(
+    case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, dict[str, Any], dict[str, Any], Path]:
+    """The CLI's script for ``case``, the arguments ``plan_sbatch`` was called with, the job
+    spec it wrote and the folder it wrote both in."""
     if case.get("ckpt_root", True) is not False:
         # Griffin's ckpt_root option names a folder: it must exist for the job spec to say so.
         _under(tmp_path, case.get("ckpt_root", f"{case['root']}/ckpts")).mkdir(parents=True)
@@ -153,11 +230,26 @@ def test_a_capsule_of_each_parity_case_is_run_again_into_the_clis_script(
     monkeypatch.setattr(model_commands, "plan_sbatch", recording)
     cli = _cli_script(case, tmp_path)
     (planned,) = calls
-    run_id = str(CASES["run_id"])
     folder = Path(planned["out_root"]) / ".slurm"
-    job_path = folder / f"{run_id}.job.json"
-    assert job_path.is_file(), f"case {name} planned no job spec"
+    job_path = folder / f"{CASES['run_id']}.job.json"
+    assert job_path.is_file(), f"case {case['name']} planned no job spec"
     job: dict[str, Any] = json.loads(job_path.read_text(encoding="utf-8"))
+    return cli, planned, job, folder
+
+
+@pytest.mark.parametrize("name", [item["case"] for item in RERUN["cases"]])
+def test_a_capsule_of_each_parity_case_is_run_again_into_the_clis_script(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _case(name)
+    cli, planned, job, folder = _plan_case(case, tmp_path, monkeypatch)
+    run_id = str(CASES["run_id"])
+    # The app column's input: the job spec the app reruns this case from is the CLI's.
+    held = _app_column(job)
+    assert _app_jobs().get(name) == held, (
+        f"case {name}: rerun_app_jobs.json does not hold the CLI's job spec, which is now\n"
+        + json.dumps(held, sort_keys=True)
+    )
     options: RunOptions = planned["options"]
     names = {str(item["name"]) for item in job["bindings"]}
     staged = options.options.get("checkpoint") if "option-checkpoint" in names else None
@@ -170,6 +262,19 @@ def test_a_capsule_of_each_parity_case_is_run_again_into_the_clis_script(
 
     assert (folder / f"{run_id}.sbatch").read_bytes() == script
     assert _logical(again, tmp_path, _code_root(case)) == cli
+    # The app column: the app's rerun of this capsule gives the committed app script (the
+    # Rust side holds that byte for byte), and every line only one of the two scripts has
+    # is a listed, explained difference.
+    entries = [entry for entry in LEDGER["lines"] if _applies(entry, name)]
+    one_sided = _one_sided_lines(_logical(again, tmp_path, _code_root(case)), _app_script(name))
+    unlisted = [
+        f"  {side}: {line}"
+        for side, line in one_sided
+        if not any(_entry_matches(entry, side, line) for entry in entries)
+    ]
+    assert not unlisted, f"case {name}: rerun lines not in allowed_differences.json:\n" + (
+        "\n".join(unlisted)
+    )
 
     fresh = _rerun(capsule_path, binds)
 
@@ -177,3 +282,88 @@ def test_a_capsule_of_each_parity_case_is_run_again_into_the_clis_script(
     assert (folder / f"{new_id}.sbatch").is_file()
     assert fresh != again
     assert _logical(fresh.replace(new_id, run_id), tmp_path, _code_root(case)) == cli
+
+
+def test_a_plain_option_before_the_checkpoint_keeps_its_place_in_both_reruns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``model run --slurm`` keeps its options in the order given, and so do its job spec and
+    ``repro rerun``. The job of a CoBEVT run that gives ``trust_checkpoint_pickle`` before the
+    checkpoint is the ``no_raw_root`` job with that option first, which the Rust parity test
+    reruns in the app (``plain_option_first`` in rerun_cases.json); the CLI's rerun of it
+    passes the options in that order, and its run line is, field by field, the app's run line
+    that the Rust test holds the app's script to."""
+    variant: dict[str, Any] = RERUN["plain_option_first"]
+    name = str(variant["case"])
+    case = {**_case(name), "extras": ["trust_checkpoint_pickle=true"], "options_first": True}
+    cli, planned, job, folder = _plan_case(case, tmp_path, monkeypatch)
+    expected = json.loads(json.dumps(_app_jobs()[name]))
+    expected["options"] = [variant["option"], *expected["options"]]
+    assert _app_column(job) == expected
+
+    run_id = str(CASES["run_id"])
+    options: RunOptions = planned["options"]
+    capsule_path = tmp_path / "capsule.json"
+    capsule_path.write_text(
+        json.dumps(_capsule_of(job, folder, options.options["checkpoint"])), encoding="utf-8"
+    )
+    again = _logical(_rerun(capsule_path, _binds(job, planned), "--run-id", run_id), tmp_path)
+    assert again == cli
+
+    root, checkpoint = str(case["root"]), str(case["checkpoint"])
+    staged = {
+        "$SCRATCH/scenes": f"{root}/scenes",
+        "$SCRATCH/out": "<SCRATCH>/out",
+        "$SCRATCH/work": "<SCRATCH>/work",
+        "$STAGING": "0",
+        f"$SCRATCH/checkpoints/checkpoint/{Path(checkpoint).name}": checkpoint,
+    }
+    line = variant["app_run_line"]
+    (app_line,) = [
+        text
+        for text in _app_script(name).replace(line["from"], line["to"]).splitlines()
+        if " -m coperceive model run " in text
+    ]
+    _, _, ns_cli = _parse(_run_line(again), staged)
+    _, _, ns_app = _parse(app_line, {"$SCRATCH_DIR/work": "<SCRATCH>/work"})
+    assert [option.partition("=")[0] for option in ns_cli.option] == [
+        "trust_checkpoint_pickle",
+        "checkpoint",
+    ]
+    excused = set(LEDGER["argv_fields"])
+    cli_fields = {key: value for key, value in vars(ns_cli).items() if key not in excused}
+    app_fields = {key: value for key, value in vars(ns_app).items() if key not in excused}
+    assert cli_fields == app_fields
+
+
+def test_a_capsules_config_overrides_run_again_unchanged_in_both_reruns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rerun repeats the recorded job, its config overrides included. The capsule states
+    them in ``experiment.config.overrides`` and in the job's ``config_overrides`` option,
+    and the card check (which the app runs too, when it opens the file) holds the two equal.
+    Bash gives ``model run`` exactly the recorded bytes from the CLI's rerun and from the
+    app's script (which the Rust parity test holds the app's rerun to), although the text
+    holds spaces, quotes, ``$HOME``, a backtick command, a leading ``-`` and a non-ASCII
+    letter."""
+    name = "config_overrides"
+    case = _case(name)
+    _, planned, job, folder = _plan_case(case, tmp_path, monkeypatch)
+    (text,) = [row["value"] for row in job["options"] if row["name"] == name]
+    assert case["extras"] == [f"{name}={text}"]
+    options: RunOptions = planned["options"]
+    card = _capsule_of(job, folder, options.options["checkpoint"])
+    assert overrides_text(card["experiment"]["config"]["overrides"]) == text
+    capsule_path = tmp_path / "capsule.json"
+    capsule_path.write_text(json.dumps(card), encoding="utf-8")
+
+    again = _rerun(capsule_path, _binds(job, planned), "--run-id", str(CASES["run_id"]))
+
+    for script in (again, _app_script(name)):
+        line = _run_line(script)
+        assert shlex.split(line).count(f"{name}={text}") == 1, line
+        if shutil.which("bash") is not None:
+            show = "show() { printf '%s\\0' \"$@\"; }\nshow " + line
+            done = subprocess.run(["bash", "-c", show], capture_output=True, check=True)
+            words = done.stdout.decode("utf-8").split("\0")
+            assert words.count(f"{name}={text}") == 1, words

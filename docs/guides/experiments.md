@@ -1,6 +1,6 @@
 # Run an experiment on a cluster
 
-An experiment file says what to evaluate: the dataset and scenes, the model and its checkpoint, the evaluation rules and any faults. It holds no paths and no cluster names, so the same file works on any cluster. `coperceive experiment` turns it into one Slurm job, submits it when you say yes, follows it and brings the results back with a run record.
+An experiment file says what to evaluate or, with a `train` block, what to [train](#train): the dataset and scenes, the model and its checkpoint, the evaluation rules and any faults. It holds no paths and no cluster names, so the same file works on any cluster. `coperceive experiment` turns it into one Slurm job, submits it when you say yes, follows it and brings the results back with a run record.
 
 Run these commands on the cluster's login node, where Slurm's `sbatch`, `squeue` and `sacct` are. The job they write is exactly the job `coperceive model run --slurm --evaluate` writes for the same inputs ([Run a model](../models.md#slurm-mode-and-provenance-timings)); the command prints that `model run` command line, so you can compare.
 
@@ -84,6 +84,8 @@ An evaluation preset (`eval.preset`) becomes `model run --eval-preset <id>`: the
 
 ## Config overrides
 
+This section is about an experiment that evaluates. In an experiment that trains, the same field changes the training config and follows other rules ([Overrides of a training](#overrides-of-a-training)).
+
 `config.overrides` changes values of the checkpoint's own config for this run, for example the score threshold of an OpenCOOD checkpoint:
 
 ```json
@@ -125,7 +127,9 @@ coperceive model overrides opencood --model cobevt-lidar-v2xset \
 
 prints the same diff (`--json` for programs), and `model run --option config_overrides=...` runs it. `model run --slurm` writes the option into the job as given after checking its form; it does not read the checkpoint, so check the overrides first with `model overrides` or plan the run as an experiment. A relative checkpoint path is read from the folder you run the command in, as for `model run`, and with `--option code_dir=<clone folder>` the check runs with the interpreter recorded beside the clone, as `model run` does.
 
-Config overrides are for evaluation runs. `coperceive model train` refuses `--option config_overrides=...`, because a training entry does not read it: change a training value with `--override SECTION.KEY=VALUE`, or in the training config file.
+A checkpoint that [`coperceive model package`](train-a-model.md#package-a-checkpoint-for-evaluation) wrote takes overrides like any other. Its own config is the `config.yaml` its training ran with, which already holds that training's overrides: do not repeat them in the evaluation experiment. The provenance file beside the archive gives the config's sha256 under `files`, the value for `config.base_sha256`.
+
+The option `config_overrides` is for evaluation runs. `coperceive model train` and `experiment train` refuse it, because a training entry does not read it. Change a training value in the training config file, with `model train --override SECTION.KEY=VALUE`, or for `experiment train` in the experiment's `config.overrides`.
 
 ## Submit
 
@@ -162,11 +166,68 @@ coperceive experiment fetch <run_id> --out /home/<you>/predictions --to /home/<y
 
 - only regular files of the run's own kinds (`.json`, `.jsonl`, `.parquet`, `.log`, `.txt`, `.csv`) of at most 256 MiB each; anything else, links included, is listed as `not copied` and left where it is. Coperceive writes no scene data into a run folder;
 - `run-record.json`: the `run` block of a capsule, built field by field from `run.json`: status, the Slurm job id, the GPU model, counts, the five timings, each scene's `boxes.parquet` sha256 and rows, the noise the plugin reported, and `loaded_model`, the model the plugin says it loaded. A value the format cannot hold is `null`;
-- `experiment.json` (the experiment as submitted) and `job.json` (the job spec), the other two blocks of a capsule.
+- `experiment.json` (the experiment as submitted) and `job.json` (the job spec), the other two blocks of a capsule. A training has no job spec; how `fetch` reads a training is under [Train](#train).
 
 `fetch` never writes over files: a `<to>/<run_id>/` that holds files is refused. It reads `run.json` and the box files and builds the run record before it writes anything, so a run it refuses (no readable `run.json`, no run status, a box file that is not Parquet) leaves no folder behind. If it stops while it writes (a full disk, say), it says so: remove `<to>/<run_id>/` and fetch again. It warns when the checkpoint md5 the run recorded is not the experiment's, when the loaded model is not the model the key stands for in the manifest's `zoo` block, and when the plugin reports a code commit that is not `model.code`'s. A job that ended without bringing its run home is refused with the job's log file names.
 
 `<to>` is a predictions root like any other: `coperceive eval report <run_id> --root <scenes> --predictions <to>` prints the run's table ([Evaluate predictions](evaluate.md)).
+
+## Train
+
+An experiment that trains a model has a `train` block, and is planned with `coperceive experiment train` instead of `plan`. It becomes the job `coperceive model train --slurm` writes for the same request ([Train a model](train-a-model.md)):
+
+```json
+{
+  "dataset": {"id": null, "version": null, "manifest_sha256": null, "adapter": null},
+  "split": {"name": "train", "scene_count": null, "scene_ids": null, "scene_ids_sha256": null, "listing_sha256": null},
+  "model": {"plugin": "opencood", "plugin_version": null, "key": "fcooper-lidar-opv2v", "manifest_sha256": null, "code": null},
+  "checkpoint": {"file_name": null, "sha256": null, "md5": null, "size_bytes": null},
+  "config": {"base_sha256": null, "overrides": [{"path": ["train_params", "batch_size"], "value": 2}]},
+  "eval": {"preset": null, "protocol": null, "config_sha256": null},
+  "fault": null,
+  "seeds": {"fault": null, "model": null},
+  "train": {"epochs": 2, "seed": 7, "resume": false}
+}
+```
+
+```bash
+coperceive experiment train fcooper-train.json \
+  --bind out=/home/<you>/training \
+  --bind config=/home/<you>/configs/point_pillar_fcooper.yaml \
+  --bind train_root=/home/<you>/data/opv2v/train \
+  --bind validate_root=/home/<you>/data/opv2v/validate \
+  --bind plugin_python=/home/<you>/envs/opencood/bin/python \
+  --slurm-time 02:00:00 --slurm-partition <partition> \
+  --slurm-scratch-template '/scratch/$USER/$SLURM_JOB_ID'
+```
+
+- **The `train` block.** `epochs` counts all epochs, finished ones included (`null`: the config's own number); `seed` seeds the training's random generators (`null`: none given); `resume` is `true` when the training continues from the checkpoint the `checkpoint` block names. An experiment without the block evaluates, and `train` refuses it; `plan` and `submit` refuse an experiment with it, and so does the app's experiment builder.
+- **What a training takes from the rest of the experiment.** `model` (plugin and key); `config.overrides`, passed as `--override train_params.batch_size=2` ([below](#overrides-of-a-training)); `config.base_sha256`, which must be the sha256 of the bound config file; and for a resume `checkpoint.file_name` and `size_bytes`, which must be those of the bound checkpoint. A training scores nothing and injects no fault, so `eval` must be all `null`, and `fault` and `seeds.fault` `null`. `dataset` and `split` say which data you trained on and are recorded as you state them: the training's data folders are the plugin's own layout, not prepared scenes, so planning cannot check them and prints a `note:` instead.
+- **Bindings.** `out` (the folder of training runs; the run is `<out>/<run_id>/`) is required. `config`, `train_root` and `validate_root` are the data the plugin's training needs, `resume_from` the checkpoint to continue from (only with `resume: true`, and then required). `manifest`, `python`, `logs` and `plugin_python` are as for `plan`. Model options are `--option K=V`; the OpenCOOD plugin needs `--option trust_checkpoint_pickle=true` for a resume.
+- **The job's own values.** `--slurm-time` is required: training has no estimate. `--stage-data`, `--slurm-partition`, `--slurm-gres`, `--slurm-constraint` and `--slurm-scratch-template` are `model train`'s flags.
+- **A submitted resume is a new run.** `--submit` never trains into a run folder that exists, so a resume submitted from an experiment gets a new run id and starts from a copy of the checkpoint, bound with `--bind resume_from=<earlier run>/net_epoch<N>.pth` (OpenCOOD continues from the newest checkpoint of the run folder it trains in, so any checkpoint can start a new run this way). To continue in the same run folder, use `model train --resume-from`.
+
+`train` refuses a run id that was submitted, with or without `--submit`. It prints the experiment id, any `note:` lines, `same job as: coperceive model train ...`, and then what `model train --slurm` prints: the file it wrote and the script. Nothing is submitted. With `--submit` it also refuses a run id whose run folder exists, before it writes anything; the script is still printed first, then the command asks before it calls `sbatch` (or takes `--yes`) and writes `<out>/.slurm/<run_id>.submission.json`. `experiment status <run_id> --out <out>` then follows the job.
+
+**The record of a training.** Once the job has ended, `experiment fetch <run_id> --out <out> --to <dir>` copies the run folder's small files (`train.log`, `curves.jsonl`; never the checkpoints or the event files) to `<dir>/<run_id>/` and writes `run-record.json` and `experiment.json`. The run record's `training` holds every checkpoint by epoch with the validation value the curve file has for its epoch, the best one by the plugin's rule, the sha256 of the files the plugin packages with a checkpoint (for OpenCOOD the run's `config.yaml`) and the curve file's sha256 and point counts. Its status is `complete` for a job that completed and wrote a checkpoint, `partial` for one that ended otherwise after writing a checkpoint, and `failed` for a training that wrote none, also when its job completed. Counts, timings and hardware are `null`: a training does not record them.
+
+**Evaluate the result.** `coperceive model package` writes the best checkpoint (or one you name) into the archive `model run` loads, with its provenance, and prints the `--bind option-checkpoint=...` and the `checkpoint` block for an evaluation experiment ([Package a checkpoint](train-a-model.md#package-a-checkpoint-for-evaluation)). `experiment plan` of that evaluation prints where the checkpoint came from.
+
+### Overrides of a training
+
+`config.overrides` is one field with two uses. An experiment without a `train` block changes the config inside the checkpoint ([Config overrides](#config-overrides)); one with a `train` block changes the training config you bind. The shape is the same, a list of `{"path": [...], "value": ...}`; the rules are not:
+
+| | Evaluation (`plan`, `submit`, `grid`) | Training (`train`) |
+| --- | --- | --- |
+| Config that is changed | the one inside the checkpoint archive | the file bound with `--bind config=...`; the run folder gets the changed copy |
+| `path` | any value the config holds, except keys that name code or that the plugin sets | a section the plugin lists (for OpenCOOD `train_params`, `optimizer`, `lr_scheduler`) and at least one key below it, each of letters, digits and `_` |
+| `value` | a number, `true`, `false`, text or a flat list | a number, `true` or `false` |
+| `config.base_sha256` | the sha256 of the config file inside the archive | the sha256 of the bound file |
+| In the job | one option, `--option config_overrides=<JSON>`, sorted by path | one `--override SECTION.KEY=VALUE` for each, in the experiment's order |
+| Checked against the config | before the job is written, with a diff | when the training starts; `experiment train` checks the form and the section only, and prints no diff |
+| A value shared through a YAML anchor | refused unless every place is overridden | only the place you name changes |
+
+`experiment train` has no `--override` flag: write the changes into the experiment file. A list or a text goes into the training config file.
 
 ## From the desktop app
 
@@ -183,11 +244,14 @@ The screen builds the experiment from choices, one step at a time; a step opens 
 5. **Checkpoint**: the checkpoint file on the cluster, for a model that takes one (the model option `checkpoint`), as a full path. For a model with the `trust_checkpoint_pickle` option a box lets its pickled objects load; it is off by default, the confirmation says which way it is, and it is only for a checkpoint you trust. The plugin interpreter is optional and starts from the server's default.
 6. **Evaluation**: none, or one of the presets the cluster lists. The job always scores the run after the model, under the default AP protocol; with a preset the experiment names that protocol, as an exported capsule does. For the legacy protocol of v0.1.1, use New evaluation.
 7. **Faults**: none, or the fault spec of a run you already have: paste the capsule's `job.perturbation` text exactly as coperceive wrote it. The app reads it to show what it injects, in the words the viewer uses for a run's faults (for example "Faults for one agent: seed=7; agent cav-2: pose offset (x 0.5 m).") and passes it to the job unchanged; it never writes a fault spec text, and it refuses a text that is not coperceive's own, or the box ticked with no text.
+
+    With the box ticked, **Repair method (optional)** names a method that corrects the faulted poses before the model sees them, as [`coperceive model run --repair`](../models.md#perturbations) does. Empty means no repair, and the job is then exactly the one without this field. `bev-grid-search`, the method coperceive ships, is offered; the name of a method of an installed package can be typed (it runs inside coperceive on the cluster, so name only one you trust). **Add repair option** adds a row with a name and a value, passed as one `--repair-option NAME=VALUE`; give each option once. The app refuses options without a method, a repair without a fault spec, and `bev-grid-search` for a model whose listed modalities do not include LiDAR. It does not know which methods the cluster has, which options they take, what data a package's method reads, or whether faults reach the model, and it cannot hold `bev-grid-search` against a model the cluster lists without its modalities. The notes say so, and `coperceive model run` checks all of this when the job starts and ends the job before the model runs when it refuses.
+
 8. **Resources (optional)**: the run's own GPU request (for example `gpu:typea:1`) and node features (for example `feata|featb`). Empty keeps the server's GPU default and the model's own setting.
 
-**Check plan** maps the experiment (`experiment_plan_request`) and checks the plan as New evaluation does. The checks are listed, each with "Passed" or "Needs attention" in words, and under **Notes** one line for every fact the experiment states that the app does not check (`coperceive experiment plan` checks them). An experiment built on this screen states no hash or size, so its Notes say so and are otherwise empty; the checkpoint's size and hashes are not checked before the run, which the confirmation says too, and the run's capsule records them. **Save plan and show the job script** saves the plan on the cluster and shows the whole job script, with the walltime (`coperceive model run --slurm`'s estimate for the selected scenes, which you can change). Nothing is submitted until **Submit job…** opens the confirmation: it shows the exact script, the server, the model, the checkpoint, the scenes, the trust setting, the faults and the notes, all as they were when the plan was checked, and its focus starts on **Cancel**; Esc cancels. The job is sent only when you confirm there. Changing any choice afterwards, or while the plan is being checked or saved, drops the plan and its script.
+**Check plan** maps the experiment (`experiment_plan_request`) and checks the plan as New evaluation does. The checks are listed, each with "Passed" or "Needs attention" in words, and under **Notes** one line for every fact the experiment states that the app does not check (`coperceive experiment plan` checks them). An experiment built on this screen states no hash or size, so its Notes say so and are otherwise empty, except that a repair adds one line on what the app does not check of it; the checkpoint's size and hashes are not checked before the run, which the confirmation says too, and the run's capsule records them. **Save plan and show the job script** saves the plan on the cluster and shows the whole job script, with the walltime (`coperceive model run --slurm`'s estimate for the selected scenes, which you can change). Nothing is submitted until **Submit job…** opens the confirmation: it shows the exact script, the server, the model, the checkpoint, the scenes, the trust setting, the faults, the repair with its options and the notes, all as they were when the plan was checked, and its focus starts on **Cancel**; Esc cancels. The job is sent only when you confirm there. Changing any choice afterwards, or while the plan is being checked or saved, drops the plan and its script.
 
-After the submit, **Job watch** follows the job on the server it was sent to (choosing another server afterwards does not change that) and reads its results back, as for a run from New evaluation: its state and logs, the scoring record, **Open predictions** and, once it has finished, **Show capsule**. Show capsule runs the cluster's `coperceive repro export --capsule` for the run after you confirm its exact command; the capsule's `run` block is the run record (the block `coperceive experiment fetch` writes as `run-record.json`), and **Save capsule** keeps the capsule on your computer. `coperceive experiment fetch` itself reads the submission record that `coperceive experiment submit` writes, so it does not fetch a job submitted from the app.
+After the submit, **Job watch** follows the job on the server it was sent to (choosing another server afterwards does not change that) and reads its results back, as for a run from New evaluation: its state and logs, the scoring record, **Open predictions** and, once it has finished, **Show capsule**. Show capsule runs the cluster's `coperceive repro export --capsule` for the run after you confirm its exact command; the capsule's `run` block is the run record (the block `coperceive experiment fetch` writes as `run-record.json`), and **Save capsule** keeps the capsule on your computer. A run with a repair has no capsule, because the capsule format has no field for one: coperceive refuses the export and says so. Its `run.json` records the repair (`provenance.repair`). `coperceive experiment fetch` itself reads the submission record that `coperceive experiment submit` writes, so it does not fetch a job submitted from the app.
 
 ### The app's job
 
@@ -196,9 +260,10 @@ What changes in the app's job for an experiment:
 - the run line selects the experiment's scenes (`--scene-ids`) and records a protocol the experiment names, the default included (`--protocol default`), as the CLI's does;
 - the scoring step names the selected scenes (`--scenes`), because the app scores the scenes folder in place where the CLI scores the copy that holds only them ([ADR 0029](../adr/0029-experiment-plans-score-their-selected-scenes.md));
 - a fault spec is passed as the text coperceive wrote for it, unchanged. That text is a capsule's `job.perturbation`, so take it from the capsule of a run; the app checks that the text is laid out as coperceive writes it and says what the experiment's `fault` says (each number by its value, not by how it is spelled), and refuses anything else;
-- the time estimate counts only the selected scenes, and a selected scene that is not in the scenes folder is refused when the plan is checked, as `coperceive experiment plan` refuses it (with a container environment the app cannot look, and `model run` refuses it when the job starts).
+- a repair follows the fault spec on the run line, as `--repair=NAME` and one `--repair-option=NAME=VALUE` per option, each quoted as one word. An experiment file has no field for a repair and `coperceive experiment plan` takes none, so the CLI's form of such a job is `coperceive model run --slurm --evaluate` with `--scene-ids`, `--perturb` and `--repair`;
+- the time estimate counts only the selected scenes (and not the time a repair takes, on either side), and a selected scene that is not in the scenes folder is refused when the plan is checked, as `coperceive experiment plan` refuses it (with a container environment the app cannot look, and `model run` refuses it when the job starts).
 
-The app takes the bindings `scenes`, `raw`, `media-1`, `plugin_python` and `option-<name>`; the predictions folder, the interpreter, the log and results folders and the partition come from the server profile. It passes a checkpoint as the model option named `checkpoint` only. It refuses what it cannot honour or check, with what to do: config overrides (it cannot check them against the checkpoint's own config; plan such an experiment with `coperceive experiment plan`), an evaluation config named only by its hash (with no preset or protocol to score under), a preset the cluster does not list or lists with another hash or another config hash, and a fault spec without its recorded text. The facts it does not read from the cluster's files (the dataset's hash, the checkpoint's size and hashes, the scene listing, the hash of the evaluation config of a protocol, the model's manifest hash, plugin version and code) are listed as notes; `coperceive experiment plan` checks them. A capsule exported from a scored run names its protocol and that config's hash, so the app plans it with that hash as a note.
+The app takes the bindings `scenes`, `raw`, `media-1`, `plugin_python` and `option-<name>`; the predictions folder, the interpreter, the log and results folders and the partition come from the server profile. It passes a checkpoint as the model option named `checkpoint` only. It refuses what it cannot honour or check, with what to do: config overrides (it cannot check them against the checkpoint's own config; plan such an experiment with `coperceive experiment plan`; a capsule whose recorded job carries overrides can still be [run again](evaluate-on-hpc.md#run-a-job-again), because a rerun repeats that job as it is), an evaluation config named only by its hash (with no preset or protocol to score under), a preset the cluster does not list or lists with another hash or another config hash, and a fault spec without its recorded text. The facts it does not read from the cluster's files (the dataset's hash, the checkpoint's size and hashes, the scene listing, the hash of the evaluation config of a protocol, the model's manifest hash, plugin version and code) are listed as notes; `coperceive experiment plan` checks them. A capsule exported from a scored run names its protocol and that config's hash, so the app plans it with that hash as a note.
 
 ## A grid of experiments
 
@@ -242,7 +307,8 @@ array](../robustness.md#one-job-array) does (cells, how many run at once, the ti
 task and the upper bound), then one line per cell with its run id and values, then writes
 the job script, the task map, the array's record and the grid's record
 `<out>/<run-id>.grid.json`, and prints the script. Each cell is planned exactly as `plan`
-plans its experiment, so every check of [Plan](#plan) holds for each cell. The base
+plans its experiment, so every check of [Plan](#plan) holds for each cell. A training (a
+base experiment with a `train` block) is refused: plan it with `experiment train`. The base
 experiment's [config overrides](#config-overrides) apply to every cell; they are checked once
 per model against that model's checkpoint, and each diff is printed after the cells. Cells
 that cannot share one array are refused before anything is written, with the two cells and what differs: another

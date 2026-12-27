@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``coperceive patches check``, ``patches new`` and ``patches apply``."""
+"""``coperceive patches new``, ``apply``, ``export`` and ``check``."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from coperceive.adapters.scene_paths import ScenePathError, scene_path
 from coperceive.errors import CoperceiveError
 from coperceive.patches.apply import apply_patch
+from coperceive.patches.export import MANIFEST, LabelExport, export_labels
 from coperceive.patches.files import create_patch, patch_location, write_patched_copy
 from coperceive.patches.format import (
     PATCHES_DIR,
@@ -21,6 +24,7 @@ from coperceive.patches.format import (
     load_patch,
     read_document,
 )
+from coperceive.patches.label_formats import LABEL_FORMATS
 from coperceive.store import read_scene
 
 _SCENES = "Directory of scene directories. The scene is the directory named by its scene id."
@@ -32,8 +36,9 @@ def add_parser(sub: Any) -> None:
         help="Start, check and apply annotation patches (edits to a scene's boxes).",
         description="An annotation patch is a JSON file of edits to the boxes of one scene. "
         f"It is kept beside the scenes, in SCENES/{PATCHES_DIR}/SCENE/. Checking a patch "
-        "applies it in memory; applying it writes a corrected copy into a new folder. The "
-        "scene and the raw dataset are never changed.",
+        "applies it in memory; applying it writes a corrected copy of the scene into a new "
+        "folder, and exporting it writes the corrected label files in the dataset's own format "
+        "into a new folder. The scene and the raw dataset are never changed.",
     )
     commands = patches.add_subparsers(dest="patches_command", required=True)
 
@@ -87,6 +92,53 @@ def add_parser(sub: Any) -> None:
         "of its own, to open that directory as a scenes directory.",
     )
     apply.set_defaults(func=_guard(_apply_copy))
+
+    export = commands.add_parser(
+        "export",
+        help="Write the corrected label files of a patch's scene in the dataset's own format.",
+        description="Apply a patch to its scene and write the scene's label files again, in the "
+        "raw dataset's own format and by their original names, into the new folder --out with "
+        f"a {MANIFEST} that counts what changed. Boxes without an edit keep their recorded "
+        "values and fields. Only label files are written: copy them over a copy of the dataset "
+        "to use them. The raw dataset, the scene and the patch are only read. Datasets: "
+        f"{', '.join(LABEL_FORMATS)}.",
+    )
+    export.add_argument("patch", help="Path to a patch file.")
+    export.add_argument("--scenes", required=True, help=_SCENES + " The scene is only read.")
+    export.add_argument(
+        "--raw",
+        required=True,
+        metavar="DIR",
+        help="The raw dataset the scene was prepared from (what `coperceive adapters ingest` "
+        "got as --raw-root). It is only read. Boxes that differ from the scene's are refused.",
+    )
+    export.add_argument(
+        "--out",
+        required=True,
+        metavar="DIR",
+        help="The folder to create. It must not exist yet, and must lie outside every scene's "
+        "directory, the patches folder and the raw dataset.",
+    )
+    export.add_argument(
+        "--param",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="An adapter parameter that the scene does not record, for example split=val for "
+        "dair-v2x-c. Repeatable.",
+    )
+    export.add_argument(
+        "--leave-out",
+        action="store_true",
+        help="Export also when the format cannot hold a part of the patch: that part is left "
+        "out, and listed in the output and in the manifest. Without this the export is refused.",
+    )
+    export.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the manifest as JSON, with the folder as out, instead of text.",
+    )
+    export.set_defaults(func=_guard(_export))
 
     check = commands.add_parser(
         "check",
@@ -178,6 +230,61 @@ def _apply_copy(args: argparse.Namespace) -> None:
             f"{counted(images, 'camera image path', 'camera image paths')} written as recorded: "
             "they are relative to the scene's directory, and the image files were not copied"
         )
+
+
+def _export(args: argparse.Namespace) -> None:
+    path, out = Path(str(args.patch)), Path(str(args.out))
+    params: dict[str, str] = {}
+    for item in cast(list[str], args.param):
+        name, sep, value = item.partition("=")
+        if not sep or not name:
+            raise PatchError(f"--param expects NAME=VALUE, got {item!r}")
+        params[name] = value
+    patch = load_patch(read_document(path))
+    result = export_labels(
+        _scene_folder(str(args.scenes), patch.scene_id),
+        patch,
+        Path(str(args.raw)),
+        out,
+        patch_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        params=params,
+        leave_out=bool(args.leave_out),
+    )
+    if args.json:
+        print(json.dumps({**result.to_json(), "out": str(out)}, indent=2))
+        return
+    for line in _export_lines(result, out):
+        print(line)
+
+
+def _export_lines(result: LabelExport, out: Path) -> list[str]:
+    changed = sum(1 for file in result.files if file.changed or file.added or file.deleted)
+    lines = [
+        f"wrote the labels of scene {result.scene_id} in the {result.dataset} format to {out}: "
+        f"{counted(len(result.files), 'file', 'files')} ({changed} changed), "
+        f"{counted(result.total('kept'), 'box', 'boxes')} as recorded, "
+        f"{result.total('changed')} changed, {result.total('added')} added, "
+        f"{result.total('deleted')} deleted; the raw dataset is unchanged"
+    ]
+    if result.fields_kept:
+        lines.append(
+            "other fields of the changed boxes are as recorded and may not hold any more: "
+            + ", ".join(result.fields_kept)
+        )
+    if result.fields_emptied:
+        lines.append(
+            "fields that described a changed box where it was are set to null: "
+            + ", ".join(result.fields_emptied)
+        )
+    if not LABEL_FORMATS[result.dataset].holds_ids:
+        lines.append("this format has no track ids: a box's id is its position in the file")
+    if result.keyframe_marks_not_written:
+        marks = counted(result.keyframe_marks_not_written, "keyframe mark", "keyframe marks")
+        lines.append(f"{marks} not written: no label format holds them")
+    if result.left_out:
+        lines.append(f"left out, {len(result.left_out)}:")
+        lines += [f"  {item}" for item in result.left_out]
+    return lines
 
 
 def _check(args: argparse.Namespace) -> None:

@@ -757,10 +757,11 @@ options:
 
 ```text
 usage: coperceive model [-h]
-       {list,inspect,check,overrides,run,train,checkpoints,perturb-inputs,clone,build,cache} ...
+       {list,inspect,check,overrides,run,train,checkpoints,package,perturb-inputs,clone,build,cache}
+       ...
 
 positional arguments:
-  {list,inspect,check,overrides,run,train,checkpoints,perturb-inputs,clone,build,cache}
+  {list,inspect,check,overrides,run,train,checkpoints,package,perturb-inputs,clone,build,cache}
     list                Installed model plugins and the models each one registers.
     inspect             Print the validated manifest and interpreter.
     check               Run the conformance rules over a synthetic scene.
@@ -769,6 +770,7 @@ positional arguments:
     train               Train a model through a plugin that declares training; keep its log and
                         curves.
     checkpoints         List a training run's checkpoints and name the best one.
+    package             Package one checkpoint of a training run as the archive model run loads.
     perturb-inputs      Write perturbed poses and the unchanged ground truth for an external
                         script.
     clone               Register a model codebase by https address and full commit; print its
@@ -1063,6 +1065,32 @@ options:
   --json  One JSON document; no paths.
 ```
 
+## `coperceive model package`
+
+```text
+usage: coperceive model package [-h] [--manifest MANIFEST] --out OUT --run-id RUN_ID [--checkpoint
+       FILE_NAME] --to DIR [plugin]
+
+Writes <to>/<run-id>-<checkpoint>.zip, the file model run and experiment plan take as the model's
+checkpoint: the checkpoint and the run folder's files the plugin's train block names for it,
+nothing else. Without --checkpoint the best checkpoint is packaged, as model checkpoints names it.
+Beside it, <run-id>-<checkpoint>.provenance.json says what was packaged from which run, without a
+path. A checkpoint that is missing or not whole is refused, and no file is written over.
+
+positional arguments:
+  plugin                Plugin name (entry point).
+
+options:
+  -h, --help  show this help message and exit
+  --manifest MANIFEST  Manifest file instead of a name.
+  --out OUT  Folder that holds training runs.
+  --run-id RUN_ID  The run id given to model train.
+  --checkpoint FILE_NAME
+                        The checkpoint to package, by its file name ('model checkpoints' lists
+                        them); default the best one.
+  --to DIR  Folder for the archive and its provenance file (a leading ~ is expanded).
+```
+
 ## `coperceive model perturb-inputs`
 
 ```text
@@ -1160,14 +1188,16 @@ options:
 ## `coperceive experiment`
 
 ```text
-usage: coperceive experiment [-h] {plan,submit,status,fetch,grid,grid-status} ...
+usage: coperceive experiment [-h] {plan,submit,status,fetch,grid,grid-status,train} ...
 
 An experiment file is the experiment block of a reproducibility capsule (repro card version 2):
 dataset, scenes, model, checkpoint, evaluation and faults, with no paths. These commands run it as
-'coperceive model run --slurm --evaluate' would, with the paths given as --bind NAME=PATH.
+'coperceive model run --slurm --evaluate' would, with the paths given as --bind NAME=PATH. An
+experiment with a train block is planned by 'train', as 'coperceive model train --slurm' would
+plan it.
 
 positional arguments:
-  {plan,submit,status,fetch,grid,grid-status}
+  {plan,submit,status,fetch,grid,grid-status,train}
     plan                Write and print the job script of an experiment; submit nothing.
     submit              Plan an experiment as 'plan' does, then submit it after a confirmation.
     status              The scheduler state of a submitted run's job.
@@ -1175,6 +1205,8 @@ positional arguments:
     grid                Write a grid of experiments as one Slurm job array; submit only with
                         --submit.
     grid-status         The scheduler state of each cell of a submitted grid.
+    train               Write and print the training job of an experiment; submit it with
+                        --submit.
 
 options:
   -h, --help  show this help message and exit
@@ -1271,9 +1303,9 @@ options:
 usage: coperceive experiment fetch [-h] --out PATH --to DIR RUN_ID
 
 Copies the run's small files (JSON, Parquet, logs, text) from the results folder its job script
-names to <to>/<run_id>/ and writes run-record.json (the run block of a capsule), experiment.json
-and job.json beside them. A run whose job has not ended is refused with its state; files are never
-written over.
+names (a training's: its run folder) to <to>/<run_id>/ and writes run-record.json (the run block
+of a capsule), experiment.json and, for a model run, job.json beside them. A run whose job has not
+ended is refused with its state; files are never written over.
 
 positional arguments:
   RUN_ID      The run id that submit printed.
@@ -1343,21 +1375,67 @@ options:
   --run-id RUN_ID  The grid's run id.
 ```
 
+## `coperceive experiment train`
+
+```text
+usage: coperceive experiment train [-h] [--bind NAME=PATH] [--run-id RUN_ID] [--option K=V]
+       [--slurm-time HH:MM:SS] [--stage-data] [--slurm-partition SLURM_PARTITION] [--slurm-gres
+       SLURM_GRES] [--slurm-constraint SLURM_CONSTRAINT] [--slurm-scratch-template
+       SLURM_SCRATCH_TEMPLATE] [--submit] [--yes] FILE
+
+An experiment with a train block (the epochs, the seed, a resume) is planned as 'coperceive model
+train --slurm' would plan it: the command checks the experiment and the bound paths, prints the
+equivalent 'model train' command line, then writes and prints exactly the job script that command
+writes. With --submit it then submits the script after a confirmation and writes
+<out>/.slurm/<run_id>.submission.json, which experiment status and fetch read. A run id that was
+submitted is refused; with --submit, so is one whose run folder exists.
+
+positional arguments:
+  FILE                  The experiment file (JSON).
+
+options:
+  -h, --help  show this help message and exit
+  --bind NAME=PATH  Where a binding is on this cluster: out (required: the folder of training
+                        runs), config, train_root, validate_root, resume_from (the checkpoint to
+                        continue from), manifest, python, logs, plugin_python. Repeat for each.
+  --run-id RUN_ID  Run id; default the experiment id and the UTC time.
+  --option K=V  A plugin option, as model train --option.
+  --slurm-time HH:MM:SS
+                        The job's time limit (required: training has no estimate).
+  --stage-data  As model train --stage-data.
+  --slurm-partition SLURM_PARTITION
+                        As model train.
+  --slurm-gres SLURM_GRES
+                        This run's own GPU request.
+  --slurm-constraint SLURM_CONSTRAINT
+                        This run's own node features.
+  --slurm-scratch-template SLURM_SCRATCH_TEMPLATE
+                        As model train.
+  --submit  After the script is printed, submit it once you confirm: a question on a
+                        terminal (the answer defaults to no), --yes elsewhere.
+  --yes  With --submit: submit without asking. Read the script first: it runs as
+                        printed.
+```
+
 ## `coperceive patches`
 
 ```text
-usage: coperceive patches [-h] {new,apply,check} ...
+usage: coperceive patches [-h] {new,apply,export,check} ...
 
 An annotation patch is a JSON file of edits to the boxes of one scene. It is kept beside the
 scenes, in SCENES/annotation-patches/SCENE/. Checking a patch applies it in memory; applying it
-writes a corrected copy into a new folder. The scene and the raw dataset are never changed.
+writes a corrected copy of the scene into a new folder, and exporting it writes the corrected
+label files in the dataset's own format into a new folder. The scene and the raw dataset are never
+changed.
 
 positional arguments:
-  {new,apply,check}
-    new              Start an empty patch for a scene: one new file, never overwritten.
-    apply            Write a copy of a patch's scene with the patch applied, as a new prepared
-                     scene.
-    check            Check a patch file and, with --scenes, that it applies to its scene.
+  {new,apply,export,check}
+    new                 Start an empty patch for a scene: one new file, never overwritten.
+    apply               Write a copy of a patch's scene with the patch applied, as a new prepared
+                        scene.
+    export              Write the corrected label files of a patch's scene in the dataset's own
+                        format.
+    check               Check a patch file and, with --scenes, that it applies to its scene.
 
 options:
   -h, --help  show this help message and exit
@@ -1407,6 +1485,39 @@ options:
   --out DIR  The directory to write the copy into: new or empty, and outside every scene's
                    directory and outside the raw dataset. Name it after the scene id, inside a
                    directory of its own, to open that directory as a scenes directory.
+```
+
+## `coperceive patches export`
+
+```text
+usage: coperceive patches export [-h] --scenes SCENES --raw DIR --out DIR [--param NAME=VALUE]
+       [--leave-out] [--json] patch
+
+Apply a patch to its scene and write the scene's label files again, in the raw dataset's own
+format and by their original names, into the new folder --out with a coperceive-label-export.json
+that counts what changed. Boxes without an edit keep their recorded values and fields. Only label
+files are written: copy them over a copy of the dataset to use them. The raw dataset, the scene
+and the patch are only read. Datasets: opv2v, v2xset, v2v4real, v2x-real, dair-v2x-c, griffin,
+generic.
+
+positional arguments:
+  patch               Path to a patch file.
+
+options:
+  -h, --help  show this help message and exit
+  --scenes SCENES  Directory of scene directories. The scene is the directory named by its
+                      scene id. The scene is only read.
+  --raw DIR  The raw dataset the scene was prepared from (what `coperceive adapters
+                      ingest` got as --raw-root). It is only read. Boxes that differ from the
+                      scene's are refused.
+  --out DIR  The folder to create. It must not exist yet, and must lie outside every
+                      scene's directory, the patches folder and the raw dataset.
+  --param NAME=VALUE  An adapter parameter that the scene does not record, for example split=val
+                      for dair-v2x-c. Repeatable.
+  --leave-out  Export also when the format cannot hold a part of the patch: that part is
+                      left out, and listed in the output and in the manifest. Without this the
+                      export is refused.
+  --json  Print the manifest as JSON, with the folder as out, instead of text.
 ```
 
 ## `coperceive patches check`
@@ -2006,8 +2117,8 @@ usage: coperceive ros2 [-h] {convert,live} ...
 
 positional arguments:
   {convert,live}
-    convert       Write one scene from the poses, point clouds and camera images of a rosbag2
-                  SQLite recording.
+    convert       Write one scene from the poses, point clouds, camera images and detected boxes
+                  of a rosbag2 SQLite recording.
     live          Subscribe to the topics of a running ROS 2 system with your own ROS 2 Python
                   client (rclpy) and serve what they carry, converted as ros2 convert converts it,
                   on 127.0.0.1 only. Stops with Ctrl-C.
@@ -2019,7 +2130,8 @@ options:
 ## `coperceive ros2 convert`
 
 ```text
-usage: coperceive ros2 convert [-h] --config CONFIG --out OUT [--start SECONDS] [--end SECONDS] bag
+usage: coperceive ros2 convert [-h] --config CONFIG --out OUT [--start SECONDS] [--end SECONDS]
+       [--run RUN_ID] bag
 
 positional arguments:
   bag              The recording: one .db3 file, or the rosbag2 folder that holds it. It is opened
@@ -2027,7 +2139,7 @@ positional arguments:
 
 options:
   -h, --help  show this help message and exit
-  --config CONFIG  Topic configuration (YAML): which topic is which agent's pose or point cloud.
+  --config CONFIG  Topic configuration (YAML): which topic is which agent's pose, sensor or boxes.
                    See docs/guides/ros2-recordings.md.
   --out OUT  The scene folder to write; its name becomes the scene's id. It must be new or
                    empty, and outside the recording's folder.
@@ -2035,6 +2147,10 @@ options:
                    first message (the recording's receive time). Default: from the first message.
   --end SECONDS  Read only messages received less than this many seconds after the recording's
                    first message. Default: to the last message.
+  --run RUN_ID  The predictions run that gets the boxes of detections topics, in the folder
+                   predictions beside the scene (default ros2-detections). A detector's boxes are
+                   never written as ground truth; a topic marked ground_truth: true in the
+                   configuration becomes the scene's annotations instead.
 ```
 
 ## `coperceive ros2 live`
@@ -2239,7 +2355,7 @@ options:
 ```text
 usage: coperceive export bev [-h] --out OUT [--time-us TIME_US] [--maps MAPS] [--format {png,svg}]
        [--theme {dark,light}] [--color {agent,class}] [--colour-by {type,agent}] [--run RUN]
-       [--predictions PREDICTIONS] scene
+       [--predictions PREDICTIONS] [--against RUN] [--agent AGENT] [--source SOURCE] scene
 
 positional arguments:
   scene                 One schema 1 scene directory.
@@ -2264,6 +2380,15 @@ options:
   --run RUN  Draw the match rows of this evaluated run at the sample.
   --predictions PREDICTIONS
                         Predictions root. Defaults to <scene>/../predictions when it holds a run.
+  --against RUN  Draw --run (A) and this run (B) in two panels on one extent, with the AP
+                        of both per distance and occlusion bin below, from their box comparison.
+                        Both runs must have evaluated the scene under one protocol and threshold
+                        list, as for eval compare.
+  --agent AGENT  With --against: the agent of the output a two-run figure shows. Default:
+                        the output the viewer opens on (a vehicle's single output, else the first
+                        single one, else the first).
+  --source SOURCE  With --against: the source (single or fused) of the output a two-run
+                        figure shows.
 ```
 
 ## `coperceive export overlay`
@@ -2304,7 +2429,7 @@ usage: coperceive export paper [-h] --out OUT [--run RUN] [--predictions PREDICT
        REPRO_CARD] [--bookmarks BOOKMARKS] [--frames FRAMES] [--decimals DECIMALS] [--bold-best |
        --no-bold-best] [--include-counts | --no-include-counts] [--metric
        {precision,recall,ap,recovered,lost_by_fusion}] [--qualitative] [--allow-dataset
-       ALLOW_DATASET] [--colour-by {type,agent}]
+       ALLOW_DATASET] [--against RUN] [--agent AGENT] [--source SOURCE] [--colour-by {type,agent}]
 
 options:
   -h, --help  show this help message and exit
@@ -2333,6 +2458,15 @@ options:
                         Opt in a dataset for qualitative frames. Fixtures are already allowed.
                         Griffin and CARLA can be named. OPV2V, V2XSet and V2V4Real are never
                         drawn.
+  --against RUN  Also draw --run (A) and this run (B) in two panels for each qualitative
+                        frame, and the AP of both per distance and occlusion bin for its scene.
+                        Needs --qualitative and frames. Both runs must have evaluated the scene
+                        under one protocol and threshold list, as for eval compare.
+  --agent AGENT  With --against: the agent of the output a two-run figure shows. Default:
+                        the output the viewer opens on (a vehicle's single output, else the first
+                        single one, else the first).
+  --source SOURCE  With --against: the source (single or fused) of the output a two-run
+                        figure shows.
   --colour-by {type,agent}
                         How each agent is coloured: type (the default) gives every agent the
                         colour of its type; agent gives each agent its own colour, the same as in
