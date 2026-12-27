@@ -130,7 +130,10 @@ same sweep therefore reuses each cell's run directory:
 - a plain re-run finds every scene already written and skips it (`skipped` in the per-cell
   progress line; no model work and no evaluation rewrite of the boxes);
 - `--force` re-emits the cells but answers every scene from the per-scene cache: the
-  progress line shows `1 cached` and `run.json` shows `cache_hits: 1, frames_run: 0`.
+  progress line shows `1 cached` and `run.json` shows `cache_hits: 1, frames_run: 0`. Scenes
+  cached by a version that did not record the agents of a run are computed again once.
+  A cell whose `run.json` records other agents (`model run` wrote it again under the cell's
+  run id) is refused without `--force`.
 
 Changing an option, the scene split or a cell's spec changes its run id, so two different
 predictions never share a run directory. Because the cells are plain runs, `coperceive eval report`,
