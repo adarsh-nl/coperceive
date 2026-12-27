@@ -34,8 +34,14 @@ coperceive robustness status --out /data/sweep --run-id noise
 ```
 
 `status` prints the scheduler's state of every cell. When all are completed, run the sweep
-command once more without the Slurm flags to score the cells and write `sweep.json`. The
-task map, the upper-bound formula and the status words are in
+command once more without the Slurm flags (and without `--force`) to score the cells and
+write `sweep.json`. Do not update coperceive or the plugin in between. If an update changed
+the plugin's manifest file, or you changed the definition, the model, the scenes or an option,
+the finished cells are not found under their run ids; the command then refuses to run them
+here, says what differs from the array, and runs nothing
+([Scoring a job array](../robustness.md#scoring-a-job-array)). An update that leaves the
+manifest file as it was is not noticed: the cells are scored with the coperceive that is
+installed now. The task map, the upper-bound formula and the status words are in
 [the longer note](../robustness.md#one-job-array).
 
 ## From the desktop app
@@ -99,7 +105,8 @@ default account and QOS are not passed: `robustness sweep` has no option for the
    the groups are the ones `coperceive eval failures --from-scores` gives for that run on
    the server. To score the cells, run the sweep command once more
    without the Slurm flags on the cluster (below), then press **Open run** again to copy
-   the scored run.
+   the scored run. If the server's coperceive was updated since the array was written, that
+   command may refuse and say what changed, instead of running the model on the server.
 
 Each row of the page's task table is one task: its fault as coperceive wrote it, its run
 and its state. The app puts a sweep under `<results folder>/sweeps/<run id>` on the server

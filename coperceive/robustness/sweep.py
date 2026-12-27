@@ -16,8 +16,9 @@ so a cell whose per-agent values are all 0 is a version 1 spec with its version 
 text and run id. The run id of a cell is deterministic from the manifest digest, the
 model, the full spec and every option that changes the predictions, so re-running
 the same sweep reuses the same run directories: the scenes are skipped, and with
-``--force`` they are re-emitted from the per-scene cache with no child work. The
-run id does not depend on the eval configs, so the same cells are scored again
+``--force`` they are written again, from the per-scene cache where it can answer (only
+while the checkpoint file the run recorded is still in its place) and by the model
+otherwise. The run id does not depend on the eval configs, so the same cells are scored again
 when only those change; a cell scored without ``--preset`` keeps no
 ``evaluation.json`` from an earlier scoring, since that record would describe
 metrics it did not write.
@@ -43,6 +44,14 @@ with a per-agent axis, whose axes, cells and charts name the agent:
   Its job id is there only when ``--submit`` submitted it; the block does not prove that a
   cell ran in the array.
 
+A sweep whose job array is recorded under the same ``--out`` and run id is held to that
+record before anything is read or run (``_check_recorded_array``): a cell that is not a task
+of the array and would run here (it has no complete run, or ``--force`` writes every cell
+again) is refused. The run ids of the array's cells no longer match once the plugin's
+manifest file, the model, the scenes or an option has changed, and the sweep would otherwise
+run the model again for every one of them. An update of coperceive or of the plugin's code
+that leaves the manifest file as it was changes no run id and is not noticed.
+
 ``--slurm`` writes job scripts instead of running: one per cell (``emit_slurm``), or with
 ``--slurm-array`` one job array over the cells (``plan_slurm_array``, ``write_slurm_array``).
 """
@@ -60,10 +69,11 @@ from typing import cast
 
 import yaml
 
+from coperceive.adapters.ingest import coperceive_version
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.config import DEFAULT_CONFIG, EvalConfig, config_json
 from coperceive.evaluation.evaluate import evaluate_run
-from coperceive.evaluation.predictions import PredictionError, check_run_id
+from coperceive.evaluation.predictions import BOXES_FILE, PredictionError, check_run_id
 from coperceive.evaluation.presets import EvalPreset, get_preset
 from coperceive.evaluation.report import aggregate, ap_column, collect
 from coperceive.evaluation.requirements import RequirementResult, contradicted
@@ -655,12 +665,20 @@ class SweepResult:
 
 
 def run_sweep(
-    options: SweepOptions, *, progress: Callable[[str], None] | None = None
+    options: SweepOptions,
+    *,
+    progress: Callable[[str], None] | None = None,
+    warn: Callable[[str], None] | None = None,
 ) -> SweepResult:
-    """Run every cell, evaluate it, and write ``<out>/sweep.json``."""
+    """Run every cell, evaluate it, and write ``<out>/sweep.json``. ``warn`` gets one line
+    before the first cell when cells of a recorded job array are about to run here: their
+    runs are not complete, or ``options.force`` writes them again."""
     model = _prepare(options)
     _check_no_open_array(options)
     cells = options.grid.cells()
+    warning = _check_recorded_array(options, model, cells)
+    if warning is not None and warn is not None:
+        warn(warning)
     _check_agent_axes(options, model, _scenes_without_points(options), "Nothing was run.")
     options.out.mkdir(parents=True, exist_ok=True)
     created_utc = utc_now()
@@ -743,6 +761,138 @@ def _check_no_open_array(options: SweepOptions) -> None:
         raise SweepError(f"Nothing was scored. {error}") from None
 
 
+def _check_recorded_array(
+    options: SweepOptions, model: ModelSpec, cells: Sequence[SweepCell]
+) -> str | None:
+    """Hold the cells the model would run here to the job array recorded for this run id.
+
+    Those are the cells without a complete run, and with ``--force`` every cell: the cache
+    cannot be counted on for a run that a task brought home, because its ``run.json`` names a
+    staged checkpoint in the job's scratch folder, which is gone. The other cells are scored
+    whatever the record says, which is how a grid submitted row by row is scored as one sweep.
+    When a cell that would run is not a task of the array the sweep is refused, with what the
+    record shows to be different. When all of them are its tasks the sweep goes on, as it
+    always did, and the returned line says so. Without a record there is nothing to hold to."""
+    try:
+        validate_run_id(options.run_id)
+    except SlurmError:
+        return None  # no Slurm job, so no array, can have this run id
+    directories = _scene_directories(options.scenes, options.scene_ids)
+    scene_ids = _selected(directories, options.scene_ids)
+    planned = [(cell, run_id_for(options, model, cell.spec)) for cell in cells]
+    # The test run_batch makes for each scene: skipped when its boxes are there, unless forced.
+    to_run = [
+        (cell, run_id)
+        for cell, run_id in planned
+        if options.force
+        or not all((options.out / run_id / name / BOXES_FILE).is_file() for name in scene_ids)
+    ]
+    if not to_run:
+        return None
+    try:
+        record = read_array_record(options.out, options.run_id)
+        if record is None:
+            return None
+        tasks = read_tasks(options.out, record)
+    except SlurmError as error:
+        raise SweepError(f"Nothing was run or scored. {error}") from None
+    ours = {task.run_id for task in tasks}
+    strange = [cell for cell, run_id in to_run if run_id not in ours]
+    where = record_path(options.out, options.run_id)
+    total = _count_label(len(cells), "cell")
+    if not strange:
+        if options.force:
+            begin = (
+                f"--force writes the {total} of this command again under {options.out}, and the "
+                "model runs on this machine now for every scene the cache cannot answer. To only "
+                "score the runs that are complete, stop this command and leave out --force."
+            )
+        else:
+            begin = (
+                f"{len(to_run)} of the {total} of this command have no complete run under "
+                f"{options.out}, so the model runs for them on this machine now."
+            )
+        return (
+            f"{begin} They are tasks of the job array recorded in {where}: if one of them is "
+            "still waiting or running, stop this command and run it again when the array has "
+            "ended."
+        )
+    if options.force:
+        why = (
+            f"are not its tasks. --force writes every cell again under {options.out}, so the "
+            "model would run on this machine for every scene the cache cannot answer."
+        )
+        score = "leave out --force and run the sweep as the array was written"
+    else:
+        why = (
+            f"are not its tasks and have no complete run under {options.out}: the model would "
+            "run for them on this machine."
+        )
+        score = "run the sweep as the array was written"
+    differences = _differences(record, _made_from(options, model), tasks, strange)
+    raise SweepError(
+        f"Nothing was run or scored. A job array is recorded for run id {options.run_id!r} in "
+        f"{where}, and {len(strange)} of the {total} of this command {why} What differs from "
+        f"the array: {'; '.join(differences)}. To score the array's cells, {score}: the same "
+        "coperceive, plugin manifest, definition and options. For a new sweep, choose another "
+        f"--run-id. To run these cells here under this run id, delete {where} once no task of "
+        "the array is waiting or running, and run the command again."
+    )
+
+
+def _differences(
+    record: ArrayRecord,
+    now: Mapping[str, str],
+    tasks: Sequence[ArrayTask],
+    strange: Sequence[SweepCell],
+) -> list[str]:
+    """What the array's record and task map show to be different for ``strange``, the cells
+    that are not its tasks. Only what the two hold is said: a cause they do not hold is named
+    as not recorded."""
+    known = {task.argv for task in tasks}
+    new = [cell for cell in strange if _task_argv(cell) not in known]
+    out: list[str] = []
+    if new:
+        more = "" if len(new) == 1 else f" (and {len(new) - 1} more such cells)"
+        out.append(f"no task has the fault values {new[0].spec.canonical()}{more}")
+    before = record.made_from
+    if before is None:
+        # The run id of a cell whose fault values are the array's differs for another reason.
+        others = len(strange) - len(new)
+        if not new:
+            out.append(
+                "the manifest, the model, the scenes or another option (the fault values are "
+                "the array's, and the record does not say which of the others changed)"
+            )
+        elif others:
+            has = "cell has" if others == 1 else "cells have"
+            out.append(
+                f"the manifest, the model, the scenes or another option (the other {others} "
+                f"{has} fault values of the array, and the record does not say which of these "
+                "changed)"
+            )
+        else:
+            out.append(
+                "perhaps more (the record does not say whether the manifest, the model, the "
+                "scenes or another option changed too)"
+            )
+        return out
+    for name in sorted(set(before) | set(now)):
+        then, current = before.get(name), now.get(name)
+        if then == current:
+            continue
+        if name == VERSION_KEY:
+            out.append(f"coperceive (version {then} for the array, {current} now)")
+        elif name == "manifest_sha256":
+            out.append(
+                f"the plugin's manifest file (sha256 {(then or 'none')[:12]} for the array, "
+                f"{(current or 'none')[:12]} now)"
+            )
+        else:
+            out.append(_INPUT_WORDS.get(name, name))
+    return out or ["nothing the record holds, yet the run ids are other ones"]
+
+
 def emit_slurm(options: SweepOptions) -> tuple[Path, ...]:
     """Write one sbatch per cell under ``<out>/.slurm/``; nothing is submitted.
 
@@ -822,11 +972,12 @@ class ArrayEmission:
     """A sweep planned as one job array. Planning writes nothing: the limits are shown
     first, then ``write_slurm_array`` writes and ``submit_slurm_array`` submits.
     ``submitted`` is the record of the array already submitted for these same cells; its
-    files are then kept and ``limits`` are that array's."""
+    files are then kept and ``limits`` are that array's. ``made_from`` goes into the record."""
 
     plan: SlurmPlan
     cells: tuple[SweepCell, ...]
     limits: ArrayLimits
+    made_from: Mapping[str, str]
     submitted: ArrayRecord | None = None
 
 
@@ -860,8 +1011,7 @@ def plan_slurm_array(options: SweepOptions) -> ArrayEmission:
     for cell in cells:
         run_id = run_id_for(options, model, cell.spec)
         plans.append(_plan(options, model, scenes, run_id, cell.spec))
-        # One word: a value that starts with "-" stays the option's value.
-        tasks.append(ArrayTask(run_id, (f"--perturb={cell.spec.canonical()}",)))
+        tasks.append(ArrayTask(run_id, _task_argv(cell)))
     staged = {(plan.scene_files, plan.raw_files, plan.checkpoints) for plan in plans}
     if len(staged) != 1:
         raise SweepError(
@@ -872,7 +1022,14 @@ def plan_slurm_array(options: SweepOptions) -> ArrayEmission:
     array = ArrayJob(tuple(tasks), min(limit, len(tasks)), slowest)
     plan = _plan(options, model, scenes, options.run_id, None, array)
     submitted = submitted_record(options.out, options.run_id, plan)
-    return ArrayEmission(plan, cells, array_limits(plan, submitted), submitted)
+    limits = array_limits(plan, submitted)
+    return ArrayEmission(plan, cells, limits, _made_from(options, model), submitted)
+
+
+def _task_argv(cell: SweepCell) -> tuple[str, ...]:
+    """The arguments of the cell's task. One word: a value that starts with "-" stays the
+    option's value."""
+    return (f"--perturb={cell.spec.canonical()}",)
 
 
 def write_slurm_array(options: SweepOptions, emission: ArrayEmission) -> tuple[Path, ...]:
@@ -881,7 +1038,7 @@ def write_slurm_array(options: SweepOptions, emission: ArrayEmission) -> tuple[P
     When this same array was already submitted (``emission.submitted``) nothing is written:
     its files stay as they were submitted.
     """
-    record = record_for(emission.plan, options.run_id)
+    record = record_for(emission.plan, options.run_id, made_from=emission.made_from)
     if emission.submitted is None:
         write_plan(emission.plan, options.out, options.run_id)
         write_array_record(options.out, options.run_id, record)
@@ -909,7 +1066,7 @@ def submit_slurm_array(
     ``announce`` is given the id as soon as ``sbatch`` has answered, before the record is
     written (``coperceive.robustness.array.submit_array``)."""
     check_not_submitted(options, emission)
-    return submit_array(options.out, options.run_id, emission.plan, announce)
+    return submit_array(options.out, options.run_id, emission.plan, announce, emission.made_from)
 
 
 def run_id_for(options: SweepOptions, model: ModelSpec, spec: PerturbationSpec) -> str:
@@ -919,10 +1076,21 @@ def run_id_for(options: SweepOptions, model: ModelSpec, spec: PerturbationSpec) 
     cache under it and the evaluated files; a changed option, a changed scene split or a
     changed spec changes the id so two different predictions never share a run directory.
     """
-    payload: dict[str, object] = {
+    payload = {**_cell_inputs(options, model), "spec": spec.canonical()}
+    return f"{options.run_id}-{_digest(payload, 5)}"
+
+
+def _digest(value: object, size: int) -> str:
+    """The blake2s digest, ``size`` bytes long, of ``value`` as canonical JSON."""
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    return hashlib.blake2s(text.encode("utf-8"), digest_size=size).hexdigest()
+
+
+def _cell_inputs(options: SweepOptions, model: ModelSpec) -> dict[str, object]:
+    """What every cell's run id is made from, but for the cell's own fault spec."""
+    inputs: dict[str, object] = {
         "manifest_sha256": manifest_sha256(options.manifest),
         "model": model.key,
-        "spec": spec.canonical(),
         "scenes_root": str(options.scenes.resolve()),
         "agents": list(options.agent_ids) if options.agent_ids is not None else None,
         "source": options.source,
@@ -935,10 +1103,35 @@ def run_id_for(options: SweepOptions, model: ModelSpec, spec: PerturbationSpec) 
     if repair is not None:
         # Only with --repair, so the run id of every sweep without it stays as it was. The
         # checked record: name, version and options in one spelling.
-        payload["repair"] = repair
-    text = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-    digest = hashlib.blake2s(text.encode("utf-8"), digest_size=5).hexdigest()
-    return f"{options.run_id}-{digest}"
+        inputs["repair"] = repair
+    return inputs
+
+
+#: The entry of ``made_from`` that is no part of a run id: the version that wrote the array.
+VERSION_KEY = "coperceive"
+#: The parts of a run id as a refusal names them; a model option is named by its own flag.
+_INPUT_WORDS: Mapping[str, str] = {
+    "model": "the model (--model)",
+    "scenes_root": "the scenes folder (--scenes)",
+    "agents": "the agents (--agents)",
+    "source": "the source (--source)",
+    "scenes": "the scene ids (--scene-ids)",
+    "raw_root": "the raw folder (--raw-root)",
+    "media_roots": "the media folders (--media-root)",
+    "repair": "the repair (--repair, --repair-option)",
+}
+
+
+def _made_from(options: SweepOptions, model: ModelSpec) -> dict[str, str]:
+    """``_cell_inputs`` for the array's record: the manifest's SHA-256 as it is, a digest of
+    every other part (they hold folders), each model option on its own so a refusal can name
+    it, and the version of coperceive."""
+    inputs = _cell_inputs(options, model)
+    out = {VERSION_KEY: coperceive_version(), "manifest_sha256": str(inputs.pop("manifest_sha256"))}
+    del inputs["options"]
+    for key, value in options.options.items():
+        inputs[f"--option {key}"] = value
+    return {**out, **{key: _digest(value, 8) for key, value in inputs.items()}}
 
 
 def default_eval() -> EvalChoice:
