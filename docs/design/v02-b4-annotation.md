@@ -1,6 +1,7 @@
 # v0.2 B4: assisted cross-agent annotation
 
-Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; section 11 added on 2026-12-24 at `b874536`, section 12 on 2026-12-25 at `b1abe78`, section 13 on 2026-12-26 at `8322ead`, section 14 on 2026-12-26 at `5784e6e`. B4 lands in about eight parts. This note is kept up to date by each part;
+Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; section 11 added on 2026-12-24 at `b874536`, section 12 on 2026-12-25 at `b1abe78`, section 13 on 2026-12-26 at `8322ead`, section 14 on 2026-12-26 at `5784e6e`,
+section 15 on 2026-12-27 at `f731df1`. B4 lands in about eight parts. This note is kept up to date by each part;
 part 1 (the data model and the geometry, no UI and no HTTP route) is described in full, the later parts as a plan.
 
 ## 1. What existed on the base
@@ -162,7 +163,8 @@ nothing in between; there the caller gives the times, for example another agent'
 | 4 (section 14) | propagation in the UI: "copy to the other agents", "fill between keyframes"; the `group` key that makes several edits one undo step; the `clear_keyframe` operation | `propagate_to_agent`, `interpolate_track`, `PatchedScene.keyframes`, 2b's writer; the results are ordinary `add` edits |
 | 5 | model predictions as editable suggestions | `add`; an optional provenance key |
 | 6 | the review queue: it reads the agent-disagreement report, orders scenes by its scene score and samples by its per-sample scores, and turns a disagreement record into a box key by the record's agent, time and track id, or by `row_digest` for a box without one | `row_digest`, `BoxKey`; a "reviewed" mark as a new entry kind |
-| 7 | exporters per dataset format, with a "what the format can represent" table; turns the setting on | `PatchedScene.scene` |
+| 7a (section 15) | exporters per dataset format with a "what the format can hold" table: `coperceive patches export`, `coperceive.patches.export`, `label_formats` | `apply_patch_with_keys`, `row_digest`; 2a's rule for where a copy may be written |
+| 7b | an **Export labels…** button in the viewer's Edit boxes card, over 7a's `export_labels` through a route; turns the setting on | 7a; 2b's routes; part 3's card |
 
 The prepared-scene copy and the command that starts a patch (with the code that decides where a patch file is written) were planned for
 part 1 and moved to part 2 to keep part 1 within the size limit for one pull request, so part 1 writes no file at all. Part 2 is split in
@@ -476,3 +478,74 @@ request is then a 409, and the card reads the patch again.
 
 **Not in part 4.** Replacing existing boxes; a pose tolerance; a preview of the new boxes in the 3D view; copying a whole track to another
 agent in one action.
+
+## 15. Part 7a: the labels in the dataset's own format
+
+`coperceive/patches/export.py` (reading, matching, refusals, writing, the check, the manifest), `coperceive/patches/label_formats.py` (one
+editor per format and the table of what each holds), a `labels` method on the three kinds of adapter, `check_new_folder` in `files.py`, and
+`coperceive patches export`. No route and no change in the page: the button comes with part 7b, which also turns the setting on. Until then
+`annotation_editing` stays off.
+
+**Which formats.** All seven that have an adapter: OPV2V, V2XSet, V2V4Real, V2X-Real, DAIR-V2X-C, Griffin and the generic format. The four
+OpenCOOD-style ones share one editor. An adapter from an entry point or a manifest file has none: its reader can do things (a sensor frame,
+a table for all samples) that nobody has written the inverse of, and the command says so and names `patches apply`.
+
+**The raw files are read again, by the same adapter.** The prepared scene does not hold what Coperceive does not read (`speed`, `ass_id`,
+`system_error_offset`, further CSV columns), so the original file is the starting point and only the edited boxes in it change. Options were
+to write files from the scene alone (every unread field lost), to parse the raw files a second time in the exporter (two readers that can
+differ), or a method on the adapter that gives each label file with its boxes. Chosen: the last, `labels(raw_root, scene_id, params,
+overlay=None)`, which runs the code `load` runs without images, points and calibration.
+
+**An edit reaches the right box, or nothing is written.** The raw boxes, in the adapter's order, must be the scene's boxes, one by one:
+agent, time, id, class, visibility, and geometry within the tolerance. So a raw dataset whose boxes differ, as those of
+another split or scene do, is refused. A version that differs only in fields Coperceive does not read is not noticed, and its values are exported. The patched boxes
+keep the scene's order and an edit never names one of several identical rows (section 3), so one walk by row digest gives each recorded box its
+new state. No box is matched by nearness.
+
+**What is written of a box.** Fields are compared one by one with the scene's box. A field that no edit changed keeps its recorded value and,
+in Griffin lines, its text. In the YAML files the exporter edits the tree of nodes, not the parsed values, because some releases hold numpy
+values under YAML tags that a parse turns into plain numbers. Byte equality is promised only for a file without an edit, which is copied.
+DAIR-V2X-C corners are stretched, turned and moved from the recorded ones: their order stays, and a small tilt that the reader
+drops (DAIR-11) is not lost by moving the box.
+
+**Fields that a change makes untrue.** They cannot be computed from the edit, so the choice is to keep, to empty or to refuse. Kept, and
+named in the manifest and the output: `speed`, `ass_id` and `obj_type` in the YAML files (the object is the same one), Griffin's visibility
+(its column cannot be empty, and a patched scene keeps it too), and further CSV columns. Set to null: DAIR-V2X-C's `3d_location`, `3d_dimensions`,
+`rotation`, `2d_box`, `alpha`, `occluded_state` and `truncated_state`, where a label has them and its geometry changed. The release calls its
+3D fields not usable (DAIR-9) and Coperceive reads none of them; an old position beside new corners would look right and be wrong, while a
+null fails where it is used. A change of class alone does not touch what these fields describe, so it empties nothing and names none of them;
+only further CSV columns, whose meaning is the owner's, are then named. An added box gets only what is known: no speed, no visibility, no `ass_id`.
+
+**What cannot be held.** The table is data (`LABEL_FORMATS`), the guide shows it, and a test compares the two and the names with the adapters. An id that the reader would round is refused too.
+By default a patch with such a part is refused with every part listed. `--leave-out` exports the rest and lists the parts in the output and
+the manifest. On one of the scene's boxes the value that cannot be held stays as recorded and the box's other edits are written; an added
+box is left out whole, except that where only its track id cannot be held it is written without it. A tilted box is never flattened. Options for the
+default were a warning (dropped edits get overlooked) or refusing without a way on (one propagated box would block a whole scene).
+
+**DAIR-V2X-C has no ids.** Ids are list positions, so deleting a box renumbers those after it. The output always says so. The
+order of its corners is an open finding (DAIR-10): the adapter's length runs along corner 0 to 1. A new box is written in that same order,
+because the export must read back as what the viewer showed; a tool that takes that edge as the width reads its length and width swapped and
+its heading turned by 90 degrees, as it does today the other way round. The world corners themselves are right for both. If the finding is
+settled in the adapter, the constant `_RING` in `label_formats.py` changes with it, and the round-trip test fails until it does. It is the only
+place: the edges that a resize stretches are looked up in it.
+
+**Round trip and tolerance.** Before the folder gets its name the written files are read by the adapter, as if copied over the raw dataset, and
+compared with the patched boxes: 1e-6 m for centre and size, 1e-6 rad for the rotation. The number is an upper bound for double rounding, not a
+measured error: a centre as the mean of eight corners at coordinates of a thousand kilometres is good to about 1e-9 m, an angle through a
+quaternion and back to about 1e-15 rad (1e-8 where the pitch is near 90 degrees). It is far below what a label is known to. The same number
+decides whether a box counts as tilted. The tests make the comparison again without this code, on the corners in the world, after a full `load` of a raw copy.
+
+**Safety.** The raw dataset is only read. `--out` must not exist, not even as a dangling link, and may not lie in, or be reached through,
+`--raw`, a folder that a link inside `--raw` leads to on the way to a label file, a prepared scene, the patches folder or the dataset a `raw` link leads to (section 11's comparison). It is stricter than
+`patches apply`, which takes an empty folder, because here the finished folder is put in place by one rename: the files are written into
+`.<name>.partial` beside it, created exclusively, then checked, then renamed. A failure removes that folder; a crash leaves it under that name,
+and the next run says so. Relative names come from the adapter; an absolute one or one with `..` is refused. The manifest holds no absolute path.
+
+**The manifest** `coperceive-label-export.json`: the format and its version, the Coperceive version, dataset, scene id, parameters, the patch's id and the sha256 of its file,
+the fingerprint of the boxes it was made for, and per file the boxes kept, changed, added and deleted and the parts left out, the list of those parts, and
+the names of the fields kept or emptied.
+
+**Risks.** A changed YAML file loses its comments, its layout and its YAML anchor names, not its values. The whole scene's label files are read twice and
+parsed; how long a long scene takes is in the pull request's measurements. Whether other tools accept a label without `speed` or the fields
+listed above is unverified. A generic scene whose two agents name one box file takes no edit, because the change would reach both, and
+neither does a YAML file whose `vehicles` holds a repeated or merged key, because its entries are then not its boxes one by one.

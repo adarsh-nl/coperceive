@@ -2,7 +2,7 @@
 
 An annotation patch is a JSON file of edits to the 3D boxes of one prepared scene: move, turn, resize or re-class a box, add one, delete one, or mark a keyframe. The scene and the raw dataset are never changed. Coperceive reads the scene, applies the patch in memory and works with the result.
 
-This page covers the file, the `coperceive patches new`, `check` and `apply` commands, editing boxes in the viewer, the routes of the app's server and the Python functions. Evaluation does not read patches: scores are computed against the scene's own boxes. To evaluate against corrected boxes, write a corrected copy of the scene (below) and evaluate that copy instead.
+This page covers the file, the `coperceive patches new`, `check`, `apply` and `export` commands, editing boxes in the viewer, the routes of the app's server and the Python functions. Evaluation does not read patches: scores are computed against the scene's own boxes. To evaluate against corrected boxes, write a corrected copy of the scene (below) and evaluate that copy instead.
 
 ## Where a patch lives
 
@@ -65,7 +65,47 @@ coperceive patches apply /data/demo/scenes/annotation-patches/demo-junction/revi
 
 `--out` must be a new folder or an empty one. It must lie outside the folder of every prepared scene in `--scenes`, outside its `annotation-patches` folder and outside the raw dataset that a cluster scene's `raw` link leads to, however the path is written: directly, through a link, through `..`, or in other letter case on a file system that ignores case. A patch that cannot be applied writes nothing. Name the folder after the scene id, inside a folder of its own as above, and open `/data/demo/patched` as a scenes folder in the viewer, or evaluate against it.
 
-Camera image paths are written as recorded. They are relative to the scene's folder, so the copy does not show the camera images; the command says how many there are. `COMPLETE.json` is written under a temporary name and renamed last, so if writing fails part way the folder holds an incomplete copy without it: delete the folder and run the command again. Two commands that write into the same folder at the same time never mix their files: the second one stops. The copy is in Coperceive's prepared-scene format, not in the dataset's own format.
+Camera image paths are written as recorded. They are relative to the scene's folder, so the copy does not show the camera images; the command says how many there are. `COMPLETE.json` is written under a temporary name and renamed last, so if writing fails part way the folder holds an incomplete copy without it: delete the folder and run the command again. Two commands that write into the same folder at the same time never mix their files: the second one stops. The copy is in Coperceive's prepared-scene format. For the dataset's own format, export the labels.
+
+## Export the labels in the dataset's own format
+
+```bash
+coperceive adapters ingest generic --raw-root examples/generic/driving --out /data/own/scenes
+coperceive patches new generic-driving review-1 --scenes /data/own/scenes
+# add entries to the patch, then:
+coperceive patches export /data/own/scenes/annotation-patches/generic-driving/review-1.json \
+  --scenes /data/own/scenes --raw examples/generic/driving --out /data/own/labels
+```
+
+`export` applies the patch and writes the scene's label files again, in the format of the raw dataset and by their names in it, into the new folder `--out`. It writes only label files, and `coperceive-label-export.json`, which records the patch and counts the boxes kept, changed, added, deleted and left out in each file. To use the labels, copy the folder's files over a copy of the dataset. The raw dataset, the scene and the patch are only read.
+
+`--raw` is the folder the scene was prepared from (`--raw-root` of `coperceive adapters ingest`). Its boxes must be the ones the scene has: a folder whose boxes differ from the scene's in number, agent, time, track id, class, place, size, rotation or visibility is refused. A difference only in fields Coperceive does not read, such as `speed`, is not noticed, and the export then holds that folder's values. A `dair-v2x-c` scene does not record its split: add `--param split=val`, or `train`. `--out` must not exist yet and must lie outside the raw dataset and the places a [corrected copy](#write-a-corrected-copy) may not lie in. `--json` prints the manifest.
+
+What stays as it was:
+
+- A file without an edit is copied byte for byte. In the other files every value of an unedited box, and every field Coperceive does not read, is kept; the layout and the comments of a YAML file are not.
+- An edited box gets the new centre, angles, size or class, and nothing else about it is known. `speed`, `ass_id` and `obj_type`, the visibility in Griffin and further CSV columns keep the recorded value, which may not be true any more. In a DAIR-V2X-C label whose corners changed, the fields that describe the old place (`3d_location`, `3d_dimensions`, `rotation`, `2d_box`, `alpha`, `occluded_state`, `truncated_state`) are set to null. The command names these fields. After a change of class alone it names only further CSV columns, because the other fields do not depend on the class.
+- An added box has the fields that place it, its class and its id, and no others.
+
+Every dataset Coperceive has an adapter for can be exported. What its format can hold:
+
+| Dataset | Label files | Whose boxes | Track id | Class | Tilt | Visibility |
+| --- | --- | --- | --- | --- | --- | --- |
+| `opv2v` | `.yaml` per frame | each agent's own | a whole number, required | none: every box reads as `vehicle`, another class cannot be held | yes | no |
+| `v2xset` | `.yaml` per frame | each agent's own | a whole number, required | none: every box reads as `vehicle`, another class cannot be held | yes | no |
+| `v2v4real` | `.yaml` per frame | each agent's own | a whole number, required | `obj_type`, which Coperceive does not read: another class cannot be held | yes | no |
+| `v2x-real` | `.yaml` per frame | each agent's own | a whole number, required | `obj_type`: the classes the adapter knows, and those already in the scene's files | yes | no |
+| `dair-v2x-c` | `.json` per frame | one shared list, on agent `vehicle`: a box of `infrastructure` cannot be held | none: ids are list positions, so a given id cannot be held, and deleting a box renumbers those after it | `Car`, `Truck`, `Van`, `Bus`, and those already in the scene's files | no: a tilted box cannot be held | no |
+| `griffin` | `.txt` per frame | each agent's own | a whole number, required | any one word | yes, except in a file whose lines have 9 fields | yes: kept as recorded, and an added box has none |
+| `generic` | one `.csv` per agent | each agent's own; an agent without a `boxes` file cannot hold one | optional | any text | no: a tilted box cannot be held | no |
+
+Every format holds a box only where the dataset has a label file for that agent at that time, and none holds keyframe marks. The adapters' own rules for reading these files are in the [geometry conventions](../geometry/conventions.md). A scene prepared with an adapter of your own has no export; use `coperceive patches apply`.
+
+When the format cannot hold a part of the patch, the export stops, lists every such part and writes nothing. With `--leave-out` it writes the rest and lists what is missing, in its output and in the manifest: a class or a tilt that cannot be held stays as recorded on that box, and a new box that cannot be held is not written.
+
+In DAIR-V2X-C the order of the eight corners is not documented, and Coperceive may read length and width the other way round than other tools do (finding DAIR-10 of the geometry conventions). A new box follows Coperceive's order. Its corners are at the right places; another tool can see its heading turned by 90 degrees.
+
+Before the folder gets its name, the written files are read back with the adapter and compared with the patched boxes, to within a thousandth of a millimetre and a millionth of a radian. An export that is stopped part way leaves a folder `.NAME.partial` beside `--out` and never one that looks finished; delete it and run the command again.
 
 ## The file
 
@@ -159,7 +199,7 @@ One writer at a time changes a patch file: it first creates `<patch id>.json.wri
 
 ## In the viewer
 
-**Edit boxes** is a preview, off by default: turn on **Edit boxes (preview)** in the main window's Settings → Viewer. The viewer's right panel then has an **Edit boxes** card for the scene on screen. Writing a corrected dataset in its own format is not in the viewer yet.
+**Edit boxes** is a preview, off by default: turn on **Edit boxes (preview)** in the main window's Settings → Viewer. The viewer's right panel then has an **Edit boxes** card for the scene on screen. Exporting the labels in the dataset's own format is not in the viewer yet: use `coperceive patches export`.
 
 1. **Open a patch.** The card lists the scene's patches with their number of entries. A patch that no longer matches the scene's boxes, or that cannot be read, is listed with the reason and cannot be opened. To start one, type a patch id and choose **Start a patch** (the same as `coperceive patches new`). While a patch is open, everything the viewer draws from the scene's frames shows the scene with that patch applied: the 3D view, the scene card's counts, the Selected card, the map of agents and boxes around the selection, and the timeline's box count at each sample (read again for every sample after each change). What the server computes from the scene, such as scores, agent disagreement and payload sizes, still uses the boxes as stored. **Close patch** goes back to the scene as stored.
 2. **Choose a box**: click it in the 3D view or choose it in **Box at this sample**, which names each box by its class, track id, agent, place and key, so that two boxes with the same track id read apart. Its fields show its centre in metres in the world frame, its size in metres and its yaw in degrees, counter-clockwise about the world z axis, as the view draws it, and its class.
@@ -220,6 +260,8 @@ print([row_digest(box) for box in scene.annotations if box.track_id is None][:3]
 ```
 
 `coperceive.patches.files` holds what the commands and the server use: `patch_location(scenes, scene_id, patch_id, patches=None)` gives the path of a patch file and creates nothing (`patch_folder` the folder), `create_patch(scenes, scene, patch_id, patches=None)` writes a new, empty patch, `read_patch_file` and `list_patches` read them, `append_entry(scenes, scene, patch_id, entry, expected_entries=...)` appends one entry with the rules of [the app's server](#in-the-apps-server), `append_step(scenes, scene, patch_id, edits, expected_entries=...)` several edits as one step, and `write_patched_copy(scene_folder, patch, out)` writes a corrected copy. Each raises `PatchError` with the reason and what to do: `PatchConflict` when a patch exists, changed meanwhile or is being written, `PatchMissing` when there is no such patch.
+
+`coperceive.patches.export` has `export_labels(scene_folder, patch, raw_root, out, patch_sha256=..., params=..., leave_out=False)`, which does what `coperceive patches export` does and returns the manifest's content; `coperceive.patches.label_formats.LABEL_FORMATS` is the table above.
 
 `patched.keyframes` lists the keyframes in effect; `interpolate_track(scene, first, second)` returns the boxes between two of them. `apply_patch_with_keys(scene, patch)` also returns the key of each box of the result, and `next_targets(patch.history)` the edits an undo and a redo would act on.
 
