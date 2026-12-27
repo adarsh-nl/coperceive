@@ -513,6 +513,13 @@ the offset was in the pose the model got for that agent in every frame of the fa
 and no other agent's pose changed. The faulted cell again (919671) gave byte-identical boxes.
 Job 920092 scored both cells: mAP@0.5 0.673 without the offset and 0.611 with it.
 
+**An array made and scored by a5d (array 921183).** The same two cells again, written, run and
+scored by this part's code: both tasks completed in 2 min 18 s. The scoring command found both
+cells home and ran no model, and its mAP values equal those of array 919167 to the last digit.
+With `--option score_threshold=0.25` added it stopped, ran nothing and named that option (job
+921233). For array 919167 itself, whose manifest had changed since, it stopped after 1 s with and
+without `--force`, and made no file (job 920954).
+
 **What went wrong.** In the first attempt at the sweep the checkout was updated while a task
 waited: the two tasks ran different code, and the scoring step (job 914016) found no cell and
 ran the model on a CPU until its limit. The first scoring of the A6 array (job 920016) did the
@@ -529,6 +536,5 @@ rerun is what this part fixes.
 - The same command, and a second `--submit`, while a sweep's array waits (stand-ins only; for
   a grid the second `--submit` was refused on the cluster).
 - An array submitted from the app's page over SSH.
-- The refusal and the warning line of a5d on a real finished array: unit tests with a
-  synthetic scene and a fake plugin only. A CPU job on a copy of array 919167's predictions and
-  record can show the refusal; the warning would start a model.
+- The warning line of a5d on a real array: it would start a model on the machine where it is
+  typed; unit tests only.
