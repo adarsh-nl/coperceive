@@ -53,7 +53,13 @@ from coperceive.store import write_scene
 
 from tests.cooperative import cooperative_scene
 from tests.fake_model_plugin import MANIFEST as FAKE
-from tests.opencood_plugin import MANIFEST, PLUGIN_DIR, load
+from tests.opencood_plugin import (
+    MANIFEST,
+    PLUGIN_DIR,
+    copy_plugin_for_tests,
+    load,
+    write_checkpoint,
+)
 from tests.test_model_codebase import COMMIT, FAKE_GIT, FAKE_SWITCHES, URL
 from tests.test_opencood_codebase import (
     MODEL,
@@ -410,6 +416,30 @@ def test_a_job_line_without_a_code_folder_is_unchanged(
     main(argv)
     line = _job_line(capsys.readouterr().out)
     assert "--no-recorded-python" not in line and "--plugin-python" not in line
+
+
+def test_the_check_of_config_overrides_takes_the_recorded_interpreter_too(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    used = tmp_path / "used"
+    wrapper = tmp_path / "python-of-the-clone"
+    wrapper.write_text(
+        f'#!/bin/sh\n: > {shell_quote(str(used))}\nexec {shell_quote(sys.executable)} "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    folder = _record(tmp_path, f"{wrapper}\n")
+    checkpoint = write_checkpoint(tmp_path / "model.zip")
+    path = ["postprocess", "target_args", "score_threshold"]
+    text = json.dumps([{"path": path, "value": 0.5}], separators=(",", ":"))
+    argv = ["model", "overrides", "--manifest", str(copy_plugin_for_tests(tmp_path))]
+    argv += ["--model", MODEL, "--json", f"--option=checkpoint={checkpoint}"]
+    argv += [f"--option=code_dir={folder}", f"--option=config_overrides={text}"]
+    main(argv)
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["overrides"] == [{"path": path, "base": 0.2, "value": 0.5}]
+    assert f"interpreter: {wrapper}, recorded with the clone {folder}" in printed.err
+    assert used.exists()
 
 
 def test_a_given_interpreter_wins_and_a_bad_record_is_refused_before_anything_runs(

@@ -17,6 +17,7 @@ import hashlib
 import os
 import shutil
 import zipfile
+from typing import cast
 
 # Refuse an archive whose declared uncompressed size is larger than this before extracting
 # anything (the manifest's max_checkpoint_bytes option overrides it). 20 GiB is far above a
@@ -31,6 +32,9 @@ WEIGHTS_SUFFIXES = (".pth", ".pt", ".ckpt")
 # Names to prefer when an archive holds several candidates, best first. Case-insensitive.
 CONFIG_PREFERRED = ("config", "hypes", "cobevt")
 WEIGHTS_PREFERRED = ("bestval", "best", "latest", "epoch")
+# A config YAML is a few kilobytes; one read into memory without extracting the archive (to
+# check config overrides before a job runs) refuses a member above this size.
+CONFIG_MAX_BYTES = 16 * 1024 * 1024
 
 
 class CheckpointError(ValueError):
@@ -103,7 +107,8 @@ def extract(
     never extracted. Returns the virtual paths written. Only regular members are written;
     nothing is executed.
     """
-    if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes <= 0:
+    declared = cast(object, max_bytes)  # the option comes from a manifest: checked here at run time
+    if not isinstance(declared, int) or isinstance(declared, bool) or max_bytes <= 0:
         raise CheckpointError(f"max_checkpoint_bytes must be a positive integer, got {max_bytes!r}")
     if not os.path.isfile(archive):
         raise CheckpointError(f"checkpoint {archive!r} is not a file")
@@ -176,6 +181,18 @@ def discover(root: str, *, config_hint: str = "", weights_hint: str = "") -> tup
     and an empty weights file, are refused; the archive extraction never writes links.
     """
     names = _walk(root)
+    config_rel = _config_name(names, config_hint)
+    weights_rel = _pick(names, WEIGHTS_SUFFIXES, WEIGHTS_PREFERRED, "weights", weights_hint)
+    config_path = os.path.join(root, *config_rel.split("/"))
+    weights_path = os.path.join(root, *weights_rel.split("/"))
+    _regular_file(config_path, "config")
+    _regular_file(weights_path, "weights")
+    return config_path, weights_path
+
+
+def _config_name(names: list[str], config_hint: str) -> str:
+    """The config among ``names`` (an archive's virtual paths), by the rule ``discover``
+    states."""
     config_rel = _pick(names, CONFIG_SUFFIXES, CONFIG_PREFERRED, "config", config_hint)
     if not config_hint and os.path.basename(config_rel).lower() not in CONFIG_NAMES:
         yamls = [name for name in names if name.lower().endswith(CONFIG_SUFFIXES)]
@@ -184,12 +201,36 @@ def discover(root: str, *, config_hint: str = "", weights_hint: str = "") -> tup
             f"YAMLs in the archive: {', '.join(yamls) or 'none'}; pass "
             "--option checkpoint_config=<path inside the archive> to choose it explicitly"
         )
-    weights_rel = _pick(names, WEIGHTS_SUFFIXES, WEIGHTS_PREFERRED, "weights", weights_hint)
-    config_path = os.path.join(root, *config_rel.split("/"))
-    weights_path = os.path.join(root, *weights_rel.split("/"))
-    _regular_file(config_path, "config")
-    _regular_file(weights_path, "weights")
-    return config_path, weights_path
+    return config_rel
+
+
+def read_config_member(archive: str, *, config_hint: str = "") -> tuple[str, bytes]:
+    """The config the run would read, as ``(path inside the archive, bytes)``, read from the
+    zip without extracting anything: the weights are never read. The same members are
+    refused, and the same config chosen, as by ``extract`` and ``discover``."""
+    if not os.path.isfile(archive) or not archive.lower().endswith(".zip"):
+        raise CheckpointError(f"checkpoint {archive!r} is not a .zip file")
+    try:
+        with zipfile.ZipFile(archive) as bundle:
+            members: dict[str, zipfile.ZipInfo] = {}
+            for member in bundle.infolist():
+                name = member.filename.replace("\\", "/")
+                parts = [part for part in name.split("/") if part]
+                if not parts or name.endswith("/"):
+                    continue
+                if any(part in ("..", ".") for part in parts) or name.startswith("/"):
+                    raise CheckpointError(f"{archive}: refusing archive member {member.filename!r}")
+                members["/".join(parts)] = member
+            config_rel = _config_name(sorted(members), config_hint)
+            member = members[config_rel]
+            if member.file_size == 0 or member.file_size > CONFIG_MAX_BYTES:
+                raise CheckpointError(
+                    f"config {config_rel!r} holds {member.file_size} bytes; a config is not "
+                    f"empty and at most {CONFIG_MAX_BYTES} bytes"
+                )
+            return config_rel, bundle.read(member)
+    except zipfile.BadZipFile as exc:
+        raise CheckpointError(f"{archive}: not a readable zip archive ({exc})") from None
 
 
 def prepare(

@@ -36,7 +36,13 @@ from coperceive.evaluation.evaluate import METRICS_FILE, read_metrics
 from coperceive.evaluation.predictions import RunMeta, read_run_meta
 from coperceive.evaluation.predictions import predictions_root as default_predictions_root
 from coperceive.evaluation.report import LEGACY_LABEL, config_protocol_label
-from coperceive.repro.capsule import canonical_json, card_id, experiment_id, scene_ids_sha256
+from coperceive.repro.capsule import (
+    OVERRIDES_OPTION,
+    canonical_json,
+    card_id,
+    experiment_id,
+    scene_ids_sha256,
+)
 from coperceive.repro.experiment import JobSpec
 from coperceive.repro.export import ExportRequest, check_card, export_card
 from coperceive.repro.schema import CAPSULE_VERSION, ReproError, fits
@@ -259,7 +265,7 @@ def export_capsule(request: CapsuleRequest) -> dict[str, object]:
             "code": None,
         },
         "checkpoint": checkpoint,
-        "config": {"base_sha256": None, "overrides": []},
+        "config": {"base_sha256": None, "overrides": _overrides(provenance)},
         "eval": _eval(scored),
         "fault": fault,
         "seeds": {"fault": _seed(fault), "model": None},
@@ -465,6 +471,28 @@ def _eval(scored: list[dict[str, object]]) -> dict[str, object]:
         "protocol": "legacy" if config_protocol_label(mapping) == LEGACY_LABEL else "default",
         "config_sha256": hashlib.sha256(configs.pop().encode("utf-8")).hexdigest(),
     }
+
+
+def _overrides(provenance: Mapping[str, object]) -> list[object]:
+    """The run's config overrides, from the one option value that carried them to the model
+    (canonical JSON of ``{path, value}`` rows, spec §Config overrides); none without it."""
+    options = provenance.get("options")
+    text: object = None
+    if isinstance(options, dict):
+        text = cast(dict[str, object], options).get(OVERRIDES_OPTION)
+    if not isinstance(text, str) or not text:
+        return []
+    try:
+        rows: object = json.loads(text)
+    except ValueError:
+        rows = None
+    if not isinstance(rows, list):
+        raise ReproError(
+            f"run.json's provenance.options.{OVERRIDES_OPTION} is not a list of config "
+            "overrides, so the capsule cannot say what the run changed. Export a run that "
+            "coperceive model run wrote."
+        )
+    return cast(list[object], rows)
 
 
 def _seed(fault: Mapping[str, object] | None) -> int | None:

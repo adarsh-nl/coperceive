@@ -57,7 +57,7 @@ def _capsule_of(job: dict[str, Any], folder: Path, checkpoint: str | None) -> di
     beside the script and the staged checkpoint fingerprinted, as the exporter fills them.
     The case's scenes folder has no dataset file, and no scene of the run is scored, so the
     dataset hash and the evaluation block are null (``tests/test_repro_rerun.py`` holds
-    the checks of both)."""
+    the checks of both). The job's config overrides are the experiment's, as exported."""
     run_id = str(job["run_id"])
     bindings = {str(item["name"]): item for item in job["bindings"]}
     listing = _sha256(folder / f"{run_id}.scenes.txt")
@@ -83,6 +83,12 @@ def _capsule_of(job: dict[str, Any], folder: Path, checkpoint: str | None) -> di
     for dataset in (card["dataset"], card["experiment"]["dataset"]):
         dataset["manifest_sha256"] = None
     card["experiment"]["eval"] = {"preset": None, "protocol": None, "config_sha256": None}
+    # The job carries the experiment's config overrides as one option; the exporter writes
+    # both from that value (the capsule check holds them equal), and none without it.
+    card["experiment"]["config"]["overrides"] = []
+    for row in job["options"]:
+        if row["name"] == "config_overrides":
+            card["experiment"]["config"]["overrides"] = json.loads(row["value"])
     card["job"] = job
     card["run"]["run_id"] = run_id
     card["experiment"]["id"] = experiment_id(card["experiment"])
