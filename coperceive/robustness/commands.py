@@ -93,7 +93,11 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     sweep.add_argument(
         "--run-id",
         default="sweep",
-        help="Run id prefix of the cells; default sweep (each cell gets a stable suffix).",
+        help=(
+            "Run id prefix of the cells; default sweep (each cell gets a stable suffix). When a "
+            "job array is recorded for it under --out, a cell that would run here (it has no "
+            "complete run, or --force is given) and is not one of the array's tasks is refused."
+        ),
     )
     sweep.add_argument("--agents", default=None, help="Comma-separated agent ids.")
     sweep.add_argument("--source", default=None)
@@ -119,7 +123,10 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     sweep.add_argument(
         "--force",
         action="store_true",
-        help="Re-emit every cell even when its run exists, reusing the per-scene cache.",
+        help=(
+            "Re-emit every cell even when its run exists, reusing the per-scene cache; the "
+            "model runs for every scene the cache cannot answer. Leave it out to only score."
+        ),
     )
     sweep.add_argument(
         "--config",
@@ -314,9 +321,14 @@ def _sweep(args: argparse.Namespace) -> None:
         specs = sum(files.job_spec is not None for files in written)
         print(f"emitted {len(written)} sbatch files for {grid.cell_count} cells; no job submitted")
         print(f"job specs beside the scripts: {specs} of {len(written)}")
-        print("after the jobs copy their runs home, run the same command without --slurm")
+        without = "--slurm and --force" if options.force else "--slurm"
+        print(f"after the jobs copy their runs home, run the same command without {without}")
         return
-    result = run_sweep(options, progress=print)
+    result = run_sweep(
+        options,
+        progress=print,
+        warn=lambda line: print(f"warning: {line}", file=sys.stderr, flush=True),
+    )
     print(f"wrote {result.path}")
     seeds = f"{len(grid.seeds)} seed" if len(grid.seeds) == 1 else f"{len(grid.seeds)} seeds"
     print(
@@ -354,9 +366,11 @@ def _emit_array(options: SweepOptions, *, submit: bool) -> None:
         print(f"already submitted as job array {earlier.job_id}; see it with robustness status")
     else:
         print(f"emitted 1 job array for {cells} cells; no job submitted")
+    # --force would run the model for every cell again (_check_recorded_array).
+    last = ", --submit and --force" if options.force else " and --submit"
     print(
         "when every cell is completed, run the same command without --slurm, --slurm-array, "
-        "--slurm-array-limit and --submit to score the cells and write sweep.json"
+        f"--slurm-array-limit{last} to score the cells and write sweep.json"
     )
 
 

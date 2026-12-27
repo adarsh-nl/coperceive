@@ -1796,7 +1796,9 @@ options:
                         Comma-separated scene ids.
   --out OUT  Predictions root; sweep.json is written here.
   --run-id RUN_ID  Run id prefix of the cells; default sweep (each cell gets a stable
-                        suffix).
+                        suffix). When a job array is recorded for it under --out, a cell that
+                        would run here (it has no complete run, or --force is given) and is not
+                        one of the array's tasks is refused.
   --agents AGENTS  Comma-separated agent ids.
   --source SOURCE
   --raw-root RAW_ROOT
@@ -1810,7 +1812,9 @@ options:
   --no-cache
   --hash-inputs
   --work WORK  Work root; each cell uses <work>/<run_id>.
-  --force  Re-emit every cell even when its run exists, reusing the per-scene cache.
+  --force  Re-emit every cell even when its run exists, reusing the per-scene cache;
+                        the model runs for every scene the cache cannot answer. Leave it out to
+                        only score.
   --config [NAME=]FILE  Evaluation config YAML; repeatable. Without a name the file stem is used;
                         default: the eval spec's default config, recorded as 'default'.
   --preset ID  Score every cell under a built-in evaluation preset (as eval run --preset)
