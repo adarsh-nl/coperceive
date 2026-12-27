@@ -328,6 +328,7 @@ CLEAN_PROVENANCE_KEYS = {
     "timings",
     "dependencies",
     "slurm_job_id",
+    "agents",
 }
 
 

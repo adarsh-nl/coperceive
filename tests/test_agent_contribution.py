@@ -609,6 +609,16 @@ REFUSALS: list[tuple[str, Callable[[Path], list[str] | None], str]] = [
         "out in scene 'hand', which the plan does not do \\(the agent is the ego there\\)",
     ),
     ("another output", _another_output, "the scored outputs differ"),
+    (
+        "agents named",
+        lambda root: _edit_run(root, "clean-without-rsu", agents=["ego"]),
+        'their agents differs \\(null vs \\["ego"\\]\\)',
+    ),
+    (
+        "clean run with agents named",
+        lambda root: _edit_run(root, "clean", agents=["ego", "rsu"]),
+        "run 'clean' was made with --agents .*the clean run of a contribution set must leave",
+    ),
 ]
 
 
@@ -619,6 +629,33 @@ def test_runs_that_do_not_belong_together_are_refused(
     runs = damage(hand) or RUNS
     with pytest.raises(ContributionError, match=message):
         _report(hand, runs)
+
+
+def test_runs_that_do_not_record_their_agents_get_one_note(
+    hand: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def recorded(run_id: str) -> None:
+        path = hand / "predictions" / run_id / "run.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["provenance"]["agents"] = None
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+    report = ["eval", "contribution", "report", "clean", *RUNS, "--root", str(hand)]
+    report += ["--manifest", str(FAKE), "--json", "-"]
+    planned = "# note (not in run.json): the agents of 'clean': an earlier coperceive wrote"
+    main(report)
+    unknown = capsys.readouterr()
+    names = ", ".join(repr(run_id) for run_id in ("clean", *RUNS))
+    assert unknown.err.startswith(f"note (not in run.json): the agents of {names}: an earlier")
+    assert "scenes were made with different --agents" in unknown.err
+    predictions = hand / "predictions"
+    assert planned in render_plan(plan_runs(hand, predictions, "clean", manifest_file=FAKE))
+    for run_id in ("clean", *RUNS):
+        recorded(run_id)
+    main(report)
+    known = capsys.readouterr()
+    assert known.err == "" and known.out == unknown.out  # the document is the same
+    assert planned not in render_plan(plan_runs(hand, predictions, "clean", manifest_file=FAKE))
 
 
 def test_bad_arguments_are_refused(hand: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -757,10 +757,11 @@ options:
 
 ```text
 usage: coperceive model [-h]
-       {list,inspect,check,overrides,run,train,checkpoints,perturb-inputs,clone,build,cache} ...
+       {list,inspect,check,overrides,run,train,checkpoints,package,perturb-inputs,clone,build,cache}
+       ...
 
 positional arguments:
-  {list,inspect,check,overrides,run,train,checkpoints,perturb-inputs,clone,build,cache}
+  {list,inspect,check,overrides,run,train,checkpoints,package,perturb-inputs,clone,build,cache}
     list                Installed model plugins and the models each one registers.
     inspect             Print the validated manifest and interpreter.
     check               Run the conformance rules over a synthetic scene.
@@ -769,6 +770,7 @@ positional arguments:
     train               Train a model through a plugin that declares training; keep its log and
                         curves.
     checkpoints         List a training run's checkpoints and name the best one.
+    package             Package one checkpoint of a training run as the archive model run loads.
     perturb-inputs      Write perturbed poses and the unchanged ground truth for an external
                         script.
     clone               Register a model codebase by https address and full commit; print its
@@ -885,7 +887,9 @@ options:
   --out OUT  Predictions root.
   --run-id RUN_ID
   --model MODEL
-  --agents AGENTS  Comma-separated agent ids.
+  --agents AGENTS  Comma-separated agent ids; default: every agent of a type the model takes.
+                        Recorded in run.json: a run id whose scenes were written with other agents
+                        is refused without --force, and with --slurm always.
   --source SOURCE
   --scene-ids SCENE_IDS
                         Comma-separated scene ids.
@@ -919,7 +923,9 @@ options:
   --no-cache
   --hash-inputs
   --work WORK
-  --force
+  --force  Write the selected scenes again. A scene comes from the run's cache when
+                        it was computed with the same checkpoint, manifest, options, agents,
+                        faults and repair; add --no-cache to run the model for every scene.
   --perturb PERTURB  Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7,
                         or one JSON object (needed for per-agent faults; see the Perturbations
                         page of the docs). Refused for a model whose manifest says that it reads
@@ -1059,6 +1065,32 @@ options:
   --json  One JSON document; no paths.
 ```
 
+## `coperceive model package`
+
+```text
+usage: coperceive model package [-h] [--manifest MANIFEST] --out OUT --run-id RUN_ID [--checkpoint
+       FILE_NAME] --to DIR [plugin]
+
+Writes <to>/<run-id>-<checkpoint>.zip, the file model run and experiment plan take as the model's
+checkpoint: the checkpoint and the run folder's files the plugin's train block names for it,
+nothing else. Without --checkpoint the best checkpoint is packaged, as model checkpoints names it.
+Beside it, <run-id>-<checkpoint>.provenance.json says what was packaged from which run, without a
+path. A checkpoint that is missing or not whole is refused, and no file is written over.
+
+positional arguments:
+  plugin                Plugin name (entry point).
+
+options:
+  -h, --help  show this help message and exit
+  --manifest MANIFEST  Manifest file instead of a name.
+  --out OUT  Folder that holds training runs.
+  --run-id RUN_ID  The run id given to model train.
+  --checkpoint FILE_NAME
+                        The checkpoint to package, by its file name ('model checkpoints' lists
+                        them); default the best one.
+  --to DIR  Folder for the archive and its provenance file (a leading ~ is expanded).
+```
+
 ## `coperceive model perturb-inputs`
 
 ```text
@@ -1156,14 +1188,16 @@ options:
 ## `coperceive experiment`
 
 ```text
-usage: coperceive experiment [-h] {plan,submit,status,fetch,grid,grid-status} ...
+usage: coperceive experiment [-h] {plan,submit,status,fetch,grid,grid-status,train} ...
 
 An experiment file is the experiment block of a reproducibility capsule (repro card version 2):
 dataset, scenes, model, checkpoint, evaluation and faults, with no paths. These commands run it as
-'coperceive model run --slurm --evaluate' would, with the paths given as --bind NAME=PATH.
+'coperceive model run --slurm --evaluate' would, with the paths given as --bind NAME=PATH. An
+experiment with a train block is planned by 'train', as 'coperceive model train --slurm' would
+plan it.
 
 positional arguments:
-  {plan,submit,status,fetch,grid,grid-status}
+  {plan,submit,status,fetch,grid,grid-status,train}
     plan                Write and print the job script of an experiment; submit nothing.
     submit              Plan an experiment as 'plan' does, then submit it after a confirmation.
     status              The scheduler state of a submitted run's job.
@@ -1171,6 +1205,8 @@ positional arguments:
     grid                Write a grid of experiments as one Slurm job array; submit only with
                         --submit.
     grid-status         The scheduler state of each cell of a submitted grid.
+    train               Write and print the training job of an experiment; submit it with
+                        --submit.
 
 options:
   -h, --help  show this help message and exit
@@ -1267,9 +1303,9 @@ options:
 usage: coperceive experiment fetch [-h] --out PATH --to DIR RUN_ID
 
 Copies the run's small files (JSON, Parquet, logs, text) from the results folder its job script
-names to <to>/<run_id>/ and writes run-record.json (the run block of a capsule), experiment.json
-and job.json beside them. A run whose job has not ended is refused with its state; files are never
-written over.
+names (a training's: its run folder) to <to>/<run_id>/ and writes run-record.json (the run block
+of a capsule), experiment.json and, for a model run, job.json beside them. A run whose job has not
+ended is refused with its state; files are never written over.
 
 positional arguments:
   RUN_ID      The run id that submit printed.
@@ -1337,6 +1373,48 @@ options:
   -h, --help  show this help message and exit
   --out PATH  The out binding the grid was written with (a leading ~ is expanded).
   --run-id RUN_ID  The grid's run id.
+```
+
+## `coperceive experiment train`
+
+```text
+usage: coperceive experiment train [-h] [--bind NAME=PATH] [--run-id RUN_ID] [--option K=V]
+       [--slurm-time HH:MM:SS] [--stage-data] [--slurm-partition SLURM_PARTITION] [--slurm-gres
+       SLURM_GRES] [--slurm-constraint SLURM_CONSTRAINT] [--slurm-scratch-template
+       SLURM_SCRATCH_TEMPLATE] [--submit] [--yes] FILE
+
+An experiment with a train block (the epochs, the seed, a resume) is planned as 'coperceive model
+train --slurm' would plan it: the command checks the experiment and the bound paths, prints the
+equivalent 'model train' command line, then writes and prints exactly the job script that command
+writes. With --submit it then submits the script after a confirmation and writes
+<out>/.slurm/<run_id>.submission.json, which experiment status and fetch read. A run id that was
+submitted is refused; with --submit, so is one whose run folder exists.
+
+positional arguments:
+  FILE                  The experiment file (JSON).
+
+options:
+  -h, --help  show this help message and exit
+  --bind NAME=PATH  Where a binding is on this cluster: out (required: the folder of training
+                        runs), config, train_root, validate_root, resume_from (the checkpoint to
+                        continue from), manifest, python, logs, plugin_python. Repeat for each.
+  --run-id RUN_ID  Run id; default the experiment id and the UTC time.
+  --option K=V  A plugin option, as model train --option.
+  --slurm-time HH:MM:SS
+                        The job's time limit (required: training has no estimate).
+  --stage-data  As model train --stage-data.
+  --slurm-partition SLURM_PARTITION
+                        As model train.
+  --slurm-gres SLURM_GRES
+                        This run's own GPU request.
+  --slurm-constraint SLURM_CONSTRAINT
+                        This run's own node features.
+  --slurm-scratch-template SLURM_SCRATCH_TEMPLATE
+                        As model train.
+  --submit  After the script is printed, submit it once you confirm: a question on a
+                        terminal (the answer defaults to no), --yes elsewhere.
+  --yes  With --submit: submit without asking. Read the script first: it runs as
+                        printed.
 ```
 
 ## `coperceive patches`
@@ -1417,7 +1495,8 @@ options:
   -h, --help  show this help message and exit
   --scenes SCENES  Directory of scene directories. The scene is the directory named by its scene
                    id. The patch is applied in memory and nothing is written.
-  --history  Also print every log entry: each edit as applied or undone, each undo and redo.
+  --history  Also print every log entry: each edit as applied or undone, with the first edit
+                   of its step when several edits are undone together, and each undo and redo.
 ```
 
 ## `coperceive remote`
@@ -1796,7 +1875,9 @@ options:
                         Comma-separated scene ids.
   --out OUT  Predictions root; sweep.json is written here.
   --run-id RUN_ID  Run id prefix of the cells; default sweep (each cell gets a stable
-                        suffix).
+                        suffix). When a job array is recorded for it under --out, a cell that
+                        would run here (it has no complete run, or --force is given) and is not
+                        one of the array's tasks is refused.
   --agents AGENTS  Comma-separated agent ids.
   --source SOURCE
   --raw-root RAW_ROOT
@@ -1810,7 +1891,9 @@ options:
   --no-cache
   --hash-inputs
   --work WORK  Work root; each cell uses <work>/<run_id>.
-  --force  Re-emit every cell even when its run exists, reusing the per-scene cache.
+  --force  Re-emit every cell even when its run exists, reusing the per-scene cache;
+                        the model runs for every scene the cache cannot answer. Leave it out to
+                        only score.
   --config [NAME=]FILE  Evaluation config YAML; repeatable. Without a name the file stem is used;
                         default: the eval spec's default config, recorded as 'default'.
   --preset ID  Score every cell under a built-in evaluation preset (as eval run --preset)
@@ -2229,7 +2312,7 @@ options:
 ```text
 usage: coperceive export bev [-h] --out OUT [--time-us TIME_US] [--maps MAPS] [--format {png,svg}]
        [--theme {dark,light}] [--color {agent,class}] [--colour-by {type,agent}] [--run RUN]
-       [--predictions PREDICTIONS] scene
+       [--predictions PREDICTIONS] [--against RUN] [--agent AGENT] [--source SOURCE] scene
 
 positional arguments:
   scene                 One schema 1 scene directory.
@@ -2254,6 +2337,15 @@ options:
   --run RUN  Draw the match rows of this evaluated run at the sample.
   --predictions PREDICTIONS
                         Predictions root. Defaults to <scene>/../predictions when it holds a run.
+  --against RUN  Draw --run (A) and this run (B) in two panels on one extent, with the AP
+                        of both per distance and occlusion bin below, from their box comparison.
+                        Both runs must have evaluated the scene under one protocol and threshold
+                        list, as for eval compare.
+  --agent AGENT  With --against: the agent of the output a two-run figure shows. Default:
+                        the output the viewer opens on (a vehicle's single output, else the first
+                        single one, else the first).
+  --source SOURCE  With --against: the source (single or fused) of the output a two-run
+                        figure shows.
 ```
 
 ## `coperceive export overlay`
@@ -2294,7 +2386,7 @@ usage: coperceive export paper [-h] --out OUT [--run RUN] [--predictions PREDICT
        REPRO_CARD] [--bookmarks BOOKMARKS] [--frames FRAMES] [--decimals DECIMALS] [--bold-best |
        --no-bold-best] [--include-counts | --no-include-counts] [--metric
        {precision,recall,ap,recovered,lost_by_fusion}] [--qualitative] [--allow-dataset
-       ALLOW_DATASET] [--colour-by {type,agent}]
+       ALLOW_DATASET] [--against RUN] [--agent AGENT] [--source SOURCE] [--colour-by {type,agent}]
 
 options:
   -h, --help  show this help message and exit
@@ -2323,6 +2415,15 @@ options:
                         Opt in a dataset for qualitative frames. Fixtures are already allowed.
                         Griffin and CARLA can be named. OPV2V, V2XSet and V2V4Real are never
                         drawn.
+  --against RUN  Also draw --run (A) and this run (B) in two panels for each qualitative
+                        frame, and the AP of both per distance and occlusion bin for its scene.
+                        Needs --qualitative and frames. Both runs must have evaluated the scene
+                        under one protocol and threshold list, as for eval compare.
+  --agent AGENT  With --against: the agent of the output a two-run figure shows. Default:
+                        the output the viewer opens on (a vehicle's single output, else the first
+                        single one, else the first).
+  --source SOURCE  With --against: the source (single or fused) of the output a two-run
+                        figure shows.
   --colour-by {type,agent}
                         How each agent is coloured: type (the default) gives every agent the
                         colour of its type; agent gives each agent its own colour, the same as in

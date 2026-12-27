@@ -26,6 +26,11 @@
 //!
 //! A case whose profile has a `proxy_jump` is reached through that jump host: ProxyJump
 //! is transport, so it must reach the SSH arguments and leave the script byte-identical.
+//!
+//! The rerun column (`rerun_cases.json`, `app`): the app runs a capsule of each case again
+//! from the job spec the CLI wrote for it (`rerun_app_jobs.json`, which
+//! tests/test_repro_rerun_parity.py holds to the CLI's), through `plan_capsule_rerun`, and the
+//! render must be the case's committed script byte for byte, under a new plan id.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -34,7 +39,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use coperceive_desktop::experiment_plan::{
-    experiment_plan_request, ExperimentInput, ExperimentPlan,
+    experiment_plan_request, plan_capsule_rerun, ExperimentInput, ExperimentPlan,
 };
 use coperceive_desktop::hpc::{
     DiscoveredPartition, EnvironmentKind, EnvironmentSetup, JobDefaults,
@@ -47,7 +52,7 @@ use coperceive_desktop::run_plan::{
 use coperceive_desktop::server_profiles::{DiscoveredServer, ServerEntry, SshHostSettings};
 use coperceive_desktop::slurm_adapter::RemoteRunner;
 use coperceive_desktop::ssh::{shell_quote, standard_ssh_args, CommandResult};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 const CLUSTER_B: &str = include_str!("fixtures/hpc/cluster-b.json");
 
@@ -66,6 +71,8 @@ struct FakeCluster {
     python_facts: String,
     /// The selection each `plan-python` probe was asked about: its last word, quoted.
     facts_asked: Mutex<Vec<String>>,
+    /// `coperceive eval presets list --json`: the presets of cases.json.
+    eval_presets: String,
     written: Mutex<Option<String>>,
 }
 
@@ -89,6 +96,9 @@ impl RemoteRunner for FakeCluster {
         }
         if command.contains("coperceive-check:model-list") {
             return answered(self.model_list.clone());
+        }
+        if command.contains("coperceive-check:eval-presets") {
+            return answered(self.eval_presets.clone());
         }
         if command.contains("coperceive-check:plan-python") {
             let asked = command.trim_end_matches("; fi").rsplit(' ').next().unwrap_or("");
@@ -232,17 +242,27 @@ fn entry_for(cases: &Value, case: &Value, with_proxy: bool) -> ServerEntry {
 
 /// The script the app renders for `entry` (from `entry_for(cases, case, _)`), or
 /// `Err("<stage>: <message>")` when the app refuses the plan.
-fn render(cases: &Value, case: &Value, entry: &ServerEntry) -> Result<String, String> {
+fn fake_cluster(cases: &Value, case: &Value) -> FakeCluster {
     let root = text(case, "root");
-    let scenes = format!("{root}/scenes");
     // The cluster's `model list --json` names the manifest under the case's code root.
     let list_name = case["model_list"].as_str().unwrap_or_else(|| text(cases, "model_list"));
     let model_list = fs::read_to_string(parity_dir().join(list_name))
         .unwrap()
         .replace(text(cases, "code_root"), code_root(cases, case));
-    let cluster = FakeCluster {
+    let presets: Vec<Value> = cases["eval_presets"]
+        .as_array()
+        .expect("cases.json: eval_presets")
+        .iter()
+        .map(|preset| {
+            json!({"id": preset["id"], "title": preset["id"], "summary": "",
+                   "sha256": preset["sha256"], "approximates": null,
+                   "config_sha256": preset["config_sha256"],
+                   "config": {"ranking_scope": "per_frame", "gt_scope": "connected_union"}})
+        })
+        .collect();
+    FakeCluster {
         model_list,
-        scenes: scenes.clone(),
+        scenes: format!("{root}/scenes"),
         pyvenv_cfg: text(case, "pyvenv_cfg").to_string(),
         python_facts: format!(
             "ROOT={}\nSAMPLES={}\n",
@@ -250,15 +270,33 @@ fn render(cases: &Value, case: &Value, entry: &ServerEntry) -> Result<String, St
             case["samples"].as_u64().expect("cases.json: samples must be a number")
         ),
         facts_asked: Mutex::new(Vec::new()),
+        eval_presets: json!({"format": "coperceive-eval-preset-list", "format_version": 1,
+                             "presets": presets})
+        .to_string(),
         written: Mutex::new(None),
-    };
-    let profile = &entry.profile;
-    let pipelines = list_builtin_pipelines(&cluster, profile);
-    let pipeline = match case["plugin"].as_str() {
+    }
+}
+
+/// The built-in plugin the case runs: the one it names, else the first listed.
+fn case_pipeline(
+    cluster: &FakeCluster,
+    case: &Value,
+    entry: &ServerEntry,
+) -> Result<PipelineEntry, String> {
+    let pipelines = list_builtin_pipelines(cluster, &entry.profile);
+    match case["plugin"].as_str() {
         Some(name) => pipelines.into_iter().find(|item| item.name == name),
         None => pipelines.into_iter().next(),
     }
-    .ok_or_else(|| "list_builtin_pipelines: no built-in model was listed".to_string())?;
+    .ok_or_else(|| "list_builtin_pipelines: no built-in model was listed".to_string())
+}
+
+fn render(cases: &Value, case: &Value, entry: &ServerEntry) -> Result<String, String> {
+    let root = text(case, "root");
+    let scenes = format!("{root}/scenes");
+    let cluster = fake_cluster(cases, case);
+    let profile = &entry.profile;
+    let pipeline = case_pipeline(&cluster, case, entry)?;
     // An experiment case: the experiment builder's request for the case's experiment and
     // bindings, and the run's own resources from the experiment's input.
     let own = |key: &str| case["slurm"][key].as_str().map(str::to_string);
@@ -358,6 +396,7 @@ fn form_request(
         perturb: String::new(),
         repair: None,
         record_protocol: false,
+        option_order: Vec::new(),
     }
 }
 
@@ -425,6 +464,98 @@ fn experiment_request(
         .map_err(|e| format!("experiment_plan_request: {e}"))
 }
 
+/// A capsule of the case's job as `coperceive repro export --capsule` would write one for
+/// the case's run, in the fields a rerun reads: the job spec the CLI wrote, the plugin the
+/// case runs, the checkpoint's sha256 as the fake cluster hashes every file, the config
+/// overrides the job's `config_overrides` option carries, and the evaluation preset of
+/// cases.json with its config hash when the job scores with one.
+fn rerun_capsule(cases: &Value, job: &Value, plugin: &str, checkpoint: bool) -> Value {
+    let preset = job["flags"]["eval_preset"].as_str().map(|id| {
+        cases["eval_presets"]
+            .as_array()
+            .expect("cases.json: eval_presets")
+            .iter()
+            .find(|preset| preset["id"] == id)
+            .unwrap_or_else(|| panic!("cases.json: no eval preset {id}"))
+            .clone()
+    });
+    let sha256 = if checkpoint { json!("ab".repeat(32)) } else { Value::Null };
+    let overrides: Value = job["options"]
+        .as_array()
+        .expect("rerun_app_jobs.json: options")
+        .iter()
+        .find(|row| row["name"] == "config_overrides")
+        .map_or(json!([]), |row| serde_json::from_str(text(row, "value")).unwrap());
+    let named = preset.as_ref().map(|p| json!({"id": p["id"], "sha256": p["sha256"]}));
+    let config = preset.as_ref().map(|p| p["config_sha256"].clone());
+    json!({
+        "schema": "coperceive-repro-card",
+        "schema_version": 2,
+        "id": "card-0123456789ab",
+        "experiment": {
+            "id": "exp-0123456789ab",
+            "dataset": {"id": null, "version": null, "manifest_sha256": null, "adapter": null},
+            "split": {"name": null, "scene_count": null, "scene_ids": job["scene_ids"],
+                      "scene_ids_sha256": null, "listing_sha256": null},
+            "model": {"plugin": plugin, "plugin_version": null, "key": job["model"],
+                      "manifest_sha256": null, "code": null},
+            "checkpoint": {"file_name": null, "sha256": sha256, "md5": null, "size_bytes": null},
+            "config": {"base_sha256": null, "overrides": overrides},
+            "eval": {"preset": named, "protocol": job["flags"]["eval_protocol"],
+                     "config_sha256": config},
+            "fault": null,
+            "seeds": {"fault": null, "model": null}
+        },
+        "job": job
+    })
+}
+
+/// The path the case was planned with for each name of `job` that the user gives in the
+/// app; the server profile gives the others.
+fn rerun_paths(case: &Value, job: &Value) -> BTreeMap<String, String> {
+    let root = text(case, "root");
+    let mut paths = BTreeMap::new();
+    for binding in job["bindings"].as_array().expect("rerun_app_jobs.json: bindings") {
+        let name = text(binding, "name");
+        let path = match name {
+            "scenes" => format!("{root}/scenes"),
+            "raw" | "media-1" => format!("{root}/raw"),
+            "option-checkpoint" => text(case, "checkpoint").to_string(),
+            "option-ckpt_root" => case["ckpt_root"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{root}/ckpts")),
+            "plugin_python" => text(case, "plugin_python").to_string(),
+            _ => continue,
+        };
+        paths.insert(name.to_string(), path);
+    }
+    paths
+}
+
+/// The script the app renders when it runs a capsule of the case's `job` again, with the
+/// case's run id in place of the new plan id; `Err` when the app refuses the rerun.
+fn render_rerun(
+    cases: &Value,
+    case: &Value,
+    entry: &ServerEntry,
+    job: &Value,
+) -> Result<String, String> {
+    let cluster = fake_cluster(cases, case);
+    let pipeline = case_pipeline(&cluster, case, entry)?;
+    let capsule = rerun_capsule(cases, job, &pipeline.name, case["checkpoint"].is_string());
+    let rerun = plan_capsule_rerun(&cluster, entry, &capsule, &rerun_paths(case, job), true)?;
+    if rerun.plan_id == text(job, "run_id") || rerun.rerun_of != text(job, "run_id") {
+        return Err(format!("the rerun's plan id {} is not a new one", rerun.plan_id));
+    }
+    let selection = shell_quote(&strings(&job["scene_ids"]).join(","));
+    let asked = cluster.facts_asked.lock().unwrap().clone();
+    if asked.iter().any(|ids| *ids != selection) {
+        return Err(format!("plan-python: the probe was asked about {asked:?}, not {selection}"));
+    }
+    Ok(rerun.preview.script.replace(&rerun.plan_id, text(cases, "run_id")))
+}
+
 /// Where a render first differs from the committed one, for the failure message.
 fn first_difference(committed: &str, rendered: &str) -> String {
     let (old, new): (Vec<&str>, Vec<&str>) = (committed.lines().collect(), rendered.lines().collect());
@@ -473,6 +604,118 @@ fn the_app_renders_each_griffin_parity_case_as_committed() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The app column of the rerun cases: the app's rerun of a capsule of each case gives the
+/// case's committed app script byte for byte, under a new plan id.
+#[test]
+fn the_app_reruns_a_capsule_of_each_rerun_case_into_its_committed_render() {
+    let cases = read_cases();
+    let read = |name: &str| -> Value {
+        serde_json::from_str(&fs::read_to_string(parity_dir().join(name)).unwrap()).unwrap()
+    };
+    let (reruns, jobs) = (read("rerun_cases.json"), read("rerun_app_jobs.json"));
+    let mut failures = Vec::new();
+    for item in reruns["cases"].as_array().expect("rerun_cases.json: cases") {
+        let name = text(item, "case");
+        let case = cases["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap_or_else(|| panic!("rerun_cases.json: no case {name} in cases.json"));
+        let job = &jobs["jobs"][name];
+        assert!(job.is_object(), "rerun_app_jobs.json: no job for {name}");
+        let committed = fs::read_to_string(parity_dir().join(text(item, "app"))).unwrap();
+        match render_rerun(&cases, case, &entry_for(&cases, case, true), job) {
+            Ok(script) if script == committed => {}
+            Ok(script) => failures.push(format!(
+                "{name}: the app's rerun is not the committed app script ({})",
+                first_difference(&committed, &script)
+            )),
+            Err(refusal) => failures.push(format!("{name}: the app refused the rerun: {refusal}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn read_parity(name: &str) -> Value {
+    serde_json::from_str(&fs::read_to_string(parity_dir().join(name)).unwrap()).unwrap()
+}
+
+fn find_case<'a>(cases: &'a Value, name: &str) -> &'a Value {
+    cases["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == name)
+        .unwrap_or_else(|| panic!("cases.json: no case {name}"))
+}
+
+/// `coperceive model run --slurm` keeps its options in the order given, and so does its job
+/// spec and the CLI's rerun (tests/test_repro_rerun_parity.py). The app's rerun of a job that
+/// gave a plain option before the checkpoint passes them in that order too, and changes
+/// nothing else in the case's committed script.
+#[test]
+fn the_app_reruns_a_job_that_gives_a_plain_option_first_in_the_jobs_order() {
+    let cases = read_cases();
+    let reruns = read_parity("rerun_cases.json");
+    let variant = &reruns["plain_option_first"];
+    let name = text(variant, "case");
+    let case = find_case(&cases, name);
+    let mut job = read_parity("rerun_app_jobs.json")["jobs"][name].clone();
+    job["options"]
+        .as_array_mut()
+        .expect("rerun_app_jobs.json: options")
+        .insert(0, variant["option"].clone());
+    let committed = fs::read_to_string(parity_dir().join("app").join(format!("{name}.sbatch"))).unwrap();
+    let line = &variant["app_run_line"];
+    assert_eq!(committed.matches(text(line, "from")).count(), 1, "{name}: the committed run line");
+    let expected = committed.replace(text(line, "from"), text(line, "to"));
+    let script = render_rerun(&cases, case, &entry_for(&cases, case, true), &job)
+        .unwrap_or_else(|refusal| panic!("{name}: the app refused the rerun: {refusal}"));
+    assert!(script == expected, "{name}: {}", first_difference(&expected, &script));
+}
+
+/// A path you type reaches the job as one quoted word, whatever it holds (spaces, both
+/// quotes, `$`, a backtick command, a `-x` inside and non-ASCII): nothing in it expands. A
+/// path that starts with `-` (so not absolute) or lies outside the profile's folders is
+/// refused before a plan is saved.
+#[test]
+fn a_typed_path_is_one_quoted_word_and_a_bad_one_is_refused_before_anything_is_saved() {
+    let cases = read_cases();
+    let case = find_case(&cases, "no_raw_root");
+    let job = read_parity("rerun_app_jobs.json")["jobs"]["no_raw_root"].clone();
+    let entry = entry_for(&cases, case, true);
+    let cluster = fake_cluster(&cases, case);
+    let pipeline = case_pipeline(&cluster, case, &entry).unwrap();
+    let capsule = rerun_capsule(&cases, &job, &pipeline.name, true);
+    let hostile = "/data/v2xset/te st/it's \"q\" $HOME `id` -x \u{e9}/cobevt.zip";
+    let mut paths = rerun_paths(case, &job);
+    paths.insert("option-checkpoint".to_string(), hostile.to_string());
+    let rerun = plan_capsule_rerun(&cluster, &entry, &capsule, &paths, true)
+        .unwrap_or_else(|refusal| panic!("the app refused the rerun: {refusal}"));
+    let word = shell_quote(&format!("checkpoint={hostile}"));
+    assert_eq!(word, "'checkpoint=/data/v2xset/te st/it'\\''s \"q\" $HOME `id` -x \u{e9}/cobevt.zip'");
+    let run_line = rerun
+        .preview
+        .script
+        .lines()
+        .find(|line| line.contains(" -m coperceive model run "))
+        .expect("the run line");
+    assert!(run_line.contains(&format!(" --option {word} --model ")), "{run_line}");
+    assert!(cluster.written.lock().unwrap().is_some(), "the plan was saved");
+    for (path, refusal) in [
+        ("-x/data/v2xset/cobevt.zip", "must be an absolute path on the cluster"),
+        ("/elsewhere/cobevt.zip", "is outside this server's data and code folders"),
+    ] {
+        let cluster = fake_cluster(&cases, case);
+        let mut paths = rerun_paths(case, &job);
+        paths.insert("option-checkpoint".to_string(), path.to_string());
+        let error = plan_capsule_rerun(&cluster, &entry, &capsule, &paths, true).unwrap_err();
+        assert!(error.contains(refusal), "{path}: {error}");
+        assert!(cluster.written.lock().unwrap().is_none(), "{path}: a plan was saved");
+    }
 }
 
 #[test]

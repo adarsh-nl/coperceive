@@ -75,6 +75,11 @@ def _moved(box: Annotation, transform: SE3, frame: BoxFrame) -> Annotation:
     return replace(box, center=transform.apply(box.center), box_from_rpy=rotation, frame=frame)
 
 
+def no_pose(agent_id: str, time_us: int, within: str = "") -> str:
+    """The reason given where an agent has no pose sample at the time a box needs one."""
+    return f"no pose: agent {agent_id} has no pose at exactly {time_us} us{within}"
+
+
 def in_world(scene: Scene, box: Annotation) -> Annotation | None:
     """``box`` as a world-frame box. None when it is a body-frame box and its agent has
     no pose at exactly the box's time."""
@@ -98,12 +103,12 @@ def propagate_to_agent(
     target = scene.agent(agent_id)
     world = in_world(scene, box)
     if world is None:
-        why = f"no pose: agent {box.agent_id} has no pose at exactly {box.time_us} us"
+        why = no_pose(box.agent_id, box.time_us)
         return Propagated(agent_id, None, None, None, why)
     pose = pose_at(target, box.time_us, nearest_within_us=nearest_within_us)
     if pose is None:
         within = f" or within {nearest_within_us} us of it" if nearest_within_us else ""
-        why = f"no pose: agent {agent_id} has no pose at exactly {box.time_us} us{within}"
+        why = no_pose(agent_id, box.time_us, within)
         return Propagated(agent_id, None, None, None, why)
     placed = replace(world, agent_id=agent_id, time_us=pose.time_us, visibility=None)
     body = _moved(placed, pose.world_from_body.inverse(), BoxFrame.BODY)

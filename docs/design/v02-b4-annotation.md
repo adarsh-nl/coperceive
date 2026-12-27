@@ -1,6 +1,6 @@
 # v0.2 B4: assisted cross-agent annotation
 
-Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; section 11 added on 2026-12-24 at `b874536`, section 12 on 2026-12-25 at `b1abe78`, section 13 on 2026-12-26 at `8322ead`. B4 lands in about eight parts. This note is kept up to date by each part;
+Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; section 11 added on 2026-12-24 at `b874536`, section 12 on 2026-12-25 at `b1abe78`, section 13 on 2026-12-26 at `8322ead`, section 14 on 2026-12-26 at `5784e6e`. B4 lands in about eight parts. This note is kept up to date by each part;
 part 1 (the data model and the geometry, no UI and no HTTP route) is described in full, the later parts as a plan.
 
 ## 1. What existed on the base
@@ -27,7 +27,7 @@ part 1 (the data model and the geometry, no UI and no HTTP route) is described i
   agents. Propagation does create a box for agent B from agent A's box, but only as an explicit edit in a patch, never at ingest and
   never in the prepared scene. An export of a patched scene can therefore hold propagated boxes; the patch says which.
 - **Nothing is derived when a patch is applied.** Every changed box is named by an edit in the file. A keyframe is a mark; the boxes
-  between two keyframes become part of the scene only when a later part appends them as edits.
+  between two keyframes become part of the scene only when they are appended as edits (section 14).
 
 ## 3. Box identity
 
@@ -63,7 +63,7 @@ unknown key is refused.
   depend on row order or on how the Parquet file was written (the hash of the file, the alternative, does). A patch whose fingerprint
   differs from the scene's is refused with a message that gives both.
 - `log`: an ordered list of entries. An edit has `id`, `entry: "edit"`, `op`, `agent_id`, `time_us`, the box key, the values of its
-  operation and an optional `note` (up to 500 characters, written by the author). `undo` and `redo` entries have an `id` and an optional note.
+  operation, an optional `note` (up to 500 characters, written by the author) and an optional `group` (section 14). `undo` and `redo` entries have an `id` and an optional note.
 - **No paths, hosts or account names.** There is no field for an author, a machine or a file, and every string is refused when it holds
   an absolute path (a `/`, `~/`, `~name/` or drive letter that no letter or digit precedes, so also inside quotes, backticks and brackets,
   or a `\\` share), a URL, an `account@host`, a host name under one of ten common top-level domains, or an IPv4 address. The rule is the
@@ -74,11 +74,11 @@ unknown key is refused.
 
 ## 5. Operations
 
-`set_center`, `set_rotation`, `set_size`, `set_class`, `add`, `delete` and `keyframe`; the guide has the table of their fields. An `add` makes
+`set_center`, `set_rotation`, `set_size`, `set_class`, `add`, `delete`, `keyframe` and `clear_keyframe`; the guide has the table of their fields. An `add` makes
 a box without a visibility value, stored in the frame given (the table has a frame per row, so it may differ from the agent's other
 boxes; exporters decide per format). An `add` in the body frame is refused when the agent has no pose sample at exactly that time:
-nothing in the library could place such a box. A `keyframe` marks a box that has a track id and changes nothing. A mark is removed only
-by undo, which is last in, first out; an operation that unmarks an older keyframe is planned with part 4, under the versioning rule.
+nothing in the library could place such a box. A `keyframe` marks a box that has a track id and changes nothing. A mark is removed
+by undo, which is last in, first out, or by `clear_keyframe` (part 4), which unmarks any box that is marked at that point of the log.
 
 `frame` says how `center` and `rotation` are given: `body` is the body frame of `agent_id` at `time_us`, `world` the scene's world frame. When
 it is the frame the box is stored in, the numbers are stored as given. Otherwise they are converted with that agent's pose at exactly that time
@@ -88,6 +88,8 @@ computed again from the new boxes, because a class change, an add or a delete ca
 ## 6. Undo, redo and history
 
 The log is **append-only**, and undo and redo are entries. Replaying it from the start:
+
+(For "edit" read "step" where edits carry a `group`, section 14.)
 
 1. an edit goes into effect and empties the list of undone edits;
 2. `undo` takes the most recent edit in effect out of effect and puts it on that list;
@@ -157,7 +159,7 @@ nothing in between; there the caller gives the times, for example another agent'
 | 2a | the patch writer and the prepared-scene copy (section 11): `coperceive patches new`, `coperceive patches apply --out`, `coperceive.patches.files` | `new_patch`, `load_patch`, `apply_patch`, `PATCHES_DIR` |
 | 2b (section 12) | routes: list patches, start one (through 2a's writer), append an entry, undo, redo, history, the patched frame (POST only for changes) | 2a's `patch_location` and `create_patch`; the frame document carries each box's key (`row_digest`) |
 | 3 (section 13) | the viewer's edit mode behind a setting that is off: numeric fields, add, delete, undo and redo buttons, the history list | 2b's routes and `row_digest`; the operations and `frame` |
-| 4 | propagation in the UI: "copy to the other agents", "fill between keyframes" | `propagate_to_agent`, `interpolate_track`, `PatchedScene.keyframes`; it appends the results as ordinary edits, decides whether one action is one undo step (an optional grouping key) and adds the operation that unmarks a keyframe |
+| 4 (section 14) | propagation in the UI: "copy to the other agents", "fill between keyframes"; the `group` key that makes several edits one undo step; the `clear_keyframe` operation | `propagate_to_agent`, `interpolate_track`, `PatchedScene.keyframes`, 2b's writer; the results are ordinary `add` edits |
 | 5 | model predictions as editable suggestions | `add`; an optional provenance key |
 | 6 | the review queue: it reads the agent-disagreement report, orders scenes by its scene score and samples by its per-sample scores, and turns a disagreement record into a box key by the record's agent, time and track id, or by `row_digest` for a box without one | `row_digest`, `BoxKey`; a "reviewed" mark as a new entry kind |
 | 7 | exporters per dataset format, with a "what the format can represent" table; turns the setting on | `PatchedScene.scene` |
@@ -396,3 +398,81 @@ viewer read every sample of the scene again for the timeline's box counts; on a 
 change (bounded by the scene's sample count; how long it takes on a real long scene is unverified). The fields round to a
 millimetre and a hundredth of a degree for display, so a change smaller than that cannot be typed. Every append makes the server
 apply the patch again for the next frame request (2b caches one patched scene per document).
+
+## 14. Part 4: copy and fill in the viewer
+
+`coperceive/patches/plan.py` (what a copy or a fill would add; pure), `append_step` in `coperceive/patches/files.py`, the `group` key and
+`clear_keyframe` in `format.py` and `apply.py`, four routes, and in the viewer `AnnotationPropagatePanel.tsx` (a section of the Edit boxes
+card) with `annotationPropagate.ts` (wording and small choices; pure). The setting is part 3's `annotation_editing`, still off.
+
+**One implementation.** The browser computes no box. `copy_plan` calls `propagate_to_agent` and `fill_plan` calls `interpolate_track` on the
+patched scene, so a box is carried as the patch shows it, not as the dataset stores it. Both give a `Plan`: every place considered (an
+agent at a sample) with the box that would be added or the reason why none can be. `plan_edits` turns it into `add` edits.
+
+**Shown first, then written.** `GET .../copies` and `GET .../fills` answer the plan and the log length it holds for; `POST` to the same
+path makes the plan again and appends it with that length as `expected_entries`. Options were to send the planned boxes back to be
+written (the browser could then write boxes the operation never made), a `write` flag on one `POST` (a read behind `POST`, against 2b's
+rule that only changes are `POST`), or this. The log length is compared before the plan is made, so a repeated request is a 409 and not
+"the agent already has this box". The card drops a plan as soon as the log has another length, and a copy's plan when another box or
+sample is chosen.
+
+**One action, one undo step: the `group` key.** An edit may carry `group`, the id of the first edit of its step. Edits that follow each
+other with the same `group` go out of effect and back together; `target`, `undo_target` and `redo_target` name the step by that first
+edit. The checker refuses a `group` that is neither the edit's own id nor the group of the entry directly before it, so a step cannot be
+split or joined later. Options were one undo entry per box (twenty presses for a fill of twenty samples, and a half-undone fill in
+between), an entry kind that holds a list of edits (every reader of the log needs a second shape, and `added_by` an id inside it), or a
+free group name (nothing says where a step starts). Chosen: the first edit's id, because it needs no new name space and the undo's
+`target` keeps naming an edit. It is optional and under version 1 (section 4: no release has shipped patches yet). A patch without it is
+read and written as before, byte for byte, and a step of one edit gets none.
+
+**One write.** `append_step` gives the edits their ids and their group and writes them in one replace of the file, with 2b's lock, checks
+and refusals: all of them or none. `append_entry` is the same code with one entry.
+
+**What is never done: replacing a box.** A place that already has a box with the track id gets none, with the text an `add` there would
+be refused with (one function gives both). The option was to change the existing box to the computed one, which overwrites labels by the
+dozen in one press; whoever wants that deletes the boxes first, and the history then shows it. In a dataset that is labelled at every
+sample a fill therefore adds something only where boxes are missing or were deleted.
+
+**Which agents.** The plan lists every other agent; the card has a check box for each that can get a box, all set. An agent that cannot
+refuses the whole `POST` if it is asked for. A pose is looked up at exactly the sample: the tolerance that `propagate_to_agent` offers is not
+in the card, because the copy would then be stamped with another sample's time than the one on screen.
+
+**Which frame.** A copy is stored in the frame of the box it is copied from (`Propagated.body` or `.world`), a filled box in the frame of its
+keyframes. Keyframes in two different frames (a stored box and one added in the viewer) are both placed in the world first, where
+`interpolate_track` alone would refuse them. A body-frame copy depends on the poses like every body-frame box: section 10's risk about a
+scene prepared again with other poses applies to it.
+
+**Which samples.** A fill lists every sample of the scene strictly between the keyframes, also those where only other agents have a pose
+("no pose"), because those are the samples the viewer steps through. Only neighbouring keyframes are a pair. `interpolate_track` has no
+limit on the time between two keyframes, and none is added: a number would have no source. The card shows the time between them and says
+how the boxes move.
+
+**Track ids per dataset** (the risk of section 10). V2V4Real ids are keys of each vehicle's file and DAIR-V2X-C ids are list positions
+(findings V4R-10 and DAIR-15 of the geometry conventions): there the plan drops the id from a copy unless asked to keep it, and says why.
+For DAIR-V2X-C a fill's plan says that one id at two samples can be two objects. The dataset is found by the one rule the scene summary
+and the disagreement report use (`dataset_of` in `coperceive/seen_by.py`): the adapter that `COMPLETE.json` records when it is a known one,
+else the dataset that the scene's world frame alone names. Every other dataset keeps the id. An id-less copy is refused only where the
+same agent already has a box with exactly its values; whether another agent already has the object under another id is not detected, and
+the card says so before **Add**.
+
+**Class.** `interpolate_track` gives every box the class of the first keyframe. When the later one has another class the plan's note says
+which class is used; the fill is not refused, because which of the two is right is the user's decision.
+
+**Which box is a keyframe.** Two boxes of one agent and sample can share a track id, so a `Keyframe` carries the key of its box and the
+patched frame gives it (`box`). The card marks and unmarks by that key, and two marks at one time are not offered as a pair.
+
+**In the history** the edits of a step share one line. An undo names the step by its first and last edit.
+
+**CLI.** There is no command that appends an edit (`patches new`, `check` and `apply` only), so there is none for a copy or a fill. `check`
+and `apply` read `group` and `clear_keyframe` through the same checker and replay, and `check --history` names an edit's step. A later
+command would call `copy_plan`, `fill_plan` and `append_step`.
+
+**Keyboard and focus.** The plan's title takes the focus when it appears; **Add** and **Cancel** give it back to the button that opened the
+plan, or to the section's heading when that button is gone, and so does a step to another sample while a copy's plan has it. Whether a place gets a box is written out. The list of places scrolls and is
+a stop for Tab itself, because a place without a check box holds nothing that takes the focus. After an append the buttons are
+`aria-disabled`, with a line that says why, until the sample is drawn with every entry the card has read: before that a mark would be
+appended twice, and a plan would vanish with the redraw. A frame that has more entries than the card has read does not block them: the next
+request is then a 409, and the card reads the patch again.
+
+**Not in part 4.** Replacing existing boxes; a pose tolerance; a preview of the new boxes in the 3D view; copying a whole track to another
+agent in one action.

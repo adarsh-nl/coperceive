@@ -112,8 +112,20 @@ class Seeds:
 
 
 @dataclass(frozen=True)
+class TrainBlock:
+    """What a training adds to an experiment: the epoch limit, the seed, and whether it
+    continues from the checkpoint the experiment's checkpoint block names."""
+
+    epochs: int | None
+    seed: int | None
+    resume: bool
+
+
+@dataclass(frozen=True)
 class Experiment:
-    """What was asked for, before any run. Its id comes from its content."""
+    """What was asked for, before any run. Its id comes from its content. ``train`` is set
+    only for a training and is absent from the JSON otherwise, so an experiment written
+    before it existed keeps its JSON and its id."""
 
     dataset: DatasetRef
     split: SplitRef
@@ -123,6 +135,7 @@ class Experiment:
     eval: EvalRef
     fault: Mapping[str, object] | None
     seeds: Seeds
+    train: TrainBlock | None = field(default=None, metadata={OMIT_NONE: True})
 
     @property
     def id(self) -> str:
@@ -215,8 +228,44 @@ class Row:
 
 
 @dataclass(frozen=True)
+class TrainedCheckpoint:
+    """One checkpoint of a training run and the validation value of its epoch, if any."""
+
+    epoch: int
+    file_name: str
+    size_bytes: int
+    validation: float | None
+
+
+@dataclass(frozen=True)
+class RunFile:
+    file_name: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class CurveDigest:
+    sha256: str
+    train_points: int
+    validation_points: int
+
+
+@dataclass(frozen=True)
+class TrainingRecord:
+    """What a training run left in its run folder: the ``training`` key of a run block."""
+
+    metric: str
+    better: str
+    checkpoints: tuple[TrainedCheckpoint, ...]
+    best: str | None
+    files: tuple[RunFile, ...]
+    curve: CurveDigest | None
+
+
+@dataclass(frozen=True)
 class RunRecord:
-    """What happened: the ``run`` block."""
+    """What happened: the ``run`` block. ``training`` is set only in the record of a
+    training run and is absent from the JSON otherwise."""
 
     run_id: str
     status: str
@@ -232,6 +281,7 @@ class RunRecord:
     trained_with_noise: tuple[Row, ...] | None
     # What the plugin says it loaded from the checkpoint; the model key alone does not say.
     loaded_model: str | None
+    training: TrainingRecord | None = field(default=None, metadata={OMIT_NONE: True})
 
     def problems(self) -> list[str]:
         return validate_run(_encode(self))

@@ -8,6 +8,11 @@
       "id": "coperceive-default-v1",
       "sha256": "fbba943623807aaf9649fbc96efe97eb1a871973fbfb5f66dcf85dbc8fb57dac",
       "config_sha256": "18da13b42a31572f82eb9597c8b99e6888d909d5805b70a563e654bd95886302"
+    },
+    {
+      "id": "griffin-25m-acceptance-iou-v1",
+      "sha256": "7600d9a0678398215652a1c3aa6586ace539fd63cad89d86918cfb10e718d8ff",
+      "config_sha256": "19d339421fb81c139aa59856876e951593fa4d613019187c2109e3e2309ba33b"
     }
   ],
   "builtin_repair": {

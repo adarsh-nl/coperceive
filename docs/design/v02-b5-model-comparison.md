@@ -1,6 +1,6 @@
 # Model comparison: two runs on one scene
 
-Status: part 1 (the comparison document, its route and its command-line output) and part 2 (the viewer block on that document, and a cache in the route) are implemented. Part 3 is planned here and not built. Line numbers are those of the base this part was written on; later commits move them.
+Status: implemented are the comparison document with its route and command-line output, the viewer block on that document with a cache in the route, and the figure of two runs. A crop for that figure is planned (b5c2). Line numbers are those of the base this part was written on; later commits move them.
 
 The item: two runs on the same frame, side by side or overlaid, with every box marked true positive, false positive or false negative per run; accuracy split by range and occlusion; export as a paper figure that reuses the paper export and the export colours by agent.
 
@@ -33,9 +33,10 @@ So "every box marked per run" is already true box by box, by line style and on c
 |---|---|---|
 | b5a | The box comparison document: builder, JSON Schema, route, `eval compare --box-comparison`, docs | done |
 | b5b | Viewer panel on that document: counts per difference class, a difference filter for the drawn boxes, the range and occlusion tables with `n_objects` and `no objects`, a status legend with line style and a letter beside each colour, and a split view of run A and run B. It joins the document to the frame rows by `(agent_id, source, time_us, row)`, which the rows already carry. The route keeps the last few documents (see the Risks) | done |
-| b5c | Two-panel bird's-eye figure (A beside B, same extent, shared legend, run labels) in `plot.py` and the paper export, with the bars per bin for both runs; agent colours from `agent_palette`; with one run the figure stays byte-identical | planned |
+| b5c | Two-panel bird's-eye figure (A beside B, same extent, shared legend, run labels) in `plot.py` and the paper export, with the bars per bin for both runs; agent colours from `agent_palette`; with one run the figure stays byte-identical | done |
+| b5c2 | A crop for that figure: both panels limited to a radius around the output's agent, in the two commands, the paper export request and the Paper panel, with what is left out counted over each panel | planned |
 
-b5b edits the viewer, so it went after the other viewer parts. b5c cannot be shown on OPV2V, V2XSet or V2V4Real scenes, because the paper export refuses to draw them (`coperceive/paper_export.py:47`).
+b5b edits the viewer, so it went after the other viewer parts. b5c's panels cannot be shown on OPV2V, V2XSet or V2V4Real scenes, because the paper export refuses to draw them (`coperceive/paper_export.py:47`); their bars can.
 
 ## This part: the box comparison document
 
@@ -82,6 +83,32 @@ b5b edits the viewer, so it went after the other viewer parts. b5c cannot be sho
 **The split view** is two bird's-eye SVG panes inside the block, not a split of the 3D viewport. The 3D view renders through two bloom composers into one canvas (`bloom.ts`); splitting it would touch the render loop, the picking and every overlay, and its cost is out of proportion to this part. The panes draw the output at the sample in the prediction layer's rules (`splitRows`, held equal to the layer's counts by a unit test), on one square extent, in pane units with the same dash patterns as the legend's line samples, and with each box's status letter beside it.
 
 **Colour is never the only signal**: each status has a line style (the prediction layer's), a letter (T, F, M, I) and a word in the legend, run B's dashes are shifted by half a step and the panes carry the letters. The classes are words in the table.
+
+## Part 3: the figure of two runs
+
+**Where.** `coperceive/comparison_figure.py` reads the document into plain values and draws one chart of bars; `render_bev_pair` in `coperceive/plot.py` draws the panels; `write_comparison_bars` in `coperceive/paper_plots.py` writes the bars alone. `coperceive/pair_layout.py` says where the panels, letters and names go, in plain numbers. The drawing steps both bird's-eye figures share (lidar, trails, status outlines, markers) were moved out of `render_bev` unchanged and in the same order, so the figure of one run keeps its bytes; the frozen copy in `tests/plot_reference_base.py` checks it.
+
+**Surfaces.** `coperceive export bev --run A --against B` writes one figure with panels and bars. `coperceive export paper --against B`, and the Paper panel's **Run A beside run B**, add the panels per frame and the bars per scene as separate files.
+
+**From the document to a box.** The document has no geometry. The outline is that of the match row with the same output, time, kind and row number, and its stored status must be the document's; otherwise the figure is refused with the run to evaluate again.
+
+**Decisions.**
+
+- **One output per figure**, as in the viewer's split view: the bins exist per output, and the boxes of several outputs over each other hide the difference between the runs. The default is the output the viewer opens on.
+- **Only the output's boxes**, each once with its status letter. The figure of one run also draws every annotation in its agent's colour; at half the size, beside a second run, that hides the statuses. Agent colours stay on trails and markers, and each marker carries the legend's name for its colour, so it can be read without the colour. A trail cannot: names along it would cover the boxes.
+- **`--against`**, the name `eval failures` uses for a second run. `--compare` already names a file on `export paper`.
+- **Filled and hatched bars without a colour.** Every colour of the figure already means an agent or a status, and the two read in greyscale.
+- **Bars for every dataset, panels for allowed ones.** The licence rule covers frames. The bars hold scores alone, as the breakdown tables do.
+- **A refused pair stops the paper export** instead of leaving a note, because the figure was asked for by name.
+
+**Making the boxes readable.** The first version of the panels drew everything the figure of one run draws, in two squares. Every automatic check passed, and on real scenes the boxes were a few pixels long, under the points. The rules since then:
+
+- **The lidar is background, in one neutral tone.** It is the pale grey of the grid lines, opaque and the same for every agent, so a thousand points on top of each other are no darker than one. The other option was a light tint of each agent's colour. Yellow has no visible tint on a near-white ground, tints of several agents mix where sweeps overlap, and the question of this figure is which run found a box, not whose point it was; the figure of one run still answers that. The map and the trails are drawn at 40 and 50 % opacity.
+- **The boxes are on top.** Under each outline lies a wider solid line in the panel's colour, which keeps points away from it and the gaps of a dashed line empty. The outlines are at least 1.5 pt wide. On the light theme those of judged boxes have a dark edge, because the status colours, amber most of all, are weak on a light ground. An ignored box stays thin and grey. Letters and names have a rim in the panel's colour. `tests/test_pair_legibility.py` measures the result on the pixels of a dense synthetic sweep: a contrast of at least 3 for the outlines and 4.5 for the letters, in luminance, which is what a greyscale print keeps.
+- **The panels take the shape of the boxes.** Side by side or A above B, whichever draws the boxes larger; side by side is kept unless stacking gains a quarter, since two panels in a row compare more easily. The page is 10 in wide and at most 13 in high, which is 9.1 in at a text width of 7 in and fits a paper page with a caption. The margin around the boxes is a length on paper, not a share of the scene.
+- **The default extent is every judged box and the agents.** Options: every box, the evaluation's own range, or every box that counts. An evaluation without a `max_range_m` has no range, and with one the boxes beyond it are ignored, so they are exactly what widens the view without entering any number. The third option gives the evaluation's range where there is one, never hides a true positive, a false positive or a miss, and needs no setting. One judged box very far away still widens the view and shrinks the others; the crop of b5c2 is meant for that.
+- **Nothing is left out in silence.** The title over each panel counts the ignored boxes that lie outside the view. The legend lists ignored boxes only when one is drawn.
+- **Letters keep off each other.** Each tries the middle of its box, then eight places around it at three distances, and takes the one that covers least: another text weighs most, then a box, then the distance. A letter that had to go farther gets a thin line to its box. In a very dense group the least covered place can still touch something; a letter is never dropped.
 
 ## Decisions
 
