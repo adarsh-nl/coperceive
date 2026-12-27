@@ -149,10 +149,11 @@ class LiveSteps(BaseModel):
     provider: Literal["starting", "running", "stopped"]
     provider_problem: str | None
     ended: bool  # no step will follow latest_step
-    missed: int  # items that left the buffer because no viewer asked in time
+    time_frames_topic: str | None  # time.frames of the configuration
     late: int  # items that came after the timeline had gone past their time
+    drawn: int  # sweeps on a step
     undrawn: int  # sweeps on no step
-    unplaced: int  # items that left while their step waited, though a viewer kept up
+    unplaced: int  # items that left the buffer while their step waited for a topic
     waited_for: list[str]  # the topics the timeline waited for when those left
     notes: list[str]  # topics that give nothing, each with the reason
     recording: LiveRecording
@@ -398,6 +399,7 @@ def add_live_routes(app: FastAPI) -> None:
         """The time steps numbered above ``after``, and how the session is doing."""
         page = steps().page(after, limit)
         session = _session(app)
+        frames = session.config.frames
         return LiveSteps(
             frames=list(page.documents),
             last_step=page.last,
@@ -406,8 +408,9 @@ def add_live_routes(app: FastAPI) -> None:
             provider=cast(Literal["starting", "running", "stopped"], session.provider_state),
             provider_problem=session.provider_problem,
             ended=page.ended,
-            missed=page.missed,
+            time_frames_topic=None if frames is None else frames.topic,
             late=page.late,
+            drawn=page.drawn,
             undrawn=page.undrawn,
             unplaced=page.unplaced,
             waited_for=list(page.waited_for),

@@ -2344,10 +2344,12 @@ export interface components {
             provider_problem: string | null;
             /** Ended */
             ended: boolean;
-            /** Missed */
-            missed: number;
+            /** Time Frames Topic */
+            time_frames_topic: string | null;
             /** Late */
             late: number;
+            /** Drawn */
+            drawn: number;
             /** Undrawn */
             undrawn: number;
             /** Unplaced */

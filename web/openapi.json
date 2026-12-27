@@ -6566,13 +6566,24 @@
             "type": "boolean",
             "title": "Ended"
           },
-          "missed": {
-            "type": "integer",
-            "title": "Missed"
+          "time_frames_topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Frames Topic"
           },
           "late": {
             "type": "integer",
             "title": "Late"
+          },
+          "drawn": {
+            "type": "integer",
+            "title": "Drawn"
           },
           "undrawn": {
             "type": "integer",
@@ -6609,8 +6620,9 @@
           "provider",
           "provider_problem",
           "ended",
-          "missed",
+          "time_frames_topic",
           "late",
+          "drawn",
           "undrawn",
           "unplaced",
           "waited_for",

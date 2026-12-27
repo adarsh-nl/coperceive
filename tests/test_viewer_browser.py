@@ -6438,10 +6438,11 @@ def test_a_live_page_that_falls_behind_says_so_and_stops_asking_at_the_end(
     panel = page.get_by_role("region", name="Live session")
     try:
         session.wait_for(lambda: session.slider("aria-valuemax") == 1, "the first steps")
-        assert "fell behind" not in panel.inner_text()
-        live_viewer.feed(*range(1000, 7000, 100))  # sixty steps at once; twelve are held
-        session.wait_for(lambda: "This page fell behind" in panel.inner_text(), "the notice")
-        assert re.search(r"it missed \d+ messages that left", panel.inner_text())
+        assert "left the live" not in panel.inner_text()
+        live_viewer.feed(*range(1000, 7000, 100))  # sixty steps at once; twelve sweeps are held
+        session.wait_for(lambda: session.slider("aria-valuemax") == 61, "every one of the steps")
+        gone = r"The points of \d+ sweeps left the live buffer before this page read them"
+        session.wait_for(lambda: bool(re.search(gone, panel.inner_text())), "the notice")
         live_viewer.live.stopped("the ROS 2 client stopped: a test")
         ended = "The live session has ended (the ROS 2 client stopped: a test)."
         session.wait_for(lambda: ended in panel.inner_text(), "the end of the session")
@@ -6450,6 +6451,62 @@ def test_a_live_page_that_falls_behind_says_so_and_stops_asking_at_the_end(
         session.requests.clear()
         page.wait_for_timeout(1000)
         assert not [url for url in session.requests if url.startswith("/api/live")]
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_live_page_reads_the_steps_on_while_the_points_are_slow(
+    browser: Browser, live_viewer: _LiveViewer
+) -> None:
+    """The answers to the points requests are held back for more than three seconds while forty
+    steps arrive, more than three times what the server's buffer keeps. The page asks for the
+    steps all the same and loses none; they join in order once their points are read or gone."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    live_viewer.feed(0, 100)
+    session = _open_live(page, live_viewer)
+    panel = page.get_by_role("region", name="Live session")
+    slow = True
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:
+        if slow:
+            held.append(route)
+        else:
+            route.continue_()
+
+    def asked_after(step: int) -> Callable[[], bool]:
+        return lambda: f"/api/live/steps?after={step}" in session.requests
+
+    try:
+        session.wait_for(lambda: session.slider("aria-valuemax") == 1, "the first steps")
+        page.route(lambda url: "/api/live/points" in url, hold)
+        for start in range(400, 4400, 400):
+            live_viewer.feed(*range(start, start + 400, 100))
+            session.wait_for(asked_after(2 + start // 100), "the page to ask for later steps")
+            page.wait_for_timeout(300)
+        assert len(held) == 4  # the other sweeps wait, and leave connections free
+        # The four are of the steps from 400 to 700 ms: nothing after those has joined.
+        assert session.slider("aria-valuemax") < 6
+        reading = r"The points of \d+ steps are still being read"
+        assert re.search(reading, panel.inner_text())
+
+        slow = False
+        for route in held:
+            route.continue_()
+        session.wait_for(lambda: session.slider("aria-valuemax") == 41, "all forty-two steps")
+        assert session.slider("aria-valuenow") == 41
+        newest = "window.__LAST_DRAW__?.pointCount ?? -1"
+        session.wait_for(lambda: page.evaluate(newest) == 5, "the points of the newest step")
+        text = panel.inner_text()
+        assert re.search(r"The points of \d+ sweeps left the live buffer", text), text
+        assert "left the live timeline" not in text
+        assert "before the step was final" not in text
+        page.locator("canvas.viewer-canvas").focus()
+        for _ in range(35):
+            page.keyboard.press("ArrowLeft")
+        note = "The points of the sweep of Vehicle 1 (lidar) are gone"
+        session.wait_for(lambda: note in panel.inner_text(), "an old step to say what is gone")
         assert session.errors == [], session.errors
     finally:
         page.close()

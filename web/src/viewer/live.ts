@@ -42,7 +42,8 @@ export function isLiveSteps(value: unknown): value is LiveAnswer {
   return (
     Array.isArray(row.frames) &&
     row.frames.every(isFrame) &&
-    ["last_step", "latest_step", "max_steps", "missed", "late", "undrawn", "unplaced"].every((key) => typeof row[key] === "number") &&
+    ["last_step", "latest_step", "max_steps", "late", "drawn", "undrawn", "unplaced"].every((key) => typeof row[key] === "number") &&
+    (row.time_frames_topic === null || typeof row.time_frames_topic === "string") &&
     typeof row.ended === "boolean" &&
     Array.isArray(row.waited_for) &&
     Array.isArray(row.notes) &&
@@ -96,7 +97,7 @@ export function stepNotes(frame: FrameDocument | null, name: (agentId: string) =
     notes.push(`${name(agent.agent_id)} has no pose at this step${left}.`);
   }
   for (const row of frame.gone_sensors ?? []) {
-    notes.push(`The sweep of ${name(row.agent_id)} (${row.sensor_id}) has left the live buffer: its points are gone.`);
+    notes.push(`The points of the sweep of ${name(row.agent_id)} (${row.sensor_id}) are gone: they have left the live buffer, and this page does not hold them.`);
   }
   return notes;
 }
@@ -105,13 +106,41 @@ function some(count: number, one: string, many: string): string {
   return `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
 }
 
-export type LiveCounts = Pick<LiveSteps, "missed" | "late" | "undrawn" | "unplaced" | "waited_for"> & { skipped: number };
+/** What this page did not get, counted since it began to read the session. */
+export type PageCounts = {
+  /** Steps that left the server's timeline before the page read them. */
+  skipped: number;
+  /** Sweeps whose points left the live buffer before the page read them. */
+  gone: number;
+  /** Steps that join the timeline once their sweeps are read. */
+  reading: number;
+};
+export type LiveCounts = Pick<LiveSteps, "time_frames_topic" | "late" | "drawn" | "undrawn" | "unplaced" | "waited_for"> & PageCounts;
 
-/** What is not on the timeline, one sentence each. `missed` and `skipped` count since this page opened. */
+/** Fewer steps than this are on their way at any moment: about one second at ten steps a second. */
+const MANY_READING = 10;
+
+/** Why sweeps are on no step, and what helps. */
+function undrawnNote({ time_frames_topic: topic, drawn, undrawn }: LiveCounts): string {
+  if (topic !== null) {
+    return `${some(undrawn, "sweep is", "sweeps are")} on no step: no step is within tolerance_ms of the sweep, or its agent has no pose there (max_pose_gap_ms). Both are set under time.frames in the topic configuration.`;
+  }
+  const what =
+    drawn === 0
+      ? `No lidar is drawn: ${some(undrawn, "sweep", "sweeps")} came, and no agent has a pose at exactly the time of its sweep.`
+      : `${some(undrawn, "sweep is", "sweeps are")} not drawn: the agent has no pose at exactly the time of the sweep.`;
+  return `${what} Topics that are stamped independently share a time only by chance. Set time.frames in the topic configuration, then start the session again.`;
+}
+
+/** What is not on the timeline, one sentence or two each. */
 export function countNotes(counts: LiveCounts): string[] {
   const notes: string[] = [];
-  if (counts.missed > 0) {
-    notes.push(`This page fell behind: it missed ${some(counts.missed, "message", "messages")} that left the live buffer first.`);
+  if (counts.undrawn > 0) notes.push(undrawnNote(counts));
+  if (counts.reading >= MANY_READING) {
+    notes.push(`The points of ${some(counts.reading, "step", "steps")} are still being read: the steps join the timeline after that.`);
+  }
+  if (counts.gone > 0) {
+    notes.push(`The points of ${some(counts.gone, "sweep", "sweeps")} left the live buffer before this page read them: their steps are shown without them.`);
   }
   if (counts.skipped > 0) {
     notes.push(`This page fell behind: ${some(counts.skipped, "step", "steps")} left the live timeline before it read them.`);
@@ -125,11 +154,6 @@ export function countNotes(counts: LiveCounts): string[] {
   if (counts.late > 0) {
     notes.push(
       `${some(counts.late, "message", "messages")} came with a time the timeline had already passed. If a replay started again, stop the session and start it again too.`,
-    );
-  }
-  if (counts.undrawn > 0) {
-    notes.push(
-      `${some(counts.undrawn, "sweep is", "sweeps are")} on no step: the agent has no pose at the sweep's time, or no step is near enough. time.frames in the topic configuration sets common steps.`,
     );
   }
   return notes;

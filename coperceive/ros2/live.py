@@ -153,8 +153,16 @@ class LiveBuffer:
         self._bytes = 0
         self._latest = 0
 
-    def add(self, topic: LiveTopic, receive_ns: int, data: Converted) -> list[str]:
-        """Hold one item; returns the topic of every item that left the buffer for it."""
+    def add(
+        self,
+        topic: LiveTopic,
+        receive_ns: int,
+        data: Converted,
+        leaving: Callable[[list[LiveItem]], None] | None = None,
+    ) -> list[str]:
+        """Hold one item; returns the topic of every item that left the buffer for it.
+        ``leaving`` is called with those items while the buffer still holds them, and
+        without its lock, so it may read the buffer. One thread adds."""
         with self._lock:
             self._latest += 1
             item = LiveItem(
@@ -166,22 +174,26 @@ class LiveBuffer:
             if item.kind != "pose":
                 self._sweeps_and_images.append(item.seq)
                 self._bytes += item.size
-            left: list[str] = []
+            left: list[LiveItem] = []
+            excess = self._bytes - self.limits.max_bytes
             while len(mine) > self.limits.per_topic(topic.role):
-                seq = mine.popleft()
-                if self._held[seq].kind != "pose":
-                    self._sweeps_and_images.remove(seq)  # at most the held sweeps and images
-                left.append(self._drop(seq))
-            while self._bytes > self.limits.max_bytes:
-                seq = self._sweeps_and_images.popleft()
-                self._by_topic[self._held[seq].topic].remove(seq)  # that same item
-                left.append(self._drop(seq))
-            return left
-
-    def _drop(self, seq: int) -> str:
-        item = self._held.pop(seq)
-        self._bytes -= item.size
-        return item.topic
+                old = self._held[mine.popleft()]
+                if old.kind != "pose":
+                    self._sweeps_and_images.remove(old.seq)  # at most the held ones
+                left.append(old)
+                excess -= old.size
+            while excess > 0:
+                old = self._held[self._sweeps_and_images.popleft()]
+                self._by_topic[old.topic].remove(old.seq)  # that same item
+                left.append(old)
+                excess -= old.size
+        if left and leaving is not None:
+            leaving(left)
+        with self._lock:
+            for old in left:
+                del self._held[old.seq]
+                self._bytes -= old.size
+        return [old.topic for old in left]
 
     def item(self, seq: int) -> LiveItem | None:
         with self._lock:
@@ -191,7 +203,12 @@ class LiveBuffer:
         """At most ``limit`` items with a number above ``after``, oldest first. ``missed``
         counts the items above ``after`` that left the buffer before this call."""
         with self._lock:
-            newer = [item for seq, item in self._held.items() if seq > after]
+            newer: list[LiveItem] = []
+            for item in reversed(self._held.values()):  # a reader that keeps up wants few
+                if item.seq <= after:
+                    break
+                newer.append(item)
+            newer.reverse()
             missed = max(0, self._latest - max(after, 0) - len(newer))
             oldest = next(iter(self._held), None)
             return Page(tuple(newer[:limit]), self._latest, oldest, missed)
@@ -242,6 +259,9 @@ class LiveSession:
         # Told of every message once it is counted: its topic, what it counted, and the
         # item (None when it was skipped). A recording (coperceive/ros2/record.py) listens.
         self.listener: Callable[[str, TopicReport, Converted | None], None] | None = None
+        # Shown the items that are about to leave the buffer, which still holds them: the
+        # timeline (coperceive/ros2/timeline.py) makes the steps they belong to first.
+        self.leaving: Callable[[list[LiveItem]], None] | None = None
         self.unsaved: str | None = None  # the scene id of a recording not written yet
         self._lock = threading.Lock()  # the topics' counts, written by the provider's thread
         mounts: list[SensorMount] = []
@@ -325,7 +345,7 @@ class LiveSession:
             listener(name, scratch, item)
         if item is None:
             return
-        left = self.buffer.add(topic, receive_ns, item)
+        left = self.buffer.add(topic, receive_ns, item, self.leaving)
         with self._lock:
             for gone in left:
                 self.topics[gone].evicted += 1

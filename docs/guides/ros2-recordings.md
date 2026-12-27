@@ -146,19 +146,19 @@ The ROS 2 Python client, `rclpy`, of your own ROS 2 installation, importable by 
 
 ### The timeline
 
-The viewer shows the time steps that `ros2 convert` would make of the same messages (see [Time steps](#time-steps)), so set `time.frames` unless your poses are stamped with the scan times. A step appears once every topic has sent something later, usually one message period after it happened; a topic that is silent for 2 seconds is no longer waited for. While the playhead is on the newest step it moves on with the session. Step back, scrub or play to look at something, then press **Go to the newest step** (or End on the timeline).
+The viewer shows the time steps that `ros2 convert` would make of the same messages (see [Time steps](#time-steps)). **Set `time.frames`** unless your poses are stamped with the scan times: without it, a robot whose topics are stamped independently, the usual case, shows its poses and no lidar at all, because no pose has exactly the time of a sweep. The card below then says **No lidar is drawn** and names this setting; add it to the configuration and start the session again. A step appears once every topic has sent something later, usually one message period after it happened; a topic that is silent for 2 seconds is no longer waited for. While the playhead is on the newest step it moves on with the session. Step back, scrub or play to look at something, then press **Go to the newest step** (or End on the timeline).
 
 The **Live session** card at the top of the right panel says what is missing:
 
 - **No pose.** An agent without a pose at the step is named, and its sweep is not drawn. No pose is guessed.
-- **On no step.** Sweeps whose agent has no pose at their time, or that are further than `tolerance_ms` from a step, are counted.
-- **Fell behind.** When the page does not keep up, for example in a background tab, it says how many messages left the buffer, and how many steps left the timeline, before it read them.
+- **On no step.** Sweeps whose agent has no pose at their time, or that are further than `tolerance_ms` from a step, are counted, with the setting that helps.
+- **Points not read in time.** No step or pose is lost when the page is slow: the server makes the steps in time by itself. The points can be: the server keeps the newest 20 sweeps of a topic, and a sweep that leaves before the page has read it is gone, because the page is slow or because its step was held back (below). Its step is shown without it and says so, and the card counts these sweeps. The page reads the newest sweeps first. It also counts the steps it did not read before they left the timeline (the newest 1200 are kept), for example in a background tab.
 - **Held back too long.** A step waits until every topic has gone past it, and the buffer keeps only the newest 20 sweeps of a topic: two seconds at ten sweeps a second, one at twenty. When a topic sends much less often than the LiDARs do, or the clock of one robot is that far behind the others', sweeps leave the buffer before their step can be made. They are missing from the timeline (with `time.frames`, whole steps are, when the sweeps of its topic leave), and the card counts them and names the topics it waited for. Leave a slow topic you do not need out of the configuration, or set the robots' clocks together. A recording is not affected: it keeps every message.
 - **Too late.** Messages with a time the timeline has already passed are counted. When you start a replay again, start the session again too.
 - **Topics.** A topic without a publisher, a refused topic, and a topic none of whose messages could be converted are listed with the reason.
 - **The end.** When the ROS 2 client stops, or the server no longer answers, the card says so. The steps read so far stay.
 
-The timeline holds the newest 1200 steps. The points of older steps stay available as long as the browser's memory limit (Settings, Viewer) allows; a step whose points are gone says so. Camera images are not shown live; they are recorded.
+A step joins the timeline once its points are read or known to be gone, so with large sweeps the timeline can lag behind the session. The timeline holds the newest 1200 steps. The points of older steps stay available as long as the browser's memory limit (Settings, Viewer) allows; a step whose points are gone says so. Camera images are not shown live; they are recorded.
 
 ### Recording
 
@@ -180,7 +180,7 @@ The routes are under `/api`, with the token and address rules below. All but the
 | `/api/live/items/{seq}/points` | One sweep as the scene format stores it: little-endian float32 `x y z intensity` per point, in the sensor's own frame (its place is in the status). |
 | `/api/live/items/{seq}/image` | One camera image as the PNG file `ros2 convert` would write for it. |
 | `/api/live/scene`, `/api/live/frame?time_us=T`, `/api/live/points?time_us=T&agent_id=A&sensor_id=S` | The session's summary, one time step, and one sweep in the world, in the form of the scene routes the viewer uses. A step or sweep that is no longer kept answers 410. |
-| `/api/live/steps?after=N&limit=M` | The time steps numbered above `N`, oldest first, then the counts of the card above and the state of the recording. |
+| `/api/live/steps?after=N&limit=M` | The time steps numbered above `N`, oldest first, then the server's counts for the card above (sweeps drawn and on no step, messages held back too long or too late), the `time.frames` topic and the state of the recording. |
 | `POST /api/live/recording`, `/api/live/recording/save`, `/api/live/recording/discard` | Start a recording (`{"scene_id": "yard-run-4"}`), write it, or forget it. They need the header `X-Coperceive-Request: 1`, as every writing route of the app. |
 
 On a server not started by `coperceive ros2 live` these routes answer 404, the desktop app's own server included: a live session is a second server beside it, on its own port, with its own token.

@@ -12,10 +12,23 @@ import {
   stepNotes,
   stepsSkipped,
   summaryPath,
+  type LiveCounts,
 } from "./live.ts";
 import type { FrameDocument } from "./types.ts";
 
 const POSE = { qw: 1, qx: 0, qy: 0, qz: 0, tx: 0, ty: 0, tz: 0 };
+
+const NO_COUNTS: LiveCounts = {
+  time_frames_topic: null,
+  late: 0,
+  drawn: 0,
+  undrawn: 0,
+  unplaced: 0,
+  waited_for: [],
+  skipped: 0,
+  gone: 0,
+  reading: 0,
+};
 
 function step(timeUs: number): FrameDocument {
   return {
@@ -61,21 +74,41 @@ test("a missing pose and a sweep that has left are said in words", () => {
   frame.gone_sensors = [{ agent_id: "car1", sensor_id: "lidar" }];
   assert.deepEqual(stepNotes(frame, (id) => id.toUpperCase()), [
     "CAR2 has no pose at this step, so its sweep (lidar) is not drawn.",
-    "The sweep of CAR1 (lidar) has left the live buffer: its points are gone.",
+    "The points of the sweep of CAR1 (lidar) are gone: they have left the live buffer, and this page does not hold them.",
   ]);
   assert.deepEqual(stepNotes(null, (id) => id), []);
 });
 
 test("counts are said only when there is something to say", () => {
-  const none = { missed: 0, late: 0, undrawn: 0, unplaced: 0, waited_for: [], skipped: 0 };
-  assert.deepEqual(countNotes(none), []);
-  const all = { missed: 1234, late: 1, undrawn: 2, unplaced: 14, waited_for: ["/rsu1/points"], skipped: 3 };
-  const [missed, skipped, unplaced, late, undrawn] = countNotes(all);
-  assert.match(missed ?? "", /fell behind: it missed 1,234 messages/);
+  assert.deepEqual(countNotes(NO_COUNTS), []);
+  assert.deepEqual(countNotes({ ...NO_COUNTS, reading: 9 }), []); // there are always a few
+  const all = {
+    ...NO_COUNTS,
+    time_frames_topic: "/car1/points",
+    late: 1,
+    undrawn: 2,
+    unplaced: 14,
+    waited_for: ["/rsu1/points"],
+    skipped: 3,
+    gone: 1234,
+    reading: 10,
+  };
+  const [undrawn, reading, gone, skipped, unplaced, late] = countNotes(all);
+  assert.match(reading ?? "", /^The points of 10 steps are still being read/);
+  assert.match(gone ?? "", /^The points of 1,234 sweeps left the live buffer before this page read them/);
   assert.match(skipped ?? "", /fell behind: 3 steps left the live timeline before it read them/);
   assert.match(unplaced ?? "", /^14 messages left the live buffer .* while the timeline waited for \/rsu1\/points,/);
   assert.match(late ?? "", /^1 message came with a time/);
-  assert.match(undrawn ?? "", /^2 sweeps are on no step/);
+  assert.match(undrawn ?? "", /^2 sweeps are on no step: no step is within tolerance_ms/);
+});
+
+test("without time.frames, a session that draws no lidar says so, why, and what to set", () => {
+  const [none, ...rest] = countNotes({ ...NO_COUNTS, undrawn: 120 });
+  assert.deepEqual(rest, []);
+  assert.match(none ?? "", /^No lidar is drawn: 120 sweeps came, and no agent has a pose at exactly the time of its sweep\./);
+  assert.match(none ?? "", /Set time\.frames in the topic configuration, then start the session again\.$/);
+  const [some] = countNotes({ ...NO_COUNTS, drawn: 40, undrawn: 1 });
+  assert.match(some ?? "", /^1 sweep is not drawn: .* Set time\.frames in the topic configuration/);
 });
 
 test("steps that left before the page read them are the gap in the step numbers", () => {
@@ -90,12 +123,13 @@ test("a recording's default name is a scene name", () => {
 
 test("an answer with a broken frame is refused", () => {
   const recording = { state: "idle", scene_id: null, messages: 0, held_bytes: 0, problem: null, summary: null };
-  const counts = { last_step: 1, latest_step: 1, max_steps: 9, missed: 0, late: 0, undrawn: 0, unplaced: 0, waited_for: [] };
+  const counts = { last_step: 1, latest_step: 1, max_steps: 9, time_frames_topic: null, late: 0, drawn: 0, undrawn: 0, unplaced: 0, waited_for: [] };
   const answer = { ...counts, frames: [step(1)], provider: "running", provider_problem: null, ended: false, notes: [], recording };
   assert.equal(isLiveSteps(answer), true);
   assert.equal(isLiveSteps({ ...answer, frames: [{}] }), false);
   assert.equal(isLiveSteps({ ...answer, recording: null }), false);
   assert.equal(isLiveSteps({ ...answer, waited_for: null }), false);
+  assert.equal(isLiveSteps({ ...answer, time_frames_topic: undefined }), false);
 });
 
 test("a live sweep that has left the buffer is an empty sweep, and its step says so", async () => {

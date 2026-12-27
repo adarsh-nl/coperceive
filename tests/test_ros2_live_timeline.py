@@ -109,8 +109,41 @@ def test_the_steps_are_those_of_the_scene_ros2_convert_writes(
     }
     assert points  # the comparison above compared something
     last = timeline.page(after, 1)
-    assert (last.missed, last.late, last.ended) == (0, 0, True)
+    assert (last.late, last.ended) == (0, True)
     assert (last.unplaced, last.waited_for) == (0, ())
+    assert last.drawn == len(points)
+
+
+@pytest.mark.parametrize("settings", [config(), config(FRAMES)], ids=["own times", "time.frames"])
+def test_a_session_that_nobody_reads_loses_no_step(tmp_path: Path, settings: BridgeConfig) -> None:
+    """Two seconds of messages, and the buffer keeps half a second: the steps are made before
+    it lets their messages go, and only the points of the older sweeps are gone."""
+    rows = drive(20)
+    convert(write_bag(tmp_path / "bag", rows), settings, tmp_path / "scene")
+    scene = read_scene(tmp_path / "scene")
+    session = live_session(settings, Limits(12, 5, 5))
+    now = [0]
+    timeline = LiveTimeline(session, clock=lambda: now[0])
+    for row in rows:
+        now[0] = row[2]
+        play(session, [row])
+    session.stopped(None)
+    page = timeline.page(0, MAX_STEPS)
+
+    steps = [cast(dict[str, Any], step) for step in page.documents]
+    assert [step["time_us"] for step in steps] == list(pose_times(scene))
+    assert (page.late, page.unplaced, page.waited_for) == (0, 0, ())
+    drawn = gone = 0
+    for step in steps:
+        wanted = cast(dict[str, Any], frame_document(scene, step["time_us"]))
+        assert step["agents"] == wanted["agents"]
+        left = {(row["agent_id"], row["sensor_id"]) for row in step["gone_sensors"]}
+        held = {(row["agent_id"], row["sensor_id"]) for row in step["point_sensors"]}
+        sweeps = {(row["agent_id"], row["sensor_id"]) for row in wanted["point_sensors"]}
+        assert (left | held, left & held) == (sweeps, set())
+        drawn, gone = drawn + len(sweeps), gone + len(left)
+    assert (page.drawn, page.drawn + page.undrawn) == (drawn, 20 * 3)
+    assert gone > 0  # the buffer did let sweeps go
 
 
 def test_a_step_without_a_pose_says_so_and_nothing_is_guessed() -> None:
@@ -155,24 +188,27 @@ def test_a_step_waits_for_every_topic_but_not_for_a_silent_one() -> None:
     assert (len(page.documents), page.late, page.ended) == (1, 1, False)
 
 
-def test_a_reader_that_falls_behind_is_told_and_keeps_what_was_placed(tmp_path: Path) -> None:
+def test_a_reader_that_falls_behind_gets_every_step_and_is_told_what_is_gone(
+    tmp_path: Path,
+) -> None:
     limits = Limits(poses_per_topic=4, sweeps_per_topic=2, images_per_topic=2)
     session = live_session(config(), limits)
     client = _client(session, tmp_path)
     play(session, [pose1(0), sweep("car1", 0)])
     session.stopped(None)
     first = client.get("/api/live/steps", headers=AUTH).json()
-    assert (first["last_step"], first["missed"], first["ended"]) == (1, 0, True)
+    assert (first["last_step"], first["ended"]) == (1, True)
     where = {"time_us": _us(0), "agent_id": "car1", "sensor_id": "lidar"}
     assert client.get("/api/live/points", params=where, headers=AUTH).status_code == 200
 
     play(session, [row for at in range(100, 1100, 100) for row in (pose1(at), sweep("car1", at))])
     second = client.get("/api/live/steps", params={"after": 1}, headers=AUTH).json()
-    # Ten poses and ten sweeps came; four and two are held, so fourteen left unread.
-    assert second["missed"] == 14
+    # Ten poses and ten sweeps came, and four and two are held.
     times = [step["time_us"] for step in second["frames"]]
-    assert times == [_us(at) for at in (700, 800, 900, 1000)]
-    assert [len(step["point_sensors"]) for step in second["frames"]] == [0, 0, 1, 1]
+    assert times == [_us(at) for at in range(100, 1100, 100)]
+    assert [len(step["point_sensors"]) for step in second["frames"]] == [0] * 8 + [1, 1]
+    assert [len(step["gone_sensors"]) for step in second["frames"]] == [1] * 8 + [0, 0]
+    assert (second["drawn"], second["undrawn"], second["unplaced"], second["late"]) == (11, 0, 0, 0)
     gone = client.get("/api/live/points", params=where, headers=AUTH)
     assert gone.status_code == 410
     assert "has left the live buffer" in gone.json()["detail"]
@@ -186,12 +222,12 @@ def test_a_reader_that_falls_behind_is_told_and_keeps_what_was_placed(tmp_path: 
 
 
 @pytest.mark.parametrize("framed", [False, True], ids=["own times", "time.frames"])
+@pytest.mark.parametrize("often", [False, True], ids=["read once", "read after every message"])
 def test_sweeps_that_leave_while_a_step_waits_for_a_slow_topic_are_counted(
-    tmp_path: Path, framed: bool
+    framed: bool, often: bool
 ) -> None:
     """The roadside unit sends one sweep a second beside ten a second, and three are held:
-    those that were read, and left before their step was final, are neither lost silently
-    nor taken for messages the page missed."""
+    those that left before their step was final are counted, and the topic is named."""
     session = live_session(config(FRAMES if framed else None), Limits(sweeps_per_topic=3))
     now = [0]
     timeline = LiveTimeline(session, clock=lambda: now[0])
@@ -203,7 +239,8 @@ def test_sweeps_that_leave_while_a_step_waits_for_a_slow_topic_are_counted(
     for row in rows:
         now[0] = row[2]
         play(session, [row])
-        timeline.page(0, 1)  # read after every message: nothing is missed
+        if often:
+            timeline.page(0, 1)
     page = timeline.page(0, 1)
     steps = {step["time_us"]: step for step in _steps(timeline)}
     drawn = {at: {row["agent_id"] for row in step["point_sensors"]} for at, step in steps.items()}
@@ -220,22 +257,21 @@ def test_sweeps_that_leave_while_a_step_waits_for_a_slow_topic_are_counted(
         # The step at 0 ms was made at once; the sweeps from 100 to 700 ms left before theirs.
         assert page.unplaced == 2 * 7
     assert page.waited_for == ("/rsu1/points",)
-    assert (page.missed, page.late) == (0, 0)
-    body = _client(session, tmp_path).get("/api/live/steps", headers=AUTH).json()
-    assert (body["unplaced"], body["waited_for"]) == (0, [])  # another timeline: it missed them
-    assert body["missed"] > 0
+    assert page.late == 0
 
 
-def test_a_reader_that_falls_behind_is_not_told_that_a_slow_topic_is_to_blame() -> None:
-    """What it had read but not placed left because it did not ask again in time."""
-    session = live_session(config(), Limits(poses_per_topic=4, sweeps_per_topic=2))
-    timeline = _timeline(session, 0)
-    play(session, [pose1(0), sweep("car1", 0)])
-    assert timeline.page(0, 10).latest == 0  # read, and waiting for the other topics
-    play(session, [row for at in range(100, 1100, 100) for row in (pose1(at), sweep("car1", at))])
-    page = timeline.page(0, 10)
-    # Eleven poses and eleven sweeps came; four and two are held.
-    assert (page.missed, page.unplaced, page.waited_for) == (16, 0, ())
+def test_without_common_steps_a_session_can_draw_no_sweep_and_counts_them(tmp_path: Path) -> None:
+    """Poses and sweeps stamped independently, and no time.frames: the usual robot."""
+    session = live_session(config())
+    client = _client(session, tmp_path)
+    play(session, [row for at in range(0, 500, 100) for row in (pose1(at + 7), sweep("car1", at))])
+    session.stopped(None)
+    body = client.get("/api/live/steps", headers=AUTH).json()
+    assert [step["point_sensors"] for step in body["frames"]] == [[]] * 5
+    assert (body["drawn"], body["undrawn"], body["time_frames_topic"]) == (0, 5, None)
+    framed = _client(live_session(config(FRAMES)), tmp_path)
+    answer = framed.get("/api/live/steps", headers=AUTH).json()
+    assert answer["time_frames_topic"] == "/car1/points"
 
 
 def test_the_timeline_keeps_its_newest_steps(monkeypatch: pytest.MonkeyPatch) -> None:

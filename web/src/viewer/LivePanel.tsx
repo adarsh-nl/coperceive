@@ -136,12 +136,14 @@ export default function LivePanel({ live, frame, name, following, onNewest, onSa
     : steps === null
       ? "Connecting to the live session…"
       : ended
-        ? `The live session has ended${steps.provider_problem ? ` (${steps.provider_problem})` : ""}. No step will follow.`
+        ? `The live session has ended${steps.provider_problem ? ` (${steps.provider_problem})` : ""}. ${steps.reading > 0 ? "Its last steps join once their points are read." : "No step will follow."}`
         : steps.latest_step === 0
           ? "Waiting for the first step."
-          : following
-            ? "Live: showing the newest step."
-            : "Live, and the view stays on an earlier step.";
+          : frame === null && steps.reading > 0
+            ? "Reading the points of the first step."
+            : following
+              ? "Live: showing the newest step."
+              : "Live, and the view stays on an earlier step.";
   return (
     <section className="side-card live-panel" aria-label="Live session" data-state={lost ? "lost" : ended ? "ended" : "live"}>
       <h3>Live session</h3>

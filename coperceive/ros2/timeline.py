@@ -6,7 +6,9 @@ A step is made by the code that makes the steps of a converted scene
 holds around it: ``time.frames`` included, a sweep stands where its agent has a pose at the
 step's time, and a missing pose stays missing. A step is made once, when no later message
 can change it, and then never changes: every configured topic has gone past its time, or has
-been silent for :data:`WAIT_NS`. Rules: ``docs/design/v02-b10-ros2-bridge.md``.
+been silent for :data:`WAIT_NS`. Steps are made when a reader asks, and before the buffer lets
+go of a message that a step not made yet may need, so no step depends on a reader being quick.
+Rules: ``docs/design/v02-b10-ros2-bridge.md``.
 """
 
 from __future__ import annotations
@@ -51,17 +53,19 @@ class StepPage:
     documents: tuple[dict[str, object], ...]
     last: int  # the number of the last step in this page, or the ``after`` that was asked for
     latest: int  # the number of the newest step
-    missed: int  # items that left the buffer because no reader asked in time
     late: int  # items that came after the timeline had gone past their time
+    drawn: int  # sweeps on a step
     undrawn: int  # sweeps on no step: their agent has no pose there, or no step is near
-    unplaced: int  # items that left while their step waited, though a reader kept up
+    unplaced: int  # items that left the buffer while their step waited for a topic
     waited_for: tuple[str, ...]  # the topics the timeline waited for when those left
     ended: bool  # the ROS 2 client has stopped: no step will follow
 
 
 class LiveTimeline:
-    """The steps of one session. Nothing runs in the background: a reader's call to
-    :meth:`page` places what has arrived since the last call."""
+    """The steps of one session, from what its buffer holds when the timeline is made.
+    Nothing runs in the background: a reader's call to :meth:`page` places what has arrived
+    since the last time, and so does the session before the buffer drops what is not placed
+    (:meth:`_leaving`, on the thread of the ROS 2 client)."""
 
     def __init__(self, session: LiveSession, clock: Callable[[], int] = time.time_ns) -> None:
         self._session = session
@@ -72,23 +76,29 @@ class LiveTimeline:
         self._until: int | None = None  # every step up to this time is made
         self._seen = 0  # the number of the newest item read
         self._started: int | None = None  # when the first item was received
-        self._missed = self._late = self._undrawn = self._unplaced = 0
+        self._newest: dict[str, int] = {}  # the newest time of each topic read
+        self._received: dict[str, int] = {}  # when its newest item was received
+        self._late = self._drawn = self._undrawn = self._unplaced = 0
         self._waiting: set[int] = set()  # items read whose step is not made yet
         self._behind: list[str] = []  # the topics that hold the next step back
         self._waited_for: set[str] = set()
+        frames = session.config.frames
+        self._tolerance = 0 if frames is None else frames.tolerance_us
+        # How far before a step a message may be that the step still needs.
+        self._reach = 0 if frames is None else 2 * self._tolerance + frames.max_pose_gap_us
+        session.leaving = self._leaving
 
     def page(self, after: int, limit: int) -> StepPage:
         """At most ``limit`` steps numbered above ``after``, oldest first."""
         with self._lock:
-            ended = self._session.provider_state == "stopped"  # before the items are read
-            self._advance(ended)
+            ended = self._advance()
             steps = [step for step in self._steps.values() if step.number > after][:limit]
             return StepPage(
                 tuple(self._document(step) for step in steps),
                 steps[-1].number if steps else after,
                 self._latest,
-                self._missed,
                 self._late,
+                self._drawn,
                 self._undrawn,
                 self._unplaced,
                 tuple(sorted(self._waited_for)),
@@ -136,27 +146,45 @@ class LiveTimeline:
         left = [row for row in rows if (row["agent_id"], row["sensor_id"]) not in gone]
         return {**step.document, "point_sensors": left, "gone_sensors": _names(gone)}
 
-    def _advance(self, ended: bool) -> None:
-        page = self._session.buffer.page(0, sys.maxsize)
-        new = [item for item in page.items if item.seq > self._seen]
-        unread = page.latest_seq - self._seen - len(new)
-        self._seen = page.latest_seq
-        left = self._waiting - {item.seq for item in page.items}
-        self._waiting -= left
-        if unread:  # the reader fell behind, and no slow topic is to blame for what it had read
-            self._missed += unread + len(left)
-        elif left:
-            self._unplaced += len(left)
-            self._waited_for.update(self._behind)
-        for item in new:
-            if self._until is not None and item.data.time_us <= self._until:
+    def _leaving(self, items: list[LiveItem]) -> None:
+        """The buffer lets ``items`` go next and still holds them: make the steps that are
+        final first, so that nothing is lost because no reader asked in time. What still
+        waits for a topic then is counted."""
+        with self._lock:
+            until = self._until
+            if until is not None and all(
+                item.seq <= self._seen and item.data.time_us < until - self._reach for item in items
+            ):
+                return  # no step to come needs them
+            self._advance()
+            waiting = self._waiting.intersection(item.seq for item in items)
+            if waiting:
+                self._waiting -= waiting
+                self._unplaced += len(waiting)
+                self._waited_for.update(self._behind)
+
+    def _advance(self) -> bool:
+        """Read the new items and make the steps that are final now; whether the ROS 2
+        client had stopped before the items were read, so that no step will follow."""
+        ended = self._session.provider_state == "stopped"
+        for item in self._session.buffer.page(self._seen, sys.maxsize).items:
+            name, time_us = item.topic, item.data.time_us
+            self._seen = item.seq
+            if self._started is None:
+                self._started = item.receive_ns
+            self._newest[name] = max(self._newest.get(name, time_us), time_us)
+            self._received[name] = item.receive_ns
+            if self._until is not None and time_us <= self._until:
                 self._late += 1
             elif self._makes_steps(item) or (item.data.sweep is not None and item.data.sweep[1]):
                 self._waiting.add(item.seq)
-        until = self._settled(page.items, ended)
+        until = self._settled(ended)
         if until is not None and (self._until is None or until > self._until):
-            self._place(page.items, self._until, until, ended)
+            held = self._session.buffer.page(0, sys.maxsize).items
+            read = tuple(item for item in held if item.seq <= self._seen)
+            self._place(read, self._until, until, ended)
             self._until = until
+        return ended
 
     def _makes_steps(self, item: LiveItem) -> bool:
         """A pose, or a sweep of the ``time.frames`` topic: done with once the timeline has
@@ -164,25 +192,19 @@ class LiveTimeline:
         frames = self._session.config.frames
         return item.data.pose is not None or (frames is not None and item.topic == frames.topic)
 
-    def _settled(self, items: tuple[LiveItem, ...], ended: bool) -> int | None:
+    def _settled(self, ended: bool) -> int | None:
         """The time up to which no later message changes a step, when topics send in time
         order; None while a topic is waited for that has sent nothing yet."""
-        if not items:
+        newest, started = self._newest, self._started
+        if started is None:
             return None
-        if self._started is None:
-            self._started = items[0].receive_ns
-        newest: dict[str, int] = {}
-        received: dict[str, int] = {}
-        for item in items:
-            newest[item.topic] = max(newest.get(item.topic, item.data.time_us), item.data.time_us)
-            received[item.topic] = item.receive_ns
         now = self._clock()
         waited = [
             topic.name
             for topic in self._session.topic_states()
             if topic.state == "subscribed"
             and not ended
-            and now - received.get(topic.name, self._started) <= WAIT_NS
+            and now - self._received.get(topic.name, started) <= WAIT_NS
         ]
         self._behind = [name for name in waited if name not in newest]
         if self._behind:
@@ -203,12 +225,8 @@ class LiveTimeline:
         self, items: tuple[LiveItem, ...], since: int | None, until: int, ended: bool
     ) -> None:
         """Make the steps after ``since`` up to ``until``."""
-        config = self._session.config
-        reach = tolerance = 0  # reach: how far back a message can matter to a step after since
-        if config.frames is not None:
-            tolerance = config.frames.tolerance_us
-            reach = 2 * tolerance + config.frames.max_pose_gap_us
-        near = [i for i in items if since is None or i.data.time_us >= since - reach]
+        tolerance = self._tolerance
+        near = [i for i in items if since is None or i.data.time_us >= since - self._reach]
         # The sweeps whose step, if they have one, is made by now: each is looked at once.
         last = until if ended else until - tolerance
         self._waiting -= {
@@ -227,7 +245,7 @@ class LiveTimeline:
             report.topics[topic.name] = TopicReport(topic.name, "", topic.role)
         try:
             messages = ((item.topic, item.data) for item in near)
-            scene, _ = scene_from_messages(config, LIVE_SCENE_ID, messages, report)
+            scene, _ = scene_from_messages(self._session.config, LIVE_SCENE_ID, messages, report)
         except ConvertError:  # no time step or no pose among them: nothing can be placed
             self._undrawn += len(sweeps)
             return
@@ -252,6 +270,7 @@ class LiveTimeline:
             at[(cloud.agent_id, cloud.sensor_id)] = (seq, pose.compose(mount))
         self._undrawn += len(sweeps)
         times = [t for t in pose_times(scene) if t <= until and (since is None or t > since)]
+        self._drawn += sum(len(placed.get(time_us, {})) for time_us in times)
         self._latest += max(0, len(times) - MAX_STEPS)  # older ones would leave at once
         for time_us in times[-MAX_STEPS:]:
             document = frame_document(scene, time_us)

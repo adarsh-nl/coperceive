@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Reads a live session's steps while its scene is open, and only then: one request at a
- * time, the next one POLL_MS after the last answer. Each step is handed on once its sweeps
- * are read too, so the timeline shows no step whose points are still under way. Reading
- * ends with the session, or when the server stops answering.
+ * time, the next one POLL_MS after the last answer, whatever the points are doing. Each step
+ * is handed on once its sweeps are read too (liveQueue.ts), so the timeline shows no step
+ * whose points are still under way. Reading ends with the session, or when the server stops
+ * answering; what was read by then still joins.
  */
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { apiBase, authHeaders, errorDetail } from "../api/client";
 import type { FrameCache } from "./cache";
-import { LIVE_SCENE_ID, isLiveRecording, isLiveSteps, stepsSkipped, type LiveRecording, type LiveSteps } from "./live";
+import { LIVE_SCENE_ID, isLiveRecording, isLiveSteps, stepsSkipped, type LiveRecording, type LiveSteps, type PageCounts } from "./live";
+import { createStepQueue } from "./liveQueue";
 
 const POLL_MS = 300;
 const RETRY_MS = 1000;
@@ -25,9 +27,8 @@ type Props = {
 };
 
 export type LiveView = {
-  /** The last answer, `missed` counted since this page began to read, and `skipped`, the steps
-   * that left the server's timeline since then before the page read them; null before the first. */
-  steps: (LiveSteps & { skipped: number }) | null;
+  /** The last answer and what this page did not get; null before the first. */
+  steps: (LiveSteps & PageCounts) | null;
   /** Why the page stopped reading, or "". */
   lost: string;
   retry: () => void;
@@ -53,40 +54,54 @@ export function useLiveSession({ active, token, cacheRef, onSteps, onRestart }: 
     const { signal } = controller;
     let timer = 0;
     let after = 0;
-    let missedBefore: number | null = null;
+    let madeBefore: number | null = null; // the newest step when this page began to read
     let skipped = 0;
+    let gone = 0;
+    let maxSteps = 0;
     let failures = 0;
+    const queue = createStepQueue(
+      (frame, sensor, stop) =>
+        cacheRef.current.loadPoints(LIVE_SCENE_ID, frame.time_us, sensor.agent_id, sensor.sensor_id, token, { signal: stop }),
+      (ready) => {
+        for (const { frame, goneBefore } of ready) {
+          cacheRef.current.putFrame(frame);
+          gone += (frame.gone_sensors?.length ?? 0) - goneBefore;
+        }
+        const counts = { gone, reading: queue.size() };
+        calls.current.onSteps(ready.map(({ frame }) => frame.time_us), maxSteps);
+        setSteps((current) => (current ? { ...current, ...counts } : current));
+      },
+    );
     const read = async () => {
       const turn = recordingTurn.current;
       const response = await fetch(`${apiBase()}/api/live/steps?after=${after}`, { headers: authHeaders(token), signal });
       if (!response.ok) throw new Error(await errorDetail(response));
       const body: unknown = await response.json();
       if (!isLiveSteps(body)) throw new Error("The answer was incomplete.");
+      if (signal.aborted) return true;
       if (body.latest_step < after) {
         after = 0; // another session answers on this address now
-        missedBefore = null;
+        madeBefore = null;
         skipped = 0;
+        gone = 0;
+        queue.clear();
         calls.current.onRestart();
         return false;
       }
-      const cache = cacheRef.current;
-      for (const frame of body.frames) cache.putFrame(frame);
-      // A sweep that left the buffer meanwhile is marked on its step (cache.ts), not an error.
-      await Promise.allSettled(
-        body.frames.flatMap((frame) =>
-          frame.point_sensors
-            .filter((sensor) => sensor.count > 0)
-            .map((sensor) => cache.loadPoints(LIVE_SCENE_ID, frame.time_us, sensor.agent_id, sensor.sensor_id, token)),
-        ),
-      );
-      if (signal.aborted) return true;
-      if (missedBefore === null) missedBefore = body.missed; // what left before is not this page's
+      if (madeBefore === null) madeBefore = body.latest_step;
       else skipped += stepsSkipped(after, body);
+      const before = madeBefore; // what was gone from these steps by then is not this page's
+      const first = body.last_step - body.frames.length + 1;
       after = body.last_step;
-      if (body.frames.length > 0) {
-        calls.current.onSteps(body.frames.map((frame) => frame.time_us), body.max_steps);
-      }
-      const next = { ...body, frames: [], missed: body.missed - missedBefore, skipped };
+      maxSteps = body.max_steps;
+      queue.add(
+        body.frames.map((frame, index) => ({
+          number: first + index,
+          frame,
+          goneBefore: first + index <= before ? (frame.gone_sensors?.length ?? 0) : 0,
+        })),
+      );
+      const next = { ...body, frames: [], skipped, gone, reading: queue.size() };
       setSteps((current) => (current && turn !== recordingTurn.current ? { ...next, recording: current.recording } : next));
       return body.ended && body.last_step >= body.latest_step;
     };
@@ -114,6 +129,7 @@ export function useLiveSession({ active, token, cacheRef, onSteps, onRestart }: 
     return () => {
       controller.abort();
       window.clearTimeout(timer);
+      queue.clear();
     };
   }, [active, token, attempt, cacheRef]);
 

@@ -3977,8 +3977,9 @@ export default function Viewer({
     onRestart: () => {
       const shown = summaryRef.current;
       waitingSteps.current = [];
-      if (!shown || !isLiveScene(shown.scene_id) || shown.times_us.length === 0) return;
-      cacheRef.current.clear();
+      if (!shown || !isLiveScene(shown.scene_id)) return;
+      cacheRef.current.clear(); // also the sweeps of steps that had not joined yet
+      if (shown.times_us.length === 0) return;
       setPlaying(false);
       frameRef.current = 0;
       setFrameIndex(0);
