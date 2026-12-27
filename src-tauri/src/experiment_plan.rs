@@ -285,15 +285,18 @@ pub fn experiment_plan_request(
 
 /// What a `model run` job cannot honour, refused with the CLI's reason
 /// (coperceive/models/experiment_commands.py `_check_supported`), and what an app plan
-/// cannot score under: an evaluation config named only by its hash, with neither a preset
-/// nor a protocol (the CLI then needs the `eval_config` binding). With a preset or a
-/// protocol the job scores under it, and the hash is checked or noted (`checked_preset`).
+/// cannot take or score under: config overrides, which `coperceive experiment plan` checks
+/// against the checkpoint's own config and the app cannot, and an evaluation config named
+/// only by its hash, with neither a preset nor a protocol (the CLI then needs the
+/// `eval_config` binding). With a preset or a protocol the job scores under it, and the
+/// hash is checked or noted (`checked_preset`).
 fn refuse_unsupported(block: &Block) -> Result<(), String> {
     if !block.config.overrides.is_empty() {
         return Err(
-            "The experiment overrides values of the model's config, which a model run \
-                    job of this coperceive cannot apply. Set config.overrides to [] to run the \
-                    checkpoint's own config."
+            "The experiment overrides values of the model's config, which the app cannot \
+                    apply to its plan: it cannot check them against the checkpoint's own \
+                    config. Plan this experiment with coperceive experiment plan on the \
+                    cluster, or set config.overrides to [] to run the checkpoint's own config."
                 .to_string(),
         );
     }
@@ -1109,6 +1112,16 @@ pub fn rerun_plan_request(
             // plan is built (`rerun_plan_problems`).
             .filter(|note| !note.starts_with("checkpoint.sha256 ")),
     );
+    if !block.config.overrides.is_empty() {
+        // The capsule check holds the job's option to the experiment's overrides, so the
+        // recorded text runs again as it is; only the checkpoint's own config is not read.
+        notes.push(
+            "config.overrides is not checked against the checkpoint's own config when the app \
+             plans the run; the job passes the recorded config_overrides option again, and the \
+             model's plugin checks it when the job loads the model"
+                .to_string(),
+        );
+    }
     let request = RunPlanRequest {
         profile_id: profile_id.to_string(),
         pipeline: pipeline.spec.clone(),
@@ -2287,6 +2300,55 @@ mod tests {
             experiment_fields_allowed(&request, false),
             Ok(()),
             "a plain model run"
+        );
+    }
+
+    /// A rerun repeats the recorded job, so the config overrides it carries run again as the
+    /// same text, in the job's place, also while the experiment builder is off. A new plan
+    /// from the same capsule's experiment is another run, which the app still refuses: it
+    /// cannot check overrides against the checkpoint's own config.
+    #[test]
+    fn a_jobs_config_overrides_run_again_unchanged_and_a_new_plan_with_them_is_refused() {
+        // Spaces, both quotes, `$`, backticks, commas, brackets and braces, `=`, a leading
+        // `-` and a non-ASCII letter.
+        let text = "[{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` {a,b}=c \u{e9}\"},\
+                    {\"path\":[\"postprocess\",\"score_threshold\"],\"value\":0.3}]";
+        let mut card = rerun_card();
+        let without = rerun_of(&card, rerun_paths()).unwrap();
+        card["experiment"]["config"]["overrides"] = serde_json::from_str(text).unwrap();
+        card["job"]["scene_ids"] = Value::Null;
+        card["job"]["options"]
+            .as_array_mut()
+            .unwrap()
+            .insert(1, json!({"name": "config_overrides", "value": text}));
+        assert!(rerun_capsule(&card).is_ok(), "the page opens the capsule");
+        let planned = rerun_of(&card, rerun_paths()).unwrap();
+        assert_eq!(
+            planned.request.values["extras"],
+            json!([
+                format!("config_overrides={text}"),
+                "trust_checkpoint_pickle=true"
+            ])
+        );
+        assert_eq!(
+            planned.request.option_order,
+            ["checkpoint", "config_overrides", "trust_checkpoint_pickle"]
+        );
+        assert_eq!(experiment_fields_allowed(&planned.request, false), Ok(()));
+        // One note more than the same job without overrides: what was not checked, and what
+        // checks it.
+        let (last, others) = planned.notes.split_last().unwrap();
+        assert_eq!(others, without.notes);
+        assert_eq!(
+            last,
+            "config.overrides is not checked against the checkpoint's own config when the app \
+             plans the run; the job passes the recorded config_overrides option again, and the \
+             model's plugin checks it when the job loads the model"
+        );
+        let error = plan(&input(card["experiment"].clone())).unwrap_err();
+        assert!(
+            error.starts_with("The experiment overrides values of the model's config"),
+            "{error}"
         );
     }
 

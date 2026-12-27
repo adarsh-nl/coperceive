@@ -100,6 +100,10 @@
     {
       "case": "experiment_fault_v2",
       "app": "app/experiment_fault_v2.sbatch"
+    },
+    {
+      "case": "config_overrides",
+      "app": "app/config_overrides.sbatch"
     }
   ]
 }

@@ -463,8 +463,9 @@ fn experiment_request(
 
 /// A capsule of the case's job as `coperceive repro export --capsule` would write one for
 /// the case's run, in the fields a rerun reads: the job spec the CLI wrote, the plugin the
-/// case runs, the checkpoint's sha256 as the fake cluster hashes every file, and the
-/// evaluation preset of cases.json with its config hash when the job scores with one.
+/// case runs, the checkpoint's sha256 as the fake cluster hashes every file, the config
+/// overrides the job's `config_overrides` option carries, and the evaluation preset of
+/// cases.json with its config hash when the job scores with one.
 fn rerun_capsule(cases: &Value, job: &Value, plugin: &str, checkpoint: bool) -> Value {
     let preset = job["flags"]["eval_preset"].as_str().map(|id| {
         cases["eval_presets"]
@@ -476,6 +477,12 @@ fn rerun_capsule(cases: &Value, job: &Value, plugin: &str, checkpoint: bool) -> 
             .clone()
     });
     let sha256 = if checkpoint { json!("ab".repeat(32)) } else { Value::Null };
+    let overrides: Value = job["options"]
+        .as_array()
+        .expect("rerun_app_jobs.json: options")
+        .iter()
+        .find(|row| row["name"] == "config_overrides")
+        .map_or(json!([]), |row| serde_json::from_str(text(row, "value")).unwrap());
     let named = preset.as_ref().map(|p| json!({"id": p["id"], "sha256": p["sha256"]}));
     let config = preset.as_ref().map(|p| p["config_sha256"].clone());
     json!({
@@ -490,7 +497,7 @@ fn rerun_capsule(cases: &Value, job: &Value, plugin: &str, checkpoint: bool) -> 
             "model": {"plugin": plugin, "plugin_version": null, "key": job["model"],
                       "manifest_sha256": null, "code": null},
             "checkpoint": {"file_name": null, "sha256": sha256, "md5": null, "size_bytes": null},
-            "config": {"base_sha256": null, "overrides": []},
+            "config": {"base_sha256": null, "overrides": overrides},
             "eval": {"preset": named, "protocol": job["flags"]["eval_protocol"],
                      "config_sha256": config},
             "fault": null,

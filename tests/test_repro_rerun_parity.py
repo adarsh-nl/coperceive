@@ -25,7 +25,10 @@ import getpass
 import hashlib
 import io
 import json
+import shlex
+import shutil
 import socket
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +39,7 @@ from coperceive.models import slurm
 from coperceive.models.batch import RunOptions
 from coperceive.models.slurm import SlurmPlan
 from coperceive.models.spec import Manifest, ModelSpec
-from coperceive.repro.capsule import card_id, experiment_id
+from coperceive.repro.capsule import card_id, experiment_id, overrides_text
 from coperceive.repro.export import check_card
 
 from tests.test_plan_parity import (
@@ -98,7 +101,7 @@ def _capsule_of(job: dict[str, Any], folder: Path, checkpoint: str | None) -> di
     beside the script and the staged checkpoint fingerprinted, as the exporter fills them.
     The case's scenes folder has no dataset file, and no scene of the run is scored, so the
     dataset hash and the evaluation block are null (``tests/test_repro_rerun.py`` holds
-    the checks of both)."""
+    the checks of both). The job's config overrides are the experiment's, as exported."""
     run_id = str(job["run_id"])
     bindings = {str(item["name"]): item for item in job["bindings"]}
     listing = _sha256(folder / f"{run_id}.scenes.txt")
@@ -124,6 +127,12 @@ def _capsule_of(job: dict[str, Any], folder: Path, checkpoint: str | None) -> di
     for dataset in (card["dataset"], card["experiment"]["dataset"]):
         dataset["manifest_sha256"] = None
     card["experiment"]["eval"] = {"preset": None, "protocol": None, "config_sha256": None}
+    # The job carries the experiment's config overrides as one option; the exporter writes
+    # both from that value (the capsule check holds them equal), and none without it.
+    card["experiment"]["config"]["overrides"] = []
+    for row in job["options"]:
+        if row["name"] == "config_overrides":
+            card["experiment"]["config"]["overrides"] = json.loads(row["value"])
     card["job"] = job
     card["run"]["run_id"] = run_id
     card["experiment"]["id"] = experiment_id(card["experiment"])
@@ -303,3 +312,36 @@ def test_a_plain_option_before_the_checkpoint_keeps_its_place_in_both_reruns(
     cli_fields = {key: value for key, value in vars(ns_cli).items() if key not in excused}
     app_fields = {key: value for key, value in vars(ns_app).items() if key not in excused}
     assert cli_fields == app_fields
+
+
+def test_a_capsules_config_overrides_run_again_unchanged_in_both_reruns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rerun repeats the recorded job, its config overrides included. The capsule states
+    them in ``experiment.config.overrides`` and in the job's ``config_overrides`` option,
+    and the card check (which the app runs too, when it opens the file) holds the two equal.
+    Bash gives ``model run`` exactly the recorded bytes from the CLI's rerun and from the
+    app's script (which the Rust parity test holds the app's rerun to), although the text
+    holds spaces, quotes, ``$HOME``, a backtick command, a leading ``-`` and a non-ASCII
+    letter."""
+    name = "config_overrides"
+    case = _case(name)
+    _, planned, job, folder = _plan_case(case, tmp_path, monkeypatch)
+    (text,) = [row["value"] for row in job["options"] if row["name"] == name]
+    assert case["extras"] == [f"{name}={text}"]
+    options: RunOptions = planned["options"]
+    card = _capsule_of(job, folder, options.options["checkpoint"])
+    assert overrides_text(card["experiment"]["config"]["overrides"]) == text
+    capsule_path = tmp_path / "capsule.json"
+    capsule_path.write_text(json.dumps(card), encoding="utf-8")
+
+    again = _rerun(capsule_path, _binds(job, planned), "--run-id", str(CASES["run_id"]))
+
+    for script in (again, _app_script(name)):
+        line = _run_line(script)
+        assert shlex.split(line).count(f"{name}={text}") == 1, line
+        if shutil.which("bash") is not None:
+            show = "show() { printf '%s\\0' \"$@\"; }\nshow " + line
+            done = subprocess.run(["bash", "-c", show], capture_output=True, check=True)
+            words = done.stdout.decode("utf-8").split("\0")
+            assert words.count(f"{name}={text}") == 1, words

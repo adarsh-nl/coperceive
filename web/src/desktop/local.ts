@@ -104,6 +104,8 @@ export interface AppPersistentState {
   default_viewpoint?: string | null;
   /** Settings → Viewer → Edit boxes (preview), main window only (default off). */
   annotation_editing?: boolean;
+  /** Settings → Viewer → Fault studio (preview), main window only (default off). */
+  fault_studio?: boolean;
 }
 
 export interface ViewerPreferences {
@@ -122,6 +124,8 @@ export interface ViewerPreferences {
   default_viewpoint?: string | null;
   /** Edit boxes (preview); the viewer window only reads it. */
   annotation_editing?: boolean;
+  /** Fault studio (preview); the viewer window only reads it. */
+  fault_studio?: boolean;
 }
 
 export function hasDesktopController(): boolean {
