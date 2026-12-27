@@ -1517,6 +1517,72 @@ export async function previewCapsule(
   throw new Error("A run's capsule is only available in the desktop app.");
 }
 
+/** One name of a capsule's job, and where a rerun in the app takes its path from. */
+export interface RerunBinding {
+  name: string;
+  /** `file`, `dir` or `interpreter`, as the job records it. */
+  kind: string;
+  /** The last part of the path when the job was planned: a hint, never a path. */
+  file_name: string | null;
+  /** What gives the path when the server profile does; null for a path you give. */
+  from_profile: string | null;
+}
+
+/** A capsule file the app's own coperceive checked, and what its rerun needs. */
+export interface CapsuleImport {
+  path: string;
+  text: string;
+  rerun: {
+    capsule_id: string;
+    rerun_of: string;
+    plugin: string;
+    model: string;
+    bindings: RerunBinding[];
+  };
+}
+
+/** A capsule's job planned again under a new plan id; nothing was submitted. */
+export interface CapsuleRerun {
+  capsule_id: string;
+  rerun_of: string;
+  plan_id: string;
+  /** The options that render `preview`: send them back unchanged with its hash. */
+  options: SubmitOptions;
+  preview: SubmissionPreview;
+  /** Facts of the capsule the app does not check, one sentence each. */
+  notes: string[];
+}
+
+export async function pickCapsuleFile(): Promise<string | null> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<string | null>("pick_capsule_file");
+  }
+  throw new Error("Running a capsule again is only available in the desktop app.");
+}
+
+/** Reads and checks a capsule file on this computer; runs nothing on a server. */
+export async function importCapsule(path: string): Promise<CapsuleImport> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<CapsuleImport>("import_capsule", { path });
+  }
+  throw new Error("Running a capsule again is only available in the desktop app.");
+}
+
+/** Plans the capsule's job again with these paths, saves the plan and renders its script. */
+export async function planCapsuleRerun(
+  profileId: string,
+  path: string,
+  bindings: Record<string, string>,
+): Promise<CapsuleRerun> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<CapsuleRerun>("plan_capsule_rerun", { profileId, path, bindings });
+  }
+  throw new Error("Running a capsule again is only available in the desktop app.");
+}
+
 /** The app's submitted runs from Slurm accounting, newest first. */
 export async function listRunHistory(profileId: string, limit = 50): Promise<RunHistoryEntry[]> {
   if (isTauriEnvironment()) {

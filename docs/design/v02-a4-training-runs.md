@@ -1,7 +1,8 @@
 # v0.2 item A4: training runs
 
 Written on 2026-12-22 against `release/v0.2.0` at `2e18f74`, and brought up to date on
-2026-12-24 after the first cluster run of a4a, and on 2026-12-25 for a4a2. This is the plan
+2026-12-24 after the first cluster run of a4a, on 2026-12-25 for a4a2 and on 2026-12-26 for
+a4b. This is the plan
 for the whole item; it lands with the first part (a4a) and later parts keep it up to date.
 Code is named by module and function, not by line, so the references stay true as the files
 change. Anything neither the code nor a recorded run settles is marked **unverified**.
@@ -48,8 +49,8 @@ Each part is its own pull request and can merge alone.
 | --- | --- | --- |
 | a4a | The engine below the experiment layer, first half: the manifest's `train` block, the OpenCOOD plugin's training entry, `coperceive model train` (local, or a Slurm job script through the planner of `model run`), resume. This document. | nothing |
 | a4a2 | Second half, split off to keep a4a reviewable (this pull request, after a4a and its follow-up merged): the curve file with its follower and reader, the checkpoint list and best-checkpoint rule (`coperceive model checkpoints`), the `writes.curve` patterns of the train block. | a4a |
-| a4b | `coperceive experiment train`: a training block in the experiment and capsule format, mapped onto a4a's request; the run record; a checkpoint packaged for evaluation without hand work. | a4a2, the experiment commands (a3d), the capsule writer (a1b) |
-| a4c | The app's training screen: start through the shared confirmation dialog, live curves tailed over the existing SSH path, the checkpoint table with Resume and Evaluate; the app's renderer for the training job and its parity case. | a4b, the dialog (a3c) |
+| a4b | `coperceive experiment train`: a training block in the experiment and capsule format, mapped onto a4a's request; the run record; a checkpoint packaged for evaluation without hand work (`coperceive model package`). This pull request; see "a4b in detail". | a4a2, the experiment commands (a3d), the capsule writer (a1b) |
+| a4c | The app's training screen: start through the shared confirmation dialog, live curves tailed over the existing SSH path, the checkpoint table with Resume and Evaluate; the app's renderer for the training job and its side of the parity cases a4b adds (`tests/fixtures/plan_parity/train_cases.json`). | a4b, the dialog (a3c) |
 | a4d | The write-up of the real run (train, resume once, evaluate the result) and what it shows needs polishing in resume. | a4a to a4c |
 
 **The app cannot start a training before a4c.** a4a and a4a2 change no app code and no app
@@ -175,6 +176,79 @@ execution**.
 | one sentence per validated epoch with the epoch (counted from 0) and the validation loss | a4a2: validation points (a loss; no accuracy metric) | confirmed, epochs from 0; the progress bar ends without a line end, so the sentence follows the bar's last text in the same line of the log. The first replay of a4a2's follower over the log found no validation point for that reason; the follower now reads every match in a line |
 | event files written through `tensorboardX` | not read | one per start, in the run folder; each file name ends in the host name of the machine that trained, so a4b leaves them out of anything it packages |
 
+## a4b in detail
+
+Written on `af84fe1`, which holds a4a and a4a2 (`model train`, the curve file,
+`model checkpoints`), the experiment commands of a3d to a3f and the capsule writer of a1b.
+
+- **One planner.** `coperceive/models/experiment_train.py` turns the experiment and the
+  `--bind NAME=PATH` values into a `model train` argument list (`model_train_argv`), parses it
+  with `model train`'s own parser (`train_arguments` in `coperceive/models/commands.py`) and
+  plans it with the functions `model train --slurm` itself calls (`prepare_train`,
+  `plan_train_slurm`, split out of the old `_train` and `_emit_train_slurm` without a change to
+  what they print). The list is printed as `same job as: coperceive model train ...`; every
+  value is passed as `--flag=value`. Tests compare the script byte for byte with the one
+  `model train --slurm` writes for the same request typed by hand, and run the printed line
+  again; the cases are in `tests/fixtures/plan_parity/train_cases.json`, which a4c also reads
+  for the app's side.
+- **The training block.** The experiment gains an optional `train` object, `{epochs, seed,
+  resume}`, and the run block an optional `training` object (below). Both are left out of the
+  JSON while they are not set, the rule `model.code.package` and `job.flags.eval_preset`
+  already follow, so every experiment, run record and capsule written before keeps its bytes
+  and its ids (tested on the capsule fixture). The rest of a training maps onto the existing
+  fields: `model`, `config.overrides` (each a section and a key and a number or switch, passed
+  in order as `--override`; an evaluation carries the same field as the one option
+  `config_overrides`, which `experiment train` refuses), `config.base_sha256` (checked
+  against the bound config file),
+  and, for a resume, `checkpoint` (file name and size checked against the bound checkpoint).
+  `eval` and `fault` must be `null`; `dataset` and `split` are recorded as stated and printed
+  as a note, because the training's data folders are not prepared scenes. The capsule check
+  holds these rules (`training_problems` in `coperceive/repro/capsule.py`), and `experiment
+  plan` and `submit` refuse an experiment that trains, and `experiment grid` refuses it as
+  its base, in the same words. The rule that a capsule's job carries the experiment's config
+  overrides as an option does not touch a training, whose capsule has no job block. The
+  app's evaluation planner (`src-tauri/src/experiment_plan.rs`, the experiment builder's
+  preview) refuses a training in the same words, so the app never plans one as an evaluation
+  job; the refusal case in `train_cases.json` holds both sides to that text.
+- **What the run record does not show.** Which data a training read is recorded only as the
+  experiment states it (`dataset`, `split`, which may be `null`): nothing fingerprints the
+  training's data folders. A later part could add a fingerprint written by the job itself
+  (for example the sha256 of the top-level listing of `train_root` and `validate_root`,
+  computed inside the job, where the files are local).
+- **Bindings** of a training: `out`, `config`, `train_root`, `validate_root`, `resume_from`,
+  `manifest`, `python`, `logs`, `plugin_python`. `--slurm-time` is required, as for
+  `model train`.
+- **Print first.** The script is printed before anything is submitted. `--submit` asks on a
+  terminal (default no) or takes `--yes`, never trains into a run folder that exists and
+  never takes a run id that was submitted, and writes the submission record with
+  `kind: train`, the run folder's parent as its results folder and the manifest path.
+  `experiment status` reads it unchanged.
+- **The run record.** `experiment fetch` of a training reads the run folder in place (the
+  job wrote into it), copies its small files (the log and the curve file; never a checkpoint
+  or an event file) and writes `run-record.json`: the run block with `training`, which lists
+  each checkpoint by epoch with the validation value of its epoch, the best one by a4a2's
+  rule, the sha256 of the files the plugin packages with a checkpoint and of the curve file
+  with its point counts. Status is `complete` for a completed job that wrote a checkpoint,
+  `partial` for another end after a checkpoint, `failed` without one (also for a completed
+  job). A checkpoint's epoch is the number in its file name, 0 included. What a training does not record is `null`.
+- **Packaging.** `coperceive model package` (a sibling of `model checkpoints`, so it works on
+  any run folder, also one `model train` started) writes the best checkpoint, or one named,
+  into `<to>/<run-id>-<checkpoint>.zip` with the run folder's files the train block's new
+  `writes.package.files` names (for OpenCOOD `config.yaml`), stored, with fixed times and
+  modes: the same checkpoint gives the same bytes. Event files never go in. A checkpoint is
+  refused when it is empty, when the plugin declares `checkpoint_format: zip` and the file
+  does not read as a whole zip archive or a member fails its checksum (nothing is loaded),
+  and when its size changes while it is copied. Beside the archive, a provenance file without
+  paths names the run, the checkpoint and why it was chosen, the digests and, for a training
+  that `experiment train` submitted, the experiment and job ids. The command prints the
+  `--option` and `--bind` for an evaluation and the experiment's `checkpoint` block, so
+  `experiment fetch` of that evaluation compares the md5 the run recorded with it. `experiment
+  plan` prints the provenance as a note when the bound checkpoint has such a file beside it.
+- **Not in a4b.** The app's training screen and its renderer of the training job (a4c); a plan-time check of the overrides by the plugin's entry
+  (risk above); a job spec for training jobs, so a capsule of a training could be rerun with
+  `repro rerun` (the `job` block describes `model run` jobs only); `repro export --capsule` of
+  a training run. Each would be a later part.
+
 ## Risks
 
 - **Part of the above has run once, in one short run** (the table says which part). The rows
@@ -184,11 +258,13 @@ execution**.
   the file's value elsewhere; the guide says so.
 - **Overrides are checked against the config inside the job**, not when it is planned: the
   planner checks only their form and section. A mismatch ends the job at once with a
-  message in `train.log`. a4b can run the entry's check at plan time.
+  message in `train.log`. a4b does not run the entry's check at plan time: that needs a new
+  argument of the plugin's training entry (a check-only start in the plugin's interpreter on
+  the login node), so it is left to a later part.
 - **A validation set smaller than one batch** makes the installation's validation fail;
   the entry does not count frames.
-- **The trained checkpoint is not an archive.** `model run` reads `.zip` files, so the
-  guide zips `config.yaml` and one checkpoint by hand; a4b packages it.
+- **The trained checkpoint is not an archive.** `model run` reads `.zip` files. Until a4b
+  the guide zipped `config.yaml` and one checkpoint by hand; `model package` does it now.
 - **The grace between TERM and KILL at the time limit is the site's.** `model train` waits
   about 10 s for the training to stop after TERM, then kills it. A site that sends KILL
   sooner ends the job before the closing line; finished checkpoints are kept either way.
@@ -217,5 +293,9 @@ In general terms; commands, job ids, hardware and measured values go into the pu
    resume), and a new short run of the same kind whose curve file is read while the job
    runs, followed by `model checkpoints` on its run folder. Its pull request says which of
    them ran.
-2. a4c: the same from the app's screen; a start from the desktop app on a Mac stays
+2. a4b: an experiment train plan of the model a4a's run trained, compared byte for byte with
+   `model train --slurm`'s script for the same request; the best checkpoint of a4a2's run
+   packaged and an evaluation experiment planned on it, whose plan names that checkpoint
+   and its provenance. Its pull request says which ran.
+3. a4c: the same from the app's screen; a start from the desktop app on a Mac stays
    **unverified** here, with steps for the maintainer.

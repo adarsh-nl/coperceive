@@ -442,6 +442,21 @@ def test_cells_one_array_cannot_carry_are_refused_and_nothing_is_written(
     assert not site.out.exists()
 
 
+def test_a_training_as_the_base_is_refused_in_the_words_of_experiment_plan(
+    site: Site, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A grid's cells are evaluations. A base with a train block is refused before anything an
+    evaluation needs (here each model's checkpoint) is asked for, with the parity case's text."""
+    cases = Path(__file__).parent / "fixtures" / "plan_parity" / "train_cases.json"
+    (case,) = json.loads(cases.read_text(encoding="utf-8"))["refusals"]
+    body = {key: value for key, value in _experiment().items() if key != "id"}
+    body["train"] = case["train"]
+    grid = _grid(site, [MODELS], {**body, "id": experiment_id(body)})
+    code, out, err = _outcome(_argv(site, grid, "--submit", "--yes"), capsys)
+    assert (code, out, err) == (1, "", case["refused"] + "\n")
+    assert not site.out.exists() and site.calls("sbatch") == []
+
+
 def test_a_model_axis_needs_each_models_own_checkpoint(
     site: Site, capsys: pytest.CaptureFixture[str]
 ) -> None:

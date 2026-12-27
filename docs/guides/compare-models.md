@@ -23,3 +23,14 @@ prints the usual comparison table of the two runs and writes the box comparison 
 5. Turn on **Show run A and run B side by side** to see the output from above, run A on the left and run B on the right, each box with its status letter: **T** true positive, **F** false positive, **M** miss, **I** ignored.
 
 The block follows the output chosen under **Output** in the Predictions block. Each control and every number is described in [Viewer: model comparison](../viewer.md#model-comparison).
+
+## 4. Make a figure of both runs
+
+```bash
+coperceive export bev SCENES/SCENE_ID --out pair.png --time-us TIME_US \
+  --run model-a --against model-b --colour-by agent --theme light
+```
+
+draws one sample from above twice, `model-a` (A) first and `model-b` (B) to its right or below it, on the same extent, with one legend. Every box has the letter of its status. Below are the AP bars of both runs per distance and occlusion bin over the whole scene, with the number of objects under each bin. A bin without objects says **no objects**. The two runs must have evaluated the scene with the same thresholds and protocol, as in step 2. What is drawn, and how to choose the output, is described in [Viewer: two runs side by side](../viewer.md#two-runs-side-by-side).
+
+For a paper, `coperceive export paper` with `--against` adds the same panels and bars to its zip as separate PNG, PDF and SVG files; the panels only for a dataset whose frames it may export ([Paper export: two runs side by side](../spec/paper-export.md#two-runs-side-by-side)). In the app, choose run A and run B in the Predictions block, open **Export**, tick **Qualitative frames** and then **Run A beside run B** in the Paper panel.

@@ -43,6 +43,7 @@ from coperceive.models.commands import (
     print_planned,
     run_arguments,
 )
+from coperceive.models.package import provenance_note
 from coperceive.models.slurm import (
     ARRAY_LIMIT_MAX,
     SLURM_DIR,
@@ -66,6 +67,14 @@ from coperceive.viewdata import scene_directories
 SUBMISSION_FORMAT = "coperceive-experiment-submission"
 SUBMISSION_VERSION = 1
 SUBMISSION_SUFFIX = ".submission.json"
+# The submission record's kind of a training (experiment train); a model run's has no kind.
+TRAIN_KIND = "train"
+# What plan and submit say about an experiment with a train block; the app's evaluation
+# planner says the same (tests/fixtures/plan_parity/train_cases.json, its refusals).
+TRAINING_REFUSED = (
+    "The experiment trains a model (it has a train block), and an evaluation plan cannot run "
+    "a training. Plan it with 'coperceive experiment train'."
+)
 RUN_RECORD_FILE = "run-record.json"
 EXPERIMENT_FILE = "experiment.json"
 JOB_SPEC_FILE = "job.json"
@@ -117,7 +126,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
             "An experiment file is the experiment block of a reproducibility capsule (repro "
             "card version 2): dataset, scenes, model, checkpoint, evaluation and faults, with "
             "no paths. These commands run it as 'coperceive model run --slurm --evaluate' "
-            "would, with the paths given as --bind NAME=PATH."
+            "would, with the paths given as --bind NAME=PATH. An experiment with a train "
+            "block is planned by 'train', as 'coperceive model train --slurm' would plan it."
         ),
     )
     commands = experiment.add_subparsers(dest="experiment_command", required=True)
@@ -171,9 +181,10 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help="Copy a finished run's small files and write its run record.",
         description=(
             "Copies the run's small files (JSON, Parquet, logs, text) from the results "
-            "folder its job script names to <to>/<run_id>/ and writes run-record.json (the "
-            "run block of a capsule), experiment.json and job.json beside them. A run whose "
-            "job has not ended is refused with its state; files are never written over."
+            "folder its job script names (a training's: its run folder) to <to>/<run_id>/ "
+            "and writes run-record.json (the run block of a capsule), experiment.json and, "
+            "for a model run, job.json beside them. A run whose job has not ended is refused "
+            "with its state; files are never written over."
         ),
     )
     _run_arguments(fetch)
@@ -249,6 +260,9 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     )
     grid_status.add_argument("--run-id", required=True, help="The grid's run id.")
     grid_status.set_defaults(func=grid_status_command)
+    from coperceive.models.experiment_train import add_train_parser
+
+    add_train_parser(commands.add_parser)
 
 
 def _plan_arguments(parser: argparse.ArgumentParser, *, grid: bool = False) -> None:
@@ -311,7 +325,7 @@ def _run_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _guarded(action: Callable[[argparse.Namespace], None], args: argparse.Namespace) -> None:
+def guarded(action: Callable[[argparse.Namespace], None], args: argparse.Namespace) -> None:
     try:
         action(args)
     except (CoperceiveError, SchedulerError, OSError) as exc:
@@ -320,31 +334,31 @@ def _guarded(action: Callable[[argparse.Namespace], None], args: argparse.Namesp
 
 
 def plan_command(args: argparse.Namespace) -> None:
-    _guarded(_plan_only, args)
+    guarded(_plan_only, args)
 
 
 def submit_command(args: argparse.Namespace) -> None:
-    _guarded(_submit, args)
+    guarded(_submit, args)
 
 
 def status_command(args: argparse.Namespace) -> None:
-    _guarded(_status, args)
+    guarded(_status, args)
 
 
 def fetch_command(args: argparse.Namespace) -> None:
-    _guarded(_fetch, args)
+    guarded(_fetch, args)
 
 
 def grid_command(args: argparse.Namespace) -> None:
     from coperceive.models.experiment_grid import run_grid
 
-    _guarded(run_grid, args)
+    guarded(run_grid, args)
 
 
 def grid_status_command(args: argparse.Namespace) -> None:
     from coperceive.models.experiment_grid import grid_status
 
-    _guarded(grid_status, args)
+    guarded(grid_status, args)
 
 
 # -- the experiment file -------------------------------------------------------------------
@@ -377,7 +391,7 @@ def experiment_from_document(document: object, path: str) -> Experiment:
         problems = validate_card(card)
         if problems:
             what = f"{path} is a repro card that does not check"
-            raise ExperimentError(_problems(what, problems))
+            raise ExperimentError(problem_lines(what, problems))
         document = card.get("experiment")
         if document is None:
             raise ExperimentError(
@@ -391,7 +405,7 @@ def experiment_from_document(document: object, path: str) -> Experiment:
     problems = validate_experiment(block if "id" in block else {**block, "id": "exp-" + "0" * 12})
     if problems:
         what = f"{path}: the experiment does not fit the format"
-        raise ExperimentError(_problems(what, problems))
+        raise ExperimentError(problem_lines(what, problems))
     if "id" not in block:
         block = {**block, "id": experiment_id(block)}
     try:
@@ -400,7 +414,7 @@ def experiment_from_document(document: object, path: str) -> Experiment:
         raise ExperimentError(f"{path}: {exc}") from None
 
 
-def _problems(what: str, problems: Sequence[str], limit: int = 10) -> str:
+def problem_lines(what: str, problems: Sequence[str], limit: int = 10) -> str:
     """Every problem on a line of its own (the first ``limit`` and a count of the rest), so
     one run shows all that is wrong."""
     lines = [f"{what} ({len(problems)} problems):" if len(problems) > 1 else f"{what}:"]
@@ -546,9 +560,11 @@ def overrides_text(experiment: Experiment) -> str:
 
 
 def _check_supported(experiment: Experiment) -> None:
-    """What a ``model run`` job cannot honour is refused, never dropped: an evaluation preset
-    that this coperceive does not have or whose rules have changed. Config overrides are
-    refused by ``check_bound`` for a model that takes none."""
+    """What a ``model run`` job cannot honour is refused, never dropped: a training, or an
+    evaluation preset that this coperceive does not have or whose rules have changed. Config
+    overrides are refused by ``check_bound`` for a model that takes none."""
+    if experiment.train is not None:
+        raise ExperimentError(TRAINING_REFUSED)
     preset = experiment.eval.preset
     if preset is not None:
         try:
@@ -609,7 +625,7 @@ def check_bound(
             f"plan uses it as it is now, so read model {model.key}'s entry"
         )
     dataset = experiment.dataset.manifest_sha256
-    if dataset is not None and _sha256(scenes / "dataset.json") != dataset:
+    if dataset is not None and file_sha256(scenes / "dataset.json") != dataset:
         raise ExperimentError(
             f"{scenes / 'dataset.json'} is missing or is not the dataset file the experiment "
             "names (dataset.manifest_sha256); bind the scenes the experiment was written for."
@@ -628,7 +644,7 @@ def check_bound(
             "scenes the experiment was written for."
         )
     option = spec.checkpoint.option if spec.checkpoint is not None else None
-    _check_checkpoint(experiment, option, check_options(spec, options.options))
+    notes += _check_checkpoint(experiment, option, check_options(spec, options.options))
     wanted = experiment.eval.config_sha256
     if wanted is not None:
         config, _preset = resolve_scoring(
@@ -666,7 +682,9 @@ def check_bound(
 
 def _check_checkpoint(
     experiment: Experiment, option: str | None, effective: Mapping[str, object]
-) -> None:
+) -> list[str]:
+    """Hold the experiment's checkpoint facts against the bound file; a note on where a
+    checkpoint that ``model package`` wrote came from."""
     wanted = experiment.checkpoint
     if option is None:
         if wanted.file_name is not None or wanted.size_bytes is not None:
@@ -674,10 +692,10 @@ def _check_checkpoint(
                 f"The experiment names a checkpoint file, but model {experiment.model.key} "
                 "takes none; set checkpoint.file_name and checkpoint.size_bytes to null."
             )
-        return
+        return []
     value = effective.get(option)
     if not isinstance(value, str) or not value:
-        return  # plan_sbatch refuses a model without its checkpoint file, naming the option
+        return []  # plan_sbatch refuses a model without its checkpoint file, naming the option
     path = Path(value).expanduser()
     if wanted.file_name is not None and wanted.file_name != path.name:
         raise ExperimentError(
@@ -690,9 +708,11 @@ def _check_checkpoint(
             f"The checkpoint {path.name} has {size} bytes, the experiment names "
             f"{wanted.size_bytes}; bind option-{option} to the checkpoint it was written for."
         )
+    note = provenance_note(path)
+    return [] if note is None else [note]
 
 
-def _sha256(path: Path) -> str | None:
+def file_sha256(path: Path) -> str | None:
     if not path.is_file():
         return None
     digest = hashlib.sha256()
@@ -814,8 +834,8 @@ def confirmed(command: str, yes: bool) -> bool:
         return True
     if not sys.stdin.isatty():
         raise ExperimentError(
-            "Nothing was submitted. experiment submit asks before it submits and this is not "
-            "a terminal: read the job script above, then run the command again with --yes."
+            "Nothing was submitted. This command asks before it submits and this is not a "
+            "terminal: read the job script above, then run the command again with --yes."
         )
     sys.stderr.write(f"The job is submitted with: {command}\nSubmit it? [y/N] ")
     sys.stderr.flush()
@@ -912,7 +932,10 @@ def _fetch(args: argparse.Namespace) -> None:
             f"copies a run once its job has ended; check with 'coperceive experiment status "
             f"{run_id} --out {out}'."
         )
-    source = Path(str(record["results"])) / job_id / run_id
+    # A training writes into its run folder <out>/<run_id> directly; a model run's job copies
+    # its results to <results>/<job id>/<run_id>.
+    training = record.get("kind") == TRAIN_KIND
+    source = Path(str(record["results"])) / ("" if training else job_id) / run_id
     if not source.is_dir():
         log = Path(str(record["logs"])) / f"{record['job_name']}-{job_id}"
         raise ExperimentError(
@@ -927,8 +950,14 @@ def _fetch(args: argparse.Namespace) -> None:
         )
     # Everything that can refuse the run is read from the results folder first, so a
     # refused fetch writes nothing.
-    provenance = _provenance(source / "run.json", job_id)
-    run = run_record(run_id, job_id, provenance, source)
+    if training:
+        from coperceive.models.experiment_train import training_run_record
+
+        provenance: dict[str, object] = {}
+        run = training_run_record(record, state, source)
+    else:
+        provenance = _provenance(source / "run.json", job_id)
+        run = run_record(run_id, job_id, provenance, source)
     experiment = cast(dict[str, object], record.get("experiment"))
     spec = job_spec_path(out, run_id)
     try:
@@ -947,6 +976,11 @@ def _fetch(args: argparse.Namespace) -> None:
     for name, reason in skipped:
         print(f"not copied: {name} ({reason})")
     print(f"wrote {target / RUN_RECORD_FILE}")
+    if run.training is not None:
+        count = len(run.training.checkpoints)
+        best = run.training.best or "none"
+        print(f"run {run_id}: {run.status}, {count} checkpoints, best {best}")
+        return
     counts = run.counts
     print(
         f"run {run_id}: {run.status}, scenes {counts.scenes} frames {counts.frames_run} "
@@ -1089,7 +1123,7 @@ def _box_digests(folder: Path) -> list[dict[str, object]] | None:
             raise ExperimentError(f"{path} is not a readable Parquet file ({exc}).") from None
         if not fits(scene_id, "name"):
             return None
-        digests.append({"scene_id": scene_id, "sha256": _sha256(path), "rows": rows})
+        digests.append({"scene_id": scene_id, "sha256": file_sha256(path), "rows": rows})
     return digests
 
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``coperceive model list|inspect|check|run|train|checkpoints|clone`` and
+"""``coperceive model list|inspect|check|run|train|checkpoints|package|clone`` and
 ``model cache prune`` (spec §CLI)."""
 
 from __future__ import annotations
@@ -61,6 +61,7 @@ from coperceive.models.curve import (
 from coperceive.models.faults import FaultRefused, check_fault_target
 from coperceive.models.inputs import InputError
 from coperceive.models.overrides import Diff, OverridesError
+from coperceive.models.package import PackageError, package_checkpoint
 from coperceive.models.registry import (
     PluginInfo,
     RegistryError,
@@ -135,6 +136,7 @@ _USER_ERRORS = (
     SlurmError,
     TrainError,
     CurveError,
+    PackageError,
     PathError,
     CodeError,
     OverridesError,
@@ -653,6 +655,36 @@ def _add_train_parsers(new_parser: Callable[..., argparse.ArgumentParser]) -> No
     checkpoints.add_argument("--run-id", required=True, help="The run id given to model train.")
     checkpoints.add_argument("--json", action="store_true", help="One JSON document; no paths.")
     checkpoints.set_defaults(func=checkpoints_command)
+
+    package = new_parser(
+        "package",
+        help="Package one checkpoint of a training run as the archive model run loads.",
+        description=(
+            "Writes <to>/<run-id>-<checkpoint>.zip, the file model run and experiment plan "
+            "take as the model's checkpoint: the checkpoint and the run folder's files the "
+            "plugin's train block names for it, nothing else. Without --checkpoint the best "
+            "checkpoint is packaged, as model checkpoints names it. Beside it, "
+            "<run-id>-<checkpoint>.provenance.json says what was packaged from which run, "
+            "without a path. A checkpoint that is missing or not whole is refused, and no "
+            "file is written over."
+        ),
+    )
+    _plugin_arguments(package)
+    package.add_argument("--out", required=True, help="Folder that holds training runs.")
+    package.add_argument("--run-id", required=True, help="The run id given to model train.")
+    package.add_argument(
+        "--checkpoint",
+        metavar="FILE_NAME",
+        help="The checkpoint to package, by its file name ('model checkpoints' lists them); "
+        "default the best one.",
+    )
+    package.add_argument(
+        "--to",
+        required=True,
+        metavar="DIR",
+        help="Folder for the archive and its provenance file (a leading ~ is expanded).",
+    )
+    package.set_defaults(func=package_command)
 
 
 def _plugin_arguments(parser: argparse.ArgumentParser) -> None:
@@ -1269,7 +1301,17 @@ def train_command(args: argparse.Namespace) -> None:
     _guarded(_train, args)
 
 
-def _train(args: argparse.Namespace) -> None:
+def train_arguments(argv: Sequence[str]) -> argparse.Namespace:
+    """``argv`` parsed as the arguments of ``coperceive model train``, by that command's own
+    parser, so a caller that builds such a command line gets exactly what it would."""
+    parser = argparse.ArgumentParser(prog="coperceive")
+    add_parser(parser.add_subparsers(dest="command", required=True))
+    return parser.parse_args(["model", "train", *argv])
+
+
+def prepare_train(args: argparse.Namespace) -> tuple[Manifest, ModelSpec, TrainRequest]:
+    """What ``model train`` checks and builds before it trains or plans anything: the run
+    id, the manifest and model, ``--plugin-python``, and the request."""
     args.run_id = _check_run_id(str(args.run_id))
     manifest = _manifest(args)
     spec = select_model(manifest, args.model)
@@ -1291,6 +1333,11 @@ def _train(args: argparse.Namespace) -> None:
         resume_from=path(args.resume_from),
         plugin_python=path(args.plugin_python),
     )
+    return manifest, spec, request
+
+
+def _train(args: argparse.Namespace) -> None:
+    manifest, spec, request = prepare_train(args)
     if args.slurm:
         _emit_train_slurm(args, manifest, spec, request)
         return
@@ -1344,18 +1391,30 @@ def _signal_name(code: int) -> str:
         return str(-code)
 
 
-def _emit_train_slurm(
+@dataclasses.dataclass(frozen=True)
+class PlannedTrain:
+    """A written ``model train --slurm`` plan: the plan, the script's path, the lines the
+    command prints before the script, and the Slurm log folder the script names."""
+
+    plan: SlurmPlan
+    script: Path
+    lines: tuple[str, ...]
+    logs_dir: Path
+
+
+def plan_train_slurm(
     args: argparse.Namespace, manifest: Manifest, spec: ModelSpec, request: TrainRequest
-) -> None:
-    """Plan and write the training job; print its path and text; submit only with --submit."""
+) -> PlannedTrain:
+    """Plan and write the job script of ``model train --slurm``; submit nothing."""
     site = _slurm_site(args)
     scratch_template, partition, gres, gres_source, constraint, constraint_source = site
+    logs_dir = Path(args.slurm_logs) if args.slurm_logs else Path.home() / "logs"
     plan = plan_train_sbatch(
         manifest,
         spec,
         request,
         python=Path(args.slurm_python) if args.slurm_python else Path(sys.executable),
-        logs_dir=Path(args.slurm_logs) if args.slurm_logs else Path.home() / "logs",
+        logs_dir=logs_dir,
         partition=partition,
         scratch_template=scratch_template,
         time_limit=args.slurm_time,
@@ -1364,15 +1423,24 @@ def _emit_train_slurm(
         stage_data=bool(args.stage_data),
     )
     path = write_train_plan(plan, request.out_root, request.run_id)
-    print(f"wrote {path}")
-    print(f"--time from {plan.estimate_source}")
+    lines = [f"wrote {path}", f"--time from {plan.estimate_source}"]
     if gres is not None:
-        print(f"--gres from {gres_source}")
+        lines.append(f"--gres from {gres_source}")
     if constraint is not None:
-        print(f"--constraint from {constraint_source}")
-    print(plan.script, end="")
+        lines.append(f"--constraint from {constraint_source}")
+    return PlannedTrain(plan, path, tuple(lines), logs_dir.resolve())
+
+
+def _emit_train_slurm(
+    args: argparse.Namespace, manifest: Manifest, spec: ModelSpec, request: TrainRequest
+) -> None:
+    """Plan and write the training job; print its path and text; submit only with --submit."""
+    job = plan_train_slurm(args, manifest, spec, request)
+    for line in job.lines:
+        print(line)
+    print(job.plan.script, end="")
     if args.submit:
-        print(f"job {submit(path)}")
+        print(f"job {submit(job.script)}")
 
 
 CHECKPOINTS_FORMAT = "coperceive-training-checkpoints"
@@ -1424,6 +1492,20 @@ def _checkpoints(args: argparse.Namespace) -> None:
     if found:
         newest = shlex.quote(str(run_dir / found[-1].name))  # ready to paste into a shell
         print(f"resume: the same model train command with --resume-from {newest}")
+
+
+def package_command(args: argparse.Namespace) -> None:
+    _guarded(_package, args)
+
+
+def _package(args: argparse.Namespace) -> None:
+    manifest = _manifest(args)
+    run_id = _check_run_id(str(args.run_id))
+    packaged = package_checkpoint(
+        manifest, Path(args.out), run_id, Path(args.to).expanduser(), checkpoint=args.checkpoint
+    )
+    for line in packaged.lines:
+        print(line)
 
 
 def _slurm_override(flag_value: str | None, flag: str, variable: str) -> tuple[str | None, str]:

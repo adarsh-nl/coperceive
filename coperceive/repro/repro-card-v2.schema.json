@@ -110,7 +110,7 @@
         "name": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$(?!\\n)"}, "commit": {"type": "string", "pattern": "^[a-f0-9]{40}$(?!\\n)"},
         "package": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,99}$(?!\\n)"}}},
     "experiment": {
-      "description": "What was asked for, before any run. id is exp- plus 12 hex digits of the sha256 of this object without id, so every key is required here, md5 included, except model.code.package, which is left out while it is unknown.",
+      "description": "What was asked for, before any run. id is exp- plus 12 hex digits of the sha256 of this object without id, so every key is required here, md5 included, except model.code.package, which is left out while it is unknown, and train, which only an experiment that trains a model has.",
       "type": "object", "additionalProperties": false,
       "required": ["id", "dataset", "split", "model", "checkpoint", "config", "eval", "fault", "seeds"],
       "properties": {
@@ -147,11 +147,17 @@
             "protocol": {"enum": ["default", "legacy", null]}, "config_sha256": {"$ref": "#/$defs/sha256_or_null"}}},
         "fault": {"type": ["object", "null"]},
         "seeds": {"type": "object", "additionalProperties": false, "required": ["fault", "model"],
-          "properties": {"fault": {"type": ["integer", "null"]}, "model": {"$ref": "#/$defs/label_or_null"}}}
+          "properties": {"fault": {"type": ["integer", "null"]}, "model": {"$ref": "#/$defs/label_or_null"}}},
+        "train": {
+          "description": "Only in an experiment that trains a model (coperceive experiment train); left out of one that evaluates, so an experiment written without it keeps its JSON and its id. epochs counts all epochs, finished ones included (null: the training config's own number). seed seeds the training's random generators (null: none given). resume is true when the training continues from the checkpoint the checkpoint block names.",
+          "type": "object", "additionalProperties": false, "required": ["epochs", "seed", "resume"],
+          "properties": {
+            "epochs": {"type": ["integer", "null"], "minimum": 1}, "seed": {"type": ["integer", "null"], "minimum": 0, "maximum": 4294967295},
+            "resume": {"type": "boolean"}}}
       }
     },
     "run": {
-      "description": "What happened. Built field by field from the run's files; a compute node's name is never copied. timings holds the five timings coperceive names, in seconds; a timing a plugin reports under another name is left out. loaded_model is the model the plugin says it loaded from the checkpoint, or null when it did not say.",
+      "description": "What happened. Built field by field from the run's files; a compute node's name is never copied. timings holds the five timings coperceive names, in seconds; a timing a plugin reports under another name is left out. loaded_model is the model the plugin says it loaded from the checkpoint, or null when it did not say. training is only in the record of a training run.",
       "type": "object", "additionalProperties": false,
       "required": ["run_id", "status", "started_utc", "ended_utc", "scheduler", "hardware", "code", "counts", "timings", "outputs", "eval_noise", "trained_with_noise", "loaded_model"],
       "properties": {
@@ -177,7 +183,18 @@
             "properties": {"scene_id": {"$ref": "#/$defs/name"}, "sha256": {"$ref": "#/$defs/sha256"}, "rows": {"$ref": "#/$defs/count"}}}}}},
         "eval_noise": {"$ref": "#/$defs/label_or_null"},
         "trained_with_noise": {"type": ["array", "null"], "items": {"$ref": "#/$defs/row"}},
-        "loaded_model": {"$ref": "#/$defs/label_or_null"}
+        "loaded_model": {"$ref": "#/$defs/label_or_null"},
+        "training": {
+          "description": "The record of a training run: its checkpoints by epoch (the number in the file name, as the plugin writes it, 0 included), each with the validation value the curve file holds for that epoch (null: none), the best one by the plugin's rule (null: none can be called best), the run folder's files that the plugin's package block names, with their sha256, and the curve file's sha256 and point counts (null: no curve file).",
+          "type": "object", "additionalProperties": false, "required": ["metric", "better", "checkpoints", "best", "files", "curve"],
+          "properties": {
+            "metric": {"$ref": "#/$defs/name"}, "better": {"enum": ["lower", "higher"]}, "best": {"$ref": "#/$defs/name_or_null"},
+            "checkpoints": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["epoch", "file_name", "size_bytes", "validation"],
+              "properties": {"epoch": {"type": "integer", "minimum": 0}, "file_name": {"$ref": "#/$defs/name"}, "size_bytes": {"$ref": "#/$defs/count"}, "validation": {"type": ["number", "null"]}}}},
+            "files": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["file_name", "sha256"],
+              "properties": {"file_name": {"$ref": "#/$defs/name"}, "sha256": {"$ref": "#/$defs/sha256"}}}},
+            "curve": {"type": ["object", "null"], "additionalProperties": false, "required": ["sha256", "train_points", "validation_points"],
+              "properties": {"sha256": {"$ref": "#/$defs/sha256"}, "train_points": {"$ref": "#/$defs/count"}, "validation_points": {"$ref": "#/$defs/count"}}}}}
       }
     },
     "job": {

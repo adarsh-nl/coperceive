@@ -40,6 +40,7 @@ import yaml
 from coperceive.models.batch import RunOptions
 from coperceive.models.commands import plan_job, prepare_run, run_arguments
 from coperceive.models.experiment_commands import (
+    TRAINING_REFUSED,
     ExperimentError,
     check_bound,
     checked_config,
@@ -484,6 +485,9 @@ def plan_grid(args: argparse.Namespace) -> GridPlan:
     """Plan every cell as ``experiment plan`` would, check that one array can hold them, and
     plan that array. Nothing is written or submitted."""
     grid = load_grid(Path(args.grid))
+    # Before the checks of an evaluation, whose refusals would say how to evaluate it.
+    if grid.experiment.train is not None:
+        raise ExperimentError(TRAINING_REFUSED)
     max_cells, limit = int(args.max_cells), int(args.slurm_array_limit)
     if max_cells < 1:
         raise ExperimentError("--max-cells must be at least 1; give the most cells to allow.")

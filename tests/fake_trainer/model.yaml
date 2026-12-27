@@ -44,3 +44,5 @@ train:
       validation_metric: score
       better: higher
       epoch_base: 1
+    package:
+      files: [data.json]
