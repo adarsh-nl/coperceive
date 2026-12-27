@@ -73,6 +73,9 @@
     },
     {
       "case": "config_overrides"
+    },
+    {
+      "case": "experiment_config_overrides"
     }
   ]
 }

@@ -165,6 +165,7 @@
         "own_constraint_over_manifest",
         "no_modules",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -218,6 +219,7 @@
         "evaluate_after_run",
         "own_constraint_over_manifest",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -256,6 +258,7 @@
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -272,6 +275,7 @@
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -288,6 +292,7 @@
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -304,6 +309,7 @@
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -320,6 +326,7 @@
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -336,6 +343,7 @@
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -370,6 +378,7 @@
         "evaluate_after_run",
         "own_constraint_over_manifest",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -447,6 +456,7 @@
         "own_constraint_over_manifest",
         "no_modules",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -489,6 +499,7 @@
         "own_constraint_over_manifest",
         "no_modules",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -526,6 +537,7 @@
         "evaluate_after_run",
         "own_constraint_over_manifest",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -574,6 +586,7 @@
         "evaluate_after_run",
         "own_constraint_over_manifest",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -622,6 +635,7 @@
         "evaluate_after_run",
         "own_constraint_over_manifest",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -675,6 +689,7 @@
         "own_constraint_over_manifest",
         "no_modules",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -733,6 +748,7 @@
         "own_constraint_over_manifest",
         "no_modules",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -852,6 +868,7 @@
         "evaluate_with_preset_own_request",
         "evaluate_after_run",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -867,6 +884,7 @@
         "evaluate_with_preset_own_request",
         "evaluate_after_run",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -925,7 +943,8 @@
       "why": "The scoring line of an experiment that names its protocol and an evaluation preset: `--protocol default --preset coperceive-default-v1` on both sides, as the run line records the protocol; the rest of the line differs as in scoring-eval-run-cli, because the CLI scores the copy it staged into scratch.",
       "cite": "docs/adr/0029-experiment-plans-score-their-selected-scenes.md; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines; src-tauri/src/experiment_plan.rs",
       "cases": [
-        "experiment_preset_own_request"
+        "experiment_preset_own_request",
+        "experiment_config_overrides"
       ]
     },
     {
@@ -936,7 +955,8 @@
       "why": "The scoring step of an experiment's job that selects scenes (split.scene_ids, the run line's --scene-ids): the app scores its run in place on the whole scenes folder, so it names the selected scenes with --scenes; the CLI stages only the selected scenes into scratch and scores that copy, which holds no others. The same scenes are scored on both sides; the rest of the line differs as in scoring-eval-run-cli and scoring-eval-run-app.",
       "cite": "docs/adr/0029-experiment-plans-score-their-selected-scenes.md; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines; src-tauri/src/experiment_plan.rs",
       "cases": [
-        "experiment_preset_own_request"
+        "experiment_preset_own_request",
+        "experiment_config_overrides"
       ]
     },
     {
@@ -962,6 +982,7 @@
         "evaluate_with_preset_own_request",
         "evaluate_after_run",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -977,6 +998,7 @@
         "evaluate_with_preset_own_request",
         "evaluate_after_run",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -992,6 +1014,7 @@
         "evaluate_with_preset_own_request",
         "evaluate_after_run",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     },
@@ -1007,6 +1030,7 @@
         "evaluate_with_preset_own_request",
         "evaluate_after_run",
         "experiment_preset_own_request",
+        "experiment_config_overrides",
         "experiment_fault_v2"
       ]
     }

@@ -13,13 +13,16 @@
 //! What an app plan cannot honour is refused, never dropped. A fault spec travels only as
 //! the text coperceive wrote for it (a capsule's `job.perturbation`): the app checks that
 //! the text says what the experiment's `fault` object says and passes it unchanged. It never
-//! writes or rewrites that text (ADR 0026).
+//! writes or rewrites that text (ADR 0026). Config overrides travel as one text too, the
+//! model option `config_overrides` that the experiment builder writes, and only with a
+//! check of exactly this run that passed on the cluster (`crate::overrides_check`).
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::overrides_check::{Passed, OPTION as CONFIG_OVERRIDES};
 use crate::run_plan::{
     EvalPresetChoice, PipelineEntry, RunPlanRequest, DEFAULT_EVAL_PROTOCOL, EVAL_PROTOCOLS,
 };
@@ -51,6 +54,21 @@ pub struct ExperimentInput {
     pub gres: Option<String>,
     #[serde(default)]
     pub constraint: Option<String>,
+    /// The `config_overrides` text of the experiment's `config.overrides`, as the experiment
+    /// builder writes it; None for none, or for a capsule, whose job records the text.
+    #[serde(default)]
+    pub config_overrides: Option<String>,
+    /// The last check of overrides that passed on this server. The app sets it; one that
+    /// the page sends is ignored.
+    #[serde(skip)]
+    pub overrides_check: Option<Passed>,
+}
+
+/// The model of an experiment's run line, its `--option` values in order and its interpreter.
+pub(crate) struct ModelOptions {
+    pub model: String,
+    pub options: Vec<String>,
+    pub plugin_python: String,
 }
 
 /// The plan request of an experiment, the run's own resources for its submission, and one
@@ -61,6 +79,8 @@ pub struct ExperimentPlan {
     pub gres: Option<String>,
     pub constraint: Option<String>,
     pub notes: Vec<String>,
+    /// The check the plan's overrides passed, for the confirmation; None without overrides.
+    pub overrides_check: Option<Passed>,
 }
 
 /// The keys of the experiment block that the app maps. Keys it does not read are left to
@@ -159,6 +179,125 @@ impl ExperimentInput {
             ),
         }
     }
+
+    /// The value of the option `config_overrides`: the builder's text or the one a capsule's
+    /// job records, when it says what the experiment's `config.overrides` says; empty for
+    /// none. Whether it is coperceive's canonical text is coperceive's own check.
+    pub(crate) fn overrides(&self) -> Result<String, String> {
+        let (experiment, _) = self.resolved()?;
+        let recorded = || {
+            let options = self.capsule.as_ref()?["job"]["options"].as_array()?;
+            let row = options.iter().find(|row| row["name"] == CONFIG_OVERRIDES)?;
+            row["value"].as_str().map(str::to_string)
+        };
+        let text = self.config_overrides.clone().or_else(recorded);
+        let text = text.unwrap_or_default();
+        let rows = experiment["config"]["overrides"].as_array();
+        if !same_overrides(&text, rows.map(Vec::as_slice).unwrap_or_default()) {
+            return Err(
+                "The overrides text of the run does not say what the experiment's \
+                 config.overrides says, so the app plans neither. Enter the overrides in the \
+                 experiment builder, or plan this experiment with coperceive experiment plan."
+                    .to_string(),
+            );
+        }
+        Ok(text)
+    }
+
+    /// The model options of the experiment's run line, as New evaluation's plan writes them:
+    /// the checkpoint and `ckpt_root`, then the others, the overrides last.
+    pub(crate) fn model_options(&self) -> Result<ModelOptions, String> {
+        let (experiment, _) = self.resolved()?;
+        let paths = Paths::of(&self.bindings)?;
+        let mut options: Vec<String> = ["checkpoint", "ckpt_root"]
+            .iter()
+            .filter_map(|name| Some(format!("{name}={}", paths.options.get(*name)?)))
+            .collect();
+        options.extend(extras(&paths.options, &self.options, &self.overrides()?)?);
+        Ok(ModelOptions {
+            model: experiment["model"]["key"]
+                .as_str()
+                .unwrap_or("")
+                .to_string(),
+            options,
+            plugin_python: paths.plugin_python,
+        })
+    }
+}
+
+/// Whether the text of a `config_overrides` option holds `rows`, the overrides of an
+/// experiment. The page's numbers arrive as JSON numbers, which lose how the text spells
+/// them (`1.0` or `1`, `1e-05` or `0.00001`), so numbers are equal up to their last digits;
+/// the text is what the check and the job get.
+fn same_overrides(text: &str, rows: &[Value]) -> bool {
+    fn same(one: &Value, other: &Value) -> bool {
+        match (one, other) {
+            (Value::Object(one), Value::Object(other)) => {
+                one.len() == other.len()
+                    && one
+                        .iter()
+                        .all(|(key, value)| other.get(key).is_some_and(|item| same(value, item)))
+            }
+            (Value::Array(one), Value::Array(other)) => {
+                one.len() == other.len() && one.iter().zip(other).all(|(a, b)| same(a, b))
+            }
+            (Value::Number(one), Value::Number(other)) => {
+                let (a, b) = (one.as_f64(), other.as_f64());
+                a.zip(b)
+                    .is_some_and(|(a, b)| (a - b).abs() <= a.abs() * 1e-15)
+            }
+            _ => one == other,
+        }
+    }
+    if text.is_empty() {
+        return rows.is_empty();
+    }
+    // An empty list is no canonical text: a run without overrides has no such option.
+    !rows.is_empty()
+        && serde_json::from_str::<Vec<Value>>(text)
+            .is_ok_and(|read| same(&Value::from(read), &Value::from(rows.to_vec())))
+}
+
+/// The check that lets the experiment's overrides into a plan, when it needs one: like
+/// `coperceive experiment plan`, for overrides or a `config.base_sha256` on a model that
+/// takes overrides. The hash is then held against the checked config.
+fn checked_overrides(
+    input: &ExperimentInput,
+    block: &Block,
+    takes_overrides: bool,
+    manifest: &str,
+) -> Result<Option<Passed>, String> {
+    let named = &block.config.base_sha256;
+    if !takes_overrides && !block.config.overrides.is_empty() {
+        return Err(format!(
+            "The experiment overrides values of the model's config, but model {} of plugin {} \
+             takes no config overrides (its manifest declares no config_overrides option). Set \
+             config.overrides to [] to run the checkpoint's own config.",
+            block.model.key, block.model.plugin
+        ));
+    }
+    if !takes_overrides || (block.config.overrides.is_empty() && named.is_none()) {
+        return Ok(None);
+    }
+    let passed = input
+        .overrides_check
+        .as_ref()
+        .filter(|passed| passed.covers(input, manifest))
+        .ok_or(
+            "The config overrides are not checked against this checkpoint's own config, or the \
+             overrides, the model, the checkpoint, an option or the interpreter changed since \
+             the check. Check the overrides on the cluster, then check the plan again.",
+        )?;
+    if named.is_some() && passed.base_sha256 != *named {
+        return Err(format!(
+            "The checkpoint's own config has sha256 {}, the experiment names config.base_sha256 \
+             {}: its overrides were written for another config. Bind the checkpoint the \
+             experiment was written for.",
+            passed.base_sha256.as_deref().unwrap_or("unknown"),
+            named.as_deref().unwrap_or("")
+        ));
+    }
+    Ok(Some(passed.clone()))
 }
 
 /// The experiment block and the recorded `--perturb` text of a capsule (repro card version
@@ -241,7 +380,13 @@ pub fn experiment_plan_request(
         model.options.iter().any(|name| name == "checkpoint"),
         &checkpoint,
     )?;
-    let extras = extras(&paths.options, &input.options)?;
+    let extras = extras(&paths.options, &input.options, &input.overrides()?)?;
+    let overrides_check = checked_overrides(
+        input,
+        &block,
+        model.options.iter().any(|name| name == CONFIG_OVERRIDES),
+        pipeline.plugin_manifest.as_deref().unwrap_or(""),
+    )?;
     let mut values = BTreeMap::new();
     if !extras.is_empty() {
         values.insert("extras".to_string(), Value::from(extras));
@@ -273,27 +418,17 @@ pub fn experiment_plan_request(
         request,
         gres: input.gres.clone(),
         constraint: input.constraint.clone(),
-        notes: unchecked_notes(&block, config_checked),
+        notes: unchecked_notes(&block, config_checked, overrides_check.is_some()),
+        overrides_check,
     })
 }
 
 /// What a `model run` job cannot honour, refused with the CLI's reason
 /// (coperceive/models/experiment_commands.py `_check_supported`), and what an app plan
-/// cannot take or score under: config overrides, which `coperceive experiment plan` checks
-/// against the checkpoint's own config and the app cannot, and an evaluation config named
-/// only by its hash, with neither a preset nor a protocol (the CLI then needs the
-/// `eval_config` binding). With a preset or a protocol the job scores under it, and the
-/// hash is checked or noted (`checked_preset`).
+/// cannot score under: an evaluation config named only by its hash, with neither a preset
+/// nor a protocol (the CLI then needs the `eval_config` binding). With a preset or a protocol
+/// the job scores under it, and the hash is checked or noted (`checked_preset`).
 fn refuse_unsupported(block: &Block) -> Result<(), String> {
-    if !block.config.overrides.is_empty() {
-        return Err(
-            "The experiment overrides values of the model's config, which the app cannot \
-                    apply to its plan: it cannot check them against the checkpoint's own \
-                    config. Plan this experiment with coperceive experiment plan on the \
-                    cluster, or set config.overrides to [] to run the checkpoint's own config."
-                .to_string(),
-        );
-    }
     let eval = &block.eval;
     if eval.config_sha256.is_some() && eval.preset.is_none() && eval.protocol.is_none() {
         return Err(
@@ -620,8 +755,23 @@ fn check_checkpoint(block: &Block, takes_checkpoint: bool, bound: &str) -> Resul
 
 /// The model options besides the checkpoint and `ckpt_root` (which are plan fields): the
 /// other `option-<name>` bindings as `name=path` by name, then the options that name no
-/// path, in order. An option given twice is refused, as the CLI refuses it.
-fn extras(bound: &BTreeMap<String, String>, options: &[String]) -> Result<Vec<String>, String> {
+/// path, in order, then the experiment's `overrides` text when it has one, where the CLI
+/// puts it. An option given twice is refused, as the CLI refuses it, and so are overrides
+/// given beside the experiment.
+fn extras(
+    bound: &BTreeMap<String, String>,
+    options: &[String],
+    overrides: &str,
+) -> Result<Vec<String>, String> {
+    let by_hand = format!("{CONFIG_OVERRIDES}=");
+    if bound.contains_key(CONFIG_OVERRIDES) || options.iter().any(|o| o.starts_with(&by_hand)) {
+        return Err(
+            "The config_overrides option of an experiment's job comes from the experiment \
+             file's config.overrides, so that the experiment says what ran. Write the overrides \
+             there and leave out this option."
+                .to_string(),
+        );
+    }
     let mut extras: Vec<String> = bound
         .iter()
         .filter(|(name, _)| !matches!(name.as_str(), "checkpoint" | "ckpt_root"))
@@ -650,14 +800,18 @@ fn extras(bound: &BTreeMap<String, String>, options: &[String]) -> Result<Vec<St
         }
         extras.push(option.clone());
     }
+    if !overrides.is_empty() {
+        extras.push(format!("{by_hand}{overrides}"));
+    }
     Ok(extras)
 }
 
 /// One note for each fact of the experiment the app does not check when it plans the run.
 /// `coperceive experiment plan` checks the scenes, dataset, checkpoint and evaluation config
 /// facts against the bound files and notes the others. `config_checked`: the evaluation
-/// config's hash was held against the cluster's preset.
-fn unchecked_notes(block: &Block, config_checked: bool) -> Vec<String> {
+/// config's hash was held against the cluster's preset; `base_checked`: the model config's
+/// hash was held against the checkpoint's own.
+fn unchecked_notes(block: &Block, config_checked: bool, base_checked: bool) -> Vec<String> {
     let dataset = block
         .dataset
         .as_ref()
@@ -682,7 +836,10 @@ fn unchecked_notes(block: &Block, config_checked: bool) -> Vec<String> {
         ),
         ("checkpoint.sha256", block.checkpoint.sha256.is_some()),
         ("checkpoint.md5", block.checkpoint.md5.is_some()),
-        ("config.base_sha256", block.config.base_sha256.is_some()),
+        (
+            "config.base_sha256",
+            block.config.base_sha256.is_some() && !base_checked,
+        ),
         (
             "eval.config_sha256",
             block.eval.config_sha256.is_some() && !config_checked,
@@ -975,7 +1132,7 @@ mod tests {
     fn what_an_app_plan_cannot_honour_is_refused_with_what_to_do() {
         type Change = fn(&mut ExperimentInput);
         let cases: [(&str, Change); 12] = [
-            ("cannot apply", |g| {
+            ("does not say what", |g| {
                 g.experiment["config"]["overrides"] = json!([{"path": ["a"]}])
             }),
             ("eval.config_sha256", |g| {
@@ -1022,6 +1179,175 @@ mod tests {
             assert!(error.contains(expected), "{expected:?} not in {error:?}");
             assert!(error.ends_with('.'), "{error}");
         }
+    }
+
+    const OVERRIDES: &str = "[{\"path\":[\"post\",\"score\"],\"value\":1.0}]";
+
+    /// An experiment with one override, and the check of it that passed.
+    fn overridden() -> ExperimentInput {
+        let mut given = input(experiment());
+        given.experiment["config"]["overrides"] = json!([{"path": ["post", "score"], "value": 1}]);
+        given.config_overrides = Some(OVERRIDES.to_string());
+        check(&mut given, None);
+        given
+    }
+
+    fn check(given: &mut ExperimentInput, base: Option<&str>) {
+        let manifest = opencood().plugin_manifest.unwrap();
+        given.overrides_check = Some(crate::overrides_check::tests::passed(
+            given, &manifest, base,
+        ));
+    }
+
+    #[test]
+    fn overrides_reach_the_request_last_and_only_with_a_passed_check_of_this_run() {
+        let planned = plan(&overridden()).unwrap();
+        assert_eq!(
+            planned.request.values["extras"],
+            json!([
+                "trust_checkpoint_pickle=true",
+                format!("config_overrides={OVERRIDES}")
+            ])
+        );
+        assert_eq!(planned.overrides_check, overridden().overrides_check);
+        assert_eq!(plan(&input(experiment())).unwrap().overrides_check, None);
+
+        let changes: [fn(&mut ExperimentInput); 5] = [
+            |g| g.overrides_check = None,
+            |g| g.config_overrides = Some(OVERRIDES.replace("1.0", "1")),
+            |g| {
+                g.experiment["checkpoint"]["file_name"] = Value::Null;
+                g.bindings
+                    .insert("option-checkpoint".to_string(), "/data/b.zip".to_string());
+            },
+            |g| g.options.clear(),
+            |g| g.experiment["model"]["key"] = json!("fcooper-lidar-opv2v"),
+        ];
+        for (at, change) in changes.iter().enumerate() {
+            let mut changed = overridden();
+            change(&mut changed);
+            let error = plan(&changed).expect_err("stale");
+            assert!(
+                error.contains("Check the overrides on the cluster"),
+                "{at}: {error}"
+            );
+        }
+    }
+
+    /// The check arrives from the app's own state: a page that sends one has none.
+    #[test]
+    fn a_check_the_page_sends_is_ignored() {
+        let sent = json!({"config_overrides": OVERRIDES,
+                          "overrides_check": {"args": [], "answer": "{}", "base_sha256": null}});
+        let read: ExperimentInput = serde_json::from_value(sent).unwrap();
+        assert_eq!(read.config_overrides.as_deref(), Some(OVERRIDES));
+        assert_eq!(read.overrides_check, None);
+    }
+
+    #[test]
+    fn the_text_must_say_what_the_experiment_says_and_comes_from_nowhere_else() {
+        for text in [
+            "",
+            "[",
+            "[{\"path\":[\"post\",\"score\"],\"value\":1.1}]",
+            "[]",
+        ] {
+            let mut given = overridden();
+            given.config_overrides = Some(text.to_string());
+            assert!(
+                plan(&given).unwrap_err().contains("does not say what"),
+                "{text}"
+            );
+        }
+        let error = refusal(|g| g.options.push("config_overrides=[]".to_string()));
+        assert!(
+            error.contains("comes from the experiment file's config.overrides"),
+            "{error}"
+        );
+        let error = refusal(|g| {
+            let name = "option-config_overrides".to_string();
+            g.bindings.insert(name, "/data/x".to_string());
+        });
+        assert!(
+            error.contains("comes from the experiment file's config.overrides"),
+            "{error}"
+        );
+        // The page's numbers: another spelling of the same value.
+        for (text, page) in [
+            ("1e-05", "0.00001"),
+            ("1e+20", "100000000000000000000"),
+            ("-0.0", "0"),
+            ("9007199254740993", "9007199254740992"),
+        ] {
+            let rows: Vec<Value> = serde_json::from_str(&format!("[{page}]")).unwrap();
+            assert!(same_overrides(&format!("[{text}]"), &rows), "{text}");
+        }
+        assert!(!same_overrides("[1]", &[json!(true)]));
+        assert!(!same_overrides("[]", &[]), "no overrides is no text");
+        assert!(!same_overrides("[0.3]", &[json!(0.30001)]));
+    }
+
+    #[test]
+    fn a_model_without_the_option_takes_no_overrides() {
+        let mut without = opencood();
+        for model in without.builtin.as_mut().unwrap().models.values_mut() {
+            model.options.retain(|option| option != "config_overrides");
+        }
+        let error = experiment_plan_request("p", &without, &presets(), &overridden()).unwrap_err();
+        assert!(error.contains("takes no config overrides"), "{error}");
+        // A base_sha256 alone stays a note there, as the CLI notes it.
+        let mut named = input(experiment());
+        named.experiment["config"]["base_sha256"] = json!("ab".repeat(32));
+        let planned = experiment_plan_request("p", &without, &presets(), &named).unwrap();
+        assert!(planned
+            .notes
+            .iter()
+            .any(|note| note.starts_with("config.base_sha256 is not")));
+    }
+
+    #[test]
+    fn the_base_configs_sha256_is_held_against_the_check() {
+        let (ours, other) = ("ab".repeat(32), "cd".repeat(32));
+        let mut given = input(experiment());
+        given.experiment["config"]["base_sha256"] = json!(ours);
+        let error = plan(&given).unwrap_err();
+        assert!(
+            error.contains("Check the overrides on the cluster"),
+            "{error}"
+        );
+        check(&mut given, Some(&ours));
+        let planned = plan(&given).unwrap();
+        assert!(
+            !planned
+                .notes
+                .iter()
+                .any(|note| note.contains("base_sha256")),
+            "checked"
+        );
+        assert!(planned.overrides_check.is_some());
+        check(&mut given, Some(&other));
+        let error = plan(&given).unwrap_err();
+        assert!(
+            error.contains(&format!(
+                "has sha256 {other}, the experiment names config.base_sha256 {ours}"
+            )),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_capsules_recorded_overrides_text_is_the_runs() {
+        let mut given = overridden();
+        let block = given.experiment.take();
+        given.config_overrides = None;
+        given.capsule = Some(json!({"experiment": block, "job": {"options": [
+            {"name": "checkpoint", "value": {"binding": "option-checkpoint"}},
+            {"name": "config_overrides", "value": OVERRIDES}]}}));
+        let request = plan(&given).unwrap().request;
+        assert_eq!(
+            request.values["extras"][1],
+            json!(format!("config_overrides={OVERRIDES}"))
+        );
     }
 
     #[test]

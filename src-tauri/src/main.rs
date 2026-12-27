@@ -17,6 +17,7 @@ use coperceive_desktop::platform;
 use coperceive_desktop::controller::{self, ControllerConfig};
 use coperceive_desktop::detect::{self, DetectOptions, DetectionReport};
 use coperceive_desktop::experiment_plan;
+use coperceive_desktop::overrides_check;
 use coperceive_desktop::run_plan::{self, PipelineEntry, RunPlan, RunPlanRequest};
 use coperceive_desktop::job_submit::{
     self as job_submit, JobSubmitOutcome, SubmissionPreview, SubmitOptions,
@@ -77,6 +78,9 @@ pub struct AppState {
     /// The profiles with "Update on the cluster…" running; a second update of
     /// the same server is refused until it ends (`cluster_update_run`).
     pub cluster_updates: coperceive_desktop::cluster_update::RunningUpdates,
+    /// The last check of config overrides that passed on each server; see
+    /// `overrides_check_run`.
+    pub overrides_checks: coperceive_desktop::overrides_check::PassedChecks,
     /// The shared link (`coperceive://open?…`) the main window has not taken yet; see
     /// `receive_view_links`.
     pub view_link: coperceive_desktop::view_link::Pending,
@@ -108,6 +112,7 @@ impl Default for AppState {
             no_progress_profiles: Mutex::new(std::collections::HashSet::new()),
             cluster_versions: coperceive_desktop::cluster_datasets::VersionCache::default(),
             cluster_updates: coperceive_desktop::cluster_update::RunningUpdates::default(),
+            overrides_checks: coperceive_desktop::overrides_check::PassedChecks::default(),
             view_link: coperceive_desktop::view_link::Pending::default(),
         }
     }
@@ -3659,18 +3664,20 @@ async fn list_eval_presets(profile_id: String) -> Result<run_plan::EvalPresetCho
 /// fault spec text or as a capsule (the experiment builder, v0.2): the cluster's built-in
 /// plugin the experiment names and, when it names a preset, the cluster's evaluation
 /// presets, both read-only over SSH; nothing is planned, saved or submitted. Refused while
-/// the experiment builder setting is off, as it is by default.
+/// the experiment builder setting is off, as it is by default. Config overrides need the
+/// check `overrides_check_run` kept.
 #[tauri::command]
 async fn experiment_plan_request(
+    app_state: tauri::State<'_, Arc<AppState>>,
     profile_id: String,
-    input: experiment_plan::ExperimentInput,
+    mut input: experiment_plan::ExperimentInput,
 ) -> Result<experiment_plan::ExperimentPlan, String> {
-    if !state::load_state().experiment_builder {
-        return Err(experiment_plan::EXPERIMENT_BUILDER_OFF.to_string());
-    }
+    experiment_builder_on()?;
+    let app_state = app_state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let (experiment, _) = input.resolved()?;
         let entry = find_server_entry(&profile_id)?;
+        input.overrides_check = app_state.overrides_checks.of(&profile_id, &entry.profile);
         let runner = plan_runner(&entry)?;
         let plugin = experiment["model"]["plugin"]
             .as_str()
@@ -3694,6 +3701,51 @@ async fn experiment_plan_request(
     })
     .await
     .map_err(|error| format!("Could not map the experiment to a run plan: {error}"))?
+}
+
+fn experiment_builder_on() -> Result<(), String> {
+    if state::load_state().experiment_builder {
+        Ok(())
+    } else {
+        Err(experiment_plan::EXPERIMENT_BUILDER_OFF.to_string())
+    }
+}
+
+/// The command that checks an experiment's config overrides against its checkpoint's own
+/// config, as the confirmation dialog shows it. Runs nothing.
+#[tauri::command]
+async fn overrides_check_command(
+    profile_id: String,
+    input: experiment_plan::ExperimentInput,
+    manifest: String,
+) -> Result<String, String> {
+    experiment_builder_on()?;
+    let entry = find_server_entry(&profile_id)?;
+    overrides_check::check_command(&entry.profile, &input, &manifest)
+}
+
+/// Runs the confirmed check on the login node (read only) and keeps it when it passed, for
+/// `experiment_plan_request`.
+#[tauri::command]
+async fn overrides_check_run(
+    app_state: tauri::State<'_, Arc<AppState>>,
+    profile_id: String,
+    input: experiment_plan::ExperimentInput,
+    manifest: String,
+    command: String,
+) -> Result<overrides_check::Passed, String> {
+    experiment_builder_on()?;
+    let app_state = app_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        let passed =
+            overrides_check::run_check(&runner, &entry.profile, &input, &manifest, &command)?;
+        app_state.overrides_checks.keep(&profile_id, passed.clone());
+        Ok(passed)
+    })
+    .await
+    .map_err(|error| format!("Could not check the config overrides: {error}. Try again."))?
 }
 
 /// Reads a custom pipeline registration (`coperceive-pipeline.json` next to the
@@ -5492,6 +5544,8 @@ fn main() {
             list_pipeline_options,
             list_eval_presets,
             experiment_plan_request,
+            overrides_check_command,
+            overrides_check_run,
             read_custom_pipeline,
             dataset_detect,
             dataset_index,

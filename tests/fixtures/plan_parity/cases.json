@@ -836,6 +836,138 @@
       "extras": [
         "config_overrides=[{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` \u00e9\"},{\"path\":[\"postprocess\",\"target_args\",\"score_threshold\"],\"value\":0.3}]"
       ]
+    },
+    {
+      "name": "experiment_config_overrides",
+      "about": "The experiment_preset_own_request case with config overrides (config.overrides): text with a space, a single quote, $, backticks, a leading '-' and a non-ASCII letter, a list, a decimal, a number with an exponent and a whole decimal (1.0). config_overrides is the one canonical text of them, which the app's experiment builder writes (web/src/desktop/overridesText.ts) and the CLI writes from the experiment. Both run lines carry it as one --option after the other options, and nothing else in either script changes. Before that each side checks the overrides against the checkpoint's own config: `coperceive experiment plan` starts the plugin's check, the app runs `coperceive model overrides --json` on the cluster and maps the experiment only with the check passed; here both checks are answered by the tests. The values are synthetic.",
+      "root": "/data/v2xset",
+      "model": "cobevt-lidar-v2xset",
+      "plugin": "opencood",
+      "manifest": "plugins/opencood/coperceive_opencood_model/model.yaml",
+      "model_list": "model_list_no_raw.json",
+      "profile": {
+        "partition": "gpu-typea",
+        "discovered_gpu_types": [
+          "typea"
+        ],
+        "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+        "results_root": "/home/tester/results",
+        "modules": [
+          "python/3.9.18"
+        ],
+        "coperceive_command": [
+          "/opt/venv/bin/python",
+          "-m",
+          "coperceive"
+        ],
+        "kind": "modules"
+      },
+      "cli_logs": "/home/tester/logs",
+      "python": "/opt/venv/bin/python",
+      "pyvenv_cfg": "home = /opt/python/3.9.18/bin\ninclude-system-site-packages = false\nversion = 3.9.18\n",
+      "coperceive_root": "/opt/coperceive",
+      "samples": 298,
+      "raw_root": false,
+      "media_root": false,
+      "ckpt_root": false,
+      "checkpoint": "/data/v2xset/checkpoints/cobevt.zip",
+      "slurm": {
+        "gres": "gpu:typea:1",
+        "constraint": "feata|featb"
+      },
+      "extras": [
+        "trust_checkpoint_pickle=true"
+      ],
+      "experiment": {
+        "dataset": {
+          "id": null,
+          "version": null,
+          "manifest_sha256": null,
+          "adapter": null
+        },
+        "split": {
+          "name": "test",
+          "scene_count": 2,
+          "scene_ids": [
+            "val03",
+            "val07"
+          ],
+          "scene_ids_sha256": null,
+          "listing_sha256": null
+        },
+        "model": {
+          "plugin": "opencood",
+          "plugin_version": null,
+          "key": "cobevt-lidar-v2xset",
+          "manifest_sha256": null,
+          "code": null
+        },
+        "checkpoint": {
+          "file_name": "cobevt.zip",
+          "sha256": null,
+          "md5": null,
+          "size_bytes": null
+        },
+        "config": {
+          "base_sha256": null,
+          "overrides": [
+            {
+              "path": [
+                "model",
+                "args",
+                "voxel_size"
+              ],
+              "value": [
+                0.8,
+                0.8,
+                4
+              ]
+            },
+            {
+              "path": [
+                "name"
+              ],
+              "value": "-x it's $HOME `id` \u00e9"
+            },
+            {
+              "path": [
+                "postprocess",
+                "target_args",
+                "score_threshold"
+              ],
+              "value": 0.3
+            },
+            {
+              "path": [
+                "train_params",
+                "eps"
+              ],
+              "value": 1e-05
+            },
+            {
+              "path": [
+                "train_params",
+                "weight"
+              ],
+              "value": 1.0
+            }
+          ]
+        },
+        "eval": {
+          "preset": {
+            "id": "coperceive-default-v1",
+            "sha256": "fbba943623807aaf9649fbc96efe97eb1a871973fbfb5f66dcf85dbc8fb57dac"
+          },
+          "protocol": "default",
+          "config_sha256": "18da13b42a31572f82eb9597c8b99e6888d909d5805b70a563e654bd95886302"
+        },
+        "fault": null,
+        "seeds": {
+          "fault": null,
+          "model": null
+        }
+      },
+      "config_overrides": "[{\"path\":[\"model\",\"args\",\"voxel_size\"],\"value\":[0.8,0.8,4]},{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` \u00e9\"},{\"path\":[\"postprocess\",\"target_args\",\"score_threshold\"],\"value\":0.3},{\"path\":[\"train_params\",\"eps\"],\"value\":1e-05},{\"path\":[\"train_params\",\"weight\"],\"value\":1.0}]"
     }
   ],
   "refusals": [

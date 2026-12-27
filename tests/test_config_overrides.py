@@ -51,6 +51,13 @@ from tests.test_repro_capsule import capsule
 THRESHOLD = ["postprocess", "target_args", "score_threshold"]
 AWKWARD = "-x it's $HOME `id` é"
 SCRATCH = "/scratch/$USER/$SLURM_JOB_ID"
+# The cases the desktop app reads too (web/src/desktop/overridesText.test.ts): its form
+# writes the same text, and it shows the same diff.
+VECTORS: dict[str, Any] = json.loads(
+    (Path(__file__).parent / "fixtures" / "config_overrides" / "vectors.json").read_text(
+        encoding="utf-8"
+    )
+)
 
 
 def _text(*rows: tuple[list[str], object]) -> str:
@@ -98,6 +105,65 @@ def test_a_value_outside_the_format_is_refused_with_what_to_write(text: str, mes
     with pytest.raises(OverridesError) as refused:
         config_overrides.parse(text)
     assert message in str(refused.value)
+
+
+def _rows_text(case: dict[str, Any]) -> str:
+    """The rows of a shared case as one JSON list, each value as the case spells it."""
+    rows = [f'{{"path":{json.dumps(row["path"])},"value":{row["value"]}}}' for row in case["rows"]]
+    return f"[{','.join(rows)}]"
+
+
+@pytest.mark.parametrize("case", VECTORS["texts"], ids=lambda case: case["name"])
+def test_the_shared_cases_have_this_canonical_text(case: dict[str, Any]) -> None:
+    text = config_overrides.canonical(
+        [Override(tuple(row["path"]), row["value"]) for row in json.loads(_rows_text(case))]
+    )
+    assert text == case["text"]
+    assert config_overrides.canonical(config_overrides.parse(text)) == text
+
+
+@pytest.mark.parametrize("case", VECTORS["refused"], ids=lambda case: case["name"])
+def test_the_shared_refusals_are_refused_here_too(case: dict[str, Any]) -> None:
+    with pytest.raises(OverridesError) as refused:
+        config_overrides.parse(_rows_text(case))
+    assert case["cli"] in str(refused.value)
+
+
+@pytest.mark.parametrize("case", VECTORS["diff"], ids=lambda case: case["name"])
+def test_the_shared_diffs_have_these_lines_and_this_answer(case: dict[str, Any]) -> None:
+    answer = json.loads(case["answer"])
+    diff = config_overrides.Diff(
+        answer["config"],
+        answer["base_sha256"],
+        tuple(
+            config_overrides.DiffRow(tuple(row["path"]), row["base"], row["value"])
+            for row in answer["overrides"]
+        ),
+    )
+    assert config_overrides.diff_lines(diff) == case["lines"]
+    printed = json.dumps(config_overrides.diff_json(diff), indent=2, sort_keys=True)
+    assert printed == case["answer"]
+
+
+def test_a_whole_number_that_no_float_holds_is_text_here_and_refused_by_the_app() -> None:
+    """The one text the two sides treat differently (overridesText.test.ts has the app's
+    half): Python's whole numbers have no upper limit, the app takes what a float holds."""
+    beyond = 10**309
+    text = config_overrides.canonical([Override(("a",), beyond)])
+    assert text == f'[{{"path":["a"],"value":{beyond}}}]'
+    assert config_overrides.parse(text) == (Override(("a",), beyond),)
+
+
+def test_the_app_holds_a_name_and_a_text_to_the_formats_own_rules() -> None:
+    root = Path(__file__).resolve().parents[1]
+    app = (root / "web/src/desktop/overridesText.ts").read_text(encoding="utf-8")
+    schema = json.loads((root / "docs/spec/repro-card-v2.schema.json").read_text(encoding="utf-8"))
+    rules = schema["$defs"]
+    assert rules["value"]["pattern"] == rules["label"]["pattern"]
+    for name, rule in (("NAME_PATTERN", "name"), ("TEXT_PATTERN", "value")):
+        assert f"{name} = String.raw`{rules[rule]['pattern']}`;" in app, name
+    for name in ("MAX_OVERRIDES", "MAX_TEXT", "MAX_DEPTH"):
+        assert f"{name} = {getattr(config_overrides, name)};" in app, name
 
 
 def test_check_options_holds_the_option_to_the_format() -> None:

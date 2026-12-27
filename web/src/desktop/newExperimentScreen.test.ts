@@ -125,6 +125,11 @@ interface Call {
 const calls: Call[] = [];
 // While set, experiment_plan_request waits for it: a choice can change while the mapping runs.
 let holdMapping: Promise<void> | null = null;
+const CHECK_COMMAND = "coperceive model overrides --option 'config_overrides=[...]' --json";
+// While set, overrides_check_command waits for it: the dialog can be left before its answer.
+let holdCommand: Promise<void> | null = null;
+// What the cluster answers to the check; null refuses it.
+let overridesAnswer: string | null = null;
 
 (dom.window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
   invoke: async (command: string, args: Record<string, unknown> = {}) => {
@@ -169,7 +174,19 @@ let holdMapping: Promise<void> | null = null;
         };
       case "experiment_plan_request":
         if (holdMapping) await holdMapping;
-        return { request: { model: "cobevt-lidar-v2xset", scene_ids: ["s3", "s2"] }, gres: "gpu:typea:1", constraint: null, notes: [NOTE] };
+        return {
+          request: { model: "cobevt-lidar-v2xset", scene_ids: ["s3", "s2"] },
+          gres: "gpu:typea:1",
+          constraint: null,
+          notes: [NOTE],
+          overrides_check: overridesAnswer === null ? null : { answer: overridesAnswer, base_sha256: null },
+        };
+      case "overrides_check_command":
+        if (holdCommand) await holdCommand;
+        return CHECK_COMMAND;
+      case "overrides_check_run":
+        if (overridesAnswer === null) throw "The plugin refused the config overrides: post.score is not a key.";
+        return { answer: overridesAnswer, base_sha256: null };
       case "build_run_plan":
         return plan;
       case "save_run_plan":
@@ -456,6 +473,148 @@ test("a choice changed while the plan is being checked drops the result of the e
     assert.deepEqual(last.experiment.split.scene_ids, ["s3", "s2"]);
   } finally {
     holdMapping = null;
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+test("config overrides are checked from their own dialog before the plan, and any change makes the check stale", async () => {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  const row = (text: string) => field<HTMLInputElement>(`[aria-label="Override 1${text}"]`);
+  const check = () => button("Check overrides on the cluster…");
+  const checkedDiff = () => document.querySelector('[aria-label="Checked config overrides"]')?.textContent ?? null;
+  const inDialog = (label: string) => {
+    const found = Array.from(dialog()?.querySelectorAll("button") ?? []).find((item) => item.textContent === label);
+    assert.ok(found, label);
+    return found;
+  };
+  try {
+    calls.length = 0;
+    await until("the dataset chooser", () => document.querySelector('select[aria-label="Dataset"]') !== null);
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the scenes", () => document.querySelectorAll("fieldset input[type=checkbox]").length === 3);
+    await change(field('select[aria-label="Model"]'), "opencood/cobevt-lidar-v2xset");
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/cobevt.zip");
+
+    // A row is wrong until it is whole: its problem stands beside it and nothing is sent.
+    await click(button("Add override"));
+    const step = field('[aria-label="Step 6: Config overrides (optional)"]');
+    assert.match(step.textContent ?? "", /Key 1 of the path is empty/);
+    assert.equal(check().disabled, true);
+    await click(button("Check plan"));
+    assert.match(field('[role="alert"].is-danger').textContent ?? "", /Correct the config overrides first\. Override 1/);
+    await change(row(", key 1 of the path"), "post");
+    await click(button("Add key"));
+    await change(row(", key 2 of the path"), "score");
+    await change(row(", value"), "0,3");
+    assert.match(step.textContent ?? "", /Write a number with a point/);
+    // Only the field at fault is announced as invalid, and every field names the problem.
+    const announced = () =>
+      Array.from(step.querySelectorAll("input")).map((input) => input.getAttribute("aria-invalid"));
+    assert.deepEqual(announced(), ["false", "false", "true"]);
+    assert.equal(row(", key 1 of the path").getAttribute("aria-describedby"), "override-0-problem");
+    // A removed key takes its button along: the focus moves to the last key that stays.
+    await click(button("Add key"));
+    assert.deepEqual(announced(), ["false", "false", "true", "false"]);
+    const removeKey = '[aria-label="Remove key from the end of override 1"]';
+    await click(field(removeKey));
+    assert.equal(document.activeElement, row(", key 2 of the path"));
+    await click(field(removeKey));
+    assert.equal(document.querySelector(removeKey), null);
+    assert.equal(document.activeElement, row(", key 1 of the path"));
+    await click(button("Add key"));
+    await change(row(", key 2 of the path"), "score");
+    await change(row(", value"), "1.0");
+    assert.equal(check().disabled, false);
+    await click(button("Check plan"));
+    assert.match(field('[role="alert"].is-danger').textContent ?? "", /Check the config overrides on the cluster first/);
+    assert.deepEqual([called("experiment_plan_request"), called("overrides_check_run")], [[], []]);
+
+    // The exact command first, the focus on Cancel, which runs nothing.
+    await click(check());
+    await until("the command", () => dialog()?.querySelector("pre")?.textContent === CHECK_COMMAND);
+    assert.equal(document.activeElement?.textContent, "Cancel");
+    const [asked] = called("overrides_check_command");
+    const sent = asked.args.input as { config_overrides: string };
+    assert.equal(sent.config_overrides, '[{"path":["post","score"],"value":1.0}]');
+    assert.equal(asked.args.manifest, listing.plugins[0].manifest);
+    await click(inDialog("Cancel"));
+    assert.deepEqual(called("overrides_check_run"), []);
+
+    // A command that arrives after Cancel does not open the dialog again.
+    let release = () => {};
+    holdCommand = new Promise((resolve) => (release = resolve));
+    await click(check());
+    await until("the dialog without its command", () => dialog() !== null && !dialog()?.querySelector("pre"));
+    await click(inDialog("Cancel"));
+    await act(async () => {
+      release();
+      await holdCommand;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    holdCommand = null;
+    assert.equal(dialog(), null);
+
+    // A refusal keeps the dialog open with the cluster's reason.
+    await click(check());
+    await until("the command", () => dialog()?.querySelector("pre")?.textContent === CHECK_COMMAND);
+    await click(inDialog("Check overrides"));
+    await until("the refusal", () => (dialog()?.textContent ?? "").includes("score is not a key"));
+    await click(inDialog("Cancel"));
+    assert.equal(checkedDiff(), null);
+
+    overridesAnswer = JSON.stringify({
+      format: "coperceive-config-overrides",
+      format_version: 1,
+      config: "cobevt.zip: config.yaml",
+      base_sha256: null,
+      overrides: [{ path: ["post", "score"], base: 0.25, value: 0.5 }],
+    });
+    await click(check());
+    await until("the command", () => dialog()?.querySelector("pre")?.textContent === CHECK_COMMAND);
+    await click(inDialog("Check overrides"));
+    await until("the diff", () => checkedDiff() !== null);
+    assert.ok(document.querySelector('[role="status"] [aria-label="Checked config overrides"]'), "announced");
+    assert.match(checkedDiff() ?? "", /post\.score: 0\.25 -> 0\.5/);
+    assert.equal(called("overrides_check_run").at(-1)?.args.command, CHECK_COMMAND);
+    assert.deepEqual(called("overrides_check_run").at(-1)?.args.input, sent);
+
+    // Another checkpoint: the check no longer counts; the same one again: it does.
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/other.zip");
+    assert.equal(checkedDiff(), null);
+    assert.match(step.textContent ?? "", /Not checked yet for these choices/);
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/cobevt.zip");
+    assert.notEqual(checkedDiff(), null);
+
+    // The confirmation of the job states the diff the plan was let through with.
+    await click(button("Check plan"));
+    await until("the checked plan", () => document.querySelector('[aria-label="Plan"]') !== null);
+    await click(button("Save plan and show the job script"));
+    await until("the job script", () => document.querySelector('pre[aria-label="Experiment job script"]') !== null);
+    await click(button("Submit job…"));
+    const facts = dialog()?.textContent ?? "";
+    assert.ok(facts.includes("post.score: 0.25 -> 0.5"), facts);
+    assert.ok(facts.includes("a value that the config's own parser computes is refused then"), facts);
+    await click(inDialog("Cancel"));
+
+    // A changed row drops the plan, its script and the check; a removed one leaves none to check.
+    await change(row(", value"), "0.6");
+    assert.equal(document.querySelector('[aria-label="Plan"]'), null);
+    assert.equal(checkedDiff(), null);
+    await click(field('[aria-label="Remove override 1"]'));
+    assert.equal(document.querySelector('[aria-label="Override 1"]'), null);
+    assert.equal(document.activeElement?.textContent, "Add override");
+    assert.equal((step.textContent ?? "").includes("Not checked yet"), false);
+  } finally {
+    overridesAnswer = null;
+    holdCommand = null;
     await act(async () => {
       root.unmount();
     });

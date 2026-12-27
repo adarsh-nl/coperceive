@@ -2,7 +2,8 @@
 /**
  * "New experiment" (v0.2 experiment builder, behind Settings → General → "Experiment
  * builder (preview)"): choose a dataset the app has indexed, its prepared scenes, a model of
- * the cluster's model list, its checkpoint, an evaluation preset and optional faults.
+ * the cluster's model list, its checkpoint with optional config overrides, an evaluation
+ * preset and optional faults.
  *
  * The choices become an experiment (experimentBuilder.ts), which the desktop shell maps
  * onto the plan request New evaluation sends (`experiment_plan_request`, the mapping the
@@ -12,6 +13,7 @@
  * follows it and reads its results.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import ConfigOverrides from "./ConfigOverrides";
 import IdentifierInput from "./IdentifierInput";
 import JobWatch from "./JobWatch";
 import { Step } from "./NewEvaluation";
@@ -25,6 +27,8 @@ import {
   listEvalPresets,
   listPipelineOptions,
   listServerProfiles,
+  overridesCheckCommand,
+  overridesCheckRun,
   previewSubmission,
   saveRunPlan,
   submitRunPlan,
@@ -37,11 +41,15 @@ import {
   type ExperimentScenes,
   type ZooModelChoice,
 } from "./experimentChoices";
+import { diffLines, readOverrides, type OverrideRow } from "./overridesText";
 import {
   confirmationFacts,
   experimentInput,
   faultSummary,
   modelTakes,
+  needsOverridesCheck,
+  OVERRIDES_OPTION,
+  overridesCheckKey,
   readFaultText,
   TRUST_PICKLE_OPTION,
   type BuilderChoices,
@@ -94,6 +102,9 @@ export default function NewExperiment() {
   const [checkpoint, setCheckpoint] = useState("");
   const [trustPickle, setTrustPickle] = useState(false);
   const [pluginPython, setPluginPython] = useState("");
+  const [overrides, setOverrides] = useState<OverrideRow[]>([]);
+  // The last check of config overrides that passed, and what it was a check of.
+  const [passed, setPassed] = useState<{ key: string; lines: string[] } | null>(null);
   const [presetId, setPresetId] = useState("");
   const [withFaults, setWithFaults] = useState(false);
   const [faultText, setFaultText] = useState("");
@@ -152,8 +163,15 @@ export default function NewExperiment() {
           faultText: withFaults ? faultText : null,
           gres,
           constraint,
+          overrides,
         }
       : null;
+  const manifest = model?.pipeline.plugin_manifest ?? "";
+  const overridesKey = () => {
+    const input = choices ? experimentInput(choices) : null;
+    return input && !("error" in input) ? overridesCheckKey(profileId, manifest, input) : null;
+  };
+  const diff = passed !== null && passed.key === overridesKey() ? passed.lines : null;
 
   // Any change of a choice drops the checked plan, its script and an open confirmation; a
   // check or save still running for the earlier choices then shows nothing (generation).
@@ -261,6 +279,10 @@ export default function NewExperiment() {
       setError(input.error);
       return;
     }
+    if (needsOverridesCheck(choices) && diff === null) {
+      setError("Check the config overrides on the cluster first (Check overrides on the cluster…, in their step).");
+      return;
+    }
     changed();
     const mine = generation.current;
     const made = { profileId: profile.id, serverName: profile.profile.name, choices };
@@ -277,6 +299,20 @@ export default function NewExperiment() {
     } finally {
       setBusy(null);
     }
+  };
+
+  /** The choices as the input of the overrides check, or the reason they are not ready. */
+  const inputToCheck = () => {
+    const input = choices ? experimentInput(choices) : { error: "Choose the scenes and the model first." };
+    if ("error" in input) throw new Error(input.error);
+    return input;
+  };
+
+  const runOverridesCheck = async (command: string) => {
+    const input = inputToCheck();
+    const check = await overridesCheckRun(profileId, input, manifest, command);
+    changed();
+    setPassed({ key: overridesCheckKey(profileId, manifest, input), lines: diffLines(check.answer) });
   };
 
   const prepareSubmission = async () => {
@@ -336,7 +372,7 @@ export default function NewExperiment() {
   });
 
   // The dialog states the choices the plan was made from, never the ones on screen.
-  const facts = checked ? confirmationFacts(checked.choices, checked.mapped.notes) : [];
+  const facts = checked ? confirmationFacts(checked.choices, checked.mapped.notes, checked.mapped.overrides_check) : [];
   const datasetName = dataset ? `${dataset.adapter} · ${dataset.rawRoot}` : "";
   const sceneValue =
     scenes.state === "ready" ? `${sceneIds.length} of ${scenes.sceneIds.length} prepared scenes` : "";
@@ -357,6 +393,8 @@ export default function NewExperiment() {
                 <dd>{sceneValue || "—"}</dd>
                 <dt>Model</dt>
                 <dd>{model ? model.zoo.title : "—"}</dd>
+                <dt>Config overrides</dt>
+                <dd>{overrides.length > 0 ? `${overrides.length} (${diff ? "checked" : "not checked"})` : "None"}</dd>
                 <dt>Evaluation preset</dt>
                 <dd className={preset ? "c-mono" : undefined}>{preset ? preset.id : "None"}</dd>
                 <dt>Faults</dt>
@@ -576,6 +614,25 @@ export default function NewExperiment() {
 
               <Step
                 index={6}
+                title="Config overrides (optional)"
+                value={overrides.length > 0 ? `${overrides.length} given` : model ? "none" : ""}
+                done={Boolean(model) && (overrides.length === 0 || diff !== null)}
+                open={Boolean(model)}
+              >
+                <ConfigOverrides
+                  rows={overrides}
+                  read={readOverrides(overrides)}
+                  takesOverrides={modelTakes(model, OVERRIDES_OPTION)}
+                  serverName={profile?.profile.name ?? ""}
+                  onChange={choose(setOverrides)}
+                  diff={diff}
+                  askCommand={async () => overridesCheckCommand(profileId, inputToCheck(), manifest)}
+                  runCheck={runOverridesCheck}
+                />
+              </Step>
+
+              <Step
+                index={7}
                 title="Evaluation"
                 value={preset ? preset.id : model ? "no preset" : ""}
                 done={Boolean(model)}
@@ -606,7 +663,7 @@ export default function NewExperiment() {
               </Step>
 
               <Step
-                index={7}
+                index={8}
                 title="Faults"
                 value={withFaults ? "from a capsule's fault spec" : model ? "none" : ""}
                 done={Boolean(model) && (!withFaults || (fault !== null && !("error" in fault)))}
@@ -645,7 +702,7 @@ export default function NewExperiment() {
                 ) : null}
               </Step>
 
-              <Step index={8} title="Resources (optional)" value={gres || constraint ? `${gres} ${constraint}`.trim() : ""} done={Boolean(model)} open={Boolean(model)}>
+              <Step index={9} title="Resources (optional)" value={gres || constraint ? `${gres} ${constraint}`.trim() : ""} done={Boolean(model)} open={Boolean(model)}>
                 <label style={label} htmlFor="experiment-gres">
                   GPU request
                 </label>

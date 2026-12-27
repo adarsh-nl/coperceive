@@ -57,7 +57,8 @@ from coperceive.cli import build_parser, main
 from coperceive.evaluation.presets import get_preset
 from coperceive.evaluation.scoring import config_sha256
 from coperceive.model import Agent, AgentType
-from coperceive.models import registry, slurm
+from coperceive.models import experiment_commands, registry, slurm
+from coperceive.models.overrides import Diff, DiffRow, Override, canonical, parse
 from coperceive.models.spec import check_options, load_manifest, select_model
 from coperceive.robustness.spec import PerturbationSpec
 from coperceive.store import read_scene, write_scene
@@ -222,10 +223,17 @@ def _cli_script(case: dict[str, Any], tmp_path: Path, *, with_ckpt_root: bool = 
         profile["scratch_template"],
         *resources,
     ]
+    checked: contextlib.AbstractContextManager[object] = contextlib.nullcontext()
     if "experiment" in case:
         args = _experiment_args(case, tmp_path, args)
+        # The plugin's check of config overrides reads the checkpoint's own config, which
+        # the fixture's checkpoint does not have: it accepts them all over a base value of
+        # 0, as the app's fake cluster does (tests/test_config_overrides.py runs the check).
+        rows = parse(case.get("config_overrides", ""))
+        answer = Diff("config.yaml", None, tuple(DiffRow(row.path, 0, row.value) for row in rows))
+        checked = mock.patch.object(experiment_commands, "config_diff", return_value=answer)
     captured = io.StringIO()
-    with contextlib.redirect_stdout(captured), patched:
+    with contextlib.redirect_stdout(captured), patched, checked:
         main(args)
     text = captured.getvalue()
     return _logical(text[text.index("#!/bin/bash") :], tmp_path, _code_root(case))
@@ -916,7 +924,11 @@ def test_the_experiment_cases_hold_coperceives_own_fault_text_and_preset_hashes(
     CLI's own canonical text for the case's fault object, and the listed hashes are this
     coperceive's, so the app is held to real values and not to the fixture's own."""
     names = {case["name"] for case in _experiment_cases()}
-    assert names == {"experiment_preset_own_request", "experiment_fault_v2"}, names
+    assert names == {
+        "experiment_preset_own_request",
+        "experiment_fault_v2",
+        "experiment_config_overrides",
+    }, names
     for case in _experiment_cases():
         fault = case["experiment"]["fault"]
         if fault is None:
@@ -934,6 +946,31 @@ def test_the_experiment_cases_hold_coperceives_own_fault_text_and_preset_hashes(
             assert evaluation["preset"] is not None, case["name"]
             (listed,) = [p for p in CASES["eval_presets"] if p["id"] == evaluation["preset"]["id"]]
             assert evaluation["config_sha256"] == listed["config_sha256"], case["name"]
+
+
+def test_an_experiments_config_overrides_reach_both_jobs_as_one_unchanged_word(
+    tmp_path: Path,
+) -> None:
+    """``experiment_config_overrides``: the recorded text is coperceive's canonical text of
+    the experiment's ``config.overrides`` (the app's builder writes it, held to the same
+    bytes by ``tests/fixtures/config_overrides``), and both run lines carry it as the one
+    word after the last ``--option``."""
+    case = _case("experiment_config_overrides")
+    rows = [
+        Override(tuple(row["path"]), row["value"])
+        for row in case["experiment"]["config"]["overrides"]
+    ]
+    assert rows and canonical(rows) == case["config_overrides"]
+    sides = {"cli": _cli_script(case, tmp_path), "app": _app_script(case["name"])}
+    for side, text in sides.items():
+        words = shlex.split(_run_line(text))
+        options = [words[at + 1] for at, word in enumerate(words) if word == "--option"]
+        assert options[-1] == f"config_overrides={case['config_overrides']}", (side, options)
+        assert [option.partition("=")[0] for option in options] == [
+            "checkpoint",
+            "trust_checkpoint_pickle",
+            "config_overrides",
+        ], side
 
 
 def test_an_experiment_fault_spec_reaches_both_jobs_as_one_unchanged_word(
