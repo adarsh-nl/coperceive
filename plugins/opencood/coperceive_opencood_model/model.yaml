@@ -185,6 +185,16 @@ models:
           folder that `coperceive model build` made beside the clone (<code_dir>.build/src).
           The worker checks that folder like the clone (only you can change it) and takes
           from it only compiled modules the clone itself lacks. False means none.
+      transmit_bits:
+        type: int
+        default: 0
+        choices: [0, 32, 16, 8, 4, 2]
+        description: >-
+          measure the bytes of the features each agent but the ego transmits, per frame, and
+          write them beside the boxes (transmitted.json). 32 counts the float32 values and
+          changes no box; 16, 8, 4 or 2 quantises what is transmitted to that many bits a
+          value, so the boxes change; 0 (the default) does neither. A model whose
+          transmission point is not known, and early fusion, refuse any other value than 0.
       config_overrides:
         type: str
         default: ""
@@ -411,6 +421,11 @@ train:
       validation_metric: loss
       better: lower
       epoch_base: 0
+    # `model package`: an archive model run reads holds the run's config.yaml and one
+    # checkpoint. The checkpoints of the one cluster run were zip archives (torch's format).
+    package:
+      files: [config.yaml]
+      checkpoint_format: zip
 notes: >-
   OpenCOOD checkout commit, checkpoint archive contents, config names, and AP numbers are
   unverified from this repository; docs/models/opencood.md lists the read-only cluster checks

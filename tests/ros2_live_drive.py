@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from coperceive.ros2.config import BridgeConfig, parse_config
+from coperceive.ros2.detections import DETECTIONS
 from coperceive.ros2.live import Limits, LiveSession
 
 from tests.ros2_recording import (
@@ -17,6 +18,8 @@ from tests.ros2_recording import (
     ODOMETRY,
     POINT_CLOUD2,
     POSE_STAMPED,
+    Found,
+    detections_writer,
     image_writer,
     odometry,
     pose_stamped,
@@ -32,13 +35,14 @@ TYPES = {
     "/car2/pose": POSE_STAMPED,
     "/car2/points": POINT_CLOUD2,
     "/rsu1/points": POINT_CLOUD2,
+    "/car1/boxes": DETECTIONS,
 }
 FRAMES = {"topic": "/car1/points", "tolerance_ms": 40, "max_pose_gap_ms": 120}
 QUARTER = (0.0, 0.0, 0.5**0.5, 0.5**0.5)  # ROS order x, y, z, w
 Row = tuple[str, str, int, bytes]  # topic, type, receive time in ns, serialised message
 
 
-def config(frames: dict[str, Any] | None = None) -> BridgeConfig:
+def config(frames: dict[str, Any] | None = None, *, detector: bool = False) -> BridgeConfig:
     mount = {"translation": [0.5, 0.0, 1.8], "rotation_xyzw": [0, 0, 0, 1]}
     fixed = {"translation": [12.0, -4.0, 6.0], "rotation_xyzw": [0, 0, 0, 1]}
     data: dict[str, Any] = {
@@ -82,6 +86,16 @@ def config(frames: dict[str, Any] | None = None) -> BridgeConfig:
     }
     if frames is not None:
         data["time"] = {"frames": frames}
+    if detector:
+        data["agents"][0]["detections"] = [
+            {
+                "topic": "/car1/boxes",
+                "frame": "body",
+                "classes": {"car": "car"},
+                "source": "single",
+                "layout": "vision_msgs_4",
+            }
+        ]
     return parse_config(data)
 
 
@@ -112,6 +126,11 @@ def image(at_ms: int) -> Row:
     pixels = bytes((at_ms + value) % 256 for value in range(2 * 3 * 3))
     data = image_writer(*_stamp(at_ms), "camera", pixels, width=3, height=2, encoding="bgr8")
     return _row("/car1/image", at_ms, data.done())
+
+
+def boxes(at_ms: int) -> Row:
+    data = detections_writer(4, *_stamp(at_ms), "car1", [Found(), Found(center=(9.0, 1.0, 0.5))])
+    return _row("/car1/boxes", at_ms, data.done())
 
 
 def drive(steps: int = 6) -> list[Row]:

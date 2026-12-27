@@ -5,7 +5,8 @@ From the start to the stop, both asked for by the user, every message the sessio
 is kept in memory. The stop writes them with the code of ``ros2 convert``
 (:func:`coperceive.ros2.convert.scene_from_messages`, then
 :func:`~coperceive.ros2.convert.write_scene_folder`), so the scene is the one
-``ros2 convert`` would write for a recording of the same messages. An existing folder is
+``ros2 convert`` would write for a recording of the same messages, except that detected boxes
+are counted and not recorded, which the summary and the live card say. An existing folder is
 never written to, and a recording that could not be written is kept until the user saves it
 under another name or discards it.
 """
@@ -146,7 +147,7 @@ class Recorder:
         with self._lock:
             if self._now.state != "recording":
                 return
-            if item is not None and item.pose is None:
+            if item is not None and item.pose is None and item.boxes is None:
                 kind = "points" if item.sweep is not None else "images"
                 limit = MAX_SCENE_POINT_BYTES if kind == "points" else MAX_SCENE_IMAGE_BYTES
                 if self._bytes[kind] + data_bytes(item) > limit:
@@ -168,7 +169,8 @@ class Recorder:
             merge_counts(row, counted)
             if item is not None:
                 row.converted += 1
-                self._messages.append((name, item))
+                if item.boxes is None:  # they are not written, so they are not held either
+                    self._messages.append((name, item))
             total = sum(self._bytes.values())
             scene_id = self._now.scene_id
             self._now = RecordingState("recording", scene_id, len(self._messages), total)

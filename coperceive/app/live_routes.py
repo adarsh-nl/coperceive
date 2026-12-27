@@ -19,7 +19,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from coperceive.adapters.naming import display_names
-from coperceive.model import Agent
+from coperceive.model import Agent, BoxFrame
 from coperceive.ros2.live import LiveItem, LiveSession
 from coperceive.ros2.record import Recorder, RecordError, RecordingState
 from coperceive.ros2.timeline import LIVE_SCENE_ID, MAX_STEPS, LiveTimeline, NotOnTimeline
@@ -62,7 +62,7 @@ class LiveTopicState(BaseModel):
     """One configured topic: waiting for a publisher, subscribed, or refused (``problem``)."""
 
     topic: str
-    role: Literal["pose", "point cloud", "camera"]
+    role: Literal["pose", "point cloud", "camera", "detections"]
     agent_id: str
     sensor_id: str | None
     state: Literal["waiting", "subscribed", "refused"]
@@ -74,6 +74,11 @@ class LiveTopicState(BaseModel):
     notes: dict[str, int]
     frame_ids: list[str]
     evicted: int  # converted items that left the buffer
+    unmapped_classes: list[str]  # class ids of boxes left out, not in the configuration's classes
+    # For role detections: whether the configuration says that its boxes are ground truth. If
+    # not, they are a detector's output, and source is its name; both null for other roles.
+    ground_truth: bool | None
+    source: str | None
 
 
 class LiveBufferState(BaseModel):
@@ -84,6 +89,7 @@ class LiveBufferState(BaseModel):
     poses_per_topic: int
     sweeps_per_topic: int
     images_per_topic: int
+    detections_per_topic: int
     max_bytes: int
 
 
@@ -100,20 +106,49 @@ class LiveStatus(BaseModel):
 
 
 class LiveItemOut(BaseModel):
-    """One converted message. A sweep's points and an image's PNG are fetched by ``seq``."""
+    """One converted message. The points of a sweep, the PNG of an image and the boxes of a
+    detections message are fetched by ``seq``."""
 
     seq: int
     topic: str
     agent_id: str
     sensor_id: str | None
-    kind: Literal["pose", "points", "image"]
+    kind: Literal["pose", "points", "image", "boxes"]
     time_us: int
     receive_ns: int
     pose: LivePose | None  # world <- body, for kind pose
     points: int | None
+    boxes: int | None
     width: int | None
     height: int | None
     bytes: int
+
+
+class LiveBox(BaseModel):
+    """One box: centre and size in metres, a unit quaternion, in the frame ``LiveBoxes`` names."""
+
+    category: str
+    score: float
+    track_id: str | None  # as published
+    center: tuple[float, float, float]
+    size_lwh: tuple[float, float, float]
+    qw: float
+    qx: float
+    qy: float
+    qz: float
+
+
+class LiveBoxes(BaseModel):
+    """The boxes of one detections message. ``ground_truth`` is what the configuration says of
+    the topic; without it they are a detector's output, named by ``source``."""
+
+    seq: int
+    agent_id: str
+    time_us: int
+    frame: Literal["body", "world"]
+    ground_truth: bool
+    source: str | None
+    boxes: list[LiveBox]
 
 
 class LiveItems(BaseModel):
@@ -155,7 +190,7 @@ class LiveSteps(BaseModel):
     undrawn: int  # sweeps on no step
     unplaced: int  # items that left the buffer while their step waited for a topic
     waited_for: list[str]  # the topics the timeline waited for when those left
-    notes: list[str]  # topics that give nothing, each with the reason
+    notes: list[str]  # topics that give nothing or are not shown, each with the reason
     recording: LiveRecording
 
 
@@ -180,11 +215,12 @@ def _item(item: LiveItem) -> LiveItemOut:
         topic=item.topic,
         agent_id=item.agent_id,
         sensor_id=item.sensor_id,
-        kind=cast(Literal["pose", "points", "image"], item.kind),
+        kind=cast(Literal["pose", "points", "image", "boxes"], item.kind),
         time_us=data.time_us,
         receive_ns=item.receive_ns,
         pose=None if data.pose is None else _pose(data.pose),
         points=None if data.sweep is None else data.sweep[1],
+        boxes=None if data.boxes is None else len(data.boxes),
         width=None if data.picture is None else data.picture[1],
         height=None if data.picture is None else data.picture[2],
         bytes=item.size,
@@ -208,6 +244,8 @@ def _notes(session: LiveSession) -> list[str]:
         elif topic.read and not topic.converted:
             reason = max(topic.skipped, key=lambda key: topic.skipped[key], default="skipped")
             notes.append(f"{topic.name}: none of {topic.read} messages converted: {reason}.")
+        if topic.role == "detections" and topic.state != "refused":
+            notes.append(f"{topic.name}: its boxes are not drawn here and not recorded.")
     return notes
 
 
@@ -241,6 +279,7 @@ def _held(session: LiveSession, seq: int, kind: str) -> LiveItem:
         raise HTTPException(status_code=404, detail=f"There is no live item {seq} yet.")
     if item.kind != kind:
         what = {"pose": "a pose", "points": "a sweep", "image": "a camera image"}
+        what["boxes"] = "a detections message"
         detail = f"Live item {seq} is {what[item.kind]}, not {what[kind]}."
         raise HTTPException(status_code=404, detail=detail)
     return item
@@ -267,6 +306,7 @@ def add_live_routes(app: FastAPI) -> None:
         config = session.config
         buffer = session.buffer.state()
         limits = buffer.limits
+        states = session.topic_states()
         agents = [
             LiveAgent(
                 agent_id=agent.agent_id,
@@ -284,10 +324,11 @@ def add_live_routes(app: FastAPI) -> None:
             )
             for mount in session.sensors
         ]
+        entries = {state.name: config.detection_topic(state.name) for state in states}
         topics = [
             LiveTopicState(
                 topic=state.name,
-                role=cast(Literal["pose", "point cloud", "camera"], state.role),
+                role=cast(Literal["pose", "point cloud", "camera", "detections"], state.role),
                 agent_id=state.agent_id,
                 sensor_id=state.sensor_id,
                 state=cast(Literal["waiting", "subscribed", "refused"], state.state),
@@ -299,8 +340,11 @@ def add_live_routes(app: FastAPI) -> None:
                 notes=state.notes,
                 frame_ids=list(state.frame_ids),
                 evicted=state.evicted,
+                unmapped_classes=list(state.unmapped),
+                ground_truth=None if (entry := entries[state.name]) is None else entry.ground_truth,
+                source=None if entry is None else entry.source,
             )
-            for state in session.topic_states()
+            for state in states
         ]
         return LiveStatus(
             world_frame=config.world_frame,
@@ -319,6 +363,7 @@ def add_live_routes(app: FastAPI) -> None:
                 poses_per_topic=limits.poses_per_topic,
                 sweeps_per_topic=limits.sweeps_per_topic,
                 images_per_topic=limits.images_per_topic,
+                detections_per_topic=limits.detections_per_topic,
                 max_bytes=limits.max_bytes,
             ),
         )
@@ -359,6 +404,36 @@ def add_live_routes(app: FastAPI) -> None:
         picture = _held(_session(app), seq, "image").data.picture
         png = b"" if picture is None else picture[0]
         return Response(content=png, media_type="image/png")
+
+    @app.get("/api/live/items/{seq}/boxes")
+    def live_boxes(seq: int) -> LiveBoxes:
+        """The boxes of a detections message as ``ros2 convert`` would write them, except that
+        a ground truth box keeps the id it was published with."""
+        session = _session(app)
+        item = _held(session, seq, "boxes")
+        entry = session.config.detection_topic(item.topic)
+        return LiveBoxes(
+            seq=seq,
+            agent_id=item.agent_id,
+            time_us=item.data.time_us,
+            frame="world" if entry is not None and entry.frame is BoxFrame.WORLD else "body",
+            ground_truth=entry is not None and entry.ground_truth,
+            source=None if entry is None else entry.source,
+            boxes=[
+                LiveBox(
+                    category=box.category,
+                    score=box.score,
+                    track_id=box.track_id,
+                    center=box.center,
+                    size_lwh=box.size_lwh,
+                    qw=box.rotation.qw,
+                    qx=box.rotation.qx,
+                    qy=box.rotation.qy,
+                    qz=box.rotation.qz,
+                )
+                for box in item.data.boxes or ()
+            ],
+        )
 
     @app.get("/api/live/scene")
     def live_scene() -> dict[str, object]:

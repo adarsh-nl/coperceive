@@ -32,8 +32,8 @@ def add_parser(sub: Any) -> None:
     commands = ros2.add_subparsers(dest="ros2_command", required=True)
     convert = commands.add_parser(
         "convert",
-        help="Write one scene from the poses, point clouds and camera images of a rosbag2 "
-        "SQLite recording.",
+        help="Write one scene from the poses, point clouds, camera images and detected boxes of "
+        "a rosbag2 SQLite recording.",
     )
     convert.add_argument(
         "bag",
@@ -43,7 +43,7 @@ def add_parser(sub: Any) -> None:
     convert.add_argument(
         "--config",
         required=True,
-        help="Topic configuration (YAML): which topic is which agent's pose or point cloud. "
+        help="Topic configuration (YAML): which topic is which agent's pose, sensor or boxes. "
         "See docs/guides/ros2-recordings.md.",
     )
     convert.add_argument(
@@ -65,6 +65,15 @@ def add_parser(sub: Any) -> None:
         metavar="SECONDS",
         help="Read only messages received less than this many seconds after the recording's "
         "first message. Default: to the last message.",
+    )
+    convert.add_argument(
+        "--run",
+        default=None,
+        metavar="RUN_ID",
+        help="The predictions run that gets the boxes of detections topics, in the folder "
+        "predictions beside the scene (default ros2-detections). A detector's boxes are never "
+        "written as ground truth; a topic marked ground_truth: true in the configuration "
+        "becomes the scene's annotations instead.",
     )
     convert.set_defaults(func=convert_command)
     live = commands.add_parser(
@@ -116,14 +125,15 @@ def convert_command(args: argparse.Namespace) -> None:
     from coperceive.ros2.bag import BagError
     from coperceive.ros2.config import ConfigError, load_config
     from coperceive.ros2.convert import ConvertError, Window, convert, format_report
+    from coperceive.ros2.detections import DetectionError
 
     try:
         window = None
         if args.start is not None or args.end is not None:
             window = Window(args.start or Decimal(0), args.end)
         config = load_config(Path(args.config))
-        report = convert(Path(args.bag), config, Path(args.out), window)
-    except (BagError, ConfigError, ConvertError, OSError) as exc:
+        report = convert(Path(args.bag), config, Path(args.out), window, args.run)
+    except (BagError, ConfigError, ConvertError, DetectionError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(1) from None
     print(format_report(report))

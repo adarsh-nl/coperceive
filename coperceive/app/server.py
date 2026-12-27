@@ -513,6 +513,11 @@ class PaperExportRequest(BaseModel):
     allow_datasets: list[str] = Field(default_factory=list)
     frames: list[PaperFrameIn] = Field(default_factory=list)
     agent_colors: str = "type"
+    # A second run to draw beside ``run_id`` in the qualitative frames, and the output
+    # (agent and source) of those figures; without one, the output the viewer opens on.
+    against: str | None = None
+    agent_id: str | None = None
+    source: str | None = None
 
 
 class ViewSequenceRequest(BaseModel):
@@ -1581,6 +1586,9 @@ def create_app(
                     repro_card_paths=tuple(cards),
                     bookmarks_path=bookmarks_path,
                     frames=frames,
+                    against=body.against,
+                    output_agent=body.agent_id,
+                    output_source=body.source,
                 ),
             )
         except PaperExportError as exc:

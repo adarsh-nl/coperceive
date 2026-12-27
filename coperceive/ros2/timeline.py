@@ -150,6 +150,9 @@ class LiveTimeline:
         """The buffer lets ``items`` go next and still holds them: make the steps that are
         final first, so that nothing is lost because no reader asked in time. What still
         waits for a topic then is counted."""
+        items = [item for item in items if item.data.boxes is None]  # no step shows boxes
+        if not items:
+            return
         with self._lock:
             until = self._until
             if until is not None and all(
@@ -170,6 +173,8 @@ class LiveTimeline:
         for item in self._session.buffer.page(self._seen, sys.maxsize).items:
             name, time_us = item.topic, item.data.time_us
             self._seen = item.seq
+            if item.data.boxes is not None:
+                continue  # no step shows boxes, so their times neither make nor delay one
             if self._started is None:
                 self._started = item.receive_ns
             self._newest[name] = max(self._newest.get(name, time_us), time_us)
@@ -203,6 +208,7 @@ class LiveTimeline:
             topic.name
             for topic in self._session.topic_states()
             if topic.state == "subscribed"
+            and topic.role != "detections"
             and not ended
             and now - self._received.get(topic.name, started) <= WAIT_NS
         ]

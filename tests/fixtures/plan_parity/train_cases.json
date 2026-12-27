@@ -1,0 +1,67 @@
+{
+  "about": "Plan parity cases of a training planned from an experiment (part a4b of the training item). For each case the command line's renderer, `coperceive experiment train`, must write the job script that `coperceive model train --slurm` writes for the same request, byte for byte (tests/test_experiment_train.py). The desktop app's renderer and its side of these cases come with the app's training screen (part a4c). Each of the `refusals` is an experiment that both sides refuse with exactly its `refused` text: the command line's `experiment plan` and `submit` (tests/test_experiment_train.py) and the app's evaluation planner (src-tauri/src/experiment_plan.rs). Paths are logical: the test puts each under a temporary folder and creates the files and folders it names. The plugin is the tests' fake trainer; every value is invented.",
+  "cases": [
+    {
+      "name": "plain",
+      "about": "A new training for two epochs with the plugin's own resources.",
+      "train": {"epochs": 2, "seed": null, "resume": false},
+      "overrides": [],
+      "options": [],
+      "slurm": {"slurm_time": "02:00:00"},
+      "stage_data": false,
+      "paths": {
+        "config": "/configs/train.cfg",
+        "train_root": "/data/train",
+        "validate_root": "/data/validate",
+        "out": "/runs"
+      }
+    },
+    {
+      "name": "overrides_seed_staged_own_resources",
+      "about": "A seed, two overrides in the experiment's order (a number and a switch), a plugin option, staged data folders, a time limit of one day and the run's own GPU request and node features.",
+      "train": {"epochs": 3, "seed": 7, "resume": false},
+      "overrides": [
+        {"path": ["schedule", "rate"], "value": 0.5},
+        {"path": ["schedule", "warm_up"], "value": true}
+      ],
+      "options": ["mode=x y"],
+      "slurm": {
+        "slurm_time": "1-00:00:00",
+        "slurm_gres": "gpu:typea:1",
+        "slurm_constraint": "feata|featb"
+      },
+      "stage_data": true,
+      "paths": {
+        "config": "/configs/train.cfg",
+        "train_root": "/data/train",
+        "validate_root": "/data/validate",
+        "out": "/runs"
+      }
+    },
+    {
+      "name": "resume_awkward_paths",
+      "about": "A training that continues from a checkpoint of an earlier run, with paths that hold spaces, both quotes, a dollar sign, backticks, a segment that starts with '-' and a non-ASCII letter.",
+      "train": {"epochs": 4, "seed": null, "resume": true},
+      "overrides": [{"path": ["schedule", "steps"], "value": 12}],
+      "options": [],
+      "slurm": {"slurm_time": "00:30:00"},
+      "stage_data": false,
+      "checkpoint": {"file_name": "ckpt-2.bin", "size_bytes": 20},
+      "paths": {
+        "config": "/te st 'q' \"d\" $HOME `id` é/train.cfg",
+        "train_root": "/-data é/train",
+        "validate_root": "/-data é/validate",
+        "out": "/runs $x `id`",
+        "resume_from": "/old run/ckpt-2.bin"
+      }
+    }
+  ],
+  "refusals": [
+    {
+      "name": "evaluation_plan_of_a_training",
+      "about": "An experiment with a train block, eval all null and no override: a training, which only experiment train plans. An evaluation plan of it is refused, never run as a model run job.",
+      "train": {"epochs": 2, "seed": null, "resume": false},
+      "refused": "The experiment trains a model (it has a train block), and an evaluation plan cannot run a training. Plan it with 'coperceive experiment train'."
+    }
+  ]
+}

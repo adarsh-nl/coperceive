@@ -115,6 +115,7 @@ nav:
       - Repair methods: spec/repair-plugin.md
       - Model plugin: spec/model-plugin.md
       - Feature capture: spec/feature-capture.md
+      - Transmitted features: spec/transmitted-features.md
       - Training curve file: spec/training-curve.md
       - JSON schemas: reference/schemas.md
       - CLI: reference/cli.md

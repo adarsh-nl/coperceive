@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # pyright: reportUnknownMemberType=false
-"""Vector paper figures: precision-recall, breakdown bars, degradation curves.
+"""Vector paper figures: precision-recall, breakdown bars, two-run bars, degradation curves.
 
 Every figure uses :mod:`coperceive.plot_style`. PDF and SVG are written with a
 fixed timestamp so two exports of the same numbers are the same bytes.
@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from coperceive.comparison_figure import RunBars, draw_bars, plain, run_handles
 from coperceive.plot_style import rc_params, series_color
 
 if TYPE_CHECKING:
@@ -117,6 +118,26 @@ def write_grouped_bars(
     if series:
         axes.legend(frameon=False, fontsize=8)
     figure.tight_layout()
+    return _save(figure, stem)
+
+
+def write_comparison_bars(bars: RunBars, stem: Path) -> tuple[Path, Path]:
+    """Two runs on one scene: each run's AP per distance bin and per occlusion bin."""
+    figure = _figure()
+    figure.set_size_inches(9.0, 3.6)
+    ink, paper = "#222222", "#ffffff"
+    left, right = figure.subplots(1, 2)
+    for axes, chart in zip((left, right), bars.charts, strict=True):
+        axes.grid(True, axis="y", linewidth=0.4, color="#cccccc")
+        axes.set_axisbelow(True)
+        draw_bars(axes, chart, bars.ap_label, ink=ink, paper=paper)
+    title = plain(f"{bars.scene_id}, output {bars.agent_id}/{bars.source}")
+    figure.suptitle(title, fontsize=10)
+    figure.tight_layout(rect=(0.0, 0.1, 1.0, 1.0))
+    # One name per line, so a long run id is never cut.
+    names = [plain(f"{side}: {name}") for side, name in zip("AB", bars.run_ids, strict=True)]
+    handles = list(run_handles(ink, paper))
+    figure.legend(handles, names, loc="upper center", bbox_to_anchor=(0.5, 0.11), frameon=False)
     return _save(figure, stem)
 
 
