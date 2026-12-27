@@ -11,7 +11,9 @@
  * local library location is not here: it has its own move flow in the Library
  * and is never reset by a button.
  */
+import { DEFAULT_ANNOTATION_EDITING } from "../viewer/annotationEditSetting";
 import { DEFAULT_CAMERA_STRIP } from "../viewer/cameraStripSetting";
+import { DEFAULT_FAULT_STUDIO } from "../viewer/faultStudioSetting";
 import { DEFAULT_STREAMING_SETTINGS } from "../viewer/streamingSettings";
 import { DEFAULT_THEME_CHOICE } from "../viewer/themeSetting";
 import { DEFAULT_VIEWER_DEFAULTS } from "../viewer/viewerDefaults";
@@ -34,6 +36,8 @@ export const SETTINGS_DEFAULTS = {
     viewer_point_size: DEFAULT_VIEWER_DEFAULTS.pointSize,
     default_viewpoint: DEFAULT_VIEWER_DEFAULTS.defaultViewpoint,
     theme_choice: DEFAULT_THEME_CHOICE,
+    annotation_editing: DEFAULT_ANNOTATION_EDITING,
+    fault_studio: DEFAULT_FAULT_STUDIO,
   },
   datasets: {
     dataset_grouping: "none",

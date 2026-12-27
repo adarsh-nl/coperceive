@@ -36,11 +36,12 @@ cell opens its run and that run's failure groups. Verified with a real grid of a
 
 | Part | What it adds | Needs |
 | --- | --- | --- |
-| a5a (this part) | This note. For the grid that exists (the robustness sweep): one job array from the command line with a task map, the limits printed first, `--submit`, the array recorded in `sweep.json`, and `robustness status` per cell. | nothing |
-| a5b | Grid axes over experiments: model or fusion method, agent count, the per-agent fault fields. A cell is an experiment; the task map carries what differs per cell. | the experiment commands (A3), the fault axes (A6) |
-| a5c | The app's job side: its renderer of the array's command with a parity case against the command line, and the confirmation dialog with the limits. Each task's state is shown on the server by `coperceive robustness status`, whose command the page gives. | a5a, the confirm dialog (A3) |
-| a5c2 | The app's results side: per-task status read by the app's job watcher (held to the command line's reader by one vector file), the results matrix of the cells by their fault values, whose cells open their run in the viewer (whose Failures section lists the run's failure groups), and submitted sweeps kept on the computer so a sweep can be opened again after a restart. Moved out of a5c to keep a5c under the size limit. | a5c, failure groups (B2) |
+| a5a (done, below) | This note. For the grid that exists (the robustness sweep): one job array from the command line with a task map, the limits printed first, `--submit`, the array recorded in `sweep.json`, and `robustness status` per cell. | nothing |
+| a5b (done, below) | `coperceive experiment grid` and `grid-status`: a grid file names a base experiment and axes over the model (a fusion method is a model), the fault seed and fields (`max_agents` is the agent count) and per-agent fault fields. A cell is an experiment; one job array, whose task map (version 2 when the models of a model axis take a checkpoint file, otherwise version 1) carries each cell's run id, model, fault spec and checkpoint file; per-cell staging of the checkpoint; refusal of cells that need another header or other staged files; the grid's record; status per cell. Communication range is refused as an axis. | the experiment commands (A3d), the version 2 fault spec (A6a) |
+| a5c (done, above) | The app's job side: its renderer of the array's command with a parity case against the command line, and the confirmation dialog with the limits. Each task's state is shown on the server by `coperceive robustness status`, whose command the page gives. | a5a, the confirm dialog (A3) |
+| a5c2 (this part) | The app's results side: per-task status read by the app's job watcher (held to the command line's reader by one vector file), the results matrix of the cells by their fault values, whose cells open their run in the viewer (whose Failures section lists the run's failure groups once the cell is scored), and submitted sweeps kept on the computer so a sweep can be opened again after a restart. Moved out of a5c to keep a5c under the size limit. | a5c, failure groups (B2) |
 | a5d | The real 2 × 2 verification write-up, and what it changes in the docs. | a5a for the sweep grid, a5b for a grid over models |
+| a5e | A capsule (job spec and run record) per array task, and `experiment fetch` for the cells of a grid. | a5b |
 
 **The app side is parts a5c and a5c2.** a5a changes no app code: the app cannot emit or submit an
 array before a5c, and no app/CLI parity case exists for it until then. The command line
@@ -74,11 +75,77 @@ command built again is the confirmed text.
 sweep stays on the page while the app is open, with its job id and the command that shows each
 task's state on the server (`robustness status` of the profile's coperceive command, for the
 sweep's `--out` and run id); a form edit starts a new sweep. The app reads no task state in
-a5c. Part a5c2 adds per-task status in the job watcher (the questions `robustness status` asks,
-`sacct -X -P` then `squeue -r` with the queue winning, mapped by the one Slurm mapping, every
-line's job name and user checked, held to the Python reader by one vector file), the results
-matrix (first varied field as rows, the second as columns), **Open run** on a completed cell
-(the viewer, with its Failures section) and submitted sweeps kept on the computer.
+a5c; part a5c2 (below) adds it.
+
+## a5c2 in detail
+
+**Per-task status, from the command line's data.** **Refresh task states** calls
+`watch_array_tasks` (`src-tauri/src/job_watch.rs`) over the app's read-only SSH runner: the
+questions `robustness status` asks, `sacct -j <id> -n -X -P -o JobID,State` then `squeue -h -r
+-j <id> -o '%i|%T'`, with the job name and user added after the state so every line's owner is
+checked (the array's own job name, the profile's user; any other is refused). The queue wins
+for a task both list; a grouped accounting line (`<id>_[1-3%1]`) gives its state to each task
+it names that has no line of its own; a task neither lists is unknown, with no word. The app's
+`parse_array_task_states` and the Python one (`coperceive/hpc/scheduler.py`) are held to one
+vector file, `tests/fixtures/slurm_array_task_states.json`, which both test suites read, and
+words are mapped by the one Slurm mapping both already share. A Python test reads the app's
+two command strings from `job_watch.rs` and checks that each is the command line's argv,
+joined, with only the job name and user added to the output fields and the error stream
+dropped, so a flag changed on one side alone fails. The page says a state in the words
+`robustness status` prints (`pending`, ..., then `(the scheduler says <word>)` or `(the
+scheduler lists no such task)`), and after each refresh it says that command's count line
+(`pending 1, running 2`, in its order) in a live region; both are held to that command's
+source by web tests. A failed question is a program that gave no answer on both sides: an
+ended array is an "Invalid job id specified" to `squeue`, with a nonzero exit, so both readers
+list `squeue` as unanswered and keep the accounting's states. The page says only the note
+`robustness status` prints after its count line, which is for a silent `sacct` alone; it adds
+none for the queue, which fails for every finished sweep. The vector file's `answers` (each
+program's output, error stream and exit status, with the states, the unanswered programs and
+the printed notes) hold the command line's `SlurmAdapter.array_task_states` with its own runner,
+the app's `watch_array_tasks` and the page's notes to the same cases. Nothing is inferred from files or from other tasks, and nothing runs
+without the click.
+
+**The results matrix, from the task map.** The cells are the task map coperceive wrote,
+read by a5c's strict reader. Each cell's values are read from its one `--perturb=` argument
+(`field=value` pairs, coperceive's canonical text); the first field that varies, in
+coperceive's order with the seed last, gives the rows, the second the columns, and every
+other varied value and the seed are written in the cell. A fault text in any other form (the
+JSON of per-agent faults) is not laid out: the page says so, and the task table lists every
+task with its own **Open run** (the same rule: a completed task only). No value is computed or
+rounded by the app.
+
+**Open run.** A completed cell's button calls `open_sweep_cell`: `sweep_array::cell_paths`
+refuses any name that is not `<sweep run id>-<10 hex>` of that sweep, then checks the sweep's
+`--out`, scenes and raw folder as the viewer's stream checks a path; the run is copied by the
+same bounded copy as **Open predictions** (`run_predictions::copy_run`, whose name rule now
+also accepts a sweep cell's run id) into the app's own predictions folder for that dataset, and
+the viewer opens on it. Its Failures section asks the local server for the run's failure
+groups, which are `coperceive eval failures --from-scores` on the copied files. The copy
+therefore brings every file that grouping reads: besides `run.json` and each scene's boxes,
+scores and match table, each scene's `outcomes.json` (the objects' distances; without it every
+distance is unknown and the groups differ from the command's on the cluster) and the run's
+`perturbation.json` (its fault, when `run.json` records none). This applies to every Open
+predictions copy, not only a sweep's cell. An array task
+runs the model only (its run is not scored: no `metrics.json`), and a cell is scored by the
+sweep command run once more without the Slurm flags. So the copy also reports whether a copied
+scene has `metrics.json` (`run_predictions::copy_run_scored`), and the page says either that
+the failure groups are in the Failures section or that the run is not scored yet, with what
+to run and that **Open run** copies it again afterwards. Nothing is written on the cluster,
+and nothing outside the app's own run folders.
+
+**Submitted sweeps on this computer.** After a submission (or a write that found the sweep
+already submitted), the page keeps the request and the plan it showed in the app window's
+storage (`coperceive-sweep-arrays`): at most 20, newest first, one per profile and run id; a
+damaged entry is left out; when the storage is full the oldest go first, and the page says when
+even the new one could not be kept. **Show** puts a kept sweep back on the page; its states are
+always asked again, never stored.
+
+**Options.** (a) Read the states by running `robustness status` on the server and parsing its
+lines: one more reader of a printed format, and the app could not check each line's owner. (b)
+The scheduler's lines, read by one rule in both languages, held by shared vectors. Chosen: (b),
+the way the app's job watcher already reads a whole job. For the matrix: (a) parse the
+definition the app wrote; (b) read the task map's `--perturb=` text. Chosen: (b), what each
+task actually runs, with one producer.
 
 **Plan parity.** `tests/fixtures/plan_parity/sweep_array_cases.json`: a 2 x 2 grid; a hostile
 case (space, quotes, `$`, backtick, leading `-`, non-ASCII, own GPU request, two seeds); a
@@ -211,6 +278,81 @@ neither lists, is `unknown` with the scheduler's word beside it. Nothing is infe
 files or from other tasks. (`sweep status` was not possible as a name: `sweep` takes the
 definition as its first word.)
 
+## a5b in detail
+
+Brought up to date on 2026-12-25 against `release/v0.2.0` at `6be9d11`, which has the
+experiment commands (A3d) and the version 2 fault spec (A6a, A6b).
+
+- **The grid file** (`coperceive-experiment-grid` version 1, `docs/spec/experiment-grid.md`):
+  `experiment` (an experiment file beside the grid file, or the block itself) and `axes`, a
+  list of `{name, values}` with `agent` for a per-agent field and `sensor` for
+  `sensor_dropout`. Names: `model`, `seed`, the seven fault fields of a sweep, and
+  `pose_offset_x|y|z|yaw`, `time_offset_ms`, `sensor_dropout` per agent. Each value is checked
+  by the fault spec's own rules when the file is read.
+- **Cells.** The product of the axes, the first axis outermost, the values in the file's
+  order. A cell is the base experiment with its values: a model value replaces `model.key`
+  (another model gets the file name and size of its own checkpoint, no hashes, no
+  `model.code` and no `config.base_sha256`; the base's config overrides stay); a fault value
+  goes into the fault spec, whose seed is `seeds.fault`. A cell's run id is the grid's run id
+  and the 12 hex digits of its experiment id.
+- **Planning.** Each cell is planned exactly as `experiment plan` plans it (the `model run`
+  argv, `run_arguments`, `prepare_run`, `check_bound`, the check of the config overrides,
+  once per model, and the single job's `plan_sbatch`),
+  so every refusal of one run holds for each cell; nothing is written until every cell and
+  the array are planned. `plan_slurm` was split into `plan_job` (no files) and the write.
+- **One array.** The cells must share the header and the staged files (partition, GPU
+  request, node features, CPUs, memory, modules, interpreter module, scene and raw file
+  lists) and take a checkpoint through the same option; otherwise the grid is refused with
+  the two cells and what differs, and the user splits it. This is the risk below, honoured.
+  The transient artefacts of every task's model are left out of the copy home (the
+  script's rsync filter names them all: model keys and artefact names are manifest names,
+  not cell values), so a task copies home what its model's own job would.
+- **What differs per cell is data.** With a model axis the run line has no `--model`; each
+  task's arguments are `--model=<key>` and `--perturb=<canonical text>`, and, when the
+  models take a checkpoint file, that file is one more line of the task map
+  (`coperceive-array-tasks 2`; models without one keep version 1). The shell reads it with
+  `read -r`, checks it is an absolute path that does not end in `/`, stages it with
+  `rsync -a "$CELL_CHECKPOINT" ...`, and the run reads it through
+  `--option "checkpoint=$SCRATCH/checkpoints/checkpoint/$CELL_CHECKPOINT_NAME"`. Without a
+  model axis the map and the script are version 1, as a sweep's. A model with dependencies
+  cannot be on a model axis (its dependency runs and copy lines are its own).
+- **Records.** The array's record and status are a5a's (`<run-id>.array.json`,
+  `robustness.array`). The grid's record `<out>/<run-id>.grid.json`
+  (`coperceive-experiment-grid-record` version 1) holds the base experiment, the axes, and per
+  cell its values, run id, model (key, the manifest's `zoo.fusion` and `zoo.method`) and
+  experiment, plus `slurm_array` (the record's fields), rewritten with the job id after a
+  submission. No path but the array's files, relative to `--out`.
+- **Submission** as `experiment submit`: `--submit` asks on a terminal (`--yes` elsewhere),
+  refuses a second submission and any cell whose run folder exists, then uses a5a's marker
+  protocol. **Status**: `grid-status` prints a5a's status lines with each cell's values.
+
+### a5b decisions
+
+- **Boundary with a6c.** a5b varies per-agent fault fields only through the experiment's
+  fault spec (the grid's own axes). The robustness sweep's axes for the per-agent fields,
+  the `sweep.json` schema for them, `eval failures` and per-agent time offsets, and the
+  capsule's fault field stay a6c's.
+- **Agent count is `max_agents`.** It is the fault spec's existing field (the ego included,
+  scene order kept); a second name for it would be two spellings of one value.
+- **Fusion method is the model axis.** In the zoo a fusion method is a model entry; a
+  `fusion` axis is refused with that advice, and the record names each cell's fusion.
+- **Communication range is refused, not faked.** The OpenCOOD plugin takes the range from the
+  OpenCOOD installation it runs (its datasets module's constant) and declares no option; an
+  experiment records no plugin options either, so a cell could not record a range. Options
+  were a recorded axis that a plugin must declare (needs a manifest key and an experiment
+  field, a format change in two schemas) or the refusal. Chosen: the refusal with the
+  reason; reversible.
+- **Checkpoints per model by `--checkpoint MODEL=PATH`.** An experiment holds no paths; one
+  `--bind option-checkpoint` cannot be every model's file, so with a model axis it is refused.
+  In every grid, `--checkpoint` and `--bind option-<option>` for the same model are refused
+  together: one of the two values would be dropped.
+- **Task map version 2 only when needed.** Options were a second per-task file, a staging
+  line in shell code per cell, or one more line per task in the map. Chosen: the map, read
+  with `read -r` like every other value; version 1 stays byte-identical for sweeps.
+- **No job spec per task** (as a5a): a5e adds capsules for array tasks.
+- **The app's arrays (a5c, a5c2) are robustness sweeps**: the app does not write or submit a
+  grid; the command line is the reference renderer.
+
 ## Decisions
 
 - **One renderer.** The array is a form of the existing script: one planner, one set of
@@ -231,9 +373,13 @@ definition as its first word.)
   `SLURM_JOB_ID` (the scratch and results folders depend on it), the `%A_%a` log names, and
   both status output forms, including the accounting's one line for several waiting tasks
   (`<id>_[2-3%1]`). They follow Slurm's documentation; tests use stand-ins.
-- **All cells share one header.** Today's cells differ only in perturbation. Cells over
-  models (a5b) need per-cell staging and resources; the planner refuses an array whose
-  cells stage different files.
+- **All cells share one header.** A sweep's cells differ only in perturbation. Cells over
+  models (a5b) stage their own checkpoint (task map version 2); every other header value and
+  staged file must be the same, and a grid that needs more is refused (a grid over models
+  with different GPU needs is split by the user). Zoo entries of one plugin share their
+  resources today, so they can share an array.
+- **A task's checkpoint path is read at task start** (as the rest of the map): a file moved
+  after the array was submitted stops that task at its `rsync`, with the error in its log.
 - **A task map is read at task start.** The script stops on a missing or damaged file, not
   on a well-formed different one: a hand edit is the user's own.
 - **A job killed at `--time` loses its run**, as a per-cell job does: the run is copied
@@ -250,3 +396,15 @@ Checked: the scheduler's record of each array, `status` while a task waits and a
 each row's `sweep.json` with its `slurm_array` block, the four run folders, then the 2 × 2
 sweep scored without the Slurm flags (no block: no one array names all four cells).
 **Unverified** until it has run.
+
+The grid over models (a5b): a 2 × 2 grid of two registered zoo models and two agent counts
+(`max_agents` 2 and 3) on the two prepared smoke scenes. For the same reason as above it
+runs as two 2-cell grids under their own run ids, the model axis with `max_agents` 2 and
+then with 3, each one 2-task array with one GPU per task; the second is submitted only after
+the first has left the queue. Each row still has a model axis, so it uses the version 2 task
+map with two checkpoints. One 4-task array of a grid over models runs on stand-in
+schedulers only. Each row is submitted by `--submit`, then `grid-status` runs while it runs
+and at the end, and each cell's run folder is read (model key, checkpoint md5, fault spec,
+`metrics.json`). The two rows' grid records together name the four cells. It ran on
+2026-12-25 and 2026-12-26 (the a5b pull request has the results); `grid-status` was read only
+after each row had ended, so its view of waiting and running tasks is still **unverified**.

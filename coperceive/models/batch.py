@@ -283,11 +283,14 @@ def provenance_json(
     loaded_model: str | None = None,
     repair: Mapping[str, object] | None = None,
     feature_capture: Mapping[str, object] | None = None,
+    code_commit: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Every key of spec §Provenance (``plugin_python`` only when it was given;
     ``eval_noise``, ``trained_with_noise`` and ``loaded_model`` only when the child
     reported them, ``trained_with_noise`` possibly as null; ``repair`` only with --repair;
-    ``feature_capture`` only for a run with stored features or one that asked for them)."""
+    ``feature_capture`` only for a run with stored features or one that asked for them;
+    ``code_commit`` only when the child's ``hello`` carried it, possibly as null:
+    ``code_commit`` is ``{"code_commit": ...}`` then, else empty or ``None``)."""
     body: dict[str, object] = {
         "checkpoint": checkpoint.as_json() if checkpoint is not None else None,
         "plugin": manifest.name,
@@ -332,7 +335,24 @@ def provenance_json(
         body["plugin_python"] = str(plugin_python)
     if feature_capture is not None:
         body["feature_capture"] = dict(feature_capture)
+    if code_commit:
+        body["code_commit"] = code_commit.get("code_commit")
     return body
+
+
+def _restored_code_commit(
+    provenance: Mapping[str, object] | None, effective: Mapping[str, object]
+) -> dict[str, object]:
+    """``code_commit`` from the stored run for a run that starts no child, only when that run
+    had the same effective options (the code folder is one of them); never invented."""
+    if provenance is None or "code_commit" not in provenance:
+        return {}
+    if provenance.get("options") != dict(effective):
+        return {}
+    commit = provenance["code_commit"]
+    if commit is not None and not isinstance(commit, str):
+        return {}
+    return {"code_commit": commit}
 
 
 def _cache_options(
@@ -672,6 +692,10 @@ def run_batch(
         checkpoint, environment = _verified_environment(stored)
         noise = _restored_noise(stored, checkpoint, options.perturbation)
     git_commit: str | None = None
+    # hello.code_commit as reported, present only when reported; restored like ``noise``.
+    code: dict[str, object] = {}
+    if cache is not None and options.cache:
+        code = _restored_code_commit(stored, effective)
     next_frame_id = 1
     device = "cuda:0" if env.get("CUDA_VISIBLE_DEVICES") else "cpu"
 
@@ -705,6 +729,7 @@ def run_batch(
             loaded_model=cast("str | None", noise.get("loaded_model")),
             repair=None if repair is None else repair.record(),
             feature_capture=features.provenance() if features is not None else None,
+            code_commit=code,
         )
         return run_meta_for(
             manifest, spec, run_id=run_id, created_utc=created_utc, provenance=provenance
@@ -774,6 +799,11 @@ def run_batch(
                 )
                 environment = child.hello.environment
                 git_commit = child.hello.git_commit
+                code = (
+                    {"code_commit": child.hello.code_commit}
+                    if child.hello.code_commit_reported
+                    else {}
+                )
                 restored_md5 = checkpoint.md5 if checkpoint is not None else None
                 checkpoint = _check_hello_checkpoint(
                     child, checkpoint, expected=declared_checkpoint

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFrameCache, isAbortError } from "./cache.ts";
+import { createFrameCache, framePath, isAbortError } from "./cache.ts";
 import type { FrameDocument } from "./types.ts";
 import { PoseLog, chaseTarget } from "./viewGoals.ts";
 
@@ -304,4 +304,107 @@ test("a prefetched frame's poses reach the chase pose log through onFrame", asyn
     assert.equal(target.kind, "held");
     assert.equal(target.kind === "held" && target.heldTimeUs, 100);
   });
+});
+
+test("an open patch's frames replace the scene's own; a new revision asks again, points stay", async () => {
+  await withFetch(async (fetch) => {
+    const cache = createFrameCache();
+    const own = cache.loadFrame("scene 1", 100, "token");
+    respondFrame(fetch[0], "scene 1", 100);
+    await own;
+    const points = cache.loadPoints("scene 1", 100, "vehicle", "lidar_top", "token");
+    respondPoints(fetch[1], 64);
+    await points;
+    assert.equal(fetch[0]?.url, `${BASE}api/scenes/scene%201/frame?time_us=100`);
+
+    cache.setFrameSource({ sceneId: "scene 1", patchId: "review-1", revision: "0" });
+    assert.equal(cache.stats.frame_bytes, 0, "the scene's own frames are forgotten");
+    assert.equal(cache.stats.point_bytes, 64, "the sweeps are the same with or without the patch");
+    const patched = cache.loadFrame("scene 1", 100, "token");
+    assert.equal(fetch[2]?.url, `${BASE}api/scenes/scene%201/patches/review-1/frame?time_us=100`);
+    respondFrame(fetch[2], "scene 1", 100);
+    await patched;
+    await cache.loadPoints("scene 1", 100, "vehicle", "lidar_top", "token");
+    assert.equal(fetch.length, 3, "a cached patched frame and the cached sweep ask nothing");
+    await cache.loadFrame("scene 1", 100, "token");
+    assert.equal(fetch.length, 3);
+
+    // The same source again changes nothing; an append (a new revision) asks again.
+    cache.setFrameSource({ sceneId: "scene 1", patchId: "review-1", revision: "0" });
+    await cache.loadFrame("scene 1", 100, "token");
+    assert.equal(fetch.length, 3);
+    cache.setFrameSource({ sceneId: "scene 1", patchId: "review-1", revision: "1" });
+    assert.equal(cache.stats.frame_bytes, 0, "the frames of the old revision are forgotten");
+    const next = cache.loadFrame("scene 1", 100, "token");
+    respondFrame(fetch[3], "scene 1", 100);
+    await next;
+    assert.equal(fetch[3]?.url, `${BASE}api/scenes/scene%201/patches/review-1/frame?time_us=100`);
+
+    // Another scene is never read through the patch; closing the patch goes back to the scene's frames.
+    const other = cache.loadFrame("scene-2", 100, "token");
+    assert.equal(fetch[4]?.url, `${BASE}api/scenes/scene-2/frame?time_us=100`);
+    respondFrame(fetch[4], "scene-2", 100);
+    await other;
+    cache.setFrameSource(null);
+    const back = cache.loadFrame("scene 1", 100, "token");
+    assert.equal(fetch[5]?.url, `${BASE}api/scenes/scene%201/frame?time_us=100`);
+    respondFrame(fetch[5], "scene 1", 100);
+    await back;
+  });
+});
+
+test("a frame in flight when the source changes is asked again of the new source, never failed", async () => {
+  await withFetch(async (fetch) => {
+    const cache = createFrameCache();
+    // An answer whose body reads at once, so the steps below need no timer but settle().
+    const answer = (entry: Pending | undefined, timeUs: number) => {
+      assert.ok(entry, "a frame request was made");
+      entry.respond({ ok: true, status: 200, json: async () => frameDocument("scene 1", timeUs) } as unknown as Response);
+    };
+    const patched = (revision: string) => ({ sceneId: "scene 1", patchId: "review-1", revision });
+    const url = (timeUs: number) => `${BASE}api/scenes/scene%201/patches/review-1/frame?time_us=${timeUs}`;
+
+    // A sample the telemetry series (or the pose loader) is reading when the patch is opened.
+    const scan = cache.loadFrame("scene 1", 200, "token");
+    const prefetch = cache.loadFrame("scene 1", 200, "token", { needed: false });
+    assert.equal(fetch.length, 1);
+    cache.setFrameSource(patched("0"));
+    await settle();
+    assert.equal(fetch[0]?.signal?.aborted, true, "the old source's request is let go");
+    assert.equal(fetch[1]?.url, url(200));
+    assert.equal(fetch.length, 2, "one new request serves both callers");
+    answer(fetch[1], 200);
+    assert.equal((await scan).time_us, 200);
+    assert.equal((await prefetch).time_us, 200);
+
+    // An answer that arrived but was not read yet when an entry was appended is asked again.
+    const late = cache.loadFrame("scene 1", 300, "token");
+    answer(fetch[2], 300);
+    cache.setFrameSource(patched("1"));
+    await settle();
+    assert.equal(fetch[3]?.url, url(300));
+    answer(fetch[3], 300);
+    assert.equal((await late).time_us, 300);
+    assert.equal(cache.stats.cancelled, 0, "a source change cancels no caller");
+    await cache.loadFrame("scene 1", 300, "token");
+    assert.equal(fetch.length, 4, "the answer of the source in effect is kept");
+    const again = cache.loadFrame("scene 1", 200, "token");
+    assert.equal(fetch[4]?.url, url(200), "the answer of the old revision is not");
+    answer(fetch[4], 200);
+    await again;
+
+    // A scene change still ends a request in flight.
+    const gone = cache.loadFrame("scene 1", 400, "token");
+    cache.clear();
+    await assert.rejects(gone, (error: unknown) => isAbortError(error));
+  });
+});
+
+test("the frame path quotes the scene and the patch id", () => {
+  assert.equal(framePath("a/b", 5, null), "/api/scenes/a%2Fb/frame?time_us=5");
+  assert.equal(
+    framePath("a/b", 5, { sceneId: "a/b", patchId: "p 1", revision: "3" }),
+    "/api/scenes/a%2Fb/patches/p%201/frame?time_us=5",
+  );
+  assert.equal(framePath("c", 5, { sceneId: "a/b", patchId: "p", revision: "3" }), "/api/scenes/c/frame?time_us=5");
 });

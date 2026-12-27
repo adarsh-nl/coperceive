@@ -316,6 +316,51 @@ Other options: `score_threshold` (float, negative means the checkpoint config's 
 `ego_agent` (agent id to attribute the fused rows to; empty uses the first vehicle, see
 [How the input is built](#how-the-input-is-built)), and the weights/archive options below.
 
+### Config overrides
+
+`--option config_overrides=<JSON>` changes values of the checkpoint's own `config.yaml` for one
+run: a JSON list of `{"path": [key, ...], "value": value}` in one canonical form (sorted keys,
+no spaces, sorted by path). Write the overrides in an experiment file's `config.overrides`
+([Run an experiment on a cluster](../guides/experiments.md#config-overrides)) and coperceive
+writes the option for you. The plugin checks them against the config as the archive holds it:
+
+- each key of the path must exist and the last must hold a value, not a section;
+- the value must be of the config value's kind (a whole number stays whole, a decimal takes
+  any number, a boolean a boolean, text text, a flat list a list of the same length); a
+  `null`, a numpy array (a value the parser computes) or a list of lists cannot be overridden;
+- every `core_method` (the model, dataset, pre- and post-processor, loss and optimiser
+  classes) and `yaml_parser` name code and are refused; `root_dir` and `validate_dir` are
+  set by the plugin itself and `wild_setting` is only recorded, never applied, so they are
+  refused too;
+- `postprocess.target_args.score_threshold` and the option `score_threshold` set the same
+  value: give one of the two;
+- an override changes only the place its path names, so a value the file shares with other
+  places through a YAML anchor (PyYAML's `dump` writes one wherever the config it writes
+  held the same list or section twice, for example one range list used by two sections) is
+  refused unless every one of those places is overridden too; the message names them.
+
+The values are set on the config before its `yaml_parser` runs, so the grid size and the
+anchor counts the parser computes from the range and the voxel size follow an override of
+those. A value the parser itself computes would be set back by it: that is refused when the
+model is loaded, naming the value (the check before a job reads the config only and runs no
+parser, so it cannot see this; its diff says so in its last line). Overrides need the safe
+config reader: a checkpoint whose config only OpenCOOD's own `load_yaml` reads, or whose
+`yaml_parser` is not the bare name of a `load_<name>_params` function, is refused when config
+overrides are given, even with `trust_checkpoint_pickle=true`; run it without config
+overrides. Each applied override is one `config override <path>: <base> -> <value>` line of
+`plugin.log`, and the `loaded:` line counts them (`config_overrides=<n>`).
+
+The option is for evaluation runs only. `coperceive model train opencood` refuses it, because
+the training entry does not read it: change a training value with `--override
+SECTION.KEY=VALUE` (see [Train](#train)) or in your config file.
+
+`coperceive model overrides opencood --model <key> --option checkpoint=<archive>
+--option config_overrides=<JSON>` runs the same check before a job (`experiment plan` and
+`experiment submit` run it too): the worker reads the config member from the zip, without
+extracting the archive, reading the weights or importing OpenCOOD, and prints each base value
+beside its override with the sha256 of the config file. Run it where the plugin's environment
+is (`--plugin-python` names another interpreter).
+
 ### Weights loading and archive limits
 
 - **Weights are strict by default.** The state dict must match the model's tensors exactly;
@@ -331,9 +376,12 @@ Other options: `score_threshold` (float, negative means the checkpoint config's 
 - **The config is read as data.** The worker parses `config.yaml` itself
   (`opencood_config.py`): a YAML safe loader with OpenCOOD's own float resolver (`1e-3` is a
   float, as `load_yaml` makes it) that also reads exactly the tags a training run's
-  `yaml.dump` writes: `!!python/tuple`, and numpy scalars, dtypes and arrays
+  `yaml.dump` writes: `!!python/tuple`, numpy scalars, dtypes and arrays
   (`numpy.core.multiarray` from numpy 1.x, `numpy._core.multiarray` from 2.x), rebuilt from
-  their numeric bytes without importing or calling anything the tag names. The config's
+  their numeric bytes without importing or calling anything the tag names, and
+  `!!python/object/apply:collections.OrderedDict` (a config built from `OrderedDict`s),
+  rebuilt as an `OrderedDict` of its key and value pairs in the file's order, from either
+  form that tag takes (a list of pairs, or a mapping with `dictitems`). The config's
   `yaml_parser` is applied only when it is a bare `load_<name>_params` name, looked up in the
   installed `opencood.hypes_yaml.yaml_utils`, never `eval`'d. Any other `!!python/...` tag, or
   a `yaml_parser` that is an expression, is refused with an error naming
@@ -572,7 +620,13 @@ OpenCOOD, or a codebase with OpenCOOD's layout under another package name), add
 `--option code_dir=<the clone folder it printed>` and `--option code_package=<package>`. The
 plugin checks the clone again just before the import and imports the package from that
 folder only; [Bring your own model](../guides/own-model.md#run-a-model-from-the-clone) says
-what is checked and what the run needs.
+what is checked and what the run needs. Without `--plugin-python`, such a run takes the
+interpreter that `coperceive model clone --python` recorded beside the clone. The worker's
+`hello` reports the commit of the clone it checked, and `run.json` records it as
+`provenance.code_commit` (`null` when the package is the environment's own). A codebase
+whose commit holds a compiled extension only as source (v2x-vit's post-processor imports
+one) needs `coperceive model build` and `--option code_build=true`:
+[Build compiled extensions beside the clone](../guides/own-model.md#build-compiled-extensions-beside-the-clone).
 
 `--slurm` without `--submit` prints the sbatch and writes it under `<out>/.slurm/`, along
 with the `.scenes.txt` files-from list; the checkpoint is staged into scratch before the run
@@ -714,7 +768,8 @@ coperceive model train opencood --model fcooper-lidar-opv2v \
 - **`--model`** labels the run with a registered model key. The model that is trained is
   the one your config names; the plugin does not compare the two. Of the model's options,
   training reads only `trust_checkpoint_pickle`, and refuses `code_dir` and `code_package`
-  with a value when the training starts: they choose the code of `model run` only, and
+  with a value, and `code_build=true`, when the training starts: they choose the code of
+  `model run` only, and
   training always starts the environment's own `opencood`. The others (`checkpoint`,
   `device` and so on) are accepted and ignored.
 - **Overrides** may change numbers and booleans under `train_params`, `optimizer` and
@@ -948,7 +1003,9 @@ Checked by this repository's tests:
   config (`yaml.dump` after `load_point_pillar_params`, numpy 1.x and 2.x tag spellings) and a
   hand-written hypes file load by default with the values upstream's loader gives; numpy
   scalars/dtypes/arrays (big-endian, Fortran-order, empty, 0-d), tuples and aliases come back
-  with upstream's types; every other `!!python/` tag and malformed numpy payload is refused;
+  with upstream's types; an invented config with `OrderedDict`s (both tag forms) comes back
+  as `OrderedDict`s in the file's order; every other `!!python/` tag and malformed numpy or
+  `OrderedDict` payload is refused;
   `yaml_parser` is looked up, never evaluated; the trusted path uses upstream's loader and
   logs it; and the torch gate (2.5.1, 1.13, 2.6.0 pre-releases and unknown versions refused
   before `torch.load` unless trusted; 2.6.0, `+cu` builds and newer keep `weights_only=True`).

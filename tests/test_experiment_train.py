@@ -22,7 +22,12 @@ import pytest
 from coperceive.cli import main
 from coperceive.models.experiment_train import model_train_argv, override_text
 from coperceive.models.spec import load_manifest, manifest_sha256
-from coperceive.repro.capsule import capsule_problems, experiment_id, training_problems
+from coperceive.repro.capsule import (
+    capsule_problems,
+    card_id,
+    experiment_id,
+    training_problems,
+)
 from coperceive.repro.experiment import Experiment, Override, RunRecord
 from coperceive.repro.schema import validate_card, validate_experiment, validate_run
 
@@ -253,6 +258,18 @@ def test_an_override_a_training_cannot_take_is_refused(
     assert not (paths["out"] / ".slurm").exists()
 
 
+def test_the_option_of_an_evaluations_overrides_is_refused_with_where_to_write_them(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``config_overrides`` changes a checkpoint's config for a model run; a training takes
+    its overrides from the experiment file, and this command has no ``--override`` to name."""
+    path, paths = _plain(tmp_path)
+    given = '--option=config_overrides=[{"path":["schedule","rate"],"value":0.5}]'
+    error = _refused(_train_argv(path, paths, "--slurm-time=01:00:00", given), capsys)
+    assert "into the experiment file's config.overrides" in error and "--override" not in error
+    assert not (paths["out"] / ".slurm").exists()
+
+
 # -- refusals before anything is written -------------------------------------------------------
 
 
@@ -408,9 +425,9 @@ def test_submit_never_trains_into_a_run_folder_that_exists(
 # -- status and fetch of a training ---------------------------------------------------------
 
 
-def _trained(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> dict[str, Path]:
+def _trained(tmp_path: Path, capsys: pytest.CaptureFixture[str], **changes: Any) -> dict[str, Path]:
     """A submitted training whose job 'ran': the fake trainer trained here into the run folder."""
-    path, paths = _plain(tmp_path)
+    path, paths = _plain(tmp_path, **changes)
     main(_train_argv(path, paths, "--slurm-time=01:00:00", "--submit", "--yes"))
     capsys.readouterr()
     main(
@@ -467,6 +484,44 @@ def test_status_and_fetch_write_the_record_of_a_training(
     experiment = json.loads((target / "experiment.json").read_text(encoding="utf-8"))
     assert Experiment.from_json(experiment).train is not None
     assert training_problems(experiment, document) == []
+
+
+def test_the_overrides_of_a_training_need_no_option_in_a_capsule(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A training carries its config overrides as ``--override`` values, in the experiment's
+    order, and its capsule has no job block, so the rule that a job carries the experiment's
+    overrides as the option config_overrides says nothing about it. A model run whose job
+    lacks the option is still refused."""
+    overrides = [
+        {"path": ["schedule", "steps"], "value": 12},
+        {"path": ["schedule", "rate"], "value": 0.5},
+    ]
+    paths = _trained(tmp_path, capsys, overrides=overrides)
+    script = (paths["out"] / ".slurm" / "r1.train.sbatch").read_text(encoding="utf-8")
+    assert 0 < script.index("schedule.steps=12") < script.index("schedule.rate=0.5")
+    assert "config_overrides" not in script
+    monkeypatch.setenv("FAKE_SACCT", "COMPLETED\n")
+    main(["experiment", "status", "r1", f"--out={paths['out']}"])
+    assert "is completed (Slurm: COMPLETED)" in capsys.readouterr().out
+    main(["experiment", "fetch", "r1", f"--out={paths['out']}", f"--to={tmp_path / 'home'}"])
+    home = tmp_path / "home" / "r1"
+    experiment = json.loads((home / "experiment.json").read_text(encoding="utf-8"))
+    assert experiment["config"]["overrides"] == overrides
+    card = capsule()
+    card["experiment"] = experiment
+    card["run"] = json.loads((home / "run-record.json").read_text(encoding="utf-8"))
+    card["checkpoint"] = experiment["checkpoint"]
+    card["split"]["scene_ids"] = None
+    card.update(job=None, metrics=None, results={"summary": None}, perturbation=None)
+    card["id"] = card_id(card)
+    assert validate_card(card) == [] and capsule_problems(card) == []
+    evaluation = capsule()
+    options = evaluation["job"]["options"]
+    evaluation["job"]["options"] = [row for row in options if row["name"] != "config_overrides"]
+    evaluation["id"] = card_id(evaluation)
+    (problem,) = capsule_problems(evaluation)
+    assert "job.options has no config_overrides option" in problem
 
 
 def test_a_stopped_training_with_checkpoints_is_partial(

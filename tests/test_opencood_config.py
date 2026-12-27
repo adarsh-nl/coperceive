@@ -22,6 +22,7 @@ import json
 import math
 import sys
 import types
+from collections import OrderedDict
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, cast
@@ -333,6 +334,74 @@ def test_other_python_tags_are_refused_without_running(tmp_path: Path, snippet: 
         config_module.load_checkpoint_config(str(path), types.SimpleNamespace())
     assert not marker.exists()
     assert "line 2" in str(caught.value)
+
+
+def test_an_ordered_dict_config_is_read_as_data_in_its_order(tmp_path: Path) -> None:
+    """An invented config holding OrderedDicts, written by PyYAML's full dumper."""
+    config_module = load("opencood_config")
+    value: dict[str, object] = {
+        "name": "invented",
+        "fusion": OrderedDict(
+            [("core_method", "intermediate"), ("args", OrderedDict([("z", False), ("a", 0.5)]))]
+        ),
+        "empty": OrderedDict(),
+        "nested": [OrderedDict([("b", 2), ("a", (1, 2))])],
+    }
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.dump(value), encoding="utf-8")
+    assert "!!python/object/apply:collections.OrderedDict" in path.read_text(encoding="utf-8")
+    loaded = config_module.load_checkpoint_config(str(path), types.SimpleNamespace())
+    assert loaded == value
+    assert type(loaded["fusion"]) is OrderedDict and type(loaded["empty"]) is OrderedDict
+    assert list(loaded["fusion"]) == ["core_method", "args"]
+    assert list(loaded["fusion"]["args"]) == ["z", "a"]
+    assert list(loaded["nested"][0]) == ["b", "a"] and loaded["nested"][0]["a"] == (1, 2)
+
+
+def test_the_mapping_form_of_an_ordered_dict_is_read_too(tmp_path: Path) -> None:
+    config_module = load("opencood_config")
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "fusion: !!python/object/apply:collections.OrderedDict\n"
+        "  dictitems: {core_method: late, args: []}\n"
+        "both: !!python/object/apply:collections.OrderedDict {args: [[[x, 1]]], dictitems: "
+        "{y: 2}}\n",
+        encoding="utf-8",
+    )
+    loaded = config_module.load_checkpoint_config(str(path), types.SimpleNamespace())
+    assert loaded["fusion"] == OrderedDict([("core_method", "late"), ("args", [])])
+    assert list(loaded["both"].items()) == [("x", 1), ("y", 2)]
+
+
+@pytest.mark.parametrize(
+    ("snippet", "problem"),
+    [
+        ("{kwds: {a: 1}}", "with a key other than args, dictitems"),
+        ("{state: {a: 1}}", "with a key other than args, dictitems"),
+        ("[[[a, 1, 2]]]", "item that is not a [key, value] pair"),
+        ("[[[a, 1]], extra]", "with more than one argument"),
+        ("[[[[a], 1]]]", "key that cannot be a dictionary key"),
+        ("{dictitems: [a]}", "whose dictitems is not a mapping"),
+        ("text", "that is not a mapping"),
+        ("[[[!!python/object/apply:os.mkdir [MARKER], 1]]]", "holds the tag"),
+    ],
+)
+def test_an_ordered_dict_with_anything_else_is_refused_without_running(
+    tmp_path: Path, snippet: str, problem: str
+) -> None:
+    config_module = load("opencood_config")
+    marker = tmp_path / "ran"
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "name: x\nvalue: !!python/object/apply:collections.OrderedDict "
+        + snippet.replace("MARKER", json.dumps(str(marker)))
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(config_module.ConfigRefused) as caught:
+        config_module.load_checkpoint_config(str(path), types.SimpleNamespace())
+    assert problem in str(caught.value)
+    assert not marker.exists()
 
 
 def test_non_python_unknown_tags_are_an_ordinary_yaml_error(tmp_path: Path) -> None:

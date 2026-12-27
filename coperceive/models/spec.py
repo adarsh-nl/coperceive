@@ -60,6 +60,9 @@ _ARGV_FIELD = re.compile(r"\{([^{}]*)\}")
 # the model's option NAME, which lets a child that needs a file to hash at ``hello`` receive
 # it in argv before the parent may send ``configure`` (the OpenCOOD plugin's checkpoint).
 _OPTION_FIELD_PREFIX = "option:"
+# A model that takes config overrides declares this option, and the manifest the command of
+# the same name that checks them (spec §Config overrides; coperceive.models.overrides).
+CONFIG_OVERRIDES = "config_overrides"
 
 
 class ModelSpecError(CoperceiveError):
@@ -174,6 +177,17 @@ class CheckpointSpec:
 
 
 @dataclass(frozen=True)
+class CodeSpec:
+    """A model whose code can come from a clone of ``coperceive model clone``.
+
+    ``option`` names the clone folder. A run that sets it and gives no ``--plugin-python``
+    takes the interpreter the clone command recorded beside that folder.
+    """
+
+    option: str
+
+
+@dataclass(frozen=True)
 class ZooEntry:
     """What a chooser lists for a model without running it (spec §Zoo entry).
 
@@ -204,12 +218,15 @@ class ModelSpec:
     options: Mapping[str, OptionSpec]
     checkpoint: CheckpointSpec | None = None
     zoo: ZooEntry | None = None
+    code: CodeSpec | None = None
 
 
 @dataclass(frozen=True)
 class Commands:
     batch: tuple[str, ...]
     live: tuple[str, ...]
+    # Checks config overrides against the checkpoint's own config (spec §Config overrides).
+    config_overrides: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -295,6 +312,7 @@ def parse_manifest(payload: object, *, source: Path | None) -> Manifest:
     if train is not None:
         option_refs += _option_refs("train.command", train.command)
     _check_option_refs(models, option_refs)
+    _check_config_overrides(models, commands)
     notes = root.opt_str("notes")
     root.done()
     return Manifest(
@@ -339,6 +357,10 @@ def render_argv(
         if manifest.train is None:
             raise ModelSpecError(f"{manifest.name}: the manifest has no train block")
         template, label = manifest.train.command, "train.command"
+    elif command == CONFIG_OVERRIDES:
+        if manifest.commands.config_overrides is None:
+            raise ModelSpecError(f"{manifest.name}: the manifest has no {label}")
+        template = manifest.commands.config_overrides
     else:
         template = manifest.commands.batch if command == "batch" else manifest.commands.live
     values = {
@@ -466,6 +488,8 @@ def check_options(spec: ModelSpec, given: Mapping[str, str]) -> dict[str, object
             # An empty value is not a value: leave it in missing for the error below.
             continue
         value = _coerce_option(key, option, text)
+        if key == CONFIG_OVERRIDES:
+            _check_overrides_text(text)
         if option.choices is not None and value not in option.choices:
             choices = ", ".join(str(choice) for choice in option.choices)
             raise ModelSpecError(f"option {key}: expected one of {choices}, got {text!r}")
@@ -478,6 +502,17 @@ def check_options(spec: ModelSpec, given: Mapping[str, str]) -> dict[str, object
         detail = f": {option.description}" if option.description else ""
         raise ModelSpecError(f"model {spec.key} needs --option {key}=VALUE{detail}")
     return out
+
+
+def _check_overrides_text(text: str) -> None:
+    # Imported here: the format check loads the capsule schema, which only a run with
+    # overrides needs.
+    from coperceive.models.overrides import OverridesError, parse  # noqa: PLC0415
+
+    try:
+        parse(text)
+    except OverridesError as exc:
+        raise ModelSpecError(f"option {CONFIG_OVERRIDES}: {exc}") from None
 
 
 def _coerce_option(key: str, option: OptionSpec, text: str) -> object:
@@ -697,6 +732,7 @@ def _model(key: str, node: _Node) -> ModelSpec:
         options=options,
         checkpoint=_checkpoint(node.sub("checkpoint", optional=True), options, key),
         zoo=_zoo(node.sub("zoo", optional=True)),
+        code=_code(node.sub("code", optional=True), options, key),
     )
     node.done()
     return spec
@@ -1004,6 +1040,29 @@ def _checkpoint(
     return CheckpointSpec(option=option)
 
 
+def _code(node: _Node | None, options: Mapping[str, OptionSpec], model_key: str) -> CodeSpec | None:
+    if node is None:
+        return None
+    option = node.str("option")
+    node.done()
+    spec = options.get(option)
+    if spec is None or spec.type != "str":
+        raise ModelSpecError(
+            f"{node.at('option')}: model {model_key} declares no str option {option!r}; the "
+            "code option names a clone folder"
+        )
+    return CodeSpec(option=option)
+
+
+def code_folder(spec: ModelSpec, options: Mapping[str, object]) -> str:
+    """The clone folder a run of ``spec`` with ``options`` names (the option the manifest's
+    ``code`` key names, else its default); empty for a model without one or a run without one."""
+    if spec.code is None:
+        return ""
+    value = options.get(spec.code.option, spec.options[spec.code.option].default)
+    return value if isinstance(value, str) else ""
+
+
 def _check_option_refs(models: Mapping[str, ModelSpec], refs: tuple[tuple[str, str], ...]) -> None:
     """``{option:NAME}`` must name an option every model of the manifest declares."""
     for command, name in refs:
@@ -1020,13 +1079,39 @@ def _commands(node: _Node | None) -> tuple[Commands, tuple[tuple[str, str], ...]
     batch = _argv(node, "batch")
     has_live = node.has("live")
     live = _argv(node, "live") if has_live else batch
+    overrides = _argv(node, CONFIG_OVERRIDES) if node.has(CONFIG_OVERRIDES) else None
     node.done()
     refs = list(_option_refs("commands.batch", batch))
-    if has_live:
-        for ref in _option_refs("commands.live", live):
+    extra = [("commands.live", live)] if has_live else []
+    if overrides is not None:
+        extra.append((f"commands.{CONFIG_OVERRIDES}", overrides))
+    for command, argv in extra:
+        for ref in _option_refs(command, argv):
             if ref not in refs:
                 refs.append(ref)
-    return Commands(batch=batch, live=live), tuple(refs)
+    return Commands(batch=batch, live=live, config_overrides=overrides), tuple(refs)
+
+
+def _check_config_overrides(models: Mapping[str, ModelSpec], commands: Commands) -> None:
+    """A model takes config overrides only through the option and the command together:
+    the option is text that is empty by default, and the command checks what it holds."""
+    takes = [spec for spec in models.values() if CONFIG_OVERRIDES in spec.options]
+    for spec in takes:
+        option = spec.options[CONFIG_OVERRIDES]
+        if option.type != "str" or option.default != "" or option.choices is not None:
+            raise ModelSpecError(
+                f"models.{spec.key}.options.{CONFIG_OVERRIDES}: declare it as type str with "
+                'default "" and no choices; it holds config overrides (spec §Config overrides)'
+            )
+    if takes and commands.config_overrides is None:
+        raise ModelSpecError(
+            f"commands.{CONFIG_OVERRIDES}: required when a model declares the option "
+            f"{CONFIG_OVERRIDES}; it checks the overrides against the checkpoint's own config"
+        )
+    if not takes and commands.config_overrides is not None:
+        raise ModelSpecError(
+            f"commands.{CONFIG_OVERRIDES}: no model declares the option {CONFIG_OVERRIDES}"
+        )
 
 
 def _train(node: _Node | None) -> TrainSpec | None:
@@ -1171,6 +1256,7 @@ def _argv(node: _Node, key: str) -> tuple[str, ...]:
 
 __all__ = [
     "AGENT_TYPES",
+    "CONFIG_OVERRIDES",
     "FRAME_INPUT_KINDS",
     "FUSION_KINDS",
     "GROUP",
@@ -1180,6 +1266,7 @@ __all__ = [
     "SPEC_VERSION",
     "TRAIN_NEEDS",
     "CheckpointSpec",
+    "CodeSpec",
     "Commands",
     "Dependency",
     "EgoRule",
@@ -1203,6 +1290,7 @@ __all__ = [
     "check_secret_name",
     "check_slurm_constraint",
     "checkpoint_pattern",
+    "code_folder",
     "load_manifest",
     "manifest_sha256",
     "option_text",

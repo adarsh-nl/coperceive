@@ -22,7 +22,9 @@ import {
 import { AGENT_FALLBACK, AGENT_PALETTE, agentColors, agentInk, agentOrder, type AgentInks } from "./agentPalette";
 import { BLOOM_LAYER, createBloom, enableBloom, type BloomRig } from "./bloom";
 import CameraStrip, { CameraSplit, loadImage } from "./cameras";
-import { createFrameCache, isAbortError, type FrameCache } from "./cache";
+import { createFrameCache, isAbortError, type FrameCache, type FrameSource } from "./cache";
+import AnnotationEditPanel from "./AnnotationEditPanel";
+import { useAnnotationEditing } from "./annotationEditSetting";
 import { EyeToggle, IconMoon, IconSun, Menu, Segmented, Slider, SwatchToggle } from "./controls";
 import { otherSeenLabel, seenDash, seenKind, type SeenKind } from "./seenBy";
 import { effectiveCinemaDrift, useViewerStyle, VIEWER_STYLE_TOKENS, type ViewerStyle } from "./viewerStyle";
@@ -112,6 +114,9 @@ import PredictionsBlock, { LineSample } from "./predictions";
 import DisagreementPanel from "./DisagreementPanel";
 import ContributionPanel from "./ContributionPanel";
 import { useContribution } from "./useContribution";
+import FaultStudioPanel from "./FaultStudioPanel";
+import { useFaultStudioSetting } from "./faultStudioSetting";
+import type { LoadPoints } from "./useFaultPreview";
 import ComparisonPanel from "./ComparisonPanel";
 import { useBoxComparison } from "./useBoxComparison";
 import { differenceIndex, filterByDifference, splitRows, type Difference } from "./boxComparison";
@@ -257,6 +262,8 @@ type Stage = {
   disagreement: THREE.Group;
   /** Agent-contribution marks, keyed like `disagreement`. */
   contribution: THREE.Group;
+  /** The fault studio's sent sweeps and pose marks, keyed like `disagreement`. */
+  faultPreview: THREE.Group;
   /** Ground-truth wires a shown prediction matched, at 40% opacity. */
   dimmedBoxes: THREE.LineSegments;
   /** Ego-only wires (dashed) and other-agent wires (dotted) when colouring by who sees the box. */
@@ -715,6 +722,8 @@ function drawBoxes(
   stage.disagreement.visible = stage.disagreement.userData.key === drawnKey;
   stage.contribution.userData.boxes = drawnKey;
   stage.contribution.visible = stage.contribution.userData.key === drawnKey;
+  stage.faultPreview.userData.boxes = drawnKey;
+  stage.faultPreview.visible = stage.faultPreview.userData.key === drawnKey;
   const keys = dimmed && dimmed.timeUs === frame.time_us && dimmed.keys.size > 0 ? dimmed.keys : null;
   const shown = frame.boxes.filter((box) => boxShown(box, hidden, appearance) && Array.isArray(box.lines));
   const dims = shown.map((box) => keys !== null && keys.has(frameGtKey(box)));
@@ -1286,6 +1295,7 @@ function clearStage(stage: Stage) {
   stage.predictionPicks.clear();
   disposePredictionGroup(stage.disagreement);
   disposePredictionGroup(stage.contribution);
+  disposePredictionGroup(stage.faultPreview);
   stage.clearMotion();
   untagObject(stage.points);
   untagObject(stage.boxes);
@@ -1412,6 +1422,14 @@ export default function Viewer({
   const [focusAgent, setFocusAgent] = useState<string | null>(null);
   // Settings → Viewer → "Camera strip": the filmstrip of every camera, or one agent's.
   const [stripMode, setStripMode] = useCameraStripMode();
+  const [boxEditing] = useAnnotationEditing();
+  // While Edit boxes has a patch open, frames come from that patch: a new source or a new
+  // revision of it drops the cached frames, and the key below makes the sample draw again.
+  const [frameSourceKey, setFrameSourceKey] = useState("");
+  const changeFrameSource = useCallback((source: FrameSource | null) => {
+    cacheRef.current.setFrameSource(source);
+    setFrameSourceKey(source ? `${source.sceneId}|${source.patchId}|${source.revision}` : "");
+  }, []);
   // "Continue to the next scene automatically" (Settings); off by default.
   const [autoNext, setAutoNext] = useState<boolean>(
     () => Boolean((window.__COPERCEIVE_INITIAL_STATE__ as { auto_next_scene?: boolean } | undefined)?.auto_next_scene),
@@ -2687,6 +2705,7 @@ export default function Viewer({
     const predictionPicks = new THREE.Group();
     const disagreement = new THREE.Group();
     const contribution = new THREE.Group();
+    const faultPreview = new THREE.Group();
     const mapLines = new THREE.LineSegments(
       new THREE.BufferGeometry(),
       new THREE.LineBasicMaterial({ vertexColors: true }),
@@ -2731,7 +2750,7 @@ export default function Viewer({
     const trailLines = new Map<string, THREE.Line>();
     const leaderLines = new Map<string, THREE.Line>();
     const labelNodes = new Map<string, CSS2DObject>();
-    scene.add(grid, mapLines, points, boxes, egoBoxes, otherBoxes, dimmedBoxes, predictions, disagreement, contribution, solids, frustums, images, picks, predictionPicks, frustumPicks, highlight, agents, trails, leaders, labels);
+    scene.add(grid, mapLines, points, boxes, egoBoxes, otherBoxes, dimmedBoxes, predictions, disagreement, contribution, faultPreview, solids, frustums, images, picks, predictionPicks, frustumPicks, highlight, agents, trails, leaders, labels);
     const measureLayer = createMeasureLayer();
     scene.add(measureLayer.group);
     const clock = new THREE.Clock();
@@ -2988,6 +3007,7 @@ export default function Viewer({
       predictionPicks,
       disagreement,
       contribution,
+      faultPreview,
       dimmedBoxes,
       egoBoxes,
       otherBoxes,
@@ -3787,7 +3807,7 @@ export default function Viewer({
         setStatus(error instanceof Error ? error.message : "Could not draw the frame.");
       }
     });
-  }, [summary, frameIndex, hidden, appearance, effectiveToken, mapNote, sceneId]);
+  }, [summary, frameIndex, hidden, appearance, effectiveToken, mapNote, sceneId, frameSourceKey]);
 
   useEffect(() => {
     const latest = latestRef.current;
@@ -4290,6 +4310,15 @@ export default function Viewer({
     stageRef,
   );
   const contribFocusBox = contribution.focusBox;
+  // Fault studio (Settings → Viewer → Fault studio (preview)): absent while the setting is off.
+  const [faultStudioOn] = useFaultStudioSetting();
+  // The studio names only agents and sensors of the scene on screen, never a summary still left from the last one.
+  const studioSummary = summary !== null && summary.scene_id === frameScene ? summary : null;
+  const loadFaultPoints = useCallback<LoadPoints>(
+    (scene, time, agentId, sensorId, signal) =>
+      cacheRef.current.loadPoints(scene, time, agentId, sensorId, effectiveTokenRef.current, { signal }),
+    [],
+  );
   const dropContribFocus = contribution.dropFocus;
   useEffect(() => {
     if (pick || evalPick) dropContribFocus();
@@ -4356,8 +4385,18 @@ export default function Viewer({
       stage.requestRender();
       return;
     }
-    const match = pick
+    // As followPick: the box at the pick's place first while it is the same agent's box with
+    // the same track id, so the second of two boxes that share a track id is the one outlined.
+    const atPlace = pick?.trackId
       ? stage.picks.children.find((child) => {
+          const stored = pickFromObject(child);
+          return stored?.index === pick.index && stored.agentId === pick.agentId && stored.trackId === pick.trackId;
+        })
+      : undefined;
+    const match =
+      atPlace ??
+      (pick
+        ? stage.picks.children.find((child) => {
           const stored = pickFromObject(child);
           if (!stored || stored.agentId !== pick.agentId) {
             return false;
@@ -4367,7 +4406,7 @@ export default function Viewer({
           }
           return stored.index === pick.index;
         })
-      : undefined;
+        : undefined);
     if (!(match instanceof THREE.Mesh)) {
       mesh.visible = false;
       stage.pickTag.visible = false;
@@ -4828,9 +4867,11 @@ export default function Viewer({
       return;
     }
     let cancelled = false;
-    // The telemetry series reads every sample of the scene. It must stop at the scene choice, not
-    // when the new summary lands: until then each loop iteration would ask for another old-scene
-    // frame (the cache was already cleared), and those requests queue the new scene behind them.
+    // The telemetry series reads every sample of the scene, and reads them again when Edit boxes
+    // opens, closes or appends to a patch (frameSourceKey), so its box counts are the drawn boxes.
+    // It must stop at the scene choice, not when the new summary lands: until then each loop
+    // iteration would ask for another old-scene frame (the cache was already cleared), and those
+    // requests queue the new scene behind them.
     const stillWanted = () => summary.scene_id === sceneIdRef.current;
     if (!stillWanted()) {
       return;
@@ -4948,7 +4989,7 @@ export default function Viewer({
       for (const resolve of waiters) resolve();
       waiters.clear();
     };
-  }, [summary, effectiveToken, hidden, appearance]);
+  }, [summary, effectiveToken, hidden, appearance, frameSourceKey]);
 
   useEffect(() => {
     if (!summary || !cameraFrame) {
@@ -5778,6 +5819,31 @@ export default function Viewer({
               token={effectiveToken}
             />
           )}
+          {poster || !faultStudioOn ? null : (
+            <FaultStudioPanel
+              sceneId={frameScene}
+              timeUs={frameTime}
+              token={effectiveToken}
+              agents={studioSummary?.agents ?? []}
+              sensors={studioSummary?.sensors ?? []}
+              name={(agentId) => agentNames.get(agentId) ?? agentId}
+              stageRef={stageRef}
+              loadPoints={loadFaultPoints}
+              hidden={hidden}
+              pointsOn={appearance.points}
+              pointSize={appearance.pointSize}
+              inks={agentInks}
+              runs={summary ? runs : null}
+              onCompare={(cleanRunId, faultedRunId) => {
+                setRunId(cleanRunId);
+                setCompareId(faultedRunId);
+                setOutputChoice("");
+                setEvalPick(null);
+                setComparisonOn(true);
+                dropRunNotes();
+              }}
+            />
+          )}
           <details>
             <summary>Classes</summary>
             {categories.length === 0 ? <p className="muted">No classes in this sample.</p> : null}
@@ -6185,6 +6251,23 @@ export default function Viewer({
                   setEvalPick(null);
                 }}
               />
+              {boxEditing && summary && summary.scene_id === sceneId ? (
+                <AnnotationEditPanel
+                  key={summary.scene_id}
+                  sceneId={summary.scene_id}
+                  frame={cameraFrame && cameraFrame.scene_id === summary.scene_id ? cameraFrame : null}
+                  agents={summary.agents}
+                  names={agentNames}
+                  pick={pick}
+                  token={effectiveToken}
+                  onPick={setPick}
+                  onSource={changeFrameSource}
+                  onPause={() => {
+                    releaseStall();
+                    setPlaying(false);
+                  }}
+                />
+              ) : null}
               {measure.state.active ? (
                 <MeasurePanel
                   state={measure.state}

@@ -77,12 +77,17 @@ yet; this page is about the command line.
   `--override train_params.batch_size=4`. Only the sections the plugin lists can be changed,
   the key must exist in your config, and a whole number stays a whole number. It changes
   exactly that key: if your file repeats the value elsewhere through a YAML anchor, the
-  other place keeps the file's value. Edit the file for anything else.
+  other place keeps the file's value. Edit the file for anything else. In an experiment file
+  the same changes are the rows of `config.overrides`
+  ([Overrides of a training](experiments.md#overrides-of-a-training)). The option
+  `config_overrides` of `model run` is something else: it changes the config inside a
+  checkpoint for one evaluation, and `model train` refuses it.
 - `--option K=V` passes a plugin option, as for `model run`. Training reads only the
   options the plugin's training entry names (for OpenCOOD, `trust_checkpoint_pickle`); the
   model's other options, such as `checkpoint` or `device`, are accepted and ignored. The
-  OpenCOOD plugin refuses `code_dir` and `code_package` with a value when the training
-  starts (for a Slurm run, at the start of the job): they choose the code of `model run`
+  OpenCOOD plugin refuses `code_dir` and `code_package` with a value, and
+  `code_build=true`, when the training starts (for a Slurm run, at the start of the job):
+  they choose the code of `model run`
   only, and training always uses the environment's own `opencood` package.
 - `--slurm-gres` and `--slurm-constraint` ask for a GPU type and node features for this job,
   as described for [`model run`](../models.md#slurm-mode-and-provenance-timings). CPUs and
@@ -149,6 +154,10 @@ yet; this page is about the command line.
   experiment, and the experiment's `checkpoint` block (`file_name`, `sha256`, `md5`,
   `size_bytes` of the archive) to paste into an evaluation experiment. `experiment fetch`
   then compares the md5 the run recorded with it.
+- **Its config can be overridden for an evaluation** like that of any other checkpoint
+  ([Config overrides](experiments.md#config-overrides)). The base values are those the
+  training ran with, its own overrides included; `coperceive model overrides` prints them
+  beside the new ones.
 - **No file is written over.** An archive or provenance file of that name is refused; choose
   another `--to`, or move it away.
 

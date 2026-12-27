@@ -46,6 +46,7 @@ from coperceive.models.experiment_commands import (
 from coperceive.models.package import validation_values
 from coperceive.models.slurm import submit, validate_run_id
 from coperceive.models.spec import (
+    CONFIG_OVERRIDES,
     Manifest,
     ModelSpec,
     ModelSpecError,
@@ -233,6 +234,12 @@ def model_train_argv(
     twice = sorted({key for key in keys if keys.count(key) > 1})
     if twice:
         raise ExperimentError(f"Option {twice[0]} is given twice; give each option once.")
+    if CONFIG_OVERRIDES in keys:
+        raise ExperimentError(
+            f"The {CONFIG_OVERRIDES} option changes a checkpoint's config for an evaluation, and "
+            "a training does not apply it. Write the values of the training config to change "
+            "into the experiment file's config.overrides, and leave out this option."
+        )
     argv += [f"--option={item}" for item in options]
     if train.resume != ("resume_from" in bindings):
         raise ExperimentError(

@@ -38,7 +38,8 @@ positional arguments:
     robustness          Robustness sweeps of one model over one scene split.
     scenes              Index a folder of prepared scenes and search it with a query.
     disagreement        Report where the agents' ground truth disagrees, per scene.
-    ros2                Convert a recorded ROS 2 bag to a scene (no ROS 2 installation needed).
+    ros2                Convert a recorded ROS 2 bag to a scene (no ROS 2 installation needed), or
+                        serve the topics of a running ROS 2 system on this machine.
     cluster             Keep the cluster's copy of coperceive at the desktop app's release.
     download            Download a dataset.
     convert             Convert a raw dataset.
@@ -659,8 +660,8 @@ options:
   --json [JSON]  Write failures.json to this path, or print it when the path is omitted.
   --weights WEIGHTS  JSON file of badness and tag weights.
   --latency-run LATENCY_RUN
-                        A run whose perturbation delays other agents, for the latency-sensitive
-                        tag.
+                        A run whose perturbation delays other agents (latency_frames, latency_ms,
+                        or a named agent's time_offset_ms), for the latency-sensitive tag.
   --from-scores  Read outcomes.json or matches only; do not reopen scenes, except the pose
                         and box tables for the --group-by causes pose_disagreement and timing_gap.
   --group-by CAUSES  Count every miss and false positive of the whole run, before the --top
@@ -756,13 +757,15 @@ options:
 
 ```text
 usage: coperceive model [-h]
-       {list,inspect,check,run,train,checkpoints,package,perturb-inputs,clone,cache} ...
+       {list,inspect,check,overrides,run,train,checkpoints,package,perturb-inputs,clone,build,cache}
+       ...
 
 positional arguments:
-  {list,inspect,check,run,train,checkpoints,package,perturb-inputs,clone,cache}
+  {list,inspect,check,overrides,run,train,checkpoints,package,perturb-inputs,clone,build,cache}
     list                Installed model plugins and the models each one registers.
     inspect             Print the validated manifest and interpreter.
     check               Run the conformance rules over a synthetic scene.
+    overrides           Check config overrides against a checkpoint's own config; print the diff.
     run                 Run a model over scenes; write a predictions run.
     train               Train a model through a plugin that declares training; keep its log and
                         curves.
@@ -772,6 +775,8 @@ positional arguments:
                         script.
     clone               Register a model codebase by https address and full commit; print its
                         clone command.
+    build               Build a clone's compiled extensions in a folder beside it; print the
+                        command first.
     cache               The per-scene result cache of runs.
 
 options:
@@ -827,6 +832,31 @@ options:
   --work WORK  Work root; default a temporary directory.
   --raw-root RAW_ROOT  Raw release for models with raw inputs.
   --option K=V
+  --plugin-python PATH  The plugin's interpreter (full path to its python) instead of the
+                        manifest's environment; checked before anything runs, passed to a Slurm
+                        job as given.
+```
+
+## `coperceive model overrides`
+
+```text
+usage: coperceive model overrides [-h] [--manifest MANIFEST] [--model MODEL] [--option K=V] [--json]
+       [--plugin-python PATH] [plugin]
+
+Asks the plugin to read the checkpoint's own config (no model is built and no weights are read)
+and to check the overrides in --option config_overrides=JSON: each key must exist there, the value
+must be of the base value's kind, and keys that name code are refused. Prints each value of the
+base config beside its override. 'experiment plan' and 'experiment submit' run the same check.
+
+positional arguments:
+  plugin                Plugin name (entry point).
+
+options:
+  -h, --help  show this help message and exit
+  --manifest MANIFEST  Manifest file instead of a name.
+  --model MODEL  The model key, as for model run.
+  --option K=V  The model's options as for model run: its checkpoint and config_overrides.
+  --json  Print the diff as JSON.
   --plugin-python PATH  The plugin's interpreter (full path to its python) instead of the
                         manifest's environment; checked before anything runs, passed to a Slurm
                         job as given.
@@ -1095,11 +1125,33 @@ options:
                       tag.
   --package PACKAGE  The top-level Python package to import from the repository, for example
                       opencood.
-  --python PATH  Interpreter to run the model with (full path on the cluster). Checked and
-                      printed only; it is not stored, and the run's own interpreter option sets
-                      it.
+  --python PATH  Interpreter to run the model with (full path on the cluster). With --run it
+                      is recorded beside the clone (<folder>.python); a model run from that folder
+                      that gives no --plugin-python takes it from there.
   --results-root DIR  The cluster profile's results folder (full path); the clone goes under it.
   --run  Run the printed command here and now (each git step at most 600 s).
+```
+
+## `coperceive model build`
+
+```text
+usage: coperceive model build [-h] --code-dir DIR --setup PATH [--python PATH] [--run]
+
+Checks the clone folder that coperceive model clone printed, then prints the exact command that
+builds the repository's compiled extensions without writing into the clone: it checks the clone as
+the clone command does, copies its files into <folder>.build/src, runs '<python> <setup> build_ext
+--inplace' there and checks the clone again. Nothing runs without --run. Building runs the
+repository's setup script, so it runs that repository's code under your own account. A run takes
+the built modules with --option code_build=true.
+
+options:
+  -h, --help  show this help message and exit
+  --code-dir DIR  The clone folder that coperceive model clone printed.
+  --setup PATH  The repository's setup script, relative to the clone's top folder, for example
+                  <package>/utils/setup.py.
+  --python PATH  Interpreter to build with (full path), the one the model runs with. Default: the
+                  interpreter recorded beside the clone by coperceive model clone --python.
+  --run  Run the printed command here and now (at most 1800 s in all).
 ```
 
 ## `coperceive model cache`
@@ -1132,7 +1184,7 @@ options:
 ## `coperceive experiment`
 
 ```text
-usage: coperceive experiment [-h] {plan,submit,status,fetch,train} ...
+usage: coperceive experiment [-h] {plan,submit,status,fetch,grid,grid-status,train} ...
 
 An experiment file is the experiment block of a reproducibility capsule (repro card version 2):
 dataset, scenes, model, checkpoint, evaluation and faults, with no paths. These commands run it as
@@ -1141,11 +1193,14 @@ experiment with a train block is planned by 'train', as 'coperceive model train 
 plan it.
 
 positional arguments:
-  {plan,submit,status,fetch,train}
+  {plan,submit,status,fetch,grid,grid-status,train}
     plan                Write and print the job script of an experiment; submit nothing.
     submit              Plan an experiment as 'plan' does, then submit it after a confirmation.
     status              The scheduler state of a submitted run's job.
     fetch               Copy a finished run's small files and write its run record.
+    grid                Write a grid of experiments as one Slurm job array; submit only with
+                        --submit.
+    grid-status         The scheduler state of each cell of a submitted grid.
     train               Write and print the training job of an experiment; submit it with
                         --submit.
 
@@ -1160,9 +1215,10 @@ usage: coperceive experiment plan [-h] [--bind NAME=PATH] [--run-id RUN_ID] [--o
        [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint
        SLURM_CONSTRAINT] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] FILE
 
-Checks the experiment file and the bound paths, prints the equivalent 'model run' command line,
-then writes and prints exactly the job script and job spec that command writes. Nothing is
-submitted.
+Checks the experiment file and the bound paths, has the model's plugin check the experiment's
+config overrides against the checkpoint's own config and prints the diff, prints the equivalent
+'model run' command line, then writes and prints exactly the job script and job spec that command
+writes. Nothing is submitted.
 
 positional arguments:
   FILE                  The experiment file (JSON).
@@ -1173,7 +1229,8 @@ options:
                         out (required), manifest, python, logs, results, raw, media-<n>,
                         artifacts, eval_config, plugin_python, option-<name>. Repeat for each.
   --run-id RUN_ID  Run id; default the experiment id and the current UTC time.
-  --option K=V  A model option that names no path, as model run --option.
+  --option K=V  A model option that names no path, as model run --option. Config overrides
+                        come from the experiment file's config.overrides, not from this option.
   --slurm-partition SLURM_PARTITION
                         As model run --slurm-partition.
   --slurm-gres SLURM_GRES
@@ -1205,7 +1262,8 @@ options:
                         out (required), manifest, python, logs, results, raw, media-<n>,
                         artifacts, eval_config, plugin_python, option-<name>. Repeat for each.
   --run-id RUN_ID  Run id; default the experiment id and the current UTC time.
-  --option K=V  A model option that names no path, as model run --option.
+  --option K=V  A model option that names no path, as model run --option. Config overrides
+                        come from the experiment file's config.overrides, not from this option.
   --slurm-partition SLURM_PARTITION
                         As model run --slurm-partition.
   --slurm-gres SLURM_GRES
@@ -1252,6 +1310,65 @@ options:
   -h, --help  show this help message and exit
   --out PATH  The out binding the run was submitted with (a leading ~ is expanded).
   --to DIR  Folder to copy the run into (a leading ~ is expanded).
+```
+
+## `coperceive experiment grid`
+
+```text
+usage: coperceive experiment grid [-h] [--bind NAME=PATH] [--run-id RUN_ID] [--option K=V]
+       [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint
+       SLURM_CONSTRAINT] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] [--checkpoint MODEL=PATH]
+       [--max-cells MAX_CELLS] [--slurm-array-limit N] [--submit] [--yes] FILE
+
+A grid file names a base experiment and its axes: the model, the agent count (max_agents), fault
+fields and per-agent fault fields. Every cell is an experiment and one task of one job array; the
+task map beside the script holds what differs per cell. The limits are printed before anything is
+written. Writes <out>/<run-id>.grid.json, the grid's record.
+
+positional arguments:
+  FILE                  The grid file (YAML or JSON) that names the experiment.
+
+options:
+  -h, --help  show this help message and exit
+  --bind NAME=PATH  Where a binding is on this cluster, by the job spec's names: scenes and
+                        out (required), manifest, python, logs, results, raw, media-<n>,
+                        artifacts, eval_config, plugin_python, option-<name>. Repeat for each.
+  --run-id RUN_ID  Run id of the grid; a cell's run id adds its experiment's digits. Default
+                        grid and the current UTC time.
+  --option K=V  A model option that names no path, as model run --option. Config overrides
+                        come from the experiment file's config.overrides, not from this option.
+  --slurm-partition SLURM_PARTITION
+                        As model run --slurm-partition.
+  --slurm-gres SLURM_GRES
+                        This run's own GPU request, as model run.
+  --slurm-constraint SLURM_CONSTRAINT
+                        This run's own node features, as model run.
+  --slurm-scratch-template SLURM_SCRATCH_TEMPLATE
+                        As model run --slurm-scratch-template.
+  --checkpoint MODEL=PATH
+                        The checkpoint file of one model of the grid, by model key; repeat for
+                        each. With a model axis this replaces --bind option-<checkpoint option>.
+  --max-cells MAX_CELLS
+                        Refuse a grid with more cells than this; default 64.
+  --slurm-array-limit N
+                        How many cells run at once; default 1, at most 8.
+  --submit  Also submit the array after a confirmation (as experiment submit asks) and
+                        record its job id. Every cell must be a new run under the out binding.
+  --yes  With --submit: submit without asking, for places without a terminal.
+```
+
+## `coperceive experiment grid-status`
+
+```text
+usage: coperceive experiment grid-status [-h] --out PATH --run-id RUN_ID
+
+Asks Slurm (squeue and sacct, read only) for every task of the grid's job array and prints each
+cell's state with its axis values.
+
+options:
+  -h, --help  show this help message and exit
+  --out PATH  The out binding the grid was written with (a leading ~ is expanded).
+  --run-id RUN_ID  The grid's run id.
 ```
 
 ## `coperceive experiment train`
@@ -1738,7 +1855,10 @@ usage: coperceive robustness sweep [-h] [--manifest MANIFEST] [--model MODEL] --
 positional arguments:
   definition            Sweep definition: a YAML or JSON file path, or the YAML itself when it is
                         not an existing file. Text that starts with { (after any leading white
-                        space) is always the definition itself.
+                        space) is always the definition itself. Axes are perturbation fields with
+                        value lists, plus an optional agents block that sweeps one field of a
+                        named agent's faults, for example agents: {'car-2': {pose_offset_x: [0,
+                        0.5]}}.
   plugin                Plugin name (entry point).
 
 options:
@@ -1946,12 +2066,15 @@ options:
 ## `coperceive ros2`
 
 ```text
-usage: coperceive ros2 [-h] {convert} ...
+usage: coperceive ros2 [-h] {convert,live} ...
 
 positional arguments:
-  {convert}
-    convert   Write one scene from the poses, point clouds and camera images of a rosbag2 SQLite
-              recording.
+  {convert,live}
+    convert       Write one scene from the poses, point clouds and camera images of a rosbag2
+                  SQLite recording.
+    live          Subscribe to the topics of a running ROS 2 system with your own ROS 2 Python
+                  client (rclpy) and serve what they carry, converted as ros2 convert converts it,
+                  on 127.0.0.1 only. Stops with Ctrl-C.
 
 options:
   -h, --help  show this help message and exit
@@ -1976,6 +2099,28 @@ options:
                    first message (the recording's receive time). Default: from the first message.
   --end SECONDS  Read only messages received less than this many seconds after the recording's
                    first message. Default: to the last message.
+```
+
+## `coperceive ros2 live`
+
+```text
+usage: coperceive ros2 live [-h] --config CONFIG --root ROOT [--port PORT] [--port-file PATH]
+       [--token-file PATH]
+
+options:
+  -h, --help  show this help message and exit
+  --config CONFIG  Topic configuration (YAML), the same file as for ros2 convert. See
+                     docs/guides/ros2-recordings.md.
+  --root ROOT  The folder of scenes the server also serves, as coperceive serve --root. It
+                     may hold no scene yet.
+  --port PORT  The port on 127.0.0.1 to serve on (default 8731; 0: a free port the system
+                     picks, reported with --port-file).
+  --port-file PATH  Write the port the server listens on to this file, as the one line port=<n>,
+                     as coperceive serve --port-file does. The folder must exist.
+  --token-file PATH  A file holding the bearer token every /api request must then carry: a regular
+                     file you own, mode 0600 or 0400. COPERCEIVE_TOKEN is read when this is not
+                     given. Without a token only requests to 127.0.0.1, localhost or [::1] on the
+                     server's port are answered.
 ```
 
 ## `coperceive cluster`

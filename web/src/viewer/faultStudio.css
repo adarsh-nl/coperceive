@@ -1,0 +1,16 @@
+/* Fault studio (FaultStudioPanel.tsx): one labelled field per fault, built from the panel
+   tokens (--text, --line, --muted, --danger). An error is written out under its field, so
+   the colour is never the only signal. */
+
+.fault-studio p, .fault-studio .fault-field, .fault-studio .fault-check, .fault-agents, .fault-errors { font-size: 11.5px; }
+.fault-field { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
+.fault-field input, .fault-field select { width: 100%; }
+.fault-field input[aria-invalid="true"] { border-color: var(--danger); }
+.fault-error, .fault-errors { color: var(--danger); }
+.fault-check { display: flex; align-items: flex-start; gap: 6px; margin-top: 4px; }
+.fault-group { margin: 8px 0 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.fault-group legend { padding: 0 4px; font-size: 11.5px; color: var(--text); }
+.fault-calibration { margin-top: 6px; }
+.fault-agents, .fault-errors { margin: 6px 0 0; padding-left: 16px; }
+.fault-spec { display: block; margin: 4px 0; padding: 4px 6px; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.fault-body { display: flex; flex-direction: column; gap: 6px; }

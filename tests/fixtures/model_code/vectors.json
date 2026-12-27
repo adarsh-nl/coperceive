@@ -1,6 +1,6 @@
 {
   "about": "One set of cases for registering a model codebase and building its clone command, read by both test suites: tests/test_model_codebase.py (coperceive/models/codebase.py) and the unit tests of src-tauri/src/model_code.rs. Both must accept the same values, build the same clone folder and the same command text, and refuse the same values with the same message. `script` is the fixed clone script; an accepted case's command is \"sh -c '\" + script + \"' sh \" + args. Every name, address and folder here is a placeholder.",
-  "script": "set -eu; umask 022; t=$1; u=$2; c=$3; unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT; export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_LFS_SKIP_SMUDGE=1; ulimit -f 4194304 2>/dev/null || :; set -- git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.askPass= -c credential.helper= -c http.extraHeader= -c protocol.allow=never -c protocol.https.allow=always -c submodule.recurse=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60; if command -v timeout >/dev/null 2>&1; then set -- timeout 600 \"$@\"; fi; if [ -e \"$t\" ] || [ -L \"$t\" ]; then [ -d \"$t/.git\" ] || { echo \"coperceive: $t exists and is not a git clone. Move it away, then run this command again.\" >&2; exit 3; }; echo \"coperceive: checking the clone that is already in $t\"; else mkdir -p -- \"${t%/*}\"; \"$@\" clone --quiet --no-checkout --no-recurse-submodules --filter=blob:none -- \"$u\" \"$t\" || { echo \"coperceive: cloning $u failed, took longer than 600 seconds or reached the file size limit (see the message above). Nothing was run; check the address and the network of this machine, then run this command again.\" >&2; exit 7; }; \"$@\" -C \"$t\" checkout --quiet --detach \"$c\" || { echo \"coperceive: commit $c could not be checked out from $u (it is not in the repository, or downloading or writing its files failed). Nothing was run; remove the folder $t, check the commit and the network, then run this command again.\" >&2; exit 4; }; fi; i=$(id -u); w=$(find \"${t%/*/*/*/*}\" \"${t%/*/*/*}\" \"${t%/*/*}\" \"${t%/*}\" -prune -type l -print -o -perm -020 -print -o -perm -002 -print -o -user \"$i\" -o -print && find -H \"$t\" -type l -user \"$i\" -o -perm -020 -print -o -perm -002 -print -o -user \"$i\" -o -print) || w=unreadable; [ -z \"$w\" ] || { echo \"coperceive: $t, or a folder above it up to coperceive-models, can be changed by another account (writable by the group or by others, or owned by another account), or a folder above it is a symbolic link. Nothing in it was run; remove that folder, make the folders above it real folders (not symbolic links) writable by you only (chmod go-w), then run this command again.\" >&2; exit 8; }; h=$(\"$@\" -C \"$t\" rev-parse --verify HEAD) || h=unknown; [ \"$h\" = \"$c\" ] || { echo \"coperceive: $t is at commit $h, not at the registered commit $c. Remove that folder and run this command again; nothing in it was run.\" >&2; exit 5; }; s=$(\"$@\" -C \"$t\" status --porcelain --untracked-files=all --ignored) || s=unreadable; [ -z \"$s\" ] || { echo \"coperceive: $t has changed, added, deleted or ignored files, so it is not exactly the registered commit. Remove that folder and run this command again; nothing in it was run.\" >&2; exit 6; }; echo \"coperceive: $t is at commit $c with no changes.\"",
+  "script": "set -eu; umask 022; t=$1; u=$2; c=$3; p=$4; unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT; export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_LFS_SKIP_SMUDGE=1; ulimit -f 4194304 2>/dev/null || :; set -- git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.askPass= -c credential.helper= -c http.extraHeader= -c protocol.allow=never -c protocol.https.allow=always -c submodule.recurse=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60; if command -v timeout >/dev/null 2>&1; then set -- timeout 600 \"$@\"; fi; if [ -e \"$t\" ] || [ -L \"$t\" ]; then [ -d \"$t/.git\" ] || { echo \"coperceive: $t exists and is not a git clone. Move it away, then run this command again.\" >&2; exit 3; }; echo \"coperceive: checking the clone that is already in $t\"; else mkdir -p -- \"${t%/*}\"; \"$@\" clone --quiet --no-checkout --no-recurse-submodules --filter=blob:none -- \"$u\" \"$t\" || { echo \"coperceive: cloning $u failed, took longer than 600 seconds or reached the file size limit (see the message above). Nothing was run; check the address and the network of this machine, then run this command again.\" >&2; exit 7; }; \"$@\" -C \"$t\" checkout --quiet --detach \"$c\" || { echo \"coperceive: commit $c could not be checked out from $u (it is not in the repository, or downloading or writing its files failed). Nothing was run; remove the folder $t, check the commit and the network, then run this command again.\" >&2; exit 4; }; fi; i=$(id -u); w=$(find \"${t%/*/*/*/*}\" \"${t%/*/*/*}\" \"${t%/*/*}\" \"${t%/*}\" -prune -type l -print -o -perm -020 -print -o -perm -002 -print -o -user \"$i\" -o -print && find -H \"$t\" -type l -user \"$i\" -o -perm -020 -print -o -perm -002 -print -o -user \"$i\" -o -print) || w=unreadable; [ -z \"$w\" ] || { echo \"coperceive: $t, or a folder above it up to coperceive-models, can be changed by another account (writable by the group or by others, or owned by another account), or a folder above it is a symbolic link. Nothing in it was run; remove that folder, make the folders above it real folders (not symbolic links) writable by you only (chmod go-w), then run this command again.\" >&2; exit 8; }; h=$(\"$@\" -C \"$t\" rev-parse --verify HEAD) || h=unknown; [ \"$h\" = \"$c\" ] || { echo \"coperceive: $t is at commit $h, not at the registered commit $c. Remove that folder and run this command again; nothing in it was run.\" >&2; exit 5; }; s=$(\"$@\" -C \"$t\" status --porcelain --untracked-files=all --ignored) || s=unreadable; [ -z \"$s\" ] || { echo \"coperceive: $t has changed, added, deleted or ignored files, so it is not exactly the registered commit. Remove that folder and run this command again; nothing in it was run.\" >&2; exit 6; }; echo \"$p\" > \"$t.python\" || { echo \"coperceive: the interpreter could not be recorded in $t.python. Make that path a file you can write, then run this command again; nothing in the clone was run.\" >&2; exit 9; }; echo \"coperceive: $t is at commit $c with no changes.\"",
   "messages": {
     "url_empty": "No repository address was given. Give the repository's https address, for example https://github.com/<owner>/<repository>.",
     "url_long": "The repository address is longer than 300 characters. Give the repository's https address, for example https://github.com/<owner>/<repository>.",
@@ -15,7 +15,7 @@
     "url_name": "The owner and the repository name may hold only ASCII letters, digits, '_' and '-', start with a letter or a digit (the repository name may also start with '_') and be at most 100 characters long. A name with a dot cannot be recorded in an experiment, so such a repository cannot be registered.",
     "commit": "The commit must be the full 40-character commit id in lowercase hexadecimal, as git rev-parse HEAD prints it. A branch, a tag or a short id is refused, because it can point to another commit later.",
     "package": "The package must be the top-level Python package to import from the repository, for example opencood: ASCII letters, digits and '_', not starting with a digit, at most 100 characters, without a dot.",
-    "python": "The interpreter must be a full path on the cluster that starts with '/' and has no space, line break, control character, '$', backtick, double quote or backslash. Leave it empty to use the plugin's own interpreter.",
+    "python": "The interpreter must be a full path on the cluster that starts with '/' and has no space, line break, control character, '$', backtick, double quote, backslash or '!'. Leave it empty to use the plugin's own interpreter.",
     "results_root": "The results folder must be a full path on the cluster that starts with '/', with no '..' segment and no space, control character, quote, '!', '#', '$', backtick or backslash. The clone goes into its coperceive-models folder.",
     "target": "The clone folder would not be inside the results folder's coperceive-models folder, so no command was built. Register the repository again."
   },
@@ -29,7 +29,7 @@
       "results_root": "/data/lab/runs",
       "target": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
       "clone_url": "https://github.com/example-lab/example-model.git",
-      "args": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567 https://github.com/example-lab/example-model.git 0123456789abcdef0123456789abcdef01234567",
+      "args": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567 https://github.com/example-lab/example-model.git 0123456789abcdef0123456789abcdef01234567 ''",
       "code": {
         "forge": "github",
         "owner": "example-lab",
@@ -47,7 +47,7 @@
       "results_root": "/data//lab/./runs/",
       "target": "/data/lab/runs/coperceive-models/github.com/Example_Lab/model_x/fedcba9876543210fedcba9876543210fedcba98",
       "clone_url": "https://github.com/Example_Lab/model_x.git",
-      "args": "/data/lab/runs/coperceive-models/github.com/Example_Lab/model_x/fedcba9876543210fedcba9876543210fedcba98 https://github.com/Example_Lab/model_x.git fedcba9876543210fedcba9876543210fedcba98",
+      "args": "/data/lab/runs/coperceive-models/github.com/Example_Lab/model_x/fedcba9876543210fedcba9876543210fedcba98 https://github.com/Example_Lab/model_x.git fedcba9876543210fedcba9876543210fedcba98 /opt/envs/model-a/bin/python",
       "code": {
         "forge": "github",
         "owner": "Example_Lab",
@@ -65,7 +65,7 @@
       "results_root": "/data/\u00e9quipe/runs",
       "target": "/data/\u00e9quipe/runs/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567",
       "clone_url": "https://github.com/o/r.git",
-      "args": "'/data/\u00e9quipe/runs/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567' https://github.com/o/r.git 0123456789abcdef0123456789abcdef01234567",
+      "args": "'/data/\u00e9quipe/runs/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567' https://github.com/o/r.git 0123456789abcdef0123456789abcdef01234567 ''",
       "code": {
         "forge": "github",
         "owner": "o",
@@ -83,7 +83,7 @@
       "results_root": "/",
       "target": "/coperceive-models/github.com/a-b/_c-d/0123456789abcdef0123456789abcdef01234567",
       "clone_url": "https://github.com/a-b/_c-d.git",
-      "args": "/coperceive-models/github.com/a-b/_c-d/0123456789abcdef0123456789abcdef01234567 https://github.com/a-b/_c-d.git 0123456789abcdef0123456789abcdef01234567",
+      "args": "/coperceive-models/github.com/a-b/_c-d/0123456789abcdef0123456789abcdef01234567 https://github.com/a-b/_c-d.git 0123456789abcdef0123456789abcdef01234567 ''",
       "code": {
         "forge": "github",
         "owner": "a-b",
@@ -101,7 +101,7 @@
       "results_root": "/srv/a=b,c@d%e/run[1]*",
       "target": "/srv/a=b,c@d%e/run[1]*/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567",
       "clone_url": "https://github.com/o/r.git",
-      "args": "'/srv/a=b,c@d%e/run[1]*/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567' https://github.com/o/r.git 0123456789abcdef0123456789abcdef01234567",
+      "args": "'/srv/a=b,c@d%e/run[1]*/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567' https://github.com/o/r.git 0123456789abcdef0123456789abcdef01234567 ''",
       "code": {
         "forge": "github",
         "owner": "o",
@@ -667,6 +667,15 @@
       "commit": "0123456789abcdef0123456789abcdef01234567",
       "package": "example_pkg",
       "python": "/opt/`id`/python",
+      "results_root": "/data/lab/runs",
+      "message": "python"
+    },
+    {
+      "name": "exclamation mark in the interpreter",
+      "url": "https://github.com/example-lab/example-model",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "package": "example_pkg",
+      "python": "/opt/env!x/bin/python",
       "results_root": "/data/lab/runs",
       "message": "python"
     },

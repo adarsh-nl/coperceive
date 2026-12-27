@@ -14,6 +14,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import traceback
 from collections.abc import Callable, Generator, Mapping, Sequence
 from pathlib import Path
@@ -26,19 +27,29 @@ from coperceive.evaluation.commands import EVAL_USER_ERRORS, print_preset, print
 from coperceive.evaluation.config import ConfigError
 from coperceive.evaluation.predictions import PredictionError
 from coperceive.evaluation.scoring import resolve_scoring, score_run
+from coperceive.model import Scene
+from coperceive.models import overrides as config_overrides
 from coperceive.models.batch import (
     EXIT_EVAL,
     EXIT_OK,
     BatchError,
     BatchReport,
     RunOptions,
+    resolve_checkpoint_option,
     run_batch,
     utc_now,
 )
 from coperceive.models.cache import CacheError, prune
 from coperceive.models.capture import DEFAULT_MAX_BYTES
 from coperceive.models.check import check_plugin, render_check
-from coperceive.models.codebase import CLONE_SECONDS, CodeError, plan_clone
+from coperceive.models.codebase import (
+    CLONE_SECONDS,
+    RECORD_SUFFIX,
+    CodeError,
+    plan_build,
+    plan_clone,
+    registered_python,
+)
 from coperceive.models.curve import (
     CURVE_FILE,
     CurveError,
@@ -48,6 +59,7 @@ from coperceive.models.curve import (
 )
 from coperceive.models.faults import FaultRefused, check_fault_target
 from coperceive.models.inputs import InputError
+from coperceive.models.overrides import Diff, OverridesError
 from coperceive.models.package import PackageError, package_checkpoint
 from coperceive.models.registry import (
     PluginInfo,
@@ -56,8 +68,14 @@ from coperceive.models.registry import (
     read_plugin,
     resolve_manifest,
 )
-from coperceive.models.runner import PLUGIN_PYTHON_FLAG, check_plugin_python, plugin_interpreter
+from coperceive.models.runner import (
+    PLUGIN_PYTHON_FLAG,
+    check_plugin_python,
+    child_environment,
+    plugin_interpreter,
+)
 from coperceive.models.slurm import (
+    ArrayJob,
     PlanFiles,
     SlurmError,
     SlurmPlan,
@@ -70,9 +88,13 @@ from coperceive.models.slurm import (
     write_plan_files,
 )
 from coperceive.models.spec import (
+    CONFIG_OVERRIDES,
     Manifest,
     ModelSpec,
     ModelSpecError,
+    check_options,
+    code_folder,
+    render_argv,
     select_model,
 )
 from coperceive.models.train import (
@@ -116,11 +138,14 @@ _USER_ERRORS = (
     PackageError,
     PathError,
     CodeError,
+    OverridesError,
     OSError,
 )
 
 # The clone command's own limit: four git steps of at most CLONE_SECONDS each, plus the checks.
 CLONE_LIMIT = 4 * CLONE_SECONDS + 60
+# The build command's own limit: the copy and the repository's own build, plus the checks.
+BUILD_LIMIT = 1800
 
 
 def _add_plugin_python(parser: argparse.ArgumentParser) -> None:
@@ -220,6 +245,30 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     _add_plugin_python(check)
     check.set_defaults(func=check_command)
 
+    overrides = commands.add_parser(
+        "overrides",
+        help="Check config overrides against a checkpoint's own config; print the diff.",
+        description=(
+            "Asks the plugin to read the checkpoint's own config (no model is built and no "
+            "weights are read) and to check the overrides in --option config_overrides=JSON: "
+            "each key must exist there, the value must be of the base value's kind, and "
+            "keys that name code are refused. Prints each value of the base config beside "
+            "its override. 'experiment plan' and 'experiment submit' run the same check."
+        ),
+    )
+    _plugin_arguments(overrides)
+    overrides.add_argument("--model", default=None, help="The model key, as for model run.")
+    overrides.add_argument(
+        "--option",
+        action="append",
+        default=[],
+        metavar="K=V",
+        help="The model's options as for model run: its checkpoint and config_overrides.",
+    )
+    overrides.add_argument("--json", action="store_true", help="Print the diff as JSON.")
+    _add_plugin_python(overrides)
+    overrides.set_defaults(func=overrides_command, no_recorded_python=False)
+
     run = commands.add_parser("run", help="Run a model over scenes; write a predictions run.")
     _plugin_arguments(run)
     run.add_argument("--scenes", required=True, help="Directory of schema 1 scenes.")
@@ -271,6 +320,9 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         ),
     )
     _add_plugin_python(run)
+    # Written into a Slurm job's model run line when the plan took no interpreter from a
+    # clone's record: the job then runs the interpreter its job spec names.
+    run.add_argument("--no-recorded-python", action="store_true", help=argparse.SUPPRESS)
     run.add_argument("--frame-timeout", type=float, default=None)
     run.add_argument("--run-timeout", type=float, default=None)
     run.add_argument("--no-cache", action="store_true")
@@ -422,8 +474,9 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         default=None,
         metavar="PATH",
         help=(
-            "Interpreter to run the model with (full path on the cluster). Checked and printed "
-            "only; it is not stored, and the run's own interpreter option sets it."
+            "Interpreter to run the model with (full path on the cluster). With --run it is "
+            "recorded beside the clone (<folder>.python); a model run from that folder that "
+            "gives no --plugin-python takes it from there."
         ),
     )
     clone.add_argument(
@@ -438,6 +491,50 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help=f"Run the printed command here and now (each git step at most {CLONE_SECONDS} s).",
     )
     clone.set_defaults(func=clone_command)
+
+    build = commands.add_parser(
+        "build",
+        help="Build a clone's compiled extensions in a folder beside it; print the command first.",
+        description=(
+            "Checks the clone folder that coperceive model clone printed, then prints the exact "
+            "command that builds the repository's compiled extensions without writing into the "
+            "clone: it checks the clone as the clone command does, copies its files into "
+            "<folder>.build/src, runs '<python> <setup> build_ext --inplace' there and checks "
+            "the clone again. Nothing runs without --run. Building runs the repository's setup "
+            "script, so it runs that repository's code under your own account. A run takes the "
+            "built modules with --option code_build=true."
+        ),
+    )
+    build.add_argument(
+        "--code-dir",
+        required=True,
+        metavar="DIR",
+        help="The clone folder that coperceive model clone printed.",
+    )
+    build.add_argument(
+        "--setup",
+        required=True,
+        metavar="PATH",
+        help=(
+            "The repository's setup script, relative to the clone's top folder, for example "
+            "<package>/utils/setup.py."
+        ),
+    )
+    build.add_argument(
+        "--python",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Interpreter to build with (full path), the one the model runs with. Default: the "
+            "interpreter recorded beside the clone by coperceive model clone --python."
+        ),
+    )
+    build.add_argument(
+        "--run",
+        action="store_true",
+        help=f"Run the printed command here and now (at most {BUILD_LIMIT} s in all).",
+    )
+    build.set_defaults(func=build_command)
 
     cache = commands.add_parser("cache", help="The per-scene result cache of runs.")
     cache_commands = cache.add_subparsers(dest="cache_command", required=True)
@@ -806,6 +903,68 @@ def _check(args: argparse.Namespace) -> None:
         raise SystemExit(1)
 
 
+def overrides_command(args: argparse.Namespace) -> None:
+    _guarded(_overrides, args)
+
+
+def _overrides(args: argparse.Namespace) -> None:
+    manifest = _manifest(args)
+    spec = select_model(manifest, args.model)
+    effective = check_options(spec, _options(list(args.option)))
+    _registered_interpreter(args, manifest)  # a clone's own interpreter, as model run takes it
+    diff = config_diff(manifest, spec, effective, _plugin_python(args))
+    if args.json:
+        print(json.dumps(config_overrides.diff_json(diff), indent=2, sort_keys=True))
+    else:
+        print("\n".join(config_overrides.diff_lines(diff)))
+
+
+def config_diff(
+    manifest: Manifest,
+    spec: ModelSpec,
+    effective: Mapping[str, object],
+    plugin_python: Path | None,
+) -> Diff:
+    """The plugin's check of ``effective``'s config overrides against the checkpoint's own
+    config (spec §Config overrides), run once on this machine; refused overrides, or a
+    model that takes none, are an ``OverridesError``. The checkpoint path is made absolute
+    first, as ``model run`` does, because the check runs in a temporary directory."""
+    if CONFIG_OVERRIDES not in spec.options:
+        raise OverridesError(
+            f"Model {spec.key} of plugin {manifest.name} takes no config overrides: its "
+            f"manifest declares no {CONFIG_OVERRIDES} option."
+        )
+    if manifest.source is None:
+        raise OverridesError(
+            f"The manifest of plugin {manifest.name} was not read from a file, so its plugin "
+            "folder is unknown and the overrides cannot be checked. Pass the plugin by name "
+            "or with --manifest FILE."
+        )
+    options = dict(effective)
+    resolve_checkpoint_option(spec, options)
+    overrides = config_overrides.parse(str(options.get(CONFIG_OVERRIDES) or ""))
+    plugin_dir = manifest.source.parent
+    python, _source = plugin_interpreter(
+        manifest.environment, plugin_dir=plugin_dir, override=plugin_python
+    )
+    with tempfile.TemporaryDirectory(prefix="coperceive-overrides-") as work:
+        argv = render_argv(
+            manifest,
+            CONFIG_OVERRIDES,
+            python=python,
+            plugin_dir=plugin_dir,
+            work_dir=Path(work),
+            model=spec.key,
+            options=options,
+        )
+        env = child_environment(
+            manifest, plugin_dir=plugin_dir, work_dir=Path(work), parent=os.environ
+        )
+        return config_overrides.run_check(
+            argv, env=env, cwd=work, options=options, overrides=overrides
+        )
+
+
 def run_command(args: argparse.Namespace) -> None:
     _guarded(_run, args)
 
@@ -866,6 +1025,7 @@ def prepare_run(args: argparse.Namespace) -> tuple[Manifest, RunOptions]:
     args.run_id = _check_run_id(str(args.run_id))
     manifest = _manifest(args)
     _plugin_python(args)
+    _registered_interpreter(args, manifest)
     options = _run_options(args)
     _check_evaluate(options)
     if options.perturbation is not None:
@@ -875,6 +1035,34 @@ def prepare_run(args: argparse.Namespace) -> tuple[Manifest, RunOptions]:
         if warning is not None:
             print(f"warning: {warning}", file=sys.stderr)
     return manifest, options
+
+
+def _registered_interpreter(args: argparse.Namespace, manifest: Manifest) -> None:
+    """A run from a clone folder that gives no ``--plugin-python`` takes the interpreter
+    recorded beside the clone (``coperceive model clone --python``), as if it were given.
+
+    The record is read where the run is planned, never in the Slurm job: the job's model run
+    line carries the interpreter it took (``--plugin-python``) or ``--no-recorded-python``.
+    """
+    if args.plugin_python or args.no_recorded_python:
+        return
+    spec = select_model(manifest, args.model)
+    folder = code_folder(spec, _options(list(args.option)))
+    if spec.code is None or not folder:
+        return
+    try:
+        python = registered_python(folder)
+    except CodeError as exc:
+        raise BatchError(f"--option {spec.code.option}: {exc}") from None
+    if python is None:
+        return
+    args.plugin_python = python
+    _plugin_python(args)
+    print(
+        f"interpreter: {python}, recorded with the clone {folder} (give --plugin-python to "
+        "use another)",
+        file=sys.stderr,
+    )
 
 
 def run_arguments(argv: Sequence[str]) -> argparse.Namespace:
@@ -971,15 +1159,51 @@ def plan_slurm(args: argparse.Namespace, manifest: Manifest, options: RunOptions
     """Plan and write the sbatch of ``model run --slurm``; submit nothing. Feature capture
     is refused here, before anything is read or written, for every command that plans such
     a job."""
+    job = plan_job(args, manifest, options)
+    plan = job.plan
+    files = write_plan_files(plan, Path(args.out), str(args.run_id))
+    lines = [f"wrote {files.script}"]
+    if files.job_spec is not None:
+        lines.append(f"wrote {files.job_spec}")
+    elif files.job_spec_note:
+        lines.append(files.job_spec_note)
+    lines.append(f"--time from {plan.estimate_source}")
+    lines.extend(job.notes)
+    return PlannedJob(plan, files, tuple(lines), job.logs_dir, job.results_dir)
+
+
+@dataclasses.dataclass(frozen=True)
+class JobPlan:
+    """A ``model run --slurm`` plan before anything is written: the plan, the two folders
+    the script names, and the lines that say where the run's own GPU request and node
+    features came from (none for the manifest's values)."""
+
+    plan: SlurmPlan
+    logs_dir: Path
+    results_dir: Path
+    notes: tuple[str, ...]
+
+
+def plan_job(
+    args: argparse.Namespace,
+    manifest: Manifest,
+    options: RunOptions,
+    *,
+    scenes: Mapping[str, Scene] | None = None,
+    array: ArrayJob | None = None,
+) -> JobPlan:
+    """The plan ``model run --slurm`` writes, written nowhere. ``scenes`` are the selected
+    scenes when the caller has read them already; ``array`` makes it one job array
+    (``plan_sbatch``)."""
     if options.capture_features or options.capture_max_bytes is not None:
         raise BatchError(
             "--capture-features is not written into a job script by --slurm. Run the "
             "same command without --slurm inside your own job to capture features."
         )
-    out = Path(args.out)
     spec = select_model(manifest, options.model)
     scenes_root = Path(args.scenes)
-    scenes = plan_scenes(scenes_root, options.scene_ids)
+    if scenes is None:
+        scenes = plan_scenes(scenes_root, options.scene_ids)
     site = _slurm_site(args)
     scratch_template, partition, gres, gres_source, constraint, constraint_source = site
     home = Path.home()
@@ -991,7 +1215,7 @@ def plan_slurm(args: argparse.Namespace, manifest: Manifest, options: RunOptions
         scenes_root=scenes_root,
         scenes=scenes,
         run_id=str(args.run_id),
-        out_root=out,
+        out_root=Path(args.out),
         options=options,
         python=Path(args.slurm_python) if args.slurm_python else Path(sys.executable),
         logs_dir=logs_dir,
@@ -1000,20 +1224,15 @@ def plan_slurm(args: argparse.Namespace, manifest: Manifest, options: RunOptions
         scratch_template=scratch_template,
         gres=gres,
         constraint=constraint,
+        array=array,
     )
-    files = write_plan_files(plan, out, str(args.run_id))
-    lines = [f"wrote {files.script}"]
-    if files.job_spec is not None:
-        lines.append(f"wrote {files.job_spec}")
-    elif files.job_spec_note:
-        lines.append(files.job_spec_note)
-    lines.append(f"--time from {plan.estimate_source}")
     # Said only for a value this run set itself; the manifest's values need no note.
+    notes: list[str] = []
     if gres is not None:
-        lines.append(f"--gres from {gres_source}")
+        notes.append(f"--gres from {gres_source}")
     if constraint is not None:
-        lines.append(f"--constraint from {constraint_source}")
-    return PlannedJob(plan, files, tuple(lines), logs_dir.resolve(), results_dir.resolve())
+        notes.append(f"--constraint from {constraint_source}")
+    return JobPlan(plan, logs_dir.resolve(), results_dir.resolve(), tuple(notes))
 
 
 def _slurm_site(args: argparse.Namespace) -> tuple[str, str, str | None, str, str | None, str]:
@@ -1364,6 +1583,7 @@ def _clone(args: argparse.Namespace) -> None:
     interpreter = registration.python or "the plugin manifest's own"
     print(f"interpreter: {interpreter}")
     print(f"folder: {plan.target}")
+    print(f"interpreter record: {plan.target}{RECORD_SUFFIX}")
     print(f"experiment model.code: {code}")
     print("command:")
     print(plan.command)
@@ -1375,7 +1595,7 @@ def _clone(args: argparse.Namespace) -> None:
         )
         return
     sys.stdout.flush()  # the command writes to the same terminal
-    returncode = _run_clone(plan.command)
+    returncode = _run_clone(plan.command, CLONE_LIMIT)
     if returncode != 0:
         print(
             f"The clone command stopped with exit code {returncode}; the line above says "
@@ -1385,19 +1605,53 @@ def _clone(args: argparse.Namespace) -> None:
         raise SystemExit(returncode)
 
 
-def _run_clone(command: str) -> int:
+def build_command(args: argparse.Namespace) -> None:
+    _guarded(_build, args)
+
+
+def _build(args: argparse.Namespace) -> None:
+    plan = plan_build(str(args.code_dir), str(args.setup), args.python)
+    print(f"folder: {plan.folder}")
+    print(f"build folder: {plan.build}")
+    print(f"setup script: {plan.setup}")
+    print(f"interpreter: {plan.python}")
+    print("command:")
+    print(plan.command)
+    if not args.run:
+        print(
+            "Nothing was run. Add --run to run this command on this machine. It runs the "
+            "repository's setup script with that interpreter, in the build folder, and writes "
+            "nothing into the clone."
+        )
+        return
+    sys.stdout.flush()  # the command writes to the same terminal
+    returncode = _run_clone(plan.command, BUILD_LIMIT, what="build")
+    if returncode != 0:
+        print(
+            f"The build command stopped with exit code {returncode}; the line above says why.",
+            file=sys.stderr,
+        )
+        raise SystemExit(returncode)
+
+
+def _run_clone(command: str, limit: int, what: str = "clone") -> int:
     """Runs the command in its own process group, so that a time-out or Ctrl-C stops all of it."""
     process = subprocess.Popen(["sh", "-c", command], start_new_session=True)
     try:
-        return process.wait(timeout=CLONE_LIMIT)
+        return process.wait(timeout=limit)
     except (subprocess.TimeoutExpired, KeyboardInterrupt) as stopped:
         _stop_group(process)
         if isinstance(stopped, KeyboardInterrupt):
             raise
+        advice = (
+            "Nothing from the repository was run; check the network of this machine and run "
+            "the command again."
+            if what == "clone"
+            else "Remove the build folder it printed, then run the command again."
+        )
         raise CodeError(
-            f"The clone command did not finish within {CLONE_LIMIT} seconds, so coperceive "
-            "stopped it. Nothing from the repository was run; check the network of this "
-            "machine and run the command again."
+            f"The {what} command did not finish within {limit} seconds, so coperceive "
+            f"stopped it. {advice}"
         ) from None
 
 
@@ -1428,8 +1682,11 @@ def environment_for_run(parent: Mapping[str, str] | None = None) -> dict[str, st
 
 
 __all__ = [
+    "JobPlan",
     "PlannedJob",
     "add_parser",
+    "config_diff",
+    "plan_job",
     "plan_slurm",
     "prepare_run",
     "print_planned",

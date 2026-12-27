@@ -33,17 +33,31 @@ from coperceive.errors import CoperceiveError
 from coperceive.evaluation.presets import PresetError, get_preset
 from coperceive.evaluation.scoring import config_sha256, resolve_scoring
 from coperceive.hpc.scheduler import JobState, SchedulerError, SlurmAdapter
+from coperceive.models import overrides as config_overrides
 from coperceive.models.batch import RunOptions, utc_now
 from coperceive.models.commands import (
     PlannedJob,
+    config_diff,
     plan_slurm,
     prepare_run,
     print_planned,
     run_arguments,
 )
 from coperceive.models.package import provenance_note
-from coperceive.models.slurm import SLURM_DIR, job_spec_path, submit, validate_run_id
-from coperceive.models.spec import Manifest, check_options, manifest_sha256, select_model
+from coperceive.models.slurm import (
+    ARRAY_LIMIT_MAX,
+    SLURM_DIR,
+    job_spec_path,
+    submit,
+    validate_run_id,
+)
+from coperceive.models.spec import (
+    CONFIG_OVERRIDES,
+    Manifest,
+    check_options,
+    manifest_sha256,
+    select_model,
+)
 from coperceive.repro.capsule import experiment_id, scene_ids_sha256
 from coperceive.repro.experiment import Experiment, RunRecord
 from coperceive.repro.schema import ReproError, fits, validate_card, validate_experiment
@@ -70,6 +84,8 @@ FETCH_SUFFIXES = frozenset({".json", ".jsonl", ".parquet", ".log", ".txt", ".csv
 FETCH_MAX_BYTES = 256 * 1024 * 1024
 _EXPERIMENT_MAX_BYTES = 1024 * 1024
 _SCHEDULER_TIMEOUT_S = 60
+# The most cells a grid may have unless --max-cells says otherwise (as a robustness sweep).
+GRID_MAX_CELLS = 64
 _ENDED = (JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED)
 _TIMINGS = ("staging_s", "conversion_s", "inference_s", "per_sample_s", "wall_s")
 # The job spec's binding names, and the model run flag each one stands for.
@@ -119,9 +135,11 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         "plan",
         help="Write and print the job script of an experiment; submit nothing.",
         description=(
-            "Checks the experiment file and the bound paths, prints the equivalent 'model "
-            "run' command line, then writes and prints exactly the job script and job spec "
-            "that command writes. Nothing is submitted."
+            "Checks the experiment file and the bound paths, has the model's plugin check "
+            "the experiment's config overrides against the checkpoint's own config and "
+            "prints the diff, prints the equivalent 'model run' command line, then writes "
+            "and prints exactly the job script and job spec that command writes. Nothing is "
+            "submitted."
         ),
     )
     _plan_arguments(plan)
@@ -177,13 +195,83 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help="Folder to copy the run into (a leading ~ is expanded).",
     )
     fetch.set_defaults(func=fetch_command)
+    grid = commands.add_parser(
+        "grid",
+        help="Write a grid of experiments as one Slurm job array; submit only with --submit.",
+        description=(
+            "A grid file names a base experiment and its axes: the model, the agent count "
+            "(max_agents), fault fields and per-agent fault fields. Every cell is an "
+            "experiment and one task of one job array; the task map beside the script holds "
+            "what differs per cell. The limits are printed before anything is written. "
+            "Writes <out>/<run-id>.grid.json, the grid's record."
+        ),
+    )
+    _plan_arguments(grid, grid=True)
+    grid.add_argument(
+        "--checkpoint",
+        action="append",
+        default=[],
+        metavar="MODEL=PATH",
+        help=(
+            "The checkpoint file of one model of the grid, by model key; repeat for each. "
+            "With a model axis this replaces --bind option-<checkpoint option>."
+        ),
+    )
+    grid.add_argument(
+        "--max-cells",
+        type=int,
+        default=GRID_MAX_CELLS,
+        help=f"Refuse a grid with more cells than this; default {GRID_MAX_CELLS}.",
+    )
+    grid.add_argument(
+        "--slurm-array-limit",
+        type=int,
+        default=1,
+        metavar="N",
+        help=f"How many cells run at once; default 1, at most {ARRAY_LIMIT_MAX}.",
+    )
+    grid.add_argument(
+        "--submit",
+        action="store_true",
+        help=(
+            "Also submit the array after a confirmation (as experiment submit asks) and "
+            "record its job id. Every cell must be a new run under the out binding."
+        ),
+    )
+    grid.add_argument(
+        "--yes",
+        action="store_true",
+        help="With --submit: submit without asking, for places without a terminal.",
+    )
+    grid.set_defaults(func=grid_command)
+    grid_status = commands.add_parser(
+        "grid-status",
+        help="The scheduler state of each cell of a submitted grid.",
+        description=(
+            "Asks Slurm (squeue and sacct, read only) for every task of the grid's job array "
+            "and prints each cell's state with its axis values."
+        ),
+    )
+    grid_status.add_argument(
+        "--out",
+        required=True,
+        metavar="PATH",
+        help="The out binding the grid was written with (a leading ~ is expanded).",
+    )
+    grid_status.add_argument("--run-id", required=True, help="The grid's run id.")
+    grid_status.set_defaults(func=grid_status_command)
     from coperceive.models.experiment_train import add_train_parser
 
     add_train_parser(commands.add_parser)
 
 
-def _plan_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("experiment", metavar="FILE", help="The experiment file (JSON).")
+def _plan_arguments(parser: argparse.ArgumentParser, *, grid: bool = False) -> None:
+    if grid:
+        parser.add_argument(
+            "grid", metavar="FILE", help="The grid file (YAML or JSON) that names the experiment."
+        )
+    else:
+        parser.add_argument("experiment", metavar="FILE", help="The experiment file (JSON).")
     parser.add_argument(
         "--bind",
         action="append",
@@ -198,14 +286,22 @@ def _plan_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--run-id",
         default=None,
-        help="Run id; default the experiment id and the current UTC time.",
+        help=(
+            "Run id of the grid; a cell's run id adds its experiment's digits. Default grid "
+            "and the current UTC time."
+            if grid
+            else "Run id; default the experiment id and the current UTC time."
+        ),
     )
     parser.add_argument(
         "--option",
         action="append",
         default=[],
         metavar="K=V",
-        help="A model option that names no path, as model run --option.",
+        help=(
+            "A model option that names no path, as model run --option. Config overrides "
+            "come from the experiment file's config.overrides, not from this option."
+        ),
     )
     parser.add_argument("--slurm-partition", default=None, help="As model run --slurm-partition.")
     parser.add_argument(
@@ -253,6 +349,18 @@ def fetch_command(args: argparse.Namespace) -> None:
     guarded(_fetch, args)
 
 
+def grid_command(args: argparse.Namespace) -> None:
+    from coperceive.models.experiment_grid import run_grid
+
+    guarded(run_grid, args)
+
+
+def grid_status_command(args: argparse.Namespace) -> None:
+    from coperceive.models.experiment_grid import grid_status
+
+    guarded(grid_status, args)
+
+
 # -- the experiment file -------------------------------------------------------------------
 
 
@@ -273,6 +381,11 @@ def load_experiment(path: Path) -> Experiment:
         document: object = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         raise ExperimentError(f"{path} is not a JSON file ({exc}).") from None
+    return experiment_from_document(document, str(path))
+
+
+def experiment_from_document(document: object, path: str) -> Experiment:
+    """The experiment of a decoded experiment file or capsule; ``path`` names it in errors."""
     card = cast(dict[str, object], document) if isinstance(document, dict) else {}
     if card.get("schema") == "coperceive-repro-card":
         problems = validate_card(card)
@@ -397,9 +510,18 @@ def model_run_argv(
     for item in options:
         given.append(item.partition("=")[0])
         argv.append(f"--option={item}")
+    if CONFIG_OVERRIDES in given:
+        raise ExperimentError(
+            f"The {CONFIG_OVERRIDES} option of an experiment's job comes from the experiment "
+            "file's config.overrides, so that the experiment says what ran. Write the "
+            "overrides there and leave out this option."
+        )
     twice = sorted({name for name in given if given.count(name) > 1})
     if twice:
         raise ExperimentError(f"Option {twice[0]} is given twice; give each option once.")
+    text = overrides_text(experiment)
+    if text:
+        argv.append(f"--option={CONFIG_OVERRIDES}={text}")
     argv.append("--evaluate")
     if experiment.eval.protocol is not None:
         argv.append(f"--protocol={experiment.eval.protocol}")
@@ -423,9 +545,24 @@ def model_run_argv(
     return argv
 
 
+def overrides_text(experiment: Experiment) -> str:
+    """The experiment's ``config.overrides`` as the one option value the job carries
+    (canonical JSON sorted by path; empty for none). The format's problems are refused."""
+    items = [
+        config_overrides.Override(item.path, item.value) for item in experiment.config.overrides
+    ]
+    try:
+        text = config_overrides.canonical(items)
+        config_overrides.parse(text)
+    except config_overrides.OverridesError as exc:
+        raise ExperimentError(f"config.overrides: {exc}") from None
+    return text
+
+
 def _check_supported(experiment: Experiment) -> None:
-    """What a ``model run`` job cannot honour is refused, never dropped: config overrides, an
-    evaluation preset that this coperceive does not have or whose rules have changed."""
+    """What a ``model run`` job cannot honour is refused, never dropped: a training, or an
+    evaluation preset that this coperceive does not have or whose rules have changed. Config
+    overrides are refused by ``check_bound`` for a model that takes none."""
     if experiment.train is not None:
         raise ExperimentError(TRAINING_REFUSED)
     preset = experiment.eval.preset
@@ -445,12 +582,6 @@ def _check_supported(experiment: Experiment) -> None:
                 "for. Plan it with the coperceive it was written with, or write the "
                 "experiment again with this preset."
             )
-    if experiment.config.overrides:
-        raise ExperimentError(
-            "The experiment overrides values of the model's config, which a model run job of "
-            "this coperceive cannot apply. Set config.overrides to [] to run the "
-            "checkpoint's own config."
-        )
     ids = experiment.split.scene_ids
     if ids is not None and not ids:
         raise ExperimentError("split.scene_ids is an empty list; list the scenes, or use null.")
@@ -476,6 +607,13 @@ def check_bound(
             f"The bound manifest is plugin {manifest.name}, the experiment names {model.plugin}."
         )
     spec = select_model(manifest, model.key)
+    if experiment.config.overrides and CONFIG_OVERRIDES not in spec.options:
+        raise ExperimentError(
+            f"The experiment overrides values of the model's config, but model {model.key} "
+            f"of plugin {manifest.name} takes no config overrides (its manifest declares no "
+            f"{CONFIG_OVERRIDES} option). Set config.overrides to [] to run the checkpoint's "
+            "own config."
+        )
     if model.plugin_version is not None and model.plugin_version != manifest.version:
         notes.append(
             f"the experiment names plugin version {model.plugin_version}, the manifest is "
@@ -529,10 +667,10 @@ def check_bound(
             "checkpoint.sha256 is not checked: a run records its checkpoint's md5, which "
             "fetch compares with checkpoint.md5"
         )
-    if experiment.config.base_sha256 is not None:
+    if experiment.config.base_sha256 is not None and CONFIG_OVERRIDES not in spec.options:
         notes.append(
-            "config.base_sha256 is not checked when a job is planned: the job runs the "
-            "checkpoint's own config"
+            "config.base_sha256 is not checked when a job is planned: this model's plugin "
+            "cannot read the checkpoint's own config"
         )
     if model.code is not None:
         notes.append(
@@ -612,13 +750,41 @@ def _planned(
     run_args = run_arguments(argv)
     manifest, options = prepare_run(run_args)
     notes = check_bound(experiment, manifest, options, bindings["scenes"])
+    diff = checked_config(experiment, manifest, options)
     print(f"experiment {experiment.id}")
     for note in notes:
         print(f"note: {note}")
+    if diff is not None:
+        print("\n".join(config_overrides.diff_lines(diff)))
     print("same job as: coperceive model run " + shlex.join(argv))
     job = plan_slurm(run_args, manifest, options)
     print_planned(job)
     return experiment, job, manifest, run_id
+
+
+def checked_config(
+    experiment: Experiment, manifest: Manifest, options: RunOptions
+) -> config_overrides.Diff | None:
+    """The plugin's check of the experiment's overrides against the checkpoint's own config,
+    before anything is written, and of ``config.base_sha256`` when the experiment names one.
+    None for a model whose plugin cannot read its config, or nothing to check."""
+    spec = select_model(manifest, experiment.model.key)
+    wanted = experiment.config.base_sha256
+    if CONFIG_OVERRIDES not in spec.options or (not experiment.config.overrides and not wanted):
+        return None
+    try:
+        diff = config_diff(
+            manifest, spec, check_options(spec, options.options), options.plugin_python
+        )
+    except config_overrides.OverridesError as exc:
+        raise ExperimentError(str(exc)) from None
+    if wanted is not None and diff.base_sha256 != wanted:
+        raise ExperimentError(
+            f"The checkpoint's own config has sha256 {diff.base_sha256}, the experiment names "
+            f"config.base_sha256 {wanted}: its overrides were written for another config. "
+            "Bind the checkpoint the experiment was written for."
+        )
+    return diff
 
 
 def _plan_only(args: argparse.Namespace) -> None:
@@ -976,7 +1142,21 @@ def _fetch_warnings(
     if isinstance(code, dict):
         wanted_commit = cast(Mapping[str, object], code).get("commit")
     reported = provenance.get("git_commit")
-    if isinstance(wanted_commit, str) and isinstance(reported, str) and reported:
+    imported = provenance.get("code_commit")
+    if isinstance(wanted_commit, str) and "code_commit" in provenance:
+        # The commit the plugin checked and imported its model code from: compared in full.
+        if imported is None:
+            warnings.append(
+                "the run imported the model code installed in its environment, not the "
+                f"experiment's model code at commit {wanted_commit} (the run named no code "
+                "folder)"
+            )
+        elif imported != wanted_commit:
+            warnings.append(
+                f"the run imported model code at commit {imported}, the experiment names "
+                f"model code at commit {wanted_commit}"
+            )
+    elif isinstance(wanted_commit, str) and isinstance(reported, str) and reported:
         # The plugin may report a shortened commit: one that starts the other is the same.
         if not (wanted_commit.startswith(reported) or reported.startswith(wanted_commit)):
             warnings.append(
@@ -1004,9 +1184,14 @@ def _write_json(path: Path, document: object) -> None:
 
 
 __all__ = [
+    "GRID_MAX_CELLS",
     "ExperimentError",
     "add_parser",
+    "check_bound",
+    "checked_config",
+    "confirmed",
     "copy_small_files",
+    "experiment_from_document",
     "load_experiment",
     "model_run_argv",
     "parse_bindings",

@@ -1,0 +1,635 @@
+// SPDX-License-Identifier: Apache-2.0
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { IDENTIFIER_INPUT_PROPS } from "../desktop/identifierProps";
+import {
+  addEdit,
+  addFieldsFor,
+  boxLabel,
+  conflictText,
+  deleteEdit,
+  editKeyOf,
+  editKeyText,
+  editsFor,
+  fieldsOf,
+  historyLines,
+  identicalRow,
+  lastEntryId,
+  listedSummary,
+  patchIdProblem,
+  patchSummary,
+  selectedIndex,
+  stepText,
+  unusableReason,
+  type AddFields,
+  type BoxFields,
+  type FieldErrors,
+  type PatchEdit,
+  type PatchHistory,
+  type PatchList,
+} from "./annotationEdit";
+import { appendEdit, appendStep, listPatches, readHistory, startPatch, type Answer } from "./annotationApi";
+import type { FrameSource } from "./cache";
+import { toPick, type PickRecord } from "./inspect";
+import type { FrameDocument, SceneSummary } from "./types";
+import "./annotationEdit.css";
+
+type Props = {
+  sceneId: string;
+  /** The drawn frame of this scene (patched while a patch is open), or null while none is. */
+  frame: FrameDocument | null;
+  agents: SceneSummary["agents"];
+  /** `agent_id -> display name`. */
+  names: ReadonlyMap<string, string>;
+  /** The viewer's selection: the box highlighted in the 3D view. */
+  pick: PickRecord | null;
+  token: string;
+  onPick: (pick: PickRecord | null) => void;
+  /** Show the patched frames of this patch (null: the scene's own). */
+  onSource: (source: FrameSource | null) => void;
+  /** Stop playback: a change is made at the sample on screen. */
+  onPause: () => void;
+};
+
+type Message = { kind: "error" | "conflict" | "done"; text: string };
+/** The fields of the selected box, for the box and sample named by `signature`. */
+type Form = { signature: string; fields: BoxFields; initial: BoxFields; errors: FieldErrors };
+type ListLoad = { state: "loading" } | { state: "error"; message: string } | { state: "ready"; list: PatchList };
+
+const CENTRE_FIELDS = [
+  ["cx", "x (m)"],
+  ["cy", "y (m)"],
+  ["cz", "z (m)"],
+] as const;
+const SIZE_FIELDS = [
+  ["length", "Length (m)"],
+  ["width", "Width (m)"],
+  ["height", "Height (m)"],
+] as const;
+
+/** One labelled text field. Its problem, if any, is its description, outside the label, so
+ *  the field's name stays the label alone. */
+function Field({
+  name,
+  label,
+  value,
+  error,
+  onChange,
+  numeric = true,
+}: {
+  name: string;
+  label: string;
+  value: string;
+  error?: string;
+  onChange: (value: string) => void;
+  numeric?: boolean;
+}) {
+  const id = useId();
+  const inputId = `${id}-input`;
+  const problemId = `${id}-problem`;
+  return (
+    <div className="edit-field">
+      <label htmlFor={inputId}>{label}</label>
+      <input
+        {...IDENTIFIER_INPUT_PROPS}
+        id={inputId}
+        type="text"
+        name={name}
+        inputMode={numeric ? "decimal" : "text"}
+        value={value}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? problemId : undefined}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      {error ? (
+        <span className="edit-problem" id={problemId}>
+          {error}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/** Centre, size, yaw and class fields, shared by the selected box and the new one. */
+function BoxInputs<F extends BoxFields>({
+  fields,
+  errors,
+  onChange,
+}: {
+  fields: F;
+  errors: FieldErrors;
+  onChange: (fields: F) => void;
+}) {
+  const set = (name: keyof BoxFields) => (value: string) => onChange({ ...fields, [name]: value });
+  return (
+    <>
+      <fieldset>
+        <legend>Centre in metres, world frame</legend>
+        <div className="edit-row">
+          {CENTRE_FIELDS.map(([name, label]) => (
+            <Field key={name} name={name} label={label} value={fields[name]} error={errors[name]} onChange={set(name)} />
+          ))}
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Size in metres, each above 0</legend>
+        <div className="edit-row">
+          {SIZE_FIELDS.map(([name, label]) => (
+            <Field key={name} name={name} label={label} value={fields[name]} error={errors[name]} onChange={set(name)} />
+          ))}
+        </div>
+      </fieldset>
+      <div className="edit-row">
+        <Field
+          name="yaw"
+          label="Yaw (°), counter-clockwise about world z"
+          value={fields.yaw}
+          error={errors.yaw}
+          onChange={set("yaw")}
+        />
+        <Field
+          name="category"
+          label="Class"
+          value={fields.category}
+          error={errors.category}
+          numeric={false}
+          onChange={set("category")}
+        />
+      </div>
+    </>
+  );
+}
+
+/**
+ * Edit boxes (Settings → Viewer → Edit boxes (preview)): open or start an annotation patch
+ * of the scene, change the selected box's centre, size, yaw or class, add or delete a box,
+ * undo and redo, and read the patch's history. Every change is one entry that the app's
+ * server appends to the patch file for the log the viewer last read; the scene and the
+ * dataset are never changed.
+ */
+export default function AnnotationEditPanel({ sceneId, frame, agents, names, pick, token, onPick, onSource, onPause }: Props) {
+  // The answer to list request `n`; a newer request shows "Reading" until its answer arrives.
+  const [answered, setAnswered] = useState<{ n: number; load: ListLoad } | null>(null);
+  const [asked, setAsked] = useState(0);
+  const [open, setOpen] = useState<PatchHistory | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<Message | null>(null);
+  const [newId, setNewId] = useState("");
+  const [newIdError, setNewIdError] = useState<string | undefined>(undefined);
+  const [note, setNote] = useState("");
+  const [form, setForm] = useState<Form | null>(null);
+  const [adding, setAdding] = useState<AddFields | null>(null);
+  const [addErrors, setAddErrors] = useState<FieldErrors>({});
+  // The edit key of the box this card chose (its list, or a box just added), with the pick it
+  // made: it names exactly one box, even among boxes that share a track id.
+  const [chosen, setChosen] = useState<{ pick: PickRecord; key: string } | null>(null);
+  // The id of an add whose box is selected once a frame that holds it is drawn.
+  const pendingAdd = useRef<string | null>(null);
+  // When the control with focus goes away (a patch opened or closed, a box deleted or added, the
+  // new-box form opened or cancelled), focus moves to the control named here, never to the page.
+  const focusNext = useRef<"list" | "agent" | "add" | "head" | null>(null);
+  const listRef = useRef<HTMLSelectElement | null>(null);
+  const agentRef = useRef<HTMLSelectElement | null>(null);
+  const addRef = useRef<HTMLButtonElement | null>(null);
+  const headRef = useRef<HTMLHeadingElement | null>(null);
+  useEffect(() => {
+    const target = focusNext.current;
+    if (target === null) return;
+    const element = { list: listRef, agent: agentRef, add: addRef, head: headRef }[target].current;
+    if (element) {
+      focusNext.current = null;
+      element.focus();
+    }
+  });
+  const undoId = useId();
+  const redoId = useId();
+  const list: ListLoad = answered && answered.n === asked ? answered.load : { state: "loading" };
+
+  useEffect(() => {
+    let active = true;
+    void listPatches(sceneId, token).then((answer) => {
+      if (!active) return;
+      const load: ListLoad = answer.ok ? { state: "ready", list: answer.body } : { state: "error", message: answer.message };
+      setAnswered({ n: asked, load });
+    });
+    return () => {
+      active = false;
+    };
+  }, [sceneId, token, asked]);
+
+  // The 3D view shows the open patch's boxes; a new log length is a new revision of them.
+  const openId = open?.patch_id ?? null;
+  const openEntries = open?.entries ?? 0;
+  useEffect(() => {
+    onSource(openId === null ? null : { sceneId, patchId: openId, revision: String(openEntries) });
+  }, [onSource, openId, openEntries, sceneId]);
+  useEffect(() => () => onSource(null), [onSource]);
+
+  // The selected box is the one the 3D view highlights, or the one this card chose by its key.
+  // Its fields start from its drawn values each time the box or the sample changes.
+  const selectedAt = frame && pick ? selectedIndex(frame, pick, chosen && chosen.pick === pick ? chosen.key : null) : null;
+  const selected = frame && selectedAt !== null ? (frame.boxes[selectedAt] ?? null) : null;
+  const signature = selected && frame ? JSON.stringify([frame.time_us, selected]) : "";
+  const fresh = selected ? fieldsOf(selected) : null;
+  const current: Form | null =
+    form && form.signature === signature ? form : fresh ? { signature, fields: fresh, initial: fresh, errors: {} } : null;
+  const fields = current?.fields ?? null;
+  const errors = current?.errors ?? {};
+  const setFields = (next: BoxFields) => {
+    if (current) setForm({ ...current, fields: next });
+  };
+
+  /** Select the box at `index` of the drawn frame, by its edit key (null: select none). */
+  const choose = (index: number | null) => {
+    const box = frame && index !== null ? frame.boxes[index] : undefined;
+    const made = box && index !== null ? toPick(box, index) : null;
+    const key = box ? editKeyText(box) : null;
+    setChosen(made && key ? { pick: made, key } : null);
+    onPick(made);
+  };
+
+  // A box just added is selected once the frame that holds it is drawn.
+  useEffect(() => {
+    const wanted = pendingAdd.current;
+    if (!wanted || !frame) return;
+    const index = frame.boxes.findIndex((box) => box.added_by === wanted);
+    const box = index < 0 ? undefined : frame.boxes[index];
+    const made = box ? toPick(box, index) : null;
+    const key = box ? editKeyText(box) : null;
+    if (!made) return;
+    pendingAdd.current = null;
+    setChosen(key ? { pick: made, key } : null);
+    onPick(made);
+  }, [frame, onPick]);
+
+  const lines = useMemo(() => (open ? historyLines(open) : []), [open]);
+  const choices = useMemo(
+    () =>
+      (frame?.boxes ?? [])
+        .map((box, index) => ({ box, index }))
+        .filter(({ box }) => editKeyOf(box) !== null && fieldsOf(box) !== null),
+    [frame],
+  );
+
+  /** Append, with the log length last read; a 409 reads the history again and says so. */
+  const change = async (
+    send: (expected: number) => Promise<Answer<PatchHistory>>,
+  ): Promise<PatchHistory | null> => {
+    if (!open) return null;
+    const answer = await send(open.entries);
+    if (answer.ok) {
+      setOpen(answer.body);
+      return answer.body;
+    }
+    if (answer.status === 409) {
+      const again = await readHistory(sceneId, open.patch_id, token);
+      if (again.ok) setOpen(again.body);
+      if (pick && !pick.trackId) onPick(null);
+      setMessage({ kind: "conflict", text: conflictText(answer.message, again.ok ? null : again.message) });
+    } else {
+      setMessage({ kind: "error", text: answer.message });
+    }
+    return null;
+  };
+
+  const run = async (work: () => Promise<void>) => {
+    if (busy) return;
+    onPause();
+    setBusy(true);
+    setMessage(null);
+    try {
+      await work();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openPatch = (patchId: string) =>
+    void run(async () => {
+      const answer = await readHistory(sceneId, patchId, token);
+      if (answer.ok) {
+        setOpen(answer.body);
+        focusNext.current = "list";
+      } else {
+        setMessage({ kind: "error", text: answer.message });
+      }
+    });
+
+  const start = (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    const problem = patchIdProblem(newId);
+    setNewIdError(problem ?? undefined);
+    if (problem) return;
+    void run(async () => {
+      const answer = await startPatch(sceneId, newId, token);
+      if (answer.ok) {
+        setOpen(answer.body);
+        focusNext.current = "list";
+        setNewId("");
+        setAsked((count) => count + 1);
+        setMessage({ kind: "done", text: `Started patch ${answer.body.patch_id}.` });
+      } else {
+        setMessage({ kind: "error", text: answer.message });
+      }
+    });
+  };
+
+  const sendAll = async (edits: PatchEdit[]) => {
+    if (!open) return;
+    let written = 0;
+    let expected = open.entries;
+    for (const edit of edits) {
+      const body = await change(() => appendEdit(sceneId, open.patch_id, edit, expected, token));
+      if (!body) {
+        if (written > 0) {
+          setMessage((current) => ({
+            kind: current?.kind ?? "error",
+            text: `${written} of ${edits.length} changes were written before this one. ${current?.text ?? ""}`,
+          }));
+        }
+        return;
+      }
+      written += 1;
+      expected = body.entries;
+    }
+    // Nothing is left to apply until the box is drawn again with the new values.
+    setForm((kept) => (kept ? { ...kept, initial: kept.fields } : kept));
+    setNote("");
+    setMessage({ kind: "done", text: edits.length === 1 ? "Applied 1 change." : `Applied ${edits.length} changes.` });
+  };
+
+  const apply = (event: FormEvent) => {
+    event.preventDefault();
+    if (busy || !selected || !frame || !current) return;
+    const result = editsFor(selected, frame.time_us, current.initial, current.fields, note);
+    setForm({ ...current, errors: result.errors });
+    if (Object.keys(result.errors).length > 0) return;
+    if (result.edits.length === 0) {
+      setMessage({ kind: "done", text: "Nothing to apply: the fields hold the box's values. Change a field first." });
+      return;
+    }
+    void run(() => sendAll(result.edits));
+  };
+
+  const remove = () => {
+    if (busy || !selected || !frame) return;
+    const edit = deleteEdit(selected, frame.time_us, note);
+    if (!edit) return;
+    void run(async () => {
+      if (await change((expected) => appendEdit(sceneId, open?.patch_id ?? "", edit, expected, token))) {
+        focusNext.current = "list";
+        choose(null);
+        setNote("");
+        setMessage({ kind: "done", text: "Deleted the box. Undo puts it back." });
+      }
+    });
+  };
+
+  const add = (event: FormEvent) => {
+    event.preventDefault();
+    if (busy || !adding || !frame) return;
+    const result = addEdit(adding, frame.time_us, note);
+    setAddErrors(result.errors);
+    const edit = result.edit;
+    if (!edit) return;
+    void run(async () => {
+      const body = await change((expected) => appendEdit(sceneId, open?.patch_id ?? "", edit, expected, token));
+      if (body) {
+        focusNext.current = "list";
+        setAdding(null);
+        setNote("");
+        pendingAdd.current = lastEntryId(body);
+        setMessage({ kind: "done", text: `Added the box as ${lastEntryId(body) ?? "a new edit"}.` });
+      }
+    });
+  };
+
+  // Undo and Redo stay focusable while they cannot act (aria-disabled): the press does nothing.
+  const step = (kind: "undo" | "redo") => {
+    if (!open || !stepText(open, kind)) return;
+    void run(async () => {
+      const body = await change((expected) => appendStep(sceneId, open.patch_id, kind, expected, token));
+      if (body) {
+        // Undo and redo can put a box back or take one out, which moves the boxes after it.
+        if (pick && !pick.trackId) onPick(null);
+        setMessage({ kind: "done", text: kind === "undo" ? "Undone." : "Redone." });
+      }
+    });
+  };
+
+  const startAdd = () => {
+    if (busy || !frame) return;
+    const agentId = selected?.agent_id ?? agents[0]?.agent_id ?? "";
+    setAdding(addFieldsFor(frame, selected, agentId));
+    setAddErrors({});
+    focusNext.current = "agent";
+  };
+
+  let body: ReactNode;
+  if (!open) {
+    body = (
+      <>
+        {list.state === "loading" ? <p className="muted">Reading the scene's patches…</p> : null}
+        {list.state === "error" ? (
+          <p className="edit-message" data-kind="error">
+            The viewer could not list the scene's patches: {list.message}{" "}
+            <button type="button" className="link" onClick={() => setAsked((count) => count + 1)}>
+              Try again
+            </button>
+          </p>
+        ) : null}
+        {list.state === "ready" && !list.list.available ? <p className="edit-message">{list.list.reason}</p> : null}
+        {list.state === "ready" && list.list.available ? (
+          <>
+            <p className="muted">
+              Changes go into an annotation patch, a file kept beside the scenes. The scene and the dataset are never changed.
+            </p>
+            {list.list.patches.length > 0 ? (
+              <ul className="edit-patches" aria-label="Patches of this scene">
+                {list.list.patches.map((entry) => {
+                  const reason = unusableReason(entry);
+                  return (
+                    <li key={entry.patch_id}>
+                      <button type="button" className="ghost" disabled={reason !== null} aria-disabled={busy} onClick={() => openPatch(entry.patch_id)}>
+                        Open {entry.patch_id}
+                      </button>{" "}
+                      <span className="muted">{reason ?? listedSummary(entry)}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="muted">This scene has no patch yet.</p>
+            )}
+            <form className="edit-form" onSubmit={start} noValidate>
+              <Field name="patch-id" label="New patch id" value={newId} error={newIdError} numeric={false} onChange={setNewId} />
+              <button type="submit" className="ghost" aria-disabled={busy}>
+                Start a patch
+              </button>
+            </form>
+          </>
+        ) : null}
+      </>
+    );
+  } else {
+    const undoText = stepText(open, "undo");
+    const redoText = stepText(open, "redo");
+    const fieldsReady = selected && fields && frame && !identicalRow(frame, selected);
+    body = (
+      <>
+        <p className="edit-summary">
+          Patch <strong>{open.patch_id}</strong>: {patchSummary(open)} The 3D view shows the boxes with this patch applied.
+        </p>
+        <div className="edit-actions">
+          <button type="button" className="ghost" aria-disabled={busy || !undoText} aria-describedby={undoId} onClick={() => step("undo")}>
+            Undo
+          </button>
+          <button type="button" className="ghost" aria-disabled={busy || !redoText} aria-describedby={redoId} onClick={() => step("redo")}>
+            Redo
+          </button>
+        </div>
+        <p className="muted edit-step" id={undoId}>
+          {undoText ?? "Nothing to undo."}
+        </p>
+        <p className="muted edit-step" id={redoId}>
+          {redoText ?? "Nothing to redo."}
+        </p>
+        <label className="edit-field">
+          <span>Box at this sample</span>
+          <select
+            ref={listRef}
+            value={selected && selectedAt !== null ? String(selectedAt) : ""}
+            onChange={(event) => choose(event.target.value === "" ? null : Number(event.target.value))}
+          >
+            <option value="">{choices.length === 0 ? "No box at this sample" : "Choose a box"}</option>
+            {choices.map(({ box, index }) => (
+              <option key={index} value={String(index)}>
+                {boxLabel(box, names)}
+              </option>
+            ))}
+          </select>
+        </label>
+        {!selected ? <p className="muted">Choose a box here or click one in the 3D view.</p> : null}
+        {selected && frame && identicalRow(frame, selected) ? (
+          <p className="edit-message" data-kind="error">
+            Another box of this sample has exactly the same values, so no key can name this one and a patch cannot edit it.
+            Fix the dataset or prepare the scene again.
+          </p>
+        ) : null}
+        {fieldsReady && fields ? (
+          <form className="edit-form" aria-label="Selected box" onSubmit={apply} noValidate>
+            <BoxInputs fields={fields} errors={errors} onChange={setFields} />
+            <div className="edit-actions">
+              <button type="submit" className="ghost" aria-disabled={busy}>
+                Apply changes
+              </button>
+              <button type="button" className="ghost edit-delete" aria-disabled={busy} onClick={remove}>
+                Delete box
+              </button>
+            </div>
+          </form>
+        ) : null}
+        <Field
+          name="note"
+          label="Note for the next change (optional)"
+          value={note}
+          error={errors.note ?? addErrors.note}
+          numeric={false}
+          onChange={setNote}
+        />
+        {adding ? (
+          <form className="edit-form" aria-label="New box" onSubmit={add} noValidate>
+            <label className="edit-field">
+              <span>Agent</span>
+              <select ref={agentRef} value={adding.agent} onChange={(event) => setAdding({ ...adding, agent: event.target.value })}>
+                {agents.map((agent) => (
+                  <option key={agent.agent_id} value={agent.agent_id}>
+                    {names.get(agent.agent_id) ?? agent.agent_id}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {addErrors.agent ? <p className="edit-problem">{addErrors.agent}</p> : null}
+            <BoxInputs fields={adding} errors={addErrors} onChange={setAdding} />
+            <Field
+              name="track"
+              label="Track id (optional)"
+              value={adding.track}
+              error={addErrors.track}
+              numeric={false}
+              onChange={(value) => setAdding({ ...adding, track: value })}
+            />
+            <div className="edit-actions">
+              <button type="submit" className="ghost" aria-disabled={busy}>
+                Add box
+              </button>
+              <button
+                type="button"
+                className="link"
+                onClick={() => {
+                  focusNext.current = "add";
+                  setAdding(null);
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        ) : (
+          <button ref={addRef} type="button" className="ghost" disabled={!frame} aria-disabled={busy} onClick={startAdd}>
+            Add a box…
+          </button>
+        )}
+        <h4 className="edit-history-head">History</h4>
+        {lines.length === 0 ? <p className="muted">The patch has no entries yet.</p> : null}
+        <ol className="edit-history" aria-label="Patch history">
+          {lines.map((line) => (
+            <li key={line.id} data-state={line.state || undefined}>
+              <span className="edit-line">{line.text}</span>
+              {line.agentId !== null && line.timeUs !== null ? (
+                <span className="muted">
+                  {" "}
+                  · {names.get(line.agentId) ?? line.agentId} at {line.timeUs} µs
+                </span>
+              ) : null}
+              {line.state ? <span className="edit-state"> · {line.state}</span> : null}
+              {line.note ? <span className="muted edit-note"> · “{line.note}”</span> : null}
+            </li>
+          ))}
+        </ol>
+      </>
+    );
+  }
+
+  return (
+    <section className="side-card edit-card" aria-label="Edit boxes">
+      <h3 ref={headRef} tabIndex={-1}>
+        Edit boxes
+        {open ? (
+          <button
+            type="button"
+            className="link side-card-action"
+            aria-disabled={busy}
+            onClick={() => {
+              if (busy) return;
+              focusNext.current = "head";
+              setOpen(null);
+              setAdding(null);
+              setAsked((count) => count + 1);
+            }}
+          >
+            Close patch
+          </button>
+        ) : null}
+      </h3>
+      <div role="status">
+        {message ? (
+          <p className="edit-message" data-kind={message.kind}>
+            {message.text}
+          </p>
+        ) : null}
+      </div>
+      {body}
+    </section>
+  );
+}

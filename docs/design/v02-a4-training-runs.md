@@ -197,15 +197,19 @@ Written on `af84fe1`, which holds a4a and a4a2 (`model train`, the curve file,
   already follow, so every experiment, run record and capsule written before keeps its bytes
   and its ids (tested on the capsule fixture). The rest of a training maps onto the existing
   fields: `model`, `config.overrides` (each a section and a key and a number or switch, passed
-  in order as `--override`), `config.base_sha256` (checked against the bound config file),
+  in order as `--override`; an evaluation carries the same field as the one option
+  `config_overrides`, which `experiment train` refuses), `config.base_sha256` (checked
+  against the bound config file),
   and, for a resume, `checkpoint` (file name and size checked against the bound checkpoint).
   `eval` and `fault` must be `null`; `dataset` and `split` are recorded as stated and printed
   as a note, because the training's data folders are not prepared scenes. The capsule check
   holds these rules (`training_problems` in `coperceive/repro/capsule.py`), and `experiment
-  plan` and `submit` refuse an experiment that trains. The app's evaluation planner
-  (`src-tauri/src/experiment_plan.rs`, the experiment builder's preview) refuses it in the
-  same words, so the app never plans a training as an evaluation job; the refusal case in
-  `train_cases.json` holds both sides to that text.
+  plan` and `submit` refuse an experiment that trains, and `experiment grid` refuses it as
+  its base, in the same words. The rule that a capsule's job carries the experiment's config
+  overrides as an option does not touch a training, whose capsule has no job block. The
+  app's evaluation planner (`src-tauri/src/experiment_plan.rs`, the experiment builder's
+  preview) refuses a training in the same words, so the app never plans one as an evaluation
+  job; the refusal case in `train_cases.json` holds both sides to that text.
 - **What the run record does not show.** Which data a training read is recorded only as the
   experiment states it (`dataset`, `split`, which may be `null`): nothing fingerprints the
   training's data folders. A later part could add a fingerprint written by the job itself

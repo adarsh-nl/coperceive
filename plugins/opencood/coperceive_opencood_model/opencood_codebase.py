@@ -36,6 +36,16 @@ modules still win; the clone wins over the environment), bytecode writing is swi
 it is refused unless its files are inside the folder. After the model is built,
 ``check_modules`` refuses any module of the package that was loaded from elsewhere.
 
+With ``code_build`` the compiled extension modules of the package come from the build folder
+that ``coperceive model build`` made beside the clone, ``<code_dir>.build/src``: that folder
+and everything in it are checked like the clone (yours, writable by you only), and an import
+finder placed after every other one serves a module of the package from there only when it
+is a compiled extension the clone itself does not provide. Nothing is ever built here. A
+clone that holds build products itself is refused by the check, naming them.
+
+``checked_commit`` runs the check without importing anything, for ``hello``: the commit it
+returns is the one every later import comes from, because each import checks again first.
+
 Importing the package runs that repository's code under the user's account, by design.
 Standard library only, and Python 3.7, like the rest of the plugin.
 """
@@ -43,18 +53,24 @@ Standard library only, and Python 3.7, like the rest of the plugin.
 from __future__ import annotations
 
 import importlib
+import importlib.abc
+import importlib.machinery
+import importlib.util
 import os
 import re
 import stat
 import subprocess
 import sys
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, NamedTuple, Sequence
 
 DEFAULT_PACKAGE = "opencood"
 WORK_FOLDER = "coperceive-models"
 # The forges ``coperceive model clone`` accepts (its own table), as the host folder it writes.
 FORGE_HOSTS = ("github.com",)
 GIT_SECONDS = 300
+BUILD_SUFFIX = ".build"  # coperceive model build builds in <code_dir>.build/src
+# Files a build writes next to its sources, as git status names them when untracked or ignored.
+_BUILD_PRODUCTS = (".so", ".pyd", ".o", ".c", ".cpp")
 
 _OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,99}")
@@ -122,10 +138,17 @@ class Code(NamedTuple):
     owner: str
     name: str
     commit: str
+    build: bool = False  # compiled extension modules from <folder>.build/src
 
 
-def from_options(code_dir: str, code_package: str) -> Code:
-    """The checked ``code_dir`` and ``code_package`` options. Nothing is read or imported."""
+def from_options(code_dir: str, code_package: str, code_build: bool = False) -> Code:
+    """The checked code options. Nothing is read or imported."""
+    if code_build and not code_dir:
+        raise CodebaseError(
+            "--option code_build=true needs --option code_dir: the compiled modules come from "
+            "the build folder beside a clone. Give the clone folder too, or leave code_build "
+            "out."
+        )
     package = code_package or DEFAULT_PACKAGE
     if _PACKAGE.fullmatch(package) is None:
         raise CodebaseError(
@@ -154,7 +177,20 @@ def from_options(code_dir: str, code_package: str) -> Code:
         or _COMMIT.fullmatch(commit) is None
     ):
         raise CodebaseError(shape)
-    return Code(package, code_dir, host, owner, name, commit)
+    return Code(package, code_dir, host, owner, name, commit, bool(code_build))
+
+
+def build_sources(code: Code) -> str:
+    """The folder the build ran in, where the compiled modules are: ``<folder>.build/src``."""
+    return code.folder + BUILD_SUFFIX + "/src"
+
+
+def checked_commit(
+    code: Code, *, uid: int | None = None, run: Callable[..., Any] = subprocess.run
+) -> str:
+    """The clone check without any import; the commit the folder is at (its name)."""
+    check_clone(code, uid=uid, run=run)
+    return code.commit
 
 
 def prepare(
@@ -170,8 +206,12 @@ def prepare(
     on the import path) or the package does not come from the folder.
     """
     check_clone(code, uid=uid, run=run)
+    if code.build:
+        check_build(code, uid=uid)
     sys.dont_write_bytecode = True  # a __pycache__ in the clone would fail the next check
     put_on_path(code.folder, plugin_dir)
+    if code.build:
+        use_built_modules(code)
     try:
         module = importlib.import_module(code.package)
     except Exception as exc:  # noqa: BLE001 - the repository's own import error, reported
@@ -212,7 +252,7 @@ def check_clone(
     _owned_by_me_only(code, folder, info, me)
     _git_ceiling(code)  # refused here, before the walk and before any git call
     _git_folder(code)
-    _check_tree(code, me)
+    _check_tree(code, me, code.folder)
     head = _git(code, run, "rev-parse", "--verify", "HEAD").strip()
     if head != code.commit:
         raise CodebaseError(
@@ -222,11 +262,81 @@ def check_clone(
     status = _git(code, run, "status", "--porcelain", "--untracked-files=all", "--ignored")
     if status.strip():
         first = status.strip().splitlines()[0]
+        built = [
+            line[3:]
+            for line in status.splitlines()
+            if line[:3] in ("?? ", "!! ")
+            and (line[3:].rstrip("/").endswith(_BUILD_PRODUCTS) or line[3:].startswith("build/"))
+        ]
+        if built:
+            raise CodebaseError(
+                f"the code folder {code.folder} holds files a build writes ({built[0]!r} "
+                f"first), so it is not exactly commit {code.commit}: compiled extensions must "
+                "not be built inside the clone. Remove that folder, run coperceive model clone "
+                "--run again, then build with coperceive model build --run, which builds in a "
+                f"folder beside the clone ({code.folder}{BUILD_SUFFIX}); nothing from the "
+                "folder was imported."
+            )
         raise CodebaseError(
             f"the code folder {code.folder} has changed, added, deleted or ignored files (git "
             f"status shows {first!r} first), so it is not exactly commit {code.commit}. "
             + _CLONE_AGAIN
         )
+
+
+def check_build(code: Code, *, uid: int | None = None) -> None:
+    """The build folder beside the clone: a real folder, and it and everything in it yours,
+    writable by you only. Raises :class:`CodebaseError`."""
+    me = os.getuid() if uid is None else uid
+    build = code.folder + BUILD_SUFFIX
+    try:
+        info = os.lstat(build)
+    except FileNotFoundError:
+        raise CodebaseError(
+            f"--option code_build=true, but there is no build folder {build}. Build the "
+            f"compiled modules with coperceive model build --code-dir {code.folder} --setup "
+            "<setup script> --run, or leave code_build out; nothing was imported."
+        ) from None
+    except OSError as exc:
+        raise CodebaseError(_missing(code, build, exc)) from None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise CodebaseError(_changeable(code, build, "is not a real folder"))
+    _owned_by_me_only(code, build, info, me)
+    _check_tree(code, me, build)
+
+
+class BuiltModules(importlib.abc.MetaPathFinder):
+    """Finds compiled extension modules of one package in a build folder, and nothing else.
+
+    It sits after every other finder, so it is asked only when the clone (and the rest of the
+    import path) has no module of that name.
+    """
+
+    def __init__(self, package: str, root: str) -> None:
+        self.package = package
+        self.root = root
+
+    def find_spec(
+        self, fullname: str, path: Sequence[str] | None = None, target: object = None
+    ) -> Any:
+        if not fullname.startswith(self.package + "."):
+            return None
+        base = os.path.join(self.root, *fullname.split("."))
+        for suffix in importlib.machinery.EXTENSION_SUFFIXES:
+            candidate = base + suffix
+            if os.path.isfile(candidate):
+                loader = importlib.machinery.ExtensionFileLoader(fullname, candidate)
+                return importlib.util.spec_from_file_location(fullname, candidate, loader=loader)
+        return None
+
+
+def use_built_modules(code: Code) -> None:
+    """The build folder's compiled modules of ``code.package``, after every other finder."""
+    for finder in list(sys.meta_path):
+        if isinstance(finder, BuiltModules) and finder.package == code.package:
+            sys.meta_path.remove(finder)
+    sys.meta_path.append(BuiltModules(code.package, build_sources(code)))
+    importlib.invalidate_caches()
 
 
 def put_on_path(folder: str, plugin_dir: str) -> None:
@@ -259,6 +369,21 @@ def check_modules(code: Code) -> int:
     return len(loaded)
 
 
+def built_modules(code: Code) -> int:
+    """How many loaded modules of ``code.package`` came from the build folder."""
+    if not code.build:
+        return 0
+    root = os.path.realpath(build_sources(code)) + os.sep
+    modules: dict[str, Any] = dict(sys.modules)  # an entry may be None in practice
+    count = 0
+    for name, module in sorted(modules.items()):
+        if module is None or not name.startswith(code.package + "."):
+            continue
+        if any(os.path.realpath(place).startswith(root) for place in _places(module)):
+            count += 1
+    return count
+
+
 def package_location(package: str) -> str:
     """Where the imported ``package`` lives (its folder), or ``""`` when it is not imported."""
     module = sys.modules.get(package)
@@ -266,19 +391,25 @@ def package_location(package: str) -> str:
     return places[0] if places else ""
 
 
-def describe(code: Code, location: str, modules: int) -> str:
+def describe(code: Code, location: str, modules: int, built: int = 0) -> str:
     """The ``plugin.log`` line that says where the code came from."""
     if not code.folder:
         return (
             f"code: {code.package} imported from {location or 'an unknown place'} (the "
             "environment's own; no code folder was given)"
         )
+    if code.build:
+        origin = (
+            f"{modules} modules of {code.package}: {modules - built} from that folder and "
+            f"{built} compiled from the build folder {build_sources(code)}"
+        )
+    else:
+        origin = f"{modules} modules of {code.package}, all from that folder"
     return (
         f"code: {code.package} imported from {location}, inside the code folder {code.folder} "
-        f"({modules} modules of {code.package}, all from that folder); the folder is a clone "
-        f"of {code.host}/{code.owner}/{code.name} at commit {code.commit}, checked just before "
-        "the import: only this account can change it, HEAD is that commit and git status is "
-        "empty"
+        f"({origin}); the folder is a clone of {code.host}/{code.owner}/{code.name} at commit "
+        f"{code.commit}, checked just before the import: only this account can change it, "
+        "HEAD is that commit and git status is empty"
     )
 
 
@@ -286,7 +417,17 @@ def _location(module: Any, code: Code, name: str = "") -> str:
     shown = name or code.package
     places = _places(module)
     root = os.path.realpath(code.folder) + os.sep
-    outside = [place for place in places if not os.path.realpath(place).startswith(root)]
+    built = os.path.realpath(build_sources(code)) + os.sep if code.build else ""
+
+    def inside(place: str) -> bool:
+        real = os.path.realpath(place)
+        if real.startswith(root):
+            return True
+        # From the build folder only a compiled extension module, never Python source.
+        suffixes = tuple(importlib.machinery.EXTENSION_SUFFIXES)
+        return bool(built) and real.startswith(built) and real.endswith(suffixes)
+
+    outside = [place for place in places if not inside(place)]
     if not places or outside:
         where = ", ".join(outside) or "a place without a file"
         raise CodebaseError(
@@ -356,11 +497,11 @@ def _owned_by_me_only(code: Code, path: str, info: os.stat_result, me: int) -> N
         raise CodebaseError(_changeable(code, path, "is writable by the group or by others"))
 
 
-def _check_tree(code: Code, me: int) -> None:
+def _check_tree(code: Code, me: int, folder: str) -> None:
     def unreadable(exc: OSError) -> None:
-        raise CodebaseError(_missing(code, exc.filename or code.folder, exc))
+        raise CodebaseError(_missing(code, exc.filename or folder, exc))
 
-    for top, folders, files in os.walk(code.folder, onerror=unreadable):
+    for top, folders, files in os.walk(folder, onerror=unreadable):
         for entry in folders + files:
             path = os.path.join(top, entry)
             try:
@@ -433,14 +574,21 @@ def _changeable(code: Code, path: str, why: str) -> str:
 
 
 __all__ = [
+    "BUILD_SUFFIX",
     "DEFAULT_PACKAGE",
+    "BuiltModules",
     "Code",
     "CodebaseError",
+    "build_sources",
+    "built_modules",
+    "check_build",
     "check_clone",
     "check_modules",
+    "checked_commit",
     "describe",
     "from_options",
     "package_location",
     "prepare",
     "put_on_path",
+    "use_built_modules",
 ]

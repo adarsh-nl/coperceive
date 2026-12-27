@@ -2,7 +2,7 @@
 
 An annotation patch is a JSON file of edits to the 3D boxes of one prepared scene: move, turn, resize or re-class a box, add one, delete one, or mark a keyframe. The scene and the raw dataset are never changed. Coperceive reads the scene, applies the patch in memory and works with the result.
 
-This page covers the file, the `coperceive patches new`, `check` and `apply` commands, the routes of the app's server and the Python functions. Evaluation does not read patches: scores are computed against the scene's own boxes. To evaluate against corrected boxes, write a corrected copy of the scene (below) and evaluate that copy instead.
+This page covers the file, the `coperceive patches new`, `check` and `apply` commands, editing boxes in the viewer, the routes of the app's server and the Python functions. Evaluation does not read patches: scores are computed against the scene's own boxes. To evaluate against corrected boxes, write a corrected copy of the scene (below) and evaluate that copy instead.
 
 ## Where a patch lives
 
@@ -111,7 +111,7 @@ The log only grows. `{"id": "...", "entry": "undo"}` takes the most recent edit 
 
 ## In the app's server
 
-The server that `coperceive serve` starts reads and writes the patches of the scenes it serves, through the same code as the commands: the same place beside the scenes, the same checks and the same writer. The viewer does not have an edit mode yet; these routes are what it will use. They need the server's token like every other `/api` route, and each `POST` also the `X-Coperceive-Request: 1` header. Changes are `POST` only.
+The server that `coperceive serve` starts reads and writes the patches of the scenes it serves, through the same code as the commands: the same place beside the scenes, the same checks and the same writer. The viewer's [Edit boxes](#in-the-viewer) uses these routes and nothing else. They need the server's token like every other `/api` route, and each `POST` also the `X-Coperceive-Request: 1` header. Changes are `POST` only.
 
 | Method | Path | What it does |
 | --- | --- | --- |
@@ -139,6 +139,21 @@ One writer at a time changes a patch file: it first creates `<patch id>.json.wri
 **Box keys in the frame document.** Every box of `GET /api/scenes/{scene_id}/frame` carries `row_digest`, its row digest (above): the key that names it in an edit, and the only one for a box without a track id. In a patched frame each box carries `row_digest` and `added_by`: the digest of the box's row in the scene as stored, also after edits changed the box, and `null`; or, for a box an `add` created, `null` and the id of that edit.
 
 **Where the server keeps no patches.** Patches go only into `annotation-patches` beside the scenes of the served folder, with the rules of [Where a patch lives](#where-a-patch-lives); the server has no `--patches` folder. It refuses, and `GET .../patches` answers `available: false` with the reason, for scenes read from a cluster over SSH (the local folder is a cache, and a patch in it would be lost with it: on the cluster, use `coperceive patches new --patches DIR`), for an opened result bundle (read-only), and when the served folder is itself one scene folder. A scene whose folder is a link, a link in place of `annotation-patches`, of the scene's folder in it or of a patch file, and a patch folder that would lie inside a prepared scene or inside the raw dataset a scene's `raw` link leads to are refused with 400 and the reason. A patch file that is a link is never read or written: `GET .../patches` lists it with that problem, and starting a patch of that name is 409, as for any existing file.
+
+## In the viewer
+
+**Edit boxes** is a preview, off by default: turn on **Edit boxes (preview)** in the main window's Settings → Viewer. The viewer's right panel then has an **Edit boxes** card for the scene on screen. Copying a box to other agents, filling in boxes between keyframes and writing a corrected dataset in its own format are not in the viewer yet.
+
+1. **Open a patch.** The card lists the scene's patches with their number of entries. A patch that no longer matches the scene's boxes, or that cannot be read, is listed with the reason and cannot be opened. To start one, type a patch id and choose **Start a patch** (the same as `coperceive patches new`). While a patch is open, everything the viewer draws from the scene's frames shows the scene with that patch applied: the 3D view, the scene card's counts, the Selected card, the map of agents and boxes around the selection, and the timeline's box count at each sample (read again for every sample after each change). What the server computes from the scene, such as scores, agent disagreement and payload sizes, still uses the boxes as stored. **Close patch** goes back to the scene as stored.
+2. **Choose a box**: click it in the 3D view or choose it in **Box at this sample**, which names each box by its class, track id, agent, place and key, so that two boxes with the same track id read apart. Its fields show its centre in metres in the world frame, its size in metres and its yaw in degrees, counter-clockwise about the world z axis, as the view draws it, and its class.
+3. **Change it**: edit the fields and choose **Apply changes**, or press Enter in a field. Each changed group (centre, size, yaw, class) becomes one edit in the patch, and one step of undo. A new yaw keeps the box's roll and pitch. **Delete box** deletes it.
+4. **Add a box**: **Add a box…** opens a form at the sample on screen, filled with a copy of the selected box without its track id (move it), or, with no box selected, the place and heading of the scene's first agent; choose the agent the box belongs to, give the class and the size, and an optional track id. A new box is level and stored in the world frame.
+5. **Undo** and **Redo** say which edit they would act on, and append an undo or a redo to the patch (the file keeps everything; see [Undo, redo and history](#undo-redo-and-history)). The platform's undo keys are not used for this; they stay with the text fields.
+6. **History** lists every entry of the patch in order: what each edit did, with its numbers, agent and time, whether it is applied or undone (in words), each undo and redo with the edit it acted on, and the note. **Note for the next change** adds a note to the next change you make.
+
+The viewer writes nothing itself: every change is a request to the app's server, which appends one entry to the patch file with the checks above. Numbers are sent as world-frame values; for a box stored in an agent's body frame the server converts them with that agent's pose at that sample. Fields refuse what the patch format refuses (a size of 0 or less, a number that is not finite, an empty class, a class or track id over 200 characters, a note over 500, counting characters as the format does); a note or a track id of spaces only counts as none. Anything else the server refuses, such as a path in a note, is shown with the server's reason, and nothing is written.
+
+If the patch changed after the card read it (another window, a second Coperceive, or an editor), the change is refused and nothing is written. The card says so, reads the patch again and shows its history as it is now: check it, then make the change again. If that second read fails too, the card says so and that the history shown may be out of date: close the patch and open it again. A box whose stored values are identical to another box's cannot be named by any key, and the card says so instead of offering its fields. Scenes read from a cluster and opened result bundles have no patches; the card gives the reason.
 
 ## Propagation
 
