@@ -1709,7 +1709,8 @@ positional arguments:
                         module, path or job number of your site, and no scene names (their count
                         and hash stay).
     check               Check one leaderboard capsule, or a leaderboard folder: every file in its
-                        capsules folder, and that its board.json is the one build writes.
+                        capsules folder, the ids maintainers.json lists as the maintainers' own
+                        runs, and that its board.json is the one build writes.
     build               Check every capsule of a leaderboard folder and write FOLDER/board.json,
                         which the site build renders.
 

@@ -78,6 +78,34 @@ def test_dependency_runs_first_and_its_path_reaches_the_child_through_configure(
     assert (seen / "seen" / "seen.txt").read_text(encoding="utf-8") == "done\nbig\n"
 
 
+def test_a_dependency_gets_the_options_it_requires_and_no_other(
+    roots: tuple[Path, Path, Scene], tmp_path: Path
+) -> None:
+    """Griffin's instance-fusion: both models require ``ckpt_root``, given once."""
+    scenes, out, _ = roots
+    plugin = tmp_path / "plugin"
+    shutil.copytree(TWO.parent, plugin, ignore=shutil.ignore_patterns("__pycache__"))
+    payload = cast(dict[str, Any], yaml.safe_load(TWO.read_text(encoding="utf-8")))
+    for model in payload["models"].values():
+        model["options"]["weights"] = {"type": "str"}
+        model["options"]["note"] = {"type": "str", "default": "own"}
+    path = plugin / "model-two.yaml"
+    path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    given = {"weights": "/data/weights", "note": "for b"}
+    options = RunOptions(model="b", options=given)
+    report = run_batch(
+        load_manifest(path), scenes, out, "r1", options, created_utc=CREATED, parent_env=_env()
+    )
+    assert report.status == "complete", report.reason
+    recorded: dict[str, dict[str, object]] = {}
+    for run_id in ("r1", "r1-a"):
+        provenance = read_run_meta(out, run_id).provenance
+        assert provenance is not None
+        recorded[run_id] = cast(dict[str, object], provenance["options"])
+    assert recorded["r1"] == {"misbehave": "", **given}
+    assert recorded["r1-a"] == {"misbehave": "marker", "weights": "/data/weights", "note": "own"}
+
+
 def test_transient_artifacts_are_not_cached(roots: tuple[Path, Path, Scene]) -> None:
     _, out, scene = roots
     _run(roots)

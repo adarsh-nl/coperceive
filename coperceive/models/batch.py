@@ -1131,11 +1131,19 @@ def _run_dependency(
     parent_env: Mapping[str, str],
     fresh: bool,
 ) -> None:
+    declared = manifest.models[model].options
     dep_options = RunOptions(
         model=model,
         scene_ids=options.scene_ids,
         raw_root=options.raw_root,
         media_roots=options.media_roots,
+        # Only what the dependency cannot run without (Griffin's ckpt_root). Every other option
+        # was given for the model that was asked for, and the dependency keeps its defaults.
+        options={
+            key: value
+            for key, value in options.options.items()
+            if key in declared and declared[key].required
+        },
         frame_timeout_s=options.frame_timeout_s,
         run_timeout_s=options.run_timeout_s,
         cache=options.cache and not fresh,
