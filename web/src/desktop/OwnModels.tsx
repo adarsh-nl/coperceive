@@ -29,7 +29,7 @@ import {
   type FormField,
   type OwnModel,
   type OwnModelForm,
-} from "./ownModels";
+} from "./ownModelData";
 
 /** The most output lines kept on screen; older ones are dropped. */
 const KEPT_LINES = 500;

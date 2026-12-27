@@ -35,9 +35,9 @@ const React = await import("react");
 const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { OwnModels } = await import("./OwnModels.tsx");
-const { LIMIT_MINUTES, stateLabel, stateSource } = await import("./ownModels.ts");
+const { LIMIT_MINUTES, stateLabel, stateSource } = await import("./ownModelData.ts");
 const { _setInvokeForTesting, _setListenForTesting } = await import("./clusterDatasets.ts");
-import type { CodeState, OwnModel } from "./ownModels.ts";
+import type { CodeState, OwnModel } from "./ownModelData.ts";
 
 const source = (path: string) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
 const vectors = JSON.parse(source("tests/fixtures/model_code/vectors.json")) as {
