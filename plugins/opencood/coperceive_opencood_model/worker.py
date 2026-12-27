@@ -52,6 +52,7 @@ import opencood_engine as engine
 import opencood_faults as faults
 import opencood_features as features
 import opencood_overrides as overrides
+import opencood_transmit as transmit
 
 PROTOCOL = 1
 PLUGIN = "opencood"
@@ -241,6 +242,8 @@ class Worker:
         self._weights_rel = ""
         # Feature capture: off, with no hook on the model, unless configure asks for it.
         self.capture = features.CaptureSession(_log)
+        # Transmitted-feature sizes and bit width: likewise off without --option transmit_bits.
+        self.transmit = transmit.TransmitSession(_log)
 
     # -- hello ---------------------------------------------------------------------------
 
@@ -294,6 +297,7 @@ class Worker:
             return self._serve()
         finally:
             self.capture.close()  # the run ended: no hook stays on the model
+            self.transmit.close()
 
     def _serve(self) -> int:
         self.hello()
@@ -377,6 +381,14 @@ class Worker:
             OSError,
         ) as exc:
             _error(None, "configure_failed", f"{type(exc).__name__}: {exc}")
+            return
+        try:
+            # Before feature capture registers its hooks: hooks run in the order they were
+            # registered, so a captured map shows what the fusion received.
+            self.transmit.configure(_option(message, transmit.OPTION, transmit.OFF), self.engine)
+        except transmit.TransmitUnavailable as exc:
+            self.ego = None
+            _error(None, "unsupported", str(exc))
             return
         # The model the checkpoint's config names, the one plugin.log's "loaded:" line
         # shows: a run records what it loaded, not only the key it was started under.
@@ -513,12 +525,14 @@ class Worker:
             return
         result: dict[str, Any] = {"type": "result", "id": frame_id, "boxes": boxes}
         result.update(self.capture.result_fields())  # nothing unless capture is on
+        result.update(self.transmit.result_fields())  # nothing unless transmit_bits is set
         _emit(result)
 
     def _answer(self, message: dict[str, Any]) -> list[dict[str, Any]]:
         if self.engine is None or self.ego is None:
             raise engine.EngineError("frame before a successful configure")
         self.capture.begin()
+        self.transmit.begin()
         poses = _mapping(message.get("poses")) or {}
         points_by_agent: dict[str, tuple[str, str, int, str]] = {}
         points: object = message.get("points")
@@ -594,6 +608,7 @@ class Worker:
         # Last, so a frame that fails above leaves no feature files behind. Two agents that
         # share one sweep file cannot be told apart above: capture then gets no agent order.
         shared = len(owners) != len(points_by_agent)
+        self.transmit.finish_frame([] if shared else members)
         self.capture.finish_frame(frame_time, [] if shared else members, self.ego, ego_pose)
         return boxes
 

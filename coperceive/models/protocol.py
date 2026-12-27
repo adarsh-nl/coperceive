@@ -190,6 +190,9 @@ class Result:
     artifacts: tuple[str, ...]
     # Optional: sent on the frame at which the child stopped capturing, with the reason.
     capture: Mapping[str, object] | None = None
+    # Optional: the bytes of features each agent transmitted in this frame, as the child
+    # counted them (docs/spec/transmitted-features.md); absent when it measured none.
+    transmitted: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -352,6 +355,8 @@ def _fields(message: Message) -> dict[str, object]:
         }
         if message.capture is not None:
             out_r["capture"] = dict(message.capture)
+        if message.transmitted is not None:
+            out_r["transmitted"] = dict(message.transmitted)
         return out_r
     if isinstance(message, Progress):
         return {"id": message.id, "fraction": message.fraction, "text": message.text}
@@ -638,6 +643,13 @@ def _capture(node: _Obj) -> dict[str, object] | None:
     return dict(raw.payload) if raw is not None else None
 
 
+def _transmitted(node: _Obj) -> dict[str, object] | None:
+    """The optional ``transmitted`` object of a result, as plain JSON; its content is read by
+    ``coperceive.models.transmitted``, which owns its meaning."""
+    raw = node.obj("transmitted", optional=True)
+    return dict(raw.payload) if raw is not None else None
+
+
 def _noise_map(node: _Obj, key: str) -> dict[str, NoiseValue] | None:
     """A null or a flat object whose values are booleans, finite numbers or strings."""
     raw = node.obj(key, optional=True)
@@ -718,6 +730,7 @@ def _result(node: _Obj) -> Result:
         boxes=tuple(_box(box) for box in node.objs("boxes")),
         artifacts=node.strs("artifacts", optional=True),
         capture=_capture(node),
+        transmitted=_transmitted(node),
     )
 
 
