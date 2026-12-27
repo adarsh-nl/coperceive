@@ -45,6 +45,7 @@ from coperceive.repro.export import card_text
 from coperceive.repro.run_capsule import make_command, read_run_capsule, read_run_document
 from fastapi.testclient import TestClient
 
+from tests.contribution_fixture import CLEAN, RUNS, SCENE, write_set
 from tests.cooperative import cooperative_scene
 from tests.eval_fixture import synthetic_predictions
 from tests.latex_check import problems
@@ -683,6 +684,56 @@ def test_the_command_and_the_route_write_the_same_zip(
         _cli(study, out, "--capsules", "--capsule-base-url", bad)
     assert stop.value.code == 2
     assert capsys.readouterr().err.strip() == refused.json()["detail"]
+
+
+def test_capsules_and_a_second_run_do_not_change_each_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The two-run figures and the capsules in one export: the zip is what each option alone
+    adds, and an export with one of them holds nothing of the other."""
+    monkeypatch.setattr("coperceive.paper_export._now", lambda: STAMP)
+    root = tmp_path / "scenes"
+    write_set(root, tmp_path / "contribution.csv")
+    folders = ["--root", str(root), "--predictions", str(root / "predictions")]
+    card = root / "predictions" / CLEAN / "capsule.json"
+    _main_ok(["repro", "export", CLEAN, *folders, "--out", str(card)])
+    client: Any = TestClient(create_app(root=root, token=None))
+    frames = [{"scene_id": SCENE, "time_us": 0}]
+
+    def export(**more: Any) -> Zip:
+        asked = {"run_id": CLEAN, "qualitative": True, "frames": frames, **more}
+        answer = client.post(
+            f"/api/scenes/{SCENE}/export/paper",
+            headers={"X-Coperceive-Request": "1"},
+            json=asked,
+        )
+        assert answer.status_code == 200, answer.text
+        assert ("capsules" in answer.json()) == ("capsules" in more)
+        return _read(root / answer.json()["path"])
+
+    plain = export()
+    capsules = export(capsules=True)
+    pair = export(against=RUNS["car-b"])
+    both = export(capsules=True, against=RUNS["car-b"])
+
+    packed = set(capsules.files) - set(plain.files)
+    figures = set(pair.files) - set(plain.files)
+    # Run B is in the figures and in no table, so its capsule is not asked for.
+    assert packed == {f"capsules/run-{CLEAN}.json"}
+    assert f"qualitative/{SCENE}_0_comparison.png" in figures
+    assert f"figures/comparison_{SCENE}.pdf" in figures
+    assert set(both.files) == set(plain.files) | packed | figures
+    for name in set(both.files) - EXTRA:
+        alone = pair if name in figures else capsules
+        assert both.files[name] == alone.files[name], name
+    assert both.text("tables/metrics.tex") != pair.text("tables/metrics.tex")
+    assert both.files["README.txt"] == capsules.files["README.txt"]
+    assert both.manifest["capsules"] == capsules.manifest["capsules"]
+    assert both.manifest["capsules"]["not_linked"] == []
+    assert both.manifest["run_ids"] == pair.manifest["run_ids"] == [CLEAN, RUNS["car-b"]]
+    assert both.manifest["inputs"]["box_comparison"] == "present"
+    assert "capsules" not in pair.manifest
+    assert "box_comparison" not in capsules.manifest["inputs"]
 
 
 def test_an_address_without_capsules_is_refused() -> None:

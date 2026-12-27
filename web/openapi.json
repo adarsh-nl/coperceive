@@ -1082,6 +1082,336 @@
         }
       }
     },
+    "/api/scenes/{scene_id}/patches/{patch_id}/copies": {
+      "get": {
+        "summary": "Plan Box Copies",
+        "description": "What copying one box to every other agent at its sample would add, and why an\nagent cannot get it. The box is named by exactly one of ``track_id``, ``row`` and\n``added_by``. Without ``keep_track_id`` the copies keep the box's track id, except\nin a dataset whose ids are not shared between agents. Nothing is written.",
+        "operationId": "plan_box_copies_api_scenes__scene_id__patches__patch_id__copies_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "time_us",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Time Us"
+            }
+          },
+          {
+            "name": "track_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Track Id"
+            }
+          },
+          {
+            "name": "row",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Row"
+            }
+          },
+          {
+            "name": "added_by",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Added By"
+            }
+          },
+          {
+            "name": "keep_track_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Keep Track Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchPlan"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Append Box Copies",
+        "description": "Add the copies to the agents named, as one undo step: all of them or none.",
+        "operationId": "append_box_copies_api_scenes__scene_id__patches__patch_id__copies_post",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchCopyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchHistory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/{scene_id}/patches/{patch_id}/fills": {
+      "get": {
+        "summary": "Plan Track Fill",
+        "description": "What filling a track between two neighbouring keyframes would add, and why a\nsample between them cannot be filled. Nothing is written.",
+        "operationId": "plan_track_fill_api_scenes__scene_id__patches__patch_id__fills_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "track_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Track Id"
+            }
+          },
+          {
+            "name": "start_us",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Start Us"
+            }
+          },
+          {
+            "name": "end_us",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "End Us"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchPlan"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Append Track Fill",
+        "description": "Add a box at every sample of the plan that can get one, as one undo step.",
+        "operationId": "append_track_fill_api_scenes__scene_id__patches__patch_id__fills_post",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchFillRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchHistory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/scenes/{scene_id}/patches/{patch_id}/frame": {
       "get": {
         "summary": "Scene Patch Frame",
@@ -6524,6 +6854,39 @@
             "type": "string",
             "title": "Agent Colors",
             "default": "type"
+          },
+          "against": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Against"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
           }
         },
         "type": "object",
@@ -6610,6 +6973,59 @@
         "title": "PatchBoxKeyIn",
         "description": "How an edit names its box: exactly one of the three keys."
       },
+      "PatchCopyRequest": {
+        "properties": {
+          "expected_entries": {
+            "type": "integer",
+            "title": "Expected Entries"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "box": {
+            "$ref": "#/components/schemas/PatchBoxKeyIn"
+          },
+          "agents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Agents"
+          },
+          "keep_track_id": {
+            "type": "boolean",
+            "title": "Keep Track Id"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_entries",
+          "agent_id",
+          "time_us",
+          "box",
+          "agents",
+          "keep_track_id"
+        ],
+        "title": "PatchCopyRequest",
+        "description": "Copy a box to the ``agents`` named, all in one undo step, with ``expected_entries``\nas for an edit. ``keep_track_id`` as in the plan that was shown. ``note`` goes on the\nfirst new edit."
+      },
       "PatchEditRequest": {
         "properties": {
           "expected_entries": {
@@ -6625,7 +7041,8 @@
               "set_class",
               "add",
               "delete",
-              "keyframe"
+              "keyframe",
+              "clear_keyframe"
             ],
             "title": "Op"
           },
@@ -6770,6 +7187,52 @@
         "title": "PatchEditRequest",
         "description": "One edit to append; the fields an operation needs are the patch format's (the\nchecker refuses a missing or an extra one). ``expected_entries`` is the number of log\nentries of the patch as the client last read it: a patch that has another number\nchanged meanwhile, and nothing is written (409)."
       },
+      "PatchFillRequest": {
+        "properties": {
+          "expected_entries": {
+            "type": "integer",
+            "title": "Expected Entries"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "track_id": {
+            "type": "string",
+            "title": "Track Id"
+          },
+          "start_us": {
+            "type": "integer",
+            "title": "Start Us"
+          },
+          "end_us": {
+            "type": "integer",
+            "title": "End Us"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_entries",
+          "agent_id",
+          "track_id",
+          "start_us",
+          "end_us"
+        ],
+        "title": "PatchFillRequest",
+        "description": "Fill a track of ``agent_id`` between its keyframes at ``start_us`` and ``end_us``,\nall in one undo step, with ``expected_entries`` as for an edit. ``note`` goes on the\nfirst new edit."
+      },
       "PatchHistory": {
         "properties": {
           "scene_id": {
@@ -6834,7 +7297,7 @@
           "history"
         ],
         "title": "PatchHistory",
-        "description": "A patch and its whole log. ``undo_target`` is the edit an undo would take out of\neffect now and ``redo_target`` the edit a redo would put back (null: nothing to undo\nor redo). After an append the new entry is the last row, with its id."
+        "description": "A patch and its whole log. ``undo_target`` is the edit an undo would take out of\neffect now and ``redo_target`` the edit a redo would put back (null: nothing to undo\nor redo); for a step of several edits, its first edit. After an append the new entry is\nthe last row, with its id."
       },
       "PatchHistoryRow": {
         "properties": {
@@ -6877,7 +7340,7 @@
           "target"
         ],
         "title": "PatchHistoryRow",
-        "description": "One log entry as the file holds it. ``state`` is ``applied`` or ``undone`` for an\nedit and null for an undo or a redo; ``target`` is the edit an undo or redo acted on."
+        "description": "One log entry as the file holds it. ``state`` is ``applied`` or ``undone`` for an\nedit and null for an undo or a redo; ``target`` is the edit an undo or redo acted on.\nEdits of one undo step carry the same ``group`` in their entry, the id of the first of\nthem, and an undo or redo of the step has that id as its target."
       },
       "PatchList": {
         "properties": {
@@ -6979,6 +7442,107 @@
         ],
         "title": "PatchListEntry",
         "description": "A patch file of the scene. ``problem`` says why it is not a usable patch of the\nscene (then the counts are null). ``matches_scene`` is false when the scene's boxes\nchanged after the patch was started: it no longer applies."
+      },
+      "PatchPlan": {
+        "properties": {
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "patch_id": {
+            "type": "string",
+            "title": "Patch Id"
+          },
+          "entries": {
+            "type": "integer",
+            "title": "Entries"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "copy",
+              "fill"
+            ],
+            "title": "Action"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "track_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track Id"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "places": {
+            "items": {
+              "$ref": "#/components/schemas/PatchPlanPlace"
+            },
+            "type": "array",
+            "title": "Places"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene_id",
+          "patch_id",
+          "entries",
+          "action",
+          "category",
+          "track_id",
+          "note",
+          "places"
+        ],
+        "title": "PatchPlan",
+        "description": "What a copy or a fill would add to the patch as it is with ``entries`` log entries.\nNothing is written. ``track_id`` is the one the new boxes would get, and ``note`` what to\nknow about the dataset's track ids or about two keyframes of different classes."
+      },
+      "PatchPlanPlace": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id",
+          "time_us",
+          "reason"
+        ],
+        "title": "PatchPlanPlace",
+        "description": "One agent at one sample. ``reason`` is null where a box would be added, and says why\nnone can be everywhere else."
       },
       "PatchStartRequest": {
         "properties": {

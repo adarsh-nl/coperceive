@@ -12,6 +12,10 @@ Comparison breakdowns (``coperceive-compare``), failure rankings
 when a file is passed or sits in the run directory. A missing file becomes a
 plain note in the zip, not a failed export. Degradation curves use
 ``coperceive-degradation`` JSON, which a robustness sweep can write later.
+
+A second run (``PaperInputs.against``) adds figures of both runs for the qualitative
+frames, from the box comparison of the two (:mod:`coperceive.comparison_figure`). They are
+drawn last, so every figure and table of the first run is the same with and without it.
 """
 
 from __future__ import annotations
@@ -23,15 +27,18 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
+from functools import partial
 from pathlib import Path
 from typing import cast
 
 from coperceive.adapters.paths import PathError, confine
 from coperceive.agent_palette import AGENT_COLOR_MODES, UNKNOWN_AGENT_COLOR_MODE
+from coperceive.comparison_figure import RunBars, RunPair
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.evaluate import read_metrics
 from coperceive.evaluation.predictions import PredictionError, check_run_id, check_scene_id
 from coperceive.evaluation.report import config_protocol_label, overlap_tag, preset_reference
+from coperceive.model import Scene
 from coperceive.paper_capsules import README as CAPSULES_README
 from coperceive.paper_capsules import (
     CapsuleAddressError,
@@ -140,7 +147,11 @@ class PaperFrame:
 
 @dataclass(frozen=True)
 class PaperInputs:
-    """Files the exporter may read. Missing paths stay ``None``."""
+    """Files the exporter may read. Missing paths stay ``None``.
+
+    ``against`` is a second run to set beside ``run_id`` in the qualitative frames.
+    ``output_agent`` and ``output_source`` choose the output of those figures.
+    """
 
     run_id: str | None = None
     predictions_root: Path | None = None
@@ -154,6 +165,9 @@ class PaperInputs:
     explicit_compare: bool = False
     explicit_degradation: bool = False
     explicit_failures: bool = False
+    against: str | None = None
+    output_agent: str | None = None
+    output_source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -537,6 +551,7 @@ def failures_tex(document: Mapping[str, object], options: PaperOptions) -> str:
 
 
 def _fill(work: Path, options: PaperOptions, inputs: PaperInputs, built: _Built) -> None:
+    _check_against(options, inputs)
     capsules = (
         PaperCapsules(inputs.predictions_root, options.capsule_base_url)
         if options.capsules
@@ -612,7 +627,9 @@ def _fill(work: Path, options: PaperOptions, inputs: PaperInputs, built: _Built)
         built.inputs["repro_cards"] = "missing"
         built.notes.append(NOTE_REPRO)
     built.notes.extend(repro_notes)
-    _qualitative(work, options, inputs, built)
+    frames = _qualitative(work, options, inputs, built)
+    if inputs.against is not None:
+        _against(work, options, inputs, frames, built)
 
 
 def _pack_capsules(work: Path, capsules: PaperCapsules, built: _Built) -> None:
@@ -1217,17 +1234,20 @@ def _repro_ids(paths: Sequence[Path]) -> tuple[list[str], list[str]]:
     return ids, notes
 
 
-def _qualitative(work: Path, options: PaperOptions, inputs: PaperInputs, built: _Built) -> None:
+def _qualitative(
+    work: Path, options: PaperOptions, inputs: PaperInputs, built: _Built
+) -> list[PaperFrame]:
+    """Draw the allowed frames; every frame named is returned, a refused one included."""
     if not options.qualitative:
         built.inputs["qualitative"] = "skipped"
-        return
+        return []
     frames = list(inputs.frames)
     if not frames and inputs.bookmarks_path is not None and inputs.scenes_root is not None:
         frames.extend(_frames_from_bookmarks(inputs.bookmarks_path, inputs.scenes_root, built))
     if not frames:
         built.inputs["qualitative"] = "skipped"
         built.notes.append(NOTE_QUALITATIVE)
-        return
+        return []
     rendered = 0
     refused = 0
     for frame in frames:
@@ -1245,6 +1265,114 @@ def _qualitative(work: Path, options: PaperOptions, inputs: PaperInputs, built: 
         built.inputs["qualitative"] = "refused"
     else:
         built.inputs["qualitative"] = "skipped"
+    return frames
+
+
+def _check_against(options: PaperOptions, inputs: PaperInputs) -> None:
+    """Refuse a request for two-run figures that lacks something they need."""
+    if inputs.against is None:
+        if (inputs.output_agent, inputs.output_source) != (None, None):
+            raise PaperExportError(
+                "an agent and a source choose the output of the two-run figures; name the "
+                "second run too (--against, or against in a request), or leave them out"
+            )
+        return
+    if inputs.run_id is None or inputs.predictions_root is None:
+        raise PaperExportError(
+            "a figure of two runs needs the first run and its predictions root "
+            "(--run and --predictions, or run_id in a request)"
+        )
+    if not options.qualitative:
+        raise PaperExportError(
+            "the two-run figures are drawn for the qualitative frames; turn those on "
+            "(--qualitative, or qualitative in a request) and name the frames"
+        )
+
+
+def _against(
+    work: Path,
+    options: PaperOptions,
+    inputs: PaperInputs,
+    frames: Sequence[PaperFrame],
+    built: _Built,
+) -> None:
+    """Both runs of every frame side by side, and their bars once per scene.
+
+    The panels show a frame, so they follow the dataset rule of the qualitative frames. The
+    bars hold scores alone, as the tables do, and are drawn for every dataset. Two runs that
+    cannot be compared stop the export: a zip without the asked figure would look complete.
+    """
+    from coperceive.comparison_figure import read_figure
+    from coperceive.store import read_scene
+
+    root, run_a, run_b = inputs.predictions_root, inputs.run_id, inputs.against
+    if root is None or run_a is None or run_b is None:
+        return  # _check_against has refused this
+    if not frames:
+        raise PaperExportError(
+            "the two-run figures need at least one frame (--frames or --bookmarks, or frames "
+            "in a request)"
+        )
+    scenes: set[str] = set()
+    for frame in frames:
+        allowed, _message = dataset_allowed(frame.dataset_id, options.allow_datasets)
+        try:
+            scene = read_scene(frame.scene_dir, points=allowed)
+            figure = read_figure(
+                root,
+                scene,
+                frame.scene_id,
+                run_a,
+                run_b,
+                time_us=frame.time_us if allowed else None,
+                agent_id=inputs.output_agent,
+                source=inputs.output_source,
+            )
+        except CoperceiveError as exc:
+            raise PaperExportError(f"two-run figure of {frame.scene_id}: {exc}") from exc
+        except (OSError, ValueError) as exc:
+            raise PaperExportError(
+                f"two-run figure of {frame.scene_id}: a file of the scene or of a run could "
+                f"not be read ({exc.__class__.__name__}); prepare the scene or run "
+                "`coperceive eval run` again"
+            ) from exc
+        if figure.pair is not None:
+            _draw_pair(work, scene, frame, figure.pair, options.agent_colors, built)
+        if frame.scene_id not in scenes:
+            scenes.add(frame.scene_id)
+            built.notes.extend(note for note in figure.notes if note not in built.notes)
+            stem = f"figures/comparison_{frame.scene_id}"
+            _draw(work, stem, built, partial(_bars, figure.bars))
+    built.inputs["box_comparison"] = "present"
+    if run_b not in built.run_ids:
+        built.run_ids.append(run_b)
+
+
+def _bars(bars: RunBars, stem: Path) -> tuple[Path, Path]:
+    from coperceive.paper_plots import write_comparison_bars
+
+    return write_comparison_bars(bars, stem)
+
+
+def _draw_pair(
+    work: Path, scene: Scene, frame: PaperFrame, pair: RunPair, agent_colors: str, built: _Built
+) -> None:
+    """The panels as PNG and PDF."""
+    from coperceive.plot import PlotError, render_bev_pair
+
+    for fmt in ("png", "pdf"):
+        dest = work / "qualitative" / f"{frame.scene_id}_{frame.time_us}_comparison.{fmt}"
+        try:
+            render_bev_pair(scene, dest, pair, theme="light", agent_colors=agent_colors)
+        except (PlotError, OSError, CoperceiveError, ValueError) as exc:
+            # An OSError names a path of this machine, which has no place in a shared zip.
+            told = isinstance(exc, (PlotError, CoperceiveError))
+            reason = str(exc) if told else exc.__class__.__name__
+            built.notes.append(
+                f"Two-run figure for {frame.scene_id} at {frame.time_us} was left out: {reason}"
+            )
+            return
+        built.files[dest.relative_to(work).as_posix()] = "figure"
 
 
 def _frames_from_bookmarks(path: Path, scenes_root: Path, built: _Built) -> list[PaperFrame]:
@@ -1520,6 +1648,9 @@ def paper_inputs_from_cli(
     agent_colors: str = "type",
     capsules: bool = False,
     capsule_base_url: str | None = None,
+    against: str | None = None,
+    output_agent: str | None = None,
+    output_source: str | None = None,
 ) -> tuple[PaperOptions, PaperInputs]:
     """Shared by ``coperceive export paper``. Explicit files win over sidecars."""
     options = PaperOptions(
@@ -1570,6 +1701,9 @@ def paper_inputs_from_cli(
         explicit_compare=explicit_compare,
         explicit_degradation=explicit_degradation,
         explicit_failures=explicit_failures,
+        against=against,
+        output_agent=output_agent,
+        output_source=output_source,
     )
     return options, paper_inputs
 

@@ -1236,6 +1236,7 @@ def _run_options(
         perturbation=spec,
         plugin_python=options.plugin_python,
         repair=options.repair,
+        run_id_names_agents=True,  # they are in the digest of ``run_id_for``
     )
 
 

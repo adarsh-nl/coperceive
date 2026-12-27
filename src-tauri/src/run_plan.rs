@@ -273,6 +273,10 @@ pub struct RunPlanRequest {
     /// experiment that names its protocol does (`coperceive experiment plan`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub record_protocol: bool,
+    /// The `--option` names in the order the run line passes them, as a capsule's job gave
+    /// them (`model run` keeps its options in the order given). Empty: the app's own order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub option_order: Vec<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -933,6 +937,31 @@ fn push_selection(
     }
     if !perturb.is_empty() {
         argv.extend(["--perturb".to_string(), perturb.to_string()]);
+    }
+}
+
+/// Writes the `--option` values of `argv` in the order `order` names them, each into one of
+/// the places the options already hold, so the parsed list of options is in that order; a
+/// name `order` leaves out keeps its place after them. An empty `order` changes nothing.
+fn keep_option_order(argv: &mut [String], order: &[String]) {
+    if order.is_empty() {
+        return;
+    }
+    let places: Vec<usize> = (1..argv.len())
+        .filter(|&at| argv[at - 1] == "--option")
+        .collect();
+    let mut values: Vec<String> = places.iter().map(|&at| argv[at].clone()).collect();
+    values.sort_by_key(|value| {
+        let name = value
+            .split_once('=')
+            .map_or(value.as_str(), |(name, _)| name);
+        order
+            .iter()
+            .position(|wanted| wanted == name)
+            .unwrap_or(order.len())
+    });
+    for (at, value) in places.into_iter().zip(values) {
+        argv[at] = value;
     }
 }
 
@@ -3140,6 +3169,7 @@ pub fn build_run_plan(
                 WORK_IN_SCRATCH,
             )
             .and_then(|mut argv| {
+                keep_option_order(&mut argv, &request.option_order);
                 let default_protocol = selection.record_protocol
                     && request.eval_protocol.trim() == DEFAULT_EVAL_PROTOCOL;
                 push_selection(
@@ -4389,6 +4419,7 @@ pub fn save_run_plan(
             WORK_IN_SCRATCH,
         )
         .and_then(|mut argv| {
+            keep_option_order(&mut argv, &request.option_order);
             let default_protocol =
                 selection.record_protocol && eval_protocol == DEFAULT_EVAL_PROTOCOL;
             push_selection(
@@ -4829,6 +4860,7 @@ mod tests {
             scene_ids: Vec::new(),
             perturb: String::new(),
             record_protocol: false,
+            option_order: Vec::new(),
         }
     }
 
@@ -8471,5 +8503,55 @@ mod tests {
             "purge\nload tool/1.0\nload other/2\n"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_reruns_option_order_moves_only_the_option_values() {
+        let words = |list: &[&str]| list.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        let order = |list: &[&str]| words(list);
+        let before = words(&[
+            "model",
+            "run",
+            "--run-id",
+            "plan-1",
+            "--option",
+            "checkpoint=/c.zip",
+            "--model",
+            "m",
+            "--work",
+            "w",
+            "--option",
+            "trust=true",
+        ]);
+        let mut line = before.clone();
+        keep_option_order(&mut line, &[]);
+        assert_eq!(line, before, "no order: nothing changes");
+        keep_option_order(&mut line, &order(&["checkpoint", "trust"]));
+        assert_eq!(line, before, "already in the order");
+        keep_option_order(&mut line, &order(&["trust", "checkpoint"]));
+        assert_eq!(
+            line,
+            words(&[
+                "model",
+                "run",
+                "--run-id",
+                "plan-1",
+                "--option",
+                "trust=true",
+                "--model",
+                "m",
+                "--work",
+                "w",
+                "--option",
+                "checkpoint=/c.zip",
+            ])
+        );
+        // A name the order leaves out keeps its place after the named ones.
+        let mut three = words(&["--option", "a=1", "--option", "b=2", "--option", "c=3"]);
+        keep_option_order(&mut three, &order(&["c"]));
+        assert_eq!(
+            three,
+            words(&["--option", "c=3", "--option", "a=1", "--option", "b=2"])
+        );
     }
 }

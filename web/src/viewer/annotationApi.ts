@@ -7,6 +7,7 @@
  */
 import { apiBase, authHeaders, errorDetail } from "../api/client";
 import type { PatchEdit, PatchHistory, PatchList } from "./annotationEdit";
+import type { CopySource, KeyframePair, PatchPlan } from "./annotationPropagate";
 
 /** An answer: the body, or the HTTP status (0: the server could not be reached) and the reason. */
 export type Answer<T> = { ok: true; body: T } | { ok: false; status: number; message: string };
@@ -38,6 +39,12 @@ function isList(value: unknown): value is PatchList {
   if (!value || typeof value !== "object") return false;
   const body = value as Record<string, unknown>;
   return typeof body.available === "boolean" && Array.isArray(body.patches);
+}
+
+function isPlan(value: unknown): value is PatchPlan {
+  if (!value || typeof value !== "object") return false;
+  const body = value as Record<string, unknown>;
+  return typeof body.entries === "number" && typeof body.category === "string" && Array.isArray(body.places);
 }
 
 async function ask<T>(path: string, init: RequestInit, valid: (value: unknown) => value is T): Promise<Answer<T>> {
@@ -97,4 +104,43 @@ export function appendStep(
 ): Promise<Answer<PatchHistory>> {
   const body = JSON.stringify({ expected_entries: expected });
   return ask(patchesPath(sceneId, patchId, kind), { method: "POST", headers: changeHeaders(token), body }, isHistory);
+}
+
+/** What copying the box to the other agents would add; `keep` null: the server's rule for the
+ *  dataset decides whether the copies keep the track id. Nothing is written. */
+export function readCopyPlan(
+  sceneId: string,
+  patchId: string,
+  source: CopySource,
+  keep: boolean | null,
+  token: string,
+): Promise<Answer<PatchPlan>> {
+  const query = new URLSearchParams({ agent_id: source.agent_id, time_us: String(source.time_us), ...source.box });
+  if (keep !== null) query.set("keep_track_id", String(keep));
+  return ask(`${patchesPath(sceneId, patchId, "copies")}?${query}`, { headers: authHeaders(token) }, isPlan);
+}
+
+/** What filling the track between the two keyframes would add. Nothing is written. */
+export function readFillPlan(
+  sceneId: string,
+  patchId: string,
+  pair: KeyframePair,
+  token: string,
+): Promise<Answer<PatchPlan>> {
+  const query = new URLSearchParams({ ...pair, start_us: String(pair.start_us), end_us: String(pair.end_us) });
+  return ask(`${patchesPath(sceneId, patchId, "fills")}?${query}`, { headers: authHeaders(token) }, isPlan);
+}
+
+/** Append the copies for `agents`, or the boxes of a fill, as one step for a log of `expected` entries. */
+export function appendPlan(
+  sceneId: string,
+  patchId: string,
+  what: { copies: CopySource & { agents: string[]; keep_track_id: boolean } } | { fills: KeyframePair },
+  note: string,
+  expected: number,
+  token: string,
+): Promise<Answer<PatchHistory>> {
+  const [tail, fields] = "copies" in what ? (["copies", what.copies] as const) : (["fills", what.fills] as const);
+  const body = JSON.stringify({ expected_entries: expected, ...fields, ...(note.trim() === "" ? {} : { note }) });
+  return ask(patchesPath(sceneId, patchId, tail), { method: "POST", headers: changeHeaders(token), body }, isHistory);
 }

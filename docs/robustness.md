@@ -134,6 +134,9 @@ same sweep therefore reuses each cell's run directory:
   frames_run: 0`. The model runs for every scene the cache cannot answer. That is every scene
   of a run that a Slurm job made with a checkpoint file, because the job read a copy in its
   scratch folder, and that path is part of what the cache entry was made with.
+  Scenes cached by a version that did not record the agents of a run are computed again once.
+- A cell whose `run.json` records other agents (`model run` wrote it again under the cell's run
+  id) is refused without `--force`, also when the cell belongs to a finished job array.
 
 Changing an option, the scene split or a cell's spec changes its run id, so two different
 predictions never share a run directory. Because the cells are plain runs, `coperceive eval report`,

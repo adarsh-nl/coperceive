@@ -2,7 +2,9 @@ import { Menu } from "./controls";
 import { AGENT_COLOUR_OPTIONS, isAgentColourMode } from "./exportColours";
 import {
   PAPER_METRICS,
+  bothRunsNote,
   type PaperCapsuleReport,
+  type PaperComparison,
   type PaperOptions,
   toggleMetric,
   type PaperMetricId,
@@ -11,6 +13,9 @@ import {
 type PaperExportPanelProps = {
   options: PaperOptions;
   disabled: boolean;
+  /** Run A (the chosen evaluated run, or "") and run B with the output shown, or null. */
+  runA: string;
+  comparison: PaperComparison | null;
   /** Why the server refused the capsule address; empty when it did not. */
   addressProblem: string;
   /** What the last export said about its capsules. */
@@ -22,6 +27,8 @@ type PaperExportPanelProps = {
 export default function PaperExportPanel({
   options,
   disabled,
+  runA,
+  comparison,
   addressProblem,
   capsuleReport,
   onChange,
@@ -98,6 +105,19 @@ export default function PaperExportPanel({
             }}
           />
         ) : null}
+        {options.qualitative ? (
+          <label htmlFor="paper-both-runs">
+            <input
+              id="paper-both-runs"
+              type="checkbox"
+              checked={options.bothRuns && comparison !== null}
+              disabled={comparison === null}
+              aria-describedby="paper-both-runs-note"
+              onChange={() => onChange({ ...options, bothRuns: !options.bothRuns })}
+            />
+            Run A beside run B
+          </label>
+        ) : null}
         <label htmlFor="paper-griffin">
           <input
             id="paper-griffin"
@@ -121,6 +141,7 @@ export default function PaperExportPanel({
         Fixtures are included. Griffin and CARLA stay off until you allow them. The dataset
         licence decision is still open.
         {options.qualitative ? " Colour agents by applies to the qualitative frames." : ""}
+        {options.qualitative ? <span id="paper-both-runs-note"> {bothRunsNote(runA, comparison)}</span> : null}
       </p>
       <PaperCapsules options={options} problem={addressProblem} onChange={onChange} />
       <button id="export-paper" type="button" className="ghost" onClick={onExport} disabled={disabled}>

@@ -52,7 +52,7 @@ coperceive patches check /data/demo/scenes/annotation-patches/demo-junction/revi
   --scenes /data/demo/scenes --history
 ```
 
-`check` lists every problem of the file with its place (`$.log[2].frame: ...`). With `--scenes` it also applies the patch to the scene in memory and prints how many boxes were edited, added and deleted; nothing is written. `--history` prints each log entry: here `e1` and `e2` applied, `e3` undone, and `e4` as the undo of `e3`. The exit code is 1 when the file or an edit is refused.
+`check` lists every problem of the file with its place (`$.log[2].frame: ...`). With `--scenes` it also applies the patch to the scene in memory and prints how many boxes were edited, added and deleted; nothing is written. `--history` prints each log entry: here `e1` and `e2` applied, `e3` undone, and `e4` as the undo of `e3`; an edit that is undone together with others also names the first edit of their step (`(step e5)`). The exit code is 1 when the file or an edit is refused.
 
 ## Write a corrected copy
 
@@ -92,6 +92,7 @@ Every edit has `id` (unique in the log), `entry: "edit"`, `op`, `agent_id`, `tim
 | `add` | `frame`, `track_id` (a string or `null`), `category`, `center`, `rotation`, `size_lwh` | Adds a box for that agent and time, stored in `frame`, without a visibility value. In the body frame the agent needs a pose sample at exactly that time. |
 | `delete` | `box` | Removes the box. |
 | `keyframe` | `box` | Marks a box that has a track id as an anchor for interpolation. Changes nothing. |
+| `clear_keyframe` | `box` | Removes the mark of a box that is a keyframe. Refused when it is not one. |
 
 `frame` says how `center` and `rotation` are given: `"body"` is the body frame of `agent_id` at `time_us` (x forward, y left, z up), `"world"` is the scene's world frame. When that is the frame the box is stored in, the numbers are stored as written. Otherwise they are converted with the agent's pose at exactly that time, and the edit is refused when the agent has no pose sample there. Yaw 90° about z is `[0.7071067811865476, 0, 0, 0.7071067811865476]`.
 
@@ -109,6 +110,16 @@ No path, host name or account name belongs in a patch: it is kept beside a datas
 
 The log only grows. `{"id": "...", "entry": "undo"}` takes the most recent edit in effect out of effect; `{"entry": "redo"}` puts the most recently undone edit back. A new edit after an undo ends the chance to redo, and the undone edit stays in the file as history. An undo or a redo with nothing to act on makes the file invalid. Only the edits in effect are applied, in log order.
 
+**Several edits as one step.** Edits that follow each other in the log and carry the same `group` are undone and redone together. The value is the `id` of the first edit of the step, which carries it too:
+
+```json
+{"id": "e5", "entry": "edit", "op": "add", "group": "e5", "agent_id": "cav-b", ...},
+{"id": "e6", "entry": "edit", "op": "add", "group": "e5", "agent_id": "rsu", ...},
+{"id": "u7", "entry": "undo"}
+```
+
+Here `u7` takes `e5` and `e6` out of effect. A `group` that is neither the edit's own id nor the group of the entry directly before it makes the file invalid, so a step is never split. `group` is optional: an edit without it is a step of its own, and a patch without any means what it always did.
+
 ## In the app's server
 
 The server that `coperceive serve` starts reads and writes the patches of the scenes it serves, through the same code as the commands: the same place beside the scenes, the same checks and the same writer. The viewer's [Edit boxes](#in-the-viewer) uses these routes and nothing else. They need the server's token like every other `/api` route, and each `POST` also the `X-Coperceive-Request: 1` header. Changes are `POST` only.
@@ -117,11 +128,15 @@ The server that `coperceive serve` starts reads and writes the patches of the sc
 | --- | --- | --- |
 | GET | `/api/scenes/{scene_id}/patches` | `{scene_id, available, reason, patches}`: each patch file of the scene, in the order of the patch ids, with `patch_id`, `entries`, `edits_in_effect` and `matches_scene` (false once the scene's boxes changed after the patch was started), or with its `problem` when it is not a usable patch of the scene. Listing creates nothing. |
 | POST | `/api/scenes/{scene_id}/patches` | `{"patch_id": "review-1"}`: `coperceive patches new` for that scene; the answer is the new patch's history. 409 when that patch exists. |
-| GET | `/api/scenes/{scene_id}/patches/{patch_id}/history` | `{scene_id, patch_id, entries, edits_in_effect, undone, undo_target, redo_target, history}`: every log entry as the file holds it (`entry`), each edit's `state` (`applied` or `undone`) and the edit each undo or redo acted on (`target`). `undo_target` is the edit an undo would take out of effect now, `redo_target` the one a redo would put back. |
+| GET | `/api/scenes/{scene_id}/patches/{patch_id}/history` | `{scene_id, patch_id, entries, edits_in_effect, undone, undo_target, redo_target, history}`: every log entry as the file holds it (`entry`), each edit's `state` (`applied` or `undone`) and the edit each undo or redo acted on (`target`). `undo_target` is the edit an undo would take out of effect now, `redo_target` the one a redo would put back; for a step of several edits each names its first edit, as `target` does. |
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/entries` | One edit: the fields of its operation (table above, without `id` and `entry`) and `expected_entries`. Answers the history, with the new entry last. |
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/undo` | `{"expected_entries": 3}`, with an optional `note`: appends an `undo`. |
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/redo` | The same for a `redo`. |
-| GET | `/api/scenes/{scene_id}/patches/{patch_id}/frame?time_us=` | The scene's frame document at that sample with the patch applied, and a `patch` block: `patch_id`, `entries`, `edits_in_effect`, `edited`, `added`, `deleted` and the `keyframes` in effect. |
+| GET | `/api/scenes/{scene_id}/patches/{patch_id}/copies?agent_id=&time_us=` | What copying one box to every other agent at its sample would add ([Copy and fill](#copy-and-fill)); nothing is written. Name the box with one of `track_id=`, `row=` or `added_by=`. `keep_track_id=true` or `false` overrides whether the copies keep the track id. |
+| POST | `/api/scenes/{scene_id}/patches/{patch_id}/copies` | `{expected_entries, agent_id, time_us, box, agents, keep_track_id}` and an optional `note`: adds the copies to the `agents` named, as one step. |
+| GET | `/api/scenes/{scene_id}/patches/{patch_id}/fills?agent_id=&track_id=&start_us=&end_us=` | What filling a track between two neighbouring keyframes would add; nothing is written. |
+| POST | `/api/scenes/{scene_id}/patches/{patch_id}/fills` | `{expected_entries, agent_id, track_id, start_us, end_us}` and an optional `note`: adds a box at every sample that can get one, as one step. |
+| GET | `/api/scenes/{scene_id}/patches/{patch_id}/frame?time_us=` | The scene's frame document at that sample with the patch applied, and a `patch` block: `patch_id`, `entries`, `edits_in_effect`, `edited`, `added`, `deleted` and the `keyframes` in effect, each with the `box` key that names it in an edit. |
 
 An edit to append, for example:
 
@@ -131,6 +146,8 @@ An edit to append, for example:
 ```
 
 `expected_entries` is the number of log entries the patch had when you last read it. When the file has another number, someone changed it meanwhile: nothing is written, and the answer is 409; read the history again and repeat the change. The server gives each new entry its id: `e<n>` for an edit, `u<n>` for an undo and `r<n>` for a redo, where `n` is the entry's place in the log counted from 1 (the next free number if a hand-written entry took that id). An `add` names its box `{"added_by": "e<n>"}` in later edits.
+
+The two `GET` routes for a copy and a fill answer `{scene_id, patch_id, entries, action, category, track_id, note, places}`: `entries` is the log length the answer holds for (send it as `expected_entries`), `track_id` the one the new boxes get, `note` what to know about the dataset's track ids or about two keyframes of different classes, or `null`, and `places` every agent and sample considered, with `reason` `null` where a box would be added and the reason where none can be. The `POST` makes the same plan again and writes all of its boxes in one write, or nothing.
 
 An entry is written only when the patch with it passes the same checks as `coperceive patches check --scenes` and applies to the scene; otherwise the answer is 400 with the checker's or the apply step's message, and the file is unchanged. A field that the request format does not know, a number given for a text, a text or `true` given for a number, or a time that is not a whole number is 422; numbers are written as you sent them. A scene or a patch that does not exist is 404.
 
@@ -142,22 +159,43 @@ One writer at a time changes a patch file: it first creates `<patch id>.json.wri
 
 ## In the viewer
 
-**Edit boxes** is a preview, off by default: turn on **Edit boxes (preview)** in the main window's Settings → Viewer. The viewer's right panel then has an **Edit boxes** card for the scene on screen. Copying a box to other agents, filling in boxes between keyframes and writing a corrected dataset in its own format are not in the viewer yet.
+**Edit boxes** is a preview, off by default: turn on **Edit boxes (preview)** in the main window's Settings → Viewer. The viewer's right panel then has an **Edit boxes** card for the scene on screen. Writing a corrected dataset in its own format is not in the viewer yet.
 
 1. **Open a patch.** The card lists the scene's patches with their number of entries. A patch that no longer matches the scene's boxes, or that cannot be read, is listed with the reason and cannot be opened. To start one, type a patch id and choose **Start a patch** (the same as `coperceive patches new`). While a patch is open, everything the viewer draws from the scene's frames shows the scene with that patch applied: the 3D view, the scene card's counts, the Selected card, the map of agents and boxes around the selection, and the timeline's box count at each sample (read again for every sample after each change). What the server computes from the scene, such as scores, agent disagreement and payload sizes, still uses the boxes as stored. **Close patch** goes back to the scene as stored.
 2. **Choose a box**: click it in the 3D view or choose it in **Box at this sample**, which names each box by its class, track id, agent, place and key, so that two boxes with the same track id read apart. Its fields show its centre in metres in the world frame, its size in metres and its yaw in degrees, counter-clockwise about the world z axis, as the view draws it, and its class.
 3. **Change it**: edit the fields and choose **Apply changes**, or press Enter in a field. Each changed group (centre, size, yaw, class) becomes one edit in the patch, and one step of undo. A new yaw keeps the box's roll and pitch. **Delete box** deletes it.
 4. **Add a box**: **Add a box…** opens a form at the sample on screen, filled with a copy of the selected box without its track id (move it), or, with no box selected, the place and heading of the scene's first agent; choose the agent the box belongs to, give the class and the size, and an optional track id. A new box is level and stored in the world frame.
-5. **Undo** and **Redo** say which edit they would act on, and append an undo or a redo to the patch (the file keeps everything; see [Undo, redo and history](#undo-redo-and-history)). The platform's undo keys are not used for this; they stay with the text fields.
-6. **History** lists every entry of the patch in order: what each edit did, with its numbers, agent and time, whether it is applied or undone (in words), each undo and redo with the edit it acted on, and the note. **Note for the next change** adds a note to the next change you make.
+5. **Copy and fill** copies the selected box to the other agents and fills a track between two keyframes; see [Copy and fill](#copy-and-fill).
+6. **Undo** and **Redo** say which edit, or which edits of one step, they would act on, and append an undo or a redo to the patch (the file keeps everything; see [Undo, redo and history](#undo-redo-and-history)). The platform's undo keys are not used for this; they stay with the text fields.
+7. **History** lists every entry of the patch in order, the edits of one step in one line: what each edit did, with its numbers, agent and time, whether it is applied or undone (in words), each undo and redo with the edit it acted on, and the note. **Note for the next change** adds a note to the next change you make.
 
-The viewer writes nothing itself: every change is a request to the app's server, which appends one entry to the patch file with the checks above. Numbers are sent as world-frame values; for a box stored in an agent's body frame the server converts them with that agent's pose at that sample. Fields refuse what the patch format refuses (a size of 0 or less, a number that is not finite, an empty class, a class or track id over 200 characters, a note over 500, counting characters as the format does); a note or a track id of spaces only counts as none. Anything else the server refuses, such as a path in a note, is shown with the server's reason, and nothing is written.
+The viewer writes nothing itself: every change is a request to the app's server, which appends one entry, or one step of entries, to the patch file with the checks above. Numbers are sent as world-frame values; for a box stored in an agent's body frame the server converts them with that agent's pose at that sample. Fields refuse what the patch format refuses (a size of 0 or less, a number that is not finite, an empty class, a class or track id over 200 characters, a note over 500, counting characters as the format does); a note or a track id of spaces only counts as none. Anything else the server refuses, such as a path in a note, is shown with the server's reason, and nothing is written.
 
 If the patch changed after the card read it (another window, a second Coperceive, or an editor), the change is refused and nothing is written. The card says so, reads the patch again and shows its history as it is now: check it, then make the change again. If that second read fails too, the card says so and that the history shown may be out of date: close the patch and open it again. A box whose stored values are identical to another box's cannot be named by any key, and the card says so instead of offering its fields. Scenes read from a cluster and opened result bundles have no patches; the card gives the reason.
 
+### Copy and fill
+
+Both add boxes and never change or replace one. The card first says what will change: how many boxes, of which class and track id, for which agents and samples, and for each place that gets none, why. Nothing is written until you choose **Add**. All boxes of one **Add** are one step: one **Undo** takes them all back.
+
+**Copy a box to the other agents.** Choose the box, then **Copy to the other agents…**. Every other agent of the scene is listed; clear the box beside an agent to leave it out. The copy is at the same place in the world at the same sample, computed as under [Propagation](#propagation), and starts from the box as the patch shows it. It is stored in the frame the box is stored in. An agent gets no copy when it has no pose at exactly that sample, or already has a box with that track id there.
+
+**Fill between keyframes.** Choose a box and **Mark as keyframe**, go to a later sample, and mark the box with the same track id there. **Between keyframes** then lists every two neighbouring keyframes of a track; choose a pair and **Fill between keyframes…**. Every sample between them is listed. A sample gets no box when the agent has no pose there, or already has a box of that track: to replace such a box by a filled one, delete it first. There is no limit on how far apart two keyframes may be: the card gives the time between them, and a turning object needs keyframes close together. Where one keyframe is stored in the body frame and the other in the world frame, the filled boxes are stored in the world frame. Every filled box has the class of the first keyframe; when the later one has another class the card says so. **Remove keyframe mark** takes a mark away and leaves the boxes.
+
+**Track ids.** A copy keeps the track id only where it names the same object in every agent:
+
+| Dataset | What a track id is | Copy | Fill |
+| --- | --- | --- | --- |
+| V2V4Real | a key of each vehicle's own file | without the id, unless you keep it | as usual |
+| DAIR-V2X-C | the place of a box in its sample's list | without the id, unless you keep it | the card warns that the same id at two samples can be two objects |
+| Every other dataset | taken as the object's id in every agent | with the id, unless you clear **Keep the track id** | as usual |
+
+The dataset is the one that the scene's `COMPLETE.json` names, or, when it names none that Coperceive knows, the one its world frame belongs to alone. A copy without a track id cannot be recognised as the object another agent already has under its own id: that agent then gets a second box. The card says so; look at the 3D view before you add it.
+
+The commands have no counterpart: `coperceive patches` starts, checks and applies a patch and appends no edits. `patches check` and `patches apply` read copies, fills, steps and removed marks like any other entry.
+
 ## Propagation
 
-Two functions carry a box somewhere else. They compute boxes; they do not write them into a patch or a scene.
+Two functions carry a box somewhere else. They compute boxes; they do not write them into a patch or a scene. The viewer's [Copy and fill](#copy-and-fill) uses them.
 
 **To another agent, at the same time.** A box in agent A's body frame is placed in the world with A's pose and then in agent B's body frame with B's pose, both at the box's time. Example: A stands at (10, 0, 0) turned 90° to the left, B hovers at (0, 0, 25) unturned. A box at (2, 1, 0) in A's frame is at (9, 2, 0) in the world and at (9, 2, −25) in B's frame. Size, class and track id are kept; the visibility is dropped. Keeping the track id is right when the dataset's ids are scene-wide. Where they are not (in a prepared V2V4Real scene the ids are per vehicle file, in DAIR-V2X-C they are list positions; see the [geometry conventions](../geometry/conventions.md)), clear it before you add the box to the other agent. If either agent has no pose sample at exactly that time the answer is "no pose", naming the agent. You may ask for B's nearest pose within a tolerance you state; poses are never interpolated.
 
@@ -181,9 +219,11 @@ print(carried.reason or carried.body)  # "no pose: ..." or the box in cav-b's bo
 print([row_digest(box) for box in scene.annotations if box.track_id is None][:3])  # `row` keys
 ```
 
-`coperceive.patches.files` holds what the commands and the server use: `patch_location(scenes, scene_id, patch_id, patches=None)` gives the path of a patch file and creates nothing (`patch_folder` the folder), `create_patch(scenes, scene, patch_id, patches=None)` writes a new, empty patch, `read_patch_file` and `list_patches` read them, `append_entry(scenes, scene, patch_id, entry, expected_entries=...)` appends one entry with the rules of [the app's server](#in-the-apps-server), and `write_patched_copy(scene_folder, patch, out)` writes a corrected copy. Each raises `PatchError` with the reason and what to do: `PatchConflict` when a patch exists, changed meanwhile or is being written, `PatchMissing` when there is no such patch.
+`coperceive.patches.files` holds what the commands and the server use: `patch_location(scenes, scene_id, patch_id, patches=None)` gives the path of a patch file and creates nothing (`patch_folder` the folder), `create_patch(scenes, scene, patch_id, patches=None)` writes a new, empty patch, `read_patch_file` and `list_patches` read them, `append_entry(scenes, scene, patch_id, entry, expected_entries=...)` appends one entry with the rules of [the app's server](#in-the-apps-server), `append_step(scenes, scene, patch_id, edits, expected_entries=...)` several edits as one step, and `write_patched_copy(scene_folder, patch, out)` writes a corrected copy. Each raises `PatchError` with the reason and what to do: `PatchConflict` when a patch exists, changed meanwhile or is being written, `PatchMissing` when there is no such patch.
 
 `patched.keyframes` lists the keyframes in effect; `interpolate_track(scene, first, second)` returns the boxes between two of them. `apply_patch_with_keys(scene, patch)` also returns the key of each box of the result, and `next_targets(patch.history)` the edits an undo and a redo would act on.
+
+`coperceive.patches.plan` holds what the viewer's copy and fill use: `copy_plan(patched, keys, agent_id, time_us, key)` and `fill_plan(patched, keys, agent_id, track_id, start_us, end_us)` give a `Plan` whose `places` each hold the box that would be added or the reason why none can be, and `plan_edits(plan)` the `add` edits to give to `append_step`.
 
 ## More detail
 

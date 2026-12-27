@@ -26,7 +26,7 @@ axes:
 | Key | Meaning |
 | --- | --- |
 | `format`, `format_version` | Required, exactly as above. |
-| `experiment` | The base experiment: a file name relative to the grid file's folder, or the [experiment block](repro-card.md#experiment) itself. Every check of `experiment plan` applies to it. |
+| `experiment` | The base experiment: a file name relative to the grid file's folder, or the [experiment block](repro-card.md#experiment) itself. Every check of `experiment plan` applies to it, so an experiment with a `train` block is refused: a cell is an evaluation. |
 | `axes` | At least one axis. Each is a mapping with `name` and a non-empty list `values`; a per-agent field also has `agent`, and `sensor_dropout` also `sensor`. |
 
 An unknown key, an axis given twice (the same name, agent and sensor) and a value given twice

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  bothRunsNote,
   clampDecimals,
   defaultPaperOptions,
   paperCapsuleReport,
@@ -124,4 +125,53 @@ test("the capsule report counts the runs and names each one without a link", () 
       command: null,
     },
   ]);
+});
+
+test("run A beside run B is sent only for a qualitative frame of two evaluated runs", () => {
+  const frame = { scene_id: "synth_001", time_us: 0 };
+  const comparison = { against: "det-b", agentId: "vehicle", source: "fused" };
+  const options = { ...defaultPaperOptions(), qualitative: true, bothRuns: true };
+  assert.equal(defaultPaperOptions().bothRuns, false);
+  const body = paperRequestBody(options, "det-a", frame, comparison);
+  assert.deepEqual([body.against, body.agent_id, body.source], ["det-b", "vehicle", "fused"]);
+  const without = [
+    paperRequestBody({ ...options, bothRuns: false }, "det-a", frame, comparison),
+    paperRequestBody({ ...options, qualitative: false }, "det-a", frame, comparison),
+    paperRequestBody(options, "det-a", frame, null),
+    paperRequestBody(options, "det-a", null, comparison),
+    paperRequestBody(options, null, frame, comparison),
+  ];
+  for (const item of without) {
+    // The request of one run is the one sent before two-run figures existed.
+    assert.deepEqual(Object.keys(item).filter((key) => ["against", "agent_id", "source"].includes(key)), []);
+  }
+});
+
+test("the two-run note names both runs, the output and the dataset rule, or says how to choose run B", () => {
+  const comparison = { against: "det-b", agentId: "vehicle", source: "fused" };
+  const note = bothRunsNote("det-a", comparison);
+  assert.match(note, /adds the AP of det-a and det-b .* output vehicle fused\./);
+  // The bars are always added; the figure is not promised for a dataset whose frames are refused.
+  assert.match(note, /figure of both at this sample follows the rule for the qualitative frames/);
+  assert.match(note, /for Griffin and CARLA once allowed here, and for no other dataset\.$/);
+  assert.match(bothRunsNote("det-a", null), /choose Run and Compare in the Predictions block/);
+  assert.match(bothRunsNote("", comparison), /needs two evaluated runs/);
+});
+
+test("capsules and run A beside run B are two choices that do not touch each other", () => {
+  const frame = { scene_id: "synth_001", time_us: 0 };
+  const comparison = { against: "det-b", agentId: "vehicle", source: "fused" };
+  const both = {
+    ...defaultPaperOptions(),
+    qualitative: true,
+    bothRuns: true,
+    capsules: true,
+    capsuleAddress: "https://example.org/paper",
+  };
+  const plain = Object.keys(paperRequestBody({ ...both, bothRuns: false, capsules: false }, "det-a", frame, comparison));
+  const added = (options: typeof both) =>
+    Object.keys(paperRequestBody(options, "det-a", frame, comparison)).filter((key) => !plain.includes(key));
+  assert.deepEqual(added(both), ["capsules", "capsule_base_url", "against", "agent_id", "source"]);
+  assert.deepEqual(added({ ...both, bothRuns: false }), ["capsules", "capsule_base_url"]);
+  assert.deepEqual(added({ ...both, capsules: false }), ["against", "agent_id", "source"]);
 });

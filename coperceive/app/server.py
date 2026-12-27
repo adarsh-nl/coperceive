@@ -52,14 +52,18 @@ from coperceive.app.lease import ViewerLease
 from coperceive.app.lease import renews as lease_renews
 from coperceive.app.live_routes import add_live_routes
 from coperceive.app.patch_views import (
+    PatchCopyRequest,
     PatchedFrames,
     PatchEditRequest,
+    PatchFillRequest,
     PatchHistory,
     PatchList,
+    PatchPlan,
     PatchStartRequest,
     PatchStepRequest,
     history_view,
     patch_list,
+    plan_view,
 )
 from coperceive.app.payload_models import PayloadSizes
 from coperceive.camera_images import served_candidates
@@ -98,14 +102,18 @@ from coperceive.paper_export import (
     repro_card_directory,
     resolve_dataset_id,
 )
+from coperceive.patches.apply import PatchedScene
 from coperceive.patches.files import (
     PatchConflict,
     PatchMissing,
     append_entry,
+    append_step,
+    check_unchanged,
     create_patch,
     read_patch_file,
 )
-from coperceive.patches.format import PatchError
+from coperceive.patches.format import BoxKey, Patch, PatchError, box_key
+from coperceive.patches.plan import Plan, copy_plan, fill_plan, plan_edits
 from coperceive.payload_sizes import PayloadError, check_ids, measure_payloads
 from coperceive.plot import (
     PlotError,
@@ -124,7 +132,7 @@ from coperceive.robustness.preview import PreviewError, Sweeps, choose_ego, faul
 from coperceive.robustness.spec import PerturbationError, load_perturbation
 from coperceive.ros2.live import LiveSession
 from coperceive.search.service import answer as scene_search_answer
-from coperceive.seen_by import adapter_name, seen_by_for_scene
+from coperceive.seen_by import adapter_name, dataset_of, seen_by_for_scene
 from coperceive.sequence_export import (
     FORMATS,
     SequenceExport,
@@ -508,6 +516,11 @@ class PaperExportRequest(BaseModel):
     capsule_base_url: str | None = None
     frames: list[PaperFrameIn] = Field(default_factory=list)
     agent_colors: str = "type"
+    # A second run to draw beside ``run_id`` in the qualitative frames, and the output
+    # (agent and source) of those figures; without one, the output the viewer opens on.
+    against: str | None = None
+    agent_id: str | None = None
+    source: str | None = None
 
 
 class ViewSequenceRequest(BaseModel):
@@ -1095,6 +1108,50 @@ def create_app(
         """Append a redo: the most recently undone edit is put back into effect."""
         return _append(app, scene_id, patch_id, body.entry("redo"), body.expected_entries)
 
+    @app.get("/api/scenes/{scene_id}/patches/{patch_id}/copies", response_model=PatchPlan)
+    def plan_box_copies(
+        scene_id: str,
+        patch_id: str,
+        agent_id: str,
+        time_us: int,
+        track_id: str | None = None,
+        row: str | None = None,
+        added_by: str | None = None,
+        keep_track_id: bool | None = None,
+    ) -> dict[str, object]:
+        """What copying one box to every other agent at its sample would add, and why an
+        agent cannot get it. The box is named by exactly one of ``track_id``, ``row`` and
+        ``added_by``. Without ``keep_track_id`` the copies keep the box's track id, except
+        in a dataset whose ids are not shared between agents. Nothing is written."""
+        given = {"track_id": track_id, "row": row, "added_by": added_by}
+        key = {name: value for name, value in given.items() if value is not None}
+        return _plan(app, scene_id, patch_id, _copy(agent_id, time_us, key, keep_track_id))
+
+    @app.post("/api/scenes/{scene_id}/patches/{patch_id}/copies", response_model=PatchHistory)
+    def append_box_copies(
+        scene_id: str, patch_id: str, body: PatchCopyRequest
+    ) -> dict[str, object]:
+        """Add the copies to the agents named, as one undo step: all of them or none."""
+        key = body.box.model_dump(exclude_none=True)
+        make = _copy(body.agent_id, body.time_us, key, body.keep_track_id)
+        return _append_plan(app, scene_id, patch_id, make, body, agents=body.agents)
+
+    @app.get("/api/scenes/{scene_id}/patches/{patch_id}/fills", response_model=PatchPlan)
+    def plan_track_fill(
+        scene_id: str, patch_id: str, agent_id: str, track_id: str, start_us: int, end_us: int
+    ) -> dict[str, object]:
+        """What filling a track between two neighbouring keyframes would add, and why a
+        sample between them cannot be filled. Nothing is written."""
+        return _plan(app, scene_id, patch_id, _fill(agent_id, track_id, start_us, end_us))
+
+    @app.post("/api/scenes/{scene_id}/patches/{patch_id}/fills", response_model=PatchHistory)
+    def append_track_fill(
+        scene_id: str, patch_id: str, body: PatchFillRequest
+    ) -> dict[str, object]:
+        """Add a box at every sample of the plan that can get one, as one undo step."""
+        make = _fill(body.agent_id, body.track_id, body.start_us, body.end_us)
+        return _append_plan(app, scene_id, patch_id, make, body)
+
     @app.get("/api/scenes/{scene_id}/patches/{patch_id}/frame")
     def scene_patch_frame(scene_id: str, patch_id: str, time_us: int) -> dict[str, object]:
         """The frame document of the scene with the patch applied, with each box's key."""
@@ -1532,6 +1589,9 @@ def create_app(
                     repro_card_paths=tuple(cards),
                     bookmarks_path=bookmarks_path,
                     frames=frames,
+                    against=body.against,
+                    output_agent=body.agent_id,
+                    output_source=body.source,
                 ),
             )
         except PaperAddressError as exc:
@@ -1835,6 +1895,65 @@ def _append(
     def write() -> dict[str, object]:
         document, patch = append_entry(
             app.state.root, scene, patch_id, entry, expected_entries=expected
+        )
+        return history_view(scene_id, document, patch)
+
+    return _patch_call(write)
+
+
+#: Makes a plan from a patched scene, its boxes' keys and the scene's dataset.
+_Planner = Callable[[PatchedScene, tuple[BoxKey, ...], str | None], Plan]
+
+
+def _copy(agent_id: str, time_us: int, key: dict[str, str], keep: bool | None) -> _Planner:
+    return lambda patched, keys, dataset: copy_plan(
+        patched, keys, agent_id, time_us, box_key(key), keep_track_id=keep, dataset=dataset
+    )
+
+
+def _fill(agent_id: str, track_id: str, start_us: int, end_us: int) -> _Planner:
+    return lambda patched, keys, dataset: fill_plan(
+        patched, keys, agent_id, track_id, start_us, end_us, dataset=dataset
+    )
+
+
+def _planned(
+    app: FastAPI, scene: Scene, patch_id: str, make: _Planner, expected: int | None = None
+) -> tuple[Patch, Plan]:
+    """The patch as its file is now, and the plan made from the scene with it applied. With
+    ``expected`` a log of another length is a conflict before anything is planned."""
+    _path, document, patch = read_patch_file(app.state.root, scene.scene_id, patch_id)
+    if expected is not None:
+        check_unchanged(patch_id, len(patch.history), expected)
+    frames: PatchedFrames = app.state.patched_frames
+    patched, keys = frames.patched(scene, document, patch)
+    dataset = dataset_of(scene, adapter_name(_scene_dir(app.state.root, scene.scene_id)))
+    return patch, make(patched, keys, dataset)
+
+
+def _plan(app: FastAPI, scene_id: str, patch_id: str, make: _Planner) -> dict[str, object]:
+    scene = _patch_scene(app, scene_id)
+    return _patch_call(lambda: plan_view(scene_id, *_planned(app, scene, patch_id, make)))
+
+
+def _append_plan(
+    app: FastAPI,
+    scene_id: str,
+    patch_id: str,
+    make: _Planner,
+    body: PatchCopyRequest | PatchFillRequest,
+    *,
+    agents: list[str] | None = None,
+) -> dict[str, object]:
+    """Append the boxes of a plan made now as one step, if the log is still the client's."""
+    scene = _patch_scene(app, scene_id)
+
+    def write() -> dict[str, object]:
+        expected = body.expected_entries
+        _patch, plan = _planned(app, scene, patch_id, make, expected)
+        edits = plan_edits(plan, agents=agents, note=body.note)
+        document, patch = append_step(
+            app.state.root, scene, patch_id, edits, expected_entries=expected
         )
         return history_view(scene_id, document, patch)
 
