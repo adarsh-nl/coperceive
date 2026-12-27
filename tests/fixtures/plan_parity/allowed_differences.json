@@ -158,6 +158,7 @@
         "venv_script_command",
         "spaces_and_quotes",
         "no_raw_root",
+        "opencood_transmit_bits",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -252,6 +253,7 @@
       "cite": "docs/release/v0.1.1-eval-pipeline-test.md, 'App-plan parity'",
       "cases": [
         "no_raw_root",
+        "opencood_transmit_bits",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
@@ -268,6 +270,7 @@
       "cite": "coperceive/models/slurm.py checkpoint_files",
       "cases": [
         "no_raw_root",
+        "opencood_transmit_bits",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
@@ -284,6 +287,7 @@
       "cite": "coperceive/models/slurm.py checkpoint_files",
       "cases": [
         "no_raw_root",
+        "opencood_transmit_bits",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
@@ -300,6 +304,7 @@
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
         "no_raw_root",
+        "opencood_transmit_bits",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
@@ -316,6 +321,7 @@
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
         "no_raw_root",
+        "opencood_transmit_bits",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
@@ -332,6 +338,7 @@
       "cite": "docs/adr/0015-cluster-profiles-scheduler-adapter.md §3a (:152-158)",
       "cases": [
         "no_raw_root",
+        "opencood_transmit_bits",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
@@ -440,6 +447,7 @@
         "venv_script_command",
         "spaces_and_quotes",
         "no_raw_root",
+        "opencood_transmit_bits",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -482,6 +490,7 @@
         "venv_script_command",
         "spaces_and_quotes",
         "no_raw_root",
+        "opencood_transmit_bits",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -668,6 +677,7 @@
         "venv_script_command",
         "spaces_and_quotes",
         "no_raw_root",
+        "opencood_transmit_bits",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -726,6 +736,7 @@
         "proxy_jump_modules",
         "spaces_and_quotes",
         "no_raw_root",
+        "opencood_transmit_bits",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",

@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Stand-ins for the feature-capture tests that need no torch: a tensor, a module with
-forward hooks, and small models named as the classes the OpenCOOD plugin knows.
+"""Stand-ins for the feature-capture and transmitted-feature tests that need no torch: a
+tensor, a module with forward hooks, and small models named as the classes the OpenCOOD
+plugin knows.
 
 Written for these tests from the hook interface alone (``register_forward_hook`` returns a
-handle with ``remove``; a hook is called with the module, its inputs and its output). The
+handle with ``remove``; a hook is called with the module, its inputs and its output, and a
+pre-hook with the module and its inputs; what either returns replaces the value). The
 layers compute simple arithmetic chosen so that a test can work the planes out by hand;
 nothing here comes from OpenCOOD.
 """
@@ -46,9 +48,21 @@ class FakeTensor:
     def numpy(self) -> Any:
         return self.array.astype(np.float32)
 
+    def clone(self) -> FakeTensor:
+        return FakeTensor(self.array.copy())
+
+    def new_tensor(self, values: Any) -> FakeTensor:
+        return FakeTensor(values)
+
+    def __getitem__(self, index: Any) -> FakeTensor:
+        return FakeTensor(self.array[index])
+
+    def __setitem__(self, index: Any, value: FakeTensor) -> None:
+        self.array[index] = value.array
+
 
 class _Handle:
-    def __init__(self, hooks: dict[int, Hook], key: int) -> None:
+    def __init__(self, hooks: dict[int, Any], key: int) -> None:
         self._hooks, self._key = hooks, key
 
     def remove(self) -> None:
@@ -56,11 +70,13 @@ class _Handle:
 
 
 class FakeModule:
-    """A callable layer with forward hooks: ``hooks`` holds the ones registered now."""
+    """A callable layer with forward hooks: ``hooks`` and ``pre_hooks`` hold the ones
+    registered now."""
 
     def __init__(self, function: Callable[[Any], Any]) -> None:
         self.function = function
         self.hooks: dict[int, Hook] = {}
+        self.pre_hooks: dict[int, Callable[[Any, Any], Any]] = {}
         self._next = 0
 
     def register_forward_hook(self, hook: Hook) -> _Handle:
@@ -68,7 +84,16 @@ class FakeModule:
         self.hooks[self._next] = hook
         return _Handle(self.hooks, self._next)
 
+    def register_forward_pre_hook(self, hook: Callable[[Any, Any], Any]) -> _Handle:
+        self._next += 1
+        self.pre_hooks[self._next] = hook
+        return _Handle(self.pre_hooks, self._next)
+
     def __call__(self, value: Any) -> Any:
+        for pre_hook in list(self.pre_hooks.values()):
+            changed = pre_hook(self, (value,))
+            if changed is not None:
+                (value,) = changed
         output = self.function(value)
         for hook in list(self.hooks.values()):
             replaced = hook(self, (value,), output)
@@ -86,6 +111,25 @@ def _fused() -> FakeModule:
     return FakeModule(lambda tensor: FakeTensor(tensor.array.max(axis=0, keepdims=True)))
 
 
+class FakeCompressor(FakeModule):
+    """An encoder that keeps the first channel times ``factor`` and a decoder that rebuilds
+    both channels, the second as the negative of the first (as ``features_for`` makes them).
+
+    With ``stages`` the encoder is a plain list of two layers that this module runs itself.
+    """
+
+    def __init__(self, factor: float, *, stages: bool = False) -> None:
+        keep = FakeModule(lambda tensor: FakeTensor(tensor.array[:, :1] * factor))
+        self.stages = [_scaled(1.0), keep] if stages else [keep]
+        self.encoder: Any = self.stages if stages else keep
+        super().__init__(self._run)
+
+    def _run(self, tensor: Any) -> Any:
+        for stage in self.stages:
+            tensor = stage(tensor)
+        return FakeTensor([[agent[0], -agent[0]] for agent in tensor.array])
+
+
 class PointPillarCoBEVT:
     """A backbone, optionally a shrink layer (x2) and a compressor (x3), then a fusion."""
 
@@ -94,7 +138,7 @@ class PointPillarCoBEVT:
         if shrink:
             self.shrink_conv = _scaled(2.0)
         if compress:
-            self.naive_compressor = _scaled(3.0)
+            self.naive_compressor = FakeCompressor(3.0)
         self.fusion_net = _fused()
 
     def __call__(self, tensor: FakeTensor) -> dict[str, Any]:
@@ -115,11 +159,12 @@ class _FusingBackbone:
         self.blocks = [_scaled(2.0), _scaled(1.0)]
         self.fuse_modules = [_fused(), _fused()]
         if compress:
-            self.compression_modules = [_scaled(5.0)]
+            self.compression_modules = [FakeCompressor(5.0, stages=True)]
 
 
 class PointPillarIntermediate:
-    """A backbone that fuses inside itself at each scale; the first scale is what counts."""
+    """A backbone that fuses inside itself at each scale (``psm`` is the first scale's map,
+    ``psm_1`` the second's); each scale's features also feed the next block."""
 
     def __init__(self, *, compress: bool = False) -> None:
         self.backbone = _FusingBackbone(compress=compress)
@@ -128,7 +173,9 @@ class PointPillarIntermediate:
         features = self.backbone.blocks[0](tensor)
         if hasattr(self.backbone, "compression_modules"):
             features = self.backbone.compression_modules[0](features)
-        return {"psm": self.backbone.fuse_modules[0](features)}
+        fused = self.backbone.fuse_modules[0](features)
+        features = self.backbone.blocks[1](features)
+        return {"psm": fused, "psm_1": self.backbone.fuse_modules[1](features)}
 
 
 class UnknownModel:

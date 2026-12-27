@@ -240,6 +240,8 @@ Optional. A plugin that can train declares it in a top-level `train` block. `cop
 | `curve.validation_metric` | str | no | `loss` | `[a-z0-9_]+`. The name under which the validation value is written. |
 | `curve.better` | str | no | `lower` | `lower` or `higher`: which validation value is better. |
 | `curve.epoch_base` | int | no | `1` | `0` or `1`: what the log counts its first epoch as. The [curve file](training-curve.md) always counts from 1. |
+| `package.files` | list str | no | `[]` | The files of the run folder (names of `[A-Za-z0-9_.-]` characters, each once) that `coperceive model package` writes into the archive beside one checkpoint, before it. Without a `package` block a checkpoint cannot be packaged. |
+| `package.checkpoint_format` | str | no | null | `zip`: a whole checkpoint is a zip archive, so `model package` reads its directory and checks every member's checksum and refuses one that fails as not whole (still being written, or cut off). Without it only an empty checkpoint is refused. Nothing is loaded or unpickled. |
 
 A log line is the text between two line ends or carriage returns; a line over 8 KiB is skipped. A line can hold more than one point (a progress bar that ends without a line end is followed by the next sentence of the log in the same line): every match of `train_line` and `validation_line` in it is read once, in the order of the text, and a match that overlaps an earlier one is not read (at the same place the step is read). The expressions are compiled when the manifest is read; one that does not compile or lacks a group is a manifest error.
 
@@ -278,7 +280,12 @@ train:
       validation_metric: loss
       better: lower
       epoch_base: 0
+    package:
+      files: [config.yaml]
+      checkpoint_format: zip
 ```
+
+`coperceive model package` writes the archive `<to>/<run-id>-<checkpoint name without its suffix>.zip`: the `package.files` in their order, then the checkpoint, each at the top of the archive, stored without compression, with the time 1980-01-01 00:00 and the mode 644, so the same files give the same bytes. It writes `<run-id>-<checkpoint name without its suffix>.provenance.json` beside it (format `coperceive-packaged-checkpoint`, version 1): `plugin`, `model` (the curve file header's), `run_id`, `experiment_id` and `job_id` (of a training that `experiment train` submitted, else `null`), `chosen` (`best` or `named`) with its `reason`, `metric` and `better`, `checkpoint` (`file_name`, `epoch`, `size_bytes`, `sha256`, `validation`), `files` (`file_name`, `sha256`), `archive` (`file_name`, `size_bytes`, `sha256`, `md5`, `members`) and `created_utc`. It holds no path.
 
 ## Protocol
 
@@ -361,6 +368,8 @@ A frame of a run with a fault spec, sent to a model that declares a non-empty `i
 Each box becomes a `PredictionBox` and passes the same checks as an import: finite numbers, positive sizes, unit quaternion within `1e-6`, `frame` in `{body, world}`, `source` in `outputs.sources`, `agent_id` an agent of the scene, `time_us` (the frame's) a pose time of that agent (`validate_boxes`). A frame may return no boxes. `artifacts` names files the child finished under `artifacts/`.
 
 While feature capture is on, `artifacts` also names the frame's two files by their bare file names, `<time_us>.features.bin` and `<time_us>.features.json`; the child has written them, whole, into `<work_dir>/artifacts/<model>/features/<scene_id>/`. The parent accepts exactly those two names for the frame's own time and builds every path itself: it reads the two files from that one folder only (regular files, no link in the folder or the file), checks them against the format and the byte budget, and moves them into the run folder. Any other name with those endings, or a file that fails a check, ends capture for the run and is never copied. `features` is therefore a reserved name under `artifacts/<model>/` while capture is on: `model run --capture-features` refuses a model whose manifest declares an artefact of that name in `outputs.artifacts`. A `result` may carry a `capture` key as in `configured`, once, on the frame at which the child stopped capturing (`budget` or `failed`). A run without `--capture-features` has none of these keys or names.
+
+One more optional key, `transmitted`, gives the bytes of features each agent sent to the fusing agent in this frame, as the child counted them: `{"bits": 8, "layers": [...], "receiver": "650", "agents": {"641": 67616}}` ([transmitted features](transmitted-features.md)). A child reports it when one of its own options asks for it (the OpenCOOD plugin's `transmit_bits`); the parent asks for nothing. A frame that was not measured has no key: a size is never reported as zero. The parent checks every value and writes the scene's `transmitted.json`; an object that does not follow the format ends the run as `partial` with a `plugin_error`.
 
 **`progress`** (child, any time): `{"type": "progress", "protocol": 1, "id": 17, "fraction": 0.4, "text": "loading checkpoint"}`. `id` and `fraction` optional.
 
@@ -448,6 +457,7 @@ The parent creates `{work_dir}` and gives it to the child in `configure.work_dir
 | `plugin_python` | str | Only when the run was given `--plugin-python`, or took the interpreter recorded beside its code folder (models with a `code` key): that interpreter path, exactly as given. Absent otherwise; the interpreter then came from the manifest's `environment`. |
 | `code_commit` | str or null | Only when the child's `hello` carried `code_commit`: that value (`null`: the environment's own package). Absent otherwise. A run that starts no child, its scenes all served from the cache, keeps it from the stored `provenance` when the stored run had the same effective options (the code folder is one of them). |
 | `feature_capture` | object | Only for a run that asked for feature capture, or whose folder still holds a scene listed by an earlier invocation that did: `status` (`complete`, `partial` or `unavailable`), `reason`, the byte budget, the bytes and frames stored, and one entry per scene with its index, size, SHA-256, `status` and `reason` ([feature capture](feature-capture.md)). It covers the whole run folder, not one invocation. Absent otherwise. It never changes the run's own `status`. |
+| `transmitted_features` | object | Only for a run folder with a scene whose child reported `result.transmitted`: one entry per such scene with its sizes file, SHA-256, bit width, measured frames and bytes ([transmitted features](transmitted-features.md)). Absent otherwise. |
 
 `model` in `run.json` is `"<plugin> <model> <version>"`; `notes` is the licence `notice`, then `citation`, then the manifest `notes`, joined with ` | `. `score_note`, `categories` and `sources` are the model's `outputs`.
 
@@ -485,6 +495,7 @@ coperceive model train <plugin> --out RUNS --run-id ID [--manifest FILE] [--mode
     [--override KEY=VALUE ...] [--option k=v ...] [--resume-from CHECKPOINT]
     [--slurm --slurm-time HH:MM:SS [--stage-data] [--submit]]
 coperceive model checkpoints <plugin> --out RUNS --run-id ID [--manifest FILE] [--json]
+coperceive model package <plugin> --out RUNS --run-id ID --to DIR [--manifest FILE] [--checkpoint FILE_NAME]
 coperceive model cache prune --out ROOT [--run-id ID] [--plugin NAME] [--model NAME]
 coperceive model clone --url URL --commit COMMIT --package NAME [--python PATH] --results-root DIR [--run]
 coperceive model build --code-dir DIR --setup PATH [--python PATH] [--run]

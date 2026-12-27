@@ -190,7 +190,11 @@ def _cli_script(case: dict[str, Any], tmp_path: Path, *, with_ckpt_root: bool = 
         if key in own
         for word in (flag, own[key])
     ]
-    inputs = [*raw_args, *media, *(ckpt if with_ckpt_root else []), *checkpoint_args, *options]
+    paths = [*(ckpt if with_ckpt_root else []), *checkpoint_args]
+    # `"options_first": true` gives the plain options before the path options, as a user may
+    # type them (tests/test_repro_rerun_parity.py; no case of cases.json sets it).
+    given = [*options, *paths] if case.get("options_first") else [*paths, *options]
+    inputs = [*raw_args, *media, *given]
     args = [
         "model",
         "run",
