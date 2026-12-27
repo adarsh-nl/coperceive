@@ -18,7 +18,12 @@ export type PaperOptions = {
   allowCarla: boolean;
   /** How the qualitative frames colour agents; starts in the viewer's mode. */
   agentColours: AgentColourMode;
+  /** Also draw run A beside run B for the qualitative frame, when a run B is compared. */
+  bothRuns: boolean;
 };
+
+/** The compared run (run B) and the output the viewer shows, for the two-run figures. */
+export type PaperComparison = { against: string; agentId: string; source: string };
 
 export type PaperFrame = {
   scene_id: string;
@@ -37,6 +42,10 @@ export type PaperRequest = {
   allow_datasets: string[];
   frames: PaperFrame[];
   agent_colors: AgentColourMode;
+  /** Set only with two-run figures: run B, and the output they show. */
+  against?: string;
+  agent_id?: string;
+  source?: string;
 };
 
 export function defaultPaperOptions(): PaperOptions {
@@ -49,6 +58,7 @@ export function defaultPaperOptions(): PaperOptions {
     allowGriffin: false,
     allowCarla: false,
     agentColours: VIEWER_AGENT_COLOURS,
+    bothRuns: false,
   };
 }
 
@@ -79,6 +89,7 @@ export function paperRequestBody(
   options: PaperOptions,
   runId: string | null,
   frame: PaperFrame | null,
+  comparison: PaperComparison | null = null,
 ): PaperRequest {
   const allowDatasets: string[] = [];
   if (options.allowGriffin) {
@@ -97,7 +108,22 @@ export function paperRequestBody(
     allow_datasets: allowDatasets,
     frames: options.qualitative && frame ? [frame] : [],
     agent_colors: options.agentColours,
+    ...(options.qualitative && options.bothRuns && runId && frame && comparison
+      ? { against: comparison.against, agent_id: comparison.agentId, source: comparison.source }
+      : {}),
   };
+}
+
+/** What the paper panel says under "Run A beside run B". */
+export function bothRunsNote(runA: string, comparison: PaperComparison | null): string {
+  if (!runA || !comparison) {
+    return "Run A beside run B needs two evaluated runs: choose Run and Compare in the Predictions block.";
+  }
+  return (
+    `Run A beside run B adds the AP of ${runA} and ${comparison.against} per range and occlusion bin, ` +
+    `for the output ${comparison.agentId} ${comparison.source}. The figure of both at this sample follows ` +
+    "the rule for the qualitative frames: it is added for fixtures, for Griffin and CARLA once allowed here, and for no other dataset."
+  );
 }
 
 export function paperSavedNote(fileName: string): string {

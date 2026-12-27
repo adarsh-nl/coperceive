@@ -53,6 +53,13 @@ yet; this page is about the command line.
    `--epochs`. The last line of step 4 gives the path. The OpenCOOD plugin also needs
    `--option trust_checkpoint_pickle=true` for a resume, because OpenCOOD unpickles the
    checkpoint; without it the resume stops with exit code 3 and says so.
+6. Package a checkpoint for evaluation: the best one, or one you name with `--checkpoint`
+   ([below](#package-a-checkpoint-for-evaluation)):
+
+    ```bash
+    coperceive model package opencood --out /results/training --run-id fcooper-a \
+      --to /results/packaged
+    ```
 
 ## What the options do
 
@@ -70,7 +77,11 @@ yet; this page is about the command line.
   `--override train_params.batch_size=4`. Only the sections the plugin lists can be changed,
   the key must exist in your config, and a whole number stays a whole number. It changes
   exactly that key: if your file repeats the value elsewhere through a YAML anchor, the
-  other place keeps the file's value. Edit the file for anything else.
+  other place keeps the file's value. Edit the file for anything else. In an experiment file
+  the same changes are the rows of `config.overrides`
+  ([Overrides of a training](experiments.md#overrides-of-a-training)). The option
+  `config_overrides` of `model run` is something else: it changes the config inside a
+  checkpoint for one evaluation, and `model train` refuses it.
 - `--option K=V` passes a plugin option, as for `model run`. Training reads only the
   options the plugin's training entry names (for OpenCOOD, `trust_checkpoint_pickle`); the
   model's other options, such as `checkpoint` or `device`, are accepted and ignored. The
@@ -114,6 +125,52 @@ yet; this page is about the command line.
   file (for OpenCOOD the lowest validation loss; it reports no accuracy during training).
   If two epochs have the same value, the earlier one is chosen. If no listed checkpoint has
   a validation value, none is called best and the command says why.
+
+## Package a checkpoint for evaluation
+
+`coperceive model package` turns one checkpoint of a run into the file `model run` and
+`experiment plan` take as the model's checkpoint, so nothing is zipped by hand:
+
+- **Which checkpoint.** Without `--checkpoint` the best one, by the rule above; the command
+  refuses when there is none and says why. `--checkpoint net_epoch1.pth` names one of the
+  files `model checkpoints` lists; another name is refused with the list.
+- **What goes in.** `<to>/<run-id>-<checkpoint>.zip` holds the checkpoint and the files of the
+  run folder that the plugin's train block names for it (for OpenCOOD, the run's
+  `config.yaml`), nothing else. The training's event files stay out: their names hold the
+  name of the machine that trained. The archive is stored without compression and with
+  fixed times, so the same checkpoint always gives the same bytes and the same digests.
+- **A checkpoint that is not whole is refused**: an empty file and, for a plugin whose
+  checkpoints are zip archives (OpenCOOD's are), one that does not read as a complete
+  archive or whose members fail their checksums. That is what a checkpoint looks like while
+  it is still being written, or after a stopped job cut it off. Nothing is loaded or
+  unpickled to check it. A checkpoint that changes while it is copied is refused too.
+- **Its provenance.** Beside the archive, `<run-id>-<checkpoint>.provenance.json` records the
+  plugin, the model, the run id, which checkpoint (epoch, size, sha256, validation value) and
+  why it was chosen, the sha256 of the other files, the archive's size, sha256 and md5, and,
+  for a training that `experiment train` submitted, the experiment id and the job id. It
+  holds no path. `experiment plan` prints a `note:` with this provenance when the checkpoint
+  you bind has such a file beside it.
+- **What it prints.** The two files, the `--option` for `model run` and the `--bind` for an
+  experiment, and the experiment's `checkpoint` block (`file_name`, `sha256`, `md5`,
+  `size_bytes` of the archive) to paste into an evaluation experiment. `experiment fetch`
+  then compares the md5 the run recorded with it.
+- **Its config can be overridden for an evaluation** like that of any other checkpoint
+  ([Config overrides](experiments.md#config-overrides)). The base values are those the
+  training ran with, its own overrides included; `coperceive model overrides` prints them
+  beside the new ones.
+- **No file is written over.** An archive or provenance file of that name is refused; choose
+  another `--to`, or move it away.
+
+The archive holds the run's `config.yaml` as the training wrote it, with the data folders
+it read. Keep it on the cluster with your other results rather than sharing it as it is.
+
+## From an experiment
+
+`coperceive experiment train` plans the same job from an experiment file with a `train`
+block, as `experiment plan` does for an evaluation
+([Run an experiment on a cluster](experiments.md#train)). It prints the `model train`
+command line it stands for, then exactly what `model train --slurm` prints, and submits
+only with `--submit` after you confirm.
 
 ## Exit codes
 

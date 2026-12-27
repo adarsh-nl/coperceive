@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  bothRunsNote,
   clampDecimals,
   defaultPaperOptions,
   paperRequestBody,
@@ -60,4 +61,35 @@ test("metric toggles keep a stable order", () => {
   assert.deepEqual(without.metrics, ["precision", "ap"]);
   const restored = toggleMetric(without, "recall");
   assert.deepEqual(restored.metrics, ["precision", "recall", "ap"]);
+});
+
+test("run A beside run B is sent only for a qualitative frame of two evaluated runs", () => {
+  const frame = { scene_id: "synth_001", time_us: 0 };
+  const comparison = { against: "det-b", agentId: "vehicle", source: "fused" };
+  const options = { ...defaultPaperOptions(), qualitative: true, bothRuns: true };
+  assert.equal(defaultPaperOptions().bothRuns, false);
+  const body = paperRequestBody(options, "det-a", frame, comparison);
+  assert.deepEqual([body.against, body.agent_id, body.source], ["det-b", "vehicle", "fused"]);
+  const without = [
+    paperRequestBody({ ...options, bothRuns: false }, "det-a", frame, comparison),
+    paperRequestBody({ ...options, qualitative: false }, "det-a", frame, comparison),
+    paperRequestBody(options, "det-a", frame, null),
+    paperRequestBody(options, "det-a", null, comparison),
+    paperRequestBody(options, null, frame, comparison),
+  ];
+  for (const item of without) {
+    // The request of one run is the one sent before two-run figures existed.
+    assert.deepEqual(Object.keys(item).filter((key) => ["against", "agent_id", "source"].includes(key)), []);
+  }
+});
+
+test("the two-run note names both runs, the output and the dataset rule, or says how to choose run B", () => {
+  const comparison = { against: "det-b", agentId: "vehicle", source: "fused" };
+  const note = bothRunsNote("det-a", comparison);
+  assert.match(note, /adds the AP of det-a and det-b .* output vehicle fused\./);
+  // The bars are always added; the figure is not promised for a dataset whose frames are refused.
+  assert.match(note, /figure of both at this sample follows the rule for the qualitative frames/);
+  assert.match(note, /for Griffin and CARLA once allowed here, and for no other dataset\.$/);
+  assert.match(bothRunsNote("det-a", null), /choose Run and Compare in the Predictions block/);
+  assert.match(bothRunsNote("", comparison), /needs two evaluated runs/);
 });

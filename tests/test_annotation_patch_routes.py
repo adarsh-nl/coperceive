@@ -673,7 +673,14 @@ def test_the_patched_frame_is_apply_patchs_scene_with_each_boxs_key(tmp_path: Pa
         "edited": 1,
         "added": 1,
         "deleted": 1,
-        "keyframes": [{"agent_id": "vehicle", "track_id": "42", "time_us": 100_000}],
+        "keyframes": [
+            {
+                "agent_id": "vehicle",
+                "track_id": "42",
+                "time_us": 100_000,
+                "box": {"row": moved["row_digest"]},
+            }
+        ],
     }
 
 

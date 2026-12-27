@@ -85,13 +85,19 @@ def adapter_name(scene_dir: Path | None) -> str | None:
     return name if isinstance(name, str) and name else None
 
 
+def dataset_of(scene: Scene, adapter: str | None) -> str | None:
+    """The dataset a scene comes from, by its adapter id: ``adapter`` (:func:`adapter_name`)
+    when it is a known one, else the dataset its world frame alone names, else None."""
+    return adapter if adapter in _POLICY else _WORLD_FRAME.get(scene.world_frame)
+
+
 def seen_by_for_scene(scene: Scene, adapter: str | None) -> dict[str, object]:
     """``{available, dataset, field}`` for the scene summary."""
-    dataset = adapter if adapter in _POLICY else _WORLD_FRAME.get(scene.world_frame)
-    if dataset is None or dataset not in _POLICY:
+    dataset = dataset_of(scene, adapter)
+    if dataset is None:
         return {
             "available": False,
-            "dataset": dataset or "unknown",
+            "dataset": "unknown",
             "field": "no recorded observer field for this scene",
         }
     available, field = _POLICY[dataset]

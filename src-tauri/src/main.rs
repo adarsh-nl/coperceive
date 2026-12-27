@@ -4287,6 +4287,66 @@ async fn preview_capsule(
     .map_err(|error| format!("Could not build the capsule: {error}"))?
 }
 
+/// The file picker for a capsule on this computer, filtered to JSON files.
+#[tauri::command]
+async fn pick_capsule_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    if let Some(path) = coperceive_desktop::test_seams::take_mock_dialog_path() {
+        return Ok(Some(path));
+    }
+    use tauri_plugin_dialog::DialogExt;
+
+    let choice = app
+        .dialog()
+        .file()
+        .add_filter("Capsule (repro card version 2)", &["json"])
+        .blocking_pick_file();
+    Ok(choice
+        .and_then(|fp| fp.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned()))
+}
+
+/// Reads a capsule file on this computer, checks it with the app's own coperceive
+/// (`repro check`), and lists each name of its job with where a rerun in the app takes its
+/// path from. Nothing runs on a server.
+#[tauri::command]
+async fn import_capsule(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<coperceive_desktop::repro::CapsuleImport, String> {
+    let python = resolve_python_binary(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (text, card) =
+            coperceive_desktop::repro::read_checked_capsule(&python, Path::new(&path))?;
+        let rerun = experiment_plan::rerun_capsule(&card)?;
+        Ok(coperceive_desktop::repro::CapsuleImport { path, text, rerun })
+    })
+    .await
+    .map_err(|error| format!("Could not open the capsule: {error}"))?
+}
+
+/// Plans a capsule's job again under a new plan id with the paths the user gave, after
+/// checking the file again: read-only checks on the cluster, then the plan is saved and its
+/// script rendered. Nothing is submitted: the script is confirmed in the dialog and submitted
+/// with `submit_run_plan` and the returned options.
+#[tauri::command]
+async fn plan_capsule_rerun(
+    app: tauri::AppHandle,
+    profile_id: String,
+    path: String,
+    bindings: std::collections::BTreeMap<String, String>,
+) -> Result<experiment_plan::CapsuleRerun, String> {
+    let python = resolve_python_binary(&app);
+    let builder_on = state::load_state().experiment_builder;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, card) = coperceive_desktop::repro::read_checked_capsule(&python, Path::new(&path))?;
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        experiment_plan::plan_capsule_rerun(&runner, &entry, &card, &bindings, builder_on)
+    })
+    .await
+    .map_err(|error| format!("Could not plan the rerun: {error}"))?
+}
+
 /// The app's submitted runs from Slurm accounting, newest first.
 #[tauri::command]
 async fn list_run_history(
@@ -5540,6 +5600,9 @@ fn main() {
             preview_repro_card,
             capsule_command,
             preview_capsule,
+            pick_capsule_file,
+            import_capsule,
+            plan_capsule_rerun,
             sweep_array_command,
             sweep_array_write,
             sweep_array_submit,
