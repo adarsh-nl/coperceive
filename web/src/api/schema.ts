@@ -1876,6 +1876,8 @@ export interface components {
             /** Gpu */
             gpu: boolean;
             ego: components["schemas"]["FaultModelEgo"] | null;
+            /** Repairs */
+            repairs: string[];
         };
         /** FaultModelEgo */
         FaultModelEgo: {
@@ -1898,6 +1900,8 @@ export interface components {
             format_version: 1;
             /** Plugins */
             plugins: components["schemas"]["FaultPlugin"][];
+            /** Repairs */
+            repairs: components["schemas"]["FaultRepair"][];
         };
         /** FaultPlugin */
         FaultPlugin: {
@@ -1955,6 +1959,24 @@ export interface components {
             model?: string | null;
             /** Ego Agent */
             ego_agent?: string | null;
+        };
+        /**
+         * FaultRepair
+         * @description A method ``--repair`` accepts. A package's method has no version or modalities here:
+         *     listing never imports it.
+         */
+        FaultRepair: {
+            /** Name */
+            name: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "builtin" | "package";
+            /** Version */
+            version: string | null;
+            /** Modalities */
+            modalities: string[] | null;
         };
         /** GeometryRecord */
         GeometryRecord: {

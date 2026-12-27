@@ -10,9 +10,10 @@ the base with the cell's values, with an id of its own.
 Each cell is planned as ``coperceive experiment plan`` plans that experiment (the same
 ``model run`` command line, parser and checks), so every refusal of one run applies to each
 cell. The cells then become the tasks of one job array: what differs per cell (the run id,
-the model, the fault spec, the checkpoint file) is in the task map, never in shell code. Cells
-that would need different headers or stage different scene files are refused, because one
-array has one header and one staging list.
+the model, the fault spec, the checkpoint file) is in the task map, never in shell code. The
+base experiment's config overrides are every cell's, checked once per model against that
+model's checkpoint. Cells that would need different headers or stage different scene files
+are refused, because one array has one header and one staging list.
 
 A cell's run id is the grid's run id and the 12 hex digits of the cell's experiment id. The
 array's record and status are a robustness sweep's (``coperceive.robustness.array``); the
@@ -41,12 +42,14 @@ from coperceive.models.commands import plan_job, prepare_run, run_arguments
 from coperceive.models.experiment_commands import (
     ExperimentError,
     check_bound,
+    checked_config,
     confirmed,
     experiment_from_document,
     load_experiment,
     model_run_argv,
     parse_bindings,
 )
+from coperceive.models.overrides import Diff, diff_lines
 from coperceive.models.registry import resolve_manifest
 from coperceive.models.slurm import (
     ARRAY_LIMIT_MAX,
@@ -341,7 +344,7 @@ def cell_experiment(
             if value != base.model.key:
                 model = replace(base.model, key=str(value), code=None)
                 checkpoint = checkpoints.get(str(value), _NO_CHECKPOINT)
-                config = replace(base.config, base_sha256=None)  # overrides are refused
+                config = replace(base.config, base_sha256=None)  # the overrides stay
         elif axis.agent is None:
             body[axis.name] = value
         else:
@@ -411,6 +414,8 @@ class GridPlan:
     submitted: ArrayRecord | None
     manifest: Manifest
     notes: tuple[str, ...]
+    # Each model's checked config overrides, when the experiment has something to check.
+    diffs: tuple[tuple[str, Diff], ...]
 
 
 def default_grid_run_id() -> str:
@@ -505,6 +510,7 @@ def plan_grid(args: argparse.Namespace) -> GridPlan:
     cells = expand(grid, run_id, refs)
     slurm = {key: getattr(args, key) for key in _SLURM_KEYS}
     notes: list[str] = []
+    diffs: dict[str, Diff | None] = {}
     warnings = io.StringIO()
     plans: list[SlurmPlan] = []
     tasks: list[ArrayTask] = []
@@ -526,6 +532,8 @@ def plan_grid(args: argparse.Namespace) -> GridPlan:
                 cell_manifest, cell_options = prepare_run(run_args)
             found = check_bound(cell.experiment, cell_manifest, cell_options, bindings["scenes"])
             notes += [note for note in found if note not in notes]
+            if key not in diffs:  # the cells of one model share its config and checkpoint
+                diffs[key] = _checked_model(grid, cell, cell_manifest, cell_options)
             if scenes is None:
                 scenes = plan_scenes(Path(run_args.scenes), cell_options.scene_ids)
             spec = select_model(cell_manifest, key)
@@ -566,7 +574,23 @@ def plan_grid(args: argparse.Namespace) -> GridPlan:
     plan = plan_job(shared_args, first_manifest, shared, scenes=scenes, array=array).plan
     submitted = submitted_record(out, run_id, plan)
     limits = array_limits(plan, submitted)
-    return GridPlan(grid, cells, run_id, out, plan, limits, submitted, manifest, tuple(notes))
+    checked = tuple((key, diff) for key, diff in diffs.items() if diff is not None)
+    return GridPlan(
+        grid, cells, run_id, out, plan, limits, submitted, manifest, tuple(notes), checked
+    )
+
+
+def _checked_model(
+    grid: Grid, cell: GridCell, manifest: Manifest, options: RunOptions
+) -> Diff | None:
+    """``experiment plan``'s check of the config overrides for the cell's model; with a model
+    axis a refusal names the model, because each reads a checkpoint of its own."""
+    try:
+        return checked_config(cell.experiment, manifest, options)
+    except ExperimentError as exc:
+        if not grid.has_model_axis:
+            raise
+        raise ExperimentError(f"Model {cell.experiment.model.key}: {exc}") from None
 
 
 _SLURM_KEYS = ("slurm_partition", "slurm_gres", "slurm_constraint", "slurm_scratch_template")
@@ -730,6 +754,10 @@ def run_grid(args: argparse.Namespace) -> None:
         print(f"cell {cell.index}: {cell.run_id} {cell_label(planned.grid, cell)}")
     for note in planned.notes:
         print(f"note: {note}")
+    for key, diff in planned.diffs:
+        if planned.grid.has_model_axis:
+            print(f"model {key}:")
+        print("\n".join(diff_lines(diff)))
     record = record_for(planned.plan, run_id)
     script = out / record.script
     if planned.submitted is None:

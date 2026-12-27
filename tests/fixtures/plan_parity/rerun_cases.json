@@ -45,6 +45,9 @@
       "case": "no_raw_root"
     },
     {
+      "case": "opencood_transmit_bits"
+    },
+    {
       "case": "plugin_python_override"
     },
     {
@@ -70,6 +73,9 @@
     },
     {
       "case": "experiment_fault_v2"
+    },
+    {
+      "case": "config_overrides"
     }
   ]
 }

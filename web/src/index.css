@@ -2490,6 +2490,14 @@ button.c-scene-hit:focus-visible { outline-offset: -2px; }
 .c-sweep-tasks { border-collapse: collapse; width: 100%; }
 .c-sweep-tasks th,
 .c-sweep-tasks td { border: 1px solid var(--line-elevated); padding: 6px 8px; text-align: left; vertical-align: top; }
+/* Sweeps: the results matrix. Every cell says its state in words; colour only repeats it. */
+.c-sweep-matrix caption { caption-side: top; text-align: left; padding-bottom: 4px; font-weight: 500; }
+.c-sweep-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 4px 0; }
+.c-sweep-cell + .c-sweep-cell { border-top: 1px dashed var(--line-elevated); }
+.c-sweep-state { font-weight: 600; }
+.c-sweep-state[data-state="failed"],
+.c-sweep-state[data-state="cancelled"] { color: var(--danger); }
+.c-sweep-state[data-state="completed"] { color: var(--ok); }
 .c-script {
   margin: 0;
   padding: 8px 10px;
