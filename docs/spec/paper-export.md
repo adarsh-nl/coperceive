@@ -14,6 +14,8 @@
 | `figures/breakdown.pdf`, `figures/breakdown.svg` | Grouped bars for the first breakdown. |
 | `figures/degradation.pdf`, `figures/degradation.svg` | Degradation lines. |
 | `qualitative/` | Bird's-eye and camera PNG and PDF for allowed frames. |
+| `qualitative/<scene>_<time>_comparison.png`, `.pdf` | Run A beside run B, with `--against` only ([Two runs side by side](#two-runs-side-by-side)). |
+| `figures/comparison_<scene>.pdf`, `.svg` | AP of both runs per distance and occlusion bin, with `--against` only. |
 
 Numbers use a fixed number of decimal places. Bold marks the best value in a column of the metric table, and the best run in each breakdown row. The palette is Wong, Nature Methods 8, 441 (2011).
 
@@ -64,3 +66,21 @@ The allow list defaults to `fixture` and `synthetic`. `griffin` and `carla` are 
 Frames are the matplotlib bird's-eye and camera overlay, the same figures as `export bev` and `export overlay`, in the light theme, with the existing legend. They are written into the zip at export time and are not stored in the repository.
 
 `--colour-by type|agent` (also `--color-by`; the Paper panel's **Colour agents by**) chooses how the frames colour agents. `type`, the command-line default, gives every agent the colour of its type, and the frames are then drawn exactly as before the option existed. `agent` gives each agent the colour it has in the viewer, a legend that names the agents, and in the bird's-eye frame a thin dark edge on agent-coloured lines, filled boxes and lidar points so the light palette colours stay visible on the light theme; the Paper panel shows the choice when Qualitative frames is ticked and starts on Agent. Nothing else in the zip depends on it. The details are under "Agent colours in the figures" on [the viewer page](../viewer.md).
+
+## Two runs side by side
+
+```bash
+coperceive export paper --out paper.zip --predictions PREDICTIONS --scenes SCENES \
+  --run model-a --against model-b --qualitative \
+  --frames '[{"scene_id": "SCENE_ID", "time_us": TIME_US}]'
+```
+
+`--against` names a second run. For each frame the zip also holds the two bird's-eye panels of [Two runs side by side](../viewer.md#two-runs-side-by-side) (run A is `--run`, run B is `--against`), and for each scene of those frames the bars of both runs per distance and occlusion bin. They are separate files, so a paper can place them apart. `--agent` and `--source` choose the output they show.
+
+- The option needs `--run`, `--predictions`, `--qualitative` and at least one frame (`--frames` or bookmarks). It says which one is missing.
+- Two runs that cannot be compared stop the export with the sentence of `coperceive eval compare`, and no zip is written: a zip without the figure would look complete.
+- The panels show a frame, so they follow the allow list above: they are never drawn for `opv2v`, `v2xset` and `v2v4real`. The bars hold scores only, like the tables, and are written for every dataset.
+- The two-run files are added to the zip; every table and figure of run A is the same with and without them. In `manifest.json`, `run_ids` lists both runs and `inputs` has `box_comparison`. `notes` also holds the lines of the box comparison: a run that stopped early, another config or evaluation preset. Read the bars with them.
+- The bars use no colour: run A is filled and run B hatched.
+
+In the app, the Paper panel's **Run A beside run B** box does the same for the frame shown. It appears with **Qualitative frames** and needs a run under **Run** and one under **Compare** in the Predictions block; the output is the one shown there. `POST /api/scenes/{id}/export/paper` takes `against`, `agent_id` and `source`.

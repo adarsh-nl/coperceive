@@ -879,13 +879,17 @@ coperceive model train opencood --model fcooper-lidar-opv2v \
   checkpoint can start a new run (another `--run-id`), into which it is copied.
 - **Distributed training is off.** The entry removes `SLURM_PROCID`, `RANK`, `WORLD_SIZE`
   and `LOCAL_RANK` from the training's environment, so a job trains on one GPU.
-- **Evaluate the result** by zipping the run folder's `config.yaml` with one checkpoint and
-  running it as any other archive:
+- **Evaluate the result** with `coperceive model package`, which writes the run folder's
+  `config.yaml` and one checkpoint (the best one, or the one you name) into an archive with a
+  provenance file beside it, and run it as any other archive. The train block's
+  `writes.package` says so; the checkpoints the one cluster run wrote were zip archives
+  (torch's own format), so a checkpoint that does not read as one is refused as not whole:
 
     ```bash
-    cd /path/to/training/fcooper-a && zip trained.zip config.yaml net_epoch2.pth
+    coperceive model package opencood --out /path/to/training --run-id fcooper-a \
+      --to /path/to/packaged
     coperceive model run opencood --model fcooper-lidar-opv2v \
-      --option checkpoint=/path/to/training/fcooper-a/trained.zip ...
+      --option checkpoint=/path/to/packaged/fcooper-a-net_epoch2.zip ...
     ```
 
 ## What the maintainer must check on the cluster

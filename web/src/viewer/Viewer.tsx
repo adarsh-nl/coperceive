@@ -4017,6 +4017,10 @@ export default function Viewer({
   const activeOutput = run
     ? (run.outputs.find((output) => outputKey(output.agent_id, output.source) === outputChoice) ?? defaultOutput(run, agentTypes))
     : null;
+  const paperComparison =
+    run?.evaluated && activeCompare && activeOutput
+      ? { against: activeCompare, agentId: activeOutput.agent_id, source: activeOutput.source }
+      : null;
   const evalSummary = run && activeOutput ? summarizeOutput(run, compareRun, activeOutput.agent_id, activeOutput.source) : null;
   // Keep the hash on the place shown (viewLocation.ts), so a reload or a copied address opens
   // it again. Written 400 ms after the last change, and after a place was asked for, by
@@ -4707,7 +4711,7 @@ export default function Viewer({
       const saved = await postExport(
         summary.scene_id,
         "/export/paper",
-        paperRequestBody(paperOptions, run?.evaluated ? run.run_id : null, frame),
+        paperRequestBody(paperOptions, run?.evaluated ? run.run_id : null, frame, paperComparison),
       );
       const path = typeof saved.path === "string" ? saved.path : "";
       const savedName = targetPath ? (targetPath.split("/").pop() ?? fileName) : (path.split("/").pop() ?? fileName);
@@ -6532,6 +6536,8 @@ export default function Viewer({
         <PaperExportPanel
           options={paperOptions}
           disabled={!summary || exporting}
+          runA={run?.evaluated ? run.run_id : ""}
+          comparison={paperComparison}
           onChange={setPaperOptions}
           onExport={() => void exportPaper()}
         />

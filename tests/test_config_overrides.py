@@ -10,12 +10,14 @@ Every checkpoint and value here is synthetic; no scheduler is reached.
 
 from __future__ import annotations
 
+import argparse
 import getpass
 import hashlib
 import json
 import shlex
 import shutil
 import socket
+import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -44,6 +46,7 @@ from tests.opencood_plugin import (
     config_bytes,
     copy_plugin_for_tests,
     fake_config,
+    load,
     write_checkpoint,
 )
 from tests.test_repro_capsule import capsule
@@ -406,6 +409,60 @@ def test_experiment_plan_holds_the_base_config_to_its_sha256(
     assert "config_overrides" not in (tmp_path / "out" / ".slurm" / "r1.sbatch").read_text(
         encoding="utf-8"
     )
+
+
+def test_a_packaged_training_takes_overrides_against_the_config_it_trained_with(
+    tmp_path: Path, opencood: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``model package`` puts the run folder's config.yaml, as the plugin's training entry
+    wrote it, into the archive. ``model overrides`` and ``experiment plan`` read that file, so
+    the base values are the training's own, its overrides included, and ``config.base_sha256``
+    is the sha256 the package's provenance file gives for it."""
+    manifest, _checkpoint = opencood
+    hypes = fake_config()
+    hypes["train_params"].update(epoches=1, batch_size=2)
+    own = tmp_path / "train.yaml"
+    own.write_bytes(config_bytes(hypes))
+    run = tmp_path / "runs" / "r1"
+    run.mkdir(parents=True)
+    load("opencood_train").prepare(
+        argparse.Namespace(
+            run_dir=str(run),
+            config=str(own),
+            train_root="train",
+            validate_root="validate",
+            epochs=None,
+            override=["train_params.max_cav=4"],
+            resume_from=None,
+            trust_pickle="false",
+        )
+    )
+    with zipfile.ZipFile(run / "net_epoch1.pth", "w") as weights:
+        weights.writestr("archive/data.pkl", b"synthetic; nothing here loads it")
+    main(
+        [
+            *("model", "package", "--manifest", str(manifest), "--out", str(tmp_path / "runs")),
+            *("--run-id", "r1", "--checkpoint", "net_epoch1.pth", "--to", str(tmp_path / "packed")),
+        ]
+    )
+    capsys.readouterr()
+    archive = tmp_path / "packed" / "r1-net_epoch1.zip"
+    provenance = json.loads(archive.with_suffix(".provenance.json").read_text(encoding="utf-8"))
+    digest = provenance["files"][0]["sha256"]
+    assert digest == hashlib.sha256((run / "config.yaml").read_bytes()).hexdigest()
+    max_cav = ["train_params", "max_cav"]
+    main(_overrides_argv(manifest, archive, _text((THRESHOLD, 0.5), (max_cav, 3))))
+    shown = capsys.readouterr().out.splitlines()
+    assert shown[0].endswith(f"(r1-net_epoch1.zip: config.yaml, sha256 {digest}):")
+    assert shown[1:3] == [
+        "  postprocess.target_args.score_threshold: 0.2 -> 0.5",
+        "  train_params.max_cav: 4 -> 3",
+    ]
+    rows = [{"path": max_cav, "value": 3}]
+    main(_plan(tmp_path, manifest, archive, _opencood_experiment(rows, digest)))
+    printed = capsys.readouterr().out
+    assert "note: checkpoint r1-net_epoch1.zip was packaged from training run r1" in printed
+    assert "\n  train_params.max_cav: 4 -> 3\n" in printed
 
 
 def test_the_option_comes_from_the_experiment_file_only(
