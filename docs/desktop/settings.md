@@ -35,7 +35,7 @@ The **Settings** modal (`web/src/desktop/SettingsView.tsx`) stores app-wide pref
   - `256 MB`: `"Less memory; the buffer target may not be reached on dense scenes."`
   - `1024 MB`: `"More memory for the buffer on dense scenes."`
 - **Show streaming stats** (`show_stream_stats`, default: **off**): `"A small line under the status line: buffer ahead, MB/s and frame-load p50/p95."`
-- **Edit boxes (preview)** (`annotation_editing`, default: **off**; from v0.2, shown and changed in the main window only, the viewer window reads it): `"Shows Edit boxes in the viewer: move, resize, turn, change the class of, add or delete a scene's boxes in an annotation patch kept beside the scenes, with undo, redo and a history. The scene and the dataset are never changed. A preview: copying boxes to other agents and writing a corrected dataset are not in the viewer yet."` See [Annotation patches in the viewer](../guides/annotation-patches.md#in-the-viewer).
+- **Edit boxes (preview)** (`annotation_editing`, default: **off**; from v0.2, shown and changed in the main window only, the viewer window reads it): `"Shows Edit boxes in the viewer: move, resize, turn, change the class of, add or delete a scene's boxes, copy a box to the other agents, and fill a track between keyframes, in an annotation patch kept beside the scenes, with undo, redo and a history. The scene and the dataset are never changed. A preview: writing a corrected dataset is not in the viewer yet."` See [Annotation patches in the viewer](../guides/annotation-patches.md#in-the-viewer).
 
 ## Datasets
 

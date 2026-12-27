@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appendEdit, appendStep, changeHeaders, listPatches, patchesPath, readHistory, startPatch } from "./annotationApi.ts";
+import {
+  appendEdit,
+  appendPlan,
+  appendStep,
+  changeHeaders,
+  listPatches,
+  patchesPath,
+  readCopyPlan,
+  readFillPlan,
+  readHistory,
+  startPatch,
+} from "./annotationApi.ts";
 
 const scope = globalThis as unknown as { document?: { baseURI: string }; fetch?: typeof fetch };
 scope.document = { baseURI: "http://127.0.0.1:8000/" };
@@ -67,6 +78,44 @@ test("changes are POSTs that carry the log length the viewer read", async () => 
         const headers = (call.init?.headers ?? {}) as Record<string, string>;
         assert.equal(headers["X-Coperceive-Request"], "1");
       }
+    },
+  );
+});
+
+test("a plan is read with a GET, and written with the choices it showed", async () => {
+  const plan = { entries: 1, category: "car", places: [] };
+  const pair = { agent_id: "cav a", track_id: "7&8", start_us: 0, end_us: 400_000 };
+  const source = { agent_id: "cav a", time_us: 5, box: { added_by: "e3" } };
+  const at = "http://127.0.0.1:8000/api/scenes/s/patches/p";
+  await withAnswer(
+    async () => new Response(JSON.stringify(plan), { status: 200 }),
+    async (calls) => {
+      assert.deepEqual(await readCopyPlan("s", "p", source, null, "t"), { ok: true, body: plan });
+      await readCopyPlan("s", "p", source, false, "t");
+      await readFillPlan("s", "p", pair, "t");
+      assert.deepEqual(
+        calls.map((call) => [call.url, call.init?.method]),
+        [
+          [`${at}/copies?agent_id=cav+a&time_us=5&added_by=e3`, undefined],
+          [`${at}/copies?agent_id=cav+a&time_us=5&added_by=e3&keep_track_id=false`, undefined],
+          [`${at}/fills?agent_id=cav+a&track_id=7%268&start_us=0&end_us=400000`, undefined],
+        ],
+      );
+    },
+  );
+  await withAnswer(
+    async () => new Response(JSON.stringify(HISTORY), { status: 200 }),
+    async (calls) => {
+      const copies = { ...source, agents: ["b"], keep_track_id: true };
+      await appendPlan("s", "p", { copies }, "seen by both", 4, "t");
+      await appendPlan("s", "p", { fills: pair }, " ", 5, "t");
+      assert.deepEqual(
+        calls.map((call) => [call.url, call.init?.method, JSON.parse(String(call.init?.body))]),
+        [
+          [`${at}/copies`, "POST", { expected_entries: 4, ...copies, note: "seen by both" }],
+          [`${at}/fills`, "POST", { expected_entries: 5, ...pair }],
+        ],
+      );
     },
   );
 });

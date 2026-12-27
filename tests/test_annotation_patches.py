@@ -231,6 +231,8 @@ def _every_entry() -> list[dict[str, Any]]:
         _edit("e7", "delete", "uav", 100_000, box={"added_by": "e5"}),
         _undo("e8"),
         _redo("e9"),
+        _edit("e10", "keyframe", "vehicle", 100_000, box=key, group="e10"),
+        _edit("e11", "clear_keyframe", "vehicle", 100_000, box=key, group="e10"),
     ]
 
 
@@ -240,7 +242,8 @@ def test_every_operation_passes_the_checker_and_the_schema() -> None:
     assert {entry["op"] for entry in document["log"] if "op" in entry} == set(OPS)
     assert check_patch(document) == []
     assert _schema_accepts(document)
-    assert [edit.id for edit in load_patch(document).edits] == [f"e{n}" for n in range(1, 8)]
+    in_effect = [*(f"e{n}" for n in range(1, 8)), "e10", "e11"]
+    assert [edit.id for edit in load_patch(document).edits] == in_effect
 
 
 def _set(path: tuple[object, ...], value: object) -> Callable[[dict[str, Any]], None]:
@@ -294,6 +297,8 @@ MALFORMED: dict[str, Callable[[dict[str, Any]], None]] = {
     "a note of 501 characters": _set(("log", 3, "note"), "x" * 501),
     "an empty agent id": _set(("log", 0, "agent_id"), ""),
     "an entry without an id": _drop("log", 5, "id"),
+    "an undo with a group": _set(("log", 7, "group"), "e8"),
+    "a group that is not an id": _set(("log", 9, "group"), "e 10"),
 }
 
 
