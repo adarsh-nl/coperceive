@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """CLI actions for ``coperceive predictions import`` and ``coperceive eval run|report|compare``,
-``coperceive eval presets list|show`` for the built-in evaluation presets, and
-``coperceive eval contribution plan|report`` (``coperceive/evaluation/contribution.py``).
+``coperceive eval presets list|show`` for the built-in evaluation presets,
+``coperceive eval contribution plan|report`` (``coperceive/evaluation/contribution.py``) and
+``coperceive eval budget`` (``coperceive/evaluation/budget.py``).
 
 The contract is ``docs/spec/predictions.md`` §Import and §``metrics.json``. Every
 user-facing failure prints one line to stderr and exits 1; argparse keeps its
@@ -345,6 +346,40 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         "contribution", help="What each agent adds to the ego's result: leave one agent out."
     )
     _contribution_parsers(contribution)
+    _budget_parser(eval_commands)
+
+
+def _budget_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:  # type: ignore[type-arg]
+    budget = commands.add_parser(
+        "budget", help="Accuracy against measured bytes per frame of 2 or more evaluated runs."
+    )
+    budget.add_argument("runs", nargs="+", metavar="RUN", help="Run ids, in any order.")
+    _root_arguments(budget)
+    budget.add_argument(
+        "--payload",
+        action="append",
+        default=[],
+        metavar="RUN=KIND",
+        help=(
+            "What the agents of RUN sent, for a run whose run.json does not say it: features "
+            "(intermediate fusion), boxes (late), raw_points (early) or none (a single agent)."
+        ),
+    )
+    budget.add_argument(
+        "--threshold",
+        type=float,
+        metavar="T",
+        help="The threshold whose accuracy the plot shows. Default: the display threshold.",
+    )
+    budget.add_argument(
+        "--out",
+        metavar="DIR",
+        help=(
+            "Write communication-budget.json, .csv, .md, .tex, .pdf, .svg and .png into DIR, "
+            "in place of those of an earlier report. The plot needs matplotlib."
+        ),
+    )
+    budget.set_defaults(func=budget_command)
 
 
 def _contribution_parsers(parser: argparse.ArgumentParser) -> None:
@@ -707,6 +742,38 @@ def _contribution_report(args: argparse.Namespace) -> None:
         Path(args.json).write_text(text, encoding="utf-8")
         print(f"wrote {args.json}", file=sys.stderr)
     print(agent_contribution.render_summary(document), end="")
+
+
+def budget_command(args: argparse.Namespace) -> None:
+    _guarded(_budget, args)
+
+
+def _budget(args: argparse.Namespace) -> None:
+    from coperceive.evaluation.budget import build_budget
+    from coperceive.evaluation.budget_report import markdown_text, write_report
+
+    payloads: dict[str, str] = {}
+    for item in cast(list[str], args.payload):
+        run_id, equals, kind = item.rpartition("=")
+        if not equals or not run_id:
+            raise PredictionError(f"--payload {item!r} is not of the form RUN=KIND")
+        if run_id in payloads:
+            raise PredictionError(f"--payload names run {run_id!r} twice; name it once")
+        payloads[run_id] = kind
+    document = build_budget(
+        _scenes_root(args),
+        _existing_predictions_root(args),
+        [str(run_id) for run_id in cast(list[object], args.runs)],
+        payloads=payloads,
+        threshold=cast(float | None, args.threshold),
+    )
+    print(markdown_text(document), end="")
+    if args.out:
+        written, no_plot = write_report(document, Path(str(args.out)))
+        for path in written:
+            print(f"wrote {path}", file=sys.stderr)
+        if no_plot is not None:
+            print(no_plot, file=sys.stderr)
 
 
 def report_command(args: argparse.Namespace) -> None:
