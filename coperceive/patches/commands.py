@@ -101,7 +101,8 @@ def add_parser(sub: Any) -> None:
     check.add_argument(
         "--history",
         action="store_true",
-        help="Also print every log entry: each edit as applied or undone, each undo and redo.",
+        help="Also print every log entry: each edit as applied or undone, with the first edit "
+        "of its step when several edits are undone together, and each undo and redo.",
     )
     check.set_defaults(func=_guard(_check))
 
@@ -198,6 +199,8 @@ def _check(args: argparse.Namespace) -> None:
     if args.history:
         for row in patch.history:
             detail = f"{row.op} {row.state}" if row.entry == "edit" else f"of {row.target}"
+            if row.group is not None:
+                detail += f" (step {row.group})"
             print(f"  {row.id}  {row.entry}  {detail}")
     if args.scenes is not None:
         scene = read_scene(_scene_folder(str(args.scenes), patch.scene_id), points=False)

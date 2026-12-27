@@ -428,6 +428,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/scenes/{scene_id}/patches/{patch_id}/copies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Plan Box Copies
+         * @description What copying one box to every other agent at its sample would add, and why an
+         *     agent cannot get it. The box is named by exactly one of ``track_id``, ``row`` and
+         *     ``added_by``. Without ``keep_track_id`` the copies keep the box's track id, except
+         *     in a dataset whose ids are not shared between agents. Nothing is written.
+         */
+        get: operations["plan_box_copies_api_scenes__scene_id__patches__patch_id__copies_get"];
+        put?: never;
+        /**
+         * Append Box Copies
+         * @description Add the copies to the agents named, as one undo step: all of them or none.
+         */
+        post: operations["append_box_copies_api_scenes__scene_id__patches__patch_id__copies_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/patches/{patch_id}/fills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Plan Track Fill
+         * @description What filling a track between two neighbouring keyframes would add, and why a
+         *     sample between them cannot be filled. Nothing is written.
+         */
+        get: operations["plan_track_fill_api_scenes__scene_id__patches__patch_id__fills_get"];
+        put?: never;
+        /**
+         * Append Track Fill
+         * @description Add a box at every sample of the plan that can get one, as one undo step.
+         */
+        post: operations["append_track_fill_api_scenes__scene_id__patches__patch_id__fills_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scenes/{scene_id}/patches/{patch_id}/frame": {
         parameters: {
             query?: never;
@@ -2437,6 +2489,27 @@ export interface components {
             added_by?: string | null;
         };
         /**
+         * PatchCopyRequest
+         * @description Copy a box to the ``agents`` named, all in one undo step, with ``expected_entries``
+         *     as for an edit. ``keep_track_id`` as in the plan that was shown. ``note`` goes on the
+         *     first new edit.
+         */
+        PatchCopyRequest: {
+            /** Expected Entries */
+            expected_entries: number;
+            /** Agent Id */
+            agent_id: string;
+            /** Time Us */
+            time_us: number;
+            box: components["schemas"]["PatchBoxKeyIn"];
+            /** Agents */
+            agents: string[];
+            /** Keep Track Id */
+            keep_track_id: boolean;
+            /** Note */
+            note?: string | null;
+        };
+        /**
          * PatchEditRequest
          * @description One edit to append; the fields an operation needs are the patch format's (the
          *     checker refuses a missing or an extra one). ``expected_entries`` is the number of log
@@ -2450,7 +2523,7 @@ export interface components {
              * Op
              * @enum {string}
              */
-            op: "set_center" | "set_rotation" | "set_size" | "set_class" | "add" | "delete" | "keyframe";
+            op: "set_center" | "set_rotation" | "set_size" | "set_class" | "add" | "delete" | "keyframe" | "clear_keyframe";
             /** Agent Id */
             agent_id: string;
             /** Time Us */
@@ -2472,10 +2545,31 @@ export interface components {
             note?: string | null;
         };
         /**
+         * PatchFillRequest
+         * @description Fill a track of ``agent_id`` between its keyframes at ``start_us`` and ``end_us``,
+         *     all in one undo step, with ``expected_entries`` as for an edit. ``note`` goes on the
+         *     first new edit.
+         */
+        PatchFillRequest: {
+            /** Expected Entries */
+            expected_entries: number;
+            /** Agent Id */
+            agent_id: string;
+            /** Track Id */
+            track_id: string;
+            /** Start Us */
+            start_us: number;
+            /** End Us */
+            end_us: number;
+            /** Note */
+            note?: string | null;
+        };
+        /**
          * PatchHistory
          * @description A patch and its whole log. ``undo_target`` is the edit an undo would take out of
          *     effect now and ``redo_target`` the edit a redo would put back (null: nothing to undo
-         *     or redo). After an append the new entry is the last row, with its id.
+         *     or redo); for a step of several edits, its first edit. After an append the new entry is
+         *     the last row, with its id.
          */
         PatchHistory: {
             /** Scene Id */
@@ -2499,6 +2593,8 @@ export interface components {
          * PatchHistoryRow
          * @description One log entry as the file holds it. ``state`` is ``applied`` or ``undone`` for an
          *     edit and null for an undo or a redo; ``target`` is the edit an undo or redo acted on.
+         *     Edits of one undo step carry the same ``group`` in their entry, the id of the first of
+         *     them, and an undo or redo of the step has that id as its target.
          */
         PatchHistoryRow: {
             /** Entry */
@@ -2542,6 +2638,46 @@ export interface components {
             edits_in_effect: number | null;
             /** Matches Scene */
             matches_scene: boolean | null;
+        };
+        /**
+         * PatchPlan
+         * @description What a copy or a fill would add to the patch as it is with ``entries`` log entries.
+         *     Nothing is written. ``track_id`` is the one the new boxes would get, and ``note`` what to
+         *     know about the dataset's track ids or about two keyframes of different classes.
+         */
+        PatchPlan: {
+            /** Scene Id */
+            scene_id: string;
+            /** Patch Id */
+            patch_id: string;
+            /** Entries */
+            entries: number;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "copy" | "fill";
+            /** Category */
+            category: string;
+            /** Track Id */
+            track_id: string | null;
+            /** Note */
+            note: string | null;
+            /** Places */
+            places: components["schemas"]["PatchPlanPlace"][];
+        };
+        /**
+         * PatchPlanPlace
+         * @description One agent at one sample. ``reason`` is null where a box would be added, and says why
+         *     none can be everywhere else.
+         */
+        PatchPlanPlace: {
+            /** Agent Id */
+            agent_id: string;
+            /** Time Us */
+            time_us: number;
+            /** Reason */
+            reason: string | null;
         };
         /**
          * PatchStartRequest
@@ -3839,6 +3975,154 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PatchStepRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    plan_box_copies_api_scenes__scene_id__patches__patch_id__copies_get: {
+        parameters: {
+            query: {
+                agent_id: string;
+                time_us: number;
+                track_id?: string | null;
+                row?: string | null;
+                added_by?: string | null;
+                keep_track_id?: boolean | null;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchPlan"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    append_box_copies_api_scenes__scene_id__patches__patch_id__copies_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchCopyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    plan_track_fill_api_scenes__scene_id__patches__patch_id__fills_get: {
+        parameters: {
+            query: {
+                agent_id: string;
+                track_id: string;
+                start_us: number;
+                end_us: number;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchPlan"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    append_track_fill_api_scenes__scene_id__patches__patch_id__fills_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchFillRequest"];
             };
         };
         responses: {

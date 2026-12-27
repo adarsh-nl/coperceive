@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import os
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO, cast
@@ -358,6 +358,18 @@ def _by_id(name: str) -> tuple[str, str]:
     return name.removesuffix(".json"), name
 
 
+def check_unchanged(patch_id: str, entries: int, expected_entries: int) -> None:
+    """Raise :class:`PatchConflict` when a patch's log has another number of entries than
+    the one a change was made for."""
+    if entries != expected_entries:
+        raise PatchConflict(
+            f"patch {patch_id} changed after it was read: its log has "
+            f"{counted(entries, 'entry', 'entries')}, and this change was made "
+            f"for a log of {expected_entries}. Nothing was written: read the patch "
+            "again and repeat the change."
+        )
+
+
 def append_entry(
     scenes: Path,
     scene: Scene,
@@ -382,12 +394,41 @@ def append_entry(
     reader always finds the whole old file or the whole new one. When that file exists,
     another writer is at work, or one stopped part way and left it: the message says so.
     """
-    kind = entry.get("entry")
-    if "id" in entry or not isinstance(kind, str) or kind not in _ID_PREFIX:
-        raise PatchError(
-            "an entry to append is an edit, an undo or a redo without an id: the id is given "
-            "when it is appended."
-        )
+    return _append(scenes, scene, patch_id, [entry], expected_entries, patches)
+
+
+def append_step(
+    scenes: Path,
+    scene: Scene,
+    patch_id: str,
+    edits: Sequence[Mapping[str, object]],
+    *,
+    expected_entries: int,
+    patches: Path | None = None,
+) -> tuple[dict[str, object], Patch]:
+    """Append ``edits`` as one step of undo, with the rules of :func:`append_entry`: all of
+    them in one write, or none. Two or more edits get the same ``group``, the id of the
+    first; a single edit is a step without one."""
+    if not edits or any(edit.get("entry") != "edit" or "group" in edit for edit in edits):
+        raise PatchError("a step to append is one or more edits, each without a group.")
+    return _append(scenes, scene, patch_id, edits, expected_entries, patches)
+
+
+def _append(
+    scenes: Path,
+    scene: Scene,
+    patch_id: str,
+    entries: Sequence[Mapping[str, object]],
+    expected_entries: int,
+    patches: Path | None,
+) -> tuple[dict[str, object], Patch]:
+    for entry in entries:
+        kind = entry.get("entry")
+        if "id" in entry or not isinstance(kind, str) or kind not in _ID_PREFIX:
+            raise PatchError(
+                "an entry to append is an edit, an undo or a redo without an id: the id is "
+                "given when it is appended."
+            )
     path = patch_location(scenes, scene.scene_id, patch_id, patches=patches)
     with _WRITES:
         temporary, handle = _take(path, scene.scene_id, patch_id)
@@ -395,22 +436,22 @@ def append_entry(
             with handle:
                 document = read_patch_file(scenes, scene.scene_id, patch_id, patches=patches)[1]
                 log = cast(list[object], document["log"])
-                if len(log) != expected_entries:
-                    raise PatchConflict(
-                        f"patch {patch_id} changed after it was read: its log has "
-                        f"{counted(len(log), 'entry', 'entries')}, and this change was made "
-                        f"for a log of {expected_entries}. Nothing was written: read the patch "
-                        "again and repeat the change."
-                    )
+                check_unchanged(patch_id, len(log), expected_entries)
                 taken = {cast(dict[str, object], item)["id"] for item in log}
-                number = len(log) + 1
-                while f"{_ID_PREFIX[kind]}{number}" in taken:
+                number = len(log)
+                added: list[dict[str, object]] = []
+                for entry in entries:
+                    prefix = _ID_PREFIX[cast(str, entry["entry"])]
                     number += 1
-                added = {"id": f"{_ID_PREFIX[kind]}{number}", **entry}
-                changed = {**document, "log": [*log, added]}
+                    while f"{prefix}{number}" in taken:
+                        number += 1
+                    added.append({"id": f"{prefix}{number}", **entry})
+                if len(added) > 1:
+                    added = [{**entry, "group": added[0]["id"]} for entry in added]
+                changed = {**document, "log": [*log, *added]}
                 problems = check_patch(changed)
                 if problems:
-                    raise PatchError(_refused(patch_id, len(log), problems))
+                    raise PatchError(_refused(patch_id, len(log), len(added), problems))
                 patch = load_patch(changed)
                 try:
                     apply_patch(scene, patch)
@@ -466,18 +507,24 @@ def _take(
         ) from None
 
 
-def _refused(patch_id: str, index: int, problems: list[str]) -> str:
-    """The checker's problems with an appended entry, named without its place in the log."""
-    here = f"$.log[{index}]"
+def _refused(patch_id: str, index: int, count: int, problems: list[str]) -> str:
+    """The checker's problems with appended entries, named without their place in the log
+    (of several entries, by their place in the step)."""
     named: list[str] = []
     for problem in problems:
-        if problem.startswith(f"{here}."):
-            named.append(problem[len(here) + 1 :])
-        elif problem.startswith(here):
-            named.append(f"the entry{problem[len(here) :]}")
+        for offset in range(count):
+            here = f"$.log[{index + offset}]"
+            which = f"edit {offset + 1} of {count}: " if count > 1 else ""
+            if problem.startswith(f"{here}."):
+                named.append(which + problem[len(here) + 1 :])
+                break
+            if problem.startswith(here):
+                named.append(f"{which}the entry{problem[len(here) :]}")
+                break
         else:
             named.append(problem)
-    return f"the entry was not added to patch {patch_id}: {'; '.join(named)}. Nothing was written."
+    what = "the entry was" if count == 1 else f"the {count} edits were"
+    return f"{what} not added to patch {patch_id}: {'; '.join(named)}. Nothing was written."
 
 
 def _filled(out: Path, *, but: str | None = None) -> bool:

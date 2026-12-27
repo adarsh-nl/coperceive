@@ -13,12 +13,13 @@ import threading
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, StrictFloat, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictFloat, StrictInt, StrictStr
 
 from coperceive.model import Scene
 from coperceive.patches.apply import PatchedScene, apply_patch_with_keys
 from coperceive.patches.files import list_patches
 from coperceive.patches.format import BoxKey, Patch, annotations_fingerprint, next_targets
+from coperceive.patches.plan import Plan
 from coperceive.viewdata import frame_document
 
 # Unknown keys are refused, and numbers and text are taken only as sent (never text or true
@@ -28,7 +29,16 @@ _CLOSED = ConfigDict(extra="forbid")
 #: A number of a vector, as a JSON integer or a JSON number with a fraction or exponent.
 Number = StrictInt | StrictFloat
 #: The operations of :data:`coperceive.patches.format.OPS`, for the generated types.
-Op = Literal["set_center", "set_rotation", "set_size", "set_class", "add", "delete", "keyframe"]
+Op = Literal[
+    "set_center",
+    "set_rotation",
+    "set_size",
+    "set_class",
+    "add",
+    "delete",
+    "keyframe",
+    "clear_keyframe",
+]
 
 
 class PatchStartRequest(BaseModel):
@@ -85,6 +95,59 @@ class PatchStepRequest(BaseModel):
         return {"entry": kind, **fields}
 
 
+class PatchCopyRequest(BaseModel):
+    """Copy a box to the ``agents`` named, all in one undo step, with ``expected_entries``
+    as for an edit. ``keep_track_id`` as in the plan that was shown. ``note`` goes on the
+    first new edit."""
+
+    model_config = _CLOSED
+    expected_entries: StrictInt
+    agent_id: StrictStr
+    time_us: StrictInt
+    box: PatchBoxKeyIn
+    agents: list[StrictStr]
+    keep_track_id: StrictBool
+    note: StrictStr | None = None
+
+
+class PatchFillRequest(BaseModel):
+    """Fill a track of ``agent_id`` between its keyframes at ``start_us`` and ``end_us``,
+    all in one undo step, with ``expected_entries`` as for an edit. ``note`` goes on the
+    first new edit."""
+
+    model_config = _CLOSED
+    expected_entries: StrictInt
+    agent_id: StrictStr
+    track_id: StrictStr
+    start_us: StrictInt
+    end_us: StrictInt
+    note: StrictStr | None = None
+
+
+class PatchPlanPlace(BaseModel):
+    """One agent at one sample. ``reason`` is null where a box would be added, and says why
+    none can be everywhere else."""
+
+    agent_id: str
+    time_us: int
+    reason: str | None
+
+
+class PatchPlan(BaseModel):
+    """What a copy or a fill would add to the patch as it is with ``entries`` log entries.
+    Nothing is written. ``track_id`` is the one the new boxes would get, and ``note`` what to
+    know about the dataset's track ids or about two keyframes of different classes."""
+
+    scene_id: str
+    patch_id: str
+    entries: int
+    action: Literal["copy", "fill"]
+    category: str
+    track_id: str | None
+    note: str | None
+    places: list[PatchPlanPlace]
+
+
 class PatchListEntry(BaseModel):
     """A patch file of the scene. ``problem`` says why it is not a usable patch of the
     scene (then the counts are null). ``matches_scene`` is false when the scene's boxes
@@ -109,7 +172,9 @@ class PatchList(BaseModel):
 
 class PatchHistoryRow(BaseModel):
     """One log entry as the file holds it. ``state`` is ``applied`` or ``undone`` for an
-    edit and null for an undo or a redo; ``target`` is the edit an undo or redo acted on."""
+    edit and null for an undo or a redo; ``target`` is the edit an undo or redo acted on.
+    Edits of one undo step carry the same ``group`` in their entry, the id of the first of
+    them, and an undo or redo of the step has that id as its target."""
 
     entry: dict[str, Any]
     state: Literal["applied", "undone"] | None
@@ -119,7 +184,8 @@ class PatchHistoryRow(BaseModel):
 class PatchHistory(BaseModel):
     """A patch and its whole log. ``undo_target`` is the edit an undo would take out of
     effect now and ``redo_target`` the edit a redo would put back (null: nothing to undo
-    or redo). After an append the new entry is the last row, with its id."""
+    or redo); for a step of several edits, its first edit. After an append the new entry is
+    the last row, with its id."""
 
     scene_id: str
     patch_id: str
@@ -151,6 +217,23 @@ def history_view(scene_id: str, document: dict[str, object], patch: Patch) -> di
     }
 
 
+def plan_view(scene_id: str, patch: Patch, plan: Plan) -> dict[str, object]:
+    """The :class:`PatchPlan` body of a plan made for ``patch`` as it was read."""
+    return {
+        "scene_id": scene_id,
+        "patch_id": patch.patch_id,
+        "entries": len(patch.history),
+        "action": plan.action,
+        "category": plan.category,
+        "track_id": plan.track_id,
+        "note": plan.note,
+        "places": [
+            {"agent_id": place.agent_id, "time_us": place.time_us, "reason": place.reason}
+            for place in plan.places
+        ],
+    }
+
+
 def patch_list(root: Path, scene: Scene) -> dict[str, object]:
     """The :class:`PatchList` body of the scene's patches in the scenes folder ``root``."""
     fingerprint = annotations_fingerprint(scene.annotations)
@@ -170,18 +253,17 @@ def patch_list(root: Path, scene: Scene) -> dict[str, object]:
 
 
 class PatchedFrames:
-    """Frame documents of a patched scene. The patched scene is kept while the scene and
-    the patch's document stay the same, so playing a patched scene applies the patch once."""
+    """The patched scene and its frame documents. The patched scene is kept while the scene
+    and the patch's document stay the same, so playing it applies the patch once."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._kept: tuple[Scene, str, PatchedScene, tuple[BoxKey, ...]] | None = None
 
-    def frame(
-        self, scene: Scene, document: dict[str, object], patch: Patch, time_us: int
-    ) -> dict[str, object]:
-        """The frame document of ``scene`` with ``patch`` applied, at ``time_us``, with each
-        box's key and a ``patch`` block: what the edits in effect did to the scene."""
+    def patched(
+        self, scene: Scene, document: dict[str, object], patch: Patch
+    ) -> tuple[PatchedScene, tuple[BoxKey, ...]]:
+        """``apply_patch_with_keys(scene, patch)``, from the last call where nothing changed."""
         text = json.dumps(document, sort_keys=True, ensure_ascii=False)
         with self._lock:
             kept = self._kept
@@ -189,7 +271,14 @@ class PatchedFrames:
                 patched, keys = apply_patch_with_keys(scene, patch)
                 kept = (scene, text, patched, keys)
                 self._kept = kept
-        _scene, _text, patched, keys = kept
+        return kept[2], kept[3]
+
+    def frame(
+        self, scene: Scene, document: dict[str, object], patch: Patch, time_us: int
+    ) -> dict[str, object]:
+        """The frame document of ``scene`` with ``patch`` applied, at ``time_us``, with each
+        box's key and a ``patch`` block: what the edits in effect did to the scene."""
+        patched, keys = self.patched(scene, document, patch)
         body = frame_document(patched.scene, time_us, keys=keys)
         body["patch"] = {
             "patch_id": patch.patch_id,
@@ -199,7 +288,14 @@ class PatchedFrames:
             "added": patched.added,
             "deleted": patched.deleted,
             "keyframes": [
-                {"agent_id": mark.agent_id, "track_id": mark.track_id, "time_us": mark.time_us}
+                {
+                    "agent_id": mark.agent_id,
+                    "track_id": mark.track_id,
+                    "time_us": mark.time_us,
+                    "box": {"row": mark.key.row}
+                    if mark.key.added_by is None
+                    else {"added_by": mark.key.added_by},
+                }
                 for mark in patched.keyframes
             ],
         }

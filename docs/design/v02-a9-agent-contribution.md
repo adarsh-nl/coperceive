@@ -6,7 +6,7 @@ Design note for item A9 of v0.2: drop one agent at a time from a run, and show w
 
 - `coperceive eval compare` sets two to four evaluated runs side by side; `eval failures --against` lists frames where one run is worse than another. Neither knows which agent made the difference.
 - The cooperative columns of the match table (`recovered`, `lost_by_fusion`) compare an agent's `single` and `fused` outputs of one run. They say what fusion did, not what one cooperating agent did.
-- `model run --agents a,b` sends only the listed agents. The list is not recorded in `run.json` and is not part of the cache key, one list must fit every scene of the run, and leaving out the first vehicle changes the default ego.
+- `model run --agents a,b` sends only the listed agents. When this was designed the list was not recorded in `run.json` and not compared by the cache; both have changed since ([the fix](v02-fix-agents-cache.md)). One list must fit every scene of the run, and leaving out the first vehicle changes the default ego.
 - Fault spec version 2 (ADR 0026) names agents, is recorded with the run (`run.json` `provenance.perturbation`, `perturbation.json`, `perturbed/<scene>/frames.json` with the ego per scene) and is part of the cache key. Its `agent_dropout` is a probability over all non-ego agents. Its `sensor_dropout` of 1 on every sensor of an agent leaves the agent's data out but still sends its pose, and needs that agent's sensor ids, which differ between scenes.
 - The connected-union ground truth of a fused output is built from the scene (agents in range of the ego, their annotations), not from what a run sent. The run with and the run without an agent are therefore scored against the same boxes.
 
@@ -23,7 +23,7 @@ A **contribution run set** is:
 
 Decision: one new per-agent field of fault spec version 2, `"drop": true`. The agent is then absent from every frame the spec is applied to (section 5): no pose and no sensor data, the same outcome as when agent dropout removes it. It stands alone in its block.
 
-- Not `--agents`: unrecorded and not in the cache key, so two runs that differ only by it cannot be told apart afterwards.
+- Not `--agents`: one list must fit every scene, and leaving out the first vehicle changes the default ego. (At the time it was also unrecorded, so two runs that differed only by it could not be told apart; the list is recorded now, and the plan and the report refuse runs made with it.)
 - Not `sensor_dropout` of 1 on every sensor: the pose is still sent, so a model that reads the poses of agents without data would still see the agent; and the spec would need each scene's sensor ids.
 - The field is recorded everywhere the spec is (run.json, perturbation.json, frames.json, the cache key, the job script's `--perturb` text). A spec without `drop` has the same object, text and hash as before; version 1 is unchanged. Version 2 has not been released, so the key is added within version 2. A reader that predates it refuses the spec with "unknown fault 'drop'".
 - `drop` is decided after the shared random draws of the version 1 steps, so it never shifts another agent's draws.

@@ -524,9 +524,11 @@ def _run(
     name: str = BEV_GRID_SEARCH,
     options: tuple[tuple[str, str], ...] = (),
     cache: bool = True,
+    agents: tuple[str, ...] | None = None,
 ) -> BatchReport:
     run_options = RunOptions(
         model="default",
+        agent_ids=agents,
         perturbation=load_perturbation(FAULT),
         repair=RepairSelection(name, options) if repaired else None,
         force=force,
@@ -614,6 +616,12 @@ def test_repair_json_never_describes_another_run(
     kept = _run(scenes, out, repaired=True, force=True)
     assert kept.cache_hits == 1 and kept.repair_missing == ()
     assert computed is not None and _repair_json(out) == computed
+    # The same repair for other agents: their corrections do not describe the cached boxes.
+    _run(scenes, out, repaired=True, force=True, cache=False, agents=("ego",))
+    assert _repair_json(out) is not None
+    whole = _run(scenes, out, repaired=True, force=True)
+    assert whole.cache_hits == 1 and whole.repair_missing == ("world",)
+    assert _repair_json(out) is None
     # model run says so in one line per scene.
     _run(scenes, out, repaired=True, force=True, options=other, cache=False)
     capsys.readouterr()

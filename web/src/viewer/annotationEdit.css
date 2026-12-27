@@ -32,3 +32,11 @@
 .edit-history li { margin: 2px 0; line-height: 1.35; }
 .edit-history li[data-state="undone"] .edit-line { text-decoration: line-through; color: var(--muted); }
 .edit-state { font-weight: 600; }
+/* What a copy or a fill would add, before anything is written. */
+.edit-plan { margin: 6px 0; padding: 6px; border: 1px solid var(--line); }
+.edit-plan h5 { margin: 0 0 4px; font-size: 11.5px; }
+.edit-plan p { margin: 4px 0; }
+.edit-card h4:focus-visible, .edit-plan h5:focus-visible, .edit-places:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.edit-check { display: flex; align-items: baseline; gap: 6px; margin: 2px 0; }
+.edit-places { margin: 4px 0; padding-left: 0; list-style: none; max-height: 12rem; overflow: auto; }
+.edit-places li { margin: 2px 0; line-height: 1.35; overflow-wrap: anywhere; }

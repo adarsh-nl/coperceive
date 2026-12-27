@@ -684,14 +684,18 @@ def contribution_report_command(args: argparse.Namespace) -> None:
 
 
 def _contribution_report(args: argparse.Namespace) -> None:
+    predictions, clean_run = _existing_predictions_root(args), str(args.run_id)
+    runs = [str(run) for run in cast(list[object], args.runs)]
     document = agent_contribution.contribution_report(
         _scenes_root(args),
-        _existing_predictions_root(args),
-        str(args.run_id),
-        [str(run) for run in cast(list[object], args.runs)],
+        predictions,
+        clean_run,
+        runs,
         manifest_file=Path(args.manifest) if args.manifest else None,
         moved_m=float(args.moved_m),
     )
+    for note in agent_contribution.unrecorded_agents(predictions, [clean_run, *runs]):
+        print(f"note (not in run.json): {note}", file=sys.stderr)
     if args.csv:
         Path(args.csv).write_text(agent_contribution.csv_text(document), encoding="utf-8")
         print(f"wrote {args.csv}", file=sys.stderr)

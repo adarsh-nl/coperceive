@@ -7,10 +7,12 @@ append-only ``log``. A log entry is an edit (one operation on one box), an ``und
 a ``redo``. Replaying the log from the start gives the edits in effect:
 
 - an edit goes into effect and ends the chance to redo anything undone before it;
-- ``undo`` takes the most recent edit in effect out of effect;
-- ``redo`` puts the most recently undone edit back into effect.
+- ``undo`` takes the most recent step in effect out of effect;
+- ``redo`` puts the most recently undone step back into effect.
 
-Nothing is ever removed from the log, so it is also the history of the patch.
+A step is one edit, or several edits that follow each other in the log and carry the same
+``group``: the id of the first of them. Nothing is ever removed from the log, so it is
+also the history of the patch.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import json
 import math
 import re
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
@@ -35,7 +37,16 @@ FORMAT_VERSION = 1
 #: folder inside a scene: preparing a scene again can delete and rewrite the scene's folder.
 PATCHES_DIR = "annotation-patches"
 ENTRIES = ("edit", "undo", "redo")
-OPS = ("set_center", "set_rotation", "set_size", "set_class", "add", "delete", "keyframe")
+OPS = (
+    "set_center",
+    "set_rotation",
+    "set_size",
+    "set_class",
+    "add",
+    "delete",
+    "keyframe",
+    "clear_keyframe",
+)
 FRAMES = ("body", "world")
 
 Vec3 = tuple[float, float, float]
@@ -95,13 +106,15 @@ class Edit:
 @dataclass(frozen=True)
 class HistoryRow:
     """One log entry. ``state`` is ``applied`` or ``undone`` for an edit; ``target`` is
-    the edit an undo or a redo acted on."""
+    the edit an undo or a redo acted on, or the first edit of the step it acted on.
+    ``group`` is the id of the first edit of the step an edit belongs to, when it has one."""
 
     id: str
     entry: str
     op: str | None
     state: str | None
     target: str | None
+    group: str | None = None
 
 
 @dataclass(frozen=True)
@@ -237,6 +250,14 @@ def scene_id_problem(value: object) -> str | None:
     return _scene_id(value)
 
 
+def box_key(value: object) -> BoxKey:
+    """The checked box key of ``{"track_id": ...}``, ``{"row": ...}`` or ``{"added_by": ...}``."""
+    problem = _box(value)
+    if problem is not None:
+        raise PatchError(f"box: {problem}. Give the one key that names the box.")
+    return BoxKey(**cast(dict[str, str], value))
+
+
 def _digest(value: object) -> str | None:
     if isinstance(value, str) and _HEX.fullmatch(value):
         return None
@@ -282,6 +303,7 @@ _CHECKS: dict[str, _Check] = {
     "agent_id": _TEXT,
     "time_us": _whole(-(2**63), 2**63, "a whole number of microseconds that fits in 64 bits"),
     "note": _text(500),
+    "group": _name,
     "box": _box,
     "frame": lambda value: None if value in FRAMES else 'must be "body" or "world"',
     "center": _vector(3, "three finite numbers [x, y, z] in metres"),
@@ -293,7 +315,7 @@ _CHECKS: dict[str, _Check] = {
 _TOP = ("format", "format_version", "patch_id", "scene", "log")
 _SCENE = ("scene_id", "annotation_count", "annotations_sha256")
 _SAMPLE = ("id", "entry", "op", "agent_id", "time_us")
-#: The keys each operation needs. ``note`` is the one optional key of any entry.
+#: The keys each operation needs. Optional are ``note`` (any entry) and ``group`` (an edit).
 OP_KEYS: dict[str, tuple[str, ...]] = {
     "set_center": (*_SAMPLE, "box", "frame", "center"),
     "set_rotation": (*_SAMPLE, "box", "frame", "rotation"),
@@ -302,6 +324,7 @@ OP_KEYS: dict[str, tuple[str, ...]] = {
     "add": (*_SAMPLE, "frame", "track_id", "category", "center", "rotation", "size_lwh"),
     "delete": (*_SAMPLE, "box"),
     "keyframe": (*_SAMPLE, "box"),
+    "clear_keyframe": (*_SAMPLE, "box"),
 }
 
 
@@ -330,11 +353,13 @@ def _replay(
     """Check every entry and replay the log: the edits in effect, and one row per entry."""
     tables: dict[str, dict[str, object]] = {}
     seen: set[str] = set()
-    done: list[str] = []
-    undone: list[str] = []
-    rows: list[tuple[str, str, str | None, str | None]] = []
+    done: list[list[str]] = []  # the steps in effect: the ids of the edits of each
+    undone: list[list[str]] = []
+    rows: list[HistoryRow] = []
+    group: str | None = None  # the group of the entry before this one, when it is an edit
     for index, item in enumerate(log):
         path = f"$.log[{index}]"
+        before, group = group, None
         entry = _table(item)
         kind = None if entry is None else entry.get("entry")
         if entry is None or not isinstance(kind, str) or kind not in ENTRIES:
@@ -344,7 +369,10 @@ def _replay(
         if kind == "edit" and (not isinstance(op, str) or op not in OP_KEYS):
             problems.append(f"{path}.op: must be one of {', '.join(OPS)}")
             continue
-        _fields(entry, path, OP_KEYS[op] if isinstance(op, str) else ("id", "entry"), problems)
+        if isinstance(op, str):
+            _fields(entry, path, OP_KEYS[op], problems, optional=("note", "group"))
+        else:
+            _fields(entry, path, ("id", "entry"), problems)
         entry_id = entry.get("id")
         if not isinstance(entry_id, str) or _name(entry_id) is not None:
             continue  # missing or malformed: reported by _fields
@@ -355,14 +383,24 @@ def _replay(
         target: str | None = None
         if kind == "edit":
             tables[entry_id] = entry
-            done.append(entry_id)
+            named = entry.get("group")
+            group = named if isinstance(named, str) else None
+            if group is not None and group not in (entry_id, before):
+                problems.append(
+                    f"{path}.group: must be the edit's own id (the first edit of a step) or "
+                    "the group of the edit directly before it in the log"
+                )
+            if group is not None and group == before:
+                done[-1].append(entry_id)
+            else:
+                done.append([entry_id])
             undone.clear()
         elif kind == "undo":
             if not done:
                 problems.append(f"{path}: undo, but no edit is in effect at this point of the log")
                 continue
-            target = done.pop()
-            undone.append(target)
+            undone.append(done.pop())
+            target = undone[-1][0]
         else:
             if not undone:
                 problems.append(
@@ -370,31 +408,31 @@ def _replay(
                     "(a new edit after an undo ends the chance to redo)"
                 )
                 continue
-            target = undone.pop()
-            done.append(target)
-        rows.append((entry_id, kind, op if isinstance(op, str) else None, target))
-    in_effect = set(done)
+            done.append(undone.pop())
+            target = done[-1][0]
+        op = op if isinstance(op, str) else None
+        rows.append(HistoryRow(entry_id, kind, op, None, target, group))
+    in_effect = [entry_id for step in done for entry_id in step]
+    applied = set(in_effect)
     history = [
-        HistoryRow(
-            entry_id,
-            kind,
-            op,
-            None if kind != "edit" else "applied" if entry_id in in_effect else "undone",
-            target,
-        )
-        for entry_id, kind, op, target in rows
+        replace(row, state="applied" if row.id in applied else "undone")
+        if row.entry == "edit"
+        else row
+        for row in rows
     ]
-    return [tables[entry_id] for entry_id in done], history
+    return [tables[entry_id] for entry_id in in_effect], history
 
 
 def next_targets(history: Iterable[HistoryRow]) -> tuple[str | None, str | None]:
     """The edit that an ``undo`` appended now would take out of effect, and the edit that
-    a ``redo`` would put back, from a checked patch's history; None where there is none."""
+    a ``redo`` would put back, from a checked patch's history; None where there is none. A
+    step of several edits is named by its first edit, whose id is the step's ``group``."""
     done: list[str] = []
     undone: list[str] = []
     for row in history:
         if row.entry == "edit":
-            done.append(row.id)
+            if row.group is None or row.group == row.id:
+                done.append(row.id)
             undone.clear()
         elif row.entry == "undo" and done:
             undone.append(done.pop())
@@ -408,7 +446,8 @@ def check_patch(document: object) -> list[str]:
 
     The checks are the ones of the JSON Schema, plus what a schema cannot say: no
     string that looks like an absolute path, a URL, an account, a host name or a network
-    address, ids unique in the log, and no undo or redo with nothing to act on.
+    address, ids unique in the log, a ``group`` that names the first edit of an unbroken
+    run of edits, and no undo or redo with nothing to act on.
     """
     top = _table(document)
     if top is None:

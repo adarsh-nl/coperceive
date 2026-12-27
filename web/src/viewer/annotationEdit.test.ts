@@ -14,6 +14,7 @@ import {
   historyLines,
   identicalRow,
   lastEntryId,
+  lineWhere,
   listedSummary,
   parseNumber,
   patchIdProblem,
@@ -391,6 +392,47 @@ test("an add and a keyframe read as sentences", () => {
     lines.map((line) => line.text),
     ["Edit e1: added a box of class ambulance with track id t-2", "Edit e2: marked the box with track id 7 as a keyframe"],
   );
+});
+
+test("the edits of one step share a history line, and its undo names all of them", () => {
+  const add = (id: string, agent_id: string, time_us: number, extra: Record<string, unknown> = {}) => ({
+    entry: { id, entry: "edit", op: "add", agent_id, time_us, category: "car", track_id: "7", ...extra },
+    state: "undone" as const,
+    target: null,
+  });
+  const steps: PatchHistory = {
+    ...HISTORY,
+    entries: 8,
+    undo_target: "e4",
+    redo_target: "e6",
+    history: [
+      { ...add("e1", "cav-b", 0, { group: "e1", note: "copied" }), state: "applied" },
+      { ...add("e2", "rsu", 0, { group: "e1" }), state: "applied" },
+      { entry: { id: "e3", entry: "edit", op: "clear_keyframe", agent_id: "cav-a", time_us: 0, box: { track_id: "7" } }, state: "applied", target: null },
+      { ...add("e4", "cav-a", 5, { group: "e4" }), state: "applied" },
+      add("e6", "cav-a", 100_000, { group: "e6" }),
+      add("e7", "cav-a", 200_000, { group: "e6" }),
+      add("e8", "cav-a", 300_000, { group: "e6" }),
+      { entry: { id: "u9", entry: "undo" }, state: null, target: "e6" },
+    ],
+  };
+  const names = new Map([["cav-a", "Vehicle 1"]]);
+  const lines = historyLines(steps);
+  assert.deepEqual(
+    lines.map((line) => [line.text, line.state, lineWhere(line, names), line.note]),
+    [
+      ["Edits e1 to e2, one step: added 2 boxes of class car with track id 7", "applied", "cav-b, rsu at 0 µs", "copied"],
+      ["Edit e3: removed the keyframe mark of the box with track id 7", "applied", "Vehicle 1 at 0 µs", null],
+      ["Edit e4: added a box of class car with track id 7", "applied", "Vehicle 1 at 5 µs", null],
+      ["Edits e6 to e8, one step: added 3 boxes of class car with track id 7", "undone", "Vehicle 1 at 100000 to 300000 µs", null],
+      ["Undo u9 of e6 to e8", "", null, null],
+    ],
+  );
+  assert.equal(stepText(steps, "redo"), "Redo edits e6 to e8, one step: added 3 boxes of class car with track id 7");
+  assert.equal(stepText(steps, "undo"), "Undo edit e4: added a box of class car with track id 7");
+  // A step someone wrote by hand may hold different changes.
+  const mixed = { ...steps, history: [steps.history[0], { ...add("e2", "rsu", 0, { group: "e1", op: "delete" }) }] } as PatchHistory;
+  assert.equal(historyLines(mixed)[0]?.text, "Edits e1 to e2, one step: 2 changes");
 });
 
 test("a 409 keeps the server's reason and says what the viewer did", () => {
