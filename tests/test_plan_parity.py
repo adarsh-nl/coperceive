@@ -21,7 +21,9 @@ on both sides and compared field by field, and the app's options go through the 
 A case with an ``experiment`` is an experiment-derived plan: the CLI side is ``coperceive
 experiment plan`` with the case's paths as bindings (``_experiment_args``), the app side the
 experiment builder's mapping (``src-tauri/src/experiment_plan.rs``) of the same experiment
-and bindings, then the same plan functions.
+and bindings, then the same plan functions. An experiment case with a ``repair`` is planned
+with ``model run --slurm`` instead (``_repair_args``): the experiment format has no field for
+a repair, so ``experiment plan`` takes none.
 
 The ``refusals`` of cases.json are inputs the app refuses: plan_parity.rs holds the
 app to the exact message, and this file checks that ``model run --slurm`` takes the same
@@ -47,18 +49,30 @@ import re
 import shlex
 import shutil
 import subprocess
+from collections.abc import Mapping
 from importlib import metadata
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
 import pytest
 from coperceive.cli import build_parser, main
+from coperceive.errors import CoperceiveError
 from coperceive.evaluation.presets import get_preset
 from coperceive.evaluation.scoring import config_sha256
 from coperceive.model import Agent, AgentType
 from coperceive.models import registry, slurm
+from coperceive.models.commands import repair_selection, run_arguments
 from coperceive.models.spec import check_options, load_manifest, select_model
+from coperceive.robustness import repair as repair_methods
+from coperceive.robustness.repair import (
+    BEV_GRID_SEARCH,
+    BevGridSearch,
+    RepairInput,
+    RepairOutput,
+    activate,
+)
 from coperceive.robustness.spec import PerturbationSpec
 from coperceive.store import read_scene, write_scene
 
@@ -226,13 +240,50 @@ def _cli_script(case: dict[str, Any], tmp_path: Path, *, with_ckpt_root: bool = 
         profile["scratch_template"],
         *resources,
     ]
-    if "experiment" in case:
+    methods: contextlib.AbstractContextManager[object] = contextlib.nullcontext()
+    if "repair" in case:
+        args += _repair_args(case)
+        methods = _fixture_repair_installed()
+    elif "experiment" in case:
         args = _experiment_args(case, tmp_path, args)
     captured = io.StringIO()
-    with contextlib.redirect_stdout(captured), patched:
+    with contextlib.redirect_stdout(captured), patched, methods:
         main(args)
     text = captured.getvalue()
     return _logical(text[text.index("#!/bin/bash") :], tmp_path, _code_root(case))
+
+
+class _FixtureRepair:
+    """The repair method the parity cases name: as a package's, it may take any option."""
+
+    name = "fixture-repair"
+    version = "0"
+    modalities: tuple[str, ...] = ()
+
+    def check_options(self, options: Mapping[str, str]) -> dict[str, str]:
+        return dict(options)
+
+    def repair(self, frame: RepairInput, options: Mapping[str, str]) -> RepairOutput:
+        return RepairOutput()
+
+
+def _fixture_repair_installed() -> contextlib.AbstractContextManager[object]:
+    """``fixture-repair`` as an installed package registers it (the ``coperceive.repairs``
+    entry points), and no other package's method."""
+    installed = {_FixtureRepair.name: SimpleNamespace(load=lambda: _FixtureRepair)}
+    return mock.patch.object(repair_methods, "_entry_points", return_value=installed)
+
+
+def _repair_words(repair: dict[str, Any]) -> list[str]:
+    return [f"--repair={repair['name']}", *(f"--repair-option={o}" for o in repair["options"])]
+
+
+def _repair_args(case: dict[str, Any]) -> list[str]:
+    """What ``model run --slurm`` takes for an experiment case with a repair, besides its
+    paths and resources: scoring, the experiment's scenes, its fault spec and the repair."""
+    scene_ids = case["experiment"]["split"]["scene_ids"]
+    words = ["--evaluate", "--scene-ids", ",".join(scene_ids), "--perturb", case["perturbation"]]
+    return [*words, *_repair_words(case["repair"])]
 
 
 # The ``model run`` flags an experiment case gives ``experiment plan`` as bindings, by the
@@ -920,7 +971,11 @@ def test_the_experiment_cases_hold_coperceives_own_fault_text_and_preset_hashes(
     CLI's own canonical text for the case's fault object, and the listed hashes are this
     coperceive's, so the app is held to real values and not to the fixture's own."""
     names = {case["name"] for case in _experiment_cases()}
-    assert names == {"experiment_preset_own_request", "experiment_fault_v2"}, names
+    assert names == {
+        "experiment_preset_own_request",
+        "experiment_fault_v2",
+        "experiment_fault_repair",
+    }, names
     for case in _experiment_cases():
         fault = case["experiment"]["fault"]
         if fault is None:
@@ -961,6 +1016,67 @@ def test_an_experiment_fault_spec_reaches_both_jobs_as_one_unchanged_word(
             assert done.returncode == 0, (side, done.stderr)
     (score,) = [line for line in sides["app"].splitlines() if " eval run " in line]
     assert shlex.split(score)[-2:] == ["--scenes", "val00,val01"], score
+
+
+def test_a_repair_reaches_both_jobs_word_for_word_and_changes_nothing_else(
+    tmp_path: Path,
+) -> None:
+    """``experiment_fault_repair``: the ``experiment_fault_v2`` case with a repair whose
+    option values hold a space, both quotes, ``$``, a backtick, a leading ``-`` and a
+    non-ASCII letter. On each side the script is that case's with the repair words after the
+    fault spec, at the end of the run line, and no other line differs. The two sides write
+    those words with the same bytes, but for the one spelling in which their quoting helpers
+    differ everywhere: a single quote inside a quoted word."""
+    case, plain = _case("experiment_fault_repair"), _case("experiment_fault_v2")
+    repair = case["repair"]
+    values = "".join(option.partition("=")[2] for option in repair["options"])
+    assert all(letter in values for letter in " '\"$`") and not values.isascii()
+    assert any(option.partition("=")[2].startswith("-") for option in repair["options"])
+    sides = {
+        "cli": (_cli_script(case, tmp_path / "repair"), _cli_script(plain, tmp_path / "plain")),
+        "app": (_app_script(case["name"]), _app_script(plain["name"])),
+    }
+    tails: dict[str, str] = {}
+    for side, (with_repair, without) in sides.items():
+        pairs = zip(with_repair.splitlines(), without.splitlines(), strict=True)
+        ((line, plain_line),) = [(a, b) for a, b in pairs if a != b]
+        assert line.startswith(f"{plain_line} "), (side, line)
+        tails[side] = line.removeprefix(plain_line)
+        assert shlex.split(tails[side]) == _repair_words(repair), side
+        words = [word.replace("$STAGING", "0") for word in shlex.split(line)]
+        selection = repair_selection(run_arguments(words[words.index("run") + 1 :]))
+        assert selection is not None and selection.name == repair["name"], side
+        assert ["=".join(option) for option in selection.options] == repair["options"], side
+    assert tails["app"].replace("'\\''", "'\"'\"'") == tails["cli"]
+
+
+@pytest.mark.parametrize(
+    "rule", CASES["repair_rules"], ids=[rule["why"] for rule in CASES["repair_rules"]]
+)
+def test_the_cli_decides_each_repair_rule_as_the_app_or_where_the_app_cannot_know(
+    rule: dict[str, Any],
+) -> None:
+    """The rows ``src-tauri/tests/plan_parity.rs`` holds the app to: ``refused`` and ``job``
+    rows are refused by the CLI's own reading of the words (``activate``, when the job is
+    planned and again when it starts), ``taken`` and ``app`` rows are not."""
+    assert rule["decided"] in ("refused", "taken", "job", "app"), rule
+    words = ["--scenes", "s", "--out", "o", "--run-id", "r", *_repair_words(rule["repair"])]
+    refused = False
+    with _fixture_repair_installed():
+        try:
+            selection = repair_selection(run_arguments(words))
+            assert selection is not None
+            activate(selection, perturbed=bool(rule["perturb"]), modalities=rule["modalities"])
+        except CoperceiveError:
+            refused = True
+    assert refused == (rule["decided"] in ("refused", "job")), rule
+
+
+def test_the_builtin_repair_the_app_offers_is_the_clis() -> None:
+    """The name New experiment offers, and what the app knows that method reads."""
+    listed = CASES["builtin_repair"]
+    assert listed == {"name": BEV_GRID_SEARCH, "reads": "lidar"}
+    assert BevGridSearch().modalities == (listed["reads"],)
 
 
 def test_an_experiment_preset_and_named_protocol_reach_both_run_and_scoring_lines(
