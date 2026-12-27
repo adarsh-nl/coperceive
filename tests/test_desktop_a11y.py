@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Desktop UI accessibility (G12): axe-core across screens (light/dark) and keyboard paths."""
+"""Desktop UI in a browser: accessibility (G12: axe-core across screens in light and dark, keyboard
+paths), and the real-app test's own JavaScript on the real server form."""
 
 from __future__ import annotations
 
@@ -9,11 +10,13 @@ import json
 import os
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from scripts.desktop.e2e_desktop import step_5h_hpc_input_autocap
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 AXE_PATH = REPO_ROOT / "web" / "node_modules" / "axe-core" / "axe.min.js"
@@ -576,6 +579,320 @@ def test_run_history_capsule_panel_by_keyboard(desktop_server_url: str) -> None:
             browser.close()
 
 
+# Run history with one finished run of a saved plan, a synthetic capsule file whose job
+# `coperceive experiment plan` would have written, and what the app's rerun commands answer.
+# Every value is synthetic; nothing reaches a cluster.
+RERUN_INIT_JS = r"""
+(() => {
+  const hex = (digit, length) => digit.repeat(length);
+  const plan = "plan-1790000000-aabbccddeeff";
+  const fresh = "plan-1790000001-112233445566";
+  const capsule = {
+    schema: "coperceive-repro-card", schema_version: 2, id: "card-0123456789ab",
+    coperceive: { version: "0.2.0", git_commit: hex("a", 40) },
+    dataset: { id: "v2xset", version: null, manifest_sha256: null },
+    metrics: { source: "coperceive eval run", authoritative: true },
+    experiment: {
+      id: "exp-0123456789ab",
+      dataset: { id: "v2xset", version: null, manifest_sha256: null, adapter: null },
+      split: { name: "test", scene_count: 2, scene_ids: null, scene_ids_sha256: null,
+               listing_sha256: hex("c", 64) },
+      model: { plugin: "opencood", plugin_version: null, key: "fusion-net",
+               manifest_sha256: hex("d", 64), code: null },
+      checkpoint: { file_name: "net.zip", sha256: hex("f", 64), md5: hex("1", 32),
+                    size_bytes: 2048 },
+      config: { base_sha256: null, overrides: [] },
+      eval: { preset: null, protocol: "default", config_sha256: hex("3", 64) },
+      fault: null, seeds: { fault: null, model: null },
+    },
+    run: { run_id: "run-a", status: "complete",
+           scheduler: { kind: "slurm", job_id: "4242", array_task_id: null },
+           hardware: { gpu: null }, code: { coperceive_commit: null, plugin_commit: null },
+           counts: { scenes: 2, frames_run: 20, cache_hits: 0, boxes_written: 99 },
+           outputs: { boxes: [] } },
+    job: { kind: "model-run", run_id: "run-a", model: "fusion-net" },
+    results: { summary: null },
+    unknown: [],
+  };
+  const bindings = [
+    { name: "manifest", kind: "file", file_name: "model.yaml",
+      from_profile: "The plugin manifest that the cluster's model list names." },
+    { name: "scenes", kind: "dir", file_name: "test", from_profile: null },
+    { name: "out", kind: "dir", file_name: "predictions",
+      from_profile: "A new run folder under the profile's results folder, named after " +
+        "the new plan." },
+    { name: "option-checkpoint", kind: "file", file_name: "net.zip", from_profile: null },
+  ];
+  const options = { walltime: "00:20:00", cpus_per_task: 8, account: null, qos: null,
+                    gres: "gpu:typea:1", constraint: null };
+  const script = "#!/bin/bash\n#SBATCH --job-name=coperceive-run-" + fresh +
+    "\n#SBATCH --partition=cpu-a\n#SBATCH --time=00:20:00\nset -euo pipefail\n";
+  const sameScript = "#!/bin/bash\n#SBATCH --job-name=coperceive-run-" + plan +
+    "\n#SBATCH --time=01:00:00\nset -euo pipefail\n";
+  const entry = {
+    job_id: "4242", plan_id: plan, state: "timeout", active: false, elapsed: "01:00:00",
+    time_limit: "01:00:00", partition: null, started: "2026-12-01T10:00:00",
+    ended: "2026-12-01T11:00:00", plan_available: true, eval_protocol: "default",
+  };
+  // A completed run of another plan: every scene has its boxes, so its plan is not offered.
+  const completed = { ...entry, job_id: "4241", plan_id: "plan-1789999999-aabbccddeeff",
+                      state: "completed", elapsed: "00:30:00" };
+  window.__rerunScript = script;
+  window.__sameScript = sameScript;
+  window.__rerunOptions = options;
+  window.__rerunCalls = [];
+  const base = window.__TAURI_INTERNALS__.invoke;
+  window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+    window.__rerunCalls.push({ cmd, args });
+    if (cmd === "list_run_history") return [entry, completed];
+    if (cmd === "pick_capsule_file") return "/tmp/capsule-card-0123456789ab.json";
+    if (cmd === "import_capsule") {
+      if (window.__importRefusal) throw window.__importRefusal;
+      return { path: args.path, text: JSON.stringify(capsule, null, 2) + "\n",
+               rerun: { capsule_id: capsule.id, rerun_of: "run-a", plugin: "opencood",
+                        model: "fusion-net", bindings } };
+    }
+    if (cmd === "plan_capsule_rerun") {
+      return { capsule_id: capsule.id, rerun_of: "run-a", plan_id: fresh, options,
+               preview: { plan_id: fresh, job_name: "coperceive-run-" + fresh,
+                          partition: "cpu-a", walltime: "00:20:00", cpus_per_task: 8,
+                          gres: "gpu:typea:1", constraint: null, script,
+                          preview_hash: "00000000000000aa" },
+               notes: ["model.manifest_sha256 is not checked when the app plans the run; " +
+                       "coperceive repro rerun on the cluster checks or notes it"] };
+    }
+    if (cmd === "preview_submission") {
+      return { plan_id: plan, job_name: "coperceive-run-" + plan, partition: "cpu-a",
+               walltime: args.options.walltime, cpus_per_task: null, gres: null,
+               constraint: null, script: sameScript, preview_hash: "00000000000000bb" };
+    }
+    if (cmd === "submit_run_plan") {
+      return { job_id: args.planId === fresh ? "4343" : "4344", state: "pending",
+               queue_reason: "Priority", plan_id: args.planId };
+    }
+    return base(cmd, args);
+  };
+})();
+"""
+
+
+def _open_rerun_page(p: Any, url: str) -> tuple[Any, Any, Any]:
+    browser = p.chromium.launch()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900}, color_scheme="dark")
+    ctx.add_init_script("window.__AUDIT_THEME__ = 'dark';")
+    ctx.add_init_script(TAURI_INIT_JS)
+    ctx.add_init_script(RERUN_INIT_JS)
+    page = ctx.new_page()
+    page.goto(f"{url}/#/connect", wait_until="networkidle")
+    page.get_by_role("button", name=re.compile(r"^Run\s*history", re.I)).first.click()
+    return browser, ctx, page
+
+
+def _calls(page: Any, name: str) -> list[dict[str, Any]]:
+    found = cast(list[dict[str, Any]], page.evaluate("() => window.__rerunCalls"))
+    return [call for call in found if call["cmd"] == name]
+
+
+def _active(page: Any) -> str:
+    return cast(str, page.evaluate("() => document.activeElement?.textContent?.trim() ?? ''"))
+
+
+def test_run_history_reruns_a_capsule_by_keyboard(desktop_server_url: str) -> None:
+    """Run again from a capsule: the file is opened and its job's names are shown, a path is
+    asked for each name the profile does not give (nothing is planned before every one has
+    one), the paths are sent as typed, and the exact script is confirmed in the shared dialog
+    (focus on Cancel, Escape submits nothing) before the one submission. Keyboard only."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        _require_or_skip(f"Playwright unavailable: {exc}")
+        return
+
+    with sync_playwright() as p:
+        browser, ctx, page = _open_rerun_page(p, desktop_server_url)
+        try:
+            # The run list has loaded, so the toolbar's server profile is chosen.
+            page.get_by_role("button", name="Re-run with same plan").wait_for(timeout=10000)
+            start = page.get_by_role("button", name="Run again from a capsule…")
+            start.focus()
+            page.keyboard.press("Enter")
+            region = page.get_by_role("region", name="Run again from a capsule")
+            choose = region.get_by_role("button", name="Choose capsule…")
+            choose.focus()
+            page.keyboard.press("Enter")
+            scenes = region.get_by_label(re.compile(r"Path on the cluster for scenes"))
+            scenes.wait_for(timeout=5000)
+            assert _calls(page, "import_capsule")[0]["args"] == {
+                "path": "/tmp/capsule-card-0123456789ab.json"
+            }
+            shown = region.inner_text()
+            for line in (
+                "Capsule card-0123456789ab: model fusion-net of the opencood plugin, run run-a.",
+                "It records the planned job, so the same job script can be written again",
+                "manifest: The plugin manifest that the cluster's model list names.",
+                "out: A new run folder under the profile's results folder",
+                "(a folder, named test when the job was planned)",
+            ):
+                assert line in shown, f"{line!r} not in the panel:\n{shown}"
+            plan = region.get_by_role("button", name="Plan the rerun")
+            assert plan.is_disabled()
+            hostile = '/data/te st/it\'s "q" $HOME `id` -x é'
+            scenes.focus()
+            page.keyboard.insert_text(f"  {hostile}  ")
+            assert plan.is_disabled()
+            assert "Still to give: option-checkpoint." in region.inner_text()
+            region.get_by_label(re.compile(r"Path on the cluster for option-checkpoint")).focus()
+            page.keyboard.insert_text("/data/ckpt/net.zip")
+            assert plan.is_enabled()
+            plan.focus()
+            page.keyboard.press("Enter")
+            submit = region.get_by_role("button", name="Submit rerun…")
+            submit.wait_for(timeout=5000)
+            (sent,) = _calls(page, "plan_capsule_rerun")
+            assert sent["args"] == {
+                "profileId": "srv-1",
+                "path": "/tmp/capsule-card-0123456789ab.json",
+                "bindings": {"scenes": hostile, "option-checkpoint": "/data/ckpt/net.zip"},
+            }
+            assert "Planned as plan-1790000001-112233445566, a new run of run-a." in (
+                region.inner_text()
+            )
+            assert "model.manifest_sha256 is not checked" in region.inner_text()
+
+            # The dialog: focus on Cancel, the exact script, Escape submits nothing.
+            dialog = page.get_by_role("alertdialog")
+            submit.focus()
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            assert _active(page) == "Cancel"
+            assert page.evaluate("() => window.__rerunScript").strip() in dialog.inner_text()
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="detached", timeout=5000)
+            assert _calls(page, "submit_run_plan") == []
+            assert _active(page) == "Submit rerun…"
+
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            page.keyboard.press("Tab")
+            assert _active(page) == "Submit job"
+            page.keyboard.press("Enter")
+            page.get_by_role("status").filter(has_text="Submitted as job 4343").wait_for(
+                timeout=5000
+            )
+            (submitted,) = _calls(page, "submit_run_plan")
+            assert submitted["args"] == {
+                "profileId": "srv-1",
+                "planId": "plan-1790000001-112233445566",
+                "options": page.evaluate("() => window.__rerunOptions"),
+                "previewHash": "00000000000000aa",
+                "confirmed": True,
+            }
+
+            # A path edited after the submission: the new plan has its own Submit button and
+            # the page no longer says it was submitted.
+            region.get_by_label(re.compile(r"Path on the cluster for option-checkpoint")).focus()
+            page.keyboard.press("End")
+            page.keyboard.insert_text("-2.zip")
+            assert region.get_by_role("button", name="Submit rerun…").count() == 0
+            plan.focus()
+            page.keyboard.press("Enter")
+            submit.wait_for(timeout=5000)
+            again = _calls(page, "plan_capsule_rerun")
+            assert len(again) == 2
+            assert again[1]["args"]["bindings"]["option-checkpoint"] == "/data/ckpt/net.zip-2.zip"
+            assert "Submitted as job 4343" not in region.inner_text()
+            assert len(_calls(page, "submit_run_plan")) == 1
+
+            # A capsule that fails its check: the error, and neither it nor the one opened
+            # before it stays on the page to be planned.
+            refusal = (
+                "The capsule does not pass its check: experiment.id is not the id of its "
+                "content. Export it again with coperceive repro export --capsule instead of "
+                "editing it."
+            )
+            page.evaluate(f"window.__importRefusal = {json.dumps(refusal)};")
+            choose.focus()
+            page.keyboard.press("Enter")
+            region.get_by_role("alert").filter(has_text=refusal).wait_for(timeout=5000)
+            assert region.get_by_role("button", name="Plan the rerun").count() == 0
+            assert region.get_by_role("button", name="Submit rerun…").count() == 0
+            assert "Capsule card-0123456789ab" not in region.inner_text()
+            assert region.get_by_label(re.compile(r"Path on the cluster for")).count() == 0
+
+            for theme in ("dark", "light"):
+                page.evaluate(f"document.documentElement.dataset.theme = {json.dumps(theme)};")
+                page.wait_for_timeout(100)
+                violations = _axe_serious_violations(page)
+                assert violations == [], f"axe serious/critical violations ({theme}): {violations}"
+        finally:
+            ctx.close()
+            browser.close()
+
+
+def test_run_history_reruns_the_same_plan_after_the_shared_dialog(desktop_server_url: str) -> None:
+    """Re-run with same plan renders the saved plan with the time limit the job had (not a
+    fixed four hours), shows it in the shared dialog with the focus on Cancel and says it
+    writes into that run's folder; it submits once, only from the dialog."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        _require_or_skip(f"Playwright unavailable: {exc}")
+        return
+
+    with sync_playwright() as p:
+        browser, ctx, page = _open_rerun_page(p, desktop_server_url)
+        try:
+            again = page.get_by_role("button", name="Re-run with same plan")
+            again.wait_for(timeout=10000)
+            again.focus()
+            page.keyboard.press("Enter")
+            dialog = page.get_by_role("alertdialog")
+            dialog.wait_for(timeout=5000)
+            assert _active(page) == "Cancel"
+            (preview,) = _calls(page, "preview_submission")
+            assert preview["args"]["options"]["walltime"] == "01:00:00"
+            text = dialog.inner_text()
+            assert page.evaluate("() => window.__sameScript").strip() in text
+            assert "writes into the run folder of job 4242" in text
+            assert "skips each scene that already has its boxes" in text
+            assert "model run stops with exit 1" in text
+            assert "the job ends failed" in text
+            assert page.get_by_role("checkbox").count() == 0
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="detached", timeout=5000)
+            assert _calls(page, "submit_run_plan") == []
+            assert _active(page) == "Re-run with same plan"
+
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            page.keyboard.press("Tab")
+            assert _active(page) == "Submit job"
+            page.keyboard.press("Enter")
+            page.get_by_role("status").filter(has_text="Resubmitted as job 4344").wait_for(
+                timeout=5000
+            )
+            (submitted,) = _calls(page, "submit_run_plan")
+            assert submitted["args"]["options"]["walltime"] == "01:00:00"
+            assert submitted["args"]["previewHash"] == "00000000000000bb"
+            assert submitted["args"]["confirmed"] is True
+
+            # A completed run already has every scene: its plan is not offered again, and the
+            # page says why and what to do instead.
+            chips = page.get_by_role("group", name="Filter runs by state")
+            chips.get_by_role("button", name=re.compile(r"^Completed")).focus()
+            page.keyboard.press("Enter")
+            page.get_by_text("Job 4241 completed, so its run already has every scene").wait_for(
+                timeout=5000
+            )
+            assert page.get_by_role("button", name="Re-run with same plan").count() == 0
+            assert "plan it again in New evaluation" in page.inner_text("body")
+            violations = _axe_serious_violations(page)
+            assert violations == [], f"axe serious/critical violations: {violations}"
+        finally:
+            ctx.close()
+            browser.close()
+
+
 SWEEP_INIT_JS = r"""
 (() => {
   const manifest = "/data/code/fake_model_plugin/model.yaml";
@@ -971,6 +1288,56 @@ def test_sweeps_per_agent_cells_open_from_the_task_table(desktop_server_url: str
                 page.wait_for_timeout(100)
                 violations = _axe_serious_violations(page)
                 assert violations == [], f"axe serious/critical violations ({theme}): {violations}"
+        finally:
+            ctx.close()
+            browser.close()
+
+
+def test_e2e_step_5h_clears_a_server_field_that_stays_empty_after_a_redraw(
+    desktop_server_url: str,
+) -> None:
+    """Step 5h of scripts/desktop/e2e_desktop.py on the real server form, with the step's own
+    JavaScript. Two things are replaced: the app's controller (here the page runs the script) and
+    the macOS keystrokes (here the browser's keyboard). A field the step has cleared must still be
+    empty after the form redraws, so that the next text typed into it stands alone."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        _require_or_skip(f"Playwright unavailable: {exc}")
+        return
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx, page = _open_desktop_page(browser, desktop_server_url, "dark")
+        checked: list[str] = []
+
+        def eval_js(script: str, *, timeout: int) -> object:
+            return page.evaluate(script)
+
+        def type_clear_redraw_type(
+            _ctrl: object, focus_and_clear: Callable[[str], None], *_waits: object
+        ) -> None:
+            for field_id in ("hpc-user", "hpc-partition", "hpc-host"):
+                field = page.locator(f"#{field_id}")
+                field.focus()
+                page.keyboard.type("old-text")
+                focus_and_clear(field_id)
+                # Another field's change redraws the whole form from the text the form holds.
+                page.locator("#hpc-name").fill(f"redraw-{field_id}")
+                assert page.locator("#hpc-name").get_attribute("value") == f"redraw-{field_id}"
+                assert field.input_value() == "", f"the redraw put old text back into #{field_id}"
+                field.focus()
+                page.keyboard.type("new-text")
+                assert field.input_value() == "new-text"
+                checked.append(field_id)
+
+        step = SimpleNamespace(
+            current_ctrl=SimpleNamespace(eval_js=eval_js),
+            adapter=SimpleNamespace(step5h_os_input_and_edit_shortcuts=type_clear_redraw_type),
+        )
+        try:
+            step_5h_hpc_input_autocap(cast(Any, step))
+            assert checked == ["hpc-user", "hpc-partition", "hpc-host"]
         finally:
             ctx.close()
             browser.close()

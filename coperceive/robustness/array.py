@@ -8,12 +8,14 @@ module holds what belongs to the array and not to the script:
 * the limits printed before anything is written or submitted (``ArrayLimits``);
 * the record ``<out>/.slurm/<run-id>.array.json`` (format ``coperceive-sweep-array`` version 1):
   the script, the task map, the task count, how many run at once, the time limit per task and,
-  after a submission by ``--submit``, the array's job id. ``sweep.json`` repeats it as
-  ``slurm_array``;
+  after a submission by ``--submit``, the array's job id. ``sweep.json`` repeats these as
+  ``slurm_array``. A sweep's record also has ``made_from``: a fingerprint of everything but
+  the fault spec that names its cells' runs, so that the scoring run can say what changed;
 * the submission itself, with a marker file that outlives a record that could not be written;
 * ``coperceive robustness status``: the scheduler's own state of every cell.
 
-Paths in the record are relative to ``--out``, so the record names no home directory.
+Paths in the record are relative to ``--out``, and ``made_from`` holds digests of the folders
+and options, so the record names no home directory.
 """
 
 from __future__ import annotations
@@ -89,7 +91,9 @@ class ArrayLimits:
 @dataclass(frozen=True)
 class ArrayRecord:
     """The record of one emitted job array; ``job_id`` is None until ``--submit`` has
-    submitted it."""
+    submitted it. ``made_from`` is what a sweep's cells were made from, by name
+    (``coperceive.robustness.sweep``); None in the record of a grid of experiments and in one
+    written before the field existed."""
 
     script: str
     task_map: str
@@ -97,8 +101,10 @@ class ArrayRecord:
     limit: int
     time_limit: str
     job_id: str | None = None
+    made_from: Mapping[str, str] | None = None
 
     def to_json(self) -> dict[str, object]:
+        """The fields ``sweep.json`` repeats as ``slurm_array``: all but ``made_from``."""
         return {
             "script": self.script,
             "task_map": self.task_map,
@@ -134,7 +140,12 @@ def submitting_path(out: Path, run_id: str) -> Path:
     return out / SLURM_DIR / f"{run_id}{ARRAY_SUFFIX}.submitting"
 
 
-def record_for(plan: SlurmPlan, run_id: str, job_id: str | None = None) -> ArrayRecord:
+def record_for(
+    plan: SlurmPlan,
+    run_id: str,
+    job_id: str | None = None,
+    made_from: Mapping[str, str] | None = None,
+) -> ArrayRecord:
     """The record of the array ``plan`` as ``write_plan`` names its files."""
     assert plan.array is not None
     stem = f"{SLURM_DIR}/{run_id}{ARRAY_SUFFIX}"
@@ -145,6 +156,7 @@ def record_for(plan: SlurmPlan, run_id: str, job_id: str | None = None) -> Array
         limit=plan.array.limit,
         time_limit=plan.time,
         job_id=job_id,
+        made_from=made_from,
     )
 
 
@@ -152,6 +164,8 @@ def write_array_record(out: Path, run_id: str, record: ArrayRecord) -> Path:
     """Write the record, moved into place whole: a write that fails leaves the earlier one."""
     path = record_path(out, run_id)
     document = {"format": RECORD_FORMAT, "format_version": RECORD_VERSION, **record.to_json()}
+    if record.made_from is not None:
+        document["made_from"] = dict(record.made_from)
     write_text_atomic(path, json.dumps(document, indent=2) + "\n")
     return path
 
@@ -176,6 +190,7 @@ def read_array_record(out: Path, run_id: str) -> ArrayRecord | None:
     node: Mapping[str, object] = cast(Mapping[str, object], raw) if isinstance(raw, dict) else {}
     script, task_map, time_limit = node.get("script"), node.get("task_map"), node.get("time_limit")
     tasks, limit, job_id = node.get("tasks"), node.get("limit"), node.get("job_id")
+    made_from = _made_from(node.get("made_from"))
     stem = f"{SLURM_DIR}/{run_id}{ARRAY_SUFFIX}"
     if (
         (node.get("format"), node.get("format_version")) != (RECORD_FORMAT, RECORD_VERSION)
@@ -190,13 +205,25 @@ def read_array_record(out: Path, run_id: str) -> ArrayRecord | None:
         or not 1 <= limit <= ARRAY_LIMIT_MAX
         or not (job_id is None or isinstance(job_id, str))
         or (isinstance(job_id, str) and not (job_id.isascii() and job_id.isdigit()))
+        or (made_from is None and "made_from" in node)
     ):
         raise damaged
     try:
         clock_seconds(time_limit)
     except SlurmError:
         raise damaged from None
-    return ArrayRecord(f"{stem}.sbatch", f"{stem}.tasks.txt", tasks, limit, time_limit, job_id)
+    return ArrayRecord(
+        f"{stem}.sbatch", f"{stem}.tasks.txt", tasks, limit, time_limit, job_id, made_from
+    )
+
+
+def _made_from(raw: object) -> dict[str, str] | None:
+    """The record's ``made_from``: names to text; None for anything else."""
+    if not isinstance(raw, dict):
+        return None
+    node = cast(Mapping[str, object], raw)  # JSON object keys are text
+    texts = {key: value for key, value in node.items() if isinstance(value, str)}
+    return texts if len(texts) == len(node) else None
 
 
 def read_tasks(out: Path, record: ArrayRecord) -> tuple[ArrayTask, ...]:
@@ -261,16 +288,22 @@ def submitted_record(out: Path, run_id: str, plan: SlurmPlan) -> ArrayRecord | N
     )
 
 
-def submit_array(out: Path, run_id: str, plan: SlurmPlan, announce: Callable[[str], None]) -> str:
+def submit_array(
+    out: Path,
+    run_id: str,
+    plan: SlurmPlan,
+    announce: Callable[[str], None],
+    made_from: Mapping[str, str] | None = None,
+) -> str:
     """``sbatch`` the written array once and put its job id in the record; returns the id.
 
     A marker file is written first and removed once the record holds the id. If the record
     cannot be completed after ``sbatch`` has answered, the marker stays and every later
     command for this run id stops at it (``check_no_open_submission``), so a queued array is
     neither forgotten nor submitted a second time. ``announce`` gets the id before the
-    record is touched.
+    record is touched. ``made_from`` is kept in the record as it was written.
     """
-    record = record_for(plan, run_id)
+    record = record_for(plan, run_id, made_from=made_from)
     marker = submitting_path(out, run_id)
     try:
         write_text_atomic(marker, MARKER_TEXT)

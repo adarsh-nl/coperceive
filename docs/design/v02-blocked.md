@@ -3,7 +3,8 @@
 Each entry is a failure whose cause lies outside the pull request it showed up on, recorded as
 the v0.2 mission brief asks: what fails, where it was seen, the evidence that the change did not
 cause it, and what would unblock it. Nothing here is fixed by this note. An entry is removed by the
-change that fixes its cause.
+change that fixes its cause or, where only CI can show that the fix works, once CI has shown it
+(entry 3).
 
 ## 1. Desktop end-to-end test: frame gap over 300 ms during playback
 
@@ -85,3 +86,38 @@ targets the 15 s foreground-window timeouts. Whether it removes them, and whethe
 screenshot timeout recurs, is not yet known. If either recurs: a maintainer's decision on the
 collectors' time limits on hosted Windows runners, or a measure of how long each collector takes
 there.
+
+## 3. Desktop end-to-end test on macOS: a cleared field gets its old text back
+
+**What fails.** The real-app end-to-end test on macOS, step 5h, clears the user name field of the
+server form, types `original-text` and finds the old text in front of it:
+
+```text
+AssertionError: Step 5h Cmd+A initial setup (#hpc-user): holds 'cluster-useroriginal-text',
+expected 'original-text' after 5.0s
+```
+
+**Where it was seen.** In the `desktop-macos` job (step "Run Real-App macOS UI E2E Test"):
+
+| Run | Commit |
+|---|---|
+| 51870865149 | `2b3dbc5` on `release/v0.2.0` |
+| 51244331763 | `526c617`, a branch of the v0.1.4 work (#332), not part of v0.2 |
+| 52019410678 | #388, head `5baa78e` of the B1c part |
+
+**Why the cause is outside those changes.** The same assertion fails on `release/v0.2.0` itself and
+on a commit with none of the v0.2 parts.
+
+**Cause (shown in Chromium).** `focus_and_clear` in `scripts/desktop/e2e_desktop.py` wrote
+`el.value = ''` and sent an `input` event. React puts its own setter on the field, so it had already
+noted the empty text and took the event for no change. The form kept the old text, and its next
+redraw put that back. That fits a failure that comes now and then: it needs a redraw between the
+clearing and the first key. The browser test in `tests/test_desktop_a11y.py` runs the step's own
+JavaScript on the real form; it failed this way with the old write and passes with the new one.
+Which redraw came on the macOS runners is not known; the answer to the app's update check at start
+is one that can.
+
+**What unblocks it.** The change that adds this entry: the step now clears the field through the
+browser's own setter, which React takes for typing, and checks that the form itself holds the empty
+text. The entry stays until the `desktop-macos` job has passed step 5h with it, because the browser
+test runs in Chromium and not in the macOS web view.

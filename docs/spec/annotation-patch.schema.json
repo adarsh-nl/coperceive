@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://coperceive.dev/spec/annotation-patch.schema.json",
   "title": "coperceive annotation patch",
-  "description": "Version 1 of an annotation patch: edits to the boxes of one prepared scene, kept beside the scenes. The log is append-only; an entry is one edit, an undo or a redo. Lengths are metres, times are integer microseconds, a rotation is a unit quaternion [qw, qx, qy, qz]. The reader also refuses what this schema cannot say: a whole number written with a fraction or an exponent, a number that is not finite, a quaternion whose norm is more than 1e-6 from 1, a scene id that is not one folder name, any string that holds an absolute path, a URL, an account, a host name or a numeric network address, an id used twice in the log, and an undo or a redo with nothing to act on. When a patch is applied, its scene fingerprint must match (scene.annotations_sha256: the sha256 of the scene's row digests, sorted and joined by a newline) and every box key must name exactly one box.",
+  "description": "Version 1 of an annotation patch: edits to the boxes of one prepared scene, kept beside the scenes. The log is append-only; an entry is one edit, an undo or a redo. Lengths are metres, times are integer microseconds, a rotation is a unit quaternion [qw, qx, qy, qz]. The reader also refuses what this schema cannot say: a whole number written with a fraction or an exponent, a number that is not finite, a quaternion whose norm is more than 1e-6 from 1, a scene id that is not one folder name, any string that holds an absolute path, a URL, an account, a host name or a numeric network address, an id used twice in the log, a group that is neither the edit's own id nor the group of the edit directly before it, and an undo or a redo with nothing to act on. When a patch is applied, its scene fingerprint must match (scene.annotations_sha256: the sha256 of the scene's row digests, sorted and joined by a newline) and every box key must name exactly one box.",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "format_version", "patch_id", "scene", "log"],
@@ -34,6 +34,10 @@
     "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},
     "text": {"type": "string", "minLength": 1, "maxLength": 200},
     "note": {"type": "string", "minLength": 1, "maxLength": 500},
+    "group": {
+      "description": "Optional. Edits that follow each other in the log with the same group are one step: undo and redo act on all of them. The value is the id of the first edit of the step, which carries it too.",
+      "$ref": "#/$defs/name"
+    },
     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "time_us": {"type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
     "frame": {"enum": ["body", "world"]},
@@ -55,7 +59,7 @@
       "properties": {
         "id": {"$ref": "#/$defs/name"}, "entry": {"const": "edit"}, "op": {"const": "set_center"},
         "agent_id": {"$ref": "#/$defs/text"}, "time_us": {"$ref": "#/$defs/time_us"}, "box": {"$ref": "#/$defs/box"},
-        "frame": {"$ref": "#/$defs/frame"}, "center": {"$ref": "#/$defs/center"}, "note": {"$ref": "#/$defs/note"}
+        "frame": {"$ref": "#/$defs/frame"}, "center": {"$ref": "#/$defs/center"}, "note": {"$ref": "#/$defs/note"}, "group": {"$ref": "#/$defs/group"}
       }
     },
     "set_rotation": {
@@ -64,7 +68,7 @@
       "properties": {
         "id": {"$ref": "#/$defs/name"}, "entry": {"const": "edit"}, "op": {"const": "set_rotation"},
         "agent_id": {"$ref": "#/$defs/text"}, "time_us": {"$ref": "#/$defs/time_us"}, "box": {"$ref": "#/$defs/box"},
-        "frame": {"$ref": "#/$defs/frame"}, "rotation": {"$ref": "#/$defs/rotation"}, "note": {"$ref": "#/$defs/note"}
+        "frame": {"$ref": "#/$defs/frame"}, "rotation": {"$ref": "#/$defs/rotation"}, "note": {"$ref": "#/$defs/note"}, "group": {"$ref": "#/$defs/group"}
       }
     },
     "set_size": {
@@ -73,7 +77,7 @@
       "properties": {
         "id": {"$ref": "#/$defs/name"}, "entry": {"const": "edit"}, "op": {"const": "set_size"},
         "agent_id": {"$ref": "#/$defs/text"}, "time_us": {"$ref": "#/$defs/time_us"}, "box": {"$ref": "#/$defs/box"},
-        "size_lwh": {"$ref": "#/$defs/size_lwh"}, "note": {"$ref": "#/$defs/note"}
+        "size_lwh": {"$ref": "#/$defs/size_lwh"}, "note": {"$ref": "#/$defs/note"}, "group": {"$ref": "#/$defs/group"}
       }
     },
     "set_class": {
@@ -82,7 +86,7 @@
       "properties": {
         "id": {"$ref": "#/$defs/name"}, "entry": {"const": "edit"}, "op": {"const": "set_class"},
         "agent_id": {"$ref": "#/$defs/text"}, "time_us": {"$ref": "#/$defs/time_us"}, "box": {"$ref": "#/$defs/box"},
-        "category": {"$ref": "#/$defs/text"}, "note": {"$ref": "#/$defs/note"}
+        "category": {"$ref": "#/$defs/text"}, "note": {"$ref": "#/$defs/note"}, "group": {"$ref": "#/$defs/group"}
       }
     },
     "add": {
@@ -94,20 +98,20 @@
         "agent_id": {"$ref": "#/$defs/text"}, "time_us": {"$ref": "#/$defs/time_us"}, "frame": {"$ref": "#/$defs/frame"},
         "track_id": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]}, "category": {"$ref": "#/$defs/text"},
         "center": {"$ref": "#/$defs/center"}, "rotation": {"$ref": "#/$defs/rotation"},
-        "size_lwh": {"$ref": "#/$defs/size_lwh"}, "note": {"$ref": "#/$defs/note"}
+        "size_lwh": {"$ref": "#/$defs/size_lwh"}, "note": {"$ref": "#/$defs/note"}, "group": {"$ref": "#/$defs/group"}
       }
     },
     "delete_or_keyframe": {
       "type": "object", "additionalProperties": false,
       "required": ["id", "entry", "op", "agent_id", "time_us", "box"],
       "properties": {
-        "id": {"$ref": "#/$defs/name"}, "entry": {"const": "edit"}, "op": {"enum": ["delete", "keyframe"]},
+        "id": {"$ref": "#/$defs/name"}, "entry": {"const": "edit"}, "op": {"enum": ["delete", "keyframe", "clear_keyframe"]},
         "agent_id": {"$ref": "#/$defs/text"}, "time_us": {"$ref": "#/$defs/time_us"}, "box": {"$ref": "#/$defs/box"},
-        "note": {"$ref": "#/$defs/note"}
+        "note": {"$ref": "#/$defs/note"}, "group": {"$ref": "#/$defs/group"}
       }
     },
     "undo_or_redo": {
-      "description": "undo takes the most recent edit in effect out of effect; redo puts the most recently undone edit back. A new edit ends the chance to redo.",
+      "description": "undo takes the most recent edit in effect, or step of edits with one group, out of effect; redo puts the most recently undone one back. A new edit ends the chance to redo.",
       "type": "object", "additionalProperties": false,
       "required": ["id", "entry"],
       "properties": {

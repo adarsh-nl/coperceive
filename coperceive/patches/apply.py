@@ -9,7 +9,8 @@ guessed. The same scene and the same patch always give the same result.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 
 from coperceive.diagnostics import shared_objects
 from coperceive.model import Agent, Annotation, BoxFrame, Scene
@@ -28,11 +29,13 @@ from coperceive.se3 import SE3
 
 @dataclass(frozen=True, order=True)
 class Keyframe:
-    """A box marked as a keyframe by an edit in effect, and still present."""
+    """A box marked as a keyframe by an edit in effect, and still present. ``key`` names it
+    in a later edit, also where another box of the sample has the same track id."""
 
     agent_id: str
     track_id: str
     time_us: int
+    key: BoxKey = field(default=BoxKey(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -112,11 +115,11 @@ def apply_patch_with_keys(scene: Scene, patch: Patch) -> tuple[PatchedScene, tup
             raise PatchError(f"edit {edit.id} ({edit.op}) cannot be applied: {reason}") from None
         if added is not None:
             boxes.append(added)
-    kept = tuple(item.box for item in boxes if item.alive)
+    alive = [item for item in boxes if item.alive]
+    kept = tuple(item.box for item in alive)
     keys = tuple(
         BoxKey(added_by=item.added_by) if item.row is None else BoxKey(row=item.row)
-        for item in boxes
-        if item.alive
+        for item in alive
     )
     objects = shared_objects(kept)
     if set(objects) == set(scene.objects):
@@ -125,9 +128,9 @@ def apply_patch_with_keys(scene: Scene, patch: Patch) -> tuple[PatchedScene, tup
         scene=replace(scene, annotations=kept, objects=objects),
         keyframes=tuple(
             sorted(
-                Keyframe(item.box.agent_id, item.box.track_id, item.box.time_us)
-                for item in boxes
-                if item.alive and item.keyframe and item.box.track_id is not None
+                Keyframe(item.box.agent_id, item.box.track_id, item.box.time_us, key)
+                for item, key in zip(alive, keys, strict=True)
+                if item.keyframe and item.box.track_id is not None
             )
         ),
         added=sum(1 for item in boxes if item.alive and item.row is None),
@@ -141,18 +144,44 @@ def apply_patch_with_keys(scene: Scene, patch: Patch) -> tuple[PatchedScene, tup
     return patched, keys
 
 
+def find_box(
+    scene: Scene, keys: Sequence[BoxKey], agent_id: str, time_us: int, key: BoxKey
+) -> Annotation:
+    """The one box of ``agent_id`` at ``time_us`` in a patched scene that ``key`` names, by
+    the rules an edit follows; ``keys`` are :func:`apply_patch_with_keys`'. Raises
+    :class:`PatchError` with an edit's own reason when no box, or more than one, fits."""
+    sample = [
+        _Box(box, name.row, name.added_by)
+        for box, name in zip(scene.annotations, keys, strict=True)
+        if box.agent_id == agent_id and box.time_us == time_us
+    ]
+    try:
+        return _find(key, sample, _where(agent_id, time_us)).box
+    except _Refused as reason:
+        raise PatchError(str(reason)) from None
+
+
+def _where(agent_id: str, time_us: int) -> str:
+    return f"agent {agent_id} at {time_us} us"
+
+
+def id_taken(agent_id: str, time_us: int, track_id: str) -> str:
+    """The reason given where an added box would repeat a live box's track id."""
+    return (
+        f"{_where(agent_id, time_us)} already has a box with track id {track_id!r}, and a "
+        "second one would make that id name two boxes. Change the existing box, or add the "
+        "new one with another track id or with none."
+    )
+
+
 def _apply(edit: Edit, agent: Agent, sample: list[_Box]) -> _Box | None:
     """Apply one edit to the boxes of its agent and time. Returns the box an ``add`` made."""
-    where = f"agent {edit.agent_id} at {edit.time_us} us"
+    where = _where(edit.agent_id, edit.time_us)
     if edit.op == "add":
         if edit.track_id is not None and any(
             item.alive and item.box.track_id == edit.track_id for item in sample
         ):
-            raise _Refused(
-                f"{where} already has a box with track id {edit.track_id!r}, and a second one "
-                "would make that id name two boxes. Change the existing box, or add the new "
-                "one with another track id or with none."
-            )
+            raise _Refused(id_taken(edit.agent_id, edit.time_us, edit.track_id))
         if edit.center is None or edit.size_lwh is None or edit.rotation is None:
             raise _Refused("an added box needs a centre, a rotation and a size.")
         if edit.category is None or edit.frame is None:
@@ -179,7 +208,9 @@ def _apply(edit: Edit, agent: Agent, sample: list[_Box]) -> _Box | None:
         )
         sample.append(added)
         return added
-    item = _find(edit, sample, where)
+    if edit.box is None:
+        raise _Refused("the edit names no box.")
+    item = _find(edit.box, sample, where)
     box = item.box
     if edit.op == "delete":
         item.alive = False
@@ -190,6 +221,13 @@ def _apply(edit: Edit, agent: Agent, sample: list[_Box]) -> _Box | None:
                 "track. Mark a box that has a track id."
             )
         item.keyframe = True
+    elif edit.op == "clear_keyframe":
+        if not item.keyframe:
+            raise _Refused(
+                "the box is not marked as a keyframe at this point of the log, so there is no "
+                "mark to remove. Leave this edit out, or name the box that is marked."
+            )
+        item.keyframe = False
     elif edit.op == "set_size" and edit.size_lwh is not None:
         item.box = replace(box, size_lwh=edit.size_lwh)
     elif edit.op == "set_class" and edit.category is not None:
@@ -206,11 +244,8 @@ def _apply(edit: Edit, agent: Agent, sample: list[_Box]) -> _Box | None:
     return None
 
 
-def _find(edit: Edit, sample: list[_Box], where: str) -> _Box:
-    """The one live box the edit's key names. Zero or several matches are refused."""
-    key = edit.box
-    if key is None:
-        raise _Refused("the edit names no box.")
+def _find(key: BoxKey, sample: list[_Box], where: str) -> _Box:
+    """The one live box the key names. Zero or several matches are refused."""
     alive = [item for item in sample if item.alive]
     if key.added_by is not None:
         hits = [item for item in alive if item.added_by == key.added_by]
