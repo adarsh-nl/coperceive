@@ -20,6 +20,8 @@ from coperceive.patches.apply import PatchedScene, apply_patch_with_keys
 from coperceive.patches.files import list_patches
 from coperceive.patches.format import BoxKey, Patch, annotations_fingerprint, next_targets
 from coperceive.patches.plan import Plan
+from coperceive.patches.suggest import Ask, Suggestions
+from coperceive.validate import yaw_deg
 from coperceive.viewdata import frame_document
 
 # Unknown keys are refused, and numbers and text are taken only as sent (never text or true
@@ -122,6 +124,96 @@ class PatchFillRequest(BaseModel):
     start_us: StrictInt
     end_us: StrictInt
     note: StrictStr | None = None
+
+
+class PatchAcceptedRow(BaseModel):
+    """A suggestion to add: its ``row``, and the track id the person gives it, if any."""
+
+    model_config = _CLOSED
+    row: StrictInt
+    track_id: StrictStr | None = None
+
+
+class PatchAcceptRequest(BaseModel):
+    """Add the suggestions of ``accept``, all in one undo step, with ``expected_entries`` as
+    for an edit. The other fields are those the suggestions were asked for with, and
+    ``boxes_sha256`` is the one they came with. ``note`` goes on the first new edit."""
+
+    model_config = _CLOSED
+    expected_entries: StrictInt
+    run_id: StrictStr
+    agent_id: StrictStr
+    source: StrictStr
+    time_us: StrictInt
+    for_agent: StrictStr | None = None
+    min_score: Number | None = None
+    category: StrictStr | None = None
+    overlap: Number | None = None
+    boxes_sha256: StrictStr
+    accept: list[PatchAcceptedRow]
+    note: StrictStr | None = None
+
+    def ask(self) -> Ask:
+        return Ask(
+            run_id=self.run_id,
+            agent_id=self.agent_id,
+            source=self.source,
+            time_us=self.time_us,
+            for_agent=self.for_agent,
+            min_score=self.min_score,
+            category=self.category,
+            overlap=self.overlap,
+        )
+
+
+class PatchSuggestion(BaseModel):
+    """One box the run predicted. ``row`` counts the rows of the run's file for the scene.
+    ``center`` (metres) and ``yaw_deg`` are in the world frame, null where the box has no
+    place there. ``reason`` is null for a box that can be added, and says why not everywhere
+    else. ``overlap_iou`` is its largest BEV IoU with a box the agent has here (``near``).
+    ``scene_class`` is false for a class that no box of the prepared scene has. From the
+    overlap limit on, ``other_agent`` says which label another agent has at this place, and
+    ``overlaps_row`` is the row of an offered box with a higher score at this place, with
+    ``overlaps_row_iou``."""
+
+    row: int
+    category: str
+    scene_class: bool
+    score: float
+    center: list[float] | None
+    size_lwh: list[float] | None
+    yaw_deg: float | None
+    overlap_iou: float | None
+    near: str | None
+    other_agent: str | None
+    overlaps_row: int | None
+    overlaps_row_iou: float | None
+    reason: str | None
+
+
+class PatchSuggestions(BaseModel):
+    """What the run predicted for the output ``agent_id`` and ``source`` at ``time_us``, as
+    boxes for ``for_agent``, for the patch as it is with ``entries`` log entries. Nothing is
+    written. ``suggestions`` holds every box, the highest score first. ``overlap`` is the
+    BEV IoU from which an existing box counts as the same, ``scene_classes`` the classes of
+    the scene's own boxes, and ``notes`` what no check can tell."""
+
+    scene_id: str
+    patch_id: str
+    entries: int
+    run_id: str
+    model: str | None
+    agent_id: str
+    source: str
+    for_agent: str
+    time_us: int
+    min_score: float | None
+    category: str | None
+    overlap: float
+    boxes_sha256: str
+    scene_classes: list[str]
+    notes: list[str]
+    suggestions: list[PatchSuggestion]
 
 
 class PatchPlanPlace(BaseModel):
@@ -230,6 +322,46 @@ def plan_view(scene_id: str, patch: Patch, plan: Plan) -> dict[str, object]:
         "places": [
             {"agent_id": place.agent_id, "time_us": place.time_us, "reason": place.reason}
             for place in plan.places
+        ],
+    }
+
+
+def suggestions_view(scene_id: str, patch: Patch, found: Suggestions) -> dict[str, object]:
+    """The :class:`PatchSuggestions` body of the suggestions made for ``patch`` as read."""
+    ask = found.ask
+    return {
+        "scene_id": scene_id,
+        "patch_id": patch.patch_id,
+        "entries": len(patch.history),
+        "run_id": ask.run_id,
+        "model": found.model,
+        "agent_id": ask.agent_id,
+        "source": ask.source,
+        "for_agent": found.for_agent,
+        "time_us": ask.time_us,
+        "min_score": ask.min_score,
+        "category": ask.category,
+        "overlap": found.overlap,
+        "boxes_sha256": found.boxes_sha256,
+        "scene_classes": list(found.classes),
+        "notes": list(found.notes),
+        "suggestions": [
+            {
+                "row": place.row,
+                "category": place.category,
+                "scene_class": place.category in found.classes,
+                "score": place.score,
+                "center": None if place.world is None else list(place.world.center),
+                "size_lwh": None if place.world is None else list(place.world.size_lwh),
+                "yaw_deg": None if place.world is None else yaw_deg(place.world.box_from_rpy),
+                "overlap_iou": place.iou,
+                "near": place.near,
+                "other_agent": place.elsewhere,
+                "overlaps_row": None if place.twin is None else place.twin[0],
+                "overlaps_row_iou": None if place.twin is None else place.twin[1],
+                "reason": place.reason,
+            }
+            for place in found.places
         ],
     }
 

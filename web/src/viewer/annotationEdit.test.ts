@@ -435,6 +435,30 @@ test("the edits of one step share a history line, and its undo names all of them
   assert.equal(historyLines(mixed)[0]?.text, "Edits e1 to e2, one step: 2 changes");
 });
 
+test("a box accepted from a run names the run in its line, and a step names it once", () => {
+  const add = (id: string, category: string, run_id: string, group?: string) => ({
+    entry: {
+      id,
+      entry: "edit",
+      op: "add",
+      agent_id: "cav-a",
+      time_us: 0,
+      category,
+      track_id: null,
+      prediction: { run_id, model: null, agent_id: "cav-a", source: "fused", boxes_sha256: "a".repeat(64), row: 1, score: 0.83456 },
+      ...(group ? { group } : {}),
+    },
+    state: "applied" as const,
+    target: null,
+  });
+  const text = (history: PatchHistory["history"]) => historyLines({ ...HISTORY, history }).map((line) => line.text);
+  assert.deepEqual(text([add("e1", "car", "det-v1")]), ["Edit e1: added a box of class car from run det-v1 (score 0.8346)"]);
+  const mixed = [add("e1", "car", "det-v1", "e1"), add("e2", "van", "det-v1", "e1")];
+  assert.deepEqual(text(mixed), ["Edits e1 to e2, one step: added 2 boxes from run det-v1"]);
+  const alike = [add("e1", "car", "det-v1", "e1"), add("e2", "car", "det-v2", "e1")];
+  assert.deepEqual(text(alike), ["Edits e1 to e2, one step: added 2 boxes of class car"]);
+});
+
 test("a 409 keeps the server's reason and says what the viewer did", () => {
   const reason = "patch review-1 changed after it was read. Nothing was written.";
   const text = conflictText(reason);

@@ -1422,7 +1422,8 @@ options:
   --scenes SCENES  Directory of scene directories. The scene is the directory named by its scene
                    id. The patch is applied in memory and nothing is written.
   --history  Also print every log entry: each edit as applied or undone, with the first edit
-                   of its step when several edits are undone together, and each undo and redo.
+                   of its step when several edits are undone together and the run, row and score
+                   of a box that was accepted from a run's predictions, and each undo and redo.
 ```
 
 ## `coperceive remote`

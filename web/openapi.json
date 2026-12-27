@@ -1412,6 +1412,212 @@
         }
       }
     },
+    "/api/scenes/{scene_id}/patches/{patch_id}/suggestions": {
+      "get": {
+        "summary": "Plan Run Suggestions",
+        "description": "The boxes a run predicted for one output (``agent_id`` and ``source``) at a sample,\nas boxes that could be added for ``for_agent`` (the output's own agent when left out),\neach with the reason when it is not offered. Without ``min_score`` every score is\nkept; ``overlap`` is the BEV IoU from which an existing box counts as the same (the\nevaluation's display threshold when left out). Nothing is written.",
+        "operationId": "plan_run_suggestions_api_scenes__scene_id__patches__patch_id__suggestions_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Source"
+            }
+          },
+          {
+            "name": "time_us",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Time Us"
+            }
+          },
+          {
+            "name": "for_agent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "For Agent"
+            }
+          },
+          {
+            "name": "min_score",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Min Score"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          },
+          {
+            "name": "overlap",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Overlap"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchSuggestions"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Append Run Suggestions",
+        "description": "Add the accepted suggestions as ``add`` edits that name the run, as one undo step:\nall of them or none.",
+        "operationId": "append_run_suggestions_api_scenes__scene_id__patches__patch_id__suggestions_post",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchAcceptRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchHistory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/scenes/{scene_id}/patches/{patch_id}/frame": {
       "get": {
         "summary": "Scene Patch Frame",
@@ -6883,6 +7089,141 @@
         ],
         "title": "PaperFrameIn"
       },
+      "PatchAcceptRequest": {
+        "properties": {
+          "expected_entries": {
+            "type": "integer",
+            "title": "Expected Entries"
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "for_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "For Agent"
+          },
+          "min_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Score"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "overlap": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlap"
+          },
+          "boxes_sha256": {
+            "type": "string",
+            "title": "Boxes Sha256"
+          },
+          "accept": {
+            "items": {
+              "$ref": "#/components/schemas/PatchAcceptedRow"
+            },
+            "type": "array",
+            "title": "Accept"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_entries",
+          "run_id",
+          "agent_id",
+          "source",
+          "time_us",
+          "boxes_sha256",
+          "accept"
+        ],
+        "title": "PatchAcceptRequest",
+        "description": "Add the suggestions of ``accept``, all in one undo step, with ``expected_entries`` as\nfor an edit. The other fields are those the suggestions were asked for with, and\n``boxes_sha256`` is the one they came with. ``note`` goes on the first new edit."
+      },
+      "PatchAcceptedRow": {
+        "properties": {
+          "row": {
+            "type": "integer",
+            "title": "Row"
+          },
+          "track_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "row"
+        ],
+        "title": "PatchAcceptedRow",
+        "description": "A suggestion to add: its ``row``, and the track id the person gives it, if any."
+      },
       "PatchBoxKeyIn": {
         "properties": {
           "track_id": {
@@ -7535,6 +7876,268 @@
         ],
         "title": "PatchStepRequest",
         "description": "An undo or a redo, with ``expected_entries`` as for an edit."
+      },
+      "PatchSuggestion": {
+        "properties": {
+          "row": {
+            "type": "integer",
+            "title": "Row"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "scene_class": {
+            "type": "boolean",
+            "title": "Scene Class"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "center": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Center"
+          },
+          "size_lwh": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Lwh"
+          },
+          "yaw_deg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yaw Deg"
+          },
+          "overlap_iou": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlap Iou"
+          },
+          "near": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Near"
+          },
+          "other_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Other Agent"
+          },
+          "overlaps_row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlaps Row"
+          },
+          "overlaps_row_iou": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlaps Row Iou"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "row",
+          "category",
+          "scene_class",
+          "score",
+          "center",
+          "size_lwh",
+          "yaw_deg",
+          "overlap_iou",
+          "near",
+          "other_agent",
+          "overlaps_row",
+          "overlaps_row_iou",
+          "reason"
+        ],
+        "title": "PatchSuggestion",
+        "description": "One box the run predicted. ``row`` counts the rows of the run's file for the scene.\n``center`` (metres) and ``yaw_deg`` are in the world frame, null where the box has no\nplace there. ``reason`` is null for a box that can be added, and says why not everywhere\nelse. ``overlap_iou`` is its largest BEV IoU with a box the agent has here (``near``).\n``scene_class`` is false for a class that no box of the prepared scene has. From the\noverlap limit on, ``other_agent`` says which label another agent has at this place, and\n``overlaps_row`` is the row of an offered box with a higher score at this place, with\n``overlaps_row_iou``."
+      },
+      "PatchSuggestions": {
+        "properties": {
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "patch_id": {
+            "type": "string",
+            "title": "Patch Id"
+          },
+          "entries": {
+            "type": "integer",
+            "title": "Entries"
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "for_agent": {
+            "type": "string",
+            "title": "For Agent"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "min_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Score"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "overlap": {
+            "type": "number",
+            "title": "Overlap"
+          },
+          "boxes_sha256": {
+            "type": "string",
+            "title": "Boxes Sha256"
+          },
+          "scene_classes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Scene Classes"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/PatchSuggestion"
+            },
+            "type": "array",
+            "title": "Suggestions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene_id",
+          "patch_id",
+          "entries",
+          "run_id",
+          "model",
+          "agent_id",
+          "source",
+          "for_agent",
+          "time_us",
+          "min_score",
+          "category",
+          "overlap",
+          "boxes_sha256",
+          "scene_classes",
+          "notes",
+          "suggestions"
+        ],
+        "title": "PatchSuggestions",
+        "description": "What the run predicted for the output ``agent_id`` and ``source`` at ``time_us``, as\nboxes for ``for_agent``, for the patch as it is with ``entries`` log entries. Nothing is\nwritten. ``suggestions`` holds every box, the highest score first. ``overlap`` is the\nBEV IoU from which an existing box counts as the same, ``scene_classes`` the classes of\nthe scene's own boxes, and ``notes`` what no check can tell."
       },
       "PayloadAgent": {
         "properties": {

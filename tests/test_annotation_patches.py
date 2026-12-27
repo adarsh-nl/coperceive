@@ -226,6 +226,15 @@ def _every_entry() -> list[dict[str, Any]]:
             center=[1.0, 2.0, -24.0],
             rotation=[1.0, 0.0, 0.0, 0.0],
             size_lwh=[0.3, 0.3, 0.7],
+            prediction={
+                "run_id": "det-v1",
+                "model": None,
+                "agent_id": "vehicle",
+                "source": "fused",
+                "boxes_sha256": "0" * 64,
+                "row": 12,
+                "score": 0.83,
+            },
         ),
         _edit("e6", "keyframe", "vehicle", 200_000, box=key),
         _edit("e7", "delete", "uav", 100_000, box={"added_by": "e5"}),
@@ -299,6 +308,16 @@ MALFORMED: dict[str, Callable[[dict[str, Any]], None]] = {
     "an entry without an id": _drop("log", 5, "id"),
     "an undo with a group": _set(("log", 7, "group"), "e8"),
     "a group that is not an id": _set(("log", 9, "group"), "e 10"),
+    "a prediction on a delete": _set(("log", 6, "prediction"), {}),
+    "a prediction that is a text": _set(("log", 4, "prediction"), "det-v1"),
+    "a prediction without its row": _drop("log", 4, "prediction", "row"),
+    "a prediction with a path": _set(("log", 4, "prediction", "path"), "runs/det-v1"),
+    "a prediction without a run id": _set(("log", 4, "prediction", "run_id"), ""),
+    "a prediction with a short digest": _set(("log", 4, "prediction", "boxes_sha256"), "0" * 63),
+    "a prediction of a negative row": _set(("log", 4, "prediction", "row"), -1),
+    "a prediction of the row true": _set(("log", 4, "prediction", "row"), True),
+    "a prediction with a score as text": _set(("log", 4, "prediction", "score"), "0.83"),
+    "a prediction with a model number": _set(("log", 4, "prediction", "model"), 3),
 }
 
 
@@ -337,6 +356,23 @@ READER_ONLY: dict[str, tuple[Callable[[dict[str, Any]], None], str]] = {
     "a centre that is not finite": (_set(("log", 0, "center"), [math.nan, 0.0, 0.0]), "finite"),
     "an id used twice": (_set(("log", 1, "id"), "e1"), "already the id"),
     "a redo with nothing undone": (_set(("log",), [_redo("r1")]), "no undone edit"),
+    "a run id that is a path": (
+        _set(("log", 4, "prediction", "run_id"), "/data/runs/det-v1"),
+        "run_id looks like an absolute path",
+    ),
+    "a model that is a link": (
+        _set(("log", 4, "prediction", "model"), "https://example.org/weights"),
+        "model looks like a URL",
+    ),
+    "a source that is a host": (
+        _set(("log", 4, "prediction", "source"), "node1.example.org"),
+        "source looks like a host name",
+    ),
+    "a row as a float": (_set(("log", 4, "prediction", "row"), 12.0), "row must be a whole number"),
+    "a score that is not finite": (
+        _set(("log", 4, "prediction", "score"), math.inf),
+        "score must be a finite number",
+    ),
 }
 
 

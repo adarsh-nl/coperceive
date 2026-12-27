@@ -9,6 +9,8 @@ Every path under the predictions root goes through :func:`confine`, and a
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import math
 import unicodedata
@@ -242,7 +244,8 @@ def _rotation(value: object) -> None:
         raise PredictionError("box_from_rpy must be an SE3")
     if value.tx != 0.0 or value.ty != 0.0 or value.tz != 0.0:
         raise PredictionError("box_from_rpy must be a pure rotation")
-    norm = math.sqrt(value.qw**2 + value.qx**2 + value.qy**2 + value.qz**2)
+    # hypot and not a sum of squares: a finite 1e200 has a square that is no float.
+    norm = math.hypot(value.qw, value.qx, value.qy, value.qz)
     if abs(norm - 1.0) > QUATERNION_TOLERANCE:
         raise PredictionError(
             f"box_from_rpy must be a unit quaternion within {QUATERNION_TOLERANCE}"
@@ -300,14 +303,35 @@ def read_run_meta(root: Path, run_id: str) -> RunMeta:
     return RunMeta.from_json(loaded, directory_name=run_id)
 
 
-def read_boxes(root: Path, run_id: str, scene_id: str) -> tuple[PredictionBox, ...]:
-    """The rows of ``<root>/<run_id>/<scene_id>/boxes.parquet`` in file order."""
+def _boxes_path(root: Path, run_id: str, scene_id: str) -> Path:
     check_scene_id(scene_id)
     path = _run_path(root, run_id, f"{scene_id}/{BOXES_FILE}")
     if not path.is_file():
         raise PredictionError(f"run {run_id!r} has no {BOXES_FILE} for scene {scene_id!r}")
-    rows = _parquet_rows(path)
+    return path
+
+
+def _scene_boxes(rows: list[dict[str, object]], scene_id: str) -> tuple[PredictionBox, ...]:
     return tuple(_box_from_row({**row, "scene_id": scene_id}, i) for i, row in enumerate(rows))
+
+
+def read_boxes(root: Path, run_id: str, scene_id: str) -> tuple[PredictionBox, ...]:
+    """The rows of ``<root>/<run_id>/<scene_id>/boxes.parquet`` in file order."""
+    return _scene_boxes(_parquet_rows(_boxes_path(root, run_id, scene_id)), scene_id)
+
+
+def read_boxes_with_digest(
+    root: Path, run_id: str, scene_id: str
+) -> tuple[tuple[PredictionBox, ...], str]:
+    """The rows as :func:`read_boxes` gives them, and the sha256 of the bytes they were read
+    from: the file is read once, so the digest is always the one of these rows."""
+    path = _boxes_path(root, run_id, scene_id)
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        raise PredictionError(f"{path}: {error}") from error
+    rows = _table_rows(io.BytesIO(data), path)
+    return _scene_boxes(rows, scene_id), hashlib.sha256(data).hexdigest()
 
 
 def write_run(
@@ -437,8 +461,12 @@ def _jsonl_rows(path: Path) -> list[dict[str, object]]:
 
 
 def _parquet_rows(path: Path) -> list[dict[str, object]]:
+    return _table_rows(path, path)
+
+
+def _table_rows(where: Path | io.BytesIO, path: Path) -> list[dict[str, object]]:
     try:
-        table = pq.read_table(path)
+        table = pq.read_table(where)
     except Exception as error:  # pyarrow error types are not in the stubs
         raise PredictionError(f"{path}: {error}") from error
     present = set(table.schema.names)
