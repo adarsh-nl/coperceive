@@ -316,6 +316,51 @@ Other options: `score_threshold` (float, negative means the checkpoint config's 
 `ego_agent` (agent id to attribute the fused rows to; empty uses the first vehicle, see
 [How the input is built](#how-the-input-is-built)), and the weights/archive options below.
 
+### Config overrides
+
+`--option config_overrides=<JSON>` changes values of the checkpoint's own `config.yaml` for one
+run: a JSON list of `{"path": [key, ...], "value": value}` in one canonical form (sorted keys,
+no spaces, sorted by path). Write the overrides in an experiment file's `config.overrides`
+([Run an experiment on a cluster](../guides/experiments.md#config-overrides)) and coperceive
+writes the option for you. The plugin checks them against the config as the archive holds it:
+
+- each key of the path must exist and the last must hold a value, not a section;
+- the value must be of the config value's kind (a whole number stays whole, a decimal takes
+  any number, a boolean a boolean, text text, a flat list a list of the same length); a
+  `null`, a numpy array (a value the parser computes) or a list of lists cannot be overridden;
+- every `core_method` (the model, dataset, pre- and post-processor, loss and optimiser
+  classes) and `yaml_parser` name code and are refused; `root_dir` and `validate_dir` are
+  set by the plugin itself and `wild_setting` is only recorded, never applied, so they are
+  refused too;
+- `postprocess.target_args.score_threshold` and the option `score_threshold` set the same
+  value: give one of the two;
+- an override changes only the place its path names, so a value the file shares with other
+  places through a YAML anchor (PyYAML's `dump` writes one wherever the config it writes
+  held the same list or section twice, for example one range list used by two sections) is
+  refused unless every one of those places is overridden too; the message names them.
+
+The values are set on the config before its `yaml_parser` runs, so the grid size and the
+anchor counts the parser computes from the range and the voxel size follow an override of
+those. A value the parser itself computes would be set back by it: that is refused when the
+model is loaded, naming the value (the check before a job reads the config only and runs no
+parser, so it cannot see this; its diff says so in its last line). Overrides need the safe
+config reader: a checkpoint whose config only OpenCOOD's own `load_yaml` reads, or whose
+`yaml_parser` is not the bare name of a `load_<name>_params` function, is refused when config
+overrides are given, even with `trust_checkpoint_pickle=true`; run it without config
+overrides. Each applied override is one `config override <path>: <base> -> <value>` line of
+`plugin.log`, and the `loaded:` line counts them (`config_overrides=<n>`).
+
+The option is for evaluation runs only. `coperceive model train opencood` refuses it, because
+the training entry does not read it: change a training value with `--override
+SECTION.KEY=VALUE` (see [Train](#train)) or in your config file.
+
+`coperceive model overrides opencood --model <key> --option checkpoint=<archive>
+--option config_overrides=<JSON>` runs the same check before a job (`experiment plan` and
+`experiment submit` run it too): the worker reads the config member from the zip, without
+extracting the archive, reading the weights or importing OpenCOOD, and prints each base value
+beside its override with the sha256 of the config file. Run it where the plugin's environment
+is (`--plugin-python` names another interpreter).
+
 ### Weights loading and archive limits
 
 - **Weights are strict by default.** The state dict must match the model's tensors exactly;

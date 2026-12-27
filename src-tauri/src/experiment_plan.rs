@@ -283,15 +283,18 @@ pub fn experiment_plan_request(
 
 /// What a `model run` job cannot honour, refused with the CLI's reason
 /// (coperceive/models/experiment_commands.py `_check_supported`), and what an app plan
-/// cannot score under: an evaluation config named only by its hash, with neither a preset
-/// nor a protocol (the CLI then needs the `eval_config` binding). With a preset or a
-/// protocol the job scores under it, and the hash is checked or noted (`checked_preset`).
+/// cannot take or score under: config overrides, which `coperceive experiment plan` checks
+/// against the checkpoint's own config and the app cannot, and an evaluation config named
+/// only by its hash, with neither a preset nor a protocol (the CLI then needs the
+/// `eval_config` binding). With a preset or a protocol the job scores under it, and the
+/// hash is checked or noted (`checked_preset`).
 fn refuse_unsupported(block: &Block) -> Result<(), String> {
     if !block.config.overrides.is_empty() {
         return Err(
-            "The experiment overrides values of the model's config, which a model run \
-                    job of this coperceive cannot apply. Set config.overrides to [] to run the \
-                    checkpoint's own config."
+            "The experiment overrides values of the model's config, which the app cannot \
+                    apply to its plan: it cannot check them against the checkpoint's own \
+                    config. Plan this experiment with coperceive experiment plan on the \
+                    cluster, or set config.overrides to [] to run the checkpoint's own config."
                 .to_string(),
         );
     }

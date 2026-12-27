@@ -45,7 +45,8 @@ that is off until the last part turns it on.
 | a3d | `coperceive experiment plan|submit|status|fetch`: an experiment file in the capsule format of item A1 is turned into the same plan `model run --slurm` renders; submit asks for confirmation; status reads the scheduler through the existing adapter; fetch writes the run record. Done: see "a3d in detail". | A1's experiment and run format, a3b |
 | a3e | The app's side of an experiment, without a screen: an experiment (or a capsule) and its bindings mapped onto the plan request New evaluation sends (`src-tauri/src/experiment_plan.rs`), the scene selection, fault spec text and named protocol in the app's plans, parity cases for experiment-derived plans, and the setting, off. Done: see "a3e in detail". | a3a, a3c, a3d |
 | a3e2 | The builder's screen: the chooser data (the zoo models of the cluster's model list grouped by the dataset they were trained on, the prepared scenes of one of the scene indexes the HPC dataset view keeps for a server; not the Library's scene search index) and the chooser chain on it (dataset, split, model, checkpoint, preset, faults), the plan's notes and the shared dialog before submit, results fetched into a run record. Done: see "a3e2 in detail". | a3e |
-| a3f | Config overrides: read the checkpoint's own base config safely, validate each override against it, pass them to the plugin as one option, show a diff against the base in the app and the CLI. | a3d |
+| a3f | Config overrides, plugin and CLI side: the plugin reads the checkpoint's own base config safely, checks each override against it and applies it; one canonical-JSON option on `model run` and from an experiment's `config.overrides`, unchanged in both renderers' job line (a parity case and its rerun entry), in `run.json` and the cache key; `coperceive model overrides` and `experiment plan` print the diff against the base config before a job is written. Done: see "a3f in detail". | a3d |
+| a3f2 | Config overrides in the app: the form that edits them and the diff in the confirmation dialog, both from the CLI's check (`model overrides --json` on the cluster). | a3e2, a3f |
 
 ## Decisions
 
@@ -78,8 +79,9 @@ that is off until the last part turns it on.
   schema of an OpenCOOD config exists: the key must exist in the base config, the value's
   type must match the base value's, and a deny-list refuses keys that name code (the model,
   dataset, pre- and post-processor classes, and the parser function). The overrides travel
-  as one plugin option holding canonical JSON, are applied where `score_threshold` is applied
-  today, and are recorded in the run. The diff shown is base value against override.
+  as one plugin option holding canonical JSON and are recorded in the run. The diff shown is
+  base value against override. a3f sets them before the config's parser runs, not where
+  `score_threshold` is applied (after it): see "a3f in detail".
 - **Every cluster action is confirmed** in the shared dialog (a3c) or, on the CLI, by a
   prompt on a terminal and an explicit flag elsewhere (a3d). Nothing is submitted by `plan`.
 
@@ -93,7 +95,13 @@ that is off until the last part turns it on.
 - **Experiment and run** are the capsule format of item A1; A3 adds no format of its own.
   A3 fills the experiment's model, checkpoint, options, preset, faults and resources.
 - **Overrides** (a3f): one option value, canonical JSON (sorted keys, no spaces), so the
-  cache key and the parity comparison are stable.
+  cache key and the parity comparison are stable. The rows are a capsule experiment's
+  `config.overrides`, sorted by path, with non-ASCII letters written as themselves; the text
+  fits one job spec option value (no backslash, so no double quote in a text value; at most
+  2048 characters). Because the text is sorted by path and refuses a path given twice or one
+  inside another, the order of a capsule's `config.overrides` rows carries no meaning. The
+  version 2 capsule schema still describes them as "in the order they are applied"; that
+  description is left for a revision of the schema file, which this part does not change.
 
 ## a3a in detail
 
@@ -136,7 +144,8 @@ Written on `2a31511`, which contains A1a, A1b, A2a, A3a, A3b, A3c and A6a, and m
   `checkpoint.sha256`, `config.base_sha256` and `model.code` are notes too (nothing at plan
   time can check them); fetch warns when the plugin reports a code commit that is not `model.code`'s.
   An experiment file the format refuses is refused with every problem, one per line.
-- **What a job cannot honour is refused, not dropped**: config overrides (a3f). An
+- **What a job cannot honour is refused, not dropped**: config overrides (until a3f; since
+  a3f only for a model whose manifest has no `config_overrides` option). An
   evaluation preset becomes `--eval-preset=<id>`; a preset whose sha256 is not the built-in
   preset's is refused naming both hashes, and one that disagrees with `eval.protocol` is
   refused by `model run`'s own rule.
@@ -233,7 +242,8 @@ Written on `2916ccf`, which contains, among others, A1a and A1b, A2a to A2c, A3a
   that config's hash, so the hash is a note and `coperceive experiment plan` checks it. A
   hash with neither a preset nor a protocol (an experiment scored under a config file) is
   refused: the app does not take the `eval_config` binding.
-- **Refused, with the CLI's reason where the CLI has one:** config overrides (a3f), an
+- **Refused, with the CLI's reason where the CLI has one:** config overrides (the CLI
+  plans them since a3f; the app's side is a3f2), an
   evaluation config named only by its hash, a preset the cluster does not list or lists with
   another hash or another config hash, an unknown protocol, an empty scene list, a scene id
   with a comma, a scene count that is not the list's, a selected scene with no folder,
@@ -327,6 +337,58 @@ Written on `9eacccc`, which contains A3e and everything it was written on.
   capsule's `run` block is the run record (`coperceive experiment fetch` writes the same
   block, but reads the CLI's own submission record, so it does not fetch an app job).
 
+## a3f in detail
+
+Written on `4bd653d`, which contains a3d (#357).
+
+- **The format** (`coperceive/models/overrides.py`): `parse` accepts only the canonical text
+  and names it in the refusal; `canonical` sorts by path and refuses a path given twice or
+  inside another, so the order of an experiment's list carries no meaning. The text rule
+  lives once in `coperceive/repro/capsule.py` (`overrides_text`), which the capsule check
+  uses too. `check_options` holds every value of an option named `config_overrides` to it.
+- **The manifest** (spec §Config overrides): the option (`str`, default `""`) and
+  `commands.config_overrides` come together. The command reads `{options, overrides}` on
+  standard input and answers `{config, base_sha256, overrides: [{path, base, value}]}` or
+  `{error}`; the core never reads a checkpoint itself, so the plugin boundary holds.
+- **The OpenCOOD plugin**: `opencood_overrides.py` checks (every problem at once), applies
+  on an unshared copy and checks again after the config's `yaml_parser`: a value the parser
+  computes is refused, one the parser computes from follows. An override changes only the
+  path it names, so a value the file shares with other places through a YAML anchor (the
+  same list or section object at several paths) is refused unless every one of those paths
+  is overridden too, naming them. The deny-list is every `core_method`, `yaml_parser`,
+  `root_dir`/`validate_dir` (the engine sets them) and `wild_setting` (recorded only, never
+  applied); an override of the score threshold together with the option `score_threshold` is
+  refused. The safe reader is unchanged, and an `OrderedDict` it builds stays one in the
+  copy; overrides never fall back to upstream's `load_yaml`.
+  The worker's `--config-overrides` mode reads the config member from the zip without
+  extracting it, and applies the parser's bare-name rule without calling the parser; the
+  values a parser computes are checked when the job loads the model, which the printed
+  diff says in its last line.
+- **The CLI**: `coperceive model overrides` prints the diff (`--json` for a3f2);
+  `experiment plan|submit` run the same check before anything is written, print the diff,
+  compare `config.base_sha256` with the config file's sha256 (no longer a note for such a
+  model), carry the overrides as `--option=config_overrides=<text>` and refuse that option
+  on their own command line. The checkpoint path is made absolute before the check, as
+  `model run` does. `model run --slurm` checks the form, not the checkpoint, so its plan
+  stays a renderer like the app's. `model train` refuses a non-empty `config_overrides`: the
+  option is shared by every OpenCOOD entry and the training entry does not read it
+  (training has its own `--override`). `experiment grid` gives every cell the base's
+  overrides and runs the check once per model, against that model's checkpoint; with a
+  model axis a refusal names the model.
+- **Recorded**: the effective options hold the text, so `run.json`'s `provenance.options`
+  and the cache key (options compared) have it; `repro export --capsule` writes the rows into
+  the experiment's `config.overrides`, and the capsule check holds the two together in both
+  directions: an experiment with overrides needs a job whose option is their text, and a job
+  with the option needs the experiment to state the same overrides. `repro rerun` replays the
+  job's options, so the overrides run again, and its note says so; `base_sha256` stays
+  unknown in an exported capsule (the run does not report it).
+- **Parity**: the case `config_overrides` (the OpenCOOD case with a text override holding a
+  space, a quote, `$`, backticks, a leading `-` and a non-ASCII letter) and its rerun entry.
+  The app passes the option as an extra model option without a change. The app's mapping
+  of an experiment (a3e) still refuses an experiment with overrides, because it cannot
+  check them against the checkpoint's own config; its refusal names `coperceive
+  experiment plan`. The form and the diff in the app are a3f2.
+
 ## Risks
 
 - **No in-domain run of the OPV2V models.** Each of the five loaded strictly through the
@@ -378,4 +440,6 @@ In general terms; job ids, dates, hardware and measured values go into the pull 
    renderer and is compared with `coperceive experiment plan`'s script for the same
    experiment. No GPU run unless that plan differs from a3e's verified one beyond the run id.
 5. a3f: one override (for example the score threshold through the general mechanism) on the
-   same subset, with the diff shown and the changed value visible in the run record.
+   same subset, with the diff shown and the changed value visible in the run record: the
+   same experiment planned clean and with the override, both submitted as GPU jobs, and the
+   boxes and scores of the two runs compared (measured values only).

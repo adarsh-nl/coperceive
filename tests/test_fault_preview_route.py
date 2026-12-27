@@ -42,8 +42,10 @@ from coperceive.models.faults import fault_models
 from coperceive.models.spec import load_manifest
 from coperceive.remote_view.client import StreamClient
 from coperceive.remote_view.scenes import DiskCache, RemoteScenes
+from coperceive.robustness import repair
 from coperceive.robustness.apply import decide, perturb_sample
 from coperceive.robustness.preview import PreviewEgo, PreviewError, choose_ego, fault_preview
+from coperceive.robustness.repair import RepairError, RepairSelection, activate
 from coperceive.robustness.spec import load_perturbation
 from coperceive.se3 import SE3
 from coperceive.store import read_scene, write_scene
@@ -558,6 +560,65 @@ def test_the_model_route_returns_the_list_and_declares_its_model(root: Path) -> 
     api = create_app(root=root, token=None).openapi()
     content = api["paths"][MODELS_URL]["get"]["responses"]["200"]["content"]
     assert content["application/json"]["schema"] == {"$ref": "#/components/schemas/FaultModels"}
+
+
+class _RepairEntry:
+    """A repair method that an installed package registers; listing must never import it."""
+
+    name = "zz-package-fix"
+    group = repair.GROUP
+    value = "zz_package_fix:METHOD"
+
+    def load(self) -> object:
+        raise AssertionError("the model list imported a repair package")
+
+
+@pytest.fixture
+def repair_package(plugins: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    listed = metadata.entry_points  # the plugins fixture's stand-in
+
+    def entry_points(**kwargs: object) -> object:
+        return [_RepairEntry()] if kwargs.get("group") == repair.GROUP else listed(**kwargs)
+
+    monkeypatch.setattr(metadata, "entry_points", entry_points)
+    repair.clear_cache()
+    yield
+    repair.clear_cache()
+
+
+@pytest.mark.usefixtures("repair_package")
+def test_the_model_list_names_the_repairs_each_model_can_take(root: Path) -> None:
+    """Every name --repair accepts, a package's by name only; per model the ones model run
+    --repair accepts for what it reads (activate's rule), and none where faults are refused."""
+    document = cast(dict[str, Any], fault_models())
+    assert FaultModels.model_validate(document).model_dump() == document
+    assert document["repairs"] == [
+        {"name": "bev-grid-search", "source": "builtin", "version": "1", "modalities": ["lidar"]},
+        {"name": "zz-package-fix", "source": "package", "version": None, "modalities": None},
+    ]
+    plugins = {row["name"]: row for row in document["plugins"]}
+    named = {
+        (name, row["key"]): row["repairs"] for name in plugins for row in plugins[name]["models"]
+    }
+    assert named[("fake", "default")] == ["bev-grid-search", "zz-package-fix"]
+    assert named[("fake", "known-answer")] == ["zz-package-fix"]  # camera only: no LiDAR
+    for name, path in (("opencood", OPENCOOD), ("griffin", GRIFFIN), ("fake", FAKE)):
+        for key, spec in load_manifest(path).models.items():
+            listed = named[(name, key)]
+            if name == "griffin":
+                assert listed == [], key
+                continue
+            try:
+                activate(
+                    RepairSelection("bev-grid-search"),
+                    perturbed=True,
+                    modalities=spec.inputs.modalities,
+                )
+            except RepairError:
+                assert "bev-grid-search" not in listed, key
+            else:
+                assert "bev-grid-search" in listed, key
+    assert _client(root).get(MODELS_URL).json() == document
 
 
 # -- the preview route ---------------------------------------------------------------------

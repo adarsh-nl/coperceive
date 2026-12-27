@@ -68,6 +68,9 @@ A cell is the base experiment with the cell's values:
   the checkpoint bound for it (`--checkpoint MODEL=PATH`), with `sha256` and `md5` null,
   `model.code` null and `config.base_sha256` null (the base's hash names its own model's
   config); a cell of the base's model keeps the base's blocks;
+- the base's `config.overrides` stay in every cell, of every model: the plugin checks them
+  against each model's own checkpoint before anything is written, and a model that cannot
+  take them is refused with its name;
 - a fault value goes into the base's fault spec (an empty one when the base has none); its
   `seed` is also `seeds.fault`;
 - the cell's `id` is computed from its content, as for any experiment.

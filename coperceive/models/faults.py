@@ -19,12 +19,13 @@ where a faulted run of each runs: the model list of the fault studio.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Literal
+from typing import Literal, cast
 
 from coperceive.errors import CoperceiveError
 from coperceive.model import Scene
 from coperceive.models.registry import RegistryError, list_plugins, read_plugin
 from coperceive.models.spec import Manifest, ModelSpec
+from coperceive.robustness.repair import listed_repairs
 
 FAULT_MODELS_FORMAT = "coperceive-fault-models"
 FAULT_MODELS_VERSION = 1
@@ -136,7 +137,13 @@ def fault_models() -> dict[str, object]:
     studio computes the preview of a fault itself and recomputes detections under a fault
     only through a cluster job, whatever ``gpu`` says (``gpu`` is what the manifest asks
     for that job). ``coperceive model run --perturb`` still runs wherever the plugin runs.
+
+    ``repairs`` lists every method ``--repair`` accepts, and each model the names of those
+    ``model run --repair`` would not refuse for what the model reads: none for a model a
+    fault cannot reach (a repair needs a fault spec), a package's method always (what it
+    reads is known only once it is imported, when a run names it).
     """
+    repairs = listed_repairs()
     plugins: list[dict[str, object]] = []
     for row in list_plugins():
         found = read_plugin(row)
@@ -144,12 +151,13 @@ def fault_models() -> dict[str, object]:
             plugins.append({"name": row.name, "error": " ".join(found.split()), "models": []})
             continue
         _path, manifest = found
-        models = [_fault_model(spec) for spec in manifest.models.values()]
+        models = [_fault_model(spec, repairs) for spec in manifest.models.values()]
         plugins.append({"name": manifest.name, "error": None, "models": models})
     return {
         "format": FAULT_MODELS_FORMAT,
         "format_version": FAULT_MODELS_VERSION,
         "plugins": plugins,
+        "repairs": repairs,
     }
 
 
@@ -172,7 +180,21 @@ def installed_manifest(name: str) -> Manifest:
     return found[1]
 
 
-def _fault_model(spec: ModelSpec) -> dict[str, object]:
+def _model_repairs(spec: ModelSpec, repairs: Sequence[Mapping[str, object]]) -> list[str]:
+    """The repairs ``activate`` accepts for this model: its rule on what a method reads."""
+    if fault_support(spec)[0] == "refused":
+        return []
+    carried = set(spec.inputs.modalities)
+    names: list[str] = []
+    for row in repairs:
+        reads = row["modalities"]
+        known = cast(list[str], reads) if isinstance(reads, list) else []
+        if not known or carried & set(known):
+            names.append(str(row["name"]))
+    return names
+
+
+def _fault_model(spec: ModelSpec, repairs: Sequence[Mapping[str, object]]) -> dict[str, object]:
     support, reason = fault_support(spec)
     zoo = spec.zoo
     ego = spec.inputs.ego
@@ -195,6 +217,7 @@ def _fault_model(spec: ModelSpec) -> dict[str, object]:
         "recompute": None if support == "refused" else "cluster_job",
         "gpu": spec.resources.gpu,
         "ego": rule,
+        "repairs": _model_repairs(spec, repairs),
     }
 
 

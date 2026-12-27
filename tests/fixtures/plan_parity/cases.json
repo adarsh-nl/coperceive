@@ -835,6 +835,44 @@
         }
       },
       "perturbation": "{\"agents\":{\"-rsu 'a' $HOME `id`\":{\"pose_offset_x\":0.5,\"pose_offset_yaw\":10.0}},\"format\":\"coperceive-fault-spec\",\"format_version\":2,\"seed\":7}"
+    },
+    {
+      "name": "config_overrides",
+      "about": "The no_raw_root case (OpenCOOD CoBEVT) with config overrides: the CLI's --option config_overrides=JSON, the app's extra model option of the same name, one canonical JSON text (sorted keys, no spaces, sorted by path, non-ASCII letters as themselves, so the text holds no backslash). One override is text with a space, a single quote, $, backticks, a leading '-' and a non-ASCII letter; both run lines end with the option and its value, each quoted by its side's quoting, and nothing else in either script changes. The values are synthetic: the plugin checks them against the checkpoint's own config when the job loads the model, and no renderer reads the checkpoint.",
+      "root": "/data/v2xset",
+      "model": "cobevt-lidar-v2xset",
+      "plugin": "opencood",
+      "manifest": "plugins/opencood/coperceive_opencood_model/model.yaml",
+      "model_list": "model_list_no_raw.json",
+      "profile": {
+        "partition": "gpu-a40",
+        "discovered_gpu_types": [
+          "a40"
+        ],
+        "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+        "results_root": "/home/tester/results",
+        "modules": [
+          "python/3.9.18"
+        ],
+        "coperceive_command": [
+          "/opt/venv/bin/python",
+          "-m",
+          "coperceive"
+        ],
+        "kind": "modules"
+      },
+      "cli_logs": "/home/tester/logs",
+      "python": "/opt/venv/bin/python",
+      "pyvenv_cfg": "home = /software/python/3.9.18/bin\ninclude-system-site-packages = false\nversion = 3.9.18\n",
+      "coperceive_root": "/opt/coperceive",
+      "samples": 1490,
+      "raw_root": false,
+      "media_root": false,
+      "ckpt_root": false,
+      "checkpoint": "/data/v2xset/checkpoints/cobevt.zip",
+      "extras": [
+        "config_overrides=[{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` \u00e9\"},{\"path\":[\"postprocess\",\"target_args\",\"score_threshold\"],\"value\":0.3}]"
+      ]
     }
   ],
   "refusals": [

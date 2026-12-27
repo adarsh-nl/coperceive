@@ -73,6 +73,9 @@
     },
     {
       "case": "experiment_fault_v2"
+    },
+    {
+      "case": "config_overrides"
     }
   ]
 }

@@ -159,6 +159,7 @@
         "spaces_and_quotes",
         "no_raw_root",
         "capture_features",
+        "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
         "own_gres_and_constraint",
@@ -253,6 +254,7 @@
       "cases": [
         "no_raw_root",
         "capture_features",
+        "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
@@ -269,6 +271,7 @@
       "cases": [
         "no_raw_root",
         "capture_features",
+        "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
@@ -285,6 +288,7 @@
       "cases": [
         "no_raw_root",
         "capture_features",
+        "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
@@ -301,6 +305,7 @@
       "cases": [
         "no_raw_root",
         "capture_features",
+        "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
@@ -317,6 +322,7 @@
       "cases": [
         "no_raw_root",
         "capture_features",
+        "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
@@ -333,6 +339,7 @@
       "cases": [
         "no_raw_root",
         "capture_features",
+        "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
@@ -441,6 +448,7 @@
         "spaces_and_quotes",
         "no_raw_root",
         "capture_features",
+        "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
         "own_gres_and_constraint",
@@ -483,6 +491,7 @@
         "spaces_and_quotes",
         "no_raw_root",
         "capture_features",
+        "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
         "own_gres_and_constraint",
@@ -669,6 +678,7 @@
         "spaces_and_quotes",
         "no_raw_root",
         "capture_features",
+        "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
         "own_gres_and_constraint",
@@ -727,6 +737,7 @@
         "spaces_and_quotes",
         "no_raw_root",
         "capture_features",
+        "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
         "own_gres_and_constraint",

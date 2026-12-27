@@ -134,6 +134,9 @@ import {
 import { useFeatureMaps } from "./featureMapsSetting";
 import ContributionPanel from "./ContributionPanel";
 import { useContribution } from "./useContribution";
+import FaultStudioPanel from "./FaultStudioPanel";
+import { useFaultStudioSetting } from "./faultStudioSetting";
+import type { LoadPoints } from "./useFaultPreview";
 import ComparisonPanel from "./ComparisonPanel";
 import { useBoxComparison } from "./useBoxComparison";
 import { differenceIndex, filterByDifference, splitRows, type Difference } from "./boxComparison";
@@ -281,6 +284,8 @@ type Stage = {
   features: THREE.Group;
   /** Agent-contribution marks, keyed like `disagreement`. */
   contribution: THREE.Group;
+  /** The fault studio's sent sweeps and pose marks, keyed like `disagreement`. */
+  faultPreview: THREE.Group;
   /** Ground-truth wires a shown prediction matched, at 40% opacity. */
   dimmedBoxes: THREE.LineSegments;
   /** Ego-only wires (dashed) and other-agent wires (dotted) when colouring by who sees the box. */
@@ -741,6 +746,8 @@ function drawBoxes(
   stage.features.visible = stage.features.userData.key === drawnKey;
   stage.contribution.userData.boxes = drawnKey;
   stage.contribution.visible = stage.contribution.userData.key === drawnKey;
+  stage.faultPreview.userData.boxes = drawnKey;
+  stage.faultPreview.visible = stage.faultPreview.userData.key === drawnKey;
   const keys = dimmed && dimmed.timeUs === frame.time_us && dimmed.keys.size > 0 ? dimmed.keys : null;
   const shown = frame.boxes.filter((box) => boxShown(box, hidden, appearance) && Array.isArray(box.lines));
   const dims = shown.map((box) => keys !== null && keys.has(frameGtKey(box)));
@@ -1313,6 +1320,7 @@ function clearStage(stage: Stage) {
   disposePredictionGroup(stage.disagreement);
   disposeFeatureGroup(stage.features);
   disposePredictionGroup(stage.contribution);
+  disposePredictionGroup(stage.faultPreview);
   stage.clearMotion();
   untagObject(stage.points);
   untagObject(stage.boxes);
@@ -2723,6 +2731,7 @@ export default function Viewer({
     const disagreement = new THREE.Group();
     const features = new THREE.Group();
     const contribution = new THREE.Group();
+    const faultPreview = new THREE.Group();
     const mapLines = new THREE.LineSegments(
       new THREE.BufferGeometry(),
       new THREE.LineBasicMaterial({ vertexColors: true }),
@@ -2767,7 +2776,7 @@ export default function Viewer({
     const trailLines = new Map<string, THREE.Line>();
     const leaderLines = new Map<string, THREE.Line>();
     const labelNodes = new Map<string, CSS2DObject>();
-    scene.add(grid, mapLines, points, boxes, egoBoxes, otherBoxes, dimmedBoxes, predictions, disagreement, features, contribution, solids, frustums, images, picks, predictionPicks, frustumPicks, highlight, agents, trails, leaders, labels);
+    scene.add(grid, mapLines, points, boxes, egoBoxes, otherBoxes, dimmedBoxes, predictions, disagreement, features, contribution, faultPreview, solids, frustums, images, picks, predictionPicks, frustumPicks, highlight, agents, trails, leaders, labels);
     const measureLayer = createMeasureLayer();
     scene.add(measureLayer.group);
     const clock = new THREE.Clock();
@@ -3025,6 +3034,7 @@ export default function Viewer({
       disagreement,
       features,
       contribution,
+      faultPreview,
       dimmedBoxes,
       egoBoxes,
       otherBoxes,
@@ -4327,6 +4337,15 @@ export default function Viewer({
     stageRef,
   );
   const contribFocusBox = contribution.focusBox;
+  // Fault studio (Settings → Viewer → Fault studio (preview)): absent while the setting is off.
+  const [faultStudioOn] = useFaultStudioSetting();
+  // The studio names only agents and sensors of the scene on screen, never a summary still left from the last one.
+  const studioSummary = summary !== null && summary.scene_id === frameScene ? summary : null;
+  const loadFaultPoints = useCallback<LoadPoints>(
+    (scene, time, agentId, sensorId, signal) =>
+      cacheRef.current.loadPoints(scene, time, agentId, sensorId, effectiveTokenRef.current, { signal }),
+    [],
+  );
   const dropContribFocus = contribution.dropFocus;
   useEffect(() => {
     if (pick || evalPick) dropContribFocus();
@@ -5944,6 +5963,31 @@ export default function Viewer({
               timeUs={frameTime}
               onJump={(time) => summary && goToViewLocation({ scene: summary.scene_id, timeUs: time })}
               token={effectiveToken}
+            />
+          )}
+          {poster || !faultStudioOn ? null : (
+            <FaultStudioPanel
+              sceneId={frameScene}
+              timeUs={frameTime}
+              token={effectiveToken}
+              agents={studioSummary?.agents ?? []}
+              sensors={studioSummary?.sensors ?? []}
+              name={(agentId) => agentNames.get(agentId) ?? agentId}
+              stageRef={stageRef}
+              loadPoints={loadFaultPoints}
+              hidden={hidden}
+              pointsOn={appearance.points}
+              pointSize={appearance.pointSize}
+              inks={agentInks}
+              runs={summary ? runs : null}
+              onCompare={(cleanRunId, faultedRunId) => {
+                setRunId(cleanRunId);
+                setCompareId(faultedRunId);
+                setOutputChoice("");
+                setEvalPick(null);
+                setComparisonOn(true);
+                dropRunNotes();
+              }}
             />
           )}
           <details>
