@@ -35,6 +35,7 @@ from coperceive.models.batch import (
     BatchError,
     BatchReport,
     RunOptions,
+    check_job_agents,
     resolve_checkpoint_option,
     run_batch,
     utc_now,
@@ -273,7 +274,15 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     run.add_argument("--out", required=True, help="Predictions root.")
     run.add_argument("--run-id", required=True)
     run.add_argument("--model", default=None)
-    run.add_argument("--agents", default=None, help="Comma-separated agent ids.")
+    run.add_argument(
+        "--agents",
+        default=None,
+        help=(
+            "Comma-separated agent ids; default: every agent of a type the model takes. "
+            "Recorded in run.json: a run id whose scenes were written with other agents is "
+            "refused without --force, and with --slurm always."
+        ),
+    )
     run.add_argument("--source", default=None)
     run.add_argument("--scene-ids", default=None, help="Comma-separated scene ids.")
     run.add_argument("--raw-root", default=None)
@@ -326,7 +335,15 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     run.add_argument("--no-cache", action="store_true")
     run.add_argument("--hash-inputs", action="store_true")
     run.add_argument("--work", default=None)
-    run.add_argument("--force", action="store_true")
+    run.add_argument(
+        "--force",
+        action="store_true",
+        help=(
+            "Write the selected scenes again. A scene comes from the run's cache when it was "
+            "computed with the same checkpoint, manifest, options, agents, faults and repair; "
+            "add --no-cache to run the model for every scene."
+        ),
+    )
     run.add_argument(
         "--perturb",
         default=None,
@@ -956,6 +973,14 @@ def _run(args: argparse.Namespace) -> None:
         options,
         created_utc=utc_now(),
     )
+    if report.agents_unknown:
+        print(
+            f"warning: run {args.run_id!r} does not record which agents its finished scenes "
+            "were made with: an earlier coperceive wrote it, or its scenes were made with "
+            "different --agents. They are kept as they are. If they may have been made with "
+            "--agents, run this command again with --force",
+            file=sys.stderr,
+        )
     _print_report(report, out, str(args.run_id))
     if options.perturbation is not None:
         print(f"perturbation {options.perturbation.canonical()}")
@@ -1128,9 +1153,16 @@ def print_planned(job: PlannedJob) -> None:
 def plan_slurm(args: argparse.Namespace, manifest: Manifest, options: RunOptions) -> PlannedJob:
     """Plan and write the sbatch of ``model run --slurm``; submit nothing. Feature capture
     is refused here, before anything is read or written, for every command that plans such
-    a job."""
+    a job, and so is a run folder whose finished scenes were made with other ``--agents``."""
     job = plan_job(args, manifest, options)
     plan = job.plan
+    if not check_job_agents(Path(args.out), str(args.run_id), options):
+        print(
+            f"warning: run {args.run_id!r} does not record which agents its finished scenes "
+            "were made with, and the run.json of this job will say that none were named. If "
+            "they may have been made with --agents, choose another --run-id",
+            file=sys.stderr,
+        )
     files = write_plan_files(plan, Path(args.out), str(args.run_id))
     lines = [f"wrote {files.script}"]
     if files.job_spec is not None:

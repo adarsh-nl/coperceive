@@ -885,7 +885,9 @@ options:
   --out OUT  Predictions root.
   --run-id RUN_ID
   --model MODEL
-  --agents AGENTS  Comma-separated agent ids.
+  --agents AGENTS  Comma-separated agent ids; default: every agent of a type the model takes.
+                        Recorded in run.json: a run id whose scenes were written with other agents
+                        is refused without --force, and with --slurm always.
   --source SOURCE
   --scene-ids SCENE_IDS
                         Comma-separated scene ids.
@@ -919,7 +921,9 @@ options:
   --no-cache
   --hash-inputs
   --work WORK
-  --force
+  --force  Write the selected scenes again. A scene comes from the run's cache when
+                        it was computed with the same checkpoint, manifest, options, agents,
+                        faults and repair; add --no-cache to run the model for every scene.
   --perturb PERTURB  Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7,
                         or one JSON object (needed for per-agent faults; see the Perturbations
                         page of the docs). Refused for a model whose manifest says that it reads
@@ -1417,7 +1421,8 @@ options:
   -h, --help  show this help message and exit
   --scenes SCENES  Directory of scene directories. The scene is the directory named by its scene
                    id. The patch is applied in memory and nothing is written.
-  --history  Also print every log entry: each edit as applied or undone, each undo and redo.
+  --history  Also print every log entry: each edit as applied or undone, with the first edit
+                   of its step when several edits are undone together, and each undo and redo.
 ```
 
 ## `coperceive remote`
@@ -1796,7 +1801,9 @@ options:
                         Comma-separated scene ids.
   --out OUT  Predictions root; sweep.json is written here.
   --run-id RUN_ID  Run id prefix of the cells; default sweep (each cell gets a stable
-                        suffix).
+                        suffix). When a job array is recorded for it under --out, a cell that
+                        would run here (it has no complete run, or --force is given) and is not
+                        one of the array's tasks is refused.
   --agents AGENTS  Comma-separated agent ids.
   --source SOURCE
   --raw-root RAW_ROOT
@@ -1810,7 +1817,9 @@ options:
   --no-cache
   --hash-inputs
   --work WORK  Work root; each cell uses <work>/<run_id>.
-  --force  Re-emit every cell even when its run exists, reusing the per-scene cache.
+  --force  Re-emit every cell even when its run exists, reusing the per-scene cache;
+                        the model runs for every scene the cache cannot answer. Leave it out to
+                        only score.
   --config [NAME=]FILE  Evaluation config YAML; repeatable. Without a name the file stem is used;
                         default: the eval spec's default config, recorded as 'default'.
   --preset ID  Score every cell under a built-in evaluation preset (as eval run --preset)

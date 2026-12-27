@@ -738,6 +738,30 @@ def test_the_cache_keeps_the_sizes_and_keeps_bit_widths_apart(roots: tuple[Path,
     assert not path.exists() and "transmitted_features" not in _provenance(out, "r1")
 
 
+def test_force_with_other_agents_runs_the_model_and_writes_their_sizes(
+    roots: tuple[Path, Path],
+) -> None:
+    """The scene cached for all agents is not used: its sizes name agents the run did not ask."""
+    _, out = roots
+    _run(roots, "r1", transmit_bits=8)
+    path = out / "r1" / "coop" / "transmitted.json"
+    assert dict(parse_sizes(path.read_bytes()).frames[2].agents) == {"uav": 44}
+
+    asked = ("mast", "vehicle")
+    again = _run(roots, "r1", transmit_bits=8, force=True, agent_ids=asked)
+
+    assert (again.status, again.reason, again.cache_hits) == ("complete", None, 0)
+    sizes = parse_sizes(path.read_bytes())
+    # The mast and the vehicle share one frame; in every other one the agent is alone.
+    assert [dict(f.agents) for f in sizes.frames if f.agents] == [{"mast": 44}]
+    assert {f.receiver for f in sizes.frames} == set(asked)
+    provenance = _provenance(out, "r1")
+    entry = provenance["transmitted_features"]["scenes"]["coop"]
+    assert entry["transmitted_bytes"] == sizes.total_bytes == 44
+    assert entry["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert sorted(provenance["agents"]) == list(asked)
+
+
 @pytest.mark.parametrize(
     ("fault", "message"),
     [

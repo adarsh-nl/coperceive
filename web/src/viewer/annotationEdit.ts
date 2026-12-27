@@ -180,7 +180,7 @@ function textProblem(value: string, what: string, limit: number, required: boole
   return [...value].length > limit ? `${what.charAt(0).toUpperCase()}${what.slice(1)} has at most ${limit} characters.` : null;
 }
 
-function withNote(edit: PatchEdit, note: string): PatchEdit {
+export function withNote(edit: PatchEdit, note: string): PatchEdit {
   return note.trim() === "" ? edit : { ...edit, note };
 }
 
@@ -372,38 +372,98 @@ export type HistoryLine = {
   agentId: string | null;
   timeUs: number | null;
   note: string | null;
+  /** For a step of several edits: every agent it touches, and its last sample. */
+  step?: { agentIds: string[]; untilUs: number };
 };
 
-/** One line per log entry, in log order, as the history list shows them. */
+type Row = PatchHistory["history"][number];
+
+/** The rows of the edits that are undone together with edit `id` (one row: a step of one). */
+function stepRows(history: PatchHistory, id: string | null): Row[] {
+  return history.history.filter((row) => row.entry.entry === "edit" && (row.entry.id === id || row.entry.group === id));
+}
+
+/** "e5", or "e5 to e7" for a step of several edits. */
+function stepName(rows: Row[], id: string | null): string {
+  const last = rows[rows.length - 1]?.entry.id;
+  return rows.length > 1 && typeof last === "string" ? `${id} to ${last}` : (id ?? "?");
+}
+
+/** One line for a step of several edits: what they did together, where and in effect or not. */
+function stepLine(rows: Row[], id: string): HistoryLine {
+  const entries = rows.map((row) => row.entry);
+  const [first] = entries;
+  const same = (key: string) => entries.every((entry) => entry[key] === first?.[key]);
+  const added = same("op") && first?.op === "add" && same("category") && same("track_id");
+  const track = typeof first?.track_id === "string" ? ` with track id ${first.track_id}` : "";
+  const did = added ? `added ${rows.length} boxes of class ${String(first?.category)}${track}` : `${rows.length} changes`;
+  const times = entries.map((entry) => entry.time_us).filter((time) => typeof time === "number");
+  const agentIds = [...new Set(entries.map((entry) => String(entry.agent_id)))];
+  const noted = entries.find((entry) => typeof entry.note === "string")?.note;
+  return {
+    id,
+    text: `Edits ${stepName(rows, id)}, one step: ${did}`,
+    state: rows[0]?.state ?? "applied",
+    agentId: agentIds[0] ?? null,
+    timeUs: Math.min(...times),
+    note: typeof noted === "string" ? noted : null,
+    step: { agentIds, untilUs: Math.max(...times) },
+  };
+}
+
+/** Where a history line acted: "Vehicle 1 at 0 µs", or every agent and the span of a step. */
+export function lineWhere(line: HistoryLine, names: ReadonlyMap<string, string>): string | null {
+  if (line.agentId === null || line.timeUs === null) return null;
+  const agents = (line.step?.agentIds ?? [line.agentId]).map((id) => names.get(id) ?? id).join(", ");
+  const until = line.step && line.step.untilUs !== line.timeUs ? ` to ${line.step.untilUs}` : "";
+  return `${agents} at ${line.timeUs}${until} µs`;
+}
+
+/** One line per log entry, in log order, as the history list shows them; the edits of one
+ *  step, which are undone together, share a line. */
 export function historyLines(history: PatchHistory): HistoryLine[] {
-  return history.history.map((row) => {
-    const entry = row.entry;
-    const id = typeof entry.id === "string" ? entry.id : "?";
-    const note = typeof entry.note === "string" ? entry.note : null;
-    if (entry.entry !== "edit") {
-      const kind = entry.entry === "redo" ? "Redo" : "Undo";
-      return { id, text: `${kind} ${id} of ${row.target ?? "?"}`, state: "", agentId: null, timeUs: null, note };
-    }
-    const op = typeof entry.op === "string" ? entry.op : "";
-    let did: string;
-    if (op === "add") {
-      const category = typeof entry.category === "string" ? ` of class ${entry.category}` : "";
-      const track = typeof entry.track_id === "string" ? ` with track id ${entry.track_id}` : "";
-      did = `added a box${category}${track}`;
-    } else if (op === "keyframe") {
-      did = `marked ${keyText(entry.box)} as a keyframe`;
-    } else {
-      did = `${OP_WORDS[op] ?? op} ${keyText(entry.box)}${changeText(entry)}`;
-    }
-    return {
-      id,
-      text: `Edit ${id}: ${did}`,
-      state: row.state ?? "applied",
-      agentId: typeof entry.agent_id === "string" ? entry.agent_id : null,
-      timeUs: typeof entry.time_us === "number" ? entry.time_us : null,
-      note,
-    };
+  const steps = new Map<unknown, Row[]>();
+  for (const row of history.history) {
+    if (row.entry.entry !== "edit" || typeof row.entry.group !== "string") continue;
+    steps.set(row.entry.group, [...(steps.get(row.entry.group) ?? []), row]);
+  }
+  return history.history.flatMap((row): HistoryLine[] => {
+    const step = steps.get(row.entry.group);
+    if (!step || step.length === 1) return [entryLine(row, history)];
+    return row === step[0] ? [stepLine(step, String(row.entry.group))] : [];
   });
+}
+
+function entryLine(row: Row, history: PatchHistory): HistoryLine {
+  const entry = row.entry;
+  const id = typeof entry.id === "string" ? entry.id : "?";
+  const note = typeof entry.note === "string" ? entry.note : null;
+  if (entry.entry !== "edit") {
+    const kind = entry.entry === "redo" ? "Redo" : "Undo";
+    const target = stepName(stepRows(history, row.target), row.target);
+    return { id, text: `${kind} ${id} of ${target}`, state: "", agentId: null, timeUs: null, note };
+  }
+  const op = typeof entry.op === "string" ? entry.op : "";
+  let did: string;
+  if (op === "add") {
+    const category = typeof entry.category === "string" ? ` of class ${entry.category}` : "";
+    const track = typeof entry.track_id === "string" ? ` with track id ${entry.track_id}` : "";
+    did = `added a box${category}${track}`;
+  } else if (op === "keyframe") {
+    did = `marked ${keyText(entry.box)} as a keyframe`;
+  } else if (op === "clear_keyframe") {
+    did = `removed the keyframe mark of ${keyText(entry.box)}`;
+  } else {
+    did = `${OP_WORDS[op] ?? op} ${keyText(entry.box)}${changeText(entry)}`;
+  }
+  return {
+    id,
+    text: `Edit ${id}: ${did}`,
+    state: row.state ?? "applied",
+    agentId: typeof entry.agent_id === "string" ? entry.agent_id : null,
+    timeUs: typeof entry.time_us === "number" ? entry.time_us : null,
+    note,
+  };
 }
 
 /** What Undo or Redo would act on now, for the button's description; null when it cannot. */
@@ -411,10 +471,10 @@ export function stepText(history: PatchHistory, kind: "undo" | "redo"): string |
   const target = kind === "undo" ? history.undo_target : history.redo_target;
   if (!target) return null;
   const line = historyLines(history).find((item) => item.id === target);
-  return line ? `${kind === "undo" ? "Undo" : "Redo"} ${line.text.replace(/^Edit /, "edit ")}` : `${kind} ${target}`;
+  return line ? `${kind === "undo" ? "Undo" : "Redo"} ${line.text.replace(/^Edit/, "edit")}` : `${kind} ${target}`;
 }
 
-const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+export const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
 /** The count line of an open patch. */
 export function patchSummary(history: PatchHistory): string {

@@ -192,7 +192,7 @@ def plan_runs(
     head = ["coperceive", "model", "run", target, f"--model={spec.key}"]
     head += [f"--scenes={root}", f"--out={predictions}"]
     source, notes = _unrecorded(spec, rows)
-    notes = checkpoint_notes + notes
+    notes = checkpoint_notes + unrecorded_agents(predictions, [clean_run]) + notes
     tail = _option_flags(spec.options, options) + source
     python = provenance.get("plugin_python")
     tail += [f"--plugin-python={python}"] if isinstance(python, str) else []
@@ -354,7 +354,31 @@ def _clean_provenance(predictions: Path, run_id: str) -> dict[str, object]:
             f"run {run_id!r} was made with a fault spec; the clean run of a contribution set "
             "must have none. Name the run made without --perturb first"
         )
+    if provenance.get("agents") is not None:
+        raise ContributionError(
+            f"run {run_id!r} was made with --agents {json.dumps(provenance['agents'])}; the clean "
+            "run of a contribution set must leave the choice to the model. Make a run without "
+            "--agents and name that one first"
+        )
     return provenance
+
+
+def unrecorded_agents(predictions: Path, run_ids: Sequence[str]) -> list[str]:
+    """One note that names the runs whose run.json does not record ``--agents``, if any. Such
+    a run is taken as made without the option, which nothing in it confirms."""
+    missing = [
+        run_id
+        for run_id in run_ids
+        if "agents" not in (read_run_meta(predictions, run_id).provenance or {})
+    ]
+    if not missing:
+        return []
+    names = ", ".join(repr(run_id) for run_id in missing)
+    return [
+        f"the agents of {names}: an earlier coperceive wrote the run, or its scenes were made "
+        "with different --agents. It is taken as made without --agents; if that may be wrong, "
+        "run its model run command again with --force and score it again"
+    ]
 
 
 def _model_spec(
@@ -582,7 +606,10 @@ def _identity(provenance: Mapping[str, object], checkpoint_option: str | None) -
     """What two runs of one contribution set share. The declared checkpoint option names
     where the file was (a Slurm job records the copy staged into its own scratch), so it is
     left out when the run recorded the checkpoint's MD5, which is compared instead."""
-    keys = ("plugin", "plugin_version", "model", "manifest_sha256", "options", "plugin_python")
+    keys = (
+        *("plugin", "plugin_version", "model", "manifest_sha256", "options", "plugin_python"),
+        "agents",  # not recorded reads as the model's own choice; unrecorded_agents says so
+    )
     out = {key: provenance.get(key) for key in keys}
     md5 = _recorded_md5(provenance)
     options = out["options"]
