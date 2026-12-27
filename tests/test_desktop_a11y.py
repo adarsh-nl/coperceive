@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Desktop UI accessibility (G12): axe-core across screens (light/dark) and keyboard paths."""
+"""Desktop UI in a browser: accessibility (G12: axe-core across screens in light and dark, keyboard
+paths), and the real-app test's own JavaScript on the real server form."""
 
 from __future__ import annotations
 
@@ -9,11 +10,13 @@ import json
 import os
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from scripts.desktop.e2e_desktop import step_5h_hpc_input_autocap
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 AXE_PATH = REPO_ROOT / "web" / "node_modules" / "axe-core" / "axe.min.js"
@@ -971,6 +974,56 @@ def test_sweeps_per_agent_cells_open_from_the_task_table(desktop_server_url: str
                 page.wait_for_timeout(100)
                 violations = _axe_serious_violations(page)
                 assert violations == [], f"axe serious/critical violations ({theme}): {violations}"
+        finally:
+            ctx.close()
+            browser.close()
+
+
+def test_e2e_step_5h_clears_a_server_field_that_stays_empty_after_a_redraw(
+    desktop_server_url: str,
+) -> None:
+    """Step 5h of scripts/desktop/e2e_desktop.py on the real server form, with the step's own
+    JavaScript. Two things are replaced: the app's controller (here the page runs the script) and
+    the macOS keystrokes (here the browser's keyboard). A field the step has cleared must still be
+    empty after the form redraws, so that the next text typed into it stands alone."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        _require_or_skip(f"Playwright unavailable: {exc}")
+        return
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx, page = _open_desktop_page(browser, desktop_server_url, "dark")
+        checked: list[str] = []
+
+        def eval_js(script: str, *, timeout: int) -> object:
+            return page.evaluate(script)
+
+        def type_clear_redraw_type(
+            _ctrl: object, focus_and_clear: Callable[[str], None], *_waits: object
+        ) -> None:
+            for field_id in ("hpc-user", "hpc-partition", "hpc-host"):
+                field = page.locator(f"#{field_id}")
+                field.focus()
+                page.keyboard.type("old-text")
+                focus_and_clear(field_id)
+                # Another field's change redraws the whole form from the text the form holds.
+                page.locator("#hpc-name").fill(f"redraw-{field_id}")
+                assert page.locator("#hpc-name").get_attribute("value") == f"redraw-{field_id}"
+                assert field.input_value() == "", f"the redraw put old text back into #{field_id}"
+                field.focus()
+                page.keyboard.type("new-text")
+                assert field.input_value() == "new-text"
+                checked.append(field_id)
+
+        step = SimpleNamespace(
+            current_ctrl=SimpleNamespace(eval_js=eval_js),
+            adapter=SimpleNamespace(step5h_os_input_and_edit_shortcuts=type_clear_redraw_type),
+        )
+        try:
+            step_5h_hpc_input_autocap(cast(Any, step))
+            assert checked == ["hpc-user", "hpc-partition", "hpc-host"]
         finally:
             ctx.close()
             browser.close()

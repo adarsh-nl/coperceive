@@ -3609,12 +3609,16 @@ def step_5h_hpc_input_autocap(ctx: E2EContext) -> None:
     )
 
     def focus_and_clear(field_id: str) -> None:
+        # `el.value = ''` goes through React's own setter on the field: React then sees no change
+        # in the input event, and the form's next redraw puts the old text back. The browser's
+        # setter goes past it, so React takes the event for typing.
         res = ctrl.eval_js(
             f"""(() => {{
             const el = document.getElementById({json.dumps(field_id)});
             if (!el) return 'missing';
             el.focus();
-            el.value = '';
+            const proto = HTMLInputElement.prototype;
+            Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, '');
             el.dispatchEvent(new Event('input', {{ bubbles: true }}));
             return 'focused';
         }})()""",
@@ -3622,6 +3626,14 @@ def step_5h_hpc_input_autocap(ctx: E2EContext) -> None:
         )
         assert res == "focused", f"Input #{field_id} missing when focusing: {res}"
         wait_for_field_value(field_id, "", f"Clearing #{field_id}")
+        # React copies the text the form holds into the value attribute (defaultValue) on each draw.
+        held = f"(() => document.getElementById({json.dumps(field_id)}).defaultValue)()"
+        poll_until(
+            lambda: str(ctrl.eval_js(held, timeout=15)),
+            repr(""),
+            lambda v: v == "",
+            f"Clearing #{field_id} in the form",
+        )
 
     ctx.adapter.step5h_os_input_and_edit_shortcuts(
         ctrl, focus_and_clear, wait_for_field_value, poll_until
