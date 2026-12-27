@@ -51,7 +51,7 @@ type Shown = { plan: PatchPlan; request: Request; left: ReadonlySet<string> };
  * added and why a place gets none; nothing is written before Add. All boxes of one Add are one
  * step of undo.
  */
-export default function AnnotationPropagate(props: Props) {
+export default function AnnotationPropagatePanel(props: Props) {
   const { sceneId, open, frame, selected, signature, names, token, note, busy, run, change, onDone, onError } = props;
   const [shown, setShown] = useState<Shown | null>(null);
   const [pairKey, setPairKey] = useState("");

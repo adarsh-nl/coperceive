@@ -29,7 +29,7 @@ import {
   type PatchList,
 } from "./annotationEdit";
 import { appendEdit, appendStep, listPatches, readHistory, startPatch, type Answer } from "./annotationApi";
-import AnnotationPropagate from "./AnnotationPropagate";
+import AnnotationPropagatePanel from "./AnnotationPropagatePanel";
 import type { FrameSource } from "./cache";
 import { toPick, type PickRecord } from "./inspect";
 import type { FrameDocument, SceneSummary } from "./types";
@@ -582,7 +582,7 @@ export default function AnnotationEditPanel({ sceneId, frame, agents, names, pic
             Add a box…
           </button>
         )}
-        <AnnotationPropagate
+        <AnnotationPropagatePanel
           sceneId={sceneId}
           open={open}
           frame={frame}

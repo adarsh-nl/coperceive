@@ -402,7 +402,7 @@ apply the patch again for the next frame request (2b caches one patched scene pe
 ## 14. Part 4: copy and fill in the viewer
 
 `coperceive/patches/plan.py` (what a copy or a fill would add; pure), `append_step` in `coperceive/patches/files.py`, the `group` key and
-`clear_keyframe` in `format.py` and `apply.py`, four routes, and in the viewer `AnnotationPropagate.tsx` (a section of the Edit boxes
+`clear_keyframe` in `format.py` and `apply.py`, four routes, and in the viewer `AnnotationPropagatePanel.tsx` (a section of the Edit boxes
 card) with `annotationPropagate.ts` (wording and small choices; pure). The setting is part 3's `annotation_editing`, still off.
 
 **One implementation.** The browser computes no box. `copy_plan` calls `propagate_to_agent` and `fill_plan` calls `interpolate_track` on the
