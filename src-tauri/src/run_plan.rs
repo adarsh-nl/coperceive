@@ -269,6 +269,10 @@ pub struct RunPlanRequest {
     /// capsule's `job.perturbation`). Empty: no fault. The app never writes this text.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub perturb: String,
+    /// The method that corrects the faulted poses (`model run --repair`); needs `perturb`.
+    /// None: no repair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<RepairChoice>,
     /// Write `--protocol` on the run line for the default protocol too, as the job of an
     /// experiment that names its protocol does (`coperceive experiment plan`).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -277,6 +281,15 @@ pub struct RunPlanRequest {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+/// A repair method and its options, as a request names them and a plan records them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RepairChoice {
+    pub name: String,
+    /// The method's options, each `K=V` as `--repair-option` takes it, in the order given.
+    #[serde(default)]
+    pub options: Vec<String>,
 }
 
 /// A path recorded in the plan, with the sha256 read over SSH when it is a file.
@@ -393,6 +406,10 @@ pub struct RunPlan {
     /// The `--perturb` text of the run line, as given; empty for no fault.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub perturb: String,
+    /// The repair of the run line (`--repair`, `--repair-option`). Not written when None,
+    /// as on older plans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<RepairChoice>,
     /// The run line and the scoring step name the default protocol too.
     #[serde(default, skip_serializing_if = "is_false")]
     pub record_protocol: bool,
@@ -889,40 +906,137 @@ pub fn requested_perturb(text: &str) -> Result<String, String> {
     Ok(text.to_string())
 }
 
-/// A request's scene selection, fault spec and recorded protocol, checked.
+/// The repair method coperceive ships and what it reads from a frame
+/// (coperceive/robustness/repair.py). The plan parity cases hold both to the CLI's.
+pub const BUILTIN_REPAIR: (&str, &str) = ("bev-grid-search", "lidar");
+
+/// The repair a request passes, by the rules the CLI has for it: a name, options as `K=V`
+/// with a name before the `=`, and a fault spec to repair (`perturb`). A line break or
+/// control character cannot stand in the app's run line, and an option given twice, of which
+/// the CLI keeps the last, is refused. Which methods the cluster has and which options they
+/// take is known only there: `coperceive model run` checks both when the job starts.
+pub fn requested_repair(
+    repair: Option<&RepairChoice>,
+    perturb: &str,
+) -> Result<Option<RepairChoice>, String> {
+    let Some(repair) = repair else {
+        return Ok(None);
+    };
+    if repair.name.trim().is_empty() {
+        return Err(
+            "The repair names no method. Enter the method's name (bev-grid-search is built in), \
+             or remove its options to run without a repair."
+                .to_string(),
+        );
+    }
+    let mut words = std::iter::once(&repair.name).chain(&repair.options);
+    if let Some(word) = words.find(|word| word.chars().any(char::is_control)) {
+        return Err(format!(
+            "The repair text {word:?} holds a line break or another control character, which \
+             the job script cannot pass. Remove it."
+        ));
+    }
+    let mut keys: Vec<&str> = Vec::new();
+    for option in &repair.options {
+        let key = option.split_once('=').map_or("", |(key, _)| key);
+        if key.is_empty() {
+            return Err(format!(
+                "The repair option {option:?} is not a name and a value. Write it as K=V, for \
+                 example cell_m=0.5."
+            ));
+        }
+        if keys.contains(&key) {
+            return Err(format!(
+                "The repair option {key} is given twice; give each option once."
+            ));
+        }
+        keys.push(key);
+    }
+    if perturb.is_empty() {
+        return Err(
+            "A repair method corrects the poses of a faulted run, so it needs a fault spec. Add \
+             one, or remove the repair."
+                .to_string(),
+        );
+    }
+    Ok(Some(repair.clone()))
+}
+
+/// Refuses the built-in repair for a model whose frames do not carry what it reads, as
+/// `activate()` does (coperceive/robustness/repair.py). `modalities` are the model's as the
+/// cluster lists them. None or none listed, or a method of a package: the app cannot know,
+/// and `coperceive model run` decides when the job starts.
+pub fn check_repair_reads(
+    repair: Option<&RepairChoice>,
+    modalities: Option<&[String]>,
+) -> Result<(), String> {
+    let (builtin, reads) = BUILTIN_REPAIR;
+    let carried = modalities.unwrap_or_default();
+    let named = repair.is_some_and(|repair| repair.name == builtin);
+    if !named || carried.is_empty() || carried.iter().any(|carried| carried == reads) {
+        return Ok(());
+    }
+    Err(format!(
+        "The repair method {builtin} reads {reads} data, but this model's frames carry only {}. \
+         Choose a model that reads {reads}, or run without a repair.",
+        carried.join(", ")
+    ))
+}
+
+/// The run-line words of a repair, as `plan_sbatch` writes them (coperceive/models/slurm.py):
+/// one word each, so that a value that starts with `-` is never read as a flag.
+pub fn repair_words(repair: Option<&RepairChoice>) -> Vec<String> {
+    let Some(repair) = repair else {
+        return Vec::new();
+    };
+    std::iter::once(format!("--repair={}", repair.name))
+        .chain(
+            repair
+                .options
+                .iter()
+                .map(|option| format!("--repair-option={option}")),
+        )
+        .collect()
+}
+
+/// A request's scene selection, fault spec, repair and recorded protocol, checked.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Selection {
     scene_ids: Vec<String>,
     perturb: String,
+    repair: Option<RepairChoice>,
     record_protocol: bool,
 }
 
 /// [`Selection`] of a request: built-in models only (a custom pipeline has no such flags).
 fn builtin_selection(request: &RunPlanRequest, builtin: bool) -> Result<Selection, String> {
-    let given = !request.scene_ids.is_empty() || !request.perturb.is_empty();
+    let given =
+        !request.scene_ids.is_empty() || !request.perturb.is_empty() || request.repair.is_some();
     if !builtin && (given || request.record_protocol) {
         return Err(
-            "A scene selection, a fault spec or a recorded protocol is for a built-in model's \
-             run; a custom pipeline takes its inputs from its own arguments."
+            "A scene selection, a fault spec, a repair method or a recorded protocol is for a \
+             built-in model's run; a custom pipeline takes its inputs from its own arguments."
                 .to_string(),
         );
     }
     Ok(Selection {
         scene_ids: requested_scene_ids(&request.scene_ids)?,
         perturb: requested_perturb(&request.perturb)?,
+        repair: requested_repair(request.repair.as_ref(), &request.perturb)?,
         record_protocol: request.record_protocol,
     })
 }
 
-/// The words a request's scene selection, fault spec and recorded protocol add to the
-/// run line, as `plan_sbatch` writes them for `--scene-ids`, `--perturb` and `--protocol`
-/// (coperceive/models/slurm.py). Called before [`push_plugin_python`], which stays last.
+/// The words a request's scene selection, fault spec, repair and recorded protocol add to
+/// the run line, as `plan_sbatch` writes them for `--scene-ids`, `--perturb`, `--repair` and
+/// `--protocol` (coperceive/models/slurm.py). Called before [`push_plugin_python`], which stays last.
 /// `build_builtin_argv` already writes `--protocol legacy`; `default_protocol` adds
 /// `--protocol default`.
 fn push_selection(
     argv: &mut Vec<String>,
     scene_ids: &[String],
     perturb: &str,
+    repair: Option<&RepairChoice>,
     default_protocol: bool,
 ) {
     if default_protocol {
@@ -934,6 +1048,7 @@ fn push_selection(
     if !perturb.is_empty() {
         argv.extend(["--perturb".to_string(), perturb.to_string()]);
     }
+    argv.extend(repair_words(repair));
 }
 
 /// Built-in argv for an installed model plugin: `coperceive model run` with its own
@@ -2270,6 +2385,12 @@ struct BuiltinChoice {
 }
 
 impl BuiltinChoice {
+    /// What the model reads from a frame, as the cluster lists it (its zoo block repeats the
+    /// manifest's `inputs.modalities`); None from a listing that does not say.
+    fn modalities(&self) -> Option<&[String]> {
+        self.model.zoo.as_ref().map(|zoo| zoo.modalities.as_slice())
+    }
+
     fn takes_checkpoint(&self) -> bool {
         self.model.options.iter().any(|option| option == "checkpoint")
     }
@@ -2606,6 +2727,9 @@ pub fn build_run_plan(
     let plugin_python = if builtin { requested_plugin_python(&request.plugin_python)? } else { String::new() };
     let eval_preset = requested_eval_preset(&request.eval_preset, builtin && request.evaluate)?;
     let selection = builtin_selection(request, builtin)?;
+    if let Some(choice) = &builtin_choice {
+        check_repair_reads(selection.repair.as_ref(), choice.modalities())?;
+    }
     if builtin {
         let eval_protocol = request.eval_protocol.trim();
         if !EVAL_PROTOCOLS.contains(&eval_protocol) {
@@ -3146,6 +3270,7 @@ pub fn build_run_plan(
                     &mut argv,
                     &selection.scene_ids,
                     &selection.perturb,
+                    selection.repair.as_ref(),
                     default_protocol,
                 );
                 push_plugin_python(&mut argv, &plugin_python).map(|()| argv)
@@ -3215,6 +3340,7 @@ pub fn build_run_plan(
         eval_preset,
         scene_ids: selection.scene_ids,
         perturb: selection.perturb,
+        repair: selection.repair,
         record_protocol: selection.record_protocol,
         plugin_python,
         work_dir: if builtin { WORK_IN_SCRATCH.to_string() } else { String::new() },
@@ -4346,6 +4472,9 @@ pub fn save_run_plan(
     let eval_preset =
         requested_eval_preset(&request.eval_preset, save_pipeline.builtin.is_some() && request.evaluate)?;
     let selection = builtin_selection(request, save_pipeline.builtin.is_some())?;
+    if let Some(choice) = &save_pipeline.builtin {
+        check_repair_reads(selection.repair.as_ref(), choice.modalities())?;
+    }
     let argv: Vec<String> = if let Some(choice) = &save_pipeline.builtin {
         let model = request.model.trim();
         let raw = request.raw_root.trim();
@@ -4395,6 +4524,7 @@ pub fn save_run_plan(
                 &mut argv,
                 &selection.scene_ids,
                 &selection.perturb,
+                selection.repair.as_ref(),
                 default_protocol,
             );
             push_plugin_python(&mut argv, &plugin_python).map(|()| argv)
@@ -4509,6 +4639,7 @@ pub fn save_run_plan(
     validated.eval_preset = eval_preset;
     validated.scene_ids = selection.scene_ids;
     validated.perturb = selection.perturb;
+    validated.repair = selection.repair;
     validated.record_protocol = selection.record_protocol;
     validated.plugin_python = plugin_python;
     validated.work_dir = if save_pipeline.source == "builtin" {
@@ -4828,6 +4959,7 @@ mod tests {
             evaluate: false,
             scene_ids: Vec::new(),
             perturb: String::new(),
+            repair: None,
             record_protocol: false,
         }
     }
@@ -8202,6 +8334,142 @@ mod tests {
         for flag in ["--scene-ids", "--perturb", "--protocol"] {
             assert!(!plain.argv.iter().any(|word| word == flag), "{flag}: {:?}", plain.argv);
         }
+    }
+
+    #[test]
+    fn the_builtin_repair_is_refused_for_a_model_the_cluster_lists_without_lidar() {
+        let mut cluster = GriffinCluster::new();
+        let mut listing: serde_json::Value = serde_json::from_str(MODEL_LIST_JSON).unwrap();
+        listing["plugins"][0]["models"]["vehicle-side"]["zoo"] =
+            serde_json::json!({"modalities": ["camera"]});
+        cluster.model_list = Ok(listing.to_string());
+        let mut req = repaired_request();
+        let built = build_run_plan(&cluster, &entry(), &req).expect("a package's method");
+        req.repair.as_mut().unwrap().name = "bev-grid-search".to_string();
+        let error = build_run_plan(&cluster, &entry(), &req).expect_err("refused");
+        assert!(error.contains("reads lidar data, but this model's frames carry only camera"));
+        assert_eq!(
+            save_run_plan(&cluster, &entry(), &built, &req).expect_err("save"),
+            error
+        );
+        // A listing that does not say what the model reads: the job decides.
+        build_run_plan(&GriffinCluster::new(), &entry(), &req).expect("left to the job");
+    }
+
+    /// A request with a fault spec, and a repair whose options hold what a shell would read.
+    fn repaired_request() -> RunPlanRequest {
+        let options = [
+            "a=x y",
+            "b=it's \"q\"",
+            "c=$HOME `id`",
+            "d=-5",
+            "e=na\u{ef}ve=1",
+            "f=",
+        ];
+        RunPlanRequest {
+            perturb: "pose_noise_xy=0.5,seed=0".to_string(),
+            repair: Some(RepairChoice {
+                name: "-odd name".to_string(),
+                options: options.map(str::to_string).to_vec(),
+            }),
+            ..griffin_request()
+        }
+    }
+
+    #[test]
+    fn a_repair_follows_the_fault_spec_on_the_run_line_on_build_and_save() {
+        let cluster = GriffinCluster::new();
+        let mut req = repaired_request();
+        req.plugin_python = "/opt/envs/x/bin/python".to_string();
+        let built = build_run_plan(&cluster, &entry(), &req).expect("build");
+        let saved = save_run_plan(&cluster, &entry(), &built, &req).expect("save");
+        for plan in [&built, &saved] {
+            assert_eq!(plan.repair, req.repair);
+            let at = plan
+                .argv
+                .iter()
+                .position(|word| word == "--perturb")
+                .expect("--perturb");
+            assert_eq!(
+                &plan.argv[at + 1..],
+                [
+                    "pose_noise_xy=0.5,seed=0",
+                    "--repair=-odd name",
+                    "--repair-option=a=x y",
+                    "--repair-option=b=it's \"q\"",
+                    "--repair-option=c=$HOME `id`",
+                    "--repair-option=d=-5",
+                    "--repair-option=e=na\u{ef}ve=1",
+                    "--repair-option=f=",
+                    "--plugin-python",
+                    "/opt/envs/x/bin/python",
+                ]
+            );
+        }
+        // Without a repair the plan and its file say nothing of one, as before.
+        req.repair = None;
+        let plain = build_run_plan(&cluster, &entry(), &req).expect("no repair");
+        assert!(
+            !plain.argv.iter().any(|word| word.contains("repair")),
+            "{:?}",
+            plain.argv
+        );
+        assert!(serde_json::to_value(&plain)
+            .unwrap()
+            .get("repair")
+            .is_none());
+        assert!(serde_json::to_value(&req).unwrap().get("repair").is_none());
+    }
+
+    #[test]
+    fn a_repair_the_job_would_refuse_is_refused_with_what_to_do() {
+        let changes: [(fn(&mut RunPlanRequest), &str); 7] = [
+            (|r| r.perturb = String::new(), "so it needs a fault spec"),
+            (
+                |r| r.repair.as_mut().unwrap().name = " ".to_string(),
+                "names no method",
+            ),
+            (
+                |r| r.repair.as_mut().unwrap().name.push('\n'),
+                "a line break or another control",
+            ),
+            (
+                |r| r.repair.as_mut().unwrap().options[0] = "a=\u{7}".to_string(),
+                "a line break or",
+            ),
+            (
+                |r| r.repair.as_mut().unwrap().options[0] = "a".to_string(),
+                "Write it as K=V",
+            ),
+            (
+                |r| r.repair.as_mut().unwrap().options[0] = "=1".to_string(),
+                "Write it as K=V",
+            ),
+            (
+                |r| r.repair.as_mut().unwrap().options[0] = "b=1".to_string(),
+                "b is given twice",
+            ),
+        ];
+        let cluster = GriffinCluster::new();
+        let built = build_run_plan(&cluster, &entry(), &repaired_request()).expect("build");
+        for (change, expected) in changes {
+            let mut req = repaired_request();
+            change(&mut req);
+            let error = build_run_plan(&cluster, &entry(), &req).expect_err(expected);
+            assert!(
+                error.contains(expected) && error.ends_with('.'),
+                "{expected}: {error}"
+            );
+            let saved = save_run_plan(&cluster, &entry(), &built, &req).expect_err(expected);
+            assert_eq!(saved, error, "the same refusal when the plan is saved");
+        }
+        let mut custom = request();
+        custom.repair = repaired_request().repair;
+        let error = build_run_plan(&checked_runner(), &entry(), &custom).expect_err("custom");
+        assert!(
+            error.contains("a custom pipeline takes its inputs"),
+            "{error}"
+        );
     }
 
     #[test]

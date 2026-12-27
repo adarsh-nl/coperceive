@@ -165,7 +165,8 @@
         "own_constraint_over_manifest",
         "no_modules",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -218,7 +219,8 @@
         "evaluate_after_run",
         "own_constraint_over_manifest",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -256,7 +258,8 @@
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -272,7 +275,8 @@
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -288,7 +292,8 @@
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -304,7 +309,8 @@
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -320,7 +326,8 @@
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -336,7 +343,8 @@
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -370,7 +378,8 @@
         "evaluate_after_run",
         "own_constraint_over_manifest",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -447,7 +456,8 @@
         "own_constraint_over_manifest",
         "no_modules",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -489,7 +499,8 @@
         "own_constraint_over_manifest",
         "no_modules",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -526,7 +537,8 @@
         "evaluate_after_run",
         "own_constraint_over_manifest",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -574,7 +586,8 @@
         "evaluate_after_run",
         "own_constraint_over_manifest",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -622,7 +635,8 @@
         "evaluate_after_run",
         "own_constraint_over_manifest",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -675,7 +689,8 @@
         "own_constraint_over_manifest",
         "no_modules",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -733,7 +748,8 @@
         "own_constraint_over_manifest",
         "no_modules",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -852,7 +868,8 @@
         "evaluate_with_preset_own_request",
         "evaluate_after_run",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -867,7 +884,8 @@
         "evaluate_with_preset_own_request",
         "evaluate_after_run",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -879,7 +897,8 @@
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
       "cases": [
         "evaluate_after_run",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -947,7 +966,8 @@
       "why": "The scoring step of an experiment's job that selects scenes (split.scene_ids, the run line's --scene-ids): the app scores its run in place on the whole scenes folder, so it names the selected scenes with --scenes; the CLI stages only the selected scenes into scratch and scores that copy, which holds no others. The same scenes are scored on both sides; the rest of the line differs as in scoring-eval-run-cli and scoring-eval-run-app.",
       "cite": "docs/adr/0029-experiment-plans-score-their-selected-scenes.md; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines; src-tauri/src/experiment_plan.rs",
       "cases": [
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -962,7 +982,8 @@
         "evaluate_with_preset_own_request",
         "evaluate_after_run",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -977,7 +998,8 @@
         "evaluate_with_preset_own_request",
         "evaluate_after_run",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -992,7 +1014,8 @@
         "evaluate_with_preset_own_request",
         "evaluate_after_run",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     },
     {
@@ -1007,7 +1030,8 @@
         "evaluate_with_preset_own_request",
         "evaluate_after_run",
         "experiment_preset_own_request",
-        "experiment_fault_v2"
+        "experiment_fault_v2",
+        "experiment_fault_repair"
       ]
     }
   ],
