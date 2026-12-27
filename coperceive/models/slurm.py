@@ -320,6 +320,10 @@ class SlurmError(CoperceiveError):
     """The job could not be planned or submitted."""
 
 
+class JobIdUnreadError(SlurmError):
+    """``sbatch`` ended well without a job id that can be read: a job may be queued."""
+
+
 def validate_logs_dir(logs_dir: Path) -> Path:
     """Check the ``--slurm-logs`` folder before it becomes ``#SBATCH --output=``/``--error=``.
 
@@ -1702,7 +1706,7 @@ def submit(path: Path) -> str:
         raise SlurmError(f"sbatch failed: {exc.stderr.strip() or exc}") from None
     match = re.search(r"Submitted batch job (\d+)", done.stdout)
     if match is None:
-        raise SlurmError(f"unexpected sbatch output: {done.stdout.strip()!r}")
+        raise JobIdUnreadError(f"unexpected sbatch output: {done.stdout.strip()!r}")
     return match.group(1)
 
 
@@ -1722,6 +1726,7 @@ __all__ = [
     "ArrayJob",
     "ArrayTask",
     "EstimatePart",
+    "JobIdUnreadError",
     "PinnedTime",
     "PlanFiles",
     "SlurmError",
