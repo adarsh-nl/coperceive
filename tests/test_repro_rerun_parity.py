@@ -175,8 +175,30 @@ def _rerun(capsule_path: Path, binds: list[str], *more: str) -> str:
 
 
 def test_the_rerun_cases_are_every_plan_parity_case() -> None:
-    """A case added to ``cases.json`` is held by the rerun too, or this fails."""
-    assert [item["case"] for item in RERUN["cases"]] == [item["name"] for item in CASES["cases"]]
+    """A case added to ``cases.json`` is held by the rerun too, or this fails. The only
+    exceptions are the cases of ``no_job_spec``, each with its reason; the next test holds
+    each of them to it."""
+    excepted = {item["case"] for item in RERUN["no_job_spec"]}
+    names = [item["name"] for item in CASES["cases"]]
+    assert excepted <= set(names)
+    assert [item["case"] for item in RERUN["cases"]] == [n for n in names if n not in excepted]
+
+
+@pytest.mark.parametrize(
+    "item", RERUN["no_job_spec"], ids=[i["case"] for i in RERUN["no_job_spec"]]
+)
+def test_a_case_without_a_rerun_really_has_no_job_spec(
+    item: dict[str, Any], tmp_path: Path
+) -> None:
+    """An excepted case is one whose plan writes the job script and no job spec, for the
+    reason the exception gives; once such a run has a job spec, the case must move to
+    ``cases``."""
+    case = _case(item["case"])
+    assert "repair" in case and "--repair" in item["why"], item
+    _cli_script(case, tmp_path)
+    (script,) = tmp_path.rglob("*.sbatch")
+    assert script.name == f"{CASES['run_id']}.sbatch"
+    assert not list(tmp_path.rglob("*.job.json")), item
 
 
 def test_every_rerun_case_has_its_app_column() -> None:

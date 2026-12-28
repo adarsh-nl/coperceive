@@ -47,8 +47,8 @@ use coperceive_desktop::hpc::{
 use coperceive_desktop::job_submit::{load_saved_plan, render_run_script, SubmitOptions};
 use coperceive_desktop::overrides_check::{check_command, run_check};
 use coperceive_desktop::run_plan::{
-    build_run_plan, list_builtin_pipelines, save_run_plan, EvalPresetChoice, PipelineEntry,
-    RunPlanRequest,
+    build_run_plan, check_repair_reads, list_builtin_pipelines, requested_repair, save_run_plan,
+    EvalPresetChoice, PipelineEntry, RepairChoice, RunPlanRequest, BUILTIN_REPAIR,
 };
 use coperceive_desktop::server_profiles::{DiscoveredServer, ServerEntry, SshHostSettings};
 use coperceive_desktop::slurm_adapter::RemoteRunner;
@@ -412,6 +412,7 @@ fn form_request(
         // only when it is not the default.
         scene_ids: Vec::new(),
         perturb: String::new(),
+        repair: None,
         record_protocol: false,
         option_order: Vec::new(),
     }
@@ -477,6 +478,8 @@ fn experiment_request(
         constraint: own("constraint"),
         config_overrides: case["config_overrides"].as_str().map(str::to_string),
         overrides_check: None,
+        // The repair the screen sends beside the experiment (the CLI's --repair).
+        repair: serde_json::from_value(case["repair"].clone()).expect("cases.json: repair"),
     };
     if input.config_overrides.is_some() {
         // The check the user confirms first; the plan is refused without it.
@@ -769,6 +772,36 @@ fn the_app_refuses_each_refusal_case_with_its_message() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The app's rules for a repair, on the rows of `repair_rules` the CLI is held to as well
+/// (tests/test_plan_parity.py): `refused` rows are refused by both, `taken` rows by neither,
+/// `job` rows only by the CLI, because the app cannot know what decides them, and `app` rows
+/// only by the app.
+#[test]
+fn the_app_decides_each_repair_rule_as_the_cli_or_leaves_it_to_the_job() {
+    let cases = read_cases();
+    let listed = &cases["builtin_repair"];
+    assert_eq!(
+        (text(listed, "name"), text(listed, "reads")),
+        BUILTIN_REPAIR
+    );
+    let rules = cases["repair_rules"]
+        .as_array()
+        .expect("cases.json: repair_rules");
+    assert!(!rules.is_empty());
+    for rule in rules {
+        let why = text(rule, "why");
+        let repair: RepairChoice = serde_json::from_value(rule["repair"].clone()).expect(why);
+        let modalities = strings(&rule["modalities"]);
+        let answer = requested_repair(Some(&repair), text(rule, "perturb"))
+            .and_then(|repair| check_repair_reads(repair.as_ref(), Some(&modalities)));
+        match text(rule, "decided") {
+            "refused" | "app" => assert!(answer.expect_err(why).ends_with('.'), "{why}"),
+            "taken" | "job" => assert_eq!(answer, Ok(()), "{why}"),
+            other => panic!("cases.json: repair_rules decided {other:?}"),
+        }
+    }
 }
 
 /// ProxyJump is transport: with the jump host the SSH arguments carry `-J <jump>` (and the

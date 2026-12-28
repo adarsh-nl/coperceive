@@ -2,16 +2,18 @@
 /**
  * The experiment builder's choices as an experiment. The experiment cases of the plan
  * parity fixture (which src-tauri/tests/plan_parity.rs maps with the app's mapping and
- * tests/test_plan_parity.py plans with `coperceive experiment plan`) are rebuilt here from
- * the screen's choices: the screen's experiment, bindings, options, fault text and resources
- * are the case's in every field the mapping reads, so the job the screen submits is a
- * parity case's job. Names and paths are placeholders.
+ * tests/test_plan_parity.py plans with `coperceive experiment plan`, or, for a case with a
+ * repair, with `coperceive model run --slurm`, because `experiment plan` takes none) are
+ * rebuilt here from the screen's choices: the screen's experiment, bindings, options, fault
+ * text and resources are the case's in every field the mapping reads, so the job the screen
+ * submits is a parity case's job. Names and paths are placeholders.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { jsonText, JsonNumber, readJson, type OverrideRow } from "./overridesText.ts";
 import {
+  BUILTIN_REPAIR,
   confirmationFacts,
   experimentInput,
   faultSummary,
@@ -199,6 +201,53 @@ test("a text coperceive did not write is refused with what to do", () => {
   }
 });
 
+test("the repair fields for the parity case with a repair are that case's repair, beside the same experiment", () => {
+  const repaired = parity.cases.find((item: any) => item.name === "experiment_fault_repair");
+  assert.equal(BUILTIN_REPAIR, parity.builtin_repair.name, "the name the CLI has");
+  const rows = repaired.repair.options.map((option: string) => {
+    const at = option.indexOf("=");
+    return { name: option.slice(0, at), value: option.slice(at + 1) };
+  });
+  const faulted = { faultText: repaired.perturbation as string };
+  const made = input({ ...faulted, repair: { name: ` ${repaired.repair.name} `, options: [...rows, { name: "", value: "" }] } });
+  assert.deepEqual(made.repair, repaired.repair);
+  // Nothing else of the input changes, and empty fields are no repair.
+  const plain = input(faulted);
+  assert.deepEqual({ ...made, repair: null }, plain);
+  assert.equal(plain.repair, null);
+  assert.deepEqual(input({ ...faulted, repair: { name: " ", options: [{ name: "", value: "" }] } }), plain);
+});
+
+test("a repair that cannot be passed is refused with what to do", () => {
+  const faultText = "latency_ms=100.0,seed=3";
+  const options = (...rows: [string, string][]) => rows.map(([name, value]) => ({ name, value }));
+  const refusals: [Partial<BuilderChoices>, RegExp][] = [
+    [{ faultText, repair: { name: "", options: options(["cell_m", "1"]) } }, /^Enter the repair method the options are for/],
+    [{ faultText, repair: { name: "m", options: options(["", "0.5"]) } }, /^Name the repair option with the value 0\.5/],
+    [{ faultText, repair: { name: "m", options: options(["a=b", "c"]) } }, /in their own fields\.$/],
+    [{ faultText, repair: { name: "m", options: options(["a", "1"], ["b", ""], ["a", "2"]) } }, /^The repair option a is given twice/],
+    [{ faultText: null, repair: { name: "m", options: [] } }, /^A repair corrects faulted poses: add a fault spec/],
+  ];
+  for (const [overrides, expected] of refusals) {
+    const made = experimentInput(choices(overrides));
+    assert.ok("error" in made, String(expected));
+    assert.match(made.error, expected);
+  }
+});
+
+test("the confirmation says in words what a repair does, and that the run has no capsule", () => {
+  const faultText = "latency_ms=100.0,seed=3";
+  const plain = confirmationFacts(choices({ faultText }), []).join("\n");
+  assert.ok(!/repair/i.test(plain) && plain.includes("the run's capsule records them"), plain);
+  const repair = { name: BUILTIN_REPAIR, options: [{ name: "cell_m", value: "0.5" }, { name: "window_m", value: "1" }] };
+  const facts = confirmationFacts(choices({ faultText, repair }), []);
+  assert.ok(facts.includes("Repair: bev-grid-search corrects the faulted poses before the model sees them, with cell_m=0.5, window_m=1."));
+  assert.ok(facts.includes("A repaired run has no capsule: the capsule format has no field for a repair."));
+  assert.ok(!facts.join("\n").includes("the run's capsule records them"));
+  const bare = confirmationFacts(choices({ faultText, repair: { name: "m", options: [] } }), []);
+  assert.ok(bare.includes("Repair: m corrects the faulted poses before the model sees them, with its default options."));
+});
+
 test("missing choices are refused, each with what to do", () => {
   const none = experimentInput(choices({ sceneIds: [] }));
   assert.deepEqual(none, { error: "Choose at least one prepared scene for the experiment." });
@@ -278,6 +327,41 @@ test("config overrides become one text; a wrong row is refused and a change need
     key({}, "server-1", "/opt/other/model.yaml"),
   ];
   assert.equal(new Set([key(), ...stale]).size, 7, "each change is another check");
+});
+
+test("overrides and a repair together are the parity case's, and the repair needs no new check of the overrides", () => {
+  const both = parity.cases.find((item: any) => item.name === "experiment_overrides_repair");
+  const options = both.repair.options.map((option: string) => {
+    const at = option.indexOf("=");
+    return { name: option.slice(0, at), value: option.slice(at + 1) };
+  });
+  const overridden = { faultText: both.perturbation as string, overrides: rowsOf(both.config_overrides) };
+  const repair = { name: both.repair.name as string, options };
+  const made = input({ ...overridden, repair });
+  assert.equal(made.config_overrides, both.config_overrides);
+  assert.deepEqual(made.experiment.config, both.experiment.config);
+  assert.deepEqual(made.repair, both.repair);
+  const alone = input(overridden);
+  assert.deepEqual({ ...made, repair: null }, alone);
+  assert.equal(overridesCheckKey("s", "/m.yaml", made), overridesCheckKey("s", "/m.yaml", alone));
+
+  // The confirmation says both: the repair after the faults, then the checked overrides.
+  const answer = JSON.stringify({
+    format: "coperceive-config-overrides",
+    format_version: 1,
+    config: "cobevt.zip: config.yaml",
+    base_sha256: null,
+    overrides: [{ path: ["post", "score"], base: 0.25, value: 0.5 }],
+  });
+  const facts = confirmationFacts(choices({ ...overridden, repair }), ["n"], { answer, base_sha256: null });
+  const at = (start: string) => {
+    const found = facts.findIndex((fact) => fact.startsWith(start));
+    assert.ok(found >= 0, `${start} in ${facts.join("\n")}`);
+    return found;
+  };
+  const places = ["Faults for", "Repair: ", "A repaired run has no capsule", "post.score: 0.25 -> 0.5", "Note: n."].map(at);
+  assert.deepEqual(places, [...places].sort((a, b) => a - b));
+  assert.ok(!facts.join("\n").includes("the run's capsule records them"));
 });
 
 test("the confirmation states the checked diff and the last line of the command line", () => {

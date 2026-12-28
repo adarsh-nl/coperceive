@@ -430,6 +430,15 @@ Written on `7c45615`, which contains a3e2 and a3f.
   `config.base_sha256` is checked by the mapping, but no screen of the app states one yet.
 - **Parity**: `experiment_config_overrides`, with its rerun entry: the CLI's job through
   `coperceive experiment plan`, the app's through the check and the mapping.
+- **With a repair** ([the fault studio's repair](v02-b1-fault-studio.md), beside the
+  experiment): the words stand in the order `plan_sbatch` writes them, the overrides as the
+  last `--option`, then the fault spec, then the repair. A repair is no part of the check, so
+  adding or changing one does not make a passed check stale. The run has no job spec and no
+  capsule, because the capsule format has no field for a repair; the overrides do not change
+  that. The CLI's form is `coperceive model run --slurm --evaluate`, which checks the form of
+  the overrides text only; the app still asks for the check against the checkpoint's config.
+  The case `experiment_overrides_repair` holds both sides to this, under `no_job_spec` in
+  `rerun_cases.json`.
 
 ## Risks
 

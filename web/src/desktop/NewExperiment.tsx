@@ -43,6 +43,7 @@ import {
 } from "./experimentChoices";
 import { diffLines, readOverrides, type OverrideRow } from "./overridesText";
 import {
+  BUILTIN_REPAIR,
   confirmationFacts,
   experimentInput,
   faultSummary,
@@ -51,9 +52,12 @@ import {
   OVERRIDES_OPTION,
   overridesCheckKey,
   readFaultText,
+  readRepair,
+  repairSummary,
   TRUST_PICKLE_OPTION,
   type BuilderChoices,
   type ExperimentPlan,
+  type RepairFields,
 } from "./experimentBuilder";
 import {
   DEFAULT_EVAL_PROTOCOL,
@@ -80,6 +84,8 @@ const label = {
   color: "var(--text-subtle)",
   margin: "0.4rem 0 0.25rem",
 } as const;
+
+const NO_REPAIR: RepairFields = { name: "", options: [] };
 
 const list = { margin: "0.25rem 0", paddingLeft: "1.1rem", fontSize: "0.82rem" } as const;
 
@@ -108,6 +114,7 @@ export default function NewExperiment() {
   const [presetId, setPresetId] = useState("");
   const [withFaults, setWithFaults] = useState(false);
   const [faultText, setFaultText] = useState("");
+  const [repairFields, setRepairFields] = useState(NO_REPAIR);
   const [gres, setGres] = useState("");
   const [constraint, setConstraint] = useState("");
   // The checked mapping with what it was made from: the server and the choices of that moment.
@@ -147,6 +154,10 @@ export default function NewExperiment() {
   const takesPickle = modelTakes(model, TRUST_PICKLE_OPTION);
   const fault = withFaults && faultText.trim() !== "" ? readFaultText(faultText) : null;
 
+  const repair = withFaults ? readRepair(repairFields) : null;
+  const repairProblem = repair && "error" in repair ? repair.error : null;
+  const chosenRepair = repair && !("error" in repair) ? repair : null;
+
   const choices: BuilderChoices | null =
     dataset && split && model && scenes.state === "ready"
       ? {
@@ -161,6 +172,7 @@ export default function NewExperiment() {
           pluginPython,
           preset,
           faultText: withFaults ? faultText : null,
+          repair: withFaults ? repairFields : null,
           gres,
           constraint,
           overrides,
@@ -189,6 +201,13 @@ export default function NewExperiment() {
     changed();
     set(value);
   };
+
+  const chooseRepair = choose(setRepairFields);
+  const setOption = (at: number, part: Partial<RepairFields["options"][number]>) =>
+    chooseRepair({
+      ...repairFields,
+      options: repairFields.options.map((row, index) => (index === at ? { ...row, ...part } : row)),
+    });
 
   useEffect(() => {
     void listServerProfiles()
@@ -399,6 +418,12 @@ export default function NewExperiment() {
                 <dd className={preset ? "c-mono" : undefined}>{preset ? preset.id : "None"}</dd>
                 <dt>Faults</dt>
                 <dd>{fault && !("error" in fault) ? faultSummary(fault) : "None"}</dd>
+                {withFaults ? (
+                  <>
+                    <dt>Repair</dt>
+                    <dd>{chosenRepair ? chosenRepair.name : "None"}</dd>
+                  </>
+                ) : null}
               </dl>
             </InspectorSection>
           )
@@ -666,7 +691,7 @@ export default function NewExperiment() {
                 index={8}
                 title="Faults"
                 value={withFaults ? "from a capsule's fault spec" : model ? "none" : ""}
-                done={Boolean(model) && (!withFaults || (fault !== null && !("error" in fault)))}
+                done={Boolean(model) && (!withFaults || (fault !== null && !("error" in fault) && !repairProblem))}
                 open={Boolean(model)}
               >
                 <label style={{ display: "flex", gap: "6px", alignItems: "center" }}>
@@ -697,6 +722,73 @@ export default function NewExperiment() {
                       Paste the text exactly as coperceive wrote it: the app passes it to the job
                       unchanged and refuses a text that is not coperceive&apos;s own.
                       {fault ? ` ${"error" in fault ? fault.error : faultSummary(fault)}` : ""}
+                    </span>
+                    <label style={label} htmlFor="experiment-repair">
+                      Repair method (optional)
+                    </label>
+                    <IdentifierInput
+                      id="experiment-repair"
+                      className="c-path-input"
+                      list="experiment-repair-names"
+                      value={repairFields.name}
+                      placeholder={`none, or for example ${BUILTIN_REPAIR}`}
+                      aria-describedby="experiment-repair-help"
+                      onChange={(event) => chooseRepair({ ...repairFields, name: event.target.value })}
+                    />
+                    <datalist id="experiment-repair-names">
+                      <option value={BUILTIN_REPAIR} />
+                    </datalist>
+                    {repairFields.options.map((row, at) => (
+                      <div
+                        key={at}
+                        role="group"
+                        aria-label={`Repair option ${at + 1}`}
+                        style={{ display: "flex", gap: "6px", marginTop: "0.3rem" }}
+                      >
+                        <IdentifierInput
+                          className="c-path-input"
+                          aria-label={`Repair option ${at + 1} name`}
+                          value={row.name}
+                          placeholder="name, for example cell_m"
+                          onChange={(event) => setOption(at, { name: event.target.value })}
+                        />
+                        <IdentifierInput
+                          className="c-path-input"
+                          aria-label={`Repair option ${at + 1} value`}
+                          value={row.value}
+                          placeholder="value, for example 0.5"
+                          onChange={(event) => setOption(at, { value: event.target.value })}
+                        />
+                        <button
+                          type="button"
+                          className="c-secondary"
+                          aria-label={`Remove repair option ${at + 1}`}
+                          onClick={() =>
+                            chooseRepair({ ...repairFields, options: repairFields.options.filter((_, index) => index !== at) })
+                          }
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      className="c-secondary"
+                      style={{ marginTop: "0.3rem" }}
+                      onClick={() =>
+                        chooseRepair({ ...repairFields, options: [...repairFields.options, { name: "", value: "" }] })
+                      }
+                    >
+                      Add repair option
+                    </button>
+                    <span id="experiment-repair-help" className="c-step-note">
+                      Corrects the faulted poses before the model sees them. Empty means no repair.
+                      {` ${BUILTIN_REPAIR}`} is built in (Coperceive&apos;s own LiDAR grid search). A method
+                      from an installed package runs inside coperceive on the cluster: name only one
+                      you trust. The app does not know the cluster&apos;s methods, so coperceive checks the
+                      name, the options and whether the method and the faults fit the model when
+                      the job starts.
+                      {repairProblem ? ` ${repairProblem}` : chosenRepair ? ` ${repairSummary(chosenRepair)}.` : ""}
                     </span>
                   </>
                 ) : null}

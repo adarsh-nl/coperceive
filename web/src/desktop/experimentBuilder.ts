@@ -14,7 +14,7 @@
  */
 import { diffLines, readOverrides, type OverrideRow } from "./overridesText.ts";
 import type { ZooModelChoice } from "./experimentChoices.ts";
-import { pluginPythonProblem, type EvalPresetChoice, type RunPlanRequest } from "./runPlan.ts";
+import { pluginPythonProblem, type EvalPresetChoice, type RepairChoice, type RunPlanRequest } from "./runPlan.ts";
 import { faultSpecSummary } from "../viewer/perturbationSummary.ts";
 
 /** The input of the desktop shell's `experiment_plan_request` (`ExperimentInput` in Rust). */
@@ -31,6 +31,8 @@ export interface ExperimentInput {
   constraint: string | null;
   /** The run's `config_overrides` text (overridesText.ts); null without overrides. */
   config_overrides: string | null;
+  /** The run's repair method, beside the experiment (its format has no field for one). */
+  repair: RepairChoice | null;
 }
 
 /** A check of config overrides that passed: the cluster's answer, as printed. */
@@ -67,6 +69,8 @@ export interface BuilderChoices {
   preset: EvalPresetChoice | null;
   /** The fault spec text as coperceive wrote it, as pasted; null for no faults. */
   faultText: string | null;
+  /** The repair fields as typed; left out, null or all empty for no repair. */
+  repair?: RepairFields | null;
   gres: string;
   constraint: string;
   /** The config overrides as typed. */
@@ -164,6 +168,49 @@ export function faultSummary(read: ReadFault): string {
     : `No fault is set; seed ${read.seed}.`;
 }
 
+/** The repair fields as typed: the method's name, and one row per option. */
+export interface RepairFields {
+  name: string;
+  options: { name: string; value: string }[];
+}
+
+/** The method coperceive ships (`model run --repair`); a parity case holds the name to it. */
+export const BUILTIN_REPAIR = "bev-grid-search";
+
+/**
+ * The repair the fields ask for: null when they are all empty, or what is wrong with them.
+ * Names are trimmed; a value is passed exactly as typed, and may be empty. A row with
+ * neither is not an option. The desktop shell checks the same rules again and adds the ones
+ * that need the plan.
+ */
+export function readRepair(fields: RepairFields | null | undefined): RepairChoice | { error: string } | null {
+  const name = fields?.name.trim() ?? "";
+  const rows = (fields?.options ?? [])
+    .map((row) => ({ name: row.name.trim(), value: row.value }))
+    .filter((row) => row.name !== "" || row.value !== "");
+  if (name === "") {
+    return rows.length === 0
+      ? null
+      : { error: "Enter the repair method the options are for, or remove the options to run without a repair." };
+  }
+  for (const [at, row] of rows.entries()) {
+    if (row.name === "") return { error: `Name the repair option with the value ${row.value}, or remove it.` };
+    if (row.name.includes("=")) {
+      return { error: `The repair option name ${row.name} has a "=": put the name and the value in their own fields.` };
+    }
+    if (rows.findIndex((other) => other.name === row.name) !== at) {
+      return { error: `The repair option ${row.name} is given twice; give each option once.` };
+    }
+  }
+  return { name, options: rows.map((row) => `${row.name}=${row.value}`) };
+}
+
+/** One plain-English line for a repair: the method and its options. */
+export function repairSummary(repair: RepairChoice): string {
+  const options = repair.options.length > 0 ? `with ${repair.options.join(", ")}` : "with its default options";
+  return `${repair.name} corrects the faulted poses before the model sees them, ${options}`;
+}
+
 /** Whether the chosen model takes this `--option` (its manifest declares it). */
 export function modelTakes(model: ZooModelChoice | null, option: string): boolean {
   return Boolean(model?.pipeline.builtin?.models[model.key]?.options.includes(option));
@@ -208,6 +255,9 @@ export function experimentInput(choices: BuilderChoices): ExperimentInput | { er
   }
   const fault = choices.faultText === null ? null : readFaultText(choices.faultText);
   if (fault && "error" in fault) return fault;
+  const repair = readRepair(choices.repair);
+  if (repair && "error" in repair) return repair;
+  if (repair && !fault) return { error: "A repair corrects faulted poses: add a fault spec, or remove the repair." };
   const overrides = readOverrides(choices.overrides);
   if (overrides.text === null) {
     const at = overrides.problems.findIndex((problem) => problem !== null);
@@ -252,6 +302,7 @@ export function experimentInput(choices: BuilderChoices): ExperimentInput | { er
     gres: choices.gres.trim() === "" ? null : choices.gres.trim(),
     constraint: choices.constraint.trim() === "" ? null : choices.constraint.trim(),
     config_overrides: overrides.text || null,
+    repair,
   };
 }
 
@@ -273,8 +324,8 @@ export function overridesCheckKey(profileId: string, manifest: string, input: Ex
 /**
  * The facts the confirmation shows beside the job script: what the experiment runs, the
  * checkpoint (whose size and hashes the experiment does not state, so no note names them)
- * and the trust setting it is loaded with, its faults, the config overrides as the check
- * the plan passed states them, and every note of the mapping.
+ * and the trust setting it is loaded with, its faults and their repair, the config overrides
+ * as the check the plan passed states them, and every note of the mapping.
  */
 export function confirmationFacts(
   choices: BuilderChoices,
@@ -282,10 +333,11 @@ export function confirmationFacts(
   check: OverridesCheck | null = null,
 ): string[] {
   const checkpoint = modelTakes(choices.model, "checkpoint") ? baseName(choices.checkpoint) : null;
+  const repair = readRepair(choices.repair);
   const facts = [
     `Model: ${choices.model.zoo.title} (${choices.model.plugin} ${choices.model.key}).`,
     ...(checkpoint
-      ? [`Checkpoint: ${checkpoint}. Its size and hashes are not checked before the run; the run's capsule records them.`]
+      ? [`Checkpoint: ${checkpoint}. Its size and hashes are not checked before the run${repair ? "" : "; the run's capsule records them"}.`]
       : []),
     `Scenes: ${choices.sceneIds.length} prepared scene${choices.sceneIds.length === 1 ? "" : "s"} of ${choices.adapter}${choices.split ? ` ${choices.split}` : ""}.`,
     `Evaluation preset: ${choices.preset ? choices.preset.id : "none (scored under the AP protocol alone)"}; default AP protocol.`,
@@ -302,6 +354,13 @@ export function confirmationFacts(
     facts.push("error" in read ? read.error : faultSummary(read));
   } else {
     facts.push("No faults are injected.");
+  }
+  if (repair) {
+    facts.push(
+      "error" in repair ? repair.error : `Repair: ${repairSummary(repair)}.`,
+      "A repaired run has no capsule: the capsule format has no field for a repair.",
+      "The time estimate does not include the repair: give a longer walltime if the method is slow.",
+    );
   }
   if (check) facts.push(...diffLines(check.answer).map((line) => line.trim()));
   return [...facts, ...notes.map((note) => `Note: ${note}.`)];

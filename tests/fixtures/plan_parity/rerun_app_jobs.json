@@ -1745,6 +1745,138 @@
       },
       "source": null
     },
+    "opencood_transmit_bits": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "cobevt.zip",
+          "kind": "file",
+          "name": "option-checkpoint",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "cobevt-lidar-v2xset",
+      "options": [
+        {
+          "name": "checkpoint",
+          "value": {
+            "binding": "option-checkpoint"
+          }
+        },
+        {
+          "name": "transmit_bits",
+          "value": "8"
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "cli"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": null,
+      "slurm": {
+        "constraint": null,
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 60.0,
+              "model": "cobevt-lidar-v2xset",
+              "per_sample_s": 0.08,
+              "source": "manifest",
+              "staging_s": 180.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "model-opencood-plan-1790000000-aabbccddeeff",
+        "mem_gb": 16,
+        "modules": [],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "00:20:00"
+      },
+      "source": null
+    },
     "plugin_python_override": {
       "agents": null,
       "bindings": [
