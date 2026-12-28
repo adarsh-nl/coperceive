@@ -797,10 +797,13 @@ against bytes per frame ([Communication budget](../guides/communication-budget.m
   in **Model key**, and type `transmit_bits=8` in the **extras** field; the job passes the
   same `--option`. The app checks only that the model has an option of that name, not the
   value: `transmit_bits=3` is refused by `coperceive model run` when the job starts, after the
-  wait in the queue, and no frame is run. **New experiment** has no field for this option. The
-  app does not copy `transmitted.json` back yet: read it in the run's folder on the cluster.
-- **Unverified until a real run:** the bytes of any real checkpoint, the accuracy at each
-  width, that the boxes at 32 equal those at 0 on a GPU, and the time the option adds.
+  wait in the queue, and no frame is run. **New experiment** has no field for this option. **Open
+  predictions** copies `transmitted.json` with the run, and the viewer shows the sizes under
+  [What agents send](../viewer.md#what-agents-send).
+- **Checked with real checkpoints** of CoBEVT, F-Cooper and attentive fusion on a GPU, on the
+  same prepared V2XSet test scenes: every frame was measured, and the boxes at 32 equal those
+  without the option. **Unverified:** the accuracy at each width over a whole test set, and
+  the time the option adds beyond single runs.
 
 ## Train
 

@@ -189,6 +189,18 @@ def build_budget(
     return document
 
 
+def check_request(
+    predictions_root: Path, run_ids: Sequence[str], payloads: Mapping[str, str]
+) -> None:
+    """Refuse what the request and each ``run.json`` alone decide, before any scene is read:
+    how many runs, a run named twice, and a payload that is unknown, not said or contradicted.
+    :func:`build_budget` checks the same again; a caller that has to fetch scenes asks first."""
+    _check_request(run_ids, payloads)
+    for run_id in sorted(run_ids):
+        provenance = read_run_meta(predictions_root, run_id).provenance or {}
+        _payload_kind(run_id, provenance, _listed_agents(provenance), payloads.get(run_id))
+
+
 def _check_request(run_ids: Sequence[str], declared: Mapping[str, str]) -> None:
     if len(set(run_ids)) != len(run_ids):
         raise BudgetError("a run is named twice; name each run once")
@@ -260,6 +272,12 @@ def _plot_threshold(rows: Sequence[Row], thresholds: Sequence[float], asked: flo
     return float(display) if isinstance(display, (int, float)) else thresholds[0]
 
 
+def _listed_agents(provenance: Mapping[str, object]) -> list[str] | None:
+    """The agents that ``run.json`` lists, or ``None`` when it does not say."""
+    listed = provenance.get("agents")
+    return list(map(str, cast(list[object], listed))) if isinstance(listed, list) else None
+
+
 def _payload_kind(
     run_id: str, provenance: Mapping[str, object], agents: list[str] | None, option: str | None
 ) -> tuple[str, str]:
@@ -295,8 +313,7 @@ def _load(
     root: Path, scenes: _SceneTables, meta: RunMeta, rows: Sequence[Row], option: str | None
 ) -> _Run:
     run_id, provenance = meta.run_id, meta.provenance or {}
-    listed = provenance.get("agents")
-    agents = list(map(str, cast(list[object], listed))) if isinstance(listed, list) else None
+    agents = _listed_agents(provenance)
     kind, declared_by = _payload_kind(run_id, provenance, agents, option)
     present = {row.source for row in rows}
     source = SOURCE_SINGLE if kind == NONE and SOURCE_SINGLE in present else SOURCE_FUSED

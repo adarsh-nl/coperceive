@@ -30,6 +30,7 @@ from starlette.datastructures import Headers
 from coperceive.adapters.scene_paths import ScenePathError, scene_path
 from coperceive.app import bundle_jobs
 from coperceive.app.box_comparison_models import BoxComparison
+from coperceive.app.budget_routes import add_budget_routes
 from coperceive.app.capsule_models import RunCapsule
 from coperceive.app.contribution_models import ContributionFrame, ContributionView
 from coperceive.app.dataset_report_models import (
@@ -958,6 +959,7 @@ def create_app(
     )
 
     add_live_routes(app)
+    add_budget_routes(app, _predictions_root, _remote_call)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -1407,10 +1409,14 @@ def create_app(
 
     @app.get("/api/scenes/{scene_id}/payload-sizes", response_model=PayloadSizes)
     def scene_payload_sizes(scene_id: str, run_id: str | None = None) -> dict[str, object]:
-        """What each agent would send per sample: its raw points as stored and its boxes.
+        """What each agent would send per sample: its raw points as stored, its boxes, or the
+        features it transmitted.
 
         Boxes are the run's own-sensor (``single``) output with ``run_id``, else the scene's
-        annotations. Only the tables are read (``point_index.parquet``, never ``points.bin``).
+        annotations. Features need ``run_id``: they are the bytes in the run's
+        ``transmitted.json`` for the scene, used only when it is the file whose hash
+        ``run.json`` lists. Points are counted from ``point_index.parquet``; ``points.bin``
+        is never read.
         """
         try:
             check_ids(scene_id, run_id)  # before any path is built from either id

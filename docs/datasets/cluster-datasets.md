@@ -464,10 +464,14 @@ server, with no Slurm job and no remote viewer session:
   (`model run --out <run output> --run-id <plan>`). One SSH command
   (`# coperceive-predictions-copy`, the paths as arguments) sends the files the
   viewer reads, and nothing else: `run.json` and the run's `perturbation.json`, and
-  per scene `boxes.parquet`, `metrics.json`, `matches.parquet` and `outcomes.json`.
+  per scene `boxes.parquet`, `metrics.json`, `matches.parquet`, `outcomes.json` and
+  `transmitted.json`.
   `outcomes.json` (each object's distance) and `perturbation.json` (the run's fault,
   when `run.json` records none) are what the viewer's Failures section needs to give
   the same failure groups as `coperceive eval failures --from-scores` on the cluster.
+  `transmitted.json` (the bytes of features each agent sent, when the run measured them) is
+  read by **What agents send** and **Accuracy against bytes**, and only when its hash is the
+  one in `run.json`. A run copied before the app fetched it: choose **Open predictions** again.
   The copy is byte-exact, capped at 512 MiB (a larger run is refused, not cut; in a
   scored run `outcomes.json` can be the largest of these files, so a scored run with
   many scenes reaches the cap sooner), and lands in the server's predictions root

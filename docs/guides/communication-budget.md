@@ -1,6 +1,6 @@
 # Communication budget
 
-How much accuracy do the bytes buy? This report sets the accuracy of two or more evaluated runs beside the bytes per frame their agents sent: features (intermediate fusion), boxes (late fusion), raw points (early fusion) or nothing (a single agent). Every size is measured. A size that cannot be measured is left empty, with the reason. It is a command; the app does not show this report yet.
+How much accuracy do the bytes buy? This report sets the accuracy of two or more evaluated runs beside the bytes per frame their agents sent: features (intermediate fusion), boxes (late fusion), raw points (early fusion) or nothing (a single agent). Every size is measured. A size that cannot be measured is left empty, with the reason. It is a command, and the viewer shows the same report ([In the app](#in-the-app)).
 
 ## A complete example
 
@@ -41,6 +41,17 @@ The command prints the table and writes the [files](../spec/communication-budget
 | 4 | cobevt-32 | features | 32 | 0.800 | 0.600 | 400,000.0 | 400,000.0 | 800,000.0 | 4 |  |
 
 In the plot, a line joins the three `cobevt` points. `late` is another checkpoint and stands alone.
+
+## In the app
+
+The viewer shows the same report, made by the same code.
+
+1. Open a scene that the runs were scored on. In the right panel, under **Accuracy against bytes**, choose **Open**.
+2. Tick the runs. For a run like `late`, choose what its agents sent in the list beside it; this is `--payload`. **Accuracy at** is `--threshold`.
+3. Choose **Compare**. You get the plot, the caption, every warning and note, and the table; or the reason why the runs cannot be compared, in the command's words.
+4. **Save the files** gives you one zip with the files that `--out` writes, for the report on the screen. The bytes are the same as the command's.
+
+A run on a cluster has its `transmitted.json` copied with the run when you choose **Open predictions**. If the report says that the file is missing, the run was copied by an earlier version of the app: choose **Open predictions** again. Scenes that are not open in the app are left out and named, never counted as 0.
 
 ## Read it with care
 
