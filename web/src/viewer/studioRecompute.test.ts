@@ -27,6 +27,7 @@ import {
   runRepair,
   runsOfState,
   setsFaults,
+  shownResults,
   studioRequest,
   type PanelState,
 } from "./studioRecompute.ts";
@@ -177,6 +178,22 @@ test("without a model in the panel any repair counts, and the run says its own",
   assert.deepEqual(runsOfState([bare], panel({ model: null })).ready, [bare]);
   // Another spec stays another spec.
   assert.deepEqual(runsOfState([repaired], panel({ model: null, spec: "latency_ms=100,seed=0" })).ready, []);
+});
+
+test("without a model the unrepaired run comes first and the repaired one is its own result", () => {
+  const at = (id: string, day: string, change: object = {}) => {
+    const item = run(id, { perturbation: RECORDED, ...change });
+    item.run.created_utc = `2026-12-${day}T00:00:00Z`;
+    return item;
+  };
+  const fixed = { repair: { name: REPAIR.name, version: "1", options: REPAIR.options } };
+  const runs = [at("fixed-new", "28", fixed), at("bare-old", "20"), at("fixed-old", "21", fixed), at("bare-new", "25"), at("fixed-mid", "26", fixed)];
+  const shown = (change: Partial<PanelState>) =>
+    shownResults(runsOfState(runs, panel(change)).ready).map((item) => [item.run.run_id, item.repaired, item.count]);
+  assert.deepEqual(shown({ model: null }), [["bare-new", false, 2], ["fixed-new", true, 3]]);
+  assert.deepEqual(shown({}), [["bare-new", false, 2]]);
+  assert.deepEqual(shown({ repair: REPAIR }), [["fixed-new", true, 3]]);
+  assert.deepEqual(shownResults([]), []);
 });
 
 test("a partial, unfinished or unscored run is named with the reason, never offered", () => {

@@ -96,6 +96,7 @@ from tests.fault_studio_fixture import CLEAN as STUDIO_CLEAN
 from tests.fault_studio_fixture import FAULTED as STUDIO_FAULTED
 from tests.fault_studio_fixture import LATE as STUDIO_LATE
 from tests.fault_studio_fixture import OTHER_SCENE as SCENE_STUDIO_B
+from tests.fault_studio_fixture import REPAIRED as STUDIO_REPAIRED
 from tests.fault_studio_fixture import SCENE as SCENE_STUDIO
 from tests.fault_studio_fixture import STOPPED as STUDIO_STOPPED
 from tests.fault_studio_fixture import write_set as write_studio_set
@@ -7667,11 +7668,18 @@ def test_the_fault_studio_hands_a_job_over_and_shows_its_run_beside_the_clean_on
         found = f"Run {STUDIO_FAULTED} (studio 1.0) has exactly these faults. It had no repair."
         assert found in block.inner_text()
         assert STUDIO_STOPPED not in block.inner_text()
+        # The repaired run is newer: it comes second, says so, and has its own button.
+        text = block.inner_text()
+        fixed = f"Run {STUDIO_REPAIRED} (studio 1.0) has exactly these faults. Its poses were"
+        assert text.index(found) < text.index(f"{fixed} repaired with bev-grid-search 1"), text
         serious = cast(list[dict[str, Any]], _serious_axe(page, ".fault-body"))
         assert serious == [], [(v["id"], [n["target"] for n in v["nodes"]]) for v in serious]
-        press("Show the faulted run beside the clean run")
         run = page.locator("#prediction-run")
-        session.wait_for(lambda: run.inner_text().strip() == STUDIO_CLEAN, "the clean run")
+        other = page.locator("#prediction-compare")
+        for kind, shown in (("repaired", STUDIO_REPAIRED), ("faulted", STUDIO_FAULTED)):
+            press(f"Show the {kind} run beside the clean run")
+            session.wait_for(lambda: run.inner_text().strip() == STUDIO_CLEAN, "the clean run")
+            session.wait_for(lambda shown=shown: other.inner_text().strip() == f"B: {shown}", shown)
         comparing = page.get_by_role("switch", name="Show model comparison")
         assert comparing.get_attribute("aria-checked") == "true"
 

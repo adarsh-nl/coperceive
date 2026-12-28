@@ -21,6 +21,7 @@ import {
   runRepair,
   runsOfState,
   setsFaults,
+  shownResults,
   studioRequest,
   type PanelState,
   type RepairsOf,
@@ -78,10 +79,11 @@ export default function FaultRecompute({
   const [copied, setCopied] = useState("");
   const faults = state.spec !== null && setsFaults(state.spec);
   const { ready, waiting } = runsOfState(runs, state);
-  const result = ready[0] ?? null;
   const described = (runs ?? []).filter((run) => describesScene(run, state.sceneId));
-  const cleanRuns = result ? cleanRunsFor(described, result) : [];
-  const clean = cleanRuns.find((item) => item.options.length === 0)?.run ?? null;
+  const results = shownResults(ready).map((item) => {
+    const cleanRuns = cleanRunsFor(described, item.run);
+    return { ...item, cleanRuns, clean: cleanRuns.find((found) => found.options.length === 0)?.run ?? null };
+  });
   const jobs = notes.jobs.filter((job) => job.request.scene_id === state.sceneId);
   const planned = notes.planned?.scene_id === state.sceneId ? notes.planned : null;
   const command = runCommand(state);
@@ -98,8 +100,8 @@ export default function FaultRecompute({
       .catch((error: unknown) => setSaid(String(error)));
   };
   // The clean job is for the model of the run it stands beside, also when none is chosen here.
-  const cleanRequest = (): StudioRequest => {
-    const recorded = result?.run.provenance;
+  const cleanRequest = (result: RunInfo): StudioRequest => {
+    const recorded = result.run.provenance;
     const request = studioRequest(state, true);
     return recorded?.plugin && recorded.model ? { ...request, plugin: recorded.plugin, model: recorded.model } : request;
   };
@@ -187,27 +189,28 @@ export default function FaultRecompute({
           Show the job page
         </button>
       ) : null}
-      {result ? (
-        <>
+      {results.map(({ run, repaired, count, clean, cleanRuns }) => (
+        <div key={run.run_id} className="fault-result">
           <p className="muted panel-note">
-            Run {result.run_id} ({result.run.model}) has exactly these faults{state.repair ? " and this repair" : ""}.
-            {state.model && state.repair?.options !== null ? "" : ` ${runRepair(result)}`}
-            {ready.length > 1 ? ` It is the newest of ${ready.length}; the others can be chosen under Clean against faulted run.` : ""}
+            Run {run.run_id} ({run.run.model}) has exactly these faults{state.repair ? " and this repair" : ""}.
+            {state.model && state.repair?.options !== null ? "" : ` ${runRepair(run)}`}
+            {count > 1 ? ` It is the newest of ${count} ${repaired ? "with" : "without"} a repair; the others can be chosen under Clean against faulted run.` : ""}
             {clean ? ` Its clean run is ${clean.run_id}.` : " No finished, scored run of the same model, checkpoint, options and protocol without faults is here."}
             {!clean && cleanRuns.length > 0
               ? ` Run ${cleanRuns[0].run.run_id} is not taken for it, because these options differ: ${cleanRuns[0].options.join(", ")}. The clean run needs the options of the faulted one.`
               : ""}
           </p>
-          <button type="button" className="ghost" disabled={!clean} onClick={() => clean && onCompare(clean.run_id, result.run_id)}>
-            Show the faulted run beside the clean run
+          <button type="button" className="ghost" disabled={!clean} onClick={() => clean && onCompare(clean.run_id, run.run_id)}>
+            Show the {repaired ? "repaired" : "faulted"} run beside the clean run
           </button>
           {!clean && inApp ? (
-            <button type="button" className="ghost" onClick={() => ask(cleanRequest())}>
-              Set up the clean job…
+            <button type="button" className="ghost" onClick={() => ask(cleanRequest(run))}>
+              Set up the clean job for {run.run_id}…
             </button>
           ) : null}
-        </>
-      ) : faults ? (
+        </div>
+      ))}
+      {results.length === 0 && faults ? (
         <p className="muted panel-note">
           No finished, scored run on this scene has exactly these faults{state.model ? ", this model and this repair" : ", with any model or repair"}.
         </p>

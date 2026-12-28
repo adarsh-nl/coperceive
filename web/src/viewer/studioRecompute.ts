@@ -127,6 +127,18 @@ export function runsOfState(
   return { ready: read.filter((item) => item.reason === "").map((item) => item.run), waiting: read.filter((item) => item.reason !== "") };
 }
 
+/**
+ * What the panel shows of the ready runs: the newest without a repair, then the newest with
+ * one, each with how many of its kind there are. Without a model in the panel both can be
+ * there, and a repaired run alone would make the faults look harmless.
+ */
+export function shownResults(ready: readonly RunInfo[]): { run: RunInfo; repaired: boolean; count: number }[] {
+  return [false, true].flatMap((repaired) => {
+    const kind = ready.filter((run) => Boolean(run.run.provenance?.repair) === repaired);
+    return kind.length > 0 ? [{ run: kind[0], repaired, count: kind.length }] : [];
+  });
+}
+
 /** Options that choose where a model runs or guard how its file is read, and change no box. */
 const LOADING_OPTIONS = ["device", "max_checkpoint_bytes", "trust_checkpoint_pickle"];
 
