@@ -199,12 +199,18 @@ function PredictionInspector({ pick, frame }: { pick: EvalPick; frame: FrameDocu
         </div>
         <div>
           <dt>Status</dt>
-          <dd className={`eval-status-${row.status}`}>{row.status === "below_threshold" ? "below threshold" : row.status}</dd>
+          <dd className={`eval-status-${row.status}`}>{row.status === "below_threshold" ? "below threshold" : row.status === "unscored" ? "not evaluated" : row.status}</dd>
         </div>
         <div>
           <dt>Class</dt>
           <dd>{row.category}</dd>
         </div>
+        {row.track_id === null ? null : (
+          <div>
+            <dt>Track id</dt>
+            <dd className="num">{row.track_id}</dd>
+          </div>
+        )}
         <div>
           <dt>Score</dt>
           <dd className="num">{ratio(row.score)}</dd>

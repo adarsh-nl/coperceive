@@ -6,7 +6,7 @@ import { isPose } from "./types";
 /** Bodies of the three prediction routes in docs/spec/predictions.md §HTTP, and guards for them. */
 
 export type PredictionKind = "gt" | "prediction";
-export type PredictionStatus = "tp" | "fp" | "miss" | "ignored" | "below_threshold";
+export type PredictionStatus = "tp" | "fp" | "miss" | "ignored" | "below_threshold" | "unscored";
 export type CooperativeView = "recovered" | "lost_by_fusion" | "only_other_agent" | "nobody";
 export type RunTag = "A" | "B";
 
@@ -183,8 +183,9 @@ export const PREDICTION_ROW_COVERS_MATCHES: PredictionRowCoversMatches = true;
 export type PredictionFrame = {
   run_id: string;
   time_us: number;
-  display_threshold: number;
-  score_threshold: number;
+  /** Both null when the run is not evaluated: every row then has the status "unscored". */
+  display_threshold: number | null;
+  score_threshold: number | null;
   rows: PredictionRow[];
   compare: PredictionFrame | null;
 };
@@ -206,7 +207,7 @@ export type PredictionSeries = {
   compare: PredictionSeries | null;
 };
 
-const STATUSES: readonly string[] = ["tp", "fp", "miss", "ignored", "below_threshold"];
+const STATUSES: readonly string[] = ["tp", "fp", "miss", "ignored", "below_threshold", "unscored"];
 const BOX_NUMBERS = ["cx", "cy", "cz", "length", "width", "height", "qw", "qx", "qy", "qz"] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -340,8 +341,8 @@ export function isPredictionFrame(value: unknown): value is PredictionFrame {
   return (
     typeof value.run_id === "string" &&
     typeof value.time_us === "number" &&
-    typeof value.display_threshold === "number" &&
-    typeof value.score_threshold === "number" &&
+    (value.display_threshold === null || typeof value.display_threshold === "number") &&
+    (value.score_threshold === null || typeof value.score_threshold === "number") &&
     Array.isArray(value.rows) &&
     value.rows.every(isPredictionRow) &&
     (value.compare === null || value.compare === undefined || isPredictionFrame(value.compare))

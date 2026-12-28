@@ -20,7 +20,7 @@
 }
 /* Buttons that cannot act now stay focusable (aria-disabled), so focus is never dropped. */
 .edit-card button[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
-.edit-card h3:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.edit-card h3:focus-visible, .edit-history:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .edit-step { margin: 2px 0; }
 .edit-summary { margin: 4px 0; }
 .edit-message { margin: 6px 0; padding-left: 6px; border-left: 2px solid var(--muted); }
@@ -32,6 +32,7 @@
 .edit-history li { margin: 2px 0; line-height: 1.35; }
 .edit-history li[data-state="undone"] .edit-line { text-decoration: line-through; color: var(--muted); }
 .edit-state { font-weight: 600; }
+.edit-field select.edit-queue { height: auto; overflow: auto; }
 /* What a copy or a fill would add, before anything is written. */
 .edit-plan { margin: 6px 0; padding: 6px; border: 1px solid var(--line); }
 .edit-plan h5 { margin: 0 0 4px; font-size: 11.5px; }

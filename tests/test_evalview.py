@@ -22,9 +22,10 @@ from coperceive.evaluation.evaluate import (
     evaluate_run,
     read_matches,
 )
-from coperceive.evaluation.predictions import write_run
+from coperceive.evaluation.predictions import SceneBoxes, read_scene_boxes, write_run
 from coperceive.evaluation.presets import get_preset
-from coperceive.evalview import EvalViewError, frame_rows, runs_for_scene, series
+from coperceive.evalview import EvalViewError, clear_cache, frame_rows, runs_for_scene, series
+from coperceive.model import Scene
 from coperceive.store import write_scene
 
 from tests.cooperative import cooperative_scene
@@ -86,7 +87,7 @@ def test_runs_for_scene_lists_evaluated_runs_with_their_outputs(root: Root) -> N
         assert set(output) == {"agent_id", "source", "totals", "ap", "cooperative"}
 
 
-def test_unevaluated_run_is_listed_but_has_no_frame(root: Root) -> None:
+def test_unevaluated_run_is_listed_and_without_its_scene_has_no_frame(root: Root) -> None:
     runs = _runs(runs_for_scene(root.predictions, SCENE))
     imported = runs["imported"]
     assert imported["evaluated"] is False
@@ -99,6 +100,70 @@ def test_unevaluated_run_is_listed_but_has_no_frame(root: Root) -> None:
     with pytest.raises(EvalViewError) as info:
         series(root.predictions, "imported", SCENE, compare=None)
     assert info.value.status == 404
+
+
+def test_an_unevaluated_run_gives_its_boxes_where_the_evaluator_places_them(root: Root) -> None:
+    """``again`` holds the same boxes and is evaluated: its rows are the reference."""
+    scene = replace(cooperative_scene(), scene_id=SCENE)
+    body = frame_rows(root.predictions, "imported", SCENE, TIME, compare=None, scene=lambda: scene)
+    assert (body["display_threshold"], body["score_threshold"]) == (None, None)
+    assert body["compare"] is None
+    scored = _rows(frame_rows(root.predictions, "again", SCENE, TIME, compare=None))
+    same = ("agent_id", "source", "category", "score", "track_id", "row")
+    placed = ("center", "size_lwh", "pose", "lines")
+    wanted = {row["row"]: row for row in scored if row["kind"] == "prediction"}
+    rows = _rows(body)
+    assert rows
+    assert {row["row"] for row in rows} == set(wanted)
+    for row in rows:
+        want = wanted[row["row"]]
+        assert (row["status"], row["iou_bev"], row["pair_id"]) == ("unscored", None, None)
+        assert [row[key] for key in same] == [want[key] for key in same]
+        assert [row[key] for key in placed] == [want[key] for key in placed]
+        # Evaluated rows have a status_at_ column per threshold besides.
+        assert set(row) == {key for key in want if not key.startswith("status_at_")}
+    # An evaluated run is not read this way, and a comparison needs two evaluated runs.
+    again = frame_rows(root.predictions, "again", SCENE, TIME, compare=None, scene=lambda: scene)
+    assert _rows(again) == scored
+    with pytest.raises(EvalViewError, match="eval run"):
+        frame_rows(root.predictions, "imported", SCENE, TIME, compare="again", scene=lambda: scene)
+
+
+def test_the_boxes_of_unevaluated_runs_are_read_once_and_the_scene_once_a_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scene = replace(cooperative_scene(), scene_id=SCENE)
+    meta, boxes = synthetic_predictions(scene)
+    for run_id in ("one", "two"):
+        rows = (replace(box, scene_id=SCENE) for box in boxes)
+        write_run(tmp_path, run_id, replace(meta, run_id=run_id), rows)
+    read: list[str] = []
+    loaded: list[int] = []
+
+    def reading(root: Path, run_id: str, scene_id: str) -> SceneBoxes:
+        read.append(run_id)
+        return read_scene_boxes(root, run_id, scene_id)
+
+    def ask(run_id: str, time_us: int) -> int:
+        def load() -> Scene:
+            loaded.append(time_us)
+            return scene
+
+        return len(_rows(frame_rows(tmp_path, run_id, SCENE, time_us, compare=None, scene=load)))
+
+    monkeypatch.setattr("coperceive.evalview.read_scene_boxes", reading)
+    clear_cache()
+    assert ask("one", TIME) > 1
+    assert ask("one", TIME + 1) == 0  # a time without boxes needs no scene
+    assert loaded == [TIME]
+    ask("two", TIME)
+    ask("one", TIME)
+    assert read == ["one", "two"]
+    monkeypatch.setattr("coperceive.evalview.UNSCORED_CACHE_BYTES", 1)
+    read.clear()
+    for run_id in ("one", "one", "two", "two", "one"):  # the newest is always held
+        ask(run_id, TIME)
+    assert read == ["two", "one"]
 
 
 def test_runs_for_scene_is_empty_for_a_scene_without_predictions(root: Root) -> None:

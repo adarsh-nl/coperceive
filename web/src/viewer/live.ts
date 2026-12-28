@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * A live ROS 2 session in the viewer (`coperceive ros2 live`, docs/guides/ros2-recordings.md):
+ * A live ROS 2 session in the viewer (`coperceive ros2 live`, docs/guides/ros2-live.md):
  * the paths it is read from, how the timeline grows, and the words the panel shows. The
  * server places every sweep and pose (coperceive/ros2/timeline.py); nothing is placed here.
  */
 import type { components } from "../api/schema";
+import { isPredictionRow, type PredictionFrame } from "./predictionTypes.ts";
 import { isFrame, type FrameDocument, type FrameSensorKey } from "./types.ts";
 
 export type LiveSteps = components["schemas"]["LiveSteps"];
 export type LiveAnswer = Omit<LiveSteps, "frames"> & { frames: FrameDocument[] };
 export type LiveRecording = components["schemas"]["LiveRecording"];
+export type LiveDetections = components["schemas"]["LiveDetections"];
 
 /** The live session's scene id. No scene folder has it: a scene id cannot hold a colon. */
 export const LIVE_SCENE_ID = "live:ros2";
@@ -46,6 +48,7 @@ export function isLiveSteps(value: unknown): value is LiveAnswer {
     (row.time_frames_topic === null || typeof row.time_frames_topic === "string") &&
     typeof row.ended === "boolean" &&
     Array.isArray(row.waited_for) &&
+    Array.isArray(row.detections) &&
     Array.isArray(row.notes) &&
     isLiveRecording(row.recording)
   );
@@ -78,6 +81,13 @@ export function stepsSkipped(after: number, answer: { last_step: number; frames:
   return Math.max(0, answer.last_step - answer.frames.length - after);
 }
 
+/** The boxes of detectors at a live step, for the layer that draws the predictions of a scene. */
+export function livePredictions(frame: FrameDocument | null): PredictionFrame | null {
+  if (!frame || !isLiveScene(frame.scene_id)) return null;
+  const rows = (frame.predictions ?? []).filter(isPredictionRow);
+  return { run_id: LIVE_SCENE_LABEL, time_us: frame.time_us, display_threshold: null, score_threshold: null, rows, compare: null };
+}
+
 /** Mark one sweep of a step as gone: its points have left the live buffer. */
 export function dropSweep(frame: FrameDocument, agentId: string, sensorId: string): void {
   const same = (row: FrameSensorKey) => row.agent_id === agentId && row.sensor_id === sensorId;
@@ -98,6 +108,12 @@ export function stepNotes(frame: FrameDocument | null, name: (agentId: string) =
   }
   for (const row of frame.gone_sensors ?? []) {
     notes.push(`The points of the sweep of ${name(row.agent_id)} (${row.sensor_id}) are gone: they have left the live buffer, and this page does not hold them.`);
+  }
+  if (frame.boxes_left_out) {
+    notes.push(`${some(frame.boxes_left_out, "box", "boxes")} of this step ${frame.boxes_left_out === 1 ? "is" : "are"} not shown: a step shows ground truth first, then the detections with the highest scores. A recording keeps every box.`);
+  }
+  if (frame.gone_boxes) {
+    notes.push(`The ${some(frame.gone_boxes, "box", "boxes")} of this step ${frame.gone_boxes === 1 ? "is" : "are"} gone: the live timeline holds only the newest boxes.`);
   }
   return notes;
 }
@@ -155,6 +171,40 @@ export function countNotes(counts: LiveCounts): string[] {
     notes.push(
       `${some(counts.late, "message", "messages")} came with a time the timeline had already passed. If a replay started again, stop the session and start it again too.`,
     );
+  }
+  return notes;
+}
+
+/** What came of one detections topic and what is drawn of it, and what helps when boxes are not. */
+export function detectionNotes(
+  row: LiveDetections,
+  name: (agentId: string) => string,
+  about: Pick<LiveSteps, "detector_wait_s" | "time_frames_topic">,
+): string[] {
+  const kind = row.source === null ? "ground truth" : `detector ${row.source}`;
+  const head = `${name(row.agent_id)}, ${kind} (${row.topic})`;
+  if (row.messages === 0) return [`${head}: no message yet.`];
+  const waiting = row.boxes - row.drawn - row.undrawn - row.late - row.unplaced;
+  const parts = [`${some(row.drawn, "box", "boxes")} on the timeline`];
+  if (waiting > 0) parts.push(`${some(waiting, "waits", "wait")} for a step`);
+  if (row.late > 0) parts.push(`${row.late.toLocaleString("en-US")} too late`);
+  if (row.undrawn > 0) parts.push(`${row.undrawn.toLocaleString("en-US")} on no step`);
+  if (row.unplaced > 0) parts.push(`${row.unplaced.toLocaleString("en-US")} lost from the live buffer`);
+  const notes = [`${head}: ${some(row.messages, "message", "messages")} with ${some(row.boxes, "box", "boxes")}. ${parts.join(", ")}.`];
+  if (row.late > 0) {
+    notes.push(
+      `Boxes of ${row.topic} came after their step was final: a step waits at most ${about.detector_wait_s} s for a detector. They are not drawn, because they would stand at a wrong time. A recording keeps them.`,
+    );
+  }
+  if (row.undrawn > 0) {
+    notes.push(
+      about.time_frames_topic === null
+        ? `Boxes of ${row.topic} are on no step: the agent has no pose at exactly their time. Set time.frames in the topic configuration, then start the session again.`
+        : `Boxes of ${row.topic} are on no step: no step is within tolerance_ms, the agent has no pose there (max_pose_gap_ms), or another message is nearer to the step.`,
+    );
+  }
+  if (row.unplaced > 0) {
+    notes.push(`Boxes of ${row.topic} left the live buffer before their step was final: another topic held the step back.`);
   }
   return notes;
 }

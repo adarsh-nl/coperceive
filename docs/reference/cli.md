@@ -510,10 +510,10 @@ options:
 ## `coperceive eval`
 
 ```text
-usage: coperceive eval [-h] {run,presets,report,compare,failures,contribution} ...
+usage: coperceive eval [-h] {run,presets,report,compare,failures,contribution,budget} ...
 
 positional arguments:
-  {run,presets,report,compare,failures,contribution}
+  {run,presets,report,compare,failures,contribution,budget}
     run                 Match a run to ground truth; write matches.parquet and metrics.json.
     presets             List and show the built-in evaluation presets (locked rule sets for eval
                         run).
@@ -521,6 +521,7 @@ positional arguments:
     compare             Compare 2 to 4 runs. Two runs keep the b - a table; --by adds breakdowns.
     failures            Rank the worst frames of a run and tag why each failed.
     contribution        What each agent adds to the ego's result: leave one agent out.
+    budget              Accuracy against measured bytes per frame of 2 or more evaluated runs.
 
 options:
   -h, --help  show this help message and exit
@@ -751,6 +752,29 @@ options:
   --json [PATH]  Write the document (docs/spec/contribution.schema.json) to PATH; no PATH
                         prints it.
   --csv PATH  Write the table as CSV.
+```
+
+## `coperceive eval budget`
+
+```text
+usage: coperceive eval budget [-h] --root ROOT [--predictions PREDICTIONS] [--payload RUN=KIND]
+       [--threshold T] [--out DIR] RUN [RUN ...]
+
+positional arguments:
+  RUN                   Run ids, in any order.
+
+options:
+  -h, --help  show this help message and exit
+  --root ROOT  Directory of scene directories.
+  --predictions PREDICTIONS
+                        Predictions root. Default: ROOT/predictions.
+  --payload RUN=KIND  What the agents of RUN sent, for a run whose run.json does not say it:
+                        features (intermediate fusion), boxes (late), raw_points (early) or none
+                        (a single agent).
+  --threshold T  The threshold whose accuracy the plot shows. Default: the display
+                        threshold.
+  --out DIR  Write communication-budget.json, .csv, .md, .tex, .pdf, .svg and .png into
+                        DIR, in place of those of an earlier report. The plot needs matplotlib.
 ```
 
 ## `coperceive model`
@@ -1424,7 +1448,7 @@ options:
 ## `coperceive patches`
 
 ```text
-usage: coperceive patches [-h] {new,apply,export,check} ...
+usage: coperceive patches [-h] {new,apply,export,check,queue} ...
 
 An annotation patch is a JSON file of edits to the boxes of one scene. It is kept beside the
 scenes, in SCENES/annotation-patches/SCENE/. Checking a patch applies it in memory; applying it
@@ -1433,13 +1457,14 @@ label files in the dataset's own format into a new folder. The scene and the raw
 changed.
 
 positional arguments:
-  {new,apply,export,check}
+  {new,apply,export,check,queue}
     new                 Start an empty patch for a scene: one new file, never overwritten.
     apply               Write a copy of a patch's scene with the patch applied, as a new prepared
                         scene.
     export              Write the corrected label files of a patch's scene in the dataset's own
                         format.
     check               Check a patch file and, with --scenes, that it applies to its scene.
+    queue               List where the agents' boxes disagree, in the order to review it.
 
 options:
   -h, --help  show this help message and exit
@@ -1539,6 +1564,51 @@ options:
   --history  Also print every log entry: each edit as applied or undone, with the first edit
                    of its step when several edits are undone together and the run, row and score
                    of a box that was accepted from a run's predictions, and each undo and redo.
+```
+
+## `coperceive patches queue`
+
+```text
+usage: coperceive patches queue [-h] --scenes SCENES [--patch-id ID] [--patches DIR] [--kind
+       {presence,geometry,class,timing}] [--unreviewed] [--max-entries N] [--json] [--center-m M]
+       [--yaw-deg DEG] [--size-m M] [--timing-ms MS] [--match-center-m M] [--match-size-fraction
+       FRACTION] [scene_id]
+
+Print the review queue of one scene, or of every scene in --scenes with the highest score first:
+the records of `coperceive disagreement`, the samples of a scene by their score, each open,
+reviewed, or reviewed before something changed (stale). With --patch-id a scene is taken with that
+patch applied: the entries its edits removed are listed as resolved, or as replaced when others
+took their place. It is the queue of Edit boxes in the viewer, which is where an entry is marked
+as reviewed. Nothing is written.
+
+positional arguments:
+  scene_id              Only this scene (default: every scene).
+
+options:
+  -h, --help  show this help message and exit
+  --scenes SCENES  Directory of scene directories. The scene is the directory named by its
+                        scene id. The scenes are only read.
+  --patch-id ID  The patch to apply, in each scene that has one of this id; the other
+                        scenes are taken as they are stored. Without it no patch is applied and no
+                        mark is read.
+  --patches DIR  Read the patches from DIR/SCENE_ID/ instead of SCENES/annotation-
+                        patches/SCENE_ID/.
+  --kind {presence,geometry,class,timing}
+                        List only this kind.
+  --unreviewed  List only the open and the stale entries.
+  --max-entries N  List at most N entries per scene, records with a score first; 0 lists all.
+                        The counts always cover every entry. Default 200.
+  --json  Print the queue as JSON.
+  --center-m M  Report a pair whose centres are more than M metres apart (3D). Default 1.
+  --yaw-deg DEG  Report a pair whose headings differ by more than DEG degrees. Default 15.
+  --size-m M  Report a pair with a length, width or height difference above M metres.
+                        Default 0.5.
+  --timing-ms MS  Report a label time more than MS ms from the other agent's nearest.
+                        Default 0.
+  --match-center-m M  Pair boxes without a common id within max(M, FRACTION x length). Default
+                        2.
+  --match-size-fraction FRACTION
+                        The FRACTION of the longer box length in that gate. Default 0.5.
 ```
 
 ## `coperceive remote`
@@ -2126,8 +2196,9 @@ positional arguments:
                   of a rosbag2 SQLite recording.
     live          Subscribe to the topics of a running ROS 2 system with your own ROS 2 Python
                   client (rclpy) and serve what they carry, converted as ros2 convert converts it,
-                  on 127.0.0.1 only: the page at that address shows them as they arrive and can
-                  record them into a new scene. Stops with Ctrl-C.
+                  on 127.0.0.1 only: the page at that address shows poses, point clouds and
+                  detected boxes as they arrive, and can record them, with the camera images, into
+                  a new scene and its predictions run. Stops with Ctrl-C.
 
 options:
   -h, --help  show this help message and exit
@@ -2170,7 +2241,9 @@ options:
   --config CONFIG  Topic configuration (YAML), the same file as for ros2 convert. See
                      docs/guides/ros2-recordings.md.
   --root ROOT  The folder of scenes the server also serves, as coperceive serve --root. It
-                     may hold no scene yet. Record, in the page, writes its new scenes there.
+                     may hold no scene yet. Record, in the page, writes its new scenes there, and
+                     a detector's boxes into a predictions run in the folder predictions beside
+                     them.
   --port PORT  The port on 127.0.0.1 to serve on (default 8731; 0: a free port the system
                      picks, reported with --port-file).
   --port-file PATH  Write the port the server listens on to this file, as the one line port=<n>,

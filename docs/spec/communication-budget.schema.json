@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://coperceive.dev/spec/communication-budget.schema.json",
+  "title": "coperceive communication budget",
+  "description": "What `coperceive eval budget --out` writes: evaluated runs scored on the same frames, each with its accuracy and the measured bytes per frame its agents sent (docs/spec/communication-budget.md). Run ids, scene ids, agent ids and the free text of run.json only: no path, no time and no version of Coperceive, so the same runs give the same bytes.",
+  "type": "object", "additionalProperties": false,
+  "required": ["format", "format_version", "evaluation", "frames", "scenes", "runs", "lines", "notes", "warnings", "caption"],
+  "properties": {
+    "format": {"const": "coperceive-communication-budget"}, "format_version": {"const": 1},
+    "evaluation": {
+      "description": "How every run was scored.", "type": "object", "additionalProperties": false, "required": ["protocol", "thresholds", "plot_threshold", "same_config"],
+      "properties": {
+        "protocol": {"description": "The protocol object of compare.schema.json.",
+          "type": "object", "additionalProperties": false,
+          "required": ["label", "legacy", "criterion", "iou", "ranking_scope", "gt_scope", "comm_range_m"],
+          "properties": {
+            "label": {"$ref": "#/$defs/text"}, "legacy": {"type": "boolean"}, "criterion": {"enum": ["iou_bev", "centre"]},
+            "iou": {"enum": ["bev", null]}, "ranking_scope": {"enum": ["per_frame", "pooled"]},
+            "gt_scope": {"enum": ["connected_union", "ego_only"]}, "comm_range_m": {"type": ["number", "null"]}
+          }
+        },
+        "thresholds": {"type": "array", "minItems": 1, "items": {"type": "number", "minimum": 0}},
+        "plot_threshold": {"description": "The threshold whose accuracy the plot shows; a value of `thresholds`.", "type": "number", "minimum": 0},
+        "same_config": {"description": "False when the runs were scored with configs that differ in another key; `notes` names the keys and values.", "type": "boolean"}
+      }
+    },
+    "frames": {"description": "Scored frames: one per scene, receiver and sample. The same for every run.", "$ref": "#/$defs/count"},
+    "scenes": {"type": "array", "minItems": 1,
+      "items": {"type": "object", "additionalProperties": false, "required": ["scene_id", "receivers", "frames"],
+        "properties": {"scene_id": {"$ref": "#/$defs/text"}, "receivers": {"$ref": "#/$defs/texts"}, "frames": {"$ref": "#/$defs/count"}}
+      }
+    },
+    "runs": {"description": "In the order of their ids.", "type": "array", "minItems": 2, "maxItems": 32, "items": {"$ref": "#/$defs/run"}},
+    "lines": {
+      "description": "Run ids to join by a line, in order of bit width: runs of one checkpoint whose recorded settings differ in the width alone. A run that is in no line must not be joined.",
+      "type": "array", "items": {"type": "array", "minItems": 2, "items": {"$ref": "#/$defs/text"}}
+    },
+    "notes": {"description": "The note lines of `eval compare` and those of this report.", "$ref": "#/$defs/texts"},
+    "warnings": {
+      "description": "The evaluation-preset warnings of `eval compare`.", "type": "array",
+      "items": {"type": "object", "additionalProperties": false, "required": ["kind", "runs", "difference", "message"],
+        "properties": {
+          "kind": {"const": "evaluation_preset_differs"}, "runs": {"$ref": "#/$defs/texts"},
+          "difference": {"enum": ["id", "sha256", "missing", "mixed"]}, "message": {"$ref": "#/$defs/text"}
+        }
+      }
+    },
+    "caption": {"$ref": "#/$defs/text"}
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1}, "texts": {"type": "array", "items": {"$ref": "#/$defs/text"}}, "count": {"type": "integer", "minimum": 0},
+    "run": {
+      "type": "object", "additionalProperties": false,
+      "required": ["run_id", "model", "checkpoint_md5", "faulted", "input_noise", "scored_output", "map", "ground_truth", "payload", "bytes_per_frame", "not_measured", "presets"],
+      "properties": {
+        "run_id": {"$ref": "#/$defs/text"}, "model": {"description": "Free text of run.json; may be empty.", "type": "string"},
+        "checkpoint_md5": {"description": "Null when run.json records no checkpoint.", "type": ["string", "null"]},
+        "faulted": {"description": "The run has a fault spec.", "type": "boolean"},
+        "input_noise": {"description": "The noise the plugin itself added to its inputs, as run.json provenance.eval_noise names it. Null when it says `none`, when nothing is recorded, and for a run with a fault spec.", "type": ["string", "null"], "minLength": 1},
+        "scored_output": {"description": "The output whose accuracy this is.", "enum": ["fused", "single"]},
+        "map": {"description": "Pooled mAP per threshold; null without ground truth. One key per value of `thresholds`, in that order: the number written with at least one decimal, such as `0.5` or `2.0`. Compare keys as numbers.", "type": "object", "propertyNames": {"pattern": "^[0-9]+(\\.[0-9]+)?(e[-+][0-9]+)?$"}, "additionalProperties": {"type": ["number", "null"]}},
+        "ground_truth": {"description": "Ground-truth boxes that count.", "$ref": "#/$defs/count"},
+        "payload": {
+          "type": "object", "additionalProperties": false, "required": ["kind", "from", "bits", "layers", "senders"],
+          "properties": {
+            "kind": {"enum": ["features", "boxes", "raw_points", "none"]}, "from": {"description": "Who said so: the run's record, or the --payload option.", "enum": ["run.json", "option"]},
+            "bits": {"description": "Bits per transmitted value; null when no features were measured.", "enum": [32, 16, 8, 4, 2, null]},
+            "layers": {"type": ["array", "null"], "items": {"$ref": "#/$defs/text"}}, "senders": {"description": "Agents that sent in at least one scored frame; null when not measured.", "type": ["array", "null"], "items": {"$ref": "#/$defs/text"}}
+          }
+        },
+        "bytes_per_frame": {
+          "description": "Over every scored frame; null when not measured.", "type": ["object", "null"], "additionalProperties": false, "required": ["mean", "median", "maximum", "total", "frames_without_sender"],
+          "properties": {
+            "mean": {"type": "number", "minimum": 0}, "median": {"type": "number", "minimum": 0}, "maximum": {"$ref": "#/$defs/count"},
+            "total": {"$ref": "#/$defs/count"}, "frames_without_sender": {"$ref": "#/$defs/count"}
+          }
+        },
+        "not_measured": {"description": "Why there is no size; null when there is one.", "type": ["string", "null"]},
+        "presets": {
+          "description": "The evaluation presets the run's scenes record; null stands for none.", "type": "array", "minItems": 1,
+          "items": {"type": ["object", "null"], "additionalProperties": false, "required": ["id", "sha256"], "properties": {"id": {"$ref": "#/$defs/text"}, "sha256": {"$ref": "#/$defs/text"}}}
+        }
+      }
+    }
+  }
+}

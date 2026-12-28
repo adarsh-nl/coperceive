@@ -28,6 +28,7 @@ FORMAT_VERSION = 1
 SIZES_FILE = "transmitted.json"
 BITS = (32, 16, 8, 4, 2)
 MAX_LAYERS = 64
+MAX_SIZES_BYTES = 64 * 1024 * 1024  # read back; a frame of a few agents takes about 150 bytes
 TEXT_LIMIT = 300
 _HEAD_KEYS = frozenset({"bits", "layers"})
 _SENT_KEYS = frozenset({"receiver", "agents"})
@@ -205,6 +206,44 @@ def _sizes_path(run_dir: Path, scene_id: str) -> Path:
         raise TransmittedError(str(exc)) from None
 
 
+def read_listed_sizes(run_dir: Path, scene_id: str, recorded: object) -> SceneSizes:
+    """The sizes of one scene, only when its file is the one ``run.json`` lists.
+
+    ``recorded`` is the scene's entry in ``provenance.transmitted_features.scenes``. The file
+    must have the recorded hash, and the entry must say what the file says. Neither a linked
+    scene folder nor a linked file is followed.
+    """
+    path = _sizes_path(run_dir, scene_id)
+    if path.is_symlink():
+        raise TransmittedError(f"{scene_id}/{SIZES_FILE} is a link, which is not followed")
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(MAX_SIZES_BYTES + 1)
+    except FileNotFoundError:
+        raise TransmittedError(f"{scene_id}/{SIZES_FILE} is missing") from None
+    except OSError as exc:
+        raise TransmittedError(f"{scene_id}/{SIZES_FILE} cannot be read: {exc.strerror}") from None
+    if len(data) > MAX_SIZES_BYTES:
+        raise TransmittedError(f"{scene_id}/{SIZES_FILE} is larger than {MAX_SIZES_BYTES} bytes")
+    sizes = parse_sizes(data)
+    if sizes.scene_id != scene_id:
+        raise TransmittedError(f"{scene_id}/{SIZES_FILE} is the file of scene {sizes.scene_id!r}")
+    if listed_entry(sizes, data) != recorded:
+        raise TransmittedError(f"{scene_id}/{SIZES_FILE} is not the file run.json lists")
+    return sizes
+
+
+def listed_entry(sizes: SceneSizes, data: bytes) -> dict[str, object]:
+    """What ``run.json`` records about a scene's file, whose bytes are ``data``."""
+    return {
+        "file": f"{sizes.scene_id}/{SIZES_FILE}",
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "bits": sizes.bits,
+        "frames": len(sizes.frames),
+        "transmitted_bytes": sizes.total_bytes,
+    }
+
+
 class TransmittedStore:
     """The sizes files of one run folder, and what ``run.json`` says about them.
 
@@ -222,21 +261,11 @@ class TransmittedStore:
         for scene_id, recorded in scenes.items():
             try:
                 data = _sizes_path(run_dir, scene_id).read_bytes()
-                entry = self._entry(parse_sizes(data), data)
+                entry = listed_entry(parse_sizes(data), data)
             except (OSError, TransmittedError):
                 continue
             if entry == recorded:
                 self._scenes[scene_id] = entry
-
-    @staticmethod
-    def _entry(sizes: SceneSizes, data: bytes) -> dict[str, object]:
-        return {
-            "file": f"{sizes.scene_id}/{SIZES_FILE}",
-            "sha256": hashlib.sha256(data).hexdigest(),
-            "bits": sizes.bits,
-            "frames": len(sizes.frames),
-            "transmitted_bytes": sizes.total_bytes,
-        }
 
     def forget(self, scene_id: str) -> None:
         """The scene is about to be written again: the sizes of its earlier boxes go. A scene
@@ -256,7 +285,7 @@ class TransmittedStore:
         temporary.unlink(missing_ok=True)  # a link there would send the bytes elsewhere
         temporary.write_bytes(data)
         os.replace(temporary, path)
-        self._scenes[sizes.scene_id] = self._entry(sizes, data)
+        self._scenes[sizes.scene_id] = listed_entry(sizes, data)
         self._written.append(sizes)
         return True
 
