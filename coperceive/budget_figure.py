@@ -10,11 +10,12 @@ colour alone. A line joins only the runs the document lists in ``lines``.
 
 from __future__ import annotations
 
+import itertools
 import math
 import textwrap
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from coperceive.comparison_figure import plain
 from coperceive.plot_style import series_color
@@ -165,7 +166,10 @@ def draw_budget(figure: Figure, axes: Axes, plot: BudgetPlot) -> None:
         axes.plot([x], [y], zorder=3, **look)  # pyright: ignore[reportArgumentType]
         handles.append(Line2D([], [], **look))  # pyright: ignore[reportArgumentType]
     figure.tight_layout()
-    _label_points(figure, axes, plot.points, places)
+    strokes = [[places[run_id] for run_id in line] for line in plot.lines]
+    if axis.divider is not None:
+        strokes.append([(axis.divider, height) for height in axes.get_ylim()])
+    _label_points(figure, axes, plot.points, places, strokes)
     figure.legend(
         handles,
         [f"{point.number}  {point.key}" for point in plot.points],
@@ -189,14 +193,20 @@ def _label_points(
     axes: Axes,
     points: Sequence[BudgetPoint],
     places: Mapping[str, tuple[float, float]],
+    strokes: Sequence[Sequence[tuple[float, float]]],
 ) -> None:
     """Put each label at the first free place around its point: not over a marker, not over
-    another label and inside the axes. Further out, a thin line leads back to the point."""
+    another label, inside the axes and not on one of the lines ``strokes`` (which are given as
+    ``places`` are); where every such place is on a line, the first of them. Further out, a
+    thin line leads back to the point."""
     scale = 72.0 / figure.dpi
-    centres = [
-        cast(tuple[float, float], tuple(float(v) * scale for v in axes.transData.transform(xy)))
-        for xy in (places[point.run_id] for point in points)
-    ]
+
+    def on_page(place: tuple[float, float]) -> tuple[float, float]:
+        x, y = axes.transData.transform(place)
+        return float(x) * scale, float(y) * scale
+
+    centres = [on_page(places[point.run_id]) for point in points]
+    segments = [ends for stroke in strokes for ends in itertools.pairwise(map(on_page, stroke))]
     frame = [value * scale for value in axes.bbox.extents]
     taken: list[_Box] = [(x - 4.5, y - 4.5, x + 4.5, y + 4.5) for x, y in centres]
     for point, (x, y) in zip(points, centres, strict=True):
@@ -215,8 +225,9 @@ def _label_points(
             frame[0] <= b[0] and frame[1] <= b[1] and b[2] <= frame[2] and b[3] <= frame[3]
             for b in boxes
         ]
-        free = (i for i, box in enumerate(boxes) if inside[i] and _clear(box, taken))
-        chosen = next(free, 0)
+        free = [i for i, box in enumerate(boxes) if inside[i] and _clear(box, taken)]
+        off_lines = [i for i in free if not any(_touches(boxes[i], *ends) for ends in segments)]
+        chosen = (off_lines or free or [0])[0]
         taken.append(boxes[chosen])
         axes.annotate(
             text,
@@ -234,3 +245,18 @@ def _label_points(
 def _clear(box: _Box, taken: Sequence[_Box]) -> bool:
     left, bottom, right, top = box
     return all(right <= o[0] or left >= o[2] or top <= o[1] or bottom >= o[3] for o in taken)
+
+
+def _touches(box: _Box, start: tuple[float, float], end: tuple[float, float]) -> bool:
+    """Whether the straight line from ``start`` to ``end`` comes within a point of ``box``."""
+    enter, leave = 0.0, 1.0
+    for axis in (0, 1):
+        low, high = box[axis] - 1.0, box[axis + 2] + 1.0
+        step = end[axis] - start[axis]
+        if step == 0:
+            if not low <= start[axis] <= high:
+                return False
+            continue
+        near, far = sorted(((low - start[axis]) / step, (high - start[axis]) / step))
+        enter, leave = max(enter, near), min(leave, far)
+    return enter <= leave

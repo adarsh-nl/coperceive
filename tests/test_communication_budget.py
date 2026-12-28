@@ -19,7 +19,14 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from coperceive.budget_figure import bytes_text, shown_name, x_axis
+from coperceive.budget_figure import (
+    BudgetPlot,
+    BudgetPoint,
+    bytes_text,
+    draw_budget,
+    shown_name,
+    x_axis,
+)
 from coperceive.cli import main
 from coperceive.evaluation.budget import BudgetError, build_budget
 from coperceive.evaluation.budget_report import (
@@ -34,6 +41,7 @@ from coperceive.evaluation.schemautil import validate_schema
 from coperceive.model import BoxFrame
 from coperceive.se3 import SE3
 from matplotlib.figure import Figure
+from matplotlib.text import Text
 
 from tests.budget_fixture import (
     ALL,
@@ -598,6 +606,33 @@ def test_the_figure(template: Path, tmp_path: Path, drawn: list[Any]) -> None:
     boxes = [text.get_window_extent() for text in axes.texts]
     for index, box in enumerate(boxes):
         assert not any(box.overlaps(other) for other in boxes[index + 1 :])
+
+
+def test_no_label_is_on_a_line() -> None:
+    """A line that climbs steeply from a point leaves through the place above it, where the
+    label would go first. The labels are checked as drawn, along every line."""
+    found = {2: (20e3, 0.60), 4: (40e3, 0.76), 8: (80e3, 0.80), 32: (320e3, 0.801)}
+    curve = [
+        BudgetPoint(f"w{bits}", number, "features", bits, sent, ap, "a", False, f"w{bits}")
+        for number, (bits, (sent, ap)) in enumerate(found.items(), start=1)
+    ]
+    single = BudgetPoint("alone", 5, "none", None, 0.0, 0.55, "b", False, "alone")
+    figure = Figure()
+    axes: Any = figure.subplots()
+    lines = (tuple(point.run_id for point in curve),)
+    draw_budget(figure, axes, BudgetPlot((*curve, single), lines, "AP", "note"))
+    assert axes.get_xscale() == "log"
+    divider, joined = sorted(axes.lines, key=lambda line: len(line.get_xdata()))[-2:]
+    assert (len(divider.get_xdata()), len(joined.get_xdata())) == (2, 4)
+    labels = {text.get_text(): Text.get_window_extent(text) for text in axes.texts}
+    assert len(labels) == 5
+    for line in (divider, joined):
+        corners = line.get_transform().transform(line.get_path().vertices)
+        for (x0, y0), (x1, y1) in zip(corners, corners[1:], strict=False):
+            for part in range(501):
+                x, y = x0 + (x1 - x0) * part / 500, y0 + (y1 - y0) * part / 500
+                on = [name for name, box in labels.items() if box.contains(x, y)]
+                assert not on, f"{on} is on a line at {x:.0f}, {y:.0f}"
 
 
 def test_the_x_axis() -> None:
