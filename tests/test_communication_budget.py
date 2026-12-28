@@ -624,8 +624,11 @@ def test_no_label_is_on_a_line() -> None:
     assert axes.get_xscale() == "log"
     divider, joined = sorted(axes.lines, key=lambda line: len(line.get_xdata()))[-2:]
     assert (len(divider.get_xdata()), len(joined.get_xdata())) == (2, 4)
+    figure.draw_without_rendering()  # a label has its place only once it is drawn
     labels = {text.get_text(): Text.get_window_extent(text) for text in axes.texts}
     assert len(labels) == 5
+    assert all(axes.bbox.fully_contains(box.x0, box.y0) for box in labels.values())
+    assert all(axes.bbox.fully_contains(box.x1, box.y1) for box in labels.values())
     for line in (divider, joined):
         corners = line.get_transform().transform(line.get_path().vertices)
         for (x0, y0), (x1, y1) in zip(corners, corners[1:], strict=False):
