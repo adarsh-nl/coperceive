@@ -32,8 +32,8 @@ def add_parser(sub: Any) -> None:
     commands = ros2.add_subparsers(dest="ros2_command", required=True)
     convert = commands.add_parser(
         "convert",
-        help="Write one scene from the poses, point clouds and camera images of a rosbag2 "
-        "SQLite recording.",
+        help="Write one scene from the poses, point clouds, camera images and detected boxes of "
+        "a rosbag2 SQLite recording.",
     )
     convert.add_argument(
         "bag",
@@ -43,7 +43,7 @@ def add_parser(sub: Any) -> None:
     convert.add_argument(
         "--config",
         required=True,
-        help="Topic configuration (YAML): which topic is which agent's pose or point cloud. "
+        help="Topic configuration (YAML): which topic is which agent's pose, sensor or boxes. "
         "See docs/guides/ros2-recordings.md.",
     )
     convert.add_argument(
@@ -66,12 +66,22 @@ def add_parser(sub: Any) -> None:
         help="Read only messages received less than this many seconds after the recording's "
         "first message. Default: to the last message.",
     )
+    convert.add_argument(
+        "--run",
+        default=None,
+        metavar="RUN_ID",
+        help="The predictions run that gets the boxes of detections topics, in the folder "
+        "predictions beside the scene (default ros2-detections). A detector's boxes are never "
+        "written as ground truth; a topic marked ground_truth: true in the configuration "
+        "becomes the scene's annotations instead.",
+    )
     convert.set_defaults(func=convert_command)
     live = commands.add_parser(
         "live",
         help="Subscribe to the topics of a running ROS 2 system with your own ROS 2 Python "
         "client (rclpy) and serve what they carry, converted as ros2 convert converts it, "
-        "on 127.0.0.1 only. Stops with Ctrl-C.",
+        "on 127.0.0.1 only: the page at that address shows them as they arrive and can record "
+        "them into a new scene. Stops with Ctrl-C.",
     )
     live.add_argument(
         "--config",
@@ -83,7 +93,7 @@ def add_parser(sub: Any) -> None:
         "--root",
         required=True,
         help="The folder of scenes the server also serves, as coperceive serve --root. It "
-        "may hold no scene yet.",
+        "may hold no scene yet. Record, in the page, writes its new scenes there.",
     )
     live.add_argument(
         "--port",
@@ -115,14 +125,15 @@ def convert_command(args: argparse.Namespace) -> None:
     from coperceive.ros2.bag import BagError
     from coperceive.ros2.config import ConfigError, load_config
     from coperceive.ros2.convert import ConvertError, Window, convert, format_report
+    from coperceive.ros2.detections import DetectionError
 
     try:
         window = None
         if args.start is not None or args.end is not None:
             window = Window(args.start or Decimal(0), args.end)
         config = load_config(Path(args.config))
-        report = convert(Path(args.bag), config, Path(args.out), window)
-    except (BagError, ConfigError, ConvertError, OSError) as exc:
+        report = convert(Path(args.bag), config, Path(args.out), window, args.run)
+    except (BagError, ConfigError, ConvertError, DetectionError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(1) from None
     print(format_report(report))
@@ -164,8 +175,9 @@ def live_command(args: argparse.Namespace) -> None:
         print(str(exc), file=sys.stderr)
         raise SystemExit(1) from None
     print(
-        f"ROS 2 live: waiting for the topics {', '.join(session.topics)}. Their state is at "
-        "/api/live/status on the address below (127.0.0.1 only). Stop with Ctrl-C.",
+        f"ROS 2 live: waiting for the topics {', '.join(session.topics)}. Open the address "
+        "below in a browser on this computer, then its viewer, to see them (127.0.0.1 only). "
+        "Stop with Ctrl-C.",
         file=sys.stderr,
     )
     provider.start_thread()
@@ -181,3 +193,9 @@ def live_command(args: argparse.Namespace) -> None:
         )
     finally:
         provider.stop()
+        if session.unsaved is not None:
+            print(
+                f"The recording {session.unsaved} was not saved: the session ended first, and "
+                "what it held is gone. Save a recording in the page before you stop the session.",
+                file=sys.stderr,
+            )

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { IDENTIFIER_INPUT_PROPS } from "../desktop/identifierProps";
 import {
   addEdit,
   addFieldsFor,
@@ -29,9 +28,12 @@ import {
   type PatchList,
 } from "./annotationEdit";
 import { appendEdit, appendStep, listPatches, readHistory, startPatch, type Answer } from "./annotationApi";
+import Field from "./AnnotationField";
 import AnnotationPropagatePanel from "./AnnotationPropagatePanel";
+import AnnotationSuggestPanel from "./AnnotationSuggestPanel";
 import type { FrameSource } from "./cache";
 import { toPick, type PickRecord } from "./inspect";
+import type { RunInfo } from "./predictionTypes";
 import type { FrameDocument, SceneSummary } from "./types";
 import "./annotationEdit.css";
 
@@ -42,6 +44,11 @@ type Props = {
   agents: SceneSummary["agents"];
   /** `agent_id -> display name`. */
   names: ReadonlyMap<string, string>;
+  /** The runs the viewer lists for this scene (null: still being read), and why there are none. */
+  runs: RunInfo[] | null;
+  runNote: string;
+  /** The run chosen in the Predictions card. */
+  shownRun: string;
   /** The viewer's selection: the box highlighted in the 3D view. */
   pick: PickRecord | null;
   token: string;
@@ -67,49 +74,6 @@ const SIZE_FIELDS = [
   ["width", "Width (m)"],
   ["height", "Height (m)"],
 ] as const;
-
-/** One labelled text field. Its problem, if any, is its description, outside the label, so
- *  the field's name stays the label alone. */
-function Field({
-  name,
-  label,
-  value,
-  error,
-  onChange,
-  numeric = true,
-}: {
-  name: string;
-  label: string;
-  value: string;
-  error?: string;
-  onChange: (value: string) => void;
-  numeric?: boolean;
-}) {
-  const id = useId();
-  const inputId = `${id}-input`;
-  const problemId = `${id}-problem`;
-  return (
-    <div className="edit-field">
-      <label htmlFor={inputId}>{label}</label>
-      <input
-        {...IDENTIFIER_INPUT_PROPS}
-        id={inputId}
-        type="text"
-        name={name}
-        inputMode={numeric ? "decimal" : "text"}
-        value={value}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={error ? problemId : undefined}
-        onChange={(event) => onChange(event.target.value)}
-      />
-      {error ? (
-        <span className="edit-problem" id={problemId}>
-          {error}
-        </span>
-      ) : null}
-    </div>
-  );
-}
 
 /** Centre, size, yaw and class fields, shared by the selected box and the new one. */
 function BoxInputs<F extends BoxFields>({
@@ -164,11 +128,13 @@ function BoxInputs<F extends BoxFields>({
 /**
  * Edit boxes (Settings → Viewer → Edit boxes (preview)): open or start an annotation patch
  * of the scene, change the selected box's centre, size, yaw or class, add or delete a box,
- * copy a box to the other agents, fill a track between keyframes, undo and redo, and read the
- * patch's history. Every change is one step that the app's server appends to the patch file
- * for the log the viewer last read; the scene and the dataset are never changed.
+ * copy a box to the other agents, fill a track between keyframes, accept boxes a run
+ * predicted, undo and redo, and read the patch's history. Every change is one step that the
+ * app's server appends to the patch file for the log the viewer last read; the scene and the
+ * dataset are never changed.
  */
-export default function AnnotationEditPanel({ sceneId, frame, agents, names, pick, token, onPick, onSource, onPause }: Props) {
+export default function AnnotationEditPanel(props: Props) {
+  const { sceneId, frame, agents, names, runs, runNote, shownRun, pick, token, onPick, onSource, onPause } = props;
   // The answer to list request `n`; a newer request shows "Reading" until its answer arrives.
   const [answered, setAnswered] = useState<{ n: number; load: ListLoad } | null>(null);
   const [asked, setAsked] = useState(0);
@@ -427,6 +393,12 @@ export default function AnnotationEditPanel({ sceneId, frame, agents, names, pic
     focusNext.current = "agent";
   };
 
+  const onDone = (text: string) => {
+    setNote("");
+    setMessage({ kind: "done", text });
+  };
+  const onError = (text: string) => setMessage({ kind: "error", text });
+
   let body: ReactNode;
   if (!open) {
     body = (
@@ -594,11 +566,25 @@ export default function AnnotationEditPanel({ sceneId, frame, agents, names, pic
           busy={busy}
           run={run}
           change={change}
-          onDone={(text) => {
-            setNote("");
-            setMessage({ kind: "done", text });
-          }}
-          onError={(text) => setMessage({ kind: "error", text })}
+          onDone={onDone}
+          onError={onError}
+        />
+        <AnnotationSuggestPanel
+          sceneId={sceneId}
+          open={open}
+          frame={frame}
+          agents={agents}
+          names={names}
+          runs={runs}
+          runNote={runNote}
+          shownRun={shownRun}
+          token={token}
+          note={note}
+          busy={busy}
+          run={run}
+          change={change}
+          onDone={onDone}
+          onError={onError}
         />
         <h4 className="edit-history-head">History</h4>
         {lines.length === 0 ? <p className="muted">The patch has no entries yet.</p> : null}

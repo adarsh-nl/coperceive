@@ -89,6 +89,17 @@
         "category": {"$ref": "#/$defs/text"}, "note": {"$ref": "#/$defs/note"}, "group": {"$ref": "#/$defs/group"}
       }
     },
+    "prediction": {
+      "description": "Optional. The added box was taken from a run's predictions. agent_id and source name the output, row counts the rows of the scene's boxes.parquet in that run from 0, boxes_sha256 is the sha256 of that file's bytes, and score is the row's. model is null when the run names no model, or one that may not stand in a patch.",
+      "type": "object", "additionalProperties": false,
+      "required": ["run_id", "model", "agent_id", "source", "boxes_sha256", "row", "score"],
+      "properties": {
+        "run_id": {"$ref": "#/$defs/text"}, "model": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
+        "agent_id": {"$ref": "#/$defs/text"}, "source": {"$ref": "#/$defs/text"},
+        "boxes_sha256": {"$ref": "#/$defs/sha256"},
+        "row": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807}, "score": {"type": "number"}
+      }
+    },
     "add": {
       "description": "A new box of agent_id at time_us, stored in the frame given. track_id may be null. In the body frame the agent needs a pose sample at exactly time_us; this is checked when the patch is applied.",
       "type": "object", "additionalProperties": false,
@@ -98,7 +109,8 @@
         "agent_id": {"$ref": "#/$defs/text"}, "time_us": {"$ref": "#/$defs/time_us"}, "frame": {"$ref": "#/$defs/frame"},
         "track_id": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]}, "category": {"$ref": "#/$defs/text"},
         "center": {"$ref": "#/$defs/center"}, "rotation": {"$ref": "#/$defs/rotation"},
-        "size_lwh": {"$ref": "#/$defs/size_lwh"}, "note": {"$ref": "#/$defs/note"}, "group": {"$ref": "#/$defs/group"}
+        "size_lwh": {"$ref": "#/$defs/size_lwh"}, "note": {"$ref": "#/$defs/note"}, "group": {"$ref": "#/$defs/group"},
+        "prediction": {"$ref": "#/$defs/prediction"}
       }
     },
     "delete_or_keyframe": {

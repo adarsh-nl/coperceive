@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  acceptSuggestions,
   appendEdit,
   appendPlan,
   appendStep,
@@ -11,6 +12,7 @@ import {
   readCopyPlan,
   readFillPlan,
   readHistory,
+  readSuggestions,
   startPatch,
 } from "./annotationApi.ts";
 
@@ -145,6 +147,43 @@ test("an unreachable server and an incomplete answer say what to do", async () =
     async () => {
       const answer = await listPatches("s", "");
       assert.match(!answer.ok ? answer.message : "", /incomplete\. Reload the viewer/);
+    },
+  );
+});
+
+test("suggestions are read with the question asked, and accepted with its digest and the rows", async () => {
+  const asked = { run_id: "det v1", agent_id: "a", source: "fused", time_us: 0, for_agent: "b", min_score: 0, category: null, overlap: null };
+  const digest = "a".repeat(64);
+  const plan = { entries: 1, boxes_sha256: digest, overlap: 0.5, notes: [], suggestions: [] };
+  await withAnswer(
+    async () => Response.json(plan),
+    async (calls) => {
+      const answer = await readSuggestions("s", "p", asked, "made-up-token");
+      assert.equal(answer.ok, true);
+      assert.match(calls[0]?.url ?? "", /\/api\/scenes\/s\/patches\/p\/suggestions\?/);
+      const query = new URL(calls[0]?.url ?? "").searchParams;
+      // A limit that is not set is left out: the server's own rule applies. A 0 is a limit.
+      assert.deepEqual(Object.fromEntries(query), { run_id: "det v1", agent_id: "a", source: "fused", time_us: "0", for_agent: "b", min_score: "0" });
+      assert.equal(calls[0]?.init?.method, undefined);
+    },
+  );
+  await withAnswer(
+    async () => Response.json({ ...plan, suggestions: undefined }),
+    async () => {
+      const answer = await readSuggestions("s", "p", asked, "");
+      assert.equal(!answer.ok && answer.message, "The server's answer was incomplete. Reload the viewer and try again.");
+    },
+  );
+  await withAnswer(
+    async () => Response.json(HISTORY),
+    async (calls) => {
+      const accept = [{ row: 3, track_id: null }];
+      await acceptSuggestions("s", "p", asked, digest, accept, " ", 4, "");
+      await acceptSuggestions("s", "p", asked, digest, accept, "checked", 4, "");
+      const bodies = calls.map((call) => JSON.parse(String(call.init?.body)) as Record<string, unknown>);
+      assert.deepEqual(bodies[0], { expected_entries: 4, ...asked, boxes_sha256: digest, accept });
+      assert.deepEqual(bodies[1], { ...bodies[0], note: "checked" });
+      assert.equal(calls[0]?.init?.method, "POST");
     },
   );
 });

@@ -151,6 +151,34 @@ def test_run_batch_with_det_json_reproduces_the_fixture(tmp_path: Path) -> None:
     assert replace(rows[0], score=rows[0].score) == rows[0]
 
 
+@pytest.mark.parametrize("branch", [False, True], ids=["detached", "branch"])
+def test_run_json_records_the_whole_commit_of_the_toolkit(tmp_path: Path, branch: bool) -> None:
+    """A capsule takes a full commit only: a shortened one left ``plugin_commit`` empty."""
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    git = tmp_path / "no-toolkit" / ".git"
+    (git / "refs" / "heads").mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/main\n" if branch else f"{commit}\n")
+    if branch:
+        (git / "refs" / "heads" / "main").write_text(f"{commit}\n")
+    scenes = tmp_path / "scenes"
+    write_scene(synthetic_scene(), scenes / "synthetic-check")
+    out = tmp_path / "predictions"
+    report = run_batch(
+        load_manifest(_test_manifest(tmp_path)),
+        scenes,
+        out,
+        "griffin-commit",
+        RunOptions(model="vehicle-side", options=_options(tmp_path), raw_root=tmp_path / "raw"),
+        created_utc=CREATED,
+        parent_env=_env(),
+    )
+    assert report.status == "complete", report.reason
+    provenance = read_run_meta(out, "griffin-commit").provenance
+    assert provenance is not None
+    assert provenance["git_commit"] == commit
+    assert cast(dict[str, str], provenance["environment"])["toolkit_commit"] == commit
+
+
 def test_instance_fusion_in_det_json_mode_needs_no_dependency_artifact(tmp_path: Path) -> None:
     """Through check_plugin, and through run_batch with a stand-in --artifacts directory;
     the rows are the fused source of the vehicle."""
