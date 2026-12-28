@@ -2021,7 +2021,7 @@ export default function Viewer({
   const choosePick = useCallback((value: PickRecord | null) => {
     setEvalPick(null);
     setPick(value);
-  }, []);
+  }, [setEvalPick, setPick]);
   // Agent disagreement (GET /api/scenes/{id}/disagreement): off until the user turns it on, and
   // only ever shown for the scene and sample on screen; an answer for another one is ignored.
   const [disagreeOn, setDisagreeOn] = useState(false);
@@ -4072,10 +4072,7 @@ export default function Viewer({
   // detector's scores mean, until a score is set.
   const unscored = liveShown || run?.evaluated === false;
   const minScore = appearance.predictionScore ?? scoreDefault ?? (unscored ? Number.NEGATIVE_INFINITY : 0.3);
-  const scores = useMemo(
-    () => scoreRange([...(livePred?.rows ?? []), ...(livePred?.compare?.rows ?? [])], minScore),
-    [livePred, minScore],
-  );
+  const scores = scoreRange([...(livePred?.rows ?? []), ...(livePred?.compare?.rows ?? [])], minScore);
   const liveSources = liveSteps?.detections.flatMap((row) => row.source ?? []).join("\n") ?? "";
   const sources = useMemo(() => {
     const names = new Set<string>(liveShown ? liveSources.split("\n").filter(Boolean) : []);
