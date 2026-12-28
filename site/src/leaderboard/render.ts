@@ -14,6 +14,8 @@ export interface BoardRow {
   file: string;
   file_sha256: string;
   card_id: string;
+  /** Listed in site/leaderboard/maintainers.json: one of the project's own verified runs. */
+  maintainers_run: boolean;
   plugin: string;
   model: string;
   map: (number | null)[];
@@ -133,6 +135,7 @@ th, td { border-bottom: 1px solid var(--line); padding: 0.25rem 0.6rem; text-ali
   vertical-align: top; }
 th:nth-child(2), td:nth-child(2) { text-align: left; }
 code { font-size: 0.9em; }
+.ours { display: block; font-size: 0.9em; }
 a { color: inherit; }
 a:focus-visible { outline: 2px solid var(--bar); outline-offset: 2px; }
 `;
@@ -165,6 +168,9 @@ function heading(table: BoardTable): string {
   return `${table.dataset.id}${version}, ${scenes(table.split.scene_count)}, ${table.preset.title}`;
 }
 
+/** The label of a row whose run is the project's own. Always words, never a colour alone. */
+const MAINTAINERS_RUN = "Maintainers' run";
+
 function renderTable(table: BoardTable, index: number): string {
   const preset = table.preset;
   const id = `table-${index + 1}`;
@@ -176,9 +182,10 @@ function renderTable(table: BoardTable, index: number): string {
     .map((row) => {
       const values = row.map.map((value) => `<td>${score(value)}</td>`).join("");
       const file = encodeURIComponent(row.file);
+      const ours = row.maintainers_run ? `<span class="ours">${MAINTAINERS_RUN}</span>` : "";
       return (
         `<tr><td>${row.rank}</td>` +
-        `<td>${escapeHtml(row.plugin)} <code>${escapeHtml(row.model)}</code></td>${values}` +
+        `<td>${escapeHtml(row.plugin)} <code>${escapeHtml(row.model)}</code>${ours}</td>${values}` +
         `<td>Measured</td><td>${row.scenes_evaluated}</td>` +
         `<td>${escapeHtml(row.gpu ?? "not recorded")}</td>` +
         `<td><a href="capsules/${escapeHtml(file)}">${escapeHtml(row.card_id)}</a></td></tr>`
@@ -204,14 +211,25 @@ ${rows}
 
 const EMPTY = `<section aria-labelledby="empty" class="note">
 <h2 id="empty">No results yet</h2>
-<p>No result has been submitted yet. The project's own verified runs are not listed: the ones
-that have a capsule were made on a dataset whose data licence the project's dataset catalog
-records as unknown, so none of them was added as a first entry.</p>
+<p>No result has been submitted yet, and none of the project's own runs has been added.</p>
+</section>`;
+
+const LABELS = `<p>A row marked <strong>${MAINTAINERS_RUN}</strong> is one of the project's own runs, checked
+against an earlier run before it was added. Every other row was submitted by pull request.</p>`;
+
+/** Shown with and without results: which of the project's own runs are left out, and why. */
+const NOT_LISTED = `<section aria-labelledby="not-listed">
+<h2 id="not-listed">Which runs are not listed</h2>
+<p>The project's own runs on V2XSet are not listed: the project's dataset catalog records the
+licence of that dataset's data as unknown. A run without a capsule is not listed either, because
+every row links to its capsule. The Griffin <code>drone-side</code> model is not ranked: its boxes
+come from the drone's cameras, and the other Griffin models give the boxes of the vehicle.</p>
 </section>`;
 
 /** The whole page. The same board always gives the same text. */
 export function renderBoard(board: Board): string {
-  const body = board.tables.length === 0 ? EMPTY : board.tables.map(renderTable).join("\n");
+  const results = [LABELS, ...board.tables.map(renderTable)].join("\n");
+  const body = `${board.tables.length === 0 ? EMPTY : results}\n${NOT_LISTED}`;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -230,8 +248,9 @@ export function renderBoard(board: Board): string {
 preset. Results scored under different presets are never ranked together.</p>
 <p>Every value is <strong>measured</strong>: it is the pooled score that the result's capsule
 records, checked by <code>coperceive repro leaderboard check</code>. No value on this page comes
-from a paper. Each capsule names the model, the checkpoint and the scenes by hash, and the code
-and environment of its run.</p>
+from a paper. Each capsule names the model and records the checkpoint and the list of scenes by
+hash. Versions, the commit of the model's code and the hash of the plugin manifest are there only
+when the run recorded them.</p>
 <p><a href="../docs/guides/leaderboard/">How to submit a result</a></p>
 ${body}
 </main>

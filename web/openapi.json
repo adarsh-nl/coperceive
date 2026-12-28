@@ -151,6 +151,314 @@
         }
       }
     },
+    "/api/live/items/{seq}/boxes": {
+      "get": {
+        "summary": "Live Boxes",
+        "description": "The boxes of a detections message as ``ros2 convert`` would write them, except that\na ground truth box keeps the id it was published with.",
+        "operationId": "live_boxes_api_live_items__seq__boxes_get",
+        "parameters": [
+          {
+            "name": "seq",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Seq"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveBoxes"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/scene": {
+      "get": {
+        "summary": "Live Scene",
+        "description": "The session as the summary of a scene, without time steps: ``/api/live/steps``\ngives those as they are made.",
+        "operationId": "live_scene_api_live_scene_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Live Scene Api Live Scene Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/steps": {
+      "get": {
+        "summary": "Live Steps",
+        "description": "The time steps numbered above ``after``, and how the session is doing.",
+        "operationId": "live_steps_api_live_steps_get",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "After"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1200,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveSteps"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/frame": {
+      "get": {
+        "summary": "Live Frame",
+        "description": "One time step again, as ``/api/live/steps`` gives it.",
+        "operationId": "live_frame_api_live_frame_get",
+        "parameters": [
+          {
+            "name": "time_us",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Time Us"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Live Frame Api Live Frame Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/points": {
+      "get": {
+        "summary": "Live Step Points",
+        "description": "A sweep in the world at its step, as ``/api/scenes/{scene_id}/points`` gives one:\nlittle-endian float32 ``x y z``. 410 once it has left the live buffer.",
+        "operationId": "live_step_points_api_live_points_get",
+        "parameters": [
+          {
+            "name": "time_us",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Time Us"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "sensor_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sensor Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/recording": {
+      "post": {
+        "summary": "Start Live Recording",
+        "description": "Start recording into a new scene folder under the served root.",
+        "operationId": "start_live_recording_api_live_recording_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordingStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/recording/save": {
+      "post": {
+        "summary": "Save Live Recording",
+        "description": "Stop recording and write the scene with the code of ``ros2 convert``.",
+        "operationId": "save_live_recording_api_live_recording_save_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordingSave"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/recording/discard": {
+      "post": {
+        "summary": "Discard Live Recording",
+        "description": "Stop recording and forget what was recorded; nothing is written.",
+        "operationId": "discard_live_recording_api_live_recording_discard_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "summary": "Health",
@@ -1384,6 +1692,212 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/PatchFillRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchHistory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/{scene_id}/patches/{patch_id}/suggestions": {
+      "get": {
+        "summary": "Plan Run Suggestions",
+        "description": "The boxes a run predicted for one output (``agent_id`` and ``source``) at a sample,\nas boxes that could be added for ``for_agent`` (the output's own agent when left out),\neach with the reason when it is not offered. Without ``min_score`` every score is\nkept; ``overlap`` is the BEV IoU from which an existing box counts as the same (the\nevaluation's display threshold when left out). Nothing is written.",
+        "operationId": "plan_run_suggestions_api_scenes__scene_id__patches__patch_id__suggestions_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Source"
+            }
+          },
+          {
+            "name": "time_us",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Time Us"
+            }
+          },
+          {
+            "name": "for_agent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "For Agent"
+            }
+          },
+          {
+            "name": "min_score",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Min Score"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          },
+          {
+            "name": "overlap",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Overlap"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchSuggestions"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Append Run Suggestions",
+        "description": "Add the accepted suggestions as ``add`` edits that name the run, as one undo step:\nall of them or none.",
+        "operationId": "append_run_suggestions_api_scenes__scene_id__patches__patch_id__suggestions_post",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchAcceptRequest"
               }
             }
           }
@@ -6219,6 +6733,151 @@
         ],
         "title": "LiveAgent"
       },
+      "LiveBox": {
+        "properties": {
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "track_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track Id"
+          },
+          "center": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Center"
+          },
+          "size_lwh": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Size Lwh"
+          },
+          "qw": {
+            "type": "number",
+            "title": "Qw"
+          },
+          "qx": {
+            "type": "number",
+            "title": "Qx"
+          },
+          "qy": {
+            "type": "number",
+            "title": "Qy"
+          },
+          "qz": {
+            "type": "number",
+            "title": "Qz"
+          }
+        },
+        "type": "object",
+        "required": [
+          "category",
+          "score",
+          "track_id",
+          "center",
+          "size_lwh",
+          "qw",
+          "qx",
+          "qy",
+          "qz"
+        ],
+        "title": "LiveBox",
+        "description": "One box: centre and size in metres, a unit quaternion, in the frame ``LiveBoxes`` names."
+      },
+      "LiveBoxes": {
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "title": "Seq"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "frame": {
+            "type": "string",
+            "enum": [
+              "body",
+              "world"
+            ],
+            "title": "Frame"
+          },
+          "ground_truth": {
+            "type": "boolean",
+            "title": "Ground Truth"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "boxes": {
+            "items": {
+              "$ref": "#/components/schemas/LiveBox"
+            },
+            "type": "array",
+            "title": "Boxes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "seq",
+          "agent_id",
+          "time_us",
+          "frame",
+          "ground_truth",
+          "source",
+          "boxes"
+        ],
+        "title": "LiveBoxes",
+        "description": "The boxes of one detections message. ``ground_truth`` is what the configuration says of\nthe topic; without it they are a detector's output, named by ``source``."
+      },
       "LiveBufferState": {
         "properties": {
           "held_items": {
@@ -6256,6 +6915,10 @@
             "type": "integer",
             "title": "Images Per Topic"
           },
+          "detections_per_topic": {
+            "type": "integer",
+            "title": "Detections Per Topic"
+          },
           "max_bytes": {
             "type": "integer",
             "title": "Max Bytes"
@@ -6270,6 +6933,7 @@
           "poses_per_topic",
           "sweeps_per_topic",
           "images_per_topic",
+          "detections_per_topic",
           "max_bytes"
         ],
         "title": "LiveBufferState"
@@ -6304,7 +6968,8 @@
             "enum": [
               "pose",
               "points",
-              "image"
+              "image",
+              "boxes"
             ],
             "title": "Kind"
           },
@@ -6336,6 +7001,17 @@
               }
             ],
             "title": "Points"
+          },
+          "boxes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Boxes"
           },
           "width": {
             "anyOf": [
@@ -6375,12 +7051,13 @@
           "receive_ns",
           "pose",
           "points",
+          "boxes",
           "width",
           "height",
           "bytes"
         ],
         "title": "LiveItemOut",
-        "description": "One converted message. A sweep's points and an image's PNG are fetched by ``seq``."
+        "description": "One converted message. The points of a sweep, the PNG of an image and the boxes of a\ndetections message are fetched by ``seq``."
       },
       "LiveItems": {
         "properties": {
@@ -6464,6 +7141,73 @@
         ],
         "title": "LivePose",
         "description": "A rigid transform as the scene format stores it: unit quaternion, metres."
+      },
+      "LiveRecording": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "recording",
+              "writing",
+              "unsaved",
+              "saved"
+            ],
+            "title": "State"
+          },
+          "scene_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene Id"
+          },
+          "messages": {
+            "type": "integer",
+            "title": "Messages"
+          },
+          "held_bytes": {
+            "type": "integer",
+            "title": "Held Bytes"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "scene_id",
+          "messages",
+          "held_bytes",
+          "problem",
+          "summary"
+        ],
+        "title": "LiveRecording",
+        "description": "The session's one recording. ``unsaved``: it takes in nothing more and is kept in\nmemory until it is saved or discarded; ``problem`` says why."
       },
       "LiveSensor": {
         "properties": {
@@ -6581,6 +7325,118 @@
         ],
         "title": "LiveStatus"
       },
+      "LiveSteps": {
+        "properties": {
+          "frames": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Frames"
+          },
+          "last_step": {
+            "type": "integer",
+            "title": "Last Step"
+          },
+          "latest_step": {
+            "type": "integer",
+            "title": "Latest Step"
+          },
+          "max_steps": {
+            "type": "integer",
+            "title": "Max Steps"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "starting",
+              "running",
+              "stopped"
+            ],
+            "title": "Provider"
+          },
+          "provider_problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Problem"
+          },
+          "ended": {
+            "type": "boolean",
+            "title": "Ended"
+          },
+          "time_frames_topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Frames Topic"
+          },
+          "late": {
+            "type": "integer",
+            "title": "Late"
+          },
+          "drawn": {
+            "type": "integer",
+            "title": "Drawn"
+          },
+          "undrawn": {
+            "type": "integer",
+            "title": "Undrawn"
+          },
+          "unplaced": {
+            "type": "integer",
+            "title": "Unplaced"
+          },
+          "waited_for": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Waited For"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "recording": {
+            "$ref": "#/components/schemas/LiveRecording"
+          }
+        },
+        "type": "object",
+        "required": [
+          "frames",
+          "last_step",
+          "latest_step",
+          "max_steps",
+          "provider",
+          "provider_problem",
+          "ended",
+          "time_frames_topic",
+          "late",
+          "drawn",
+          "undrawn",
+          "unplaced",
+          "waited_for",
+          "notes",
+          "recording"
+        ],
+        "title": "LiveSteps",
+        "description": "Time steps numbered above ``after``, oldest first, each as the frame document of a\nscene (``/api/scenes/{scene_id}/frame``) with ``unposed_sensors`` (sweeps whose agent has\nno pose at the step) and ``gone_sensors`` (sweeps that have left the live buffer)."
+      },
       "LiveTopicState": {
         "properties": {
           "topic": {
@@ -6592,7 +7448,8 @@
             "enum": [
               "pose",
               "point cloud",
-              "camera"
+              "camera",
+              "detections"
             ],
             "title": "Role"
           },
@@ -6674,6 +7531,35 @@
           "evicted": {
             "type": "integer",
             "title": "Evicted"
+          },
+          "unmapped_classes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unmapped Classes"
+          },
+          "ground_truth": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ground Truth"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
           }
         },
         "type": "object",
@@ -6690,7 +7576,10 @@
           "skipped",
           "notes",
           "frame_ids",
-          "evicted"
+          "evicted",
+          "unmapped_classes",
+          "ground_truth",
+          "source"
         ],
         "title": "LiveTopicState",
         "description": "One configured topic: waiting for a publisher, subscribed, or refused (``problem``)."
@@ -6915,6 +7804,141 @@
           "time_us"
         ],
         "title": "PaperFrameIn"
+      },
+      "PatchAcceptRequest": {
+        "properties": {
+          "expected_entries": {
+            "type": "integer",
+            "title": "Expected Entries"
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "for_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "For Agent"
+          },
+          "min_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Score"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "overlap": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlap"
+          },
+          "boxes_sha256": {
+            "type": "string",
+            "title": "Boxes Sha256"
+          },
+          "accept": {
+            "items": {
+              "$ref": "#/components/schemas/PatchAcceptedRow"
+            },
+            "type": "array",
+            "title": "Accept"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_entries",
+          "run_id",
+          "agent_id",
+          "source",
+          "time_us",
+          "boxes_sha256",
+          "accept"
+        ],
+        "title": "PatchAcceptRequest",
+        "description": "Add the suggestions of ``accept``, all in one undo step, with ``expected_entries`` as\nfor an edit. The other fields are those the suggestions were asked for with, and\n``boxes_sha256`` is the one they came with. ``note`` goes on the first new edit."
+      },
+      "PatchAcceptedRow": {
+        "properties": {
+          "row": {
+            "type": "integer",
+            "title": "Row"
+          },
+          "track_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "row"
+        ],
+        "title": "PatchAcceptedRow",
+        "description": "A suggestion to add: its ``row``, and the track id the person gives it, if any."
       },
       "PatchBoxKeyIn": {
         "properties": {
@@ -7568,6 +8592,268 @@
         ],
         "title": "PatchStepRequest",
         "description": "An undo or a redo, with ``expected_entries`` as for an edit."
+      },
+      "PatchSuggestion": {
+        "properties": {
+          "row": {
+            "type": "integer",
+            "title": "Row"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "scene_class": {
+            "type": "boolean",
+            "title": "Scene Class"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "center": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Center"
+          },
+          "size_lwh": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Lwh"
+          },
+          "yaw_deg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yaw Deg"
+          },
+          "overlap_iou": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlap Iou"
+          },
+          "near": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Near"
+          },
+          "other_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Other Agent"
+          },
+          "overlaps_row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlaps Row"
+          },
+          "overlaps_row_iou": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlaps Row Iou"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "row",
+          "category",
+          "scene_class",
+          "score",
+          "center",
+          "size_lwh",
+          "yaw_deg",
+          "overlap_iou",
+          "near",
+          "other_agent",
+          "overlaps_row",
+          "overlaps_row_iou",
+          "reason"
+        ],
+        "title": "PatchSuggestion",
+        "description": "One box the run predicted. ``row`` counts the rows of the run's file for the scene.\n``center`` (metres) and ``yaw_deg`` are in the world frame, null where the box has no\nplace there. ``reason`` is null for a box that can be added, and says why not everywhere\nelse. ``overlap_iou`` is its largest BEV IoU with a box the agent has here (``near``).\n``scene_class`` is false for a class that no box of the prepared scene has. From the\noverlap limit on, ``other_agent`` says which label another agent has at this place, and\n``overlaps_row`` is the row of an offered box with a higher score at this place, with\n``overlaps_row_iou``."
+      },
+      "PatchSuggestions": {
+        "properties": {
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "patch_id": {
+            "type": "string",
+            "title": "Patch Id"
+          },
+          "entries": {
+            "type": "integer",
+            "title": "Entries"
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "for_agent": {
+            "type": "string",
+            "title": "For Agent"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "min_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Score"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "overlap": {
+            "type": "number",
+            "title": "Overlap"
+          },
+          "boxes_sha256": {
+            "type": "string",
+            "title": "Boxes Sha256"
+          },
+          "scene_classes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Scene Classes"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/PatchSuggestion"
+            },
+            "type": "array",
+            "title": "Suggestions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene_id",
+          "patch_id",
+          "entries",
+          "run_id",
+          "model",
+          "agent_id",
+          "source",
+          "for_agent",
+          "time_us",
+          "min_score",
+          "category",
+          "overlap",
+          "boxes_sha256",
+          "scene_classes",
+          "notes",
+          "suggestions"
+        ],
+        "title": "PatchSuggestions",
+        "description": "What the run predicted for the output ``agent_id`` and ``source`` at ``time_us``, as\nboxes for ``for_agent``, for the patch as it is with ``entries`` log entries. Nothing is\nwritten. ``suggestions`` holds every box, the highest score first. ``overlap`` is the\nBEV IoU from which an existing box counts as the same, ``scene_classes`` the classes of\nthe scene's own boxes, and ``notes`` what no check can tell."
       },
       "PayloadAgent": {
         "properties": {
@@ -8452,6 +9738,36 @@
           "move"
         ],
         "title": "PreviewSensor"
+      },
+      "RecordingSave": {
+        "properties": {
+          "scene_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene Id"
+          }
+        },
+        "type": "object",
+        "title": "RecordingSave"
+      },
+      "RecordingStart": {
+        "properties": {
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene_id"
+        ],
+        "title": "RecordingStart"
       },
       "RunCapsule": {
         "properties": {

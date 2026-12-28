@@ -160,9 +160,11 @@ def frame_document(
             agents.append({"agent_id": agent.agent_id, "pose": None})
             continue
         agents.append({"agent_id": agent.agent_id, "pose": _pose_json(pose)})
+    posed = {row["agent_id"] for row in agents if row["pose"] is not None}
     point_sensors: list[dict[str, object]] = []
     for cloud in scene.point_clouds:
-        if cloud.time_us != time_us:
+        # Without its agent's pose a sweep has no place in the world (world_points refuses it).
+        if cloud.time_us != time_us or cloud.agent_id not in posed:
             continue
         point_sensors.append(
             {
@@ -199,6 +201,13 @@ def frame_points(scene: Scene, time_us: int, agent_id: str, sensor_id: str) -> b
 
 
 def world_points(scene: Scene, cloud: PointCloud) -> bytes:
+    """The sweep's points in the world, placed by its agent's pose at the sweep's own time."""
+    pose = lookup_pose(scene.agent(cloud.agent_id), cloud.time_us, max_gap_us=0)
+    sensor = scene.sensor(cloud.agent_id, cloud.sensor_id)
+    return points_to_world(cloud.xyz_i_f32, pose.compose(sensor.body_from_sensor))
+
+
+def points_to_world(xyz_i_f32: bytes, world_from_sensor: SE3) -> bytes:
     """Map sensor-frame ``x, y, z, intensity`` bytes into world ``x, y, z``.
 
     Vectorised over the sweep with exactly the arithmetic of ``SE3.apply``
@@ -206,16 +215,9 @@ def world_points(scene: Scene, cloud: PointCloud) -> bytes:
     point-by-point loop, about fifty times faster: a 56 000-point sweep was ~60 ms
     of CPU per request, the limit of playback over the cluster link.
     """
-    pose = lookup_pose(scene.agent(cloud.agent_id), cloud.time_us, max_gap_us=0)
-    sensor = scene.sensor(cloud.agent_id, cloud.sensor_id)
-    world_from_sensor = pose.compose(sensor.body_from_sensor)
-    if cloud.count == 0:
+    if not xyz_i_f32:
         return b""
-    xyz = (
-        np.frombuffer(cloud.xyz_i_f32, dtype="<f4")
-        .reshape(cloud.count, 4)[:, :3]
-        .astype(np.float64)
-    )
+    xyz = np.frombuffer(xyz_i_f32, dtype="<f4").reshape(-1, 4)[:, :3].astype(np.float64)
     px, py, pz = xyz[:, 0], xyz[:, 1], xyz[:, 2]
     aw, ax, ay, az = (
         world_from_sensor.qw,
@@ -233,7 +235,7 @@ def world_points(scene: Scene, cloud: PointCloud) -> bytes:
     rx = mw * cx + mx * cw + my * cz - mz * cy
     ry = mw * cy - mx * cz + my * cw + mz * cx
     rz = mw * cz + mx * cy - my * cx + mz * cw
-    out = np.empty((cloud.count, 3), dtype="<f4")
+    out = np.empty((len(xyz), 3), dtype="<f4")
     out[:, 0] = rx + world_from_sensor.tx
     out[:, 1] = ry + world_from_sensor.ty
     out[:, 2] = rz + world_from_sensor.tz

@@ -8,6 +8,9 @@ and the first bytes of an MCAP file: from memory, not yet checked against a refe
 
 - ``topics``: ``id``, ``name``, ``type``, ``serialization_format``;
 - ``messages``: ``id``, ``topic_id``, ``timestamp`` (receive time, nanoseconds), ``data``.
+
+One more table is read when it is there: ``message_definitions``, which rosbag2 writes from
+the ROS 2 release Iron on (its columns were read in rosbag2's public source).
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ MAX_METADATA_DEPTH = 16  # collections nested inside each other in metadata.yaml
 MAX_METADATA_NUMBER_CHARS = 4096  # an unquoted or tagged value of metadata.yaml
 MAX_TOPICS = 10_000  # rows of the topics table
 MAX_NAME_CHARS = 256  # a topic name, a type name, a listed file name
+MAX_DEFINITION_BYTES = 1024 * 1024  # the definition text of one message type
 MAX_SHOWN_CHARS = 80  # of one value of metadata.yaml inside a message
 _TABLES = {
     "topics": ("id", "name", "type", "serialization_format"),
@@ -50,6 +54,16 @@ _SELECT_MESSAGES = (
 # structure in SQLite, and the tally keeps one entry per row of the topics table at most.
 _TOPIC_IDS = "SELECT topic_id FROM messages"
 _FIRST_TIME = "SELECT min(timestamp) FROM messages"
+# The .msg texts of one type. A type is normally listed once; a few rows are enough to see
+# that a file lists it more than once.
+_SELECT_DEFINITIONS = (
+    "SELECT CASE WHEN typeof(encoded_message_definition) = 'text' "
+    "AND length(CAST(encoded_message_definition AS BLOB)) <= ? THEN encoded_message_definition END "
+    "FROM message_definitions WHERE topic_type = ? AND encoding = 'ros2msg' ORDER BY id LIMIT 8"
+)
+_HAS_DEFINITIONS = (
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'message_definitions'"
+)
 
 
 _NO_INTEGER = (
@@ -103,6 +117,20 @@ class Bag:
         if first is None or isinstance(first, int):
             return first
         raise BagError(_NO_INTEGER.format(name=self.file.name))
+
+    def message_definitions(self, type_name: str) -> list[str]:
+        """The ``.msg`` definition texts the recording carries for one message type, with those
+        of the types it uses; empty when it carries none. A text that is not readable, or
+        larger than :data:`MAX_DEFINITION_BYTES`, is given as an empty text."""
+        with closing(connect(self.file)) as connection:
+            if not _run(connection, self.file, _HAS_DEFINITIONS):
+                return []
+            try:
+                values = (MAX_DEFINITION_BYTES, type_name)
+                rows = connection.execute(_SELECT_DEFINITIONS, values).fetchall()
+            except sqlite3.Error as exc:
+                raise BagError(_unreadable(self.file, exc)) from None
+        return [text if isinstance(text, str) else "" for (text,) in rows]
 
     def message_counts(
         self, since_ns: int | None = None, until_ns: int | None = None

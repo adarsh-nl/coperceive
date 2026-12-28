@@ -2075,3 +2075,73 @@ def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
         assert library.get_attribute("aria-selected") == "true", "still on the Library"
     finally:
         context.close()
+
+
+def test_new_experiment_sends_a_repair_with_the_fault_spec_and_says_it_in_the_dialog(
+    visual_browser: Browser, app_url: str
+) -> None:
+    """The repair fields of New experiment in a real browser: there only with a fault spec, the
+    built-in method offered, an option row reached with Tab from the method, the values sent
+    beside the experiment as typed, and the repair said in the confirmation, which opens on
+    Cancel. No job is submitted."""
+    fixture = Path(__file__).resolve().parent / "fixtures" / "plan_parity"
+    listing = json.loads((fixture / "model_list_no_raw.json").read_text(encoding="utf-8"))
+    cases = json.loads((fixture / "cases.json").read_text(encoding="utf-8"))
+    (fault,) = [
+        case["perturbation"] for case in cases["cases"] if case["name"] == "experiment_fault_repair"
+    ]
+    context = visual_browser.new_context(viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    try:
+        page.add_init_script(RICH_FIXTURE_INIT_SCRIPT)
+        page.goto(f"{app_url}/#/connect", wait_until="networkidle")
+        page.wait_for_selector(".c-sidebar", timeout=15000)
+        page.evaluate(_EXPERIMENT_BRIDGE, listing)
+        page.evaluate(
+            "() => window.dispatchEvent("
+            "new CustomEvent('coperceive-experiment-builder', { detail: true }))"
+        )
+        page.locator(".c-sidebar button", has_text="New experiment").first.click()
+        dataset = page.locator('select[aria-label="Dataset"]')
+        dataset.wait_for(timeout=10000)
+        dataset.select_option("v2xset|/data/sets/v2xset")
+        page.locator("fieldset label").first.wait_for(timeout=5000)
+        page.locator('select[aria-label="Model"]').select_option("opencood/cobevt-lidar-v2xset")
+        page.locator("#experiment-checkpoint").fill("/data/sets/checkpoints/cobevt.zip")
+        method = page.locator("#experiment-repair")
+        assert method.count() == 0, "no repair without a fault spec"
+        page.locator("label", has_text="Inject the faults of a recorded fault spec").click()
+        page.locator("#experiment-faults").fill(fault)
+        offered = page.locator("#experiment-repair-names option")
+        assert [option.get_attribute("value") for option in offered.all()] == ["bev-grid-search"]
+        method.focus()
+        page.keyboard.type("bev-grid-search")
+        page.get_by_role("button", name="Add repair option", exact=True).click()
+        method.focus()
+        page.keyboard.press("Tab")
+        page.keyboard.type("cell_m")
+        page.keyboard.press("Tab")
+        page.keyboard.type("0.5 $HOME")
+        page.get_by_role("button", name="Check plan").click()
+        page.get_by_label("Plan notes").wait_for(timeout=5000)
+        calls = page.evaluate("() => window.__experimentCalls")
+        (mapping,) = [call for call in calls if call["command"] == "experiment_plan_request"]
+        sent = mapping["args"]["input"]
+        assert sent["repair"] == {"name": "bev-grid-search", "options": ["cell_m=0.5 $HOME"]}
+        assert sent["perturbation"] == fault
+
+        page.get_by_role("button", name="Save plan and show the job script").click()
+        page.get_by_role("button", name="Submit job…").click()
+        dialog = page.locator('[role="alertdialog"]')
+        dialog.wait_for(timeout=5000)
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
+        text = dialog.inner_text()
+        assert "Repair: bev-grid-search corrects the faulted poses" in text
+        assert "with cell_m=0.5 $HOME." in text
+        assert "A repaired run has no capsule" in text
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="detached", timeout=5000)
+        calls = page.evaluate("() => window.__experimentCalls")
+        assert not [call for call in calls if call["command"] == "submit_run_plan"]
+    finally:
+        context.close()

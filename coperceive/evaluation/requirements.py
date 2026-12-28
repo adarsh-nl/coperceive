@@ -158,7 +158,7 @@ def _classes(key: str, declared: object, meta: RunMeta) -> RequirementResult:
 
 def _noise(key: str, declared: object, meta: RunMeta) -> RequirementResult:
     provenance: Mapping[str, object] = meta.provenance or {}
-    applied = _applied(provenance.get("perturbation"))
+    applied = applied_faults(provenance.get("perturbation"))
     if applied and declared == NO_NOISE:
         detail = f"run.json provenance.perturbation sets {', '.join(sorted(applied))}"
         return RequirementResult(key, declared, CONTRADICTS, {"perturbation": applied}, detail)
@@ -176,7 +176,7 @@ def _noise(key: str, declared: object, meta: RunMeta) -> RequirementResult:
     )
 
 
-def _applied(perturbation: object) -> dict[str, object]:
+def applied_faults(perturbation: object) -> dict[str, object]:
     """The fields of a recorded perturbation that turn something on.
 
     A field is off when it is null, zero, false or empty: a sweep's baseline cell records

@@ -191,7 +191,7 @@ depends_on:
 When `model run` needs a child for the dependent model:
 
 1. If `--artifacts DIR` is given, it looks up `DIR/<model>/<artifact>` and passes that path in `configure.artifacts`.
-2. Otherwise (unless `--no-auto-dependencies` is set), it runs the dependency model first as a standalone predictions run named `<run_id>-<model>` sharing the same `--work` directory, so both runs get their own `boxes.parquet` and `run.json` provenance.
+2. Otherwise (unless `--no-auto-dependencies` is set), it runs the dependency model first as a standalone predictions run named `<run_id>-<model>` sharing the same `--work` directory, so both runs get their own `boxes.parquet` and `run.json` provenance. The dependency gets the value of each `--option` that it requires (one without a default, such as Griffin's `ckpt_root`); its other options keep their defaults.
 3. The artefact path reaches the dependent child exclusively through `configure.artifacts["drone-side"]["track_query"]`, and is recorded in `provenance.dependencies`. If the dependent model itself is served completely from the cache, no dependency is run.
 
 ## Slurm mode and provenance timings
@@ -352,7 +352,9 @@ coperceive model run opencood \
   ([With a fault spec](models/opencood.md#with-a-fault-spec)).
   Options: `checkpoint` (required), `checkpoint_config`/`checkpoint_weights` (when the
   archive is ambiguous; a registered model whose archive holds two models sets them by
-  default), `score_threshold`, `device`, and `code_dir`/`code_package` to import the model's
+  default), `score_threshold`, `device`, `transmit_bits` to measure or quantise the features
+  agents transmit ([Measure and quantise transmitted features](models/opencood.md#measure-and-quantise-transmitted-features)),
+  and `code_dir`/`code_package` to import the model's
   code from a clone of `coperceive model clone` ([Bring your own model](guides/own-model.md)).
 - Fusion is limited to the checkpoint environment's `COM_RANGE` and the checkpoint config's
   `max_cav`; the mapping from schema 1 (inverse ADR 0012 reflection, OpenCOOD `x_to_world`)
