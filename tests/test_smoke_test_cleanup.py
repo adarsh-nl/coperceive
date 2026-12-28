@@ -102,13 +102,17 @@ def test_smoke_test_sh_failing_run_leaves_no_temp_folder(tmp_path: Path) -> None
         "#!/bin/bash\n"
         'if [ "${1:-}" = "--version" ]; then echo "Python 3.12.0"; exit 0; fi\n'
         'if [ "${1:-}" = "-c" ]; then echo "coperceive import verified from: stub"; exit 0; fi\n'
+        # The server's turn: the script has made its temp folder and exports it as TMPDIR.
+        '[ -d "${TMPDIR:-}" ] && printf "%s\\n" "${TMPDIR}" > "${SMOKE_FOLDER_FILE}"\n'
         "exit 42\n",
         encoding="utf-8",
     )
     fake_py.chmod(fake_py.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-    before = set(Path("/tmp").glob("coperceive-desktop-smoke-*"))
+    # Only the folder this run makes: other tests run the same script at the same time.
+    folder_file = tmp_path / "smoke-folder"
     env = os.environ.copy()
+    env["SMOKE_FOLDER_FILE"] = str(folder_file)
     env.pop("GITHUB_STEP_SUMMARY", None)
     env.pop("COPERCEIVE_PRESERVE_LOGS_DIR", None)
     proc = subprocess.run(
@@ -118,14 +122,14 @@ def test_smoke_test_sh_failing_run_leaves_no_temp_folder(tmp_path: Path) -> None
         env=env,
         timeout=30,
     )
-    after = set(Path("/tmp").glob("coperceive-desktop-smoke-*"))
 
     assert proc.returncode == 3, (
         f"expected smoke_test.sh exit 3 when sidecar dies, got {proc.returncode}\n"
         f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
     )
-    leaked = after - before
-    assert not leaked, f"smoke_test.sh left temp folder(s) behind on failure: {leaked}"
+    folder = Path(folder_file.read_text(encoding="utf-8").strip())
+    assert folder.name.startswith("coperceive-desktop-smoke-")
+    assert not folder.exists(), f"smoke_test.sh left its temp folder behind on failure: {folder}"
 
 
 def test_smoke_test_sh_trap_has_no_pattern_rm() -> None:

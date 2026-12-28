@@ -19,7 +19,7 @@ from typing import Any, NoReturn
 
 import yaml
 
-from coperceive.adapters.build import CheckReport, SceneRef
+from coperceive.adapters.build import CheckReport, LabelFile, SceneRef
 from coperceive.adapters.readers.lidar import read_bin_f32, read_pcd
 from coperceive.adapters.rotation import Reflection
 from coperceive.diagnostics import shared_objects
@@ -452,6 +452,34 @@ class GenericAdapter:
             point_clouds=tuple(clouds),
             images=tuple(images),
         )
+
+    def labels(
+        self,
+        raw_root: Path,
+        scene_id: str,
+        params: Mapping[str, str],
+        *,
+        overlay: Path | None = None,
+    ) -> tuple[LabelFile, ...]:
+        """The scene's box files, one per agent that has one; see ``ManifestAdapter.labels``."""
+        ref = self.scenes(raw_root, params)[0]
+        if ref.scene_id != scene_id:
+            raise GenericError(f"{MARKER} describes scene {ref.scene_id!r}, not {scene_id!r}")
+        payload = self.validate(raw_root)
+        times = tuple(int(t) for t in payload["timestamps"])
+        reflect = Reflection("y") if payload["handedness"] == "left" else None
+        out: list[LabelFile] = []
+        for agent in payload["agents"]:
+            name = agent.get("boxes")
+            if not isinstance(name, str):
+                continue
+            agent_id = str(agent["id"])
+            path = _inside(raw_root, name, agent_id, "boxes")
+            if overlay is not None and (overlay / name).is_file():
+                path = overlay / name
+            boxes = self._boxes(path, agent_id, reflect, times)
+            out.append(LabelFile(agent_id, Path(name).as_posix(), times, tuple(boxes)))
+        return tuple(out)
 
     def _boxes(
         self,

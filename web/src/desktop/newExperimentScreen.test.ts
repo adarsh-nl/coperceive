@@ -419,6 +419,82 @@ test("the chooser chain builds the experiment, shows its notes and submits only 
   }
 });
 
+test("a repair method and its options are sent beside the experiment and said in the dialog", async () => {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  const sent = () => called("experiment_plan_request").at(-1)?.args.input as { perturbation: string | null; repair: unknown };
+  const checkAgain = async () => {
+    const before = called("experiment_plan_request").length;
+    await click(button("Check plan"));
+    await until("the checked plan", () => document.querySelector('[aria-label="Plan"]') !== null);
+    assert.equal(called("experiment_plan_request").length, before + 1);
+  };
+  try {
+    await until("the dataset chooser", () => document.querySelector('select[aria-label="Dataset"]') !== null);
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the scenes", () => document.querySelectorAll("fieldset input[type=checkbox]").length === 3);
+    await change(field('select[aria-label="Model"]'), "opencood/cobevt-lidar-v2xset");
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/cobevt.zip");
+    const summary = () => [...document.querySelectorAll("dl.c-pairs dt")].map((term) => term.textContent);
+    assert.equal(document.querySelector("#experiment-repair"), null, "no repair without a fault spec");
+    assert.ok(summary().includes("Faults") && !summary().includes("Repair"), String(summary()));
+    await click(box("Inject the faults of a recorded fault spec"));
+    await change(field("#experiment-faults"), FAULT_TEXT);
+    assert.ok(summary().includes("Repair"), "the summary names the repair beside the faults");
+
+    // Left empty: no repair. The built-in method is offered by name.
+    assert.equal(field<HTMLOptionElement>("#experiment-repair-names option").value, "bev-grid-search");
+    await checkAgain();
+    assert.equal(sent().repair, null);
+
+    // An option without the method is refused before anything is sent, and a change drops the plan.
+    await click(button("Add repair option"));
+    assert.equal(document.querySelector('[aria-label="Plan"]'), null);
+    await change(field('[aria-label="Repair option 1 name"]'), "cell_m");
+    await change(field('[aria-label="Repair option 1 value"]'), "-0.5 $HOME");
+    const asked = called("experiment_plan_request").length;
+    await click(button("Check plan"));
+    assert.match(field('[role="alert"]').textContent ?? "", /^Enter the repair method the options are for/);
+    assert.equal(called("experiment_plan_request").length, asked);
+
+    await change(field("#experiment-repair"), "bev-grid-search");
+    await click(button("Add repair option"));
+    await change(field('[aria-label="Repair option 2 name"]'), "window_m");
+    await click(field('[aria-label="Remove repair option 2"]'));
+    assert.equal(document.querySelector('[aria-label="Repair option 2"]'), null);
+    await checkAgain();
+    assert.deepEqual(sent().repair, { name: "bev-grid-search", options: ["cell_m=-0.5 $HOME"] });
+    assert.equal(sent().perturbation, FAULT_TEXT);
+
+    await click(button("Save plan and show the job script"));
+    await until("the job script", () => document.querySelector('pre[aria-label="Experiment job script"]') !== null);
+    await click(button("Submit job…"));
+    const text = dialog()?.textContent ?? "";
+    assert.ok(text.includes("Repair: bev-grid-search corrects the faulted poses before the model sees them, with cell_m=-0.5 $HOME."), text);
+    assert.ok(text.includes("A repaired run has no capsule"), text);
+    assert.equal(document.activeElement?.textContent, "Cancel");
+
+    // Without the faults there is nothing to repair: the fields go, and no repair is sent.
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    await click(box("Inject the faults of a recorded fault spec"));
+    await checkAgain();
+    assert.deepEqual([sent().repair, sent().perturbation], [null, null]);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
 test("a choice changed while the plan is being checked drops the result of the earlier choices", async () => {
   const host = document.createElement("div");
   document.body.appendChild(host);

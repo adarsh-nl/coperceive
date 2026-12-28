@@ -15,6 +15,25 @@
       "config_sha256": "19d339421fb81c139aa59856876e951593fa4d613019187c2109e3e2309ba33b"
     }
   ],
+  "builtin_repair": {
+    "name": "bev-grid-search",
+    "reads": "lidar"
+  },
+  "repair_rules_about": "What each side says of a repair before a job is written. decided: refused (both sides refuse it), taken (both take it), job (only the CLI refuses it when it plans: the app cannot know, so `coperceive model run` refuses it when the job starts) or app (only the app refuses it). src-tauri/tests/plan_parity.rs and tests/test_plan_parity.py each hold their side to every row.",
+  "repair_rules": [
+    {"why": "A repair without a fault spec has no faulted pose to correct.", "perturb": "", "modalities": ["lidar"], "repair": {"name": "bev-grid-search", "options": []}, "decided": "refused"},
+    {"why": "Options without a method's name.", "perturb": "seed=0", "modalities": ["lidar"], "repair": {"name": "", "options": ["cell_m=0.5"]}, "decided": "refused"},
+    {"why": "An option without a '='.", "perturb": "seed=0", "modalities": ["lidar"], "repair": {"name": "bev-grid-search", "options": ["cell_m"]}, "decided": "refused"},
+    {"why": "An option without a name.", "perturb": "seed=0", "modalities": ["lidar"], "repair": {"name": "bev-grid-search", "options": ["=0.5"]}, "decided": "refused"},
+    {"why": "The built-in method reads LiDAR, which this model's frames do not carry.", "perturb": "seed=0", "modalities": ["camera"], "repair": {"name": "bev-grid-search", "options": []}, "decided": "refused"},
+    {"why": "The built-in method on a model that reads LiDAR.", "perturb": "seed=0", "modalities": ["camera", "lidar"], "repair": {"name": "bev-grid-search", "options": ["cell_m=0.5", "window_m=1"]}, "decided": "taken"},
+    {"why": "A value that holds a '=' and one that is empty.", "perturb": "seed=0", "modalities": ["lidar"], "repair": {"name": "fixture-repair", "options": ["a=b=c", "d="]}, "decided": "taken"},
+    {"why": "The app does not know which methods the cluster has.", "perturb": "seed=0", "modalities": ["lidar"], "repair": {"name": "no-such-method", "options": []}, "decided": "job"},
+    {"why": "The app does not know which options a method takes, or their range.", "perturb": "seed=0", "modalities": ["lidar"], "repair": {"name": "bev-grid-search", "options": ["cell_m=-1"]}, "decided": "job"},
+    {"why": "The cluster's list does not say what the model reads.", "perturb": "seed=0", "modalities": [], "repair": {"name": "bev-grid-search", "options": []}, "decided": "job"},
+    {"why": "An option given twice: the CLI keeps the last value, the app asks for one row.", "perturb": "seed=0", "modalities": ["lidar"], "repair": {"name": "bev-grid-search", "options": ["cell_m=0.5", "cell_m=1"]}, "decided": "app"},
+    {"why": "A line break: no argument of the app's run line may hold one.", "perturb": "seed=0", "modalities": ["lidar"], "repair": {"name": "fixture-repair", "options": ["a=b\nc"]}, "decided": "app"}
+  ],
   "cases": [
     {
       "name": "base",
@@ -372,6 +391,44 @@
       "media_root": false,
       "ckpt_root": false,
       "checkpoint": "/data/v2xset/checkpoints/cobevt.zip"
+    },
+    {
+      "name": "opencood_transmit_bits",
+      "about": "The case no_raw_root with the OpenCOOD option transmit_bits=8 (the bit width of the features agents transmit), typed as KEY=VALUE in the form's extras: both `model run` lines pass it as the same --option.",
+      "root": "/data/v2xset",
+      "model": "cobevt-lidar-v2xset",
+      "plugin": "opencood",
+      "manifest": "plugins/opencood/coperceive_opencood_model/model.yaml",
+      "model_list": "model_list_no_raw.json",
+      "profile": {
+        "partition": "gpu-a40",
+        "discovered_gpu_types": [
+          "a40"
+        ],
+        "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+        "results_root": "/home/tester/results",
+        "modules": [
+          "python/3.9.18"
+        ],
+        "coperceive_command": [
+          "/opt/venv/bin/python",
+          "-m",
+          "coperceive"
+        ],
+        "kind": "modules"
+      },
+      "cli_logs": "/home/tester/logs",
+      "python": "/opt/venv/bin/python",
+      "pyvenv_cfg": "home = /software/python/3.9.18/bin\ninclude-system-site-packages = false\nversion = 3.9.18\n",
+      "coperceive_root": "/opt/coperceive",
+      "samples": 1490,
+      "raw_root": false,
+      "media_root": false,
+      "ckpt_root": false,
+      "checkpoint": "/data/v2xset/checkpoints/cobevt.zip",
+      "extras": [
+        "transmit_bits=8"
+      ]
     },
     {
       "name": "plugin_python_override",
@@ -740,6 +797,120 @@
         "constraint": "feata|featb"
       },
       "extra_agent": "-rsu 'a' $HOME `id`",
+      "experiment": {
+        "dataset": {
+          "id": null,
+          "version": null,
+          "manifest_sha256": null,
+          "adapter": null
+        },
+        "split": {
+          "name": "test",
+          "scene_count": 2,
+          "scene_ids": [
+            "val00",
+            "val01"
+          ],
+          "scene_ids_sha256": null,
+          "listing_sha256": null
+        },
+        "model": {
+          "plugin": "opencood",
+          "plugin_version": null,
+          "key": "cobevt-lidar-v2xset",
+          "manifest_sha256": null,
+          "code": null
+        },
+        "checkpoint": {
+          "file_name": "cobevt.zip",
+          "sha256": null,
+          "md5": null,
+          "size_bytes": 11
+        },
+        "config": {
+          "base_sha256": null,
+          "overrides": []
+        },
+        "eval": {
+          "preset": null,
+          "protocol": null,
+          "config_sha256": null
+        },
+        "fault": {
+          "format": "coperceive-fault-spec",
+          "format_version": 2,
+          "seed": 7,
+          "latency_frames": null,
+          "latency_ms": null,
+          "packet_loss": null,
+          "pose_noise_xy": null,
+          "pose_noise_yaw": null,
+          "max_agents": null,
+          "agent_dropout": null,
+          "agents": {
+            "-rsu 'a' $HOME `id`": {
+              "pose_offset_x": 0.5,
+              "pose_offset_yaw": 10.0
+            }
+          }
+        },
+        "seeds": {
+          "fault": 7,
+          "model": null
+        }
+      },
+      "perturbation": "{\"agents\":{\"-rsu 'a' $HOME `id`\":{\"pose_offset_x\":0.5,\"pose_offset_yaw\":10.0}},\"format\":\"coperceive-fault-spec\",\"format_version\":2,\"seed\":7}"
+    },
+    {
+      "name": "experiment_fault_repair",
+      "about": "The experiment_fault_v2 case with a repair method beside the experiment (`repair`: a name and options as K=V), whose option values hold a space, both quotes, $, a backtick, a leading '-' and a non-ASCII letter. The experiment format has no field for a repair, so the CLI side is `coperceive model run --slurm --evaluate` with the experiment's fault spec, scenes, --repair and one --repair-option per option, and the app side is the experiment builder's mapping with its `repair` input. `fixture-repair` stands for a method of an installed package: the CLI's planner checks a method when it plans, so tests/test_plan_parity.py registers one of that name that takes any option; the app leaves that check to the job. A repaired run has no job spec and so no capsule: rerun_cases.json lists this case under no_job_spec. The names are placeholders.",
+      "root": "/data/v2xset",
+      "model": "cobevt-lidar-v2xset",
+      "plugin": "opencood",
+      "manifest": "plugins/opencood/coperceive_opencood_model/model.yaml",
+      "model_list": "model_list_no_raw.json",
+      "profile": {
+        "partition": "gpu-typea",
+        "discovered_gpu_types": [
+          "typea"
+        ],
+        "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+        "results_root": "/home/tester/results",
+        "modules": [
+          "python/3.9.18"
+        ],
+        "coperceive_command": [
+          "/opt/venv/bin/python",
+          "-m",
+          "coperceive"
+        ],
+        "kind": "modules"
+      },
+      "cli_logs": "/home/tester/logs",
+      "python": "/opt/venv/bin/python",
+      "pyvenv_cfg": "home = /opt/python/3.9.18/bin\ninclude-system-site-packages = false\nversion = 3.9.18\n",
+      "coperceive_root": "/opt/coperceive",
+      "samples": 298,
+      "raw_root": false,
+      "media_root": false,
+      "ckpt_root": false,
+      "checkpoint": "/data/v2xset/checkpoints/cobevt.zip",
+      "slurm": {
+        "gres": "gpu:typea:1",
+        "constraint": "feata|featb"
+      },
+      "extra_agent": "-rsu 'a' $HOME `id`",
+      "repair": {
+        "name": "fixture-repair",
+        "options": [
+          "space=a b",
+          "quotes=it's \"q\"",
+          "dollar=$HOME",
+          "tick=`id`",
+          "dash=-5",
+          "accent=na\u00efve"
+        ]
+      },
       "experiment": {
         "dataset": {
           "id": null,

@@ -627,8 +627,12 @@ def _leaderboard_checks(page: Page, url: str, tables: list[dict[str, object]]) -
             count = len(cast(list[object], table["rows"]))
             assert rows.count() == count
             assert rows.filter(has_text="Measured").count() == count
+            ours = [cast(dict[str, object], row) for row in cast(list[object], table["rows"])]
+            labelled = [row["model"] for row in ours if row["maintainers_run"]]
+            assert rows.filter(has_text="Maintainers' run").count() == len(labelled)
         if not tables:
             assert page.get_by_role("heading", name="No results yet").is_visible()
+        assert page.get_by_role("heading", name="Which runs are not listed").is_visible()
         submit = page.get_by_role("link", name="How to submit a result")
         assert submit.get_attribute("href") == "../docs/guides/leaderboard/"
         assert _axe_serious(page) == [], f"axe serious/critical violations ({scheme})"
@@ -669,9 +673,12 @@ def test_leaderboard_tables_rank_within_one_preset_and_label_every_value(
     for card in (
         submitted(key="fusion-a", ap=0.61),
         submitted(key="fusion-b", ap=0.71),
-        submitted("opencood-style-v1", key="fusion-c", ap=0.9),
+        ours := submitted("opencood-style-v1", key="fusion-c", ap=0.9),
     ):
         write(tmp_path, card)
+    (tmp_path / "maintainers.json").write_text(
+        json.dumps({"maintainers_runs": [ours["id"]]}), encoding="utf-8"
+    )
     entries, problems = check_folder(tmp_path)
     assert problems == []
     board = build_board(entries)
@@ -705,6 +712,9 @@ def test_leaderboard_tables_rank_within_one_preset_and_label_every_value(
         assert first.nth(0).locator("td").nth(0).inner_text() == "1"
         assert "fusion-b" in first.nth(0).inner_text()
         assert "fusion-a" in first.nth(1).inner_text()
+        assert "Maintainers' run" not in page.locator("table").nth(0).inner_text()
+        labelled = page.locator("table").nth(1).get_by_text("Maintainers' run", exact=True)
+        assert labelled.is_visible()
         assert page.locator("table").nth(0).locator("thead th").all_inner_texts() == [
             "Rank",
             "Model",

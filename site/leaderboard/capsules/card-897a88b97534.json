@@ -1,0 +1,288 @@
+{
+  "checkpoint": {
+    "file_name": "iter_33024.pth",
+    "md5": "ccf39651d3e4381ec06e4d0709821949",
+    "sha256": "1a5743b22739a60318ae6e7815fc43851944df3a1fad04862026ffabd157a74e",
+    "size_bytes": 219814563
+  },
+  "code": {
+    "git_commit": "9c02ba4a37201edfc2b95ddbcdc2ff9aff47e7f4"
+  },
+  "coperceive": {
+    "git_commit": "ce2b1e143263fb3ab4753ccce0b62ba6e6acc232",
+    "version": "0.1.4"
+  },
+  "created_utc": "2026-12-27T14:42:17Z",
+  "dataset": {
+    "id": "griffin",
+    "manifest_sha256": "a560b1d6955ca227461a8f9c0a59e31fe26847a23e2614dc81e4f983596cc632",
+    "version": "25m"
+  },
+  "environment": {
+    "container_image_digest": null,
+    "cuda": null,
+    "driver": "615.71.10",
+    "key_packages": {
+      "numpy": "2.5.4",
+      "pillow": "13.0.0",
+      "pyarrow": "26.0.0",
+      "pyyaml": "6.0.3"
+    },
+    "modules": [],
+    "pip_freeze_sha256": null,
+    "python": "3.13.5"
+  },
+  "experiment": {
+    "checkpoint": {
+      "file_name": "iter_33024.pth",
+      "md5": "ccf39651d3e4381ec06e4d0709821949",
+      "sha256": "1a5743b22739a60318ae6e7815fc43851944df3a1fad04862026ffabd157a74e",
+      "size_bytes": 219814563
+    },
+    "config": {
+      "base_sha256": null,
+      "overrides": []
+    },
+    "dataset": {
+      "adapter": null,
+      "id": "griffin",
+      "manifest_sha256": "a560b1d6955ca227461a8f9c0a59e31fe26847a23e2614dc81e4f983596cc632",
+      "version": "25m"
+    },
+    "eval": {
+      "config_sha256": "5cccd7269de6fd89c853d39a737250c095d164f54b9b6cf74e40e532c96bd7db",
+      "preset": {
+        "id": "griffin-25m-acceptance-iou-mapped-v1",
+        "sha256": "99373a90f5d957ce18caa9d54b6418a45da93cf89f09c2c485e7ddd8c139e4b2"
+      },
+      "protocol": "legacy"
+    },
+    "fault": null,
+    "id": "exp-175e0bb58a11",
+    "model": {
+      "code": null,
+      "key": "early-fusion",
+      "manifest_sha256": "c73db90a567b1cf8837e81fdc740a2000dea24500093ed9914b0266c82d62ad7",
+      "plugin": "griffin",
+      "plugin_version": "0.1.0"
+    },
+    "seeds": {
+      "fault": null,
+      "model": null
+    },
+    "split": {
+      "listing_sha256": "9b74639801645de3e109d1611af7325e5d6b0fbe51a239d4578bce7bb9ba8227",
+      "name": null,
+      "scene_count": 10,
+      "scene_ids": null,
+      "scene_ids_sha256": "682ec16ac035d40b43c23fbe28af3070f309b4b279d75409918880dcac6bcefc"
+    }
+  },
+  "id": "card-897a88b97534",
+  "job": null,
+  "metrics": {
+    "authoritative": true,
+    "source": "coperceive eval run"
+  },
+  "paths": [],
+  "perturbation": null,
+  "pipeline": {
+    "arguments": [],
+    "name": "griffin/early-fusion",
+    "registration_sha256": null
+  },
+  "pipeline_report": null,
+  "predictions_sha256": null,
+  "resources": {
+    "gpus": null,
+    "memory": null,
+    "time": null
+  },
+  "results": {
+    "summary": {
+      "criterion": "iou_bev",
+      "gt_scope": "ego_only",
+      "ranking_scope": "pooled",
+      "rows": [
+        {
+          "agent_id": "vehicle",
+          "fp": 2839,
+          "gt": 8827,
+          "lost_by_fusion": 0,
+          "miss": 4726,
+          "precision": 0.5909221902017291,
+          "predictions": 8971,
+          "recall": 0.4645972584116914,
+          "recovered": 0,
+          "scores": [
+            {
+              "classes": [
+                {
+                  "ap": 0.00683565103944562,
+                  "category": "bicycle"
+                },
+                {
+                  "ap": 0.5318314242815924,
+                  "category": "car"
+                },
+                {
+                  "ap": 0.0,
+                  "category": "pedestrian"
+                }
+              ],
+              "map_all": 0.17955569177367933,
+              "map_model": 0.17955569177367933,
+              "threshold": 0.5
+            },
+            {
+              "classes": [
+                {
+                  "ap": 0.00011677883076883393,
+                  "category": "bicycle"
+                },
+                {
+                  "ap": 0.323410888334439,
+                  "category": "car"
+                },
+                {
+                  "ap": 0.0,
+                  "category": "pedestrian"
+                }
+              ],
+              "map_all": 0.10784255572173594,
+              "map_model": 0.10784255572173594,
+              "threshold": 0.7
+            }
+          ],
+          "source": "fused",
+          "tp": 4101
+        },
+        {
+          "agent_id": null,
+          "fp": 2839,
+          "gt": 8827,
+          "lost_by_fusion": 0,
+          "miss": 4726,
+          "precision": 0.5909221902017291,
+          "predictions": 8971,
+          "recall": 0.4645972584116914,
+          "recovered": 0,
+          "scores": [
+            {
+              "classes": [
+                {
+                  "ap": 0.00683565103944562,
+                  "category": "bicycle"
+                },
+                {
+                  "ap": 0.5318314242815924,
+                  "category": "car"
+                },
+                {
+                  "ap": 0.0,
+                  "category": "pedestrian"
+                }
+              ],
+              "map_all": 0.17955569177367933,
+              "map_model": 0.17955569177367933,
+              "threshold": 0.5
+            },
+            {
+              "classes": [
+                {
+                  "ap": 0.00011677883076883393,
+                  "category": "bicycle"
+                },
+                {
+                  "ap": 0.323410888334439,
+                  "category": "car"
+                },
+                {
+                  "ap": 0.0,
+                  "category": "pedestrian"
+                }
+              ],
+              "map_all": 0.10784255572173594,
+              "map_model": 0.10784255572173594,
+              "threshold": 0.7
+            }
+          ],
+          "source": null,
+          "tp": 4101
+        }
+      ],
+      "run_status": "complete",
+      "scenes_evaluated": 10,
+      "source": "coperceive eval run"
+    }
+  },
+  "run": {
+    "code": {
+      "coperceive_commit": null,
+      "plugin_commit": "9c02ba4a37201edfc2b95ddbcdc2ff9aff47e7f4"
+    },
+    "counts": {
+      "boxes_written": 8971,
+      "cache_hits": 0,
+      "frames_run": 1490,
+      "scenes": 10
+    },
+    "ended_utc": "2026-12-27T14:42:14Z",
+    "eval_noise": null,
+    "hardware": {
+      "gpu": "NVIDIA A40"
+    },
+    "loaded_model": null,
+    "outputs": {
+      "boxes": null
+    },
+    "run_id": "griffin-25m-early-fusion-01",
+    "scheduler": {
+      "array_task_id": null,
+      "job_id": null,
+      "kind": "slurm"
+    },
+    "started_utc": "2026-12-27T14:26:45Z",
+    "status": "complete",
+    "timings": {
+      "conversion_s": 110.718,
+      "inference_s": 797.221,
+      "per_sample_s": 0.5350476510067114,
+      "staging_s": 788.0,
+      "wall_s": 929.3427350977436
+    },
+    "trained_with_noise": null
+  },
+  "schema": "coperceive-repro-card",
+  "schema_version": 2,
+  "split": {
+    "name": null,
+    "scene_ids": null,
+    "split_file_sha256": null
+  },
+  "unknown": [
+    "environment.container_image_digest",
+    "environment.cuda",
+    "environment.modules",
+    "environment.pip_freeze_sha256",
+    "experiment.config.base_sha256",
+    "experiment.dataset.adapter",
+    "experiment.seeds.model",
+    "experiment.split.scene_ids",
+    "job",
+    "pipeline.registration_sha256",
+    "predictions_sha256",
+    "resources.gpus",
+    "resources.memory",
+    "resources.time",
+    "run.code.coperceive_commit",
+    "run.eval_noise",
+    "run.loaded_model",
+    "run.outputs.boxes",
+    "run.scheduler.job_id",
+    "run.trained_with_noise",
+    "split.name",
+    "split.scene_ids",
+    "split.split_file_sha256"
+  ]
+}

@@ -66,6 +66,10 @@
       "app": "app/no_raw_root.sbatch"
     },
     {
+      "case": "opencood_transmit_bits",
+      "app": "app/opencood_transmit_bits.sbatch"
+    },
+    {
       "case": "plugin_python_override",
       "app": "app/plugin_python_override.sbatch"
     },
@@ -104,6 +108,12 @@
     {
       "case": "config_overrides",
       "app": "app/config_overrides.sbatch"
+    }
+  ],
+  "no_job_spec": [
+    {
+      "case": "experiment_fault_repair",
+      "why": "The run uses --repair, and the capsule format has no field for a repair method: coperceive model run --slurm writes no job spec for it and coperceive repro export --capsule refuses the run, so there is no capsule to run again."
     }
   ]
 }

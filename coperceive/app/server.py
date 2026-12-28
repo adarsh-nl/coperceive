@@ -52,6 +52,7 @@ from coperceive.app.lease import ViewerLease
 from coperceive.app.lease import renews as lease_renews
 from coperceive.app.live_routes import add_live_routes
 from coperceive.app.patch_views import (
+    PatchAcceptRequest,
     PatchCopyRequest,
     PatchedFrames,
     PatchEditRequest,
@@ -61,9 +62,11 @@ from coperceive.app.patch_views import (
     PatchPlan,
     PatchStartRequest,
     PatchStepRequest,
+    PatchSuggestions,
     history_view,
     patch_list,
     plan_view,
+    suggestions_view,
 )
 from coperceive.app.payload_models import PayloadSizes
 from coperceive.camera_images import served_candidates
@@ -92,6 +95,7 @@ from coperceive.models.faults import fault_models, installed_manifest
 from coperceive.models.registry import RegistryError
 from coperceive.models.spec import ModelSpecError
 from coperceive.paper_export import (
+    PaperAddressError,
     PaperExportError,
     PaperFrame,
     PaperInputs,
@@ -113,6 +117,7 @@ from coperceive.patches.files import (
 )
 from coperceive.patches.format import BoxKey, Patch, PatchError, box_key
 from coperceive.patches.plan import Plan, copy_plan, fill_plan, plan_edits
+from coperceive.patches.suggest import Ask, Suggestions, suggest, suggestion_edits
 from coperceive.payload_sizes import PayloadError, check_ids, measure_payloads
 from coperceive.plot import (
     PlotError,
@@ -511,13 +516,17 @@ class PaperExportRequest(BaseModel):
     metrics: list[str] = Field(default_factory=lambda: ["precision", "recall", "ap"])
     qualitative: bool = False
     allow_datasets: list[str] = Field(default_factory=list)
+    capsules: bool = False
+    capsule_base_url: str | None = None
     frames: list[PaperFrameIn] = Field(default_factory=list)
     agent_colors: str = "type"
     # A second run to draw beside ``run_id`` in the qualitative frames, and the output
     # (agent and source) of those figures; without one, the output the viewer opens on.
+    # ``radius_m`` keeps their panels to that many metres around the output's agent.
     against: str | None = None
     agent_id: str | None = None
     source: str | None = None
+    radius_m: float | None = None
 
 
 class ViewSequenceRequest(BaseModel):
@@ -899,7 +908,9 @@ def create_app(
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
-        return {"status": "ok", "root_path": root_path}
+        # The page opens the live session of `coperceive ros2 live` when this names one.
+        session = {} if live is None else {"live": "ros2"}
+        return {"status": "ok", "root_path": root_path, **session}
 
     @app.get("/api/stream-stats")
     def stream_stats() -> dict[str, object]:
@@ -1148,6 +1159,52 @@ def create_app(
         """Add a box at every sample of the plan that can get one, as one undo step."""
         make = _fill(body.agent_id, body.track_id, body.start_us, body.end_us)
         return _append_plan(app, scene_id, patch_id, make, body)
+
+    @app.get(
+        "/api/scenes/{scene_id}/patches/{patch_id}/suggestions", response_model=PatchSuggestions
+    )
+    def plan_run_suggestions(
+        scene_id: str,
+        patch_id: str,
+        run_id: str,
+        agent_id: str,
+        source: str,
+        time_us: int,
+        for_agent: str | None = None,
+        min_score: float | None = None,
+        category: str | None = None,
+        overlap: float | None = None,
+    ) -> dict[str, object]:
+        """The boxes a run predicted for one output (``agent_id`` and ``source``) at a sample,
+        as boxes that could be added for ``for_agent`` (the output's own agent when left out),
+        each with the reason when it is not offered. Without ``min_score`` every score is
+        kept; ``overlap`` is the BEV IoU from which an existing box counts as the same (the
+        evaluation's display threshold when left out). Nothing is written."""
+        ask = Ask(run_id, agent_id, source, time_us, for_agent, min_score, category, overlap)
+        scene = _patch_scene(app, scene_id)
+        return _patch_call(
+            lambda: suggestions_view(scene_id, *_suggested(app, scene, patch_id, ask))
+        )
+
+    @app.post("/api/scenes/{scene_id}/patches/{patch_id}/suggestions", response_model=PatchHistory)
+    def append_run_suggestions(
+        scene_id: str, patch_id: str, body: PatchAcceptRequest
+    ) -> dict[str, object]:
+        """Add the accepted suggestions as ``add`` edits that name the run, as one undo step:
+        all of them or none."""
+        scene = _patch_scene(app, scene_id)
+
+        def write() -> dict[str, object]:
+            expected = body.expected_entries
+            _patch, found = _suggested(app, scene, patch_id, body.ask(), expected)
+            accept = [(item.row, item.track_id) for item in body.accept]
+            edits = suggestion_edits(found, accept, boxes_sha256=body.boxes_sha256, note=body.note)
+            document, patch = append_step(
+                app.state.root, scene, patch_id, edits, expected_entries=expected
+            )
+            return history_view(scene_id, document, patch)
+
+        return _patch_call(write)
 
     @app.get("/api/scenes/{scene_id}/patches/{patch_id}/frame")
     def scene_patch_frame(scene_id: str, patch_id: str, time_us: int) -> dict[str, object]:
@@ -1547,6 +1604,8 @@ def create_app(
                 metrics=tuple(body.metrics),
                 qualitative=body.qualitative,
                 allow_datasets=tuple(body.allow_datasets),
+                capsules=body.capsules,
+                capsule_base_url=body.capsule_base_url,
                 agent_colors=body.agent_colors,
             )
             frames = tuple(_paper_frame(app.state.root, item) for item in body.frames)
@@ -1587,8 +1646,12 @@ def create_app(
                     against=body.against,
                     output_agent=body.agent_id,
                     output_source=body.source,
+                    radius_m=body.radius_m,
                 ),
             )
+        except PaperAddressError as exc:
+            # The panel shows this text beside its address field.
+            return _json_error(400, str(exc), field="capsule_base_url")
         except PaperExportError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except ValueError as exc:
@@ -1599,6 +1662,7 @@ def create_app(
             "path": relative,
             "notes": notes if isinstance(notes, list) else [],
             "repro_card_ids": card_ids if isinstance(card_ids, list) else [],
+            **({"capsules": manifest["capsules"]} if body.capsules else {}),
         }
 
     @app.get("/api/scene-search/index", response_model=SceneSearchAnswer)
@@ -1908,18 +1972,37 @@ def _fill(agent_id: str, track_id: str, start_us: int, end_us: int) -> _Planner:
     )
 
 
-def _planned(
-    app: FastAPI, scene: Scene, patch_id: str, make: _Planner, expected: int | None = None
-) -> tuple[Patch, Plan]:
-    """The patch as its file is now, and the plan made from the scene with it applied. With
-    ``expected`` a log of another length is a conflict before anything is planned."""
+def _patched(
+    app: FastAPI, scene: Scene, patch_id: str, expected: int | None = None
+) -> tuple[Patch, PatchedScene, tuple[BoxKey, ...]]:
+    """The patch as its file is now, and the scene with it applied. With ``expected`` a log
+    of another length is a conflict before anything is planned."""
     _path, document, patch = read_patch_file(app.state.root, scene.scene_id, patch_id)
     if expected is not None:
         check_unchanged(patch_id, len(patch.history), expected)
     frames: PatchedFrames = app.state.patched_frames
-    patched, keys = frames.patched(scene, document, patch)
+    return patch, *frames.patched(scene, document, patch)
+
+
+def _planned(
+    app: FastAPI, scene: Scene, patch_id: str, make: _Planner, expected: int | None = None
+) -> tuple[Patch, Plan]:
+    patch, patched, keys = _patched(app, scene, patch_id, expected)
     dataset = dataset_of(scene, adapter_name(_scene_dir(app.state.root, scene.scene_id)))
     return patch, make(patched, keys, dataset)
+
+
+def _suggested(
+    app: FastAPI, scene: Scene, patch_id: str, ask: Ask, expected: int | None = None
+) -> tuple[Patch, Suggestions]:
+    root = app.state.predictions
+    if not isinstance(root, Path):
+        raise PatchError(
+            "this app was opened without a folder of runs, so there are no predictions to "
+            "suggest. Open the scenes with their predictions folder."
+        )
+    patch, patched, keys = _patched(app, scene, patch_id, expected)
+    return patch, suggest(patched, keys, patch, scene, root, ask)
 
 
 def _plan(app: FastAPI, scene_id: str, patch_id: str, make: _Planner) -> dict[str, object]:
@@ -2460,10 +2543,10 @@ def _export_body(root: Path, result: SequenceExport) -> dict[str, object]:
     }
 
 
-def _json_error(status: int, detail: str):
+def _json_error(status: int, detail: str, **more: str):
     from fastapi.responses import JSONResponse
 
-    return JSONResponse(status_code=status, content={"detail": detail})
+    return JSONResponse(status_code=status, content={"detail": detail, **more})
 
 
 async def _event_stream(db_path: Path) -> AsyncIterator[str]:

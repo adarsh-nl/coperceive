@@ -16,9 +16,10 @@ Every rule a result depends on is in this document or in the config copied into 
       matches.parquet        written by `coperceive eval run`
       metrics.json           written by `coperceive eval run`
       features/              written by `coperceive model run --capture-features`
+      transmitted.json       written by `coperceive model run` for a plugin that measures it
 ```
 
-The predictions root is `<scenes root>/predictions` when that directory contains a child with `run.json`. `--predictions` overrides it for `eval`, `predictions import`, `export bev` and `serve`. A `run_id` and a `scene_id` follow the scene-id rule: non-empty, not `.` or `..`, no slash or backslash, no leading dot. Every path a reader opens is resolved and must stay under the predictions root. `cache` is a reserved child name of a run directory (the model-plugin cache, model-plugin spec §Cache): it is never a scene id and readers skip it. `features` inside a scene's folder holds that scene's captured feature maps ([feature capture](feature-capture.md)); it exists only for a run that asked for them.
+The predictions root is `<scenes root>/predictions` when that directory contains a child with `run.json`. `--predictions` overrides it for `eval`, `predictions import`, `export bev` and `serve`. A `run_id` and a `scene_id` follow the scene-id rule: non-empty, not `.` or `..`, no slash or backslash, no leading dot. Every path a reader opens is resolved and must stay under the predictions root. `cache` is a reserved child name of a run directory (the model-plugin cache, model-plugin spec §Cache): it is never a scene id and readers skip it. `features` inside a scene's folder holds that scene's captured feature maps ([feature capture](feature-capture.md)); it exists only for a run that asked for them. `transmitted.json` holds the bytes of features each agent transmitted ([transmitted features](transmitted-features.md)); it exists only for a scene whose model reported them.
 
 ## `run.json`
 
@@ -35,7 +36,7 @@ One UTF-8 JSON object.
 | `categories` | list of string | Every class the model can emit, in the ground-truth vocabulary. A class listed here with no prediction still gets a row in the metrics. A class in the evaluated ground truth or in the predictions that is not listed here is still evaluated; `eval run` prints one `warning\t<scene_id>: category '<name>' is not in run.json categories` line per scene and class. |
 | `sources` | object string → string | Each `source` value the run uses, with a one-line description. `single` and `fused` are the conventional names. |
 | `notes` | string, optional | Free text. |
-| `provenance` | object, optional | Written by `coperceive model run` (model-plugin spec §Provenance): plugin, model, manifest digest, environment, status `complete` or `partial`, timings, `agents` (the ids given with `--agents`, or null) when one list holds for the whole run, and `eval_protocol` when `model run --protocol` recorded the AP protocol the run was made for. `coperceive eval run` uses `eval_protocol` when neither `--protocol` nor the config file chooses one. Readers that do not know it ignore it. |
+| `provenance` | object, optional | Written by `coperceive model run` (model-plugin spec §Provenance): plugin, model, manifest digest, environment, status `complete` or `partial`, timings, `agents` (the ids given with `--agents`, or null) and `source` (the source asked for) when one value holds for the whole run, `completed_scenes` (every finished scene of the run folder), and `eval_protocol` when `model run --protocol` recorded the AP protocol the run was made for. `coperceive eval run` uses `eval_protocol` when neither `--protocol` nor the config file chooses one. Readers that do not know it ignore it. |
 
 Unknown keys are ignored. A missing required key, a different `format` or `format_version`, or a `run_id` that does not match the directory is an error.
 
@@ -84,6 +85,8 @@ Validation (`coperceive predictions import`, `coperceive eval run`, and `write_r
 `coperceive predictions import <file> --run <run_id> --root <scenes> [--scene <scene_id>] [--predictions <root>] [--model TEXT] --score-note TEXT [--categories a,b] [--source-note NAME=TEXT ...]`
 
 `<file>` is JSON lines (one object per box with the column names above) or a Parquet file with those columns. An optional `scene_id` column names the scene per row; without it `--scene` is required. The command validates every row, writes `boxes.parquet` per scene and `run.json`, and refuses to overwrite a scene that already has `boxes.parquet` unless `--force`. `categories` defaults to the set of categories seen; `sources` defaults to the set of sources seen with the note `imported`.
+
+`coperceive ros2 convert` writes a run in this format too, for the boxes a detector published in a ROS 2 recording ([ROS 2 recordings](../guides/ros2-recordings.md#detected-boxes)); its `run.json` says that they are a detector's output.
 
 `coperceive.evaluation.predictions.write_run(root, run_id, meta, rows)` is the same for a training script: `meta` is a `RunMeta`, `rows` an iterable of `PredictionBox`, grouped by scene by the function.
 

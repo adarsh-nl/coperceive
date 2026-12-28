@@ -58,6 +58,7 @@ from coperceive.models.protocol import (
     RunFaults,
     to_prediction_box,
 )
+from coperceive.models.rerun import OTHER_SETTINGS, as_record, changed_settings, recorded_fault
 from coperceive.models.runner import (
     PluginProcess,
     RunnerError,
@@ -72,6 +73,7 @@ from coperceive.models.spec import (
     manifest_sha256,
     select_model,
 )
+from coperceive.models.transmitted import TransmittedError, TransmittedStore, scene_sizes
 from coperceive.robustness.apply import check_agents, export_perturbed_inputs
 from coperceive.robustness.repair import (
     REPAIR_FILE,
@@ -92,6 +94,8 @@ EXIT_TIMEOUT = 4
 # ``--evaluate``: every selected scene complete, but scoring the run failed. A model
 # failure (1, 3, 4) is never replaced by it (docs/spec/model-plugin.md, §Exit codes).
 EXIT_EVAL = 5
+# The run's own copy of its fault spec.
+FAULT_FILE = "perturbation.json"
 
 TimedResult = tuple[int, Result]  # (time_us, the child's result for that frame)
 
@@ -136,10 +140,10 @@ class RunOptions:
     # boxes, at most ``capture_max_bytes`` per run (docs/spec/feature-capture.md).
     capture_features: bool = False
     capture_max_bytes: int | None = None
-    # Set by a caller whose run id is made from ``agent_ids`` (a sweep's cells): a folder whose
-    # run.json does not say which agents ran (an earlier coperceive wrote it) is taken as made
-    # with these. A list that run.json does record is still compared.
-    run_id_names_agents: bool = False
+    # Set by a caller whose run id is made from the agents, the source, the options and the fault
+    # spec (a sweep's cells): what the folder's run.json does not say (an earlier coperceive wrote
+    # it) is taken as made with these. What run.json does record is still compared.
+    run_id_names_request: bool = False
 
 
 @dataclass(frozen=True)
@@ -167,8 +171,12 @@ class BatchReport:
     repair_missing: tuple[str, ...] = ()
     # One line about feature capture, only for a run that asked for it.
     features: str | None = None
+    # One line about transmitted-feature sizes, only when this invocation wrote some.
+    transmitted: str | None = None
     # Finished scenes were skipped, and run.json does not say with which agents they were made.
     agents_unknown: bool = False
+    # The same for the source, only for a model with several.
+    source_unknown: bool = False
 
     @property
     def exit_code(self) -> int:
@@ -290,15 +298,20 @@ def provenance_json(
     repair: Mapping[str, object] | None = None,
     feature_capture: Mapping[str, object] | None = None,
     code_commit: Mapping[str, object] | None = None,
+    transmitted_features: Mapping[str, object] | None = None,
     agents: Mapping[str, object] | None = None,
+    source: Mapping[str, object] | None = None,
+    other_settings: Collection[str] = (),
 ) -> dict[str, object]:
     """Every key of spec §Provenance (``plugin_python`` only when it was given;
     ``eval_noise``, ``trained_with_noise`` and ``loaded_model`` only when the child
     reported them, ``trained_with_noise`` possibly as null; ``repair`` only with --repair;
     ``feature_capture`` only for a run with stored features or one that asked for them;
+    ``transmitted_features`` only for a run with a scene whose sizes the child reported;
     ``code_commit`` only when the child's ``hello`` carried it, possibly as null:
-    ``code_commit`` is ``{"code_commit": ...}`` then, else empty or ``None``; ``agents`` in the
-    same form, only when it holds for every finished scene of the run folder)."""
+    ``code_commit`` is ``{"code_commit": ...}`` then, else empty or ``None``; ``agents`` and
+    ``source`` in the same form, only when they hold for every finished scene of the run folder;
+    ``scenes_with_other_settings`` only when it names a scene)."""
     body: dict[str, object] = {
         "checkpoint": checkpoint.as_json() if checkpoint is not None else None,
         "plugin": manifest.name,
@@ -327,6 +340,10 @@ def provenance_json(
     }
     if agents:
         body["agents"] = agents.get("agents")
+    if source:
+        body["source"] = source.get("source")
+    if other_settings:
+        body[OTHER_SETTINGS] = sorted(other_settings)
     if perturbation is not None:
         body["perturbation"] = dict(perturbation)
     if repair is not None:
@@ -345,6 +362,8 @@ def provenance_json(
         body["plugin_python"] = str(plugin_python)
     if feature_capture is not None:
         body["feature_capture"] = dict(feature_capture)
+    if transmitted_features is not None:
+        body["transmitted_features"] = dict(transmitted_features)
     if code_commit:
         body["code_commit"] = code_commit.get("code_commit")
     return body
@@ -365,8 +384,9 @@ def _restored_code_commit(
     return {"code_commit": commit}
 
 
-# The dot keeps it apart from a model's own option: an option name is [a-z0-9_-]+.
+# The dot keeps them apart from a model's own option: an option name is [a-z0-9_-]+.
 _AGENTS_KEY = "run.agents"
+_SOURCE_KEY = "run.source"
 
 
 def _cache_options(
@@ -374,13 +394,18 @@ def _cache_options(
     agent_ids: Sequence[str],
     perturbation: PerturbationSpec | None,
     repair: ActiveRepair | None = None,
+    source: str | None = None,
 ) -> Mapping[str, object]:
     """What a cached scene is compared on: the options, the agents the model was asked for in
-    that scene, the fault spec, and the repair method with its version and options.
+    that scene, the fault spec, the repair method with its version and options, and the
+    ``source`` of a model that has several (``None`` for a model with one).
 
-    An entry of an earlier coperceive has no agents. It is never used: nothing in it says
-    whether it holds the boxes of all agents or of some."""
+    An entry of an earlier coperceive has no agents, and no source for a model with several. It
+    is never used: nothing in it says whether it holds the boxes of all agents or of some, or
+    of which source."""
     out: dict[str, object] = {**effective, _AGENTS_KEY: list(agent_ids)}
+    if source is not None:
+        out[_SOURCE_KEY] = source
     if perturbation is not None:
         out["perturbation"] = perturbation.to_json()
     if repair is not None:
@@ -421,8 +446,23 @@ def _kept_repair(
     return False
 
 
+def _refusal(
+    run_id: str, written: str, asked: str, these: str, way_out: str | None = None
+) -> BatchError:
+    """Another request for a finished run: what differs, and what to do."""
+    way_out = way_out or (
+        f"Use --force to run its scenes again with {these}, or choose another --run-id"
+    )
+    return BatchError(f"run {run_id!r} {written}, and this run is asked {asked}. {way_out}")
+
+
 def _check_stored_repair(
-    stored: Mapping[str, object] | None, repair: ActiveRepair | None, run_id: str, *, force: bool
+    stored: Mapping[str, object] | None,
+    repair: ActiveRepair | None,
+    run_id: str,
+    *,
+    force: bool,
+    way_out: str | None = None,
 ) -> None:
     """Refuses to add to a run written with another repair (or none) unless ``force``: its
     finished scenes would be skipped and then recorded under this run's ``provenance.repair``."""
@@ -438,10 +478,7 @@ def _check_stored_repair(
             return "without --repair"
         return f"with the repair {json.dumps(record, sort_keys=True)}"
 
-    raise BatchError(
-        f"run {run_id!r} was written {told(before)}, and this run is asked {told(now)}. Use "
-        "--force to run its scenes again with this setting, or choose another --run-id"
-    )
+    raise _refusal(run_id, f"was written {told(before)}", told(now), "this setting", way_out)
 
 
 def _asked_agents(options: RunOptions) -> list[str] | None:
@@ -454,59 +491,186 @@ def _finished_scenes(run_dir: Path) -> frozenset[str]:
     return frozenset(path.parent.name for path in run_dir.glob(f"*/{BOXES_FILE}"))
 
 
+def _check_stored_request(
+    stored: Mapping[str, object] | None,
+    key: str,
+    asked: object,
+    options: RunOptions,
+    finished: Collection[str],
+    run_id: str,
+    *,
+    named: bool,
+    these: str,
+    way_out: str | None,
+) -> bool:
+    """Whether every finished scene of the run folder was made with ``asked``, the agents or the
+    source (``key``) of this run.
+
+    Without ``force`` the finished scenes are skipped, so a value that differs from the recorded
+    one is refused, and so is one the command ``named`` on a folder that does not say what it was
+    made with. A command that names none is accepted there, still as unknown: the caller warns
+    (``BatchReport.agents_unknown``, ``source_unknown``). ``way_out`` replaces the end of the
+    refusal: what to do."""
+    if not finished:
+        return True
+    known = stored is not None and key in stored
+    before = stored[key] if stored is not None and known else None
+    if known and before == asked:
+        return True
+    if not known and options.run_id_names_request:
+        return True
+    if options.force or (not known and not named):
+        return False
+
+    def told(value: object) -> str:
+        if value is None:
+            return f"without --{key}"
+        return f"with --{key} {value if isinstance(value, str) else json.dumps(value)}"
+
+    written = (
+        f"was written {told(before)}"
+        if known
+        else f"does not record which {key} its finished scenes were made with"
+    )
+    raise _refusal(run_id, written, told(asked), these, way_out)
+
+
 def _check_stored_agents(
     stored: Mapping[str, object] | None,
     options: RunOptions,
     finished: Collection[str],
     run_id: str,
-    way_out: str = "Use --force to run its scenes again with these agents, or choose another "
-    "--run-id",
+    way_out: str | None = None,
 ) -> bool:
-    """Whether every finished scene of the run folder was made with this run's agents.
-
-    Without ``force`` the finished scenes are skipped, so agents that differ from the recorded
-    ones are refused, and so is ``--agents`` on a folder that does not say which agents it was
-    made with. Without ``--agents`` such a folder is accepted, still as unknown: the caller
-    warns (``BatchReport.agents_unknown``). ``way_out`` ends the refusal: what to do."""
-    if not finished:
-        return True
     asked = _asked_agents(options)
-    known = stored is not None and "agents" in stored
-    before = stored["agents"] if stored is not None and known else None
-    if known and before == asked:
-        return True
-    if not known and options.run_id_names_agents:
-        return True
-    if options.force or (not known and asked is None):
-        return False
-
-    def told(agents: object) -> str:
-        return "without --agents" if agents is None else f"with --agents {json.dumps(agents)}"
-
-    written = (
-        f"was written {told(before)}"
-        if known
-        else "does not record which agents its finished scenes were made with"
+    return _check_stored_request(
+        stored,
+        "agents",
+        asked,
+        options,
+        finished,
+        run_id,
+        named=asked is not None,
+        these="these agents",
+        way_out=way_out,
     )
-    raise BatchError(f"run {run_id!r} {written}, and this run is asked {told(asked)}. {way_out}")
 
 
-def check_job_agents(out_root: Path, run_id: str, options: RunOptions) -> bool:
-    """``_check_stored_agents`` for a Slurm job, before its script is written.
+def _check_stored_source(
+    stored: Mapping[str, object] | None,
+    spec: ModelSpec,
+    options: RunOptions,
+    finished: Collection[str],
+    run_id: str,
+    way_out: str | None = None,
+) -> bool:
+    """A model with one source can have made its boxes with no other, recorded or not."""
+    return len(spec.outputs.sources) == 1 or _check_stored_request(
+        stored,
+        "source",
+        _source(spec, options.source),
+        options,
+        finished,
+        run_id,
+        named=options.source is not None,
+        these="this source",
+        way_out=way_out,
+    )
+
+
+def _check_stored_settings(
+    stored: Mapping[str, object] | None,
+    spec: ModelSpec,
+    effective: Mapping[str, object],
+    repair: ActiveRepair | None,
+    options: RunOptions,
+    finished: frozenset[str],
+    run_dir: Path,
+    way_out: str | None = None,
+) -> frozenset[str]:
+    """The finished scenes that this run's record will not describe until they are run again.
+
+    ``run.json`` has one model, set of options, fault spec and repair. Without ``force`` the
+    finished scenes are skipped, so another model, options or faults than recorded are refused
+    (``_check_stored_repair`` does the same for the repair). With it, the scenes not run yet were
+    made with the earlier settings; ``provenance.scenes_with_other_settings`` names them, and a
+    later run that would skip one of them is refused."""
+    if not finished:
+        return frozenset()
+    run_id = run_dir.name
+    raw = stored.get(OTHER_SETTINGS) if stored is not None else None
+    named = cast("list[object]", raw) if isinstance(raw, list) else []
+    marked = finished & {scene_id for scene_id in named if isinstance(scene_id, str)}
+    fault_file = (run_dir / FAULT_FILE).is_file()
+    change = changed_settings(stored, spec, effective, options.perturbation, fault_file=fault_file)
+    if stored is None and options.run_id_names_request:
+        change = None
+    if options.force:
+        recorded = None if stored is None else stored.get("repair")
+        same = recorded == (None if repair is None else repair.record())
+        return marked if stored is not None and change is None and same else finished
+    if change is not None:
+        raise _refusal(run_id, *change, "these settings", way_out)
+    kept = marked if options.scene_ids is None else marked & set(options.scene_ids)
+    if kept:
+        way_out = way_out or (
+            "Use --force to run its scenes again with these settings, or choose another --run-id"
+        )
+        raise BatchError(
+            f"run {run_id!r} holds scenes that its run.json does not describe, kept from an "
+            "earlier command with another model or other options, faults or repair: "
+            f"{', '.join(sorted(kept))}. "
+            f"{way_out}"
+        )
+    return marked
+
+
+def _check_job_fault_file(run_dir: Path, options: RunOptions) -> None:
+    """A run without faults takes an earlier fault spec out of its folder; a job cannot, and
+    readers would take that spec for the job's, whose run.json names none."""
+    path = run_dir / FAULT_FILE
+    if options.perturbation is None and path.is_file():
+        raise BatchError(
+            f"run {run_dir.name!r} has a {FAULT_FILE}, left by an earlier command with faults, "
+            "and this run is asked without --perturb. A Slurm job cannot remove that file, and "
+            "its scenes would be taken for scenes with those faults. Choose another --run-id, or "
+            f"move {path} away"
+        )
+
+
+def check_job_run(
+    out_root: Path, run_id: str, spec: ModelSpec, options: RunOptions
+) -> tuple[str, ...]:
+    """The checks of a run id that has finished scenes, for a Slurm job before its script is
+    written: the agents, the source, the repair, the model, its options and the fault spec.
+    Returns which of ``agents`` and ``source`` the folder does not record; the caller warns.
 
     The job runs in an empty scratch folder and copies its run.json over the one here, so it
     never sees the scenes this folder holds. ``--force`` is therefore no way out: a scene the
-    job does not run, or that fails in it, would keep its boxes under the job's agents."""
+    job does not run, or that fails in it, would keep its boxes under the job's record."""
+    run_dir = out_root / run_id
+    finished = _finished_scenes(run_dir)
+    if not finished:
+        _check_job_fault_file(run_dir, options)
+        return ()
     stored = _stored_provenance(out_root, run_id, "", force=True)
     way_out = (
         "A Slurm job replaces run.json without seeing the scenes already there, so --slurm "
         "refuses this with --force too. Choose another --run-id, or move "
-        f"{out_root / run_id} away"
+        f"{run_dir} away"
     )
-    finished = _finished_scenes(out_root / run_id)
-    return _check_stored_agents(
-        stored, replace(options, force=False), finished, run_id, way_out=way_out
-    )
+    # Whatever scenes the job selects, its record then stands for all of them.
+    planned = replace(options, force=False, scene_ids=None)
+    same_agents = _check_stored_agents(stored, planned, finished, run_id, way_out)
+    same_source = _check_stored_source(stored, spec, planned, finished, run_id, way_out)
+    repair = _activate_repair(spec, planned)
+    _check_stored_repair(stored, repair, run_id, force=False, way_out=way_out)
+    effective = check_options(spec, planned.options)
+    resolve_checkpoint_option(spec, effective)
+    _check_stored_settings(stored, spec, effective, repair, planned, finished, run_dir, way_out)
+    _check_job_fault_file(run_dir, options)
+    known = {"agents": same_agents, "source": same_source}
+    return tuple(key for key, same in known.items() if not same)
 
 
 def _activate_repair(spec: ModelSpec, options: RunOptions) -> ActiveRepair | None:
@@ -525,7 +689,7 @@ def _activate_repair(spec: ModelSpec, options: RunOptions) -> ActiveRepair | Non
 
 def _write_perturbation(directory: Path, spec: PerturbationSpec) -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "perturbation.json").write_text(
+    (directory / FAULT_FILE).write_text(
         json.dumps(spec.to_json(), indent=2) + "\n", encoding="utf-8"
     )
 
@@ -581,6 +745,15 @@ def select_agents(
         return tuple(a.agent_id for a in scene.agents if a.agent_id in wanted)
     kinds = spec.inputs.agents
     return tuple(a.agent_id for a in scene.agents if kinds is None or a.agent_type.value in kinds)
+
+
+def check_agent_list(options: RunOptions) -> None:
+    """An empty list is no request: it would run no agent here, and in a job every agent."""
+    if options.agent_ids == ():
+        raise BatchError(
+            "--agents names no agent. Give agent ids separated by commas, or leave --agents out "
+            "to run every agent of a type the model takes"
+        )
 
 
 def _source(spec: ModelSpec, requested: str | None) -> str:
@@ -675,6 +848,7 @@ def run_batch(
     """Run ``manifest``'s model over the scenes and write ``<out_root>/<run_id>``."""
     env: dict[str, str] = dict(os.environ if parent_env is None else parent_env)
     check_run_id(run_id)
+    check_agent_list(options)
     if options.eval_protocol not in (None, "default", "legacy"):
         raise BatchError(
             f"model run --protocol must be default or legacy, got {options.eval_protocol!r}"
@@ -724,6 +898,13 @@ def run_batch(
     _check_stored_repair(stored, repair, run_id, force=options.force)
     finished = _finished_scenes(out_root / run_id)
     same_agents = _check_stored_agents(stored, options, finished, run_id)
+    same_source = _check_stored_source(stored, spec, options, finished, run_id)
+    other_settings = _check_stored_settings(
+        stored, spec, effective, repair, options, finished, out_root / run_id
+    )
+    if finished and not options.force:
+        options = replace(options, perturbation=recorded_fault(stored, options.perturbation))
+    cached_source = source if len(spec.outputs.sources) > 1 else None
     # Feature capture: only for a run that asks for it, or whose folder holds scenes stored
     # with it (the store starts from those, so the budget and run.json cover them all).
     earlier: object = stored.get("feature_capture") if stored is not None else None
@@ -737,6 +918,8 @@ def run_batch(
             max_bytes=options.capture_max_bytes or DEFAULT_MAX_BYTES,
             stored=cast("Mapping[str, object]", earlier) if isinstance(earlier, Mapping) else None,
         )
+    # The bytes of features the agents transmitted, for a child that reports them.
+    transmitted = TransmittedStore(out_root / run_id, stored)
     # Filled when a child is first needed: a run served from the cache runs no dependency.
     dependencies: dict[str, dict[str, str]] = {}
     if cache is None and options.cache:
@@ -754,6 +937,10 @@ def run_batch(
     if options.perturbation is not None:
         _write_perturbation(out_root / run_id, options.perturbation)
         _write_perturbation(work_dir / "inputs", options.perturbation)
+    elif options.force or not finished:
+        # Readers take this copy for the run's fault spec when run.json names none. A run that
+        # keeps finished scenes has none here, or was refused above.
+        (out_root / run_id / FAULT_FILE).unlink(missing_ok=True)
     started = time.monotonic()
     completed: list[str] = []
     skipped: list[str] = []
@@ -787,42 +974,46 @@ def run_batch(
 
     def meta_now(final_status: str, final_reason: str | None) -> RunMeta:
         wall = time.monotonic() - started
+        redone = finished <= set(completed)
+        # Only skipped scenes so far: their boxes keep the checkpoint they were made with, also
+        # when its file has changed since or is gone (a job's copy in its scratch folder).
+        idle = bool(skipped) and child is None and not completed and not failed
+        told, commit = _kept_reports(stored, options.perturbation) if idle else (noise, code)
         frames = counters["frames"]
         provenance = provenance_json(
             manifest,
             spec,
-            environment,
+            _stored_environment(stored) if idle else environment,
             git_commit,
             started_utc=created_utc,
             ended_utc=utc_now(),
             status=final_status,
-            completed=completed,
+            completed=sorted((finished | set(completed)) - set(failed)),
             reason=final_reason,
             options=effective,
             cache_hits=counters["hits"],
             frames_run=frames,
             dependencies=dependencies,
             boxes_written=counters["boxes"],
-            checkpoint=checkpoint,
+            checkpoint=_recorded_checkpoint(stored) if idle else checkpoint,
             timings=_timings(wall, frames, reported, options.staging_seconds),
             parent_env=env,
             perturbation=None if options.perturbation is None else options.perturbation.to_json(),
             eval_protocol=options.eval_protocol,
             plugin_python=options.plugin_python,
-            eval_noise=cast("str | None", noise.get("eval_noise")),
-            trained_with_noise=cast("Mapping[str, object] | None", noise.get("trained_with_noise")),
-            trained_with_noise_reported="trained_with_noise" in noise,
-            loaded_model=cast("str | None", noise.get("loaded_model")),
+            eval_noise=cast("str | None", told.get("eval_noise")),
+            trained_with_noise=cast("Mapping[str, object] | None", told.get("trained_with_noise")),
+            trained_with_noise_reported="trained_with_noise" in told,
+            loaded_model=cast("str | None", told.get("loaded_model")),
             repair=None if repair is None else repair.record(),
             feature_capture=features.provenance() if features is not None else None,
-            code_commit=code,
+            code_commit=commit,
+            transmitted_features=transmitted.provenance(),
             # With --force the folder can still hold scenes of other agents: those not
             # selected, not reached yet or failed. It then has no one list to record.
-            agents=(
-                {"agents": _asked_agents(options)}
-                if same_agents or finished <= set(completed)
-                else None
-            ),
+            agents={"agents": _asked_agents(options)} if same_agents or redone else None,
+            source={"source": source} if same_source or redone else None,
+            other_settings=other_settings - set(completed),
         )
         return run_meta_for(
             manifest, spec, run_id=run_id, created_utc=created_utc, provenance=provenance
@@ -837,7 +1028,9 @@ def run_batch(
             scene,
             environment=environment,
             manifest_sha256=digest,
-            options=_cache_options(effective, agent_ids, options.perturbation, repair),
+            options=_cache_options(
+                effective, agent_ids, options.perturbation, repair, cached_source
+            ),
         )
 
     try:
@@ -852,6 +1045,7 @@ def run_batch(
                 features.forget(scene_id)
             else:
                 discard_scene(out_root / run_id, scene_id)
+            transmitted.forget(scene_id)
             scene = read_scene(directories[scene_id])
             agent_ids = select_agents(scene, spec, options.agent_ids)
             ego: str | None = None
@@ -910,6 +1104,8 @@ def run_batch(
             if hit is not None:
                 rows = _rows_of(scene, hit)
                 validate_boxes(scene, meta, rows)
+                if transmitted.put(scene_sizes(scene_id, hit, agent_ids)):
+                    meta = meta_now("complete", None)
                 write_run(out_root, run_id, meta, rows, force=options.force, scene_ids=(scene_id,))
                 # A scene without selected agents has no frames, so never a repair.json.
                 kept = _kept_repair(repair_path, scene.scene_id, repair, same_agents=same_agents)
@@ -968,6 +1164,8 @@ def run_batch(
             # configured: if the parent dies before the final write, a cached rerun can restore it.
             meta = meta_now("complete", None)
             validate_boxes(scene, meta, run.rows)
+            if transmitted.put(scene_sizes(scene_id, run.results, agent_ids)):
+                meta = meta_now("complete", None)
             if features is not None:
                 features.finish_scene()  # run.json lists the scene's features from here on
                 meta = meta_now("complete", None)
@@ -981,7 +1179,9 @@ def run_batch(
                     scene,
                     environment=environment,
                     manifest_sha256=digest,
-                    options=_cache_options(effective, agent_ids, options.perturbation, repair),
+                    options=_cache_options(
+                        effective, agent_ids, options.perturbation, repair, cached_source
+                    ),
                     inputs=tuple(run.inputs.values()),
                     results=tuple(run.results),
                     artifacts=_artifact_dir(work_dir, spec),
@@ -995,7 +1195,7 @@ def run_batch(
         if selected and len(outcomes) < len(selected):
             failed.append(selected[len(outcomes)])
             outcomes.append(SceneOutcome(selected[len(outcomes)], 0, 0, False, exc.reason))
-    except (RunnerError, PredictionError, ModelSpecError) as exc:
+    except (RunnerError, PredictionError, ModelSpecError, TransmittedError) as exc:
         status, reason = "partial", f"plugin_error: {exc}"
         if selected and len(outcomes) < len(selected):
             failed.append(selected[len(outcomes)])
@@ -1023,7 +1223,9 @@ def run_batch(
             if block is not None and features is not None
             else None
         ),
+        transmitted=transmitted.describe(),
         agents_unknown=bool(skipped) and not same_agents,
+        source_unknown=bool(skipped) and not same_source,
     )
 
 
@@ -1131,11 +1333,19 @@ def _run_dependency(
     parent_env: Mapping[str, str],
     fresh: bool,
 ) -> None:
+    declared = manifest.models[model].options
     dep_options = RunOptions(
         model=model,
         scene_ids=options.scene_ids,
         raw_root=options.raw_root,
         media_roots=options.media_roots,
+        # Only what the dependency cannot run without (Griffin's ckpt_root). Every other option
+        # was given for the model that was asked for, and the dependency keeps its defaults.
+        options={
+            key: value
+            for key, value in options.options.items()
+            if key in declared and declared[key].required
+        },
         frame_timeout_s=options.frame_timeout_s,
         run_timeout_s=options.run_timeout_s,
         cache=options.cache and not fresh,
@@ -1192,6 +1402,17 @@ def _stored_environment(provenance: Mapping[str, object] | None) -> dict[str, st
         if isinstance(key, str) and isinstance(value, str):
             out[key] = value
     return out
+
+
+def _recorded_checkpoint(provenance: Mapping[str, object] | None) -> CheckpointInfo | None:
+    """The stored checkpoint record as it is, not checked against the file."""
+    record = as_record(None if provenance is None else provenance.get("checkpoint"))
+    path, size, mtime_ns, md5 = (record.get(key) for key in ("path", "size", "mtime_ns", "md5"))
+    if not isinstance(path, str) or not isinstance(md5, str):
+        return None
+    if not isinstance(size, int) or not isinstance(mtime_ns, int):
+        return None
+    return CheckpointInfo(path, size, mtime_ns, md5)
 
 
 def _verified_environment(
@@ -1259,6 +1480,27 @@ def _restored_noise(
             if len(flat) == len(values):
                 out["trained_with_noise"] = flat
     return out
+
+
+def _kept_reports(
+    stored: Mapping[str, object] | None, perturbation: PerturbationSpec | None
+) -> tuple[dict[str, object], dict[str, object]]:
+    """What the plugin reported (the keys of ``_restored_noise``, and ``code_commit``) for a run
+    that only skips scenes: it describes the boxes beside it, as the ``checkpoint`` record does.
+
+    A checkpoint file that is gone takes nothing back: a job reads a copy in its scratch folder.
+    When the file is there with other content, ``_restored_noise`` leaves its keys out."""
+    recorded = _recorded_checkpoint(stored)
+    noise: dict[str, object] = {}
+    if recorded is not None:
+        try:
+            now = checkpoint_info(Path(recorded.path), recorded.as_json())
+        except (CacheError, OSError):
+            now = recorded
+        noise = _restored_noise(stored, now, perturbation)
+    # The options were found equal (_check_stored_settings), but for the path of a checkpoint.
+    options = as_record(None if stored is None else stored.get("options"))
+    return noise, _restored_code_commit(stored, options)
 
 
 def _check_hello_checkpoint(
@@ -1483,7 +1725,8 @@ __all__ = [
     "SceneCacheLike",
     "SceneOutcome",
     "TimedResult",
-    "check_job_agents",
+    "check_agent_list",
+    "check_job_run",
     "provenance_json",
     "require_checkpoint",
     "resolve_checkpoint_option",

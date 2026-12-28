@@ -18,6 +18,7 @@ that reads in a greyscale print.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +41,13 @@ STATUS_LETTERS: dict[str, tuple[str, str]] = {
     "fp": ("F", "false positive"),
     "miss": ("M", "miss"),
     "ignored": ("I", "ignored ground truth"),
+}
+# One and many of each status, for the boxes that are counted instead of drawn.
+_OUTSIDE_WORDS: dict[str, tuple[str, str]] = {
+    "tp": ("true positive", "true positives"),
+    "fp": ("false positive", "false positives"),
+    "miss": ("miss", "misses"),
+    "ignored": ("ignored", "ignored"),
 }
 MAX_BINS = 5
 """A chart holds at most this many bins: the values of more would run into each other."""
@@ -243,11 +251,35 @@ def _panel(
     return RunPanel(run_id, tuple(drawn), summary)
 
 
-def outside_text(outside: Mapping[str, int]) -> str:
-    """The line over a panel for the boxes it leaves out, by status in words (the legend
-    explains only the letters that are drawn); empty when it leaves out none."""
-    counted = [f"{outside[status]} {status}" for status in STATUS_LETTERS if outside.get(status)]
-    return f"not drawn, outside this view: {', '.join(counted)}" if counted else ""
+def check_radius(radius_m: float) -> None:
+    """Refuse a radius that is not a distance."""
+    if not (math.isfinite(radius_m) and radius_m > 0.0):
+        raise ComparisonFigureError(
+            f"the radius of a two-run figure is {radius_m:g}; give a number of metres above 0"
+        )
+
+
+def metres(radius_m: float) -> str:
+    """The radius with every digit it has: a rounded one would not be the limit applied."""
+    return f"{repr(float(radius_m)).removesuffix('.0')} m"
+
+
+def outside_text(outside: Mapping[str, int], radius_m: float | None = None) -> str:
+    """The text over a panel for the boxes it leaves out, by status in words (the legend
+    explains only the letters that are drawn); empty when it leaves out none.
+
+    With a radius the text is always there, so a panel never looks complete by silence, and
+    the counts have a line of their own: every status can be among them."""
+    counted = [
+        _count(outside[status], *words)
+        for status, words in _OUTSIDE_WORDS.items()
+        if outside.get(status)
+    ]
+    where = "outside this view" if radius_m is None else f"farther than {metres(radius_m)}"
+    if counted:
+        gap = " " if radius_m is None else "\n"
+        return f"not drawn, {where}:{gap}{', '.join(counted)}"
+    return "" if radius_m is None else f"no box is {where}"
 
 
 def _count(number: int, one: str, many: str | None = None) -> str:

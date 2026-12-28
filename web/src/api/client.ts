@@ -58,13 +58,28 @@ export function isJob(value: unknown): value is Job {
 }
 
 export async function errorDetail(response: Response): Promise<string> {
+  return (await requestError(response)).message;
+}
+
+/** A refused request: the server's text, and the request field it refused when it names one. */
+export class RequestError extends Error {
+  readonly field: string | null;
+
+  constructor(message: string, field: string | null) {
+    super(message);
+    this.name = "RequestError";
+    this.field = field;
+  }
+}
+
+export async function requestError(response: Response): Promise<RequestError> {
   try {
-    const body = (await response.json()) as { detail?: unknown };
+    const body = (await response.json()) as { detail?: unknown; field?: unknown };
     if (typeof body.detail === "string") {
-      return body.detail;
+      return new RequestError(body.detail, typeof body.field === "string" ? body.field : null);
     }
   } catch {
     // The body was not JSON.
   }
-  return `HTTP ${response.status}`;
+  return new RequestError(`HTTP ${response.status}`, null);
 }

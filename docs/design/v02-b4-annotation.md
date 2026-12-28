@@ -1,6 +1,7 @@
 # v0.2 B4: assisted cross-agent annotation
 
-Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; section 11 added on 2026-12-24 at `b874536`, section 12 on 2026-12-25 at `b1abe78`, section 13 on 2026-12-26 at `8322ead`, section 14 on 2026-12-26 at `5784e6e`. B4 lands in about eight parts. This note is kept up to date by each part;
+Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; section 11 added on 2026-12-24 at `b874536`, section 12 on 2026-12-25 at `b1abe78`, section 13 on 2026-12-26 at `8322ead`, section 14 on 2026-12-26 at `5784e6e`,
+sections 15 and 16 on 2026-12-27 at `f731df1`. B4 lands in about eight parts. This note is kept up to date by each part;
 part 1 (the data model and the geometry, no UI and no HTTP route) is described in full, the later parts as a plan.
 
 ## 1. What existed on the base
@@ -63,7 +64,8 @@ unknown key is refused.
   depend on row order or on how the Parquet file was written (the hash of the file, the alternative, does). A patch whose fingerprint
   differs from the scene's is refused with a message that gives both.
 - `log`: an ordered list of entries. An edit has `id`, `entry: "edit"`, `op`, `agent_id`, `time_us`, the box key, the values of its
-  operation, an optional `note` (up to 500 characters, written by the author) and an optional `group` (section 14). `undo` and `redo` entries have an `id` and an optional note.
+  operation, an optional `note` (up to 500 characters, written by the author) and an optional `group` (section 14). An `add` may carry
+  `prediction` (section 16). `undo` and `redo` entries have an `id` and an optional note.
 - **No paths, hosts or account names.** There is no field for an author, a machine or a file, and every string is refused when it holds
   an absolute path (a `/`, `~/`, `~name/` or drive letter that no letter or digit precedes, so also inside quotes, backticks and brackets,
   or a `\\` share), a URL, an `account@host`, a host name under one of ten common top-level domains, or an IPv4 address. The rule is the
@@ -160,9 +162,10 @@ nothing in between; there the caller gives the times, for example another agent'
 | 2b (section 12) | routes: list patches, start one (through 2a's writer), append an entry, undo, redo, history, the patched frame (POST only for changes) | 2a's `patch_location` and `create_patch`; the frame document carries each box's key (`row_digest`) |
 | 3 (section 13) | the viewer's edit mode behind a setting that is off: numeric fields, add, delete, undo and redo buttons, the history list | 2b's routes and `row_digest`; the operations and `frame` |
 | 4 (section 14) | propagation in the UI: "copy to the other agents", "fill between keyframes"; the `group` key that makes several edits one undo step; the `clear_keyframe` operation | `propagate_to_agent`, `interpolate_track`, `PatchedScene.keyframes`, 2b's writer; the results are ordinary `add` edits |
-| 5 | model predictions as editable suggestions | `add`; an optional provenance key |
+| 5 (section 16) | the boxes a run predicted as suggestions for one agent at one sample; the `prediction` key that says which row of which run an added box came from | `add`, `propagate_to_agent`, 2b's writer, part 4's plan and `append_step`; the results are ordinary `add` edits |
 | 6 | the review queue: it reads the agent-disagreement report, orders scenes by its scene score and samples by its per-sample scores, and turns a disagreement record into a box key by the record's agent, time and track id, or by `row_digest` for a box without one | `row_digest`, `BoxKey`; a "reviewed" mark as a new entry kind |
-| 7 | exporters per dataset format, with a "what the format can represent" table; turns the setting on | `PatchedScene.scene` |
+| 7a (section 15) | exporters per dataset format with a "what the format can hold" table: `coperceive patches export`, `coperceive.patches.export`, `label_formats` | `apply_patch_with_keys`, `row_digest`; 2a's rule for where a copy may be written |
+| 7b | an **Export labels…** button in the viewer's Edit boxes card, over 7a's `export_labels` through a route; turns the setting on | 7a; 2b's routes; part 3's card |
 
 The prepared-scene copy and the command that starts a patch (with the code that decides where a patch file is written) were planned for
 part 1 and moved to part 2 to keep part 1 within the size limit for one pull request, so part 1 writes no file at all. Part 2 is split in
@@ -476,3 +479,149 @@ request is then a 409, and the card reads the patch again.
 
 **Not in part 4.** Replacing existing boxes; a pose tolerance; a preview of the new boxes in the 3D view; copying a whole track to another
 agent in one action.
+
+## 15. Part 7a: the labels in the dataset's own format
+
+`coperceive/patches/export.py` (reading, matching, refusals, writing, the check, the manifest), `coperceive/patches/label_formats.py` (one
+editor per format and the table of what each holds), a `labels` method on the three kinds of adapter, `check_new_folder` in `files.py`, and
+`coperceive patches export`. No route and no change in the page: the button comes with part 7b, which also turns the setting on. Until then
+`annotation_editing` stays off.
+
+**Which formats.** All seven that have an adapter: OPV2V, V2XSet, V2V4Real, V2X-Real, DAIR-V2X-C, Griffin and the generic format. The four
+OpenCOOD-style ones share one editor. An adapter from an entry point or a manifest file has none: its reader can do things (a sensor frame,
+a table for all samples) that nobody has written the inverse of, and the command says so and names `patches apply`.
+
+**The raw files are read again, by the same adapter.** The prepared scene does not hold what Coperceive does not read (`speed`, `ass_id`,
+`system_error_offset`, further CSV columns), so the original file is the starting point and only the edited boxes in it change. Options were
+to write files from the scene alone (every unread field lost), to parse the raw files a second time in the exporter (two readers that can
+differ), or a method on the adapter that gives each label file with its boxes. Chosen: the last, `labels(raw_root, scene_id, params,
+overlay=None)`, which runs the code `load` runs without images, points and calibration.
+
+**An edit reaches the right box, or nothing is written.** The raw boxes, in the adapter's order, must be the scene's boxes, one by one:
+agent, time, id, class, visibility, and geometry within the tolerance. So a raw dataset whose boxes differ, as those of
+another split or scene do, is refused. A version that differs only in fields Coperceive does not read is not noticed, and its values are exported. The patched boxes
+keep the scene's order and an edit never names one of several identical rows (section 3), so one walk by row digest gives each recorded box its
+new state. No box is matched by nearness.
+
+**What is written of a box.** Fields are compared one by one with the scene's box. A field that no edit changed keeps its recorded value and,
+in Griffin lines, its text. In the YAML files the exporter edits the tree of nodes, not the parsed values, because some releases hold numpy
+values under YAML tags that a parse turns into plain numbers. Byte equality is promised only for a file without an edit, which is copied.
+DAIR-V2X-C corners are stretched, turned and moved from the recorded ones: their order stays, and a small tilt that the reader
+drops (DAIR-11) is not lost by moving the box.
+
+**Fields that a change makes untrue.** They cannot be computed from the edit, so the choice is to keep, to empty or to refuse. Kept, and
+named in the manifest and the output: `speed`, `ass_id` and `obj_type` in the YAML files (the object is the same one), Griffin's visibility
+(its column cannot be empty, and a patched scene keeps it too), and further CSV columns. Set to null: DAIR-V2X-C's `3d_location`, `3d_dimensions`,
+`rotation`, `2d_box`, `alpha`, `occluded_state` and `truncated_state`, where a label has them and its geometry changed. The release calls its
+3D fields not usable (DAIR-9) and Coperceive reads none of them; an old position beside new corners would look right and be wrong, while a
+null fails where it is used. A change of class alone does not touch what these fields describe, so it empties nothing and names none of them;
+only further CSV columns, whose meaning is the owner's, are then named. An added box gets only what is known: no speed, no visibility, no `ass_id`.
+
+**What cannot be held.** The table is data (`LABEL_FORMATS`), the guide shows it, and a test compares the two and the names with the adapters. An id that the reader would round is refused too.
+By default a patch with such a part is refused with every part listed. `--leave-out` exports the rest and lists the parts in the output and
+the manifest. On one of the scene's boxes the value that cannot be held stays as recorded and the box's other edits are written; an added
+box is left out whole, except that where only its track id cannot be held it is written without it. A tilted box is never flattened. Options for the
+default were a warning (dropped edits get overlooked) or refusing without a way on (one propagated box would block a whole scene).
+
+**DAIR-V2X-C has no ids.** Ids are list positions, so deleting a box renumbers those after it. The output always says so. The
+order of its corners is an open finding (DAIR-10): the adapter's length runs along corner 0 to 1. A new box is written in that same order,
+because the export must read back as what the viewer showed; a tool that takes that edge as the width reads its length and width swapped and
+its heading turned by 90 degrees, as it does today the other way round. The world corners themselves are right for both. If the finding is
+settled in the adapter, the constant `_RING` in `label_formats.py` changes with it, and the round-trip test fails until it does. It is the only
+place: the edges that a resize stretches are looked up in it.
+
+**Round trip and tolerance.** Before the folder gets its name the written files are read by the adapter, as if copied over the raw dataset, and
+compared with the patched boxes: 1e-6 m for centre and size, 1e-6 rad for the rotation. The number is an upper bound for double rounding, not a
+measured error: a centre as the mean of eight corners at coordinates of a thousand kilometres is good to about 1e-9 m, an angle through a
+quaternion and back to about 1e-15 rad (1e-8 where the pitch is near 90 degrees). It is far below what a label is known to. The same number
+decides whether a box counts as tilted. The tests make the comparison again without this code, on the corners in the world, after a full `load` of a raw copy.
+
+**Safety.** The raw dataset is only read. `--out` must not exist, not even as a dangling link, and may not lie in, or be reached through,
+`--raw`, a folder that a link inside `--raw` leads to on the way to a label file, a prepared scene, the patches folder or the dataset a `raw` link leads to (section 11's comparison). It is stricter than
+`patches apply`, which takes an empty folder, because here the finished folder is put in place by one rename: the files are written into
+`.<name>.partial` beside it, created exclusively, then checked, then renamed. A failure removes that folder; a crash leaves it under that name,
+and the next run says so. Relative names come from the adapter; an absolute one or one with `..` is refused. The manifest holds no absolute path.
+
+**The manifest** `coperceive-label-export.json`: the format and its version, the Coperceive version, dataset, scene id, parameters, the patch's id and the sha256 of its file,
+the fingerprint of the boxes it was made for, and per file the boxes kept, changed, added and deleted and the parts left out, the list of those parts, and
+the names of the fields kept or emptied.
+
+**Risks.** A changed YAML file loses its comments, its layout and its YAML anchor names, not its values. The whole scene's label files are read twice and
+parsed; how long a long scene takes is in the pull request's measurements. Whether other tools accept a label without `speed` or the fields
+listed above is unverified. A generic scene whose two agents name one box file takes no edit, because the change would reach both, and
+neither does a YAML file whose `vehicles` holds a repeated or merged key, because its entries are then not its boxes one by one.
+
+## 16. Part 5: a run's boxes as suggestions
+
+`coperceive/patches/suggest.py` (which predicted boxes can be added, and the edits of the accepted ones; reads the run, writes nothing), the
+`prediction` key in `format.py`, two routes, and in the viewer `AnnotationSuggestPanel.tsx` (a section of the Edit boxes card) with
+`annotationSuggest.ts` (wording and the form; pure). The setting is part 3's `annotation_editing`, still off.
+
+**A prediction is not a label until a person accepts it.** As in section 14, `GET .../suggestions` answers a plan, `POST` to the same path
+makes it again and appends the accepted rows with `append_step`: one write, one step of undo. The plan lists every box of the asked output
+at the sample, the highest score first, each with its place in the world or the reason why it is not offered. Nothing is ticked at first;
+**Choose all** ticks only what is listed. There is no action over several samples, because nobody would have looked at those boxes.
+
+**Where the boxes come from.** A run is named by its id, one of the runs the viewer already lists for the scene. No path is taken.
+**What ties a run to the scene.** `run.json` records neither a fingerprint of the scenes nor a dataset name, so a run made on another version
+of the scene cannot be recognised as such. Options were to refuse every run (nothing could be suggested), to add a fingerprint to the
+predictions format (no existing run has one), or to check what can be checked and say the rest. Chosen: the last. Every row the run has for
+the scene passes the checks of an import (`validate_boxes`: agent, source, and a time that is exactly a pose sample of the agent). One row
+that fails refuses the whole run, with its number; the run may be of another version, or its files damaged. Every plan says that the version
+and the dataset are not recorded. A changed pose or box at the same times is not detected: the person compares the boxes with the points.
+
+**Runs with faults or noise are refused.** A run is refused when its recorded perturbation turns something on, or when `eval_noise` is
+anything but `none` (the rule by which a leaderboard entry is refused). Converting was the option. It is not possible: with noisy poses the
+boxes come from sweeps placed wrongly, the file does not say which pose each box was computed from, and with a delay the object has moved.
+A run that records nothing about faults (an import) is allowed, and the plan says so. Provenance that cannot be read is refused.
+
+**Which are offered.** The minimum score is the person's; there is no default, because score scales differ between models, and the run's own
+note on its scores is shown. A class can be chosen. A box is taken to have a label already when its BEV IoU with a box that the agent has in
+the *patched* scene is at the limit or above, by the evaluation's `bev_iou` and with its comparison (equal counts). The limit is the
+evaluation's display threshold unless another is given, and the list's summary shows it. All classes count: a car on a labelled truck is a
+wrong class, not a missing box. A filtered box stays in the answer with its reason. Raising the limit is the way to be offered an overlapping
+one. A row whose box was accepted for the agent and is still in the scene is not offered again, also after that box was moved.
+
+**Two predictions of one object.** A run can leave a car and a truck on one place, or many boxes. So the plan also compares the offered boxes
+with each other, best score first, by the same function and limit. The later one names the row it overlaps and **Choose all** leaves it out.
+It is not hidden, because two objects can stand closer than the limit: the person decides.
+
+**For which agent.** A row's `agent_id` is the agent whose output it is, and a cooperative run gives one list, usually the ego's
+(`docs/spec/predictions.md`). So a box is suggested for that agent. For another agent it is what `propagate_to_agent` gives, stored in the
+frame of the row as a copy is, with that function's reason where the agent has no pose; the plan says that the agent may not see the
+object. For its own agent the edit holds the row's numbers in the row's frame, bit for bit.
+
+The output's own agent may not see the object either: a `fused` output is scored against the connected agents' labels too
+(`docs/eval-spec.md` A.4), so a box can be right there and a wrong label for the ego in a dataset labelled per agent. Refusing such outputs
+would leave out the boxes this part is for. So the plan warns, for a `fused` source and for any source when the scene has several agents
+(source names are free text), and a suggestion names the label another agent has at the same place and exact time, by the same limit.
+
+**Track ids and classes.** An accepted box has no track id unless the person types one: a run's ids are the tracker's own numbers and would
+join the box to a track it does not belong to. An id the agent already uses at the sample refuses the step, as any `add`. A class is kept as
+predicted. One that no box of the prepared scene has is marked so and never mapped; the Class field changes it afterwards.
+
+**Provenance: `prediction`.** A closed object on an `add`: `run_id`, `model`, `agent_id`, `source`, `boxes_sha256`, `row`, `score`. The row number
+alone is not enough, because a run can be written again; with the digest of `boxes.parquet` the row stays checkable. The file is read once,
+so the digest is that of the rows shown, and a `POST` for another digest is refused. Free text in `note` was the option; a program cannot
+read it back. It is optional, under version 1 (section 4). Every text passes the text rule of section 4. A run whose id, source or agent
+name fails it is refused, since it could not be named; a model text that fails it (often a checkpoint path) is stored as `null`, and the plan
+says so. The checker checks the shape, not that the run exists: a patch is shared without its runs. The ordinary `entries` route does not
+take the key. Later edits leave it on the `add`; a copy of the box does not get it, and neither does a corrected copy of the scene, whose
+table has no column for it.
+
+**In the dataset's own format** (section 15) an accepted box is written like any added box: no label format has a field for `prediction`. The
+export's manifest names the patch and its digest, and the patch says which boxes came from a run.
+
+**CLI.** No command, for the reason of section 14: none appends an edit. `patches check --history` names the run, the row and the score.
+
+**Hostile files.** A run can come from anywhere. The readers of the evaluation refuse wrong types, NaN, sizes of 0 or less and a quaternion
+that is not of unit length, however large, with the row's number. A box whose finite numbers overflow in the world frame is listed with that
+reason, and an overlap that is no number counts as none, so no NaN reaches the answer. A `run.json` nested too deeply is a refusal, and so
+are more than 1,000 boxes of one output at one sample: they are compared pair by pair, and the time grows with the square of their number.
+
+**Keyboard and focus** follow section 14. The offered boxes and the others are two lists, each a stop for Tab. An answer that arrives after a
+field was changed is dropped, because it belongs to another question.
+
+**Not in part 5.** Drawing the suggestions in the 3D view. It draws the boxes of an evaluated run chosen in the Predictions card, so the form
+starts with that run, and the card says whether a run's boxes can be seen there or only once added. Also not: replacing a box by a
+prediction; accepting over several samples; a scene fingerprint in `run.json`.

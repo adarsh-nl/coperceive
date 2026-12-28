@@ -28,6 +28,7 @@ from coperceive.ros2.bag import MAX_MESSAGE_BYTES
 from coperceive.ros2.config import BridgeConfig
 from coperceive.ros2.convert import (
     CLOUD_TYPES,
+    DETECTION_TYPES,
     IMAGE_TYPES,
     POSE_TYPES,
     Converted,
@@ -36,6 +37,7 @@ from coperceive.ros2.convert import (
     convert_message,
     merge_counts,
 )
+from coperceive.ros2.detections import LAYOUT_ADVICE
 from coperceive.se3 import SE3
 
 NODE_NAME = "coperceive_live"
@@ -47,7 +49,9 @@ ROLE_TYPES: dict[str, tuple[str, ...]] = {
     "pose": POSE_TYPES,
     "point cloud": CLOUD_TYPES,
     "camera": IMAGE_TYPES,
+    "detections": DETECTION_TYPES,
 }
+BOX_BYTES = 1024  # what one converted box counts for in the buffer: about its size in memory
 _NOT_BYTES = "the ROS 2 client passed a message object, not its serialised bytes"
 
 
@@ -57,16 +61,19 @@ class LiveError(ValueError):
 
 @dataclass(frozen=True)
 class Limits:
-    """How much the buffer holds: items per topic by role, and bytes of sweeps and images."""
+    """How much the buffer holds: items per topic by role, and bytes of all but the poses."""
 
     poses_per_topic: int = 2000
     sweeps_per_topic: int = 20
     images_per_topic: int = 20
     max_bytes: int = 512 * 1024**2
+    detections_per_topic: int = 200
 
     def per_topic(self, role: str) -> int:
         if role == "pose":
             return self.poses_per_topic
+        if role == "detections":
+            return self.detections_per_topic
         return self.sweeps_per_topic if role == "point cloud" else self.images_per_topic
 
 
@@ -75,9 +82,9 @@ class LiveTopic:
     """One configured topic: whose it is, what the ROS graph says of it, what was converted."""
 
     name: str
-    role: str  # pose, point cloud or camera, as in the summary of ros2 convert
+    role: str  # pose, point cloud, camera or detections, as in the summary of ros2 convert
     agent_id: str
-    sensor_id: str | None  # None for a pose topic
+    sensor_id: str | None  # None for a pose or detections topic
     report: TopicReport  # its type stays "" until the ROS graph names one
     state: str = "waiting"  # waiting, subscribed or refused
     problem: str | None = None
@@ -99,6 +106,8 @@ class LiveItem:
     def kind(self) -> str:
         if self.data.pose is not None:
             return "pose"
+        if self.data.boxes is not None:
+            return "boxes"
         return "points" if self.data.sweep is not None else "image"
 
     @property
@@ -107,7 +116,9 @@ class LiveItem:
 
 
 def data_bytes(data: Converted) -> int:
-    """Bytes of a converted sweep or PNG file; 0 for a pose."""
+    """Bytes of a converted sweep or PNG file, and about those of boxes; 0 for a pose."""
+    if data.boxes is not None:
+        return BOX_BYTES * len(data.boxes)
     if data.sweep is not None:
         return len(data.sweep[0])
     return 0 if data.picture is None else len(data.picture[0])
@@ -153,8 +164,16 @@ class LiveBuffer:
         self._bytes = 0
         self._latest = 0
 
-    def add(self, topic: LiveTopic, receive_ns: int, data: Converted) -> list[str]:
-        """Hold one item; returns the topic of every item that left the buffer for it."""
+    def add(
+        self,
+        topic: LiveTopic,
+        receive_ns: int,
+        data: Converted,
+        leaving: Callable[[list[LiveItem]], None] | None = None,
+    ) -> list[str]:
+        """Hold one item; returns the topic of every item that left the buffer for it.
+        ``leaving`` is called with those items while the buffer still holds them, and
+        without its lock, so it may read the buffer. One thread adds."""
         with self._lock:
             self._latest += 1
             item = LiveItem(
@@ -166,22 +185,26 @@ class LiveBuffer:
             if item.kind != "pose":
                 self._sweeps_and_images.append(item.seq)
                 self._bytes += item.size
-            left: list[str] = []
+            left: list[LiveItem] = []
+            excess = self._bytes - self.limits.max_bytes
             while len(mine) > self.limits.per_topic(topic.role):
-                seq = mine.popleft()
-                if self._held[seq].kind != "pose":
-                    self._sweeps_and_images.remove(seq)  # at most the held sweeps and images
-                left.append(self._drop(seq))
-            while self._bytes > self.limits.max_bytes:
-                seq = self._sweeps_and_images.popleft()
-                self._by_topic[self._held[seq].topic].remove(seq)  # that same item
-                left.append(self._drop(seq))
-            return left
-
-    def _drop(self, seq: int) -> str:
-        item = self._held.pop(seq)
-        self._bytes -= item.size
-        return item.topic
+                old = self._held[mine.popleft()]
+                if old.kind != "pose":
+                    self._sweeps_and_images.remove(old.seq)  # at most the held ones
+                left.append(old)
+                excess -= old.size
+            while excess > 0:
+                old = self._held[self._sweeps_and_images.popleft()]
+                self._by_topic[old.topic].remove(old.seq)  # that same item
+                left.append(old)
+                excess -= old.size
+        if left and leaving is not None:
+            leaving(left)
+        with self._lock:
+            for old in left:
+                del self._held[old.seq]
+                self._bytes -= old.size
+        return [old.topic for old in left]
 
     def item(self, seq: int) -> LiveItem | None:
         with self._lock:
@@ -191,7 +214,12 @@ class LiveBuffer:
         """At most ``limit`` items with a number above ``after``, oldest first. ``missed``
         counts the items above ``after`` that left the buffer before this call."""
         with self._lock:
-            newer = [item for seq, item in self._held.items() if seq > after]
+            newer: list[LiveItem] = []
+            for item in reversed(self._held.values()):  # a reader that keeps up wants few
+                if item.seq <= after:
+                    break
+                newer.append(item)
+            newer.reverse()
             missed = max(0, self._latest - max(after, 0) - len(newer))
             oldest = next(iter(self._held), None)
             return Page(tuple(newer[:limit]), self._latest, oldest, missed)
@@ -219,6 +247,7 @@ class TopicState:
     notes: dict[str, int]
     frame_ids: tuple[str, ...]
     evicted: int
+    unmapped: tuple[str, ...]  # class ids of boxes left out
 
 
 @dataclass(frozen=True)
@@ -239,6 +268,13 @@ class LiveSession:
         self.topics: dict[str, LiveTopic] = {}
         self.provider_state = "starting"  # starting, running or stopped
         self.provider_problem: str | None = None
+        # Told of every message once it is counted: its topic, what it counted, and the
+        # item (None when it was skipped). A recording (coperceive/ros2/record.py) listens.
+        self.listener: Callable[[str, TopicReport, Converted | None], None] | None = None
+        # Shown the items that are about to leave the buffer, which still holds them: the
+        # timeline (coperceive/ros2/timeline.py) makes the steps they belong to first.
+        self.leaving: Callable[[list[LiveItem]], None] | None = None
+        self.unsaved: str | None = None  # the scene id of a recording not written yet
         self._lock = threading.Lock()  # the topics' counts, written by the provider's thread
         mounts: list[SensorMount] = []
         for agent in config.agents:
@@ -253,6 +289,8 @@ class LiveSession:
                     self._topic(entry.topic, role, agent.agent_id, entry.sensor_id)
                     mount = entry.body_from_sensor
                     mounts.append(SensorMount(agent.agent_id, entry.sensor_id, modality, mount))
+            for box_topic in agent.detections:
+                self._topic(box_topic.topic, "detections", agent.agent_id, None)
         self.sensors = tuple(mounts)
 
     def _topic(self, name: str, role: str, agent_id: str, sensor_id: str | None) -> None:
@@ -264,16 +302,23 @@ class LiveSession:
         topic = self.topics[name]
         accepted = ROLE_TYPES[topic.role]
         with self._lock:
+            entry = self.config.detection_topic(name)
+            needs = "detections are" if entry is not None else f"a {topic.role} is"
             if len(types) != 1:
                 listed = ", ".join(ascii(kind[:80]) for kind in sorted(types)[:8])
                 topic.problem = (
                     f"{name} is published with several types ({listed}). Publish it with one "
-                    f"type: a {topic.role} is {' or '.join(accepted)}."
+                    f"type: {needs} {' or '.join(accepted)}."
                 )
             elif types[0] not in accepted:
                 topic.problem = (
-                    f"{name} has type {ascii(types[0][:80])}: a {topic.role} is "
+                    f"{name} has type {ascii(types[0][:80])}: {needs} "
                     f"{' or '.join(accepted)}. Correct the topic in the configuration."
+                )
+            elif entry is not None and entry.layout is None:
+                topic.problem = (
+                    f"{name}: a live message does not carry the definition of its type, whose "
+                    f"layout differs between versions of vision_msgs. {LAYOUT_ADVICE}"
                 )
             else:
                 return types[0]
@@ -316,9 +361,12 @@ class LiveSession:
             if item is not None:
                 topic.report.converted += 1
             merge_counts(topic.report, scratch)
+        listener = self.listener
+        if listener is not None:
+            listener(name, scratch, item)
         if item is None:
             return
-        left = self.buffer.add(topic, receive_ns, item)
+        left = self.buffer.add(topic, receive_ns, item, self.leaving)
         with self._lock:
             for gone in left:
                 self.topics[gone].evicted += 1
@@ -349,6 +397,7 @@ class LiveSession:
                     dict(topic.report.notes),
                     tuple(sorted(topic.report.frame_ids)),
                     topic.evicted,
+                    tuple(sorted(topic.report.unmapped)),
                 )
                 for topic in self.topics.values()
             ]
