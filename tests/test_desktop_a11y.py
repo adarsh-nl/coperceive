@@ -1441,6 +1441,16 @@ def test_own_model_panel_by_keyboard(
             found = page.evaluate("() => window.__ownCalls")
             return [call for call in cast(list[dict[str, Any]], found) if call["cmd"] == name]
 
+        def only_call(name: str) -> dict[str, Any]:
+            """The button changes first: the app loads its messaging module before it sends."""
+            page.wait_for_function(
+                "(name) => window.__ownCalls.some((call) => call.cmd === name)",
+                arg=name,
+                timeout=5000,
+            )
+            (call,) = calls(name)
+            return call
+
         def active() -> str:
             script = "() => document.activeElement?.textContent?.trim() ?? ''"
             return cast(str, page.evaluate(script))
@@ -1512,7 +1522,7 @@ def test_own_model_panel_by_keyboard(
             page.keyboard.press("Enter")
             stop = panel.get_by_role("button", name="Stop waiting")
             stop.wait_for(timeout=5000)
-            (sent,) = calls("model_code_clone")
+            sent = only_call("model_code_clone")
             assert sent["args"]["command"] == page.evaluate("() => window.__ownCommand")
             assert active() == "Stop waiting"
             opener.focus()
@@ -1528,7 +1538,7 @@ def test_own_model_panel_by_keyboard(
             stop.focus()
             page.keyboard.press("Enter")
             panel.get_by_role("button", name="Stopping…").wait_for(timeout=5000)
-            (cancelled,) = calls("cancel_cluster_command")
+            cancelled = only_call("cancel_cluster_command")
             assert cancelled["args"]["requestId"] == sent["args"]["requestId"]
             page.evaluate("() => window.__ownEnd('unknown', 'Stopped. The state is not known.')")
             row.get_by_text("Stopped. The state is not known.").wait_for(timeout=5000)
@@ -1538,6 +1548,7 @@ def test_own_model_panel_by_keyboard(
                 timeout=5000,
             )
             accessible("result")
+            assert len(calls("model_code_clone")) == len(calls("cancel_cluster_command")) == 1
         finally:
             ctx.close()
             browser.close()
