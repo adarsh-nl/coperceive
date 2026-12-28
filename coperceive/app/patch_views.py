@@ -11,15 +11,27 @@ from __future__ import annotations
 import json
 import threading
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, StrictBool, StrictFloat, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
+from coperceive.disagreement import DisagreementThresholds, SceneView
 from coperceive.model import Scene
 from coperceive.patches.apply import PatchedScene, apply_patch_with_keys
 from coperceive.patches.files import list_patches
-from coperceive.patches.format import BoxKey, Patch, annotations_fingerprint, next_targets
+from coperceive.patches.format import (
+    REVIEW_KINDS,
+    BoxKey,
+    Patch,
+    PatchError,
+    ReviewKey,
+    annotations_fingerprint,
+    box_key,
+    counted,
+    next_targets,
+)
 from coperceive.patches.plan import Plan
+from coperceive.patches.queue import DEFAULT_MAX_ENTRIES, MAX_ENTRIES, Analysis, analyse
 from coperceive.patches.suggest import Ask, Suggestions
 from coperceive.validate import yaw_deg
 from coperceive.viewdata import frame_document
@@ -166,6 +178,77 @@ class PatchAcceptRequest(BaseModel):
         )
 
 
+#: The kinds of :data:`coperceive.disagreement.KINDS`, for the generated types.
+Kind = Literal["presence", "geometry", "class", "timing"]
+
+
+class PatchReviewBox(BaseModel):
+    """How the review queue names a box: exactly one of the two keys."""
+
+    model_config = _CLOSED
+    row: StrictStr | None = None
+    added_by: StrictStr | None = None
+
+
+class PatchReviewRequest(BaseModel):
+    """Mark an entry of the review queue as reviewed (``reviewed`` false: take the mark
+    back), with ``expected_entries`` as for an edit. The other fields are the entry's as the
+    queue listed it: with other values now, nothing is written (409)."""
+
+    model_config = _CLOSED
+    expected_entries: StrictInt
+    reviewed: StrictBool
+    kind: Kind
+    time_us: StrictInt
+    agent_a: StrictStr
+    agent_b: StrictStr
+    boxes: list[PatchReviewBox] = Field(max_length=2)
+    boxes_sha256: StrictStr
+    record_sha256: StrictStr
+    note: StrictStr | None = None
+
+    def key(self) -> ReviewKey:
+        """The key of the entry; :class:`PatchError` when the boxes cannot name one."""
+        boxes = tuple(box_key(box.model_dump(exclude_none=True)) for box in self.boxes)
+        if len(boxes) != REVIEW_KINDS[self.kind]:
+            about = counted(REVIEW_KINDS[self.kind], "box", "boxes")
+            raise PatchError(f"boxes: a {self.kind} entry is about {about}, not {len(boxes)}.")
+        return ReviewKey(self.kind, self.time_us, self.agent_a, self.agent_b, boxes)
+
+
+class QueueFilter(BaseModel):
+    """What the review queue route lists: every entry, one kind, or only the unreviewed."""
+
+    model_config = _CLOSED
+    kind: Kind | None = None
+    unreviewed: bool = False
+    max_entries: Annotated[int, Field(ge=1, le=MAX_ENTRIES)] = DEFAULT_MAX_ENTRIES
+
+
+class PatchQueueProgress(BaseModel):
+    """Counts of the whole queue of a scene, whatever is listed. ``resolved`` and ``replaced``
+    are entries the edits removed, the latter for another entry; ``unused_marks`` are marks
+    whose entry is not in the queue any more."""
+
+    entries: int
+    reviewed: int
+    stale: int
+    resolved: int
+    replaced: int
+    unused_marks: int
+
+
+class PatchQueueKey(BaseModel):
+    """What names an entry of the review queue. A box is ``{"row": ...}`` or
+    ``{"added_by": ...}``, agent A's first."""
+
+    kind: Kind
+    time_us: int
+    agent_a: str
+    agent_b: str
+    boxes: list[dict[str, str]]
+
+
 class PatchSuggestion(BaseModel):
     """One box the run predicted. ``row`` counts the rows of the run's file for the scene.
     ``center`` (metres) and ``yaw_deg`` are in the world frame, null where the box has no
@@ -264,8 +347,8 @@ class PatchList(BaseModel):
 
 class PatchHistoryRow(BaseModel):
     """One log entry as the file holds it. ``state`` is ``applied`` or ``undone`` for an
-    edit and null for an undo or a redo; ``target`` is the edit an undo or redo acted on.
-    Edits of one undo step carry the same ``group`` in their entry, the id of the first of
+    edit or a review and null for an undo or a redo; ``target`` is what an undo or redo acted
+    on. Edits of one undo step carry the same ``group`` in their entry, the id of the first of
     them, and an undo or redo of the step has that id as its target."""
 
     entry: dict[str, Any]
@@ -382,6 +465,34 @@ def patch_list(root: Path, scene: Scene) -> dict[str, object]:
             }
         )
     return {"scene_id": scene.scene_id, "available": True, "reason": None, "patches": rows}
+
+
+class ReviewQueues:
+    """The analysis behind the review queue, kept while the scene, the edits in effect and the
+    thresholds stay the same: marking entries never compares the boxes again. Requests that
+    arrive while an analysis runs wait for it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._kept: Analysis | None = None
+
+    def analysis(
+        self,
+        scene: Scene,
+        patch: Patch,
+        applied: tuple[PatchedScene, tuple[BoxKey, ...]],
+        limits: DisagreementThresholds,
+        adapter: str | None,
+    ) -> Analysis:
+        with self._lock:
+            kept = self._kept
+            stored: SceneView | None = None
+            if kept is not None and (kept.limits, kept.adapter) == (limits, adapter):
+                stored = kept.stored if kept.scene is scene else None
+            if kept is None or stored is None or kept.edits != patch.edits:
+                kept = analyse(scene, patch, limits, adapter, stored=stored, applied=applied)
+                self._kept = kept
+        return kept
 
 
 class PatchedFrames:

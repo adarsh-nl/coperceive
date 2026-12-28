@@ -26,6 +26,8 @@ type Props = {
   /** The selected box, when an edit can name it, and the text that changes when it does. */
   selected: FrameBox | null;
   signature: string;
+  /** The one agent a copy starts with, when the box was opened from the review queue. */
+  copyTo: string | null;
   names: ReadonlyMap<string, string>;
   token: string;
   note: string;
@@ -52,7 +54,7 @@ type Shown = { plan: PatchPlan; request: Request; left: ReadonlySet<string> };
  * step of undo.
  */
 export default function AnnotationPropagatePanel(props: Props) {
-  const { sceneId, open, frame, selected, signature, names, token, note, busy, run, change, onDone, onError } = props;
+  const { sceneId, open, frame, selected, signature, copyTo, names, token, note, busy, run, change, onDone, onError } = props;
   const [shown, setShown] = useState<Shown | null>(null);
   const [pairKey, setPairKey] = useState("");
   const titleId = useId();
@@ -108,7 +110,8 @@ export default function AnnotationPropagatePanel(props: Props) {
         return;
       }
       if (!again) focusNext.current = "plan";
-      setShown({ plan, request, left: again?.left ?? new Set() });
+      const others = request.kind === "copy" && copyTo !== null ? plan.places.filter((place) => place.agent_id !== copyTo) : [];
+      setShown({ plan, request, left: again?.left ?? new Set(others.map((place) => place.agent_id)) });
     });
   };
 

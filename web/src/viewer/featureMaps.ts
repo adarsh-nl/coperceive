@@ -147,7 +147,7 @@ export function stopText(index: FeatureIndex): string {
     case "unavailable":
       return `this model cannot be captured: ${reason || "no reason was recorded"}`;
     case "not_captured":
-      return "this run was made without --capture-features. To see maps, run this scene again with --capture-features and --force (without --force a scene that already has its boxes is skipped)";
+      return "this run was made without --capture-features. To see maps, run this scene again with --capture-features and --force (without --force a scene that already has its boxes is skipped). Boxes that model run did not make, such as the detections of a ROS 2 recording, have no maps: run a model on the scene under another run id";
     case "not_in_capture":
       return "this run saved feature maps, but none for this scene: the scene did not complete, or it was skipped (it already had its boxes, or it was not selected) while the run saved them. To see maps, run this scene again with --capture-features and --force";
     default:

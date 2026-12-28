@@ -149,7 +149,7 @@ export const PANEL_DEFINITIONS: Record<PanelId, Record<PanelStateKind, PanelStat
     error: {
       kind: "empty",
       title: "Unevaluated predictions",
-      description: "Prediction boxes were imported without ground truth evaluation metrics.",
+      description: "These boxes are drawn as they are: they were not compared with ground truth.",
     },
   },
   hpc_workspace: {

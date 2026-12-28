@@ -114,7 +114,7 @@ test("where maps stop and why: the budget, another stop, a model that cannot be 
   const none = index({ status: "not_captured", stop: "not_captured", frames: [] });
   assert.equal(
     featureStop(none, TIMES)?.text,
-    "No feature maps: this run was made without --capture-features. To see maps, run this scene again with --capture-features and --force (without --force a scene that already has its boxes is skipped).",
+    "No feature maps: this run was made without --capture-features. To see maps, run this scene again with --capture-features and --force (without --force a scene that already has its boxes is skipped). Boxes that model run did not make, such as the detections of a ROS 2 recording, have no maps: run a model on the scene under another run id.",
   );
   // The run captured, but lists nothing for this scene: another sentence, the same remedy.
   const skipped = index({ status: "not_captured", stop: "not_in_capture", frames: [] });

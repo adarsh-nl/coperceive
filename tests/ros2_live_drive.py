@@ -6,6 +6,7 @@ roadside unit whose topics are stamped independently, and a session fed with it 
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -36,13 +37,18 @@ TYPES = {
     "/car2/points": POINT_CLOUD2,
     "/rsu1/points": POINT_CLOUD2,
     "/car1/boxes": DETECTIONS,
+    "/rsu1/objects": DETECTIONS,
 }
 FRAMES = {"topic": "/car1/points", "tolerance_ms": 40, "max_pose_gap_ms": 120}
 QUARTER = (0.0, 0.0, 0.5**0.5, 0.5**0.5)  # ROS order x, y, z, w
 Row = tuple[str, str, int, bytes]  # topic, type, receive time in ns, serialised message
 
 
-def config(frames: dict[str, Any] | None = None, *, detector: bool = False) -> BridgeConfig:
+def config(
+    frames: dict[str, Any] | None = None, *, detector: bool = False, truth: bool = False
+) -> BridgeConfig:
+    """``detector``: car1 publishes predictions. ``truth``: the roadside unit, whose pose is
+    fixed, publishes ground truth boxes."""
     mount = {"translation": [0.5, 0.0, 1.8], "rotation_xyzw": [0, 0, 0, 1]}
     fixed = {"translation": [12.0, -4.0, 6.0], "rotation_xyzw": [0, 0, 0, 1]}
     data: dict[str, Any] = {
@@ -96,6 +102,16 @@ def config(frames: dict[str, Any] | None = None, *, detector: bool = False) -> B
                 "layout": "vision_msgs_4",
             }
         ]
+    if truth:
+        data["agents"][2]["detections"] = [
+            {
+                "topic": "/rsu1/objects",
+                "frame": "body",
+                "classes": {"car": "car"},
+                "ground_truth": True,
+                "layout": "vision_msgs_4",
+            }
+        ]
     return parse_config(data)
 
 
@@ -128,9 +144,25 @@ def image(at_ms: int) -> Row:
     return _row("/car1/image", at_ms, data.done())
 
 
-def boxes(at_ms: int) -> Row:
-    data = detections_writer(4, *_stamp(at_ms), "car1", [Found(), Found(center=(9.0, 1.0, 0.5))])
-    return _row("/car1/boxes", at_ms, data.done())
+def boxes(
+    at_ms: int,
+    found: Sequence[Found] = (Found(), Found(center=(9.0, 1.0, 0.5))),
+    topic: str = "/car1/boxes",
+) -> Row:
+    frame = topic.split("/")[1]
+    return _row(topic, at_ms, detections_writer(4, *_stamp(at_ms), frame, found).done())
+
+
+def objects(at_ms: int) -> Row:
+    """Ground truth of the roadside unit: two boxes, the first with a track."""
+    found = (Found(box_id="7"), Found(center=(-3.0, 2.0, 0.5)))
+    return boxes(at_ms, found, "/rsu1/objects")
+
+
+def after(row: Row, delay_ms: int) -> Row:
+    """The same message, received ``delay_ms`` later."""
+    topic, kind, receive_ns, data = row
+    return topic, kind, receive_ns + delay_ms * MS, data
 
 
 def drive(steps: int = 6) -> list[Row]:

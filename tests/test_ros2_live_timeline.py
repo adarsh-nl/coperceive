@@ -6,6 +6,7 @@ messages. Synthetic messages only (``tests/ros2_live_drive.py``); no ROS 2 syste
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -13,10 +14,11 @@ import pytest
 import yaml
 from coperceive.app.server import create_app
 from coperceive.cli import main
-from coperceive.ros2.config import BridgeConfig, parse_config
+from coperceive.ros2.config import BridgeConfig
 from coperceive.ros2.convert import convert, format_report
 from coperceive.ros2.live import Limits, LiveSession
 from coperceive.ros2.timeline import (
+    DETECTOR_WAIT_NS,
     LIVE_SCENE_ID,
     MAX_STEPS,
     WAIT_NS,
@@ -33,7 +35,6 @@ from tests.ros2_live_drive import (
     FRAMES,
     MS,
     T0,
-    TYPES,
     Row,
     boxes,
     config,
@@ -105,9 +106,15 @@ def test_the_steps_are_those_of_the_scene_ros2_convert_writes(
     posed = {(agent.agent_id, pose.time_us) for agent in scene.agents for pose in agent.poses}
     for document in documents:
         time_us = document["time_us"]
-        extra = {"unposed_sensors", "gone_sensors"}
+        extra = {"unposed_sensors", "gone_sensors", "predictions", "boxes_left_out", "gone_boxes"}
         shown = {key: value for key, value in document.items() if key not in extra}
-        assert shown == {**frame_document(scene, time_us), "scene_id": LIVE_SCENE_ID}
+        wanted = {**frame_document(scene, time_us), "scene_id": LIVE_SCENE_ID}
+        # The images are in the recording and not on the live timeline.
+        cameras = cast(list[dict[str, Any]], wanted.pop("uncalibrated_cameras"))
+        assert [row["sensor_id"] for row in cameras] == ["front"] * (
+            (("car1", time_us) in posed) and bool(scene.images)
+        )
+        assert shown == {**wanted, "uncalibrated_cameras": []}
         assert document["gone_sensors"] == []
     assert points == {
         (cloud.time_us, cloud.agent_id, cloud.sensor_id): frame_points(
@@ -199,40 +206,65 @@ def test_a_step_waits_for_every_topic_but_not_for_a_silent_one() -> None:
 
 @pytest.mark.parametrize("settings", [None, FRAMES], ids=["own times", "time.frames"])
 @pytest.mark.parametrize("sent", [(), (900, 910), (1000, 60_000)], ids=["none", "old", "ahead"])
-def test_a_detections_topic_changes_no_step_and_is_not_waited_for(
+def test_a_detections_topic_changes_no_step_but_for_its_boxes(
     settings: dict[str, Any] | None, sent: tuple[int, ...]
 ) -> None:
-    found: list[dict[str, Any]] = []
+    """A detector that is behind is waited for once, for a second at most."""
+    found: list[list[dict[str, Any]]] = []
     for detector in (False, True):
         session = live_session(config(settings, detector=detector))
-        timeline = _timeline(session, 1600)
+        now = [T0 * 10**9 + 1600 * MS]
+        timeline = LiveTimeline(session, clock=lambda now=now: now[0])
         extra = [boxes(at) for at in sent] if detector else []
         play(session, extra + drive())
-        page = timeline.page(0, MAX_STEPS)
-        counts = (page.late, page.drawn, page.undrawn, page.unplaced, page.waited_for)
-        found.append({"steps": page.documents, "counts": counts})
-    assert found[0]["steps"]
-    assert found[1] == found[0]
+        reads: list[dict[str, Any]] = []
+        for _ in range(2):
+            page = timeline.page(0, MAX_STEPS)
+            steps = [cast(dict[str, Any], step) for step in page.documents]
+            counts = (page.late, page.drawn, page.undrawn, page.unplaced, page.waited_for)
+            reads.append({"steps": [{**step, "predictions": []} for step in steps]})
+            reads[-1]["counts"] = counts
+            now[0] += DETECTOR_WAIT_NS
+        found.append(reads)
+    assert found[0][0]["steps"]
+    assert found[1][1] == found[0][1]
+    if 900 in sent:
+        assert found[1][0]["steps"] == []
+    else:
+        assert found[1][0] == found[0][0]
 
 
-def test_boxes_neither_move_the_timeline_on_nor_make_a_step_when_they_leave() -> None:
-    """Every topic is silent, the boxes are stamped far ahead, and the buffer holds one message
-    of them: a pose that comes after them is still in time."""
+@pytest.mark.parametrize("held", [200, 1], ids=["every message held", "one message held"])
+def test_boxes_do_not_move_the_timeline_on(held: int) -> None:
+    """Every topic is silent and the boxes are stamped far ahead: a pose that comes after them
+    is still in time. Boxes that leave the buffer make the steps that are final by then, as a
+    page that asks at that moment does, and no other."""
 
-    def read(detector: bool) -> tuple[StepPage, StepPage]:
-        session = live_session(config(detector=detector), Limits(detections_per_topic=1))
+    def read(detector: bool) -> list[StepPage]:
+        session = live_session(config(detector=detector), Limits(detections_per_topic=held))
         timeline = _timeline(session, 110 + WAIT_NS // MS)
         play(session, [pose1(100), sweep("car1", 100)])
         if detector:
             play(session, [boxes(100), boxes(60_000), boxes(60_100)])
+        elif held == 1:
+            timeline.page(0, 10)
         play(session, [pose2(50)])
         first = timeline.page(0, 10)
         play(session, [pose2(200)])
-        return first, timeline.page(0, 10)
+        return [_without_boxes(page) for page in (first, timeline.page(0, 10))]
 
     pages = read(detector=False)
-    assert [(len(page.documents), page.late) for page in pages] == [(2, 0), (3, 0)]
+    counts = [(len(page.documents), page.late) for page in pages]
+    assert counts == ([(2, 0), (3, 0)] if held > 1 else [(1, 1), (2, 1)])
     assert read(detector=True) == pages
+
+
+def _without_boxes(page: StepPage) -> StepPage:
+    """All of the page but the detector's boxes and their counts."""
+    steps: tuple[dict[str, object], ...] = tuple(
+        {**step, "predictions": []} for step in page.documents
+    )
+    return replace(page, documents=steps, boxes={})
 
 
 def test_a_reader_that_falls_behind_gets_every_step_and_is_told_what_is_gone(
@@ -389,62 +421,6 @@ def test_a_recording_is_the_scene_ros2_convert_writes(
     assert client.get("/api/scenes", headers=AUTH).json() == [{"scene_id": "run-1"}]
     assert client.get("/api/scenes/run-1", headers=AUTH).json()["point_sweeps"] == report.sweeps
     assert session.unsaved is None
-
-
-@pytest.mark.parametrize("settings", [None, FRAMES], ids=["own times", "time.frames"])
-@pytest.mark.parametrize("sent", [(), (1000, 1100, 1200)], ids=["no message", "three messages"])
-def test_boxes_are_not_recorded_and_the_card_and_the_summary_say_so(
-    tmp_path: Path, settings: dict[str, Any] | None, sent: tuple[int, ...]
-) -> None:
-    """The scene is the one of the same drive without a detector, and nothing is dropped
-    without a word."""
-    states: list[dict[str, Any]] = []
-    for detector in (False, True):
-        session = live_session(config(settings, detector=detector))
-        client = _client(session, tmp_path / str(detector))
-        started = client.post("/api/live/recording", json={"scene_id": "run-1"}, headers=WRITE)
-        assert started.status_code == 200
-        play(session, drive() + ([boxes(at) for at in sent] if detector else []))
-        steps = client.get("/api/live/steps", headers=AUTH).json()
-        saved = client.post("/api/live/recording/save", json={}, headers=WRITE).json()
-        assert saved["state"] == "saved"
-        states.append({"steps": steps, "saved": saved})
-    without, with_boxes = states
-    said = "/car1/boxes: its boxes are not drawn here and not recorded."
-    assert said in with_boxes["steps"]["notes"]
-    assert said not in without["steps"]["notes"]
-
-    lines = with_boxes["saved"]["summary"].splitlines()
-    name = f"detections /car1/boxes ({TYPES['/car1/boxes']})"
-    row = lines.index(f"{name}: read {len(sent)}, converted {len(sent)}, skipped 0")
-    assert any(line.startswith("  boxes are not recorded: ") for line in lines[row + 1 :])
-    assert "boxes" not in without["saved"]["summary"]
-
-    # Nothing is held for boxes that will not be written, and no file differs.
-    for key in ("messages", "held_bytes"):
-        assert with_boxes["saved"][key] == without["saved"][key]
-    assert tree(tmp_path / "True") == tree(tmp_path / "False")
-
-
-def test_a_recording_of_boxes_alone_is_refused_and_each_refusal_says_once_why(
-    tmp_path: Path,
-) -> None:
-    place = {"translation": [0, 0, 6], "rotation_xyzw": [0, 0, 0, 1]}
-    topic: dict[str, Any] = {"topic": "/car1/boxes", "frame": "body", "classes": {"car": "car"}}
-    topic |= {"ground_truth": True, "layout": "vision_msgs_4"}
-    agent = {"id": "rsu1", "type": "infrastructure", "pose": {"fixed": place, "frame": "world"}}
-    agents = [{**agent, "detections": [topic]}]
-    session = live_session(parse_config({"version": 1, "world_frame": "map", "agents": agents}))
-    client = _client(session, tmp_path)
-    client.post("/api/live/recording", json={"scene_id": "run-1"}, headers=WRITE)
-    play(session, [boxes(1000)])
-    for _ in range(2):
-        refused = client.post("/api/live/recording/save", json={}, headers=WRITE)
-        assert refused.status_code == 400
-        assert refused.json()["detail"].count("boxes are not recorded: ") == 1
-    session.refuse("/car1/boxes", "/car1/boxes has another type.")
-    notes = client.get("/api/live/steps", headers=AUTH).json()["notes"]
-    assert notes == ["/car1/boxes has another type."]
 
 
 @pytest.mark.parametrize(

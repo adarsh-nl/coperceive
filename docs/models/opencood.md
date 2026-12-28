@@ -753,7 +753,8 @@ coperceive model run opencood \
 ```
 
 Use one run id per value, then score the runs as usual to see what each width costs in
-accuracy.
+accuracy. `coperceive eval budget` puts the scored runs into one table and plot of accuracy
+against bytes per frame ([Communication budget](../guides/communication-budget.md)).
 
 - **Where the sizes go.** `<out>/<run-id>/<scene>/transmitted.json`: bytes per frame and
   agent. `run.json` `provenance.transmitted_features` lists the scenes with their totals, and

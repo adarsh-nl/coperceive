@@ -80,10 +80,12 @@ from coperceive.patches.format import load_patch, new_patch, read_document, row_
 from coperceive.patches.propagate import interpolate_track, propagate_to_agent
 from coperceive.repro.capsule import card_id, experiment_id
 from coperceive.repro.export import ExportRequest, card_text, export_card
+from coperceive.ros2.config import BridgeConfig
 from coperceive.ros2.live import Limits, LiveSession
 from coperceive.se3 import SE3
 from coperceive.store import read_scene, write_scene
 from coperceive.viewdata import frame_document, pose_times
+from PIL import Image
 
 from tests.contribution_fixture import CLEAN as CONTRIBUTION_CLEAN
 from tests.contribution_fixture import RUNS as CONTRIBUTION_RUNS
@@ -98,9 +100,10 @@ from tests.fault_studio_fixture import OTHER_SCENE as SCENE_STUDIO_B
 from tests.fault_studio_fixture import SCENE as SCENE_STUDIO
 from tests.fault_studio_fixture import write_set as write_studio_set
 from tests.opencood_plugin import load
+from tests.ros2_live_drive import boxes as live_boxes
 from tests.ros2_live_drive import config as live_config
 from tests.ros2_live_drive import image as live_image
-from tests.ros2_live_drive import live_session, pose1, pose2
+from tests.ros2_live_drive import live_session, objects, pose1, pose2
 from tests.ros2_live_drive import sweep as live_sweep
 from tests.test_hdmap import _straight  # pyright: ignore[reportPrivateUsage]
 from tests.test_repro_capsule import capsule as synthetic_capsule
@@ -6185,6 +6188,25 @@ def long_track_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
     yield from _serve_edits(tmp_path, _propagate_scene(3_000_000))
 
 
+def _queue_scene() -> Scene:
+    """The disagreement fixture's five records under the edit scene's id, with a third agent
+    that labels nothing, and a box of ``b`` at 300000 µs, where no agent has a pose."""
+    scene = disagreement_scene(SCENE_EDIT)
+    quiet = replace(scene.agents[0], agent_id="c")
+    late = replace(scene.annotations[-1], time_us=300_000)
+    return replace(
+        scene,
+        agents=display_names((*scene.agents, quiet)),
+        annotations=(*scene.annotations, late),
+    )
+
+
+@pytest.fixture
+def queue_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
+    """A server over the scene with six records, as :func:`_serve_edits` sets it up."""
+    yield from _serve_edits(tmp_path, _queue_scene())
+
+
 def _scene_files(viewer: _EditViewer) -> dict[str, bytes]:
     root = viewer.scenes / SCENE_EDIT
     files = (path for path in root.rglob("*") if path.is_file())
@@ -6655,6 +6677,50 @@ def test_feature_maps_follow_the_timeline_and_say_where_and_why_they_stop(
         page.close()
 
 
+def test_a_clicked_prediction_and_the_feature_map_leave_each_other_alone(
+    browser: Browser, feature_viewer_url: str
+) -> None:
+    """With a map drawn, a click on a drawn prediction opens its card and the map stays. The
+    card stays when another map is chosen and when the maps are turned off."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900}, reduced_motion="reduce")
+    page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {feature_maps: true};")
+    session = _Session(page, feature_viewer_url)
+    try:
+        session.open()
+        switch = page.get_by_role("switch", name="Show feature maps")
+        switch.click()
+        session.wait_for(lambda: len(_feature_quads(session)) == 1, "the first sample's map")
+        # The run's false positive, alone at (50, 50), brought to the middle of the 3D view.
+        box = (50.0, 50.0, 0.0)
+        page.evaluate(
+            """([x, y, z]) => {
+              const stage = window.__COPERCEIVE_STAGE__;
+              const away = stage.camera.position.clone().sub(stage.controls.target);
+              stage.controls.target.set(x, y, z);
+              stage.camera.position.copy(stage.controls.target).add(away);
+              stage.requestRender();
+            }""",
+            list(box),
+        )
+        _click_world(session, box)
+        card = page.locator("dd.eval-status-fp")
+        session.wait_for(lambda: card.count() == 1, "the card of the prediction")
+        assert len(_feature_quads(session)) == 1
+
+        legend = page.locator(".feature-maps")
+        page.locator(".feature-choice select").select_option(index=1)
+        before = "this agent's features before fusion"
+        session.wait_for(lambda: before in legend.inner_text(), "the legend of the agent's map")
+        session.wait_for(lambda: len(_feature_quads(session)) == 1, "the agent's map")
+        assert card.count() == 1
+        switch.click()
+        session.wait_for(lambda: _feature_quads(session) == [], "the maps turned off")
+        assert card.count() == 1
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
 @dataclass(frozen=True)
 class _LiveViewer:
     """A server with a live ROS 2 session that the test feeds itself (no ROS)."""
@@ -6670,16 +6736,28 @@ class _LiveViewer:
             rows += [live_sweep("rsu1", at, 1), live_image(at)]
             if at != 300:
                 rows.append(pose2(at))
+            if "/car1/boxes" in self.live.topics:
+                rows += [live_boxes(at), objects(at)]
             for topic, _, _, data in rows:
                 self.live.deliver(topic, data, time.time_ns())
 
 
 @pytest.fixture
 def live_viewer(tmp_path: Path) -> Iterator[_LiveViewer]:
+    yield from _serve_live(tmp_path, live_config())
+
+
+@pytest.fixture
+def live_boxes_viewer(tmp_path: Path) -> Iterator[_LiveViewer]:
+    """The same, with a detector on car1 and ground truth from the roadside unit."""
+    yield from _serve_live(tmp_path, live_config(detector=True, truth=True))
+
+
+def _serve_live(tmp_path: Path, settings: BridgeConfig) -> Iterator[_LiveViewer]:
     bundle = _bundle_dir()
     if bundle is None:
         _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
-    live = live_session(live_config(), Limits(poses_per_topic=12, sweeps_per_topic=12))
+    live = live_session(settings, Limits(poses_per_topic=12, sweeps_per_topic=12))
     app = create_app(root=tmp_path / "library", token=None, static=bundle, live=live)
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
@@ -6779,6 +6857,98 @@ def test_a_live_session_grows_the_timeline_and_is_recorded_with_the_keyboard(
         needs_disk = ("/disagreement", "/fault-preview", "/patches")
         asked = [url for url in session.requests if any(part in url for part in needs_disk)]
         assert [url for url in asked if "/run-1/" not in url] == []
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def _split_picture(page: Page) -> tuple[float, float] | None:
+    """Width over height of the split view's place for a camera image, and of what is drawn in
+    it on the dark ground; None while nothing is drawn."""
+    shot = page.locator(".camera-split canvas").screenshot(
+        style=".compass, .hud { visibility: hidden; }"
+    )
+    with Image.open(io.BytesIO(shot)) as pane:
+        lit = pane.convert("L").point([0] * 32 + [255] * 224).getbbox()
+        if lit is None:
+            return None
+        return pane.width / pane.height, (lit[2] - lit[0]) / (lit[3] - lit[1])
+
+
+def test_live_detections_are_drawn_as_predictions_and_open_with_their_recording(
+    browser: Browser, live_boxes_viewer: _LiveViewer, shots: Path
+) -> None:
+    """The boxes of a step in the controls, the legend and the card of a scene's predictions,
+    ground truth apart from them, what came per topic, a box that is too late, and a recording
+    that opens with its run and with the pictures of its camera without calibration. Reduced
+    motion, so that the change to bird's-eye snaps and the camera is still for the click."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900}, reduced_motion="reduce")
+    live_boxes_viewer.feed(0, 100, 200)
+    session = _open_live(page, live_boxes_viewer)
+    panel = page.get_by_role("region", name="Live session")
+    status = page.get_by_role("list", name="Status legend")
+
+    def drawn() -> str:
+        return status.inner_text().replace("\n", " ")
+
+    try:
+        session.wait_for(lambda: session.slider("aria-valuemax") == 2, "the three steps")
+        session.wait_for(lambda: drawn() == "Prediction, not evaluated 2", "the detector's boxes")
+        said = "Vehicle 1, detector single (/car1/boxes): 3 messages with 6 boxes. "
+        session.wait_for(lambda: f"{said}6 boxes on the timeline." in panel.inner_text(), "counts")
+        truth = "RSU 1, ground truth (/rsu1/objects): 3 messages with 6 boxes. 6 boxes on"
+        assert truth in panel.inner_text()
+        assert "/car1/image: its images are recorded, and not shown" in panel.inner_text()
+        source = page.get_by_role("group", name="Sources").get_by_role("button", name="single")
+        source.focus()
+        page.keyboard.press("Enter")
+        session.wait_for(lambda: drawn() == "Prediction, not evaluated 0", "the source hidden")
+        page.keyboard.press("Enter")
+        session.wait_for(lambda: drawn() == "Prediction, not evaluated 2", "the source shown")
+        page.locator("canvas.viewer-canvas").focus()
+        # The car stands at (2, 2) and looks along y: its box at (9, 1, 0.5) is here. Clicked
+        # from above: in Orbit a ground truth box of the roadside unit stands in front of it.
+        box = (1.0, 11.0, 0.5)
+        _, in_orbit = _on_screen(session, box)
+        page.keyboard.press("2")
+        session.wait_for(lambda: abs(_on_screen(session, box)[1] - in_orbit) > 20, "bird's-eye")
+        _click_world(session, box)
+        card = page.locator(".eval-status-unscored")
+        session.wait_for(lambda: card.count() == 1, "the card of the prediction")
+        assert card.inner_text() == "not evaluated"
+        page.screenshot(path=str(shots / "live-detections.png"))
+
+        live_boxes_viewer.live.deliver("/car1/boxes", live_boxes(100)[3], time.time_ns())
+        late = "2 too late"
+        session.wait_for(lambda: late in panel.inner_text(), "the late boxes to be counted")
+        assert "A recording keeps them." in panel.inner_text()
+
+        panel.get_by_label("Name of the new scene").fill("run-1")
+        panel.get_by_label("Predictions run for the detections").fill("mine")
+        panel.get_by_role("button", name="Record", exact=True).press("Enter")
+        session.wait_for(lambda: "Recording run-1" in panel.inner_text(), "the recording")
+        live_boxes_viewer.feed(300, 400)
+        panel.get_by_role("button", name="Stop and save").press("Enter")
+        saved = "Saved as run-1. The detections are its predictions run mine."
+        session.wait_for(lambda: saved in panel.inner_text(), "the saved scene and run")
+        panel.get_by_role("button", name="Open run-1").press("Enter")
+        session.wait_status("run-1 at")
+        chosen = page.locator("#prediction-run")
+        session.wait_for(lambda: "mine (not evaluated)" in chosen.inner_text(), "its run chosen")
+        session.wait_for(lambda: drawn() == "Prediction, not evaluated 2", "the recorded boxes")
+
+        thumb = page.locator(".cam-thumb[data-camera='car1/front']")
+        session.wait_for(lambda: thumb.locator("canvas").count() == 1, "the recorded picture")
+        assert page.locator(".cam-thumb-image").count() == 0  # it has no frustum to show it on
+        thumb.press("Enter")
+        note = "This camera has no calibration in the scene"
+        session.wait_for(lambda: page.get_by_text(note).count() == 1, "the picture alone")
+        assert page.get_by_role("button", name="Lidar", exact=True).count() == 0
+        session.wait_for(lambda: _split_picture(page) is not None, "the picture to be drawn")
+        pane, picture = _split_picture(page) or (0.0, 0.0)
+        assert abs(pane - 3 / 2) > 0.2  # its place has another shape than the 3 x 2 image
+        assert picture == pytest.approx(3 / 2, rel=0.02)
+        page.screenshot(path=str(shots / "camera-without-calibration.png"))
         assert session.errors == [], session.errors
     finally:
         page.close()
@@ -6908,12 +7078,13 @@ def test_a_server_without_a_live_session_is_never_asked_for_one(session: _Sessio
 
 @pytest.fixture
 def live_feature_viewer(tmp_path: Path) -> Iterator[_LiveViewer]:
-    """A live session beside prepared scenes, one of them with a run that saved feature maps."""
+    """A live session with a detector on car1, beside prepared scenes, one of them with a run
+    that saved feature maps."""
     bundle = _bundle_dir()
     if bundle is None:
         _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
     scenes, maps, predictions = _write_feature_roots(tmp_path)
-    live = live_session(live_config())
+    live = live_session(live_config(detector=True, truth=True))
     app = create_app(
         root=scenes, token=None, maps=maps, predictions=predictions, static=bundle, live=live
     )
@@ -6933,15 +7104,21 @@ def live_feature_viewer(tmp_path: Path) -> Iterator[_LiveViewer]:
 def test_feature_maps_are_not_offered_for_a_live_session(
     browser: Browser, live_feature_viewer: _LiveViewer
 ) -> None:
-    """The block is absent on the live session, also after the maps of another scene were on:
-    the map and the timeline's marks go with that scene, nothing is asked about feature maps
-    while the session's timeline grows, and all of it is there again back on the scene."""
+    """The boxes of the session are drawn as predictions, but they come from a detector's
+    messages and not from a run folder, so there are no maps and the block is absent. So it is
+    after the maps of another scene were on: the map and the timeline's marks go with that
+    scene, nothing is asked about feature maps while the session's timeline grows, and all of
+    it is there again back on the scene."""
     page = browser.new_page(viewport={"width": 1400, "height": 900})
     live_feature_viewer.feed(0, 100, 200)
     page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {feature_maps: true};")
     session = _open_live(page, live_feature_viewer)
     switch = page.get_by_role("switch", name="Show feature maps")
     marks = page.locator(".marker-feature, .marker-feature-stop")
+    status = page.get_by_role("list", name="Status legend")
+
+    def predicted() -> bool:
+        return status.inner_text().replace("\n", " ") == "Prediction, not evaluated 2"
 
     def newest(step: int) -> Callable[[], bool]:
         return lambda: session.slider("aria-valuemax") == step
@@ -6951,6 +7128,7 @@ def test_feature_maps_are_not_offered_for_a_live_session(
 
     try:
         session.wait_for(newest(2), "the first steps")
+        session.wait_for(predicted, "the detector's boxes as predictions")
         assert switch.count() == 0
 
         session.choose_scene(SCENE_FULL)
@@ -6965,6 +7143,7 @@ def test_feature_maps_are_not_offered_for_a_live_session(
         session.wait_for(newest(2), "the live timeline")
         live_feature_viewer.feed(300, 400)
         session.wait_for(newest(4), "the two new steps")
+        session.wait_for(predicted, "the detector's boxes of the newest step")
         page.wait_for_timeout(500)
         assert (switch.count(), marks.count(), _feature_quads(session)) == (0, 0, [])
         assert asked() == []
@@ -7098,6 +7277,187 @@ def test_copy_and_fill_show_what_will_change_and_each_is_one_step_of_undo(
         assert viewer.log()[-1]["op"] == "clear_keyframe"
         session.wait_for(lambda: between.count() == 0, "no pair of keyframes any more")
         assert _scene_files(viewer) == scene_files
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def _show_queue(session: _Session, progress: str) -> Locator:
+    """Open the patch and the review queue from the keyboard; the list of entries."""
+    _wait_listed(session)
+    card = _edit_card(session)
+    card.get_by_role("button", name="Open review-1").press("Enter")
+    show = card.get_by_role("button", name="Show the queue")
+    session.wait_for(lambda: show.count() == 1, "the open patch")
+    assert not any("/queue" in url for url in session.requests), "asked for before it is shown"
+    show.press("Enter")
+    session.wait_for(lambda: progress in card.inner_text(), f"queue with {progress!r}")
+    return card.get_by_label("Entries, highest score first")
+
+
+def test_the_review_queue_leads_from_an_entry_to_its_box_and_keeps_what_was_done(
+    browser: Browser, queue_viewer: _EditViewer
+) -> None:
+    """From the keyboard: the entries in order, one opened, its box copied to the agent that
+    lacks it and the entry resolved, the next one marked as reviewed with a note; after a
+    reload both are still so, and Undo takes the mark back."""
+    viewer = queue_viewer
+    scene_files = _scene_files(viewer)
+    session = _open_edit_page(browser, viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    try:
+        entries = _show_queue(session, "0 of 6 reviewed, 0 entries resolved by this patch.")
+        lines = entries.locator("option").all_inner_texts()
+        first = "1. 100000 µs · score 2 · Pose or size · Vehicle 1, Vehicle 2 · car 7 · open"
+        assert lines[0] == first
+        assert [line.split(" µs")[0] for line in lines] == [
+            *("1. 100000", "2. 100000", "3. 200000", "4. 250000", "5. 300000", "6. 0")
+        ]
+        entries.focus()
+        page.keyboard.press("k")  # before the first comes the last: car 8, which only a has
+        opened = "Opened entry 6 of 6 at 0 µs. Its box of Vehicle 1 is selected below."
+        session.wait_for(lambda: opened in card.inner_text(), "the last entry opened")
+        session.wait_for(lambda: _chosen_box(session).startswith("car 8 · Vehicle 1"), "its box")
+        assert _focused(entries) and "Vehicle 2 has no box for it here." in card.inner_text()
+
+        card.get_by_role("button", name="Copy to the other agents…").press("Enter")
+        plan = _plan(session, "Copy car 8 of Vehicle 1 at 0 µs to the other agents")
+        assert "Adds 1 box of class car" in plan.inner_text()  # only the agent of the entry
+        assert not plan.get_by_role("checkbox", name="Vehicle 3: add a box").is_checked()
+        plan.get_by_role("button", name="Add 1 box").press("Enter")
+        solved = "0 of 5 reviewed, 1 entry resolved by this patch."
+        session.wait_for(lambda: solved in card.inner_text(), "the entry resolved")
+        assert [(entry["op"], entry["agent_id"]) for entry in viewer.log()] == [("add", "b")]
+        assert entries.locator("option:checked").inner_text().endswith("car 8 · resolved")
+
+        entries.focus()
+        page.keyboard.press("j")
+        session.wait_status(f"{SCENE_EDIT} at 100000 µs")
+        session.wait_for(lambda: _chosen_box(session).startswith("car 7 · Vehicle 1"), "car 7")
+        assert _focused(entries)
+        card.get_by_label("Note for the next change (optional)").fill("late pose of b")
+        mark = card.get_by_role("button", name="Mark as reviewed", exact=True)
+        session.wait_for(lambda: mark.get_attribute("aria-disabled") != "true", "mark ready")
+        mark.press("Enter")
+        both = "1 of 5 reviewed, 1 entry resolved by this patch."
+        session.wait_for(lambda: both in card.inner_text(), "the mark")
+        assert "Reviewed (m2). Note: “late pose of b”" in card.inner_text()
+        entry = viewer.log()[1]
+        assert (entry["entry"], entry["kind"]) == ("review", "geometry")
+        assert entry["note"] == "late pose of b"
+        assert _history(session)[1].startswith("Review m2: marked the geometry entry of ")
+        assert card.locator("ol.edit-history").get_attribute("tabindex") == "0"
+        for theme in ("light", "dark"):
+            page.emulate_media(color_scheme=theme)
+            page.wait_for_function(f"document.documentElement.dataset.theme === '{theme}'")
+            serious = _serious_axe(page, "section[aria-label='Edit boxes']")
+            assert serious == [], (theme, serious)
+
+        session.requests.clear()
+        page.reload(wait_until="networkidle")
+        entries = _show_queue(session, both)
+        lines = entries.locator("option").all_inner_texts()
+        assert lines[0].endswith("car 7 · reviewed") and lines[-1].endswith("car 8 · resolved")
+        card.get_by_label("Unreviewed only").press("Space")
+        session.wait_for(lambda: entries.locator("option").count() == 4, "the unreviewed only")
+        # The first entry of the list was not opened or chosen yet, so it cannot be marked; nor
+        # can the one that moves up when the marked one leaves the list.
+        mark = card.get_by_role("button", name="Mark as reviewed", exact=True)
+        assert mark.get_attribute("aria-disabled") == "true"
+        assert "Open an entry, or choose it in the list, before you mark it." in card.inner_text()
+        _press(session, "Next unreviewed")
+        session.wait_for(lambda: mark.get_attribute("aria-disabled") != "true", "mark ready again")
+        mark.press("Enter")
+        session.wait_for(lambda: "2 of 5 reviewed" in card.inner_text(), "the second mark")
+        session.wait_for(lambda: entries.locator("option").count() == 3, "the marked entry left")
+        assert _focused(mark) and mark.get_attribute("aria-disabled") == "true"
+        mark.press("Enter")
+        page.wait_for_timeout(300)
+        assert len(viewer.log()) == 3
+        for left in ("1 of 5 reviewed", "0 of 5 reviewed"):
+            _press(session, "Undo")
+            session.wait_for(lambda text=left: text in card.inner_text(), "a mark undone")
+        assert _scene_files(viewer) == scene_files
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_queue_entry_that_cannot_be_opened_says_why(
+    browser: Browser, queue_viewer: _EditViewer
+) -> None:
+    """A label time without any pose is no sample of the viewer, and the box of an entry that
+    was resolved by deleting it is gone: each is said, and nothing is selected."""
+    viewer = queue_viewer
+    scene = read_scene(viewer.scenes / SCENE_EDIT, points=False)
+    gone = {"agent_id": "a", "time_us": 0, "box": {"track_id": "8"}}
+    delete = {"entry": "edit", "op": "delete", **gone}
+    append_entry(viewer.scenes, scene, "review-1", delete, expected_entries=0)
+    session = _open_edit_page(browser, viewer, editing=True)
+    card = _edit_card(session)
+    try:
+        entries = _show_queue(session, "0 of 5 reviewed, 1 entry resolved by this patch.")
+        entries.select_option(index=4)
+        _press(session, "Open entry")
+        why = "Entry 5 cannot be opened: no agent has a pose at 300000 µs"
+        session.wait_for(lambda: why in card.inner_text(), "the reason")
+        entries.select_option(index=5)
+        _press(session, "Open entry")
+        why = "Its box of Vehicle 1 is gone: an edit of this patch deleted it."
+        session.wait_for(lambda: why in card.inner_text(), "the box that is gone")
+        assert _chosen_box(session) == "Choose a box"
+        assert session.errors == [], session.errors
+    finally:
+        session.page.close()
+
+
+def test_an_entry_that_was_left_changes_nothing_later(
+    browser: Browser, queue_viewer: _EditViewer
+) -> None:
+    """An entry whose sample was left before it was drawn selects nothing on a later visit, and
+    the box of an opened entry, chosen again in the list, starts an ordinary copy."""
+    session = _open_edit_page(browser, queue_viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    held: list[Route] = []
+    holding = True
+
+    def hold(route: Route) -> None:
+        if holding:
+            held.append(route)
+        else:
+            route.continue_()
+
+    try:
+        page.route(lambda url: "/patches/review-1/frame?time_us=100000" in url, hold)
+        entries = _show_queue(session, "0 of 6 reviewed")
+        entries.select_option(index=0)
+        _press(session, "Open entry")
+        session.wait_for(lambda: session.slider("aria-valuenow") == 1, "the entry's sample")
+        slider = page.locator("[role=slider][aria-label=Sample]")
+        slider.press("ArrowRight")
+        session.wait_for(lambda: session.slider("aria-valuenow") == 2, "the next sample")
+        holding = False
+        for route in held:
+            route.continue_()
+        slider.press("ArrowLeft")
+        drawn = "car 9 · Vehicle 1"
+        session.wait_for(
+            lambda: any(text.startswith(drawn) for text in _box_options(session)), "it drawn"
+        )
+        page.wait_for_timeout(300)
+        assert _chosen_box(session) == "Choose a box"
+        assert "Opened entry 1" not in card.inner_text()
+
+        entries.select_option(index=5)
+        _press(session, "Open entry")
+        session.wait_for(lambda: _chosen_box(session).startswith("car 8 · Vehicle 1"), "car 8")
+        card.get_by_label("Box at this sample").select_option(index=0)
+        _choose_box(session, "car 8 · Vehicle 1")
+        _press(session, "Copy to the other agents…")
+        plan = _plan(session, "Copy car 8 of Vehicle 1 at 0 µs to the other agents")
+        assert "Adds 2 boxes of class car" in plan.inner_text()
         assert session.errors == [], session.errors
     finally:
         page.close()
@@ -7339,7 +7699,8 @@ def test_boxes_of_a_run_are_suggested_and_the_accepted_ones_are_one_step_that_na
         session.wait_for(lambda: show.get_attribute("aria-disabled") != "true", "the button ready")
         section = card.get_by_role("region", name="Suggestions from a run")
         assert section.locator("select").first.input_value() == SUGGEST_RUN  # the field Run
-        assert "This run is not evaluated, so the 3D view cannot draw" in section.inner_text()
+        assert "The 3D view draws the boxes of this run" in section.inner_text()
+        assert "(by source and score)" in section.inner_text()
         minimum = card.get_by_label("Minimum score (empty: every score)")
         minimum.fill("high")
         show.focus()
@@ -7433,6 +7794,31 @@ def test_boxes_of_a_run_are_suggested_and_the_accepted_ones_are_one_step_that_na
         session.wait_for(lambda: _history(session)[-1] == "Undo u3 of e1 to e2", "one undo")
         assert apply_patch(scene, load_patch(read_document(viewer.patch))).scene == scene
         assert {**_scene_files(viewer), **_run_files(viewer)} == before
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_box_chosen_in_the_edit_list_takes_the_place_of_a_clicked_prediction(
+    browser: Browser, suggest_viewer: _EditViewer
+) -> None:
+    """A click on a drawn box of the run opens its card; choosing a box in the list of the Edit
+    boxes card then closes it, so the card on screen is always the one of the box in the form."""
+    session = _open_edit_page(browser, suggest_viewer, editing=True)
+    page = session.page
+    try:
+        _choose_run(page, session, f"{SUGGEST_RUN} (not evaluated)")
+        _open_patch_at_box(session, "car 7 · Vehicle 1")
+        page.locator("canvas.viewer-canvas").focus()
+        box = (2.0, 20.0, 0.75)  # row 1 of the run, which no box of the scene stands near
+        _, in_orbit = _on_screen(session, box)
+        page.keyboard.press("2")
+        session.wait_for(lambda: abs(_on_screen(session, box)[1] - in_orbit) > 20, "bird's-eye")
+        _click_world(session, box)
+        clicked = page.locator(".eval-status-unscored")
+        session.wait_for(lambda: clicked.count() == 1, "the card of the prediction")
+        _choose_box(session, "car 7 · Vehicle 1")
+        session.wait_for(lambda: clicked.count() == 0, "the card of the prediction to close")
         assert session.errors == [], session.errors
     finally:
         page.close()
