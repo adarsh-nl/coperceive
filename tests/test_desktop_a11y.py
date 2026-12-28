@@ -13,7 +13,7 @@ import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 from scripts.desktop.e2e_desktop import step_5h_hpc_input_autocap
@@ -1338,6 +1338,217 @@ def test_e2e_step_5h_clears_a_server_field_that_stays_empty_after_a_redraw(
         try:
             step_5h_hpc_input_autocap(cast(Any, step))
             assert checked == ["hpc-user", "hpc-partition", "hpc-host"]
+        finally:
+            ctx.close()
+            browser.close()
+
+
+# "Bring your own model" on New experiment: one registration kept in the page as the desktop
+# shell keeps it, a clone that runs until the test ends it, and its output as progress events.
+OWN_MODEL_INIT_JS = r"""
+(() => {
+  const commit = "0123456789abcdef0123456789abcdef01234567";
+  const key = "github.com/example-lab/example-model/" + commit;
+  const folder = "/data/results/coperceive-models/" + key;
+  const command = "sh -c 'the clone script' sh " + folder;
+  let listed = false;
+  let running = null;
+  let report = null;
+  let end = () => {};
+  const list = () => !listed ? [] : [{
+    key, url: "https://github.com/example-lab/example-model.git", commit, package: "example_pkg",
+    python: null, state: report ? report.state : "not_cloned", report, folder,
+    cloneCommand: command, problem: null, running,
+  }];
+  const heard = new Map();
+  const progress = new Set();
+  const send = (fields) => {
+    const payload = { requestId: window.__ownRequest, kind: "model-code", ...fields };
+    const event = "cluster-command-progress";
+    for (const id of progress) heard.get(id)({ event, id, payload });
+  };
+  window.__ownCommand = command;
+  window.__ownCalls = [];
+  window.__ownLine = (line) => send({ event: "output", line });
+  window.__ownEnd = (state, message) => {
+    running = null;
+    report = { state, folder, atMs: 1700000000000, message };
+    end(list());
+    send({ event: "ended" });
+  };
+  const internals = window.__TAURI_INTERNALS__;
+  const base = internals.invoke;
+  internals.transformCallback = (callback) => {
+    heard.set(heard.size + 1, callback);
+    return heard.size;
+  };
+  internals.invoke = async (cmd, args) => {
+    window.__ownCalls.push({ cmd, args });
+    if (cmd === "plugin:event|listen" && args.event === "cluster-command-progress") {
+      progress.add(args.handler);
+      return args.handler;
+    }
+    if (cmd === "plugin:event|unlisten") return void progress.delete(args.eventId);
+    if (cmd === "get_persistent_state") {
+      return { ...(await base(cmd, args)), experiment_builder: true };
+    }
+    if (cmd === "model_code_list") return list();
+    if (cmd === "model_code_register") {
+      const problems = [];
+      if (args.code.url.includes("@")) {
+        problems.push({ field: "url", message: "The repository address has an '@' in it." });
+      }
+      if (args.code.commit !== commit) {
+        problems.push({ field: "commit", message: "The commit must be the full commit id." });
+      }
+      listed = problems.length === 0;
+      return { codes: list(), problems };
+    }
+    if (cmd === "model_code_clone") {
+      window.__ownRequest = args.requestId;
+      running = { requestId: args.requestId };
+      return new Promise((resolve) => { end = resolve; });
+    }
+    return base(cmd, args);
+  };
+})();
+"""
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_own_model_panel_by_keyboard(
+    desktop_server_url: str, theme: Literal["dark", "light"]
+) -> None:
+    """Bring your own model with the keyboard only: refused fields name their reason, the clone
+    command is confirmed first (focus on Cancel, Escape sends nothing), Stop is still there
+    after the panel was closed and opened again, and the focus is never lost. No serious axe
+    finding with the refused form, the dialog, the running command or its result on screen."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        _require_or_skip(f"Playwright unavailable: {exc}")
+        return
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(viewport={"width": 1280, "height": 840}, color_scheme=theme)
+        ctx.add_init_script(f"window.__AUDIT_THEME__ = {json.dumps(theme)};")
+        ctx.add_init_script(TAURI_INIT_JS)
+        ctx.add_init_script(OWN_MODEL_INIT_JS)
+        page = ctx.new_page()
+
+        def calls(name: str) -> list[dict[str, Any]]:
+            found = page.evaluate("() => window.__ownCalls")
+            return [call for call in cast(list[dict[str, Any]], found) if call["cmd"] == name]
+
+        def only_call(name: str) -> dict[str, Any]:
+            """The button changes first: the app loads its messaging module before it sends."""
+            page.wait_for_function(
+                "(name) => window.__ownCalls.some((call) => call.cmd === name)",
+                arg=name,
+                timeout=5000,
+            )
+            (call,) = calls(name)
+            return call
+
+        def active() -> str:
+            script = "() => document.activeElement?.textContent?.trim() ?? ''"
+            return cast(str, page.evaluate(script))
+
+        def accessible(state: str) -> None:
+            violations = _axe_serious_violations(page)
+            assert violations == [], f"axe serious/critical ({theme}, {state}): {violations}"
+
+        try:
+            page.goto(f"{desktop_server_url}/#/connect", wait_until="networkidle")
+            page.evaluate(f"document.documentElement.dataset.theme = {json.dumps(theme)};")
+            page.get_by_role("button", name="New experiment").first.click()
+            panel = page.get_by_role("region", name="Bring your own model")
+            opener = panel.get_by_role("button", name="Bring your own model…")
+            opener.wait_for(timeout=10000)
+            assert calls("model_code_list") == []
+            opener.focus()
+            page.keyboard.press("Enter")
+
+            # A refused form: each reason belongs to its field, and nothing is listed.
+            address = panel.get_by_role("textbox", name="Repository address")
+            address.wait_for(timeout=5000)
+            address.focus()
+            page.keyboard.type("https://user@github.com/example-lab/example-model")
+            page.keyboard.press("Tab")
+            page.keyboard.type("main")
+            page.keyboard.press("Enter")
+            panel.get_by_role("alert").first.wait_for(timeout=5000)
+            for label, reason in (
+                ("Repository address", "The repository address has an '@' in it."),
+                ("Full commit (40 characters)", "The commit must be the full commit id."),
+            ):
+                field = panel.get_by_role("textbox", name=label)
+                assert field.get_attribute("aria-invalid") == "true"
+                described = field.get_attribute("aria-describedby")
+                assert page.locator(f'[id="{described}"]').inner_text() == reason
+            accessible("refused form")
+            commit = "0123456789abcdef0123456789abcdef01234567"
+            for label, value in (
+                ("Repository address", "https://github.com/example-lab/example-model"),
+                ("Full commit (40 characters)", commit),
+            ):
+                panel.get_by_role("textbox", name=label).focus()
+                page.keyboard.press("ControlOrMeta+a")
+                page.keyboard.type(value)
+            page.keyboard.press("Enter")
+
+            # Escape on the confirmation sends nothing and gives the focus back.
+            row = panel.get_by_role("group", name="example-lab/example-model at 0123456789ab")
+            row.wait_for(timeout=5000)
+            assert "Not cloned" in row.inner_text()
+            row.get_by_role("button", name="Clone…").focus()
+            page.keyboard.press("Enter")
+            dialog = page.get_by_role("alertdialog")
+            dialog.wait_for(timeout=5000)
+            assert active() == "Cancel"
+            assert page.evaluate("() => window.__ownCommand") in dialog.inner_text()
+            accessible("clone dialog")
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="detached", timeout=5000)
+            assert calls("model_code_clone") == []
+            assert active() == "Clone…"
+
+            # Confirmed: the text on screen is sent, and Stop outlives this panel.
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            page.keyboard.press("Tab")
+            assert active() == "Clone"
+            page.keyboard.press("Enter")
+            stop = panel.get_by_role("button", name="Stop waiting")
+            stop.wait_for(timeout=5000)
+            sent = only_call("model_code_clone")
+            assert sent["args"]["command"] == page.evaluate("() => window.__ownCommand")
+            assert active() == "Stop waiting"
+            opener.focus()
+            page.keyboard.press("Enter")
+            stop.wait_for(state="detached", timeout=5000)
+            page.keyboard.press("Enter")
+            stop.wait_for(timeout=5000)
+            page.evaluate("() => window.__ownLine('checking the clone')")
+            output = panel.get_by_role("log", name="Command output")
+            output.wait_for(timeout=5000)
+            assert output.inner_text() == "checking the clone"
+            accessible("running command")
+            stop.focus()
+            page.keyboard.press("Enter")
+            panel.get_by_role("button", name="Stopping…").wait_for(timeout=5000)
+            cancelled = only_call("cancel_cluster_command")
+            assert cancelled["args"]["requestId"] == sent["args"]["requestId"]
+            page.evaluate("() => window.__ownEnd('unknown', 'Stopped. The state is not known.')")
+            row.get_by_text("Stopped. The state is not known.").wait_for(timeout=5000)
+            assert "Unknown" in row.inner_text()
+            page.wait_for_function(
+                "() => document.activeElement?.textContent?.trim() === 'Bring your own model…'",
+                timeout=5000,
+            )
+            accessible("result")
+            assert len(calls("model_code_clone")) == len(calls("cancel_cluster_command")) == 1
         finally:
             ctx.close()
             browser.close()

@@ -687,6 +687,44 @@ def test_an_overridden_run_never_reuses_a_cache_without_its_overrides(
     assert run(f"config_overrides={text}")["cache_hits"] == 1
 
 
+def test_a_finished_run_id_goes_on_with_the_same_overrides_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Asked for again, here or as a job: the same overrides are the same request, so a finished
+    scene is skipped. None, another value or ``1`` for ``1.0`` is another one: it is refused with
+    both texts, and no file changes."""
+    site = _site(tmp_path)
+    argv = ["model", "run", "--manifest", str(_fake_manifest(tmp_path)), "--run-id", "r"]
+    argv += ["--scenes", str(site["scenes"]), "--out", str(site["out"]), "--model", "default"]
+    slurm = ["--slurm", "--slurm-partition", "test-partition", "--slurm-scratch-template", SCRATCH]
+    slurm += ["--slurm-logs", str(site["logs"]), "--slurm-results", str(tmp_path / "results")]
+    text = _text((THRESHOLD, 1.0))
+    same = ["--option", f"config_overrides={text}"]
+    main([*argv, *same])
+    main([*argv, *same])
+    meta = json.loads((site["out"] / "r" / "run.json").read_text(encoding="utf-8"))
+    assert meta["provenance"]["completed_scenes"] == ["coop"]
+    assert meta["provenance"]["frames_run"] == 0, "the finished scene is skipped"
+
+    def files() -> dict[Path, bytes]:
+        return {path: path.read_bytes() for path in site["out"].rglob("*") if path.is_file()}
+
+    before = files()
+    for other in ("", _text((THRESHOLD, 0.5)), _text((THRESHOLD, 1))):
+        option = ("--option", f"config_overrides={other}") if other else ()
+        for job in ((), tuple(slurm)):
+            capsys.readouterr()
+            with pytest.raises(SystemExit) as stopped:
+                main([*argv, *option, *job])
+            assert stopped.value.code == 1
+            error = capsys.readouterr().err
+            assert f"was written with --option config_overrides={text}, and this run" in error
+            assert f"is asked with --option config_overrides={other}. " in error
+            assert files() == before
+    main([*argv, *same, *slurm])
+    assert (site["out"] / ".slurm" / "r.sbatch").is_file()
+
+
 @pytest.fixture
 def fixed_runtime_markers(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin the account, host and home the exporter's scrubber and leak scan read."""

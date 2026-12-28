@@ -14,6 +14,7 @@ import dataclasses
 import getpass
 import json
 import os
+import re
 import signal
 import socket
 import stat
@@ -167,6 +168,12 @@ def test_refused_cases_give_the_shared_message(case: dict[str, Any]) -> None:
     with pytest.raises(CodeError) as caught:
         _plan(case)
     assert str(caught.value) == VECTORS["messages"][case["message"]]
+
+
+def test_the_limit_and_the_exit_codes_are_the_shared_ones() -> None:
+    assert VECTORS["limits"] == {"clone": commands.CLONE_LIMIT}
+    codes = {int(code) for code in re.findall(r"exit (\d+)", CLONE_SCRIPT)}
+    assert VECTORS["exit_codes"] == {"clone": sorted(codes)}
 
 
 def test_the_refused_cases_cover_the_shell_matrix_and_every_message() -> None:
@@ -542,6 +549,21 @@ def test_the_cli_passes_on_a_refused_clone(
         main(_cli(tmp_path / "results", "--run"))
     assert caught.value.code == 6
     assert "stopped with exit code 6" in capfd.readouterr().err
+
+
+def test_the_cli_says_the_shared_sentence_for_an_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    def stopped(command: str, limit: int, what: str = "clone") -> int:
+        assert (what, limit) == ("clone", VECTORS["limits"]["clone"])
+        return 8
+
+    monkeypatch.setattr(commands, "_run_clone", stopped)
+    with pytest.raises(SystemExit) as caught:
+        main(_cli(tmp_path, "--run"))
+    assert caught.value.code == 8
+    start, end = VECTORS["stopped"]["clone"]
+    assert f"{start}8; the line above says why.{end}\n" == capfd.readouterr().err
 
 
 def test_the_cli_stops_the_whole_command_when_it_takes_too_long(

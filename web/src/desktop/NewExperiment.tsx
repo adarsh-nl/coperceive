@@ -17,6 +17,7 @@ import ConfigOverrides from "./ConfigOverrides";
 import IdentifierInput from "./IdentifierInput";
 import JobWatch from "./JobWatch";
 import { Step } from "./NewEvaluation";
+import { OwnModels } from "./OwnModels";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { InspectorSection, PageLayout, usePageHeader } from "./components/Page";
 import { datasetStatus } from "./clusterDatasets";
@@ -587,6 +588,8 @@ export default function NewExperiment() {
                   </span>
                 ) : null}
               </Step>
+
+              {profile ? <OwnModels key={profile.id} server={{ id: profile.id, name: profile.profile.name }} /> : null}
 
               <Step
                 index={5}

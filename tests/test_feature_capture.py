@@ -422,14 +422,15 @@ def test_the_budget_and_the_listing_cover_scenes_of_earlier_invocations(tmp_path
     # A second invocation that selects only the other scene, and fails in it: scene a stays
     # listed as it was.
     failing = {"misbehave": "fail"}
-    failed = _run(roots, capture_features=True, scene_ids=("b",), options=failing)
+    failed = _run(roots, capture_features=True, scene_ids=("b",), options=failing, force=True)
     assert failed.failed == ("b",)
     block = _block(out)
     assert block["scenes"] == alone["scenes"] and block["bytes"] == alone["bytes"]
     assert block["status"] == "complete" and not (out / "r1" / "b").exists()
 
     # A third one that completes it: the budget left is the run's, not a fresh one.
-    report = _run(roots, capture_features=True, capture_max_bytes=budget, scene_ids=("b",))
+    again: dict[str, Any] = {"capture_max_bytes": budget, "scene_ids": ("b",), "force": True}
+    report = _run(roots, capture_features=True, **again)
     assert report.completed == ("b",)
     block = _block(out)
     assert block["scenes"]["a"] == alone["scenes"]["a"]
@@ -600,6 +601,7 @@ PROVENANCE_KEYS = [
     "dependencies",
     "slurm_job_id",
     "agents",
+    "source",
 ]
 
 
