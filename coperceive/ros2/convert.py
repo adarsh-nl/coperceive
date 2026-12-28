@@ -87,10 +87,6 @@ _NO_STEP = "no time step within time.frames.tolerance_ms"
 _NO_POSE = "time steps without a pose (outside the recorded poses, or in too wide a gap)"
 _AT_STEPS = "poses written at the time steps (recorded, or interpolated between two recorded)"
 _NO_BOX_POSE = "no pose of the agent at the time of its boxes"
-_BOXES_NOT_RECORDED = (
-    "boxes are not recorded: a live recording holds poses, point clouds and images only. "
-    "coperceive ros2 convert writes the boxes from a ROS 2 recording of this topic"
-)
 _ZERO_STAMP = "header stamps that are zero (time.stamp: header_or_receive uses the receive time)"
 _BAG_CLOCK = "rosbag2 receive time"
 _STAMP_NOTES = {
@@ -114,10 +110,21 @@ _Poses = dict[str, list[tuple[int, SE3]]]  # by topic: (time_us, world <- body)
 _Sweeps = dict[str, list[tuple[int, tuple[bytes, int]]]]  # by topic: (time_us, (bytes, points))
 _Pictures = dict[str, list[tuple[int, tuple[bytes, int, int]]]]  # (time_us, (png, width, height))
 _Boxes = dict[str, list[tuple[int, tuple[detections.Box, ...]]]]  # by topic: (time_us, boxes)
+_PlacedBoxes = dict[str, dict[int, tuple[detections.Box, ...]]]  # by topic, then by time written
 
 
 class ConvertError(ValueError):
     """The conversion was refused. The message says what the user can do."""
+
+
+@dataclass(frozen=True)
+class SceneParts:
+    """What converted messages become: a scene, and what is written beside it."""
+
+    scene: Scene
+    files: dict[str, bytes]  # the image files, by their paths in the scene's folder
+    predicted: list[PredictionBox] | None  # the predictions run's rows; None: no such message
+    placed: _PlacedBoxes  # which message's boxes stand at each time, as they came in
 
 
 class Unconvertible(ValueError):
@@ -246,7 +253,8 @@ def convert(
     _choose_layouts(config, bag, report)
     poses, sweeps, pictures, boxes = _collect(bag, config, report, since, until)
     scene, files = _build(config, final.name, poses, sweeps, pictures, report, boxes)
-    scene, predicted = _with_boxes(config, scene, sweeps, boxes, report, run)
+    name = None if run is None else run.meta.run_id
+    scene, predicted, _ = _with_boxes(config, scene, sweeps, boxes, report, name)
     with detections.written_run(None if predicted is None else run, predicted or ()):
         write_scene_folder(scene, files, final)
     return report
@@ -689,11 +697,10 @@ def _build(
     sweeps: _Sweeps,
     pictures: _Pictures,
     report: Report,
-    boxes: _Boxes | None = None,
+    boxes: _Boxes,
 ) -> tuple[Scene, dict[str, bytes]]:
     """The scene, and the image files to write beside it by their scene-relative paths. Of
-    ``boxes`` only the times are used, for a fixed pose: :func:`_with_boxes` writes them.
-    None: the scene gets no boxes, whatever the configuration names."""
+    ``boxes`` only the times are used, for a fixed pose: :func:`_with_boxes` writes them."""
     frames = config.frames
     steps: list[int] | None = None
     if frames is not None:
@@ -727,8 +734,7 @@ def _build(
             seen.extend(refs)
         if isinstance(agent.pose, SE3):
             own = {cloud.time_us for cloud in mine} | {image.time_us for image in seen}
-            if boxes is not None:
-                own.update(when for entry in agent.detections for when, _ in boxes[entry.topic])
+            own.update(when for entry in agent.detections for when, _ in boxes[entry.topic])
             wanted = steps if steps is not None else sorted(own)
             samples = [(time_us, agent.pose) for time_us in wanted]
         else:
@@ -765,7 +771,7 @@ def _build(
         )
     note = _STAMP_NOTES[config.stamp]
     if frames is not None:
-        boxed = boxes is not None and any(agent.detections for agent in config.agents)
+        boxed = any(agent.detections for agent in config.agents)
         note += (
             f"; sweeps{', images and boxes' if boxed else ' and images'} moved to the nearest "
             f"stamp of {frames.topic} within "
@@ -791,15 +797,16 @@ def scene_from_messages(
     scene_id: str,
     messages: Iterable[tuple[str, Converted]],
     report: Report,
-) -> tuple[Scene, dict[str, bytes]]:
-    """The scene :func:`convert` would build from these converted messages of a live session,
-    each with its topic, in the order they came. ``report`` has a row for every configured
-    topic. Two things differ: a live receive time is this computer's, which the clock's note
-    says, and detected boxes are not written, which the row of every detections topic says.
-    Without time.frames a fixed pose is then not written at the times of the boxes either."""
+    run_id: str | None = None,
+) -> SceneParts:
+    """The scene and the predictions :func:`convert` would write for these converted messages
+    of a live session, each with its topic, in the order they came. ``report`` has a row for
+    every configured topic, and ``run_id`` names the predictions run in it. One thing differs:
+    a live receive time is this computer's, which the clock's note says."""
     poses: _Poses = {name: [] for name in report.topics}
     sweeps: _Sweeps = {name: [] for name in report.topics}
     pictures: _Pictures = {name: [] for name in report.topics}
+    boxes: _Boxes = {name: [] for name in report.topics}
     for name, item in messages:
         if item.pose is not None:
             poses[name].append((item.time_us, item.pose))
@@ -807,12 +814,13 @@ def scene_from_messages(
             sweeps[name].append((item.time_us, item.sweep))
         elif item.picture is not None:
             pictures[name].append((item.time_us, item.picture))
-    for row in report.topics.values():
-        if row.role == "detections":
-            row.facts.append(_BOXES_NOT_RECORDED)
-    scene, files = _build(config, scene_id, poses, sweeps, pictures, report)
+        elif item.boxes is not None:
+            boxes[name].append((item.time_us, item.boxes))
+    scene, files = _build(config, scene_id, poses, sweeps, pictures, report, boxes)
     note = scene.clock.scale_note.replace(_BAG_CLOCK, "live receive time of this computer")
-    return replace(scene, clock=Clock(scene.clock.unit, note)), files
+    scene = replace(scene, clock=Clock(scene.clock.unit, note))
+    scene, predicted, placed = _with_boxes(config, scene, sweeps, boxes, report, run_id)
+    return SceneParts(scene, files, predicted, placed)
 
 
 def _with_boxes(
@@ -821,18 +829,19 @@ def _with_boxes(
     sweeps: _Sweeps,
     boxes: _Boxes,
     report: Report,
-    run: detections.PlannedRun | None,
-) -> tuple[Scene, list[PredictionBox] | None]:
+    run_id: str | None,
+) -> tuple[Scene, list[PredictionBox] | None, _PlacedBoxes]:
     """The scene with the ground truth boxes as annotations, and a detector's boxes as rows of
-    the predictions run: None when no message of a detector was converted, because an empty
-    run would say that it looked and found nothing. Messages find their time as sweeps do; one
-    at a time where its agent has no pose is counted: its boxes have no place there."""
+    the predictions run ``run_id``: None when no message of a detector was converted, because an
+    empty run would say that it looked and found nothing. Messages find their time as sweeps do;
+    one at a time where its agent has no pose is counted: its boxes have no place there."""
     steps: list[int] | None = None
     if config.frames is not None:
         steps = sorted({time_us for time_us, _ in sweeps[config.frames.topic]})
     tolerance_us = 0 if config.frames is None else config.frames.tolerance_us
     annotations: list[Annotation] = []
     predicted: list[PredictionBox] = []
+    placed: _PlacedBoxes = {}
     looked = False  # a detector's message was converted
     agents: list[Agent] = []
     for agent, written in zip(config.agents, scene.agents, strict=True):
@@ -848,6 +857,7 @@ def _with_boxes(
                     report.unposed_boxes += 1
                     continue
                 number += len(found)
+                placed.setdefault(entry.topic, {})[time_us] = found
                 for box in found:
                     if entry.ground_truth:
                         annotations.append(
@@ -861,7 +871,7 @@ def _with_boxes(
                         )
             if row.converted == 0:
                 row.facts.append("no message was converted, so nothing is written for this topic")
-            elif run is None or entry.ground_truth:
+            elif entry.ground_truth:
                 row.facts.append(
                     f"boxes {number}: written as ground truth, into the scene's annotations, "
                     "because the configuration says ground_truth: true"
@@ -870,7 +880,7 @@ def _with_boxes(
                 report.ground_truth += number
             else:
                 looked = True
-                where = f"predictions run {run.meta.run_id}, source {entry.source}"
+                where = f"predictions run {run_id}, source {entry.source}"
                 row.facts.append(
                     f"boxes {number}: written as a detector's output, not as ground truth, into "
                     f"the {where}"
@@ -890,6 +900,7 @@ def _with_boxes(
     return (
         replace(scene, agents=tuple(agents), annotations=tuple(annotations), objects=objects),
         predicted if looked else None,
+        placed,
     )
 
 

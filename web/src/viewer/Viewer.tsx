@@ -47,7 +47,7 @@ import { MEASURE_IDLE, useMeasure, type MeasureHandlers } from "./useMeasure";
 import PayloadPanel from "./PayloadPanel";
 import FailuresPanel from "./FailuresPanel";
 import LivePanel from "./LivePanel";
-import { growTimes, isLiveScene, LIVE_SCENE_ID, LIVE_SCENE_LABEL, summaryPath } from "./live";
+import { growTimes, isLiveScene, LIVE_SCENE_ID, LIVE_SCENE_LABEL, livePredictions, summaryPath } from "./live";
 import { useLiveSession } from "./useLiveSession";
 import PoseInspector from "./PoseInspector";
 import { Inspector, Radar, SceneCard } from "./SidePanel";
@@ -110,10 +110,11 @@ import {
   disposePredictionGroup,
   STATUS_CHIPS,
   STATUS_WORDS,
+  scoreRange,
   type LayerResult,
   type StatusChip,
 } from "./predictionLayer";
-import PredictionsBlock, { LineSample } from "./predictions";
+import PredictionsBlock, { LineSample, UnscoredControls } from "./predictions";
 import DisagreementPanel from "./DisagreementPanel";
 import ContributionPanel from "./ContributionPanel";
 import { useContribution } from "./useContribution";
@@ -207,12 +208,14 @@ import {
 import { sceneCapabilities, sceneViews, viewpointFor } from "./capabilities";
 import {
   cameraKey,
+  hasFrustum,
   isPose,
   isSummary,
   type FrameBox,
   type FrameDocument,
   type Pose,
   type SceneSummary,
+  type StripCamera,
   agentLabels,
 } from "./types";
 import {
@@ -288,7 +291,8 @@ const PREDICTION_FRAME_LIMIT = 256;
 
 type PredictionCache = {
   clear: () => void;
-  load: (sceneId: string, runId: string, compareId: string, timeUs: number, token: string) => Promise<PredictionFrame>;
+  /** `scored`: the run is evaluated for the scene. Its rows before that are other ones. */
+  load: (sceneId: string, runId: string, compareId: string, timeUs: number, token: string, scored: boolean) => Promise<PredictionFrame>;
 };
 
 /** `/predictions/{run}/frame` bodies, the same small LRU and in-flight sharing as the frame cache. */
@@ -299,8 +303,8 @@ function createPredictionCache(): PredictionCache {
     clear() {
       frames.clear();
     },
-    load(sceneId, runId, compareId, timeUs, token) {
-      const key = `${sceneId}|${runId}|${compareId}|${timeUs}`;
+    load(sceneId, runId, compareId, timeUs, token, scored) {
+      const key = `${sceneId}|${runId}|${compareId}|${timeUs}|${scored}`;
       const cached = frames.get(key);
       if (cached) {
         frames.delete(key);
@@ -2013,6 +2017,11 @@ export default function Viewer({
     note: string;
   } | null>(null);
   const [evalPick, setEvalPick] = useState<EvalPick | null>(null);
+  // A box chosen in the Edit boxes card takes the place of a clicked prediction, as a click does.
+  const choosePick = useCallback((value: PickRecord | null) => {
+    setEvalPick(null);
+    setPick(value);
+  }, []);
   // Agent disagreement (GET /api/scenes/{id}/disagreement): off until the user turns it on, and
   // only ever shown for the scene and sample on screen; an answer for another one is ignored.
   const [disagreeOn, setDisagreeOn] = useState(false);
@@ -4047,8 +4056,10 @@ export default function Viewer({
       : null;
   const activeCompare = compareRun?.run_id ?? "";
   const predKey = `${sceneKey}|${runId}|${activeCompare}`;
-  const livePred =
-    predFrame && predFrame.sceneId === sceneKey && predFrame.runId === runId && predFrame.compareId === activeCompare
+  const liveBoxes = useMemo(() => (liveShown ? livePredictions(cameraFrame) : null), [liveShown, cameraFrame]);
+  const livePred = liveShown
+    ? liveBoxes
+    : predFrame && predFrame.sceneId === sceneKey && predFrame.runId === runId && predFrame.compareId === activeCompare
       ? predFrame.frame
       : null;
   const liveSeries =
@@ -4057,9 +4068,17 @@ export default function Viewer({
       : null;
   const livePredNote = predNote && predNote.key === predKey ? predNote.text : "";
   const scoreDefault = livePred?.score_threshold ?? run?.config?.score_threshold ?? null;
-  const minScore = appearance.predictionScore ?? scoreDefault ?? 0.3;
+  // Boxes that are not evaluated have no threshold of a run: all are drawn, whatever the
+  // detector's scores mean, until a score is set.
+  const unscored = liveShown || run?.evaluated === false;
+  const minScore = appearance.predictionScore ?? scoreDefault ?? (unscored ? Number.NEGATIVE_INFINITY : 0.3);
+  const scores = useMemo(
+    () => scoreRange([...(livePred?.rows ?? []), ...(livePred?.compare?.rows ?? [])], minScore),
+    [livePred, minScore],
+  );
+  const liveSources = liveSteps?.detections.flatMap((row) => row.source ?? []).join("\n") ?? "";
   const sources = useMemo(() => {
-    const names = new Set<string>();
+    const names = new Set<string>(liveShown ? liveSources.split("\n").filter(Boolean) : []);
     if (run) {
       for (const name of Object.keys(run.run.sources)) {
         names.add(name);
@@ -4069,7 +4088,7 @@ export default function Viewer({
       }
     }
     return [...names];
-  }, [run]);
+  }, [run, liveShown, liveSources]);
   const activeOutput = run
     ? (run.outputs.find((output) => outputKey(output.agent_id, output.source) === outputChoice) ?? defaultOutput(run, agentTypes))
     : null;
@@ -4212,7 +4231,7 @@ export default function Viewer({
   }, [summary, run, activeCompare, effectiveToken]);
 
   useEffect(() => {
-    if (!summary || !run || !run.evaluated) {
+    if (!summary || !run) {
       return;
     }
     const time = summary.times_us[frameIndex];
@@ -4225,8 +4244,9 @@ export default function Viewer({
     const key = `${sceneId}|${id}|${other}`;
     const gen = ++predGen.current;
     const cache = predCacheRef.current;
+    const scored = run.evaluated;
     void cache
-      .load(sceneId, id, other, time, effectiveToken)
+      .load(sceneId, id, other, time, effectiveToken, scored)
       .then((frame) => {
         if (predGen.current !== gen) {
           return;
@@ -4237,7 +4257,7 @@ export default function Viewer({
           frameIndex + 1,
           frameIndex + 1 + PREDICTION_PREFETCH_FRAMES,
         )) {
-          void cache.load(sceneId, id, other, ahead, effectiveToken).catch(() => undefined);
+          void cache.load(sceneId, id, other, ahead, effectiveToken, scored).catch(() => undefined);
         }
       })
       .catch((error: unknown) => {
@@ -4274,7 +4294,7 @@ export default function Viewer({
     const a = buildPredictionObjects(visible(livePred.rows, "A"), {
       showSources,
       showStatuses,
-      cooperative,
+      cooperative: unscored ? new Set() : cooperative, // those views need an evaluation
       minScore,
       runTag: "A",
       runId: livePred.run_id,
@@ -4290,7 +4310,7 @@ export default function Viewer({
         })
       : null;
     return { a, b, timeUs: livePred.time_us };
-  }, [livePred, sources, hiddenSources, hiddenStatuses, cooperative, minScore, hidden, differenceAt, differenceShown]);
+  }, [livePred, sources, hiddenSources, hiddenStatuses, cooperative, unscored, minScore, hidden, differenceAt, differenceShown]);
   // The split view: the active output's rows of each run, by the layer's own filters.
   const split = useMemo(() => {
     if (!splitOn || !livePred?.compare || !activeOutput) return null;
@@ -5124,8 +5144,12 @@ export default function Viewer({
     const sample = frameIndex > 0 ? row?.[frameIndex] : row?.[1];
     return typeof sample === "number" ? sample : null;
   }
+  // The strip and the split view also show the images of cameras without a frustum.
+  const stripCameras: StripCamera[] = cameraFrame
+    ? [...cameraFrame.frustums, ...(cameraFrame.uncalibrated_cameras ?? [])]
+    : [];
   const splitCamera =
-    cameraFrame?.frustums.find((item) => cameraKey(item.agent_id, item.sensor_id) === appearance.splitCamera) ?? null;
+    stripCameras.find((item) => cameraKey(item.agent_id, item.sensor_id) === appearance.splitCamera) ?? null;
   const splitPose = splitCamera ? cameraFrame?.agents.find((agent) => agent.agent_id === splitCamera.agent_id)?.pose : null;
   const splitHud = splitCamera
     ? {
@@ -5135,8 +5159,10 @@ export default function Viewer({
       }
     : null;
   function toggleSplit(key: string) {
-    cameraKeyRef.current = key;
-    setCameraId(key);
+    if (cameraKeysRef.current.includes(key)) {
+      cameraKeyRef.current = key; // without a frustum there is no camera view to look from
+      setCameraId(key);
+    }
     setAppearance((current) => ({ ...current, splitCamera: current.splitCamera === key ? null : key }));
   }
   function onDividerDown(event: ReactPointerEvent<HTMLDivElement>) {
@@ -5802,7 +5828,24 @@ export default function Viewer({
               </button>
             </div>
           </details>
-          {liveShown ? null : (
+          {liveShown ? (
+            sources.length > 0 ? (
+              <details open>
+                <summary>Predictions</summary>
+                <div className="stack">
+                  <UnscoredControls
+                    sources={sources}
+                    hiddenSources={hiddenSources}
+                    onToggleSource={(source) => setHiddenSources((current) => toggleIn(current, source))}
+                    count={layer?.a.unscored ?? null}
+                    score={appearance.predictionScore}
+                    scores={scores}
+                    onScore={(value) => setAppearance((current) => ({ ...current, predictionScore: value }))}
+                  />
+                </div>
+              </details>
+            ) : null
+          ) : (
           <PredictionsBlock
             runs={summary ? runs : []}
             note={runs && runs.length === 0 ? runNote : livePredNote || liveSeries?.note || ""}
@@ -5832,9 +5875,12 @@ export default function Viewer({
             cooperative={cooperative}
             onToggleCooperative={(view) => setCooperative((current) => toggleIn(current, view))}
             counts={layer ? layer.a.counts : null}
+            unscoredCount={layer ? layer.a.unscored : null}
             cooperativeCounts={evalSummary ? evalSummary.a.cooperative : null}
             score={minScore}
+            chosenScore={appearance.predictionScore}
             scoreDefault={scoreDefault}
+            scores={scores}
             onScore={(value) => setAppearance((current) => ({ ...current, predictionScore: value }))}
             token={effectiveToken}
           />
@@ -6121,6 +6167,11 @@ export default function Viewer({
                     </span>
                   ))
                 : null}
+              {unscored && sources.length > 0 ? (
+                <span>
+                  <LineSample chip="unscored" /> {STATUS_WORDS.unscored}
+                </span>
+              ) : null}
             </div>
           </div>
           {splitCamera && cameraFrame && summary ? (
@@ -6177,7 +6228,7 @@ export default function Viewer({
               sceneId={summary.scene_id}
               timeUs={cameraFrame.time_us}
               nextTimeUs={summary.times_us[frameIndex + 1] ?? null}
-              frustums={cameraFrame.frustums}
+              frustums={stripCameras}
               inks={agentInks}
               names={agentNames}
               open={appearance.stripOpen}
@@ -6197,7 +6248,9 @@ export default function Viewer({
               mode={stripMode}
               onMode={setStripMode}
               selectedKey={appearance.splitCamera ?? (viewpoint === "camera" ? cameraId || null : null)}
-              boxCount={(camera) => boxesInView(camera, cameraFrame.boxes.filter((box) => boxShown(box, hidden, appearance)))}
+              boxCount={(camera) =>
+                hasFrustum(camera) ? boxesInView(camera, cameraFrame.boxes.filter((box) => boxShown(box, hidden, appearance))) : null
+              }
             />
           ) : null}
           {sceneNotice ? (
@@ -6324,7 +6377,7 @@ export default function Viewer({
                     setFrameIndex(last);
                   }}
                   onSaved={() => setSceneListRev((rev) => rev + 1)}
-                  onOpen={(id) => goToViewLocation({ scene: id })}
+                  onOpen={(id, run) => goToViewLocation({ scene: id, predictions: run ?? undefined })}
                 />
               ) : null}
               <SceneCard summary={summary} frame={cameraFrame} evalSummary={evalSummary} />
@@ -6353,7 +6406,7 @@ export default function Viewer({
                   shownRun={runId}
                   pick={pick}
                   token={effectiveToken}
-                  onPick={setPick}
+                  onPick={choosePick}
                   onSource={changeFrameSource}
                   onPause={() => {
                     releaseStall();

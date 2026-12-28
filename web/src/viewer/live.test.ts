@@ -6,13 +6,16 @@ import {
   LIVE_SCENE_ID,
   countNotes,
   defaultRecordingName,
+  detectionNotes,
   growTimes,
   isLiveSteps,
+  livePredictions,
   scenePath,
   stepNotes,
   stepsSkipped,
   summaryPath,
   type LiveCounts,
+  type LiveDetections,
 } from "./live.ts";
 import type { FrameDocument } from "./types.ts";
 
@@ -102,6 +105,65 @@ test("counts are said only when there is something to say", () => {
   assert.match(undrawn ?? "", /^2 sweeps are on no step: no step is within tolerance_ms/);
 });
 
+const DETECTOR: LiveDetections = {
+  topic: "/car1/boxes",
+  agent_id: "car1",
+  source: "single",
+  messages: 3,
+  boxes: 6,
+  drawn: 6,
+  undrawn: 0,
+  late: 0,
+  unplaced: 0,
+};
+
+test("each detections topic says what came, what is drawn and what helps with the rest", () => {
+  const about = { detector_wait_s: 1, time_frames_topic: "/car1/points" };
+  const notes = (row: Partial<LiveDetections>, over = about) =>
+    detectionNotes({ ...DETECTOR, ...row }, (id) => id.toUpperCase(), over as typeof about);
+  assert.deepEqual(notes({}), ["CAR1, detector single (/car1/boxes): 3 messages with 6 boxes. 6 boxes on the timeline."]);
+  assert.deepEqual(notes({ messages: 0, boxes: 0, drawn: 0, source: null }), ["CAR1, ground truth (/car1/boxes): no message yet."]);
+  const all = notes({ boxes: 1015, drawn: 1000, undrawn: 2, late: 4, unplaced: 8 });
+  assert.equal(
+    all[0],
+    "CAR1, detector single (/car1/boxes): 3 messages with 1,015 boxes. " +
+      "1,000 boxes on the timeline, 1 waits for a step, 4 too late, 2 on no step, 8 lost from the live buffer.",
+  );
+  assert.match(all[1] ?? "", /waits at most 1 s for a detector\. .* A recording keeps them\.$/);
+  assert.match(all[2] ?? "", /no step is within tolerance_ms/);
+  assert.match(all[3] ?? "", /another topic held the step back\.$/);
+  const unframed = notes({ drawn: 0, undrawn: 6 }, { ...about, time_frames_topic: null as unknown as string });
+  assert.match(unframed[1] ?? "", /Set time\.frames in the topic configuration, then start the session again\.$/);
+});
+
+test("the boxes of a live step are the frame of a run that is not evaluated", () => {
+  const row = {
+    ...{ kind: "prediction", agent_id: "car1", source: "single", time_us: 10, category: "car", row: 0, score: 0.75 },
+    ...{ track_id: null, visibility: null, status: "unscored", pair_id: null, iou_bev: null, centre_error_m: null, yaw_error_deg: null },
+    ...{ cx: 1, cy: 2, cz: 3, length: 4, width: 2, height: 1.5, qw: 1, qx: 0, qy: 0, qz: 0 },
+    ...{ status_single: null, status_fused: null, other_kind: null, seen_by_other_gt: null, other_agent_tp: null },
+    ...{ center: [1, 2, 3], size_lwh: [4, 2, 1.5], pose: POSE, lines: [0, 0, 0, 1, 0, 0] },
+  };
+  const frame = { ...step(10), predictions: [row, { ...row, status: "?" }] };
+  const shown = livePredictions(frame);
+  assert.deepEqual(shown?.rows, [row]);
+  assert.deepEqual([shown?.time_us, shown?.display_threshold, shown?.compare], [10, null, null]);
+  assert.deepEqual(livePredictions(step(10))?.rows, []);
+  assert.equal(livePredictions({ ...frame, scene_id: "run-1" }), null);
+  assert.equal(livePredictions(null), null);
+});
+
+test("a step says when it does not show all its boxes", () => {
+  const agents = [{ agent_id: "car1", pose: POSE }]; // an agent without a pose has a note of its own
+  const frame = { ...step(10), agents, unposed_sensors: [], boxes_left_out: 1, gone_boxes: 0 };
+  const [note, ...rest] = stepNotes(frame, (id) => id);
+  assert.match(note ?? "", /^1 box of this step is not shown: .* highest scores\. A recording keeps every box\.$/);
+  assert.deepEqual(rest, []);
+  assert.deepEqual(stepNotes({ ...frame, boxes_left_out: 0, gone_boxes: 1200 }, (id) => id), [
+    "The 1,200 boxes of this step are gone: the live timeline holds only the newest boxes.",
+  ]);
+});
+
 test("without time.frames, a session that draws no lidar says so, why, and what to set", () => {
   const [none, ...rest] = countNotes({ ...NO_COUNTS, undrawn: 120 });
   assert.deepEqual(rest, []);
@@ -124,11 +186,12 @@ test("a recording's default name is a scene name", () => {
 test("an answer with a broken frame is refused", () => {
   const recording = { state: "idle", scene_id: null, messages: 0, held_bytes: 0, problem: null, summary: null };
   const counts = { last_step: 1, latest_step: 1, max_steps: 9, time_frames_topic: null, late: 0, drawn: 0, undrawn: 0, unplaced: 0, waited_for: [] };
-  const answer = { ...counts, frames: [step(1)], provider: "running", provider_problem: null, ended: false, notes: [], recording };
+  const answer = { ...counts, frames: [step(1)], provider: "running", provider_problem: null, ended: false, notes: [], recording, detections: [DETECTOR] };
   assert.equal(isLiveSteps(answer), true);
   assert.equal(isLiveSteps({ ...answer, frames: [{}] }), false);
   assert.equal(isLiveSteps({ ...answer, recording: null }), false);
   assert.equal(isLiveSteps({ ...answer, waited_for: null }), false);
+  assert.equal(isLiveSteps({ ...answer, detections: undefined }), false);
   assert.equal(isLiveSteps({ ...answer, time_frames_topic: undefined }), false);
 });
 

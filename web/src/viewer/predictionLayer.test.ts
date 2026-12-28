@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildPredictionObjects, cooperativeViews } from "./predictionLayer.ts";
+import { STATUS_STYLES, buildPredictionObjects, cooperativeViews, scoreRange } from "./predictionLayer.ts";
 import type { PredictionRow } from "./predictionTypes.ts";
 
 function makeRow(overrides: Partial<PredictionRow> = {}): PredictionRow {
@@ -230,4 +230,31 @@ test("buildPredictionObjects includes connected-agent added boxes under recovere
   assert.equal(onlyOther.shown, 2);
   assert.equal(onlyOther.counts.tp, 1);
   assert.equal(onlyOther.dimmedGtKeys.size, 1);
+});
+
+test("a box that was compared with nothing is drawn with a style of its own, by source and score only", () => {
+  const rows = [
+    makeRow({ kind: "prediction", status: "unscored", score: -3, row: 0 }),
+    makeRow({ kind: "prediction", status: "unscored", score: 0.9, row: 1 }),
+    makeRow({ kind: "prediction", status: "unscored", score: 0.9, row: 2, source: "single" }),
+  ];
+  const options = { showStatuses: new Set<never>(), showSources: new Set(["fused"]), cooperative: new Set<never>(), runTag: "A" as const, runId: "run-1" };
+  const every = buildPredictionObjects(rows, { ...options, minScore: Number.NEGATIVE_INFINITY });
+  assert.deepEqual([every.shown, every.unscored, every.picks.children.length], [2, 2, 2]);
+  assert.deepEqual(every.counts, { tp: 0, fp: 0, miss: 0, ignored: 0 });
+  assert.deepEqual(every.group.children.map((item) => item.userData.chip), ["unscored"]);
+  const some = buildPredictionObjects(rows, { ...options, minScore: 0.5 });
+  assert.equal(some.unscored, 1);
+  const dashes = Object.entries(STATUS_STYLES).map(([, style]) => JSON.stringify([style.dash, style.width, style.opacity]));
+  assert.equal(new Set(dashes).size, dashes.length);
+});
+
+test("the score slider covers 0 to 1, and more when the scores or the one in use lie outside", () => {
+  const scored = (...scores: (number | null)[]) => scores.map((score) => makeRow({ kind: "prediction", score }));
+  const none = Number.NEGATIVE_INFINITY; // no score is set: every box is drawn
+  assert.deepEqual(scoreRange([], none), { min: 0, max: 1, step: 0.01 });
+  assert.deepEqual(scoreRange(scored(0.2, 0.99, null), 0.3), { min: 0, max: 1, step: 0.01 });
+  assert.deepEqual(scoreRange(scored(-3.2, 7.1), none), { min: -4, max: 8, step: 0.1 });
+  assert.deepEqual(scoreRange(scored(12, 87.5), none), { min: 0, max: 88, step: 0.1 });
+  assert.deepEqual(scoreRange(scored(0.5), 640), { min: 0, max: 640, step: 1 });
 });

@@ -78,10 +78,12 @@ from coperceive.patches.format import load_patch, new_patch, read_document, row_
 from coperceive.patches.propagate import interpolate_track, propagate_to_agent
 from coperceive.repro.capsule import card_id, experiment_id
 from coperceive.repro.export import card_text
+from coperceive.ros2.config import BridgeConfig
 from coperceive.ros2.live import Limits, LiveSession
 from coperceive.se3 import SE3
 from coperceive.store import read_scene, write_scene
 from coperceive.viewdata import frame_document
+from PIL import Image
 
 from tests.contribution_fixture import CLEAN as CONTRIBUTION_CLEAN
 from tests.contribution_fixture import RUNS as CONTRIBUTION_RUNS
@@ -95,9 +97,10 @@ from tests.fault_studio_fixture import CLEAN as STUDIO_CLEAN
 from tests.fault_studio_fixture import OTHER_SCENE as SCENE_STUDIO_B
 from tests.fault_studio_fixture import SCENE as SCENE_STUDIO
 from tests.fault_studio_fixture import write_set as write_studio_set
+from tests.ros2_live_drive import boxes as live_boxes
 from tests.ros2_live_drive import config as live_config
 from tests.ros2_live_drive import image as live_image
-from tests.ros2_live_drive import live_session, pose1, pose2
+from tests.ros2_live_drive import live_session, objects, pose1, pose2
 from tests.ros2_live_drive import sweep as live_sweep
 from tests.test_hdmap import _straight  # pyright: ignore[reportPrivateUsage]
 from tests.test_repro_capsule import capsule as synthetic_capsule
@@ -6437,16 +6440,28 @@ class _LiveViewer:
             rows += [live_sweep("rsu1", at, 1), live_image(at)]
             if at != 300:
                 rows.append(pose2(at))
+            if "/car1/boxes" in self.live.topics:
+                rows += [live_boxes(at), objects(at)]
             for topic, _, _, data in rows:
                 self.live.deliver(topic, data, time.time_ns())
 
 
 @pytest.fixture
 def live_viewer(tmp_path: Path) -> Iterator[_LiveViewer]:
+    yield from _serve_live(tmp_path, live_config())
+
+
+@pytest.fixture
+def live_boxes_viewer(tmp_path: Path) -> Iterator[_LiveViewer]:
+    """The same, with a detector on car1 and ground truth from the roadside unit."""
+    yield from _serve_live(tmp_path, live_config(detector=True, truth=True))
+
+
+def _serve_live(tmp_path: Path, settings: BridgeConfig) -> Iterator[_LiveViewer]:
     bundle = _bundle_dir()
     if bundle is None:
         _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
-    live = live_session(live_config(), Limits(poses_per_topic=12, sweeps_per_topic=12))
+    live = live_session(settings, Limits(poses_per_topic=12, sweeps_per_topic=12))
     app = create_app(root=tmp_path / "library", token=None, static=bundle, live=live)
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
@@ -6546,6 +6561,98 @@ def test_a_live_session_grows_the_timeline_and_is_recorded_with_the_keyboard(
         needs_disk = ("/disagreement", "/fault-preview", "/patches")
         asked = [url for url in session.requests if any(part in url for part in needs_disk)]
         assert [url for url in asked if "/run-1/" not in url] == []
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def _split_picture(page: Page) -> tuple[float, float] | None:
+    """Width over height of the split view's place for a camera image, and of what is drawn in
+    it on the dark ground; None while nothing is drawn."""
+    shot = page.locator(".camera-split canvas").screenshot(
+        style=".compass, .hud { visibility: hidden; }"
+    )
+    with Image.open(io.BytesIO(shot)) as pane:
+        lit = pane.convert("L").point([0] * 32 + [255] * 224).getbbox()
+        if lit is None:
+            return None
+        return pane.width / pane.height, (lit[2] - lit[0]) / (lit[3] - lit[1])
+
+
+def test_live_detections_are_drawn_as_predictions_and_open_with_their_recording(
+    browser: Browser, live_boxes_viewer: _LiveViewer, shots: Path
+) -> None:
+    """The boxes of a step in the controls, the legend and the card of a scene's predictions,
+    ground truth apart from them, what came per topic, a box that is too late, and a recording
+    that opens with its run and with the pictures of its camera without calibration. Reduced
+    motion, so that the change to bird's-eye snaps and the camera is still for the click."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900}, reduced_motion="reduce")
+    live_boxes_viewer.feed(0, 100, 200)
+    session = _open_live(page, live_boxes_viewer)
+    panel = page.get_by_role("region", name="Live session")
+    status = page.get_by_role("list", name="Status legend")
+
+    def drawn() -> str:
+        return status.inner_text().replace("\n", " ")
+
+    try:
+        session.wait_for(lambda: session.slider("aria-valuemax") == 2, "the three steps")
+        session.wait_for(lambda: drawn() == "Prediction, not evaluated 2", "the detector's boxes")
+        said = "Vehicle 1, detector single (/car1/boxes): 3 messages with 6 boxes. "
+        session.wait_for(lambda: f"{said}6 boxes on the timeline." in panel.inner_text(), "counts")
+        truth = "RSU 1, ground truth (/rsu1/objects): 3 messages with 6 boxes. 6 boxes on"
+        assert truth in panel.inner_text()
+        assert "/car1/image: its images are recorded, and not shown" in panel.inner_text()
+        source = page.get_by_role("group", name="Sources").get_by_role("button", name="single")
+        source.focus()
+        page.keyboard.press("Enter")
+        session.wait_for(lambda: drawn() == "Prediction, not evaluated 0", "the source hidden")
+        page.keyboard.press("Enter")
+        session.wait_for(lambda: drawn() == "Prediction, not evaluated 2", "the source shown")
+        page.locator("canvas.viewer-canvas").focus()
+        # The car stands at (2, 2) and looks along y: its box at (9, 1, 0.5) is here. Clicked
+        # from above: in Orbit a ground truth box of the roadside unit stands in front of it.
+        box = (1.0, 11.0, 0.5)
+        _, in_orbit = _on_screen(session, box)
+        page.keyboard.press("2")
+        session.wait_for(lambda: abs(_on_screen(session, box)[1] - in_orbit) > 20, "bird's-eye")
+        _click_world(session, box)
+        card = page.locator(".eval-status-unscored")
+        session.wait_for(lambda: card.count() == 1, "the card of the prediction")
+        assert card.inner_text() == "not evaluated"
+        page.screenshot(path=str(shots / "live-detections.png"))
+
+        live_boxes_viewer.live.deliver("/car1/boxes", live_boxes(100)[3], time.time_ns())
+        late = "2 too late"
+        session.wait_for(lambda: late in panel.inner_text(), "the late boxes to be counted")
+        assert "A recording keeps them." in panel.inner_text()
+
+        panel.get_by_label("Name of the new scene").fill("run-1")
+        panel.get_by_label("Predictions run for the detections").fill("mine")
+        panel.get_by_role("button", name="Record", exact=True).press("Enter")
+        session.wait_for(lambda: "Recording run-1" in panel.inner_text(), "the recording")
+        live_boxes_viewer.feed(300, 400)
+        panel.get_by_role("button", name="Stop and save").press("Enter")
+        saved = "Saved as run-1. The detections are its predictions run mine."
+        session.wait_for(lambda: saved in panel.inner_text(), "the saved scene and run")
+        panel.get_by_role("button", name="Open run-1").press("Enter")
+        session.wait_status("run-1 at")
+        chosen = page.locator("#prediction-run")
+        session.wait_for(lambda: "mine (not evaluated)" in chosen.inner_text(), "its run chosen")
+        session.wait_for(lambda: drawn() == "Prediction, not evaluated 2", "the recorded boxes")
+
+        thumb = page.locator(".cam-thumb[data-camera='car1/front']")
+        session.wait_for(lambda: thumb.locator("canvas").count() == 1, "the recorded picture")
+        assert page.locator(".cam-thumb-image").count() == 0  # it has no frustum to show it on
+        thumb.press("Enter")
+        note = "This camera has no calibration in the scene"
+        session.wait_for(lambda: page.get_by_text(note).count() == 1, "the picture alone")
+        assert page.get_by_role("button", name="Lidar", exact=True).count() == 0
+        session.wait_for(lambda: _split_picture(page) is not None, "the picture to be drawn")
+        pane, picture = _split_picture(page) or (0.0, 0.0)
+        assert abs(pane - 3 / 2) > 0.2  # its place has another shape than the 3 x 2 image
+        assert picture == pytest.approx(3 / 2, rel=0.02)
+        page.screenshot(path=str(shots / "camera-without-calibration.png"))
         assert session.errors == [], session.errors
     finally:
         page.close()
@@ -7032,7 +7139,8 @@ def test_boxes_of_a_run_are_suggested_and_the_accepted_ones_are_one_step_that_na
         session.wait_for(lambda: show.get_attribute("aria-disabled") != "true", "the button ready")
         section = card.get_by_role("region", name="Suggestions from a run")
         assert section.locator("select").first.input_value() == SUGGEST_RUN  # the field Run
-        assert "This run is not evaluated, so the 3D view cannot draw" in section.inner_text()
+        assert "The 3D view draws the boxes of this run" in section.inner_text()
+        assert "(by source and score)" in section.inner_text()
         minimum = card.get_by_label("Minimum score (empty: every score)")
         minimum.fill("high")
         show.focus()
@@ -7126,6 +7234,31 @@ def test_boxes_of_a_run_are_suggested_and_the_accepted_ones_are_one_step_that_na
         session.wait_for(lambda: _history(session)[-1] == "Undo u3 of e1 to e2", "one undo")
         assert apply_patch(scene, load_patch(read_document(viewer.patch))).scene == scene
         assert {**_scene_files(viewer), **_run_files(viewer)} == before
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_box_chosen_in_the_edit_list_takes_the_place_of_a_clicked_prediction(
+    browser: Browser, suggest_viewer: _EditViewer
+) -> None:
+    """A click on a drawn box of the run opens its card; choosing a box in the list of the Edit
+    boxes card then closes it, so the card on screen is always the one of the box in the form."""
+    session = _open_edit_page(browser, suggest_viewer, editing=True)
+    page = session.page
+    try:
+        _choose_run(page, session, f"{SUGGEST_RUN} (not evaluated)")
+        _open_patch_at_box(session, "car 7 · Vehicle 1")
+        page.locator("canvas.viewer-canvas").focus()
+        box = (2.0, 20.0, 0.75)  # row 1 of the run, which no box of the scene stands near
+        _, in_orbit = _on_screen(session, box)
+        page.keyboard.press("2")
+        session.wait_for(lambda: abs(_on_screen(session, box)[1] - in_orbit) > 20, "bird's-eye")
+        _click_world(session, box)
+        clicked = page.locator(".eval-status-unscored")
+        session.wait_for(lambda: clicked.count() == 1, "the card of the prediction")
+        _choose_box(session, "car 7 · Vehicle 1")
+        session.wait_for(lambda: clicked.count() == 0, "the card of the prediction to close")
         assert session.errors == [], session.errors
     finally:
         page.close()

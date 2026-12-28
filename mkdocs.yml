@@ -86,6 +86,7 @@ nav:
       - Result bundles: guides/bundles.md
       - Search scenes: guides/search-scenes.md
       - ROS 2 recordings: guides/ros2-recordings.md
+      - Live ROS 2 topics: guides/ros2-live.md
       - Share a place with a link: guides/links.md
       - Annotation patches: guides/annotation-patches.md
       - Compare datasets: guides/compare-datasets.md

@@ -1024,7 +1024,16 @@ def create_app(
     ) -> dict[str, object]:
         _scene_dir(app.state.root, scene_id)
         root = _predictions_root(app)
-        return _eval_view(lambda: frame_rows(root, run_id, scene_id, time_us, compare=compare))
+        return _eval_view(
+            lambda: frame_rows(
+                root,
+                run_id,
+                scene_id,
+                time_us,
+                compare=compare,
+                scene=lambda: _cached_scene(app, scene_id),
+            )
+        )
 
     @app.get("/api/scenes/{scene_id}/predictions/{run_id}/series")
     def scene_prediction_series(

@@ -151,6 +151,10 @@ def frame_document(
     (:func:`coperceive.patches.apply.apply_patch_with_keys`): each box then carries the
     digest of its row in the unpatched scene, or null and in ``added_by`` the id of the
     edit that added it.
+
+    ``uncalibrated_cameras`` lists the cameras with images but without a focal length (a
+    converted ROS 2 recording has none): they have no frustum, and nothing can be projected
+    onto their images, but the images themselves can be shown.
     """
     agents: list[dict[str, object]] = []
     for agent in scene.agents:
@@ -180,6 +184,7 @@ def frame_document(
         "agents": agents,
         "boxes": _boxes(scene, time_us, keys),
         "frustums": _frustums(scene, time_us),
+        "uncalibrated_cameras": _uncalibrated(scene, time_us, posed),
         "point_sensors": point_sensors,
     }
 
@@ -285,6 +290,27 @@ def _frustums(scene: Scene, time_us: int) -> list[dict[str, object]]:
             }
         )
     return rows
+
+
+def _uncalibrated(scene: Scene, time_us: int, posed: set[object]) -> list[dict[str, object]]:
+    imaged: dict[tuple[str, str], bool] = {}  # camera -> it has an image at this step
+    for image in scene.images:
+        key = (image.agent_id, image.sensor_id)
+        imaged[key] = imaged.get(key, False) or image.time_us == time_us
+    return [
+        {
+            "agent_id": sensor.agent_id,
+            "sensor_id": sensor.sensor_id,
+            "image_width_px": sensor.image_width_px,
+            "image_height_px": sensor.image_height_px,
+            "has_image": imaged[(sensor.agent_id, sensor.sensor_id)],
+        }
+        for sensor in scene.sensors
+        if sensor.modality is Modality.CAMERA
+        and (sensor.agent_id, sensor.sensor_id) in imaged
+        and sensor.agent_id in posed
+        and fov_y_rad(sensor) is None
+    ]
 
 
 def _aspect(sensor: Sensor) -> float:

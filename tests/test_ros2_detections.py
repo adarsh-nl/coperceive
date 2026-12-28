@@ -695,6 +695,23 @@ def test_a_run_takes_more_scenes_of_one_detector_and_nothing_is_written_over(
     convert(bag, parse_config(_config(_entry(classes=same))), scenes / "three", run_id="mine")
 
 
+def test_a_run_whose_notes_have_other_words_takes_more_scenes_and_keeps_them(
+    tmp_path: Path,
+) -> None:
+    """The notes are for the reader: an earlier version of this program worded them otherwise."""
+    bag = write_bag(tmp_path / "recording", [_odom(0), _boxes(0, Found())])
+    config, scenes = parse_config(_config()), tmp_path / "scenes"
+    convert(bag, config, scenes / "one")
+    path = scenes / "predictions" / "ros2-detections" / "run.json"
+    stored = json.loads(path.read_text(encoding="utf-8")) | {"notes": "Other words."}
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    convert(bag, config, scenes / "two")
+    assert json.loads(path.read_text(encoding="utf-8")) == stored
+    path.write_text(json.dumps(stored | {"score_note": "Other words."}), encoding="utf-8")
+    with pytest.raises(DetectionError, match="not written from the same detections topics"):
+        convert(bag, config, scenes / "three")
+
+
 def test_a_run_that_cannot_be_written_is_refused_before_anything_is_read(tmp_path: Path) -> None:
     bag = write_bag(tmp_path / "recording", [_odom(0), _boxes(0, Found())])
     config, truth = parse_config(_config()), parse_config(_config(_truth()))
