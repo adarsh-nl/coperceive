@@ -17,10 +17,12 @@ import type { SensorRow } from "./types.ts";
 import {
   cleanRunFor,
   cleanRunsFor,
+  describesScene,
   draftFromSpec,
   jobChoice,
   jobDiffers,
   jobLine,
+  jobNews,
   runCommand,
   runRepair,
   runsOfState,
@@ -192,6 +194,16 @@ test("a partial, unfinished or unscored run is named with the reason, never offe
   ]);
 });
 
+test("a run whose record does not hold for this scene is named with the reason, never offered", () => {
+  const left = (scenes: string[]) => run("forced", { perturbation: RECORDED, scenes_with_other_settings: scenes });
+  const found = runsOfState([left(["val00", "val01"])], panel());
+  assert.deepEqual(found.ready, []);
+  assert.deepEqual(found.waiting.map((item) => item.reason), ["its boxes of this scene were made with other settings than it records"]);
+  // Another scene was left as it was: the record holds for this one.
+  assert.equal(runsOfState([left(["val01"])], panel()).ready.length, 1);
+  assert.deepEqual([left(["val00"]), left(["val01"]), run("plain", {})].map((item) => describesScene(item, "val00")), [false, true, true]);
+});
+
 test("the clean run beside it is of the same model, checkpoint and protocol, finished and scored", () => {
   const faulted = run("faulted", { perturbation: RECORDED });
   const clean = run("clean", {});
@@ -231,6 +243,11 @@ test("the clean run had the same options, but for those that change no box", () 
   assert.deepEqual(differ(clean({ transmit_bits: 8 })), ["transmit_bits"]);
   assert.deepEqual(differ(clean({}, { agents: ["car-1", "car-2"] })), ["--agents"]);
   assert.deepEqual(differ(clean({}, { agents: null })), []);
+  // Another source of the model gives other boxes; a run of an earlier version records none.
+  const sourced = run("sourced", { perturbation: RECORDED, options: given, source: "fused" });
+  assert.deepEqual(differ(clean({}, { source: "single" }), sourced), ["--source"]);
+  assert.deepEqual(differ(clean({}, { source: "fused" }), sourced), []);
+  assert.deepEqual(differ(clean({}), sourced), []);
   // A path is compared when nothing recorded says what it led to.
   assert.deepEqual(differ(clean({ checkpoint: "/scratch/2/a.zip" }, { checkpoint: null })), ["checkpoint"]);
   const cloned = run("cloned", { perturbation: RECORDED, options: { ...given, code_dir: "/clone/a" }, code_commit: "c1" });
@@ -279,6 +296,16 @@ test("each state of a job is said in words, with the reason and where to look", 
   assert.equal(jobLine(job({ state: "cancelled" })), `${name}: cancelled.`);
   assert.equal(jobLine(job({ state: "unknown" })), `${name}: the scheduler does not say its state. Look at the job's page.`);
   assert.match(jobLine(job({}, { spec: null })), /^Clean job 4242 /);
+});
+
+test("what is announced of a job changes with its state and not with the time of a read", () => {
+  const states = ["pending", "running", "completed", "failed", "cancelled", "unknown"];
+  const words = ["queued", "running", "finished", "failed", "cancelled", "state unknown"];
+  assert.deepEqual(states.map((state) => jobNews(job({ state }))), words.map((said) => `Faulted job 4242: ${said}.`));
+  assert.equal(jobNews(job({}, { spec: null })), "Clean job 4242: queued.");
+  const later = job({ state: "running", read_at: READ + 60_000 });
+  assert.notEqual(jobLine(later, READ + 60_000), jobLine(job({ state: "running" }), READ));
+  assert.equal(jobNews(later), jobNews(job({ state: "running" })));
 });
 
 test("a state nothing reads any more says when it was read and where the job is now", () => {

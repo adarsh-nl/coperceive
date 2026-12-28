@@ -34,7 +34,7 @@ import {
 } from "./runPlan";
 import { errorText } from "./errors";
 import { observeJob } from "./jobNotifications";
-import { recordStudioJob, type StudioJob } from "./studioJob";
+import { recordStudioJob, type NotedJob } from "./studioJob";
 import CapsulePanel from "./CapsulePanel";
 
 const panel = {
@@ -102,7 +102,7 @@ export default function JobWatch({
    * the capsule and for a custom pipeline's card, so Run history gives the same document. */
   timeLimit?: string | null;
   /** A job set up from the viewer's fault studio: its panel shows every state this watch reads. */
-  studio?: StudioJob | null;
+  studio?: NotedJob | null;
 }) {
   const [status, setStatus] = useState<JobWatchStatus | null>(null);
   const [error, setError] = useState("");
@@ -126,7 +126,7 @@ export default function JobWatch({
   const shouldPollRef = useRef(true);
   // When the state was last read and whether the last read worked, and the last note of it.
   const [lastRead, setLastRead] = useState({ at: studio?.read_at ?? 0, ok: true });
-  const noted = useRef<StudioJob | null>(null);
+  const noted = useRef<NotedJob | null>(null);
 
   useEffect(() => {
     alive.current = true;

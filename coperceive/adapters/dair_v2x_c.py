@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from coperceive.adapters.build import BuildError, CheckReport, SceneRef
+from coperceive.adapters.build import BuildError, CheckReport, LabelFile, SceneRef
 from coperceive.adapters.readers.lidar import read_pcd
 from coperceive.model import (
     Agent,
@@ -253,29 +253,7 @@ class DairV2XCAdapter:
                         agent_id, "lidar", int(float(info["pointcloud_timestamp"])), count, packed
                     )
                 )
-            label_path = anno / "new_labels/cooperative_label/label_world" / f"{frame_id}.json"
-            if not label_path.is_file():
-                label_path = cvi / str(frame.coop["cooperative_label_path"])
-            labels = _json(label_path)
-            if not isinstance(labels, list):
-                raise BuildError(f"{label_path}: cooperative labels must be a list")
-            for index, label in enumerate(labels):
-                if not isinstance(label, dict):
-                    raise BuildError(f"{label_path}: label {index} is not a mapping")
-                corners = _world_corners(label, label_path)
-                center, size, rotation = _box_from_corners(corners)
-                annotations.append(
-                    Annotation(
-                        "vehicle",
-                        time_v,
-                        str(index),
-                        str(label.get("type", "unknown")),
-                        center,
-                        size,
-                        rotation,
-                        frame=BoxFrame.WORLD,
-                    )
-                )
+            annotations.extend(self._boxes(self._label_path(cvi, anno, frame), time_v))
         agents = (
             Agent("vehicle", AgentType.VEHICLE, tuple(vehicle_poses)),
             Agent("infrastructure", AgentType.INFRASTRUCTURE, tuple(infra_poses)),
@@ -291,6 +269,63 @@ class DairV2XCAdapter:
             objects=(),
             point_clouds=tuple(clouds),
         )
+
+    def _label_path(self, cvi: Path, anno: Path, frame: _Frame) -> Path:
+        """The complemented label file of a frame, else the release's own."""
+        path = anno / "new_labels/cooperative_label/label_world" / f"{frame.frame}.json"
+        return path if path.is_file() else cvi / str(frame.coop["cooperative_label_path"])
+
+    def _boxes(self, label_path: Path, time_us: int) -> list[Annotation]:
+        labels = _json(label_path)
+        if not isinstance(labels, list):
+            raise BuildError(f"{label_path}: cooperative labels must be a list")
+        out: list[Annotation] = []
+        for index, label in enumerate(labels):
+            if not isinstance(label, dict):
+                raise BuildError(f"{label_path}: label {index} is not a mapping")
+            corners = _world_corners(label, label_path)
+            center, size, rotation = _box_from_corners(corners)
+            out.append(
+                Annotation(
+                    "vehicle",
+                    time_us,
+                    str(index),
+                    str(label.get("type", "unknown")),
+                    center,
+                    size,
+                    rotation,
+                    frame=BoxFrame.WORLD,
+                )
+            )
+        return out
+
+    def labels(
+        self,
+        raw_root: Path,
+        scene_id: str,
+        params: Mapping[str, str],
+        *,
+        overlay: Path | None = None,
+    ) -> tuple[LabelFile, ...]:
+        """The scene's cooperative label files; see ``ManifestAdapter.labels``."""
+        ref = next((r for r in self.scenes(raw_root, params) if r.scene_id == scene_id), None)
+        if ref is None:
+            raise BuildError(f"the raw dataset has no scene {scene_id!r}")
+        frames, _splits = self._rows(raw_root)
+        cvi, anno = self._layout(raw_root)
+        out: list[LabelFile] = []
+        for frame_id in ref.samples:
+            frame = frames[str(frame_id)]
+            path = self._label_path(cvi, anno, frame)
+            try:
+                name = path.relative_to(raw_root).as_posix()
+            except ValueError:
+                raise BuildError(f"{path}: the label file lies outside the raw dataset") from None
+            if overlay is not None and (overlay / name).is_file():
+                path = overlay / name
+            time_us = int(float(frame.vehicle["pointcloud_timestamp"]))
+            out.append(LabelFile("vehicle", name, (time_us,), tuple(self._boxes(path, time_us))))
+        return tuple(out)
 
     def check(
         self, raw_root: Path, params: Mapping[str, str], *, scene_ids: Sequence[str] | None = None

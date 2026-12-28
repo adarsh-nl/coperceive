@@ -25,7 +25,9 @@ endpoint responds with a success status.
 `npm run build` also writes `dist/leaderboard/index.html` from `leaderboard/board.json`
 and copies each capsule of `leaderboard/capsules/` beside it (`vite-leaderboard.ts`). The
 build stops when an entry there (other than `README.md` and hidden ones) is not on the board
-with the sha256 of its bytes, or a file the board lists is missing. `board.json` is
+with the sha256 of its bytes, or a file the board lists is missing.
+`leaderboard/maintainers.json`, when it is there, lists the capsules of the project's own
+runs; their rows are marked, and the file itself is not published. `board.json` is
 written by `coperceive repro leaderboard build site/leaderboard`, never by hand; see
 `docs/guides/leaderboard.md`.
 

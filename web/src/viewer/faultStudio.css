@@ -12,6 +12,7 @@
 .fault-group legend { padding: 0 4px; font-size: 11.5px; color: var(--text); }
 .fault-calibration { margin-top: 6px; }
 .fault-group button { margin-top: 6px; }
+.fault-jobs { position: relative; }
 .fault-agents, .fault-errors { margin: 6px 0 0; padding-left: 16px; }
 .fault-spec, .fault-command { display: block; margin: 4px 0; padding: 4px 6px; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .fault-body { display: flex; flex-direction: column; gap: 6px; }

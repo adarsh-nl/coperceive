@@ -35,6 +35,10 @@ export type RunMeta = {
     options?: Record<string, unknown>;
     /** The ids given with `--agents`; null without it, absent when not known. */
     agents?: string[] | null;
+    /** Which of the sources the model's manifest lists was run (`--source`); absent when not known. */
+    source?: string;
+    /** Finished scenes an earlier command made with other settings than recorded here; absent for none. */
+    scenes_with_other_settings?: string[];
     /** The commit of the model's code, when it came from the folder option `code_dir` names. */
     code_commit?: string | null;
     /**

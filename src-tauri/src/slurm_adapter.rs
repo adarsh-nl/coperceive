@@ -15,8 +15,9 @@ use crate::hpc::{
     SchedulerKind, ServerProfile,
 };
 use crate::ssh::{
-    build_ssh_command_for, run_local_streaming, run_local_streaming_pipes, run_ssh_command,
-    shell_quote, CommandResult, Pipe, SshTarget, StreamError, StreamLimits,
+    build_ssh_command_for, run_local_streaming, run_local_streaming_code,
+    run_local_streaming_pipes, run_ssh_command, shell_quote, CommandResult, Pipe, SshTarget,
+    StreamError, StreamLimits,
 };
 
 pub const JOB_PREFIX: &str = "coperceive-";
@@ -177,6 +178,22 @@ pub trait RemoteRunner: Send + Sync {
         }
         Ok(result)
     }
+
+    /// [`RemoteRunner::run_streaming_pipes`] that also returns the remote command's exit code
+    /// (see [`crate::ssh::run_local_streaming_code`]).
+    ///
+    /// The default knows only success (0) and "some other code" (None).
+    fn run_streaming_code(
+        &self,
+        remote_cmd: &str,
+        limits: StreamLimits,
+        cancel: &AtomicBool,
+        on_line: &mut dyn FnMut(Pipe, &str) -> bool,
+    ) -> Result<(CommandResult, Option<i32>), StreamError> {
+        let result = self.run_streaming_pipes(remote_cmd, limits, cancel, on_line)?;
+        let code = result.success.then_some(0);
+        Ok((result, code))
+    }
 }
 
 /// The NDJSON progress lines that `dataset index` and `remote scan` print with
@@ -293,6 +310,22 @@ impl RemoteRunner for SshRunner {
         on_line: &mut dyn FnMut(Pipe, &str) -> bool,
     ) -> Result<CommandResult, StreamError> {
         run_local_streaming_pipes(
+            &self.ssh_bin,
+            &build_ssh_command_for(&self.target, remote_cmd),
+            limits,
+            cancel,
+            on_line,
+        )
+    }
+
+    fn run_streaming_code(
+        &self,
+        remote_cmd: &str,
+        limits: StreamLimits,
+        cancel: &AtomicBool,
+        on_line: &mut dyn FnMut(Pipe, &str) -> bool,
+    ) -> Result<(CommandResult, Option<i32>), StreamError> {
+        run_local_streaming_code(
             &self.ssh_bin,
             &build_ssh_command_for(&self.target, remote_cmd),
             limits,

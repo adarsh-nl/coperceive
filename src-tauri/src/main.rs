@@ -36,6 +36,8 @@ use coperceive_desktop::state::{self, AppPersistentState};
 use coperceive_desktop::studio_job;
 use coperceive_desktop::sweep_array;
 
+mod model_code_commands;
+
 pub struct AppState {
     pub sidecar: Mutex<Option<SidecarSession>>,
     pub ctrl_port: Mutex<Option<u16>>,
@@ -78,6 +80,8 @@ pub struct AppState {
     /// The profiles with "Update on the cluster…" running; a second update of
     /// the same server is refused until it ends (`cluster_update_run`).
     pub cluster_updates: coperceive_desktop::cluster_update::RunningUpdates,
+    /// The servers with a clone of registered model code running.
+    pub model_code_steps: coperceive_desktop::model_code_run::RunningSteps,
     /// The shared link (`coperceive://open?…`) the main window has not taken yet; see
     /// `receive_view_links`.
     pub view_link: coperceive_desktop::view_link::Pending,
@@ -112,6 +116,7 @@ impl Default for AppState {
             no_progress_profiles: Mutex::new(std::collections::HashSet::new()),
             cluster_versions: coperceive_desktop::cluster_datasets::VersionCache::default(),
             cluster_updates: coperceive_desktop::cluster_update::RunningUpdates::default(),
+            model_code_steps: coperceive_desktop::model_code_run::RunningSteps::default(),
             view_link: coperceive_desktop::view_link::Pending::default(),
             studio_jobs: studio_job::StudioJobs::default(),
         }
@@ -1147,7 +1152,7 @@ fn studio_job_in_main_window(
     if !main.is_some_and(|main| present_main_window(&main)) {
         return Ok(false);
     }
-    state.studio_jobs.ask(request)?;
+    state.studio_jobs.ask(request, open_studio_dataset(state))?;
     let _ = app.emit_to("main", "studio-job", ());
     Ok(true)
 }
@@ -1211,6 +1216,12 @@ fn open_stream_dataset(state: &AppState) -> Option<(String, String, String)> {
             alive
                 && current_key.as_deref() == Some(stream_session_key(profile, cache, raw).as_str())
         })
+}
+
+/// That dataset for the fault studio's notes: Open predictions may give it another raw root.
+fn open_studio_dataset(state: &AppState) -> Option<studio_job::StudioDataset> {
+    open_stream_dataset(state)
+        .map(|(profile_id, cache, _)| studio_job::StudioDataset { profile_id, cache })
 }
 
 fn reveal_last_export_inner(state: &AppState) -> Result<(), String> {
@@ -1625,7 +1636,8 @@ mod viewer_bridge {
         state: tauri::State<'_, Arc<AppState>>,
     ) -> Result<studio_job::Listed, String> {
         ensure_viewer_window(&window)?;
-        Ok(state.studio_jobs.listed())
+        let open = open_studio_dataset(&state);
+        Ok(state.studio_jobs.listed(open.as_ref()))
     }
 }
 
@@ -3582,11 +3594,11 @@ fn cluster_progress_payload(
     serde_json::Value::Object(payload)
 }
 
-/// Stops a running `remote_scan`, `dataset_index`, `dataset_detect` or
-/// `check_scene` started with this request id: its local ssh (for a scene check,
-/// the bundled Python) is killed within 25 ms and the command returns its
-/// "Stopped …" message (`check_scene`: "The check was stopped. Nothing was
-/// saved."). An id whose command has not registered yet
+/// Stops a running `remote_scan`, `dataset_index`, `dataset_detect`,
+/// `model_code_clone` or `check_scene` started with this request id: its local
+/// ssh (for a scene check, the bundled Python) is killed within 25 ms and the
+/// command returns its "Stopped …" message (`check_scene`: "The check was
+/// stopped. Nothing was saved."). An id whose command has not registered yet
 /// (the async command had not started running) is kept, so that command starts
 /// cancelled; the last `cluster_datasets::EARLY_CANCELS_KEPT` such ids are
 /// kept. An unknown or finished id is otherwise harmless, and so is a second
@@ -5660,6 +5672,10 @@ fn main() {
             cluster_coperceive_status,
             cluster_update_check,
             cluster_update_run,
+            model_code_commands::model_code_list,
+            model_code_commands::model_code_register,
+            model_code_commands::model_code_remove,
+            model_code_commands::model_code_clone,
             dataset_prepare,
             dataset_prepare_submit,
             dataset_status,

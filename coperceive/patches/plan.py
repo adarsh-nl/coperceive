@@ -211,6 +211,23 @@ def _sentence(text: str) -> str:
     return text if text.endswith(".") else f"{text}."
 
 
+def add_edit(box: Annotation) -> dict[str, object]:
+    """The ``add`` edit, without an id, that stores ``box`` as it is."""
+    turn = box.box_from_rpy
+    return {
+        "entry": "edit",
+        "op": "add",
+        "agent_id": box.agent_id,
+        "time_us": box.time_us,
+        "frame": box.frame.value,
+        "track_id": box.track_id,
+        "category": box.category,
+        "center": list(box.center),
+        "rotation": [turn.qw, turn.qx, turn.qy, turn.qz],
+        "size_lwh": list(box.size_lwh),
+    }
+
+
 def plan_edits(
     plan: Plan, *, agents: Collection[str] | None = None, note: str | None = None
 ) -> list[dict[str, object]]:
@@ -238,23 +255,7 @@ def plan_edits(
         why = f" The first reason: {_sentence(first)}" if first else ""
         many = counted(len(places), "place", "places")
         raise PatchError(f"there is no box to add at {many}.{why} Nothing was written.")
-    edits: list[dict[str, object]] = []
-    for box in boxes:
-        turn = box.box_from_rpy
-        edits.append(
-            {
-                "entry": "edit",
-                "op": "add",
-                "agent_id": box.agent_id,
-                "time_us": box.time_us,
-                "frame": box.frame.value,
-                "track_id": box.track_id,
-                "category": box.category,
-                "center": list(box.center),
-                "rotation": [turn.qw, turn.qx, turn.qy, turn.qz],
-                "size_lwh": list(box.size_lwh),
-            }
-        )
+    edits = [add_edit(box) for box in boxes]
     if note is not None:
         edits[0]["note"] = note
     return edits

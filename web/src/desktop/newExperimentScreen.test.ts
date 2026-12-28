@@ -45,7 +45,7 @@ const { writeCachedIndex } = await import("./indexCache.ts");
 import type { ClusterIndexDocument } from "./clusterDatasets.ts";
 import type { ServerEntry } from "./hpc.ts";
 import type { BuiltinPlugin, PipelineEntry, RunPlan } from "./runPlan.ts";
-import type { StudioAsk, StudioJob } from "./studioJob.ts";
+import type { NotedJob, StudioAsk } from "./studioJob.ts";
 
 const fixtures = new URL("../../../tests/fixtures/plan_parity/", import.meta.url);
 const listing = JSON.parse(readFileSync(new URL("model_list_no_raw.json", fixtures), "utf8")) as {
@@ -579,7 +579,7 @@ test("a fault studio request fills the steps in; its job is noted only once the 
   // Every note says when its state was read; that time is checked here and then left out.
   const noted = () =>
     called("record_studio_job").map((call) => {
-      const { read_at, ...note } = call.args.job as StudioJob;
+      const { read_at, ...note } = call.args.job as NotedJob;
       assert.ok(read_at >= started && read_at <= Date.now(), String(read_at));
       return note;
     });
@@ -634,7 +634,9 @@ test("a fault studio request fills the steps in; its job is noted only once the 
     await click(Array.from(dialog()!.querySelectorAll("button")).find((item) => item.textContent === "Submit job")!);
     await until("the first note", () => noted().length > 0);
     assert.equal(called("submit_run_plan").length, submits + 1);
-    const note = { request, repair_options: [], job_id: "4242", plan_id: "plan-7", server_name: "Cluster A", followed: true };
+    // The dataset is the one the viewer has open: the shell compares the two word for word.
+    const read = { profile_id: dataset.profile_id, cache: dataset.cache };
+    const note = { request, dataset: read, repair_options: [], job_id: "4242", plan_id: "plan-7", server_name: "Cluster A", followed: true };
     assert.deepEqual(noted()[0], { ...note, state: "pending", queue_reason: "Priority", exit_code: null });
 
     // A read that fails is noted as such, with the last state, until one works again.

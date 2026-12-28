@@ -55,7 +55,7 @@ from coperceive.evaluation.box_comparison import (
 )
 from coperceive.evaluation.config import DEFAULT_CONFIG
 from coperceive.evaluation.evaluate import evaluate_run
-from coperceive.evaluation.predictions import write_run
+from coperceive.evaluation.predictions import PredictionBox, RunMeta, write_run
 from coperceive.evaluation.presets import get_preset
 from coperceive.hdmap.opendrive import parse_opendrive
 from coperceive.hdmap.store import write_map
@@ -79,6 +79,7 @@ from coperceive.patches.format import load_patch, new_patch, read_document, row_
 from coperceive.patches.propagate import interpolate_track, propagate_to_agent
 from coperceive.repro.capsule import card_id, experiment_id
 from coperceive.repro.export import card_text
+from coperceive.ros2.live import Limits, LiveSession
 from coperceive.se3 import SE3
 from coperceive.store import read_scene, write_scene
 from coperceive.viewdata import frame_document
@@ -98,6 +99,10 @@ from tests.fault_studio_fixture import OTHER_SCENE as SCENE_STUDIO_B
 from tests.fault_studio_fixture import SCENE as SCENE_STUDIO
 from tests.fault_studio_fixture import STOPPED as STUDIO_STOPPED
 from tests.fault_studio_fixture import write_set as write_studio_set
+from tests.ros2_live_drive import config as live_config
+from tests.ros2_live_drive import image as live_image
+from tests.ros2_live_drive import live_session, pose1, pose2
+from tests.ros2_live_drive import sweep as live_sweep
 from tests.test_hdmap import _straight  # pyright: ignore[reportPrivateUsage]
 from tests.test_repro_capsule import capsule as synthetic_capsule
 from tests.test_scene_query_llm import FakeModel, chat
@@ -4553,6 +4558,8 @@ def test_agent_contribution_follows_the_agent_and_the_sample_and_names_a_run_wit
     choose.select_option("rsu")
     contributing.wait_for(lambda: _contribution_rows(contributing) == ["lost"], "rsu's change")
     assert page.get_by_role("button", name="Previous change").is_disabled()
+    for name in ("Previous change", "Next change"):
+        assert page.get_by_role("button", name=name).get_attribute("class") == "ghost"
     page.get_by_role("button", name="Next change").click()
     contributing.wait_status(f"{SCENE_CONTRIBUTION} at 100000 µs")
     late = page.locator("ol.contribution-list > li")
@@ -6419,6 +6426,260 @@ def test_a_change_to_a_patch_that_changed_meanwhile_is_refused_and_the_history_r
         page.close()
 
 
+@dataclass(frozen=True)
+class _LiveViewer:
+    """A server with a live ROS 2 session that the test feeds itself (no ROS)."""
+
+    url: str
+    root: Path
+    live: LiveSession
+
+    def feed(self, *steps_ms: int) -> None:
+        """One message of every topic per step; car2 sends no pose at 300 ms."""
+        for at in steps_ms:
+            rows = [pose1(at), live_sweep("car1", at), live_sweep("car2", at)]
+            rows += [live_sweep("rsu1", at, 1), live_image(at)]
+            if at != 300:
+                rows.append(pose2(at))
+            for topic, _, _, data in rows:
+                self.live.deliver(topic, data, time.time_ns())
+
+
+@pytest.fixture
+def live_viewer(tmp_path: Path) -> Iterator[_LiveViewer]:
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    live = live_session(live_config(), Limits(poses_per_topic=12, sweeps_per_topic=12))
+    app = create_app(root=tmp_path / "library", token=None, static=bundle, live=live)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-live-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield _LiveViewer(f"http://127.0.0.1:{port}", tmp_path / "library", live)
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def _open_live(page: Page, viewer: _LiveViewer) -> _Session:
+    session = _Session(page, viewer.url)
+    # Not "networkidle": the page of a live session keeps asking for new steps.
+    page.goto(f"{viewer.url}/#/viewer", wait_until="load")
+    session.wait_status("live:ros2 at")
+    return session
+
+
+def test_a_live_session_grows_the_timeline_and_is_recorded_with_the_keyboard(
+    browser: Browser, live_viewer: _LiveViewer, shots: Path
+) -> None:
+    """The playhead follows the newest step until it is moved, an earlier step stays, a
+    missing pose is named, and Record makes a scene that opens. Nothing asks the live routes
+    once another scene is open."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    live_viewer.feed(0, 100, 200)
+    state = {"annotation_editing": True, "fault_studio": True}
+    page.add_init_script(f"window.__COPERCEIVE_INITIAL_STATE__ = {json.dumps(state)};")
+    session = _open_live(page, live_viewer)
+    panel = page.get_by_role("region", name="Live session")
+    studio = page.get_by_role("switch", name="Show fault studio")
+
+    def blocks() -> list[int]:
+        """The blocks whose settings are on and that need a scene on disk."""
+        return [_edit_card(session).count(), studio.count()]
+
+    def at(now: int, last: int) -> Callable[[], bool]:
+        names = ("aria-valuenow", "aria-valuemax")
+        return lambda: [session.slider(name) for name in names] == [now, last]
+
+    def points() -> int:
+        return int(page.evaluate("window.__LAST_DRAW__?.pointCount ?? -1"))
+
+    try:
+        session.wait_for(at(2, 2), "the three steps")
+        assert page.locator("#scene-id").inner_text() == "Live ROS 2 session"
+        assert "Live: showing the newest step." in panel.inner_text()
+        assert blocks() == [0, 0]
+        live_viewer.feed(300, 400)
+        session.wait_for(at(4, 4), "the playhead to follow the two new steps")
+        session.wait_for(lambda: points() == 5, "the points of all three agents")
+
+        page.locator("canvas.viewer-canvas").focus()
+        page.keyboard.press("ArrowLeft")
+        session.wait_for(at(3, 4), "the step without a pose of car2")
+        note = "Vehicle 2 has no pose at this step, so its sweep (lidar) is not drawn."
+        session.wait_for(lambda: note in panel.inner_text(), "the missing pose to be named")
+        session.wait_for(lambda: points() == 3, "the points of the two agents with a pose")
+        live_viewer.feed(500)
+        session.wait_for(at(3, 5), "the timeline to grow under a playhead that stays")
+        page.screenshot(path=str(shots / "live-session.png"))
+        panel.get_by_role("button", name="Go to the newest step").press("Enter")
+        session.wait_for(at(5, 5), "the newest step")
+
+        panel.get_by_label("Name of the new scene").fill("run-1")
+        panel.get_by_role("button", name="Record", exact=True).press("Enter")
+        session.wait_for(lambda: "Recording run-1" in panel.inner_text(), "the recording")
+        live_viewer.feed(600, 700)
+        panel.get_by_role("button", name="Stop and save").press("Enter")
+        session.wait_for(lambda: "Saved as run-1." in panel.inner_text(), "the saved scene")
+        assert (live_viewer.root / "run-1" / "COMPLETE.json").is_file()
+        panel.get_by_role("button", name="Open run-1").press("Enter")
+        session.wait_status("run-1 at")
+        session.wait_for(at(0, 1), "the two recorded steps")
+        assert panel.count() == 0
+        page.wait_for_timeout(500)  # the last live answer may still be under way
+        session.requests.clear()
+        page.wait_for_timeout(1000)
+        assert not [url for url in session.requests if url.startswith("/api/live")]
+
+        # A block left on needs a scene on disk: nothing is asked of it for the live steps.
+        assert blocks() == [1, 1]
+        studio.click()
+        detections = page.get_by_role("group", name="Detections of these faults")
+        session.wait_for(lambda: detections.count() == 1, "the fault studio's job block")
+        _turn_disagreement_on(session)
+        session.wait_for(
+            lambda: any("/run-1/disagreement" in url for url in session.requests), "its answer"
+        )
+        page.locator("#scene-id").click()
+        page.locator("[role=option]", has_text="Live ROS 2 session").click()
+        session.wait_status("live:ros2 at")
+        page.wait_for_timeout(500)
+        assert blocks() == [0, 0]
+        assert detections.count() == 0
+        needs_disk = ("/disagreement", "/fault-preview", "/patches")
+        asked = [url for url in session.requests if any(part in url for part in needs_disk)]
+        assert [url for url in asked if "/run-1/" not in url] == []
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_live_page_that_falls_behind_says_so_and_stops_asking_at_the_end(
+    browser: Browser, live_viewer: _LiveViewer
+) -> None:
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    live_viewer.feed(0, 100)
+    session = _open_live(page, live_viewer)
+    panel = page.get_by_role("region", name="Live session")
+    try:
+        session.wait_for(lambda: session.slider("aria-valuemax") == 1, "the first steps")
+        assert "left the live" not in panel.inner_text()
+        live_viewer.feed(*range(1000, 7000, 100))  # sixty steps at once; twelve sweeps are held
+        session.wait_for(lambda: session.slider("aria-valuemax") == 61, "every one of the steps")
+        gone = r"The points of \d+ sweeps left the live buffer before this page read them"
+        session.wait_for(lambda: bool(re.search(gone, panel.inner_text())), "the notice")
+        live_viewer.live.stopped("the ROS 2 client stopped: a test")
+        ended = "The live session has ended (the ROS 2 client stopped: a test)."
+        session.wait_for(lambda: ended in panel.inner_text(), "the end of the session")
+        assert panel.get_by_role("button", name="Record", exact=True).is_disabled()
+        page.wait_for_timeout(500)
+        session.requests.clear()
+        page.wait_for_timeout(1000)
+        assert not [url for url in session.requests if url.startswith("/api/live")]
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_live_page_reads_the_steps_on_while_the_points_are_slow(
+    browser: Browser, live_viewer: _LiveViewer
+) -> None:
+    """The answers to the points requests are held back for more than three seconds while forty
+    steps arrive, more than three times what the server's buffer keeps. The page asks for the
+    steps all the same and loses none; they join in order once their points are read or gone."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    live_viewer.feed(0, 100)
+    session = _open_live(page, live_viewer)
+    panel = page.get_by_role("region", name="Live session")
+    slow = True
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:
+        if slow:
+            held.append(route)
+        else:
+            route.continue_()
+
+    def asked_after(step: int) -> Callable[[], bool]:
+        return lambda: f"/api/live/steps?after={step}" in session.requests
+
+    try:
+        session.wait_for(lambda: session.slider("aria-valuemax") == 1, "the first steps")
+        page.route(lambda url: "/api/live/points" in url, hold)
+        for start in range(400, 4400, 400):
+            live_viewer.feed(*range(start, start + 400, 100))
+            session.wait_for(asked_after(2 + start // 100), "the page to ask for later steps")
+            page.wait_for_timeout(300)
+        assert len(held) == 4  # the other sweeps wait, and leave connections free
+        # The four are of the steps from 400 to 700 ms: nothing after those has joined.
+        assert session.slider("aria-valuemax") < 6
+        reading = r"The points of \d+ steps are still being read"
+        assert re.search(reading, panel.inner_text())
+
+        slow = False
+        for route in held:
+            route.continue_()
+        session.wait_for(lambda: session.slider("aria-valuemax") == 41, "all forty-two steps")
+        assert session.slider("aria-valuenow") == 41
+        newest = "window.__LAST_DRAW__?.pointCount ?? -1"
+        session.wait_for(lambda: page.evaluate(newest) == 5, "the points of the newest step")
+        text = panel.inner_text()
+        assert re.search(r"The points of \d+ sweeps left the live buffer", text), text
+        assert "left the live timeline" not in text
+        assert "before the step was final" not in text
+        page.locator("canvas.viewer-canvas").focus()
+        for _ in range(35):
+            page.keyboard.press("ArrowLeft")
+        note = "The points of the sweep of Vehicle 1 (lidar) are gone"
+        session.wait_for(lambda: note in panel.inner_text(), "an old step to say what is gone")
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_save_refused_after_the_session_ended_goes_to_another_name(
+    browser: Browser, live_viewer: _LiveViewer
+) -> None:
+    """The page no longer reads an ended session, and still learns that its recording waits
+    for another name."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    live_viewer.feed(0, 100)
+    session = _open_live(page, live_viewer)
+    panel = page.get_by_role("region", name="Live session")
+    name = panel.get_by_label("Name of the new scene")
+    try:
+        name.fill("run-1")
+        panel.get_by_role("button", name="Record", exact=True).press("Enter")
+        session.wait_for(lambda: "Recording run-1" in panel.inner_text(), "the recording")
+        live_viewer.feed(200, 300)
+        live_viewer.live.stopped(None)
+        ended = "The live session has ended. No step will follow."
+        session.wait_for(lambda: ended in panel.inner_text(), "the end of the session")
+        page.wait_for_timeout(500)
+        (live_viewer.root / "run-1").mkdir()  # the name is taken meanwhile
+        panel.get_by_role("button", name="Stop and save").press("Enter")
+        session.wait_for(lambda: "run-1 is not saved yet." in panel.inner_text(), "the refusal")
+        assert "already holds run-1" in panel.get_by_role("alert").inner_text()
+        name.fill("run-2")
+        panel.get_by_role("button", name="Save", exact=True).press("Enter")
+        session.wait_for(lambda: "Saved as run-2." in panel.inner_text(), "the saved scene")
+        assert (live_viewer.root / "run-2" / "COMPLETE.json").is_file()
+        assert list((live_viewer.root / "run-1").iterdir()) == []
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_server_without_a_live_session_is_never_asked_for_one(session: _Session) -> None:
+    session.choose_scene(SCENE_BARE)
+    assert not [url for url in session.requests if "/api/live" in url]
+    assert session.page.get_by_role("region", name="Live session").count() == 0
+
+
 def _open_patch_at_box(session: _Session, starts: str, entries: int = 0) -> None:
     _wait_listed(session)
     card = _edit_card(session)
@@ -6701,6 +6962,263 @@ def test_every_place_of_a_long_fill_is_reached_from_the_keyboard(
         assert session.errors == [], session.errors
     finally:
         page.close()
+
+
+SUGGEST_RUN = "det-v1"
+
+
+@pytest.fixture
+def suggest_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
+    """The four-agent scene with a run of made-up boxes of ``ego``: one on its car 7, three more
+    at 0 µs (a car, a truck and a car on the truck's place) and one at 100000 µs. A second,
+    empty run comes first in the list. Neither is evaluated."""
+    scene = _propagate_scene()
+
+    def row(
+        x: float, y: float, score: float, category: str = "car", time_us: int = 0
+    ) -> PredictionBox:
+        return PredictionBox(
+            scene_id=SCENE_EDIT,
+            agent_id="ego",
+            source="fused",
+            time_us=time_us,
+            category=category,
+            score=score,
+            track_id="run-track",
+            center=(x, y, 0.75),
+            size_lwh=(4.0, 1.8, 1.5),
+            box_from_rpy=SE3.identity(),
+            frame=BoxFrame.BODY,
+        )
+
+    meta = RunMeta(
+        run_id=SUGGEST_RUN,
+        model="made-up detector 1.0",
+        score_note="made-up confidence, 0 to 1",
+        categories=("car", "truck"),
+        sources=(("fused", "all agents"),),
+        created_utc="2026-01-01T00:00:00Z",
+    )
+    rows = (
+        row(6.1, 1.0, 0.9),
+        row(20.0, 0.0, 0.8),
+        row(30.0, 0.0, 0.7, "truck"),
+        row(20.0, 0.0, 0.6, time_us=100_000),
+        row(30.5, 0.0, 0.5),
+    )
+    runs = tmp_path / "scenes" / "predictions"
+    write_run(runs, SUGGEST_RUN, meta, rows)
+    first = replace(meta, run_id="a-first-run")
+    write_run(runs, first.run_id, first, (), scene_ids=(SCENE_EDIT,))
+    yield from _serve_edits(tmp_path, scene)
+
+
+def _run_files(viewer: _EditViewer) -> dict[str, bytes]:
+    files = (path for path in (viewer.scenes / "predictions").rglob("*") if path.is_file())
+    return {str(path): path.read_bytes() for path in files}
+
+
+def test_boxes_of_a_run_are_suggested_and_the_accepted_ones_are_one_step_that_names_it(
+    browser: Browser, suggest_viewer: _EditViewer
+) -> None:
+    """From the keyboard: the form starts with the run of the Predictions card and says how to
+    see its boxes. They are listed best first, with none ticked and nothing written; one on an
+    existing box is not offered and says why, and one on a better suggestion says so and is
+    left out of Choose all. The two accepted become add edits with the row's numbers, the run,
+    the row and the score, and one Undo takes both back. No scene or run file is written."""
+    viewer = suggest_viewer
+    before = {**_scene_files(viewer), **_run_files(viewer)}
+    scene = read_scene(viewer.scenes / SCENE_EDIT, points=False)
+    session = _open_edit_page(browser, viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    show = card.get_by_role("button", name="Show suggestions…")
+    try:
+        _choose_run(page, session, f"{SUGGEST_RUN} (not evaluated)")
+        _open_patch_at_box(session, "car 7 · Vehicle 1")
+        session.wait_for(lambda: show.get_attribute("aria-disabled") != "true", "the button ready")
+        section = card.get_by_role("region", name="Suggestions from a run")
+        assert section.locator("select").first.input_value() == SUGGEST_RUN  # the field Run
+        assert "This run is not evaluated, so the 3D view cannot draw" in section.inner_text()
+        minimum = card.get_by_label("Minimum score (empty: every score)")
+        minimum.fill("high")
+        show.focus()
+        page.keyboard.press("Enter")
+        session.wait_for(lambda: "Give a number, or leave it empty" in card.inner_text(), "error")
+        assert minimum.get_attribute("aria-invalid") == "true"
+        assert not any("/suggestions" in url for url in session.requests)
+
+        minimum.fill("")
+        show.focus()
+        page.keyboard.press("Enter")
+        plan = _plan(session, "Boxes of run det-v1 for Vehicle 1 at 0 µs")
+        session.wait_for(lambda: _focused(plan.locator("h5")), "focus on the list's title")
+        text = plan.inner_text()
+        said = "4 boxes of this output (Vehicle 1, fused): 3 can be added, 1 not"
+        assert said in text and "None is chosen. Nothing is written yet." in text
+        assert "A box counts as labelled already from BEV IoU 0.5." in text
+        assert "ego may not see every one of these boxes." in text
+        assert "does not record which version of the scene it was made on" in text
+        offered = plan.get_by_role("list", name="Suggested boxes")
+        assert offered.locator("li").all_inner_texts() == [
+            "Row 1: car, score 0.8 · at 2.0, 20.0, 0.8 m · 4.0 × 1.8 × 1.5 m · yaw 90.0°",
+            "Row 2: truck, score 0.7 · at 2.0, 30.0, 0.8 m · 4.0 × 1.8 × 1.5 m · yaw 90.0°"
+            " · no box of the prepared scene has this class",
+            "Row 4: car, score 0.5 · at 2.0, 30.5, 0.8 m · 4.0 × 1.8 × 1.5 m · yaw 90.0°"
+            " · overlaps the suggestion of row 2 (BEV IoU 0.78): add only one of them",
+        ]
+        others = plan.get_by_role("list", name="Boxes not offered")
+        assert "already has a box here: car with track id 7, BEV IoU 0.95" in others.inner_text()
+        boxes = plan.get_by_role("checkbox")
+        assert [boxes.nth(i).is_checked() for i in range(boxes.count())] == [False] * 3
+        plan.get_by_role("button", name="Choose all 2 that do not overlap each other").click()
+        assert [boxes.nth(i).is_checked() for i in range(3)] == [True, True, False]
+        plan.get_by_role("button", name="Choose none").click()
+        add = plan.get_by_role("button", name="Add 0 suggested boxes")
+        assert add.get_attribute("aria-disabled") == "true"
+        add.focus()
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(200)
+        assert viewer.log() == []
+
+        boxes.first.focus()
+        page.keyboard.press("Space")
+        plan.get_by_label("Track id for the box of row 1 (optional)").fill("31")
+        boxes.nth(1).focus()
+        page.keyboard.press("Space")
+        looks: tuple[tuple[int, Literal["light", "dark"]], ...] = ((1400, "light"), (760, "dark"))
+        for width, theme in looks:
+            page.set_viewport_size({"width": width, "height": 900})
+            page.emulate_media(color_scheme=theme)
+            page.wait_for_function(f"document.documentElement.dataset.theme === '{theme}'")
+            serious = _serious_axe(page, "section[aria-label='Edit boxes']")
+            assert serious == [], (theme, serious)
+            assert plan.evaluate("group => group.scrollWidth <= group.clientWidth + 1"), width
+        page.set_viewport_size({"width": 1400, "height": 900})
+        plan.get_by_role("button", name="Add 2 suggested boxes").focus()
+        page.keyboard.press("Enter")
+        session.wait_for(lambda: len(viewer.log()) == 2, "two entries in the file")
+        path = viewer.scenes / "predictions" / SUGGEST_RUN / SCENE_EDIT / "boxes.parquet"
+        for entry, row, score, track in zip(
+            viewer.log(), (1, 2), (0.8, 0.7), ("31", None), strict=True
+        ):
+            assert (entry["op"], entry["group"], entry["track_id"]) == ("add", "e1", track)
+            assert entry["prediction"] == {
+                "run_id": SUGGEST_RUN,
+                "model": "made-up detector 1.0",
+                "agent_id": "ego",
+                "source": "fused",
+                "boxes_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "row": row,
+                "score": score,
+            }
+        added = apply_patch(scene, load_patch(read_document(viewer.patch))).scene.annotations[4:]
+        assert [(box.category, box.center, box.frame) for box in added] == [
+            ("car", (20.0, 0.0, 0.75), BoxFrame.BODY),
+            ("truck", (30.0, 0.0, 0.75), BoxFrame.BODY),
+        ]
+        line = "Edits e1 to e2, one step: added 2 boxes from run det-v1"
+        session.wait_for(
+            lambda: _history(session) == [f"{line} · Vehicle 1 at 0 µs · applied"], "the step"
+        )
+        status = card.locator("[role=status]").first
+        assert "Added 2 boxes from run det-v1 in one step." in status.inner_text()
+        session.wait_for(lambda: _focused(show), "focus back on the button")
+        session.wait_for(
+            lambda: any(text.startswith("truck (no track id)") for text in _box_options(session)),
+            "the accepted boxes drawn, to edit like any other",
+        )
+
+        _press(session, "Undo")
+        session.wait_for(lambda: _history(session)[-1] == "Undo u3 of e1 to e2", "one undo")
+        assert apply_patch(scene, load_patch(read_document(viewer.patch))).scene == scene
+        assert {**_scene_files(viewer), **_run_files(viewer)} == before
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_suggestions_for_another_agent_are_carried_and_a_stale_list_writes_nothing(
+    browser: Browser, suggest_viewer: _EditViewer
+) -> None:
+    """A box of Vehicle 1 is offered for Drone 1 in the drone's body frame, by the two poses.
+    While the list is on screen another writer appends: Add is answered 409, nothing is
+    written, the list goes away and focus stays in the card. A step to another sample takes a
+    list away too, and an answer that comes after the form changed is not shown."""
+    viewer = suggest_viewer
+    scene = read_scene(viewer.scenes / SCENE_EDIT, points=False)
+    session = _open_edit_page(browser, viewer, editing=True)
+    card = _edit_card(session)
+    show = card.get_by_role("button", name="Show suggestions…")
+    try:
+        _choose_run(session.page, session, f"{SUGGEST_RUN} (not evaluated)")
+        _open_patch_at_box(session, "car 7 · Vehicle 1")
+        card.get_by_label("Add for agent").select_option(label="Drone 1")
+        card.get_by_label("Predicted class").select_option("truck")
+        _press(session, "Show suggestions…")
+        plan = _plan(session, "Boxes of run det-v1 for Drone 1 at 0 µs")
+        assert "carried to uav by the two agents' poses" in plan.inner_text()
+        assert "its class is car, and you asked for truck." in plan.inner_text()
+        plan.get_by_role("button", name="Choose all 1").click()
+        append_entry(
+            viewer.scenes,
+            scene,
+            "review-1",
+            {
+                "entry": "edit",
+                "op": "delete",
+                "agent_id": "mast",
+                "time_us": 0,
+                "box": {"track_id": "7"},
+            },
+            expected_entries=0,
+        )
+        plan.get_by_role("button", name="Add 1 suggested box").click()
+        status = card.locator("[role=status]").first
+        session.wait_for(lambda: "changed after it was read" in status.inner_text(), "the refusal")
+        assert len(viewer.log()) == 1
+        session.wait_for(lambda: plan.count() == 0, "the old list gone")
+        session.wait_for(lambda: _focused(show), "focus on the button")
+
+        _press(session, "Show suggestions…")
+        plan = _plan(session, "Boxes of run det-v1 for Drone 1")
+        plan.get_by_role("checkbox").first.check()
+        plan.get_by_role("button", name="Add 1 suggested box").click()
+        session.wait_for(lambda: len(viewer.log()) == 2, "the box in the file")
+        added = apply_patch(scene, load_patch(read_document(viewer.patch))).scene.annotations[-1]
+        assert (added.agent_id, added.category, added.track_id) == ("uav", "truck", None)
+        # World (2, 30, 0.75), seen from the drone at (0, 0, 20), which is not turned.
+        assert added.frame is BoxFrame.BODY
+        assert added.center == pytest.approx((2.0, 30.0, -19.25), abs=1e-9)
+        line = "Edit e2: added a box of class truck from run det-v1 (score 0.7)"
+        session.wait_for(lambda: _history(session)[-1].startswith(line), "the run in the history")
+
+        _press(session, "Show suggestions…")
+        plan = _plan(session, "Boxes of run det-v1 for Drone 1")
+        assert "already accepted, as edit e2." in plan.inner_text()
+        _go_to_sample(session, "ArrowRight", 100_000)
+        session.wait_for(lambda: plan.count() == 0, "the list gone with its sample")
+
+        asked = "**/patches/review-1/suggestions*"
+        held: list[Route] = []
+
+        def hold(route: Route) -> None:
+            held.append(route)
+
+        session.page.route(asked, hold)
+        _press(session, "Show suggestions…")
+        session.wait_for(lambda: len(held) == 1, "the question on its way")
+        card.get_by_label("Predicted class").select_option("car")
+        held.pop().continue_()
+        session.wait_for(lambda: show.get_attribute("aria-disabled") != "true", "the late answer")
+        assert plan.count() == 0
+        session.page.unroute(asked)
+        _press(session, "Show suggestions…")
+        plan = _plan(session, "Boxes of run det-v1 for Drone 1 at 100000 µs")
+        assert "1 box of this output (Vehicle 1, fused): 1 can be added." in plan.inner_text()
+        assert session.errors == [], session.errors
+    finally:
+        session.page.close()
 
 
 # -- fault studio ---------------------------------------------------------------------------
@@ -7111,6 +7629,24 @@ def test_the_fault_studio_hands_a_job_over_and_shows_its_run_beside_the_clean_on
             words = f"Faulted job 4242 (fake default) on Cluster A: {said}"
             session.wait_for(lambda words=words: words in line.inner_text(), state)
         assert "Planned:" not in block.inner_text()
+
+        # A later reading of the same state changes the line and is not announced.
+        news = block.locator("[aria-live=polite]")
+        assert (news.text_content() or "").endswith("Faulted job 4242: running.")
+        page.evaluate(
+            """() => {
+                window.__STUDIO_TEST__.told = 0;
+                const count = (changes) => { window.__STUDIO_TEST__.told += changes.length; };
+                const region = document.querySelector('.fault-jobs');
+                const every = { childList: true, subtree: true, characterData: true };
+                new MutationObserver(count).observe(region, every);
+            }"""
+        )
+        before = line.inner_text()
+        later = {**job, "state": "running", "read_at": job["read_at"] + 60_000}
+        _studio_notes(page, {"planned": None, "jobs": [later]})
+        session.wait_for(lambda: line.inner_text() != before, "the time of the later reading")
+        assert page.evaluate("() => window.__STUDIO_TEST__.told") == 0
         closed = {**job, "state": "running", "followed": False}
         _studio_notes(page, {"planned": None, "jobs": [closed]})
         session.wait_for(lambda: "It is not followed now" in line.inner_text(), "the closed page")
@@ -7120,6 +7656,8 @@ def test_the_fault_studio_hands_a_job_over_and_shows_its_run_beside_the_clean_on
         assert len(_studio_calls(page, "viewer_studio_jobs")) == read, "the page polls nothing"
         _studio_notes(page, {"planned": None, "jobs": [{**job, "state": "completed"}]})
         session.wait_for(lambda: "Choose Open predictions" in line.inner_text(), "the end")
+        assert (news.text_content() or "").endswith("Faulted job 4242: finished.")
+        assert page.evaluate("() => window.__STUDIO_TEST__.told") > 0
         press("Show the job page")
         session.wait_for(
             lambda: _studio_calls(page, "viewer_studio_job")[-1] == {"request": None}, "the page"
@@ -7148,6 +7686,9 @@ def test_the_fault_studio_hands_a_job_over_and_shows_its_run_beside_the_clean_on
         _preview_after(session, lambda: press("Load the faults of job 4242"), '"seed":0')
         session.wait_for(lambda: found in block.inner_text(), "the run again")
         assert (offset.input_value(), seed.input_value()) == ("1", "0")
+        # The button has done its work and is gone; the focus is on the job's line, not lost.
+        assert page.get_by_role("button", name="Load the faults of job 4242").count() == 0
+        assert line.evaluate("node => node === document.activeElement")
 
         _preview_after(session, lambda: offset.fill("3"), '"pose_offset_x":3')
         stopped = f"Run {STUDIO_STOPPED} has these faults but is not shown as their result"

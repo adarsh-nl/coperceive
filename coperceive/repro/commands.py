@@ -187,7 +187,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     board_check = steps.add_parser(
         "check",
         help="Check one leaderboard capsule, or a leaderboard folder: every file in its "
-        "capsules folder, and that its board.json is the one build writes.",
+        "capsules folder, the ids maintainers.json lists as the maintainers' own runs, and that "
+        "its board.json is the one build writes.",
     )
     board_check.add_argument("path", help="A leaderboard capsule, or a leaderboard folder.")
     board_check.set_defaults(func=_guard(_leaderboard_check))

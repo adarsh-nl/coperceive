@@ -99,6 +99,10 @@ function otherEgo(run: RunInfo, ego: string | null): string {
   return `it was run with ${named} as the ego, which is not the ego of this preview`;
 }
 
+/** Whether the run's one record holds for this scene: `model run --force` names the scenes it left as they were. */
+export const describesScene = (run: RunInfo, sceneId: string): boolean =>
+  !run.run.provenance?.scenes_with_other_settings?.includes(sceneId);
+
 const newestFirst = (runs: RunInfo[]): RunInfo[] =>
   runs.sort((a, b) => (a.run.created_utc < b.run.created_utc ? 1 : a.run.created_utc > b.run.created_utc ? -1 : 0));
 
@@ -115,7 +119,11 @@ export function runsOfState(
     const recorded = run.run.provenance?.perturbation ?? null;
     return fault !== null && recorded !== null && same(recorded, fault) && sameModel(run, state.model) && sameRepair(run, state);
   });
-  const read = newestFirst(mine).map((run) => ({ run, reason: notReady(run) || otherEgo(run, state.ego) }));
+  const otherSettings = "its boxes of this scene were made with other settings than it records";
+  const read = newestFirst(mine).map((run) => ({
+    run,
+    reason: describesScene(run, state.sceneId) ? notReady(run) || otherEgo(run, state.ego) : otherSettings,
+  }));
   return { ready: read.filter((item) => item.reason === "").map((item) => item.run), waiting: read.filter((item) => item.reason !== "") };
 }
 
@@ -141,6 +149,7 @@ export function otherOptions(a: RunInfo, b: RunInfo): string[] {
     (name) => (name === "code_dir" && otherCode) || (!left.has(name) && !same(given(one?.options?.[name]), given(two?.options?.[name]))),
   );
   if (!same(one?.agents ?? null, two?.agents ?? null)) differ.push("--agents");
+  if (one?.source && two?.source && one.source !== two.source) differ.push("--source");
   if (!same(a.config, b.config)) differ.push("the evaluation settings");
   return differ;
 }
@@ -179,6 +188,16 @@ export function runRepair(run: RunInfo): string {
   return `Its poses were repaired with ${repair.name} ${repair.version}${options.length > 0 ? ` (${options.join(", ")})` : ""}.`;
 }
 
+const jobName = (job: StudioJob): string => `${job.request.spec === null ? "Clean job" : "Faulted job"} ${job.job_id}`;
+
+const STATE_WORDS: Record<string, string> = { pending: "queued", completed: "finished", unknown: "state unknown" };
+
+/**
+ * What a screen reader is told of a job: its state alone. The line below has the time of the
+ * last read too, which changes each minute and is no news.
+ */
+export const jobNews = (job: StudioJob): string => `${jobName(job)}: ${STATE_WORDS[job.state] ?? job.state}.`;
+
 /** After this long without a read (the job watch reads every 10 s) a note counts as old. */
 const OLD_MS = 120_000;
 
@@ -188,10 +207,9 @@ const OLD_MS = 120_000;
  */
 export function jobLine(job: StudioJob, now: number = Date.now()): string {
   const { request } = job;
-  const what = request.spec === null ? "Clean job" : "Faulted job";
   const options = job.repair_options.length > 0 ? ` with ${job.repair_options.join(", ")}` : "";
   const model = `${request.plugin} ${request.model}${request.repair === null ? "" : `, repair ${request.repair}${options}`}`;
-  const name = `${what} ${job.job_id} (${model}) on ${job.server_name}`;
+  const name = `${jobName(job)} (${model}) on ${job.server_name}`;
   const history = "Run history in the main window has the job.";
   if (isJobActive(job.state)) {
     const state = job.state === "running" ? "running" : `queued${job.queue_reason ? ` (${job.queue_reason})` : ""}`;

@@ -15,6 +15,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import IdentifierInput from "./IdentifierInput";
 import JobWatch from "./JobWatch";
 import { Step } from "./NewEvaluation";
+import { OwnModels } from "./OwnModels";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { InspectorSection, PageLayout, usePageHeader } from "./components/Page";
 import { datasetStatus } from "./clusterDatasets";
@@ -66,7 +67,7 @@ import {
   type RunPlan,
   type SubmissionPreview,
 } from "./runPlan";
-import { findIndexedScene, studioAsk, submittedAsk, type ScenePlace, type StudioJob } from "./studioJob";
+import { findIndexedScene, studioAsk, submittedAsk, type NotedJob, type ScenePlace } from "./studioJob";
 import type { ServerEntry } from "./hpc";
 import { errorText } from "./errors";
 
@@ -92,7 +93,7 @@ type Submitted = {
   walltime: string;
   profileId: string;
   serverName: string;
-  studio: StudioJob | null;
+  studio: NotedJob | null;
 };
 // The choices of a fault studio request that wait for its server's scenes and models.
 type Wanted = ScenePlace & { sceneId: string; modelId: string };
@@ -417,7 +418,8 @@ export default function NewExperiment() {
       const repaired = readRepair(checked.choices.repair);
       const asked = ask && submittedAsk(ask.request, checked.choices, repaired && "error" in repaired ? null : repaired);
       const outcome = { state: result.state, queue_reason: result.queue_reason, exit_code: null, read_at: Date.now(), followed: true };
-      const studio = asked ? { ...asked, job_id: result.job_id, plan_id: plan.id, server_name: serverName, ...outcome } : null;
+      const readFrom = { profile_id: server, cache: checked.choices.sceneFolder };
+      const studio = asked ? { ...asked, dataset: readFrom, job_id: result.job_id, plan_id: plan.id, server_name: serverName, ...outcome } : null;
       setSubmitted((jobs) => [{ outcome: result, plan, walltime: shown.walltime, profileId: server, serverName, studio }, ...jobs]);
       setConfirming(null);
       // A request that came while this job was being sent is not done.
@@ -645,6 +647,8 @@ export default function NewExperiment() {
                   </span>
                 ) : null}
               </Step>
+
+              {profile ? <OwnModels key={profile.id} server={{ id: profile.id, name: profile.profile.name }} /> : null}
 
               <Step
                 index={5}

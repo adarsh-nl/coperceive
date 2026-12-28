@@ -39,6 +39,11 @@ export interface StudioJob {
   followed: boolean;
 }
 
+/** That job as this window notes it: with the scenes it reads, which the shell does not send on. */
+export interface NotedJob extends StudioJob {
+  dataset: Pick<OpenDataset, "profile_id" | "cache">;
+}
+
 /** The cluster dataset the viewer reads: the folder of its prepared scenes and its raw root. */
 export interface OpenDataset {
   profile_id: string;
@@ -106,7 +111,7 @@ export function useStudioAsks(showExperiment: () => void): void {
   }, []);
 }
 
-export async function recordStudioJob(job: StudioJob): Promise<void> {
+export async function recordStudioJob(job: NotedJob): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("record_studio_job", { job });
 }

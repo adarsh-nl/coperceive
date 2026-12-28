@@ -119,11 +119,21 @@ pub fn allowed(fault_studio: bool, experiment_builder: bool) -> Result<(), Strin
     Ok(())
 }
 
+/// A cluster dataset, by its server and its folder of prepared scenes there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioDataset {
+    pub profile_id: String,
+    pub cache: String,
+}
+
 /// A job submitted from New experiment after a hand-over: what was submitted (which may
 /// differ from what was asked), and the state the job watch last read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudioJob {
     pub request: StudioRequest,
+    /// Where the job reads its scenes. Only this module compares it; the viewer is not sent it.
+    #[serde(skip_serializing)]
+    pub dataset: StudioDataset,
     /// The repair's options as `K=V`; empty for the method's defaults.
     pub repair_options: Vec<String>,
     pub job_id: String,
@@ -151,6 +161,8 @@ struct Notes {
     /// What the main window has not taken yet. `Some(None)`: only show New experiment.
     waiting: Option<Option<StudioRequest>>,
     listed: Listed,
+    /// The dataset the viewer read when it asked for the planned job; None for a local folder.
+    planned_in: Option<StudioDataset>,
 }
 
 #[derive(Debug, Default)]
@@ -163,13 +175,18 @@ impl StudioJobs {
         self.notes.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Keep a request for the main window; None asks only for its New experiment screen, and
-    /// never replaces a request that still waits.
-    pub fn ask(&self, request: Option<StudioRequest>) -> Result<(), String> {
+    /// Keep a request for the main window, made while the viewer read the dataset `open`; None
+    /// asks only for its New experiment screen, and never replaces a request that still waits.
+    pub fn ask(
+        &self,
+        request: Option<StudioRequest>,
+        open: Option<StudioDataset>,
+    ) -> Result<(), String> {
         let request = request.map(StudioRequest::checked).transpose()?;
         let mut notes = self.notes();
         if request.is_some() {
             notes.listed.planned = request.clone();
+            notes.planned_in = open;
             notes.waiting = Some(request);
         } else if notes.waiting.is_none() {
             notes.waiting = Some(None);
@@ -215,8 +232,19 @@ impl StudioJobs {
         Ok(())
     }
 
-    pub fn listed(&self) -> Listed {
-        self.notes().listed.clone()
+    /// The notes without those of another dataset than `open`, which can have a scene of the
+    /// same id. A local folder (None) names no dataset, so nothing is left out for it.
+    pub fn listed(&self, open: Option<&StudioDataset>) -> Listed {
+        let notes = self.notes();
+        let here = |noted: Option<&StudioDataset>| {
+            noted.is_none() || open.is_none() || noted == open
+        };
+        let mut listed = notes.listed.clone();
+        listed.jobs.retain(|job| here(Some(&job.dataset)));
+        if !here(notes.planned_in.as_ref()) {
+            listed.planned = None;
+        }
+        listed
     }
 }
 
@@ -242,9 +270,17 @@ mod tests {
         changed
     }
 
+    fn dataset(split: &str) -> StudioDataset {
+        StudioDataset {
+            profile_id: "one".to_string(),
+            cache: format!("/home/tester/results/coperceive-cache/v2xset/{split}"),
+        }
+    }
+
     fn job(id: &str, state: &str) -> StudioJob {
         StudioJob {
             request: request(),
+            dataset: dataset("test"),
             repair_options: vec!["cell_m=0.5".to_string()],
             job_id: id.to_string(),
             plan_id: format!("plan-{id}"),
@@ -306,8 +342,8 @@ mod tests {
             assert!(refused.starts_with("No job was set up: "), "{refused}");
             assert!(!refused.contains("rm -rf"), "{refused}");
             let jobs = StudioJobs::default();
-            assert_eq!(jobs.ask(Some(case)), Err(refused));
-            assert_eq!((jobs.take(), jobs.listed()), (None, Listed::default()));
+            assert_eq!(jobs.ask(Some(case), None), Err(refused));
+            assert_eq!((jobs.take(), jobs.listed(None)), (None, Listed::default()));
         }
         let extra = serde_json::json!({"scene_id": "s", "plugin": null, "model": null,
             "spec": null, "repair": null, "command": "rm -rf ~"});
@@ -330,25 +366,25 @@ mod tests {
     fn a_request_is_taken_once_and_asking_to_look_never_replaces_it() {
         let jobs = StudioJobs::default();
         assert_eq!(jobs.take(), None);
-        jobs.ask(None).unwrap();
+        jobs.ask(None, None).unwrap();
         assert_eq!(jobs.take(), Some(None));
-        jobs.ask(Some(request())).unwrap();
-        jobs.ask(None).unwrap();
+        jobs.ask(Some(request()), None).unwrap();
+        jobs.ask(None, None).unwrap();
         assert_eq!(jobs.take(), Some(Some(request())));
         assert_eq!(jobs.take(), None);
         // Taken by the main window, it is still planned for the viewer until a job is submitted.
-        assert_eq!(jobs.listed().planned, Some(request()));
+        assert_eq!(jobs.listed(None).planned, Some(request()));
     }
 
     #[test]
     fn a_job_is_noted_once_and_follows_its_state_until_the_app_ends() {
         let jobs = StudioJobs::default();
-        let planned = || jobs.listed().planned;
-        jobs.ask(Some(request())).unwrap();
+        let planned = || jobs.listed(None).planned;
+        jobs.ask(Some(request()), None).unwrap();
         jobs.record(job("41", "pending")).unwrap();
         assert_eq!(planned(), None);
-        assert_eq!(jobs.listed().jobs, [job("41", "pending")]);
-        jobs.ask(Some(request())).unwrap();
+        assert_eq!(jobs.listed(None).jobs, [job("41", "pending")]);
+        jobs.ask(Some(request()), None).unwrap();
         // News of the first job is not the second one.
         jobs.record(job("41", "running")).unwrap();
         assert_eq!(planned(), Some(request()));
@@ -358,14 +394,43 @@ mod tests {
         (failed.read_at, failed.followed) = (1_700_000_010_000, false);
         jobs.record(failed.clone()).unwrap();
         assert_eq!(planned(), None);
-        assert_eq!(jobs.listed().jobs, [job("42", "pending"), failed]);
+        assert_eq!(jobs.listed(None).jobs, [job("42", "pending"), failed]);
         assert!(jobs.record(job("43", "planned")).is_err());
         assert!(jobs.record(job("", "running")).is_err());
         for id in 100..200 {
             jobs.record(job(&id.to_string(), "completed")).unwrap();
         }
-        assert_eq!(jobs.listed().jobs.len(), MAX_JOBS);
-        assert_eq!(jobs.listed().jobs[0].job_id, "199");
+        assert_eq!(jobs.listed(None).jobs.len(), MAX_JOBS);
+        assert_eq!(jobs.listed(None).jobs[0].job_id, "199");
+    }
+
+    #[test]
+    fn a_scene_of_another_dataset_with_the_same_id_lists_neither_the_plan_nor_the_job() {
+        let jobs = StudioJobs::default();
+        let (here, split) = (dataset("test"), dataset("train"));
+        let server = StudioDataset {
+            profile_id: "two".to_string(),
+            ..here.clone()
+        };
+        let seen = |open: Option<&StudioDataset>| {
+            let listed = jobs.listed(open);
+            (listed.planned.is_some(), listed.jobs.len())
+        };
+        jobs.record(job("41", "completed")).unwrap();
+        jobs.ask(Some(request()), Some(here.clone())).unwrap();
+        assert_eq!(seen(Some(&here)), (true, 1));
+        assert_eq!(seen(Some(&split)), (false, 0));
+        assert_eq!(seen(Some(&server)), (false, 0));
+        // A local folder says nothing about its dataset, on either side.
+        assert_eq!(seen(None), (true, 1));
+        jobs.ask(Some(request()), None).unwrap();
+        assert_eq!(seen(Some(&split)), (true, 0));
+        // What the viewer reads names no server id and no folder of the cluster.
+        let sent = serde_json::to_string(&jobs.listed(Some(&here))).unwrap();
+        assert!(sent.contains("\"job_id\":\"41\""), "{sent}");
+        for part in ["dataset", "profile_id", "/home/tester"] {
+            assert!(!sent.contains(part), "{part}: {sent}");
+        }
     }
 
     /// Only the viewer window hands a request over, only through the checked way in; only the
@@ -386,6 +451,8 @@ mod tests {
                 "{command}"
             );
         }
+        assert!(bridge.contains("let open = open_studio_dataset(&state);"));
+        assert!(bridge.contains("studio_jobs.listed(open.as_ref())"));
         assert!(!bridge.contains("submit_run_plan") && !bridge.contains("sbatch"));
         assert!(!bridge.contains("take_studio_request") && !bridge.contains("record_studio_job"));
         let ask = part("fn studio_job_in_main_window(", "\n}\n");

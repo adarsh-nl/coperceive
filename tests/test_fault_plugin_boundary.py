@@ -329,6 +329,7 @@ CLEAN_PROVENANCE_KEYS = {
     "dependencies",
     "slurm_job_id",
     "agents",
+    "source",
 }
 
 
@@ -520,7 +521,7 @@ def test_a_cached_run_never_takes_over_the_noise_report_of_another_fault_spec(
     # Run r2, the other way round: the first scene faulted, then the second scene clean.
     run(manifest, scenes, out, "r2", perturbation=NOISE, scene_ids=first)
     assert _provenance(out, "r2")["eval_noise"] == FAULT_SPEC
-    run(manifest, scenes, out, "r2", scene_ids=second)
+    run(manifest, scenes, out, "r2", scene_ids=second, force=True)
     assert _provenance(out, "r2")["eval_noise"] == "none"
 
     _no_child(monkeypatch)  # from here on every scene is answered from the cache

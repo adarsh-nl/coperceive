@@ -106,6 +106,148 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/live/scene": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live Scene
+         * @description The session as the summary of a scene, without time steps: ``/api/live/steps``
+         *     gives those as they are made.
+         */
+        get: operations["live_scene_api_live_scene_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/live/steps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live Steps
+         * @description The time steps numbered above ``after``, and how the session is doing.
+         */
+        get: operations["live_steps_api_live_steps_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/live/frame": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live Frame
+         * @description One time step again, as ``/api/live/steps`` gives it.
+         */
+        get: operations["live_frame_api_live_frame_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/live/points": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live Step Points
+         * @description A sweep in the world at its step, as ``/api/scenes/{scene_id}/points`` gives one:
+         *     little-endian float32 ``x y z``. 410 once it has left the live buffer.
+         */
+        get: operations["live_step_points_api_live_points_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/live/recording": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Live Recording
+         * @description Start recording into a new scene folder under the served root.
+         */
+        post: operations["start_live_recording_api_live_recording_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/live/recording/save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save Live Recording
+         * @description Stop recording and write the scene with the code of ``ros2 convert``.
+         */
+        post: operations["save_live_recording_api_live_recording_save_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/live/recording/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discard Live Recording
+         * @description Stop recording and forget what was recorded; nothing is written.
+         */
+        post: operations["discard_live_recording_api_live_recording_discard_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -495,6 +637,35 @@ export interface paths {
          * @description Add a box at every sample of the plan that can get one, as one undo step.
          */
         post: operations["append_track_fill_api_scenes__scene_id__patches__patch_id__fills_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/patches/{patch_id}/suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Plan Run Suggestions
+         * @description The boxes a run predicted for one output (``agent_id`` and ``source``) at a sample,
+         *     as boxes that could be added for ``for_agent`` (the output's own agent when left out),
+         *     each with the reason when it is not offered. Without ``min_score`` every score is
+         *     kept; ``overlap`` is the BEV IoU from which an existing box counts as the same (the
+         *     evaluation's display threshold when left out). Nothing is written.
+         */
+        get: operations["plan_run_suggestions_api_scenes__scene_id__patches__patch_id__suggestions_get"];
+        put?: never;
+        /**
+         * Append Run Suggestions
+         * @description Add the accepted suggestions as ``add`` edits that name the run, as one undo step:
+         *     all of them or none.
+         */
+        post: operations["append_run_suggestions_api_scenes__scene_id__patches__patch_id__suggestions_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2275,6 +2446,28 @@ export interface components {
             /** Tz */
             tz: number;
         };
+        /**
+         * LiveRecording
+         * @description The session's one recording. ``unsaved``: it takes in nothing more and is kept in
+         *     memory until it is saved or discarded; ``problem`` says why.
+         */
+        LiveRecording: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "idle" | "recording" | "writing" | "unsaved" | "saved";
+            /** Scene Id */
+            scene_id: string | null;
+            /** Messages */
+            messages: number;
+            /** Held Bytes */
+            held_bytes: number;
+            /** Problem */
+            problem: string | null;
+            /** Summary */
+            summary: string | null;
+        };
         /** LiveSensor */
         LiveSensor: {
             /** Agent Id */
@@ -2313,6 +2506,48 @@ export interface components {
             /** Topics */
             topics: components["schemas"]["LiveTopicState"][];
             buffer: components["schemas"]["LiveBufferState"];
+        };
+        /**
+         * LiveSteps
+         * @description Time steps numbered above ``after``, oldest first, each as the frame document of a
+         *     scene (``/api/scenes/{scene_id}/frame``) with ``unposed_sensors`` (sweeps whose agent has
+         *     no pose at the step) and ``gone_sensors`` (sweeps that have left the live buffer).
+         */
+        LiveSteps: {
+            /** Frames */
+            frames: {
+                [key: string]: unknown;
+            }[];
+            /** Last Step */
+            last_step: number;
+            /** Latest Step */
+            latest_step: number;
+            /** Max Steps */
+            max_steps: number;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "starting" | "running" | "stopped";
+            /** Provider Problem */
+            provider_problem: string | null;
+            /** Ended */
+            ended: boolean;
+            /** Time Frames Topic */
+            time_frames_topic: string | null;
+            /** Late */
+            late: number;
+            /** Drawn */
+            drawn: number;
+            /** Undrawn */
+            undrawn: number;
+            /** Unplaced */
+            unplaced: number;
+            /** Waited For */
+            waited_for: string[];
+            /** Notes */
+            notes: string[];
+            recording: components["schemas"]["LiveRecording"];
         };
         /**
          * LiveTopicState
@@ -2462,6 +2697,48 @@ export interface components {
             agent_id?: string | null;
             /** Sensor Id */
             sensor_id?: string | null;
+        };
+        /**
+         * PatchAcceptRequest
+         * @description Add the suggestions of ``accept``, all in one undo step, with ``expected_entries`` as
+         *     for an edit. The other fields are those the suggestions were asked for with, and
+         *     ``boxes_sha256`` is the one they came with. ``note`` goes on the first new edit.
+         */
+        PatchAcceptRequest: {
+            /** Expected Entries */
+            expected_entries: number;
+            /** Run Id */
+            run_id: string;
+            /** Agent Id */
+            agent_id: string;
+            /** Source */
+            source: string;
+            /** Time Us */
+            time_us: number;
+            /** For Agent */
+            for_agent?: string | null;
+            /** Min Score */
+            min_score?: number | null;
+            /** Category */
+            category?: string | null;
+            /** Overlap */
+            overlap?: number | null;
+            /** Boxes Sha256 */
+            boxes_sha256: string;
+            /** Accept */
+            accept: components["schemas"]["PatchAcceptedRow"][];
+            /** Note */
+            note?: string | null;
+        };
+        /**
+         * PatchAcceptedRow
+         * @description A suggestion to add: its ``row``, and the track id the person gives it, if any.
+         */
+        PatchAcceptedRow: {
+            /** Row */
+            row: number;
+            /** Track Id */
+            track_id?: string | null;
         };
         /**
          * PatchBoxKeyIn
@@ -2683,6 +2960,87 @@ export interface components {
             expected_entries: number;
             /** Note */
             note?: string | null;
+        };
+        /**
+         * PatchSuggestion
+         * @description One box the run predicted. ``row`` counts the rows of the run's file for the scene.
+         *     ``center`` (metres) and ``yaw_deg`` are in the world frame, null where the box has no
+         *     place there. ``reason`` is null for a box that can be added, and says why not everywhere
+         *     else. ``overlap_iou`` is its largest BEV IoU with a box the agent has here (``near``).
+         *     ``scene_class`` is false for a class that no box of the prepared scene has. From the
+         *     overlap limit on, ``other_agent`` says which label another agent has at this place, and
+         *     ``overlaps_row`` is the row of an offered box with a higher score at this place, with
+         *     ``overlaps_row_iou``.
+         */
+        PatchSuggestion: {
+            /** Row */
+            row: number;
+            /** Category */
+            category: string;
+            /** Scene Class */
+            scene_class: boolean;
+            /** Score */
+            score: number;
+            /** Center */
+            center: number[] | null;
+            /** Size Lwh */
+            size_lwh: number[] | null;
+            /** Yaw Deg */
+            yaw_deg: number | null;
+            /** Overlap Iou */
+            overlap_iou: number | null;
+            /** Near */
+            near: string | null;
+            /** Other Agent */
+            other_agent: string | null;
+            /** Overlaps Row */
+            overlaps_row: number | null;
+            /** Overlaps Row Iou */
+            overlaps_row_iou: number | null;
+            /** Reason */
+            reason: string | null;
+        };
+        /**
+         * PatchSuggestions
+         * @description What the run predicted for the output ``agent_id`` and ``source`` at ``time_us``, as
+         *     boxes for ``for_agent``, for the patch as it is with ``entries`` log entries. Nothing is
+         *     written. ``suggestions`` holds every box, the highest score first. ``overlap`` is the
+         *     BEV IoU from which an existing box counts as the same, ``scene_classes`` the classes of
+         *     the scene's own boxes, and ``notes`` what no check can tell.
+         */
+        PatchSuggestions: {
+            /** Scene Id */
+            scene_id: string;
+            /** Patch Id */
+            patch_id: string;
+            /** Entries */
+            entries: number;
+            /** Run Id */
+            run_id: string;
+            /** Model */
+            model: string | null;
+            /** Agent Id */
+            agent_id: string;
+            /** Source */
+            source: string;
+            /** For Agent */
+            for_agent: string;
+            /** Time Us */
+            time_us: number;
+            /** Min Score */
+            min_score: number | null;
+            /** Category */
+            category: string | null;
+            /** Overlap */
+            overlap: number;
+            /** Boxes Sha256 */
+            boxes_sha256: string;
+            /** Scene Classes */
+            scene_classes: string[];
+            /** Notes */
+            notes: string[];
+            /** Suggestions */
+            suggestions: components["schemas"]["PatchSuggestion"][];
         };
         /** PayloadAgent */
         PayloadAgent: {
@@ -2964,6 +3322,16 @@ export interface components {
             world_from_sensor: components["schemas"]["PreviewPose"] | null;
             world_from_sensor_sent: components["schemas"]["PreviewPose"] | null;
             move: components["schemas"]["PreviewPose"] | null;
+        };
+        /** RecordingSave */
+        RecordingSave: {
+            /** Scene Id */
+            scene_id?: string | null;
+        };
+        /** RecordingStart */
+        RecordingStart: {
+            /** Scene Id */
+            scene_id: string;
         };
         /** RunCapsule */
         RunCapsule: {
@@ -3384,6 +3752,212 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    live_scene_api_live_scene_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    live_steps_api_live_steps_get: {
+        parameters: {
+            query?: {
+                after?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveSteps"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    live_frame_api_live_frame_get: {
+        parameters: {
+            query: {
+                time_us: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    live_step_points_api_live_points_get: {
+        parameters: {
+            query: {
+                time_us: number;
+                agent_id: string;
+                sensor_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_live_recording_api_live_recording_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordingStart"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveRecording"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_live_recording_api_live_recording_save_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordingSave"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveRecording"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    discard_live_recording_api_live_recording_discard_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveRecording"];
                 };
             };
         };
@@ -4141,6 +4715,83 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PatchFillRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    plan_run_suggestions_api_scenes__scene_id__patches__patch_id__suggestions_get: {
+        parameters: {
+            query: {
+                run_id: string;
+                agent_id: string;
+                source: string;
+                time_us: number;
+                for_agent?: string | null;
+                min_score?: number | null;
+                category?: string | null;
+                overlap?: number | null;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchSuggestions"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    append_run_suggestions_api_scenes__scene_id__patches__patch_id__suggestions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchAcceptRequest"];
             };
         };
         responses: {

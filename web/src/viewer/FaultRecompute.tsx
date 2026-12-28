@@ -12,9 +12,11 @@ import type { ModelChoice } from "./faultStudio";
 import type { RunInfo } from "./predictionTypes";
 import {
   cleanRunsFor,
+  describesScene,
   jobChoice,
   jobDiffers,
   jobLine,
+  jobNews,
   runCommand,
   runRepair,
   runsOfState,
@@ -51,6 +53,7 @@ function useStudioNotes(inApp: boolean): { notes: Notes; problem: string; reread
   return { notes, problem, reread };
 }
 
+const jobKey = (job: StudioJob) => `${job.server_name}|${job.job_id}`;
 const titles = (choices: readonly ModelChoice[]) => choices.map((item) => item.model.title ?? item.model.key).join(", ");
 
 export default function FaultRecompute({
@@ -76,7 +79,8 @@ export default function FaultRecompute({
   const faults = state.spec !== null && setsFaults(state.spec);
   const { ready, waiting } = runsOfState(runs, state);
   const result = ready[0] ?? null;
-  const cleanRuns = result ? cleanRunsFor(runs, result) : [];
+  const described = (runs ?? []).filter((run) => describesScene(run, state.sceneId));
+  const cleanRuns = result ? cleanRunsFor(described, result) : [];
   const clean = cleanRuns.find((item) => item.options.length === 0)?.run ?? null;
   const jobs = notes.jobs.filter((job) => job.request.scene_id === state.sceneId);
   const planned = notes.planned?.scene_id === state.sceneId ? notes.planned : null;
@@ -144,29 +148,40 @@ export default function FaultRecompute({
             Planned: a {planned.spec === null ? "clean" : "faulted"} job for this scene was handed to New experiment. It is not submitted.
           </p>
         ) : null}
-        {jobs.length > 0 ? (
-          <ul className="fault-agents" aria-label="Jobs of this scene">
-            {jobs.map((job) => {
-              const loads = jobChoice(job, choices, repairsOf);
-              const differs = jobDiffers(job, state, loads);
-              const { spec } = job.request;
-              const here = (runs ?? []).some((run) => run.run_id === job.plan_id);
-              return (
-                <li key={`${job.server_name}|${job.job_id}`} data-state={job.state}>
-                  {jobLine(job)}
-                  {job.state === "completed" && !here ? " Choose Open predictions on the job's page, or in Run history, to bring the run into this window." : ""}
-                  {differs ? ` ${differs}` : ""}
-                  {differs && spec !== null ? (
-                    <button type="button" className="ghost" onClick={() => onLoad(spec, loads)}>
-                      Load the faults of job {job.job_id}
-                    </button>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        ) : null}
+        {jobs.map((job) => (
+          <p key={jobKey(job)} className="visually-hidden">{jobNews(job)}</p>
+        ))}
       </div>
+      {jobs.length > 0 ? (
+        <ul className="fault-agents" aria-label="Jobs of this scene">
+          {jobs.map((job) => {
+            const loads = jobChoice(job, choices, repairsOf);
+            const differs = jobDiffers(job, state, loads);
+            const { spec } = job.request;
+            const here = (runs ?? []).some((run) => run.run_id === job.plan_id);
+            return (
+              <li key={jobKey(job)} data-state={job.state} tabIndex={-1}>
+                {jobLine(job)}
+                {job.state === "completed" && !here ? " Choose Open predictions on the job's page, or in Run history, to bring the run into this window." : ""}
+                {differs ? ` ${differs}` : ""}
+                {differs && spec !== null ? (
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={(event) => {
+                      // The button goes once its faults are on screen: the focus stays with the job.
+                      event.currentTarget.closest("li")?.focus();
+                      onLoad(spec, loads);
+                    }}
+                  >
+                    Load the faults of job {job.job_id}
+                  </button>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
       {planned || jobs.length > 0 ? (
         <button type="button" className="ghost" onClick={() => ask(null)}>
           Show the job page
