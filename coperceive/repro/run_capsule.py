@@ -3,9 +3,10 @@
 
 The viewer's predictions panel shows the capsule of the run it shows. This module reads
 that file for the server route ``GET /api/predictions/{run_id}/capsule`` and nothing else
-reads it for the viewer. It never writes. For an opened result bundle the bundle's own
-``repro/card.json`` is that run's document instead (a capsule when the bundle was exported
-with ``--capsule``, else a version 1 card).
+reads it for the viewer. The paper export (:mod:`coperceive.paper_capsules`) copies the same
+file through :func:`read_run_document`. It never writes. For an opened result bundle the
+bundle's own ``repro/card.json`` is that run's document instead (a capsule when the bundle
+was exported with ``--capsule``, else a version 1 card).
 
 The file is served only when all of these hold, and otherwise the answer says which one
 failed and what to do:
@@ -136,6 +137,15 @@ def read_run_capsule(
     fails the name rule is a 400 and a run without ``run.json`` a 404, as for the other
     prediction routes.
     """
+    return read_run_document(root, run_id, bundle)[0]
+
+
+def read_run_document(
+    root: Path, run_id: str, bundle: BundleCard | None = None
+) -> tuple[dict[str, object], bytes | None]:
+    """:func:`read_run_capsule`'s body, and the bytes of the file it describes when
+    ``state`` is ``present`` (else ``None``). The bytes are the ones that were checked, so a
+    caller that copies the file writes exactly what ``sha256`` names."""
     try:
         check_run_id(run_id)
     except PredictionError as error:
@@ -145,16 +155,15 @@ def read_run_capsule(
         raise CapsuleRouteError(f"no run {run_id!r} under the predictions root", status=404)
     if bundle is not None and bundle.run_id == run_id:
         found = _read(bundle.folder, BUNDLE_CARD, run_id, "bundle")
-        return _missing(root, run_id, "bundle") if found is None else found
+        return (_missing(root, run_id, "bundle"), None) if found is None else found
     if run_dir.is_symlink():
-        return _refused(
-            run_id,
-            "run",
+        problem = (
             f"The run folder {run_id} is a link. The viewer reads a capsule only from a run "
-            "folder that is itself under the predictions folder: move the run there.",
+            "folder that is itself under the predictions folder: move the run there."
         )
+        return _refused(run_id, "run", problem), None
     found = _read(run_dir, (CAPSULE_FILE,), run_id, "run")
-    return _missing(root, run_id, "run") if found is None else found
+    return (_missing(root, run_id, "run"), None) if found is None else found
 
 
 def _body(run_id: str, source: str, state: str, **fields: object) -> dict[str, object]:
@@ -216,45 +225,20 @@ def _has_spec(root: Path, run_id: str, provenance: Mapping[str, object]) -> bool
 
 def _read(
     folder: Path, parts: tuple[str, ...], run_id: str, source: str
-) -> dict[str, object] | None:
-    """The answer for the file at ``folder/parts``, or ``None`` when there is no file."""
+) -> tuple[dict[str, object], bytes | None] | None:
+    """The answer for the file at ``folder/parts`` with the bytes it was read from, or
+    ``None`` when there is no file."""
     name = "/".join(parts)
     where = "in the bundle" if source == "bundle" else "in the run folder"
-    path = folder.joinpath(*parts)
-    for index in range(1, len(parts)):
-        between = folder.joinpath(*parts[:index])
-        if between.is_symlink():
-            return _refused(
-                run_id,
-                source,
-                f"{'/'.join(parts[:index])} {where} is a link, and the viewer does not follow "
-                "a link to a capsule.",
-            )
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
+    data = _file_bytes(folder, parts, where)
+    if data is None:
         return None
-    except OSError as error:
-        reason = error.strerror or error
-        return _refused(run_id, source, f"{name} {where} cannot be read ({reason}).")
-    if stat.S_ISLNK(info.st_mode):
-        return _refused(
-            run_id,
-            source,
-            f"{name} {where} is a link. The viewer reads only a file that is itself there: "
-            "copy the capsule there instead of linking to it.",
-        )
-    if not stat.S_ISREG(info.st_mode):
-        return _refused(run_id, source, f"{name} {where} is not a file.")
-    if not path.resolve().is_relative_to(folder.resolve()):
-        return _refused(run_id, source, f"{name} {where} leaves the folder it is in.")
-    data = capsule_bytes(path, info)
     if isinstance(data, str):
-        return _refused(run_id, source, f"{name} {where} {data}")
+        return _refused(run_id, source, data), None
     checked = _checked(data, run_id)
     if isinstance(checked, str):
-        return _refused(run_id, source, f"{name} {where} {checked}")
-    return _body(
+        return _refused(run_id, source, f"{name} {where} {checked}"), None
+    body = _body(
         run_id,
         source,
         "present",
@@ -263,6 +247,38 @@ def _read(
         size_bytes=len(data),
         capsule=checked,
     )
+    return body, data
+
+
+def _file_bytes(folder: Path, parts: tuple[str, ...], where: str) -> bytes | str | None:
+    """The bytes of the file at ``folder/parts``, the sentence that says why it is not read,
+    or ``None`` when there is no file."""
+    name = "/".join(parts)
+    path = folder.joinpath(*parts)
+    for index in range(1, len(parts)):
+        between = folder.joinpath(*parts[:index])
+        if between.is_symlink():
+            return (
+                f"{'/'.join(parts[:index])} {where} is a link, and the viewer does not follow "
+                "a link to a capsule."
+            )
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return f"{name} {where} cannot be read ({error.strerror or error})."
+    if stat.S_ISLNK(info.st_mode):
+        return (
+            f"{name} {where} is a link. The viewer reads only a file that is itself there: "
+            "copy the capsule there instead of linking to it."
+        )
+    if not stat.S_ISREG(info.st_mode):
+        return f"{name} {where} is not a file."
+    if not path.resolve().is_relative_to(folder.resolve()):
+        return f"{name} {where} leaves the folder it is in."
+    data = capsule_bytes(path, info)
+    return f"{name} {where} {data}" if isinstance(data, str) else data
 
 
 def capsule_bytes(path: Path, seen: os.stat_result) -> bytes | str:

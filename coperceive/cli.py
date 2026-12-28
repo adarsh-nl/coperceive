@@ -143,7 +143,7 @@ def _add_colour_by(parser: argparse.ArgumentParser, note: str) -> None:
 
 
 def _add_against(parser: argparse.ArgumentParser, what: str) -> None:
-    """``--against RUN`` with ``--agent`` and ``--source`` on one export command."""
+    """``--against RUN`` with ``--agent``, ``--source`` and ``--radius-m`` on one export command."""
     parser.add_argument("--against", default=None, metavar="RUN", help=what)
     choice = (
         "of the output a two-run figure shows. Default: the output the viewer opens on (a "
@@ -154,6 +154,15 @@ def _add_against(parser: argparse.ArgumentParser, what: str) -> None:
         "--source",
         default=None,
         help="With --against: the source (single or fused) of the output a two-run figure shows.",
+    )
+    parser.add_argument(
+        "--radius-m",
+        type=float,
+        default=None,
+        metavar="M",
+        help="With --against: draw only what lies within M metres of the output's agent, a box "
+        "by its centre, and count the boxes farther away. Default: every box the evaluations "
+        "judged; ignored boxes outside that view are counted.",
     )
 
 
@@ -597,6 +606,20 @@ def _build_parser(modules: tuple[str, ...]) -> argparse.ArgumentParser:
         action="append",
         default=[],
         help="A repro card JSON file or a directory of them. Repeatable.",
+    )
+    paper_export.add_argument(
+        "--capsules",
+        action="store_true",
+        help="Put the capsule of each run in the tables (capsule.json in the run folder, or an "
+        "opened bundle's card) into the zip, and its id beside the results. A capsule names "
+        "the job's settings, such as the partition: read it before you publish it.",
+    )
+    paper_export.add_argument(
+        "--capsule-base-url",
+        default=None,
+        metavar="URL",
+        help="With --capsules: the http or https address where you will publish the zip's "
+        "contents. Each id then links to URL/capsules/<file>. Nothing is contacted.",
     )
     paper_export.add_argument("--bookmarks", default=None, help="Bookmark list JSON. Optional.")
     paper_export.add_argument(
@@ -1111,9 +1134,9 @@ def _export_bev(args: argparse.Namespace) -> None:
     predictions: tuple[PredictionDraw, ...] = ()
     run_id = args.run
     against = args.against
-    if against is None and (args.agent, args.source) != (None, None):
+    if against is None and (args.agent, args.source, args.radius_m) != (None, None, None):
         print(
-            "--agent and --source choose the output of a two-run figure; add --against RUN "
+            "--agent, --source and --radius-m belong to a two-run figure; add --against RUN "
             "or leave them out",
             file=sys.stderr,
         )
@@ -1208,6 +1231,7 @@ def _export_bev_pair(
             format=args.format if isinstance(args.format, str) else None,
             theme=args.theme,
             agent_colors=args.agent_colors,
+            radius_m=args.radius_m,
         )
     except (PlotError, CoperceiveError, ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
@@ -1267,6 +1291,8 @@ def _export_paper(args: argparse.Namespace) -> None:
             degradation=None if args.degradation is None else Path(args.degradation),
             failures=None if args.failures is None else Path(args.failures),
             repro_cards=tuple(Path(item) for item in args.repro_card),
+            capsules=bool(args.capsules),
+            capsule_base_url=args.capsule_base_url,
             bookmarks=None if args.bookmarks is None else Path(args.bookmarks),
             frames_json=args.frames,
             decimals=args.decimals,
@@ -1279,6 +1305,7 @@ def _export_paper(args: argparse.Namespace) -> None:
             against=args.against,
             output_agent=args.agent,
             output_source=args.source,
+            radius_m=args.radius_m,
         )
         manifest = export_paper(Path(args.out), options, paper_inputs)
     except PaperExportError as exc:
