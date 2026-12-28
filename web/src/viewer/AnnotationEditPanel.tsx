@@ -30,6 +30,7 @@ import {
 import { appendEdit, appendStep, listPatches, readHistory, startPatch, type Answer } from "./annotationApi";
 import Field from "./AnnotationField";
 import AnnotationPropagatePanel from "./AnnotationPropagatePanel";
+import AnnotationQueuePanel from "./AnnotationQueuePanel";
 import AnnotationSuggestPanel from "./AnnotationSuggestPanel";
 import type { FrameSource } from "./cache";
 import { toPick, type PickRecord } from "./inspect";
@@ -42,6 +43,11 @@ type Props = {
   /** The drawn frame of this scene (patched while a patch is open), or null while none is. */
   frame: FrameDocument | null;
   agents: SceneSummary["agents"];
+  /** The scene's sample times, and how to go to one. */
+  times: readonly number[];
+  onJump: (timeUs: number) => void;
+  /** The sample asked for last, which is drawn a moment later. */
+  playheadUs: number | null;
   /** `agent_id -> display name`. */
   names: ReadonlyMap<string, string>;
   /** The runs the viewer lists for this scene (null: still being read), and why there are none. */
@@ -127,14 +133,14 @@ function BoxInputs<F extends BoxFields>({
 
 /**
  * Edit boxes (Settings → Viewer → Edit boxes (preview)): open or start an annotation patch
- * of the scene, change the selected box's centre, size, yaw or class, add or delete a box,
- * copy a box to the other agents, fill a track between keyframes, accept boxes a run
- * predicted, undo and redo, and read the patch's history. Every change is one step that the
- * app's server appends to the patch file for the log the viewer last read; the scene and the
- * dataset are never changed.
+ * of the scene, change the selected box's centre, size, yaw or class, add or delete a box, go
+ * through where the agents disagree, copy a box to the other agents, fill a track between
+ * keyframes, accept boxes a run predicted, undo and redo, and read the patch's history. Every
+ * change is one step that the app's server appends to the patch file for the log the viewer last
+ * read; the scene and the dataset are never changed.
  */
 export default function AnnotationEditPanel(props: Props) {
-  const { sceneId, frame, agents, names, runs, runNote, shownRun, pick, token, onPick, onSource, onPause } = props;
+  const { sceneId, frame, agents, times, names, runs, runNote, shownRun, pick, token, onPick, onSource, onPause, onJump, playheadUs } = props;
   // The answer to list request `n`; a newer request shows "Reading" until its answer arrives.
   const [answered, setAnswered] = useState<{ n: number; load: ListLoad } | null>(null);
   const [asked, setAsked] = useState(0);
@@ -150,6 +156,9 @@ export default function AnnotationEditPanel(props: Props) {
   // The edit key of the box this card chose (its list, or a box just added), with the pick it
   // made: it names exactly one box, even among boxes that share a track id.
   const [chosen, setChosen] = useState<{ pick: PickRecord; key: string } | null>(null);
+  // The box opened from the review queue that one agent lacks, and that agent. It ends with the
+  // pick the queue made: the same box chosen in another way starts an ordinary copy.
+  const [lacking, setLacking] = useState<{ pick: PickRecord; key: string | null; agentId: string } | null>(null);
   // The id of an add whose box is selected once a frame that holds it is drawn.
   const pendingAdd = useRef<string | null>(null);
   // When the control with focus goes away (a patch opened or closed, a box deleted or added, the
@@ -207,12 +216,13 @@ export default function AnnotationEditPanel(props: Props) {
   };
 
   /** Select the box at `index` of the drawn frame, by its edit key (null: select none). */
-  const choose = (index: number | null) => {
+  const choose = (index: number | null): PickRecord | null => {
     const box = frame && index !== null ? frame.boxes[index] : undefined;
     const made = box && index !== null ? toPick(box, index) : null;
     const key = box ? editKeyText(box) : null;
     setChosen(made && key ? { pick: made, key } : null);
     onPick(made);
+    return made;
   };
 
   // A box just added is selected once the frame that holds it is drawn.
@@ -229,6 +239,7 @@ export default function AnnotationEditPanel(props: Props) {
     onPick(made);
   }, [frame, onPick]);
 
+  const copyTo = lacking && lacking.pick === pick && selected && editKeyText(selected) === lacking.key ? lacking.agentId : null;
   const lines = useMemo(() => (open ? historyLines(open) : []), [open]);
   const choices = useMemo(
     () =>
@@ -398,6 +409,11 @@ export default function AnnotationEditPanel(props: Props) {
     setMessage({ kind: "done", text });
   };
   const onError = (text: string) => setMessage({ kind: "error", text });
+  const selectFor = (index: number | null, agentId: string | null) => {
+    const made = choose(index);
+    const box = index === null ? undefined : frame?.boxes[index];
+    setLacking(made && box && agentId !== null ? { pick: made, key: editKeyText(box), agentId } : null);
+  };
 
   let body: ReactNode;
   if (!open) {
@@ -468,6 +484,26 @@ export default function AnnotationEditPanel(props: Props) {
         <p className="muted edit-step" id={redoId}>
           {redoText ?? "Nothing to redo."}
         </p>
+        <AnnotationQueuePanel
+          sceneId={sceneId}
+          open={open}
+          frame={frame}
+          times={times}
+          playheadUs={playheadUs}
+          pick={pick}
+          names={names}
+          token={token}
+          note={note}
+          busy={busy}
+          run={run}
+          change={change}
+          onDone={onDone}
+          onSay={(text) => setMessage({ kind: "done", text })}
+          onError={onError}
+          onPause={onPause}
+          onJump={onJump}
+          onSelect={selectFor}
+        />
         <label className="edit-field">
           <span>Box at this sample</span>
           <select
@@ -560,6 +596,7 @@ export default function AnnotationEditPanel(props: Props) {
           frame={frame}
           selected={fieldsReady ? selected : null}
           signature={signature}
+          copyTo={copyTo}
           names={names}
           token={token}
           note={note}
@@ -588,7 +625,8 @@ export default function AnnotationEditPanel(props: Props) {
         />
         <h4 className="edit-history-head">History</h4>
         {lines.length === 0 ? <p className="muted">The patch has no entries yet.</p> : null}
-        <ol className="edit-history" aria-label="Patch history">
+        {/* A stop of its own for Tab: a long history scrolls and holds no control. */}
+        <ol className="edit-history" aria-label="Patch history" tabIndex={0}>
           {lines.map((line) => (
             <li key={line.id} data-state={line.state || undefined}>
               <span className="edit-line">{line.text}</span>

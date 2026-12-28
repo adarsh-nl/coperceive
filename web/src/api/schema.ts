@@ -199,7 +199,8 @@ export interface paths {
         put?: never;
         /**
          * Start Live Recording
-         * @description Start recording into a new scene folder under the served root.
+         * @description Start recording into a new scene folder under the served root, and the boxes of
+         *     detectors into the predictions run ``run_id`` beside it.
          */
         post: operations["start_live_recording_api_live_recording_post"];
         delete?: never;
@@ -219,7 +220,8 @@ export interface paths {
         put?: never;
         /**
          * Save Live Recording
-         * @description Stop recording and write the scene with the code of ``ros2 convert``.
+         * @description Stop recording and write the scene and its predictions run with the code of
+         *     ``ros2 convert``.
          */
         post: operations["save_live_recording_api_live_recording_save_post"];
         delete?: never;
@@ -585,6 +587,49 @@ export interface paths {
          * @description Append a redo: the most recently undone edit is put back into effect.
          */
         post: operations["redo_scene_patch_edit_api_scenes__scene_id__patches__patch_id__redo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/patches/{patch_id}/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Review Queue
+         * @description The review queue (``coperceive patches queue``) of the scene with the patch applied:
+         *     where the agents' boxes disagree under the default thresholds, highest sample score
+         *     first, with the patch's marks and the entries its edits removed.
+         */
+        get: operations["scene_review_queue_api_scenes__scene_id__patches__patch_id__queue_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/patches/{patch_id}/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Reviewed
+         * @description Mark an entry of the review queue as reviewed, or take its mark back: one step of
+         *     undo, written only while the queue holds the entry as it was shown.
+         */
+        post: operations["mark_reviewed_api_scenes__scene_id__patches__patch_id__reviews_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2374,6 +2419,31 @@ export interface components {
             max_bytes: number;
         };
         /**
+         * LiveDetections
+         * @description One detections topic on the timeline. All but ``messages`` count boxes; those that are
+         *     in none of the other counts still wait for their step.
+         */
+        LiveDetections: {
+            /** Topic */
+            topic: string;
+            /** Agent Id */
+            agent_id: string;
+            /** Source */
+            source: string | null;
+            /** Messages */
+            messages: number;
+            /** Boxes */
+            boxes: number;
+            /** Drawn */
+            drawn: number;
+            /** Undrawn */
+            undrawn: number;
+            /** Late */
+            late: number;
+            /** Unplaced */
+            unplaced: number;
+        };
+        /**
          * LiveItemOut
          * @description One converted message. The points of a sweep, the PNG of an image and the boxes of a
          *     detections message are fetched by ``seq``.
@@ -2463,6 +2533,8 @@ export interface components {
             problem: string | null;
             /** Summary */
             summary: string | null;
+            /** Run Id */
+            run_id: string | null;
         };
         /** LiveSensor */
         LiveSensor: {
@@ -2506,8 +2578,11 @@ export interface components {
         /**
          * LiveSteps
          * @description Time steps numbered above ``after``, oldest first, each as the frame document of a
-         *     scene (``/api/scenes/{scene_id}/frame``) with ``unposed_sensors`` (sweeps whose agent has
-         *     no pose at the step) and ``gone_sensors`` (sweeps that have left the live buffer).
+         *     scene (``/api/scenes/{scene_id}/frame``) with ``predictions`` (the boxes of detectors, as
+         *     the prediction frame route gives those of a run that is not evaluated), ``boxes_left_out``
+         *     (more than ``max_step_boxes``), ``gone_boxes`` (dropped for ``max_boxes``),
+         *     ``unposed_sensors`` (sweeps whose agent has no pose at the step) and ``gone_sensors``
+         *     (sweeps that have left the live buffer).
          */
         LiveSteps: {
             /** Frames */
@@ -2541,6 +2616,14 @@ export interface components {
             unplaced: number;
             /** Waited For */
             waited_for: string[];
+            /** Detections */
+            detections: components["schemas"]["LiveDetections"][];
+            /** Detector Wait S */
+            detector_wait_s: number;
+            /** Max Step Boxes */
+            max_step_boxes: number;
+            /** Max Boxes */
+            max_boxes: number;
             /** Notes */
             notes: string[];
             recording: components["schemas"]["LiveRecording"];
@@ -2861,8 +2944,8 @@ export interface components {
         /**
          * PatchHistoryRow
          * @description One log entry as the file holds it. ``state`` is ``applied`` or ``undone`` for an
-         *     edit and null for an undo or a redo; ``target`` is the edit an undo or redo acted on.
-         *     Edits of one undo step carry the same ``group`` in their entry, the id of the first of
+         *     edit or a review and null for an undo or a redo; ``target`` is what an undo or redo acted
+         *     on. Edits of one undo step carry the same ``group`` in their entry, the id of the first of
          *     them, and an undo or redo of the step has that id as its target.
          */
         PatchHistoryRow: {
@@ -2947,6 +3030,164 @@ export interface components {
             time_us: number;
             /** Reason */
             reason: string | null;
+        };
+        /**
+         * PatchQueue
+         * @description The review queue of one scene with a patch of ``log_entries`` log entries applied, as
+         *     ``coperceive patches queue --json`` gives it. ``gone`` holds the entries of the stored
+         *     scene that the edits resolved or replaced. ``entries_total`` and ``gone_total`` count what
+         *     the filters leave; the lists hold at most ``max_entries`` of them.
+         */
+        PatchQueue: {
+            /** Scene Id */
+            scene_id: string;
+            /** Patch Id */
+            patch_id: string | null;
+            /** Log Entries */
+            log_entries: number;
+            /** Thresholds */
+            thresholds: {
+                [key: string]: number;
+            };
+            seen_by: components["schemas"]["DisagreementSeenBy"];
+            /** Score */
+            score: number;
+            /** Stored Score */
+            stored_score: number;
+            progress: components["schemas"]["PatchQueueProgress"];
+            /** Kind */
+            kind: ("presence" | "geometry" | "class" | "timing") | null;
+            /** Unreviewed */
+            unreviewed: boolean;
+            /** Entries */
+            entries: components["schemas"]["PatchQueueEntry"][];
+            /** Entries Total */
+            entries_total: number;
+            /** Gone */
+            gone: components["schemas"]["PatchQueueEntry"][];
+            /** Gone Total */
+            gone_total: number;
+        };
+        /**
+         * PatchQueueEntry
+         * @description One entry of the review queue: the record (found ``count`` times where rows are
+         *     identical), its boxes' keys (agent A's first), and its mark. ``stale_because`` says what
+         *     changed since a mark that does not hold any more, ``replaced_by`` which entries the edits
+         *     made out of a ``replaced`` one.
+         */
+        PatchQueueEntry: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "open" | "reviewed" | "stale" | "resolved" | "replaced";
+            /** Stale Because */
+            stale_because: ("boxes" | "thresholds" | "record")[];
+            /** Replaced By */
+            replaced_by: components["schemas"]["PatchQueueKey"][];
+            /** Sample Score */
+            sample_score: number;
+            /** Record */
+            record: components["schemas"]["PresenceRecord"] | components["schemas"]["GeometryRecord"] | components["schemas"]["ClassRecord"] | components["schemas"]["TimingRecord"];
+            /** Count */
+            count: number;
+            /** Pair Gate M */
+            pair_gate_m: number | null;
+            /** Boxes */
+            boxes: {
+                [key: string]: string;
+            }[];
+            /** Boxes Sha256 */
+            boxes_sha256: string;
+            /** Record Sha256 */
+            record_sha256: string;
+            /** Mark */
+            mark: string | null;
+            /** Note */
+            note: string | null;
+        };
+        /**
+         * PatchQueueKey
+         * @description What names an entry of the review queue. A box is ``{"row": ...}`` or
+         *     ``{"added_by": ...}``, agent A's first.
+         */
+        PatchQueueKey: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "presence" | "geometry" | "class" | "timing";
+            /** Time Us */
+            time_us: number;
+            /** Agent A */
+            agent_a: string;
+            /** Agent B */
+            agent_b: string;
+            /** Boxes */
+            boxes: {
+                [key: string]: string;
+            }[];
+        };
+        /**
+         * PatchQueueProgress
+         * @description Counts of the whole queue of a scene, whatever is listed. ``resolved`` and ``replaced``
+         *     are entries the edits removed, the latter for another entry; ``unused_marks`` are marks
+         *     whose entry is not in the queue any more.
+         */
+        PatchQueueProgress: {
+            /** Entries */
+            entries: number;
+            /** Reviewed */
+            reviewed: number;
+            /** Stale */
+            stale: number;
+            /** Resolved */
+            resolved: number;
+            /** Replaced */
+            replaced: number;
+            /** Unused Marks */
+            unused_marks: number;
+        };
+        /**
+         * PatchReviewBox
+         * @description How the review queue names a box: exactly one of the two keys.
+         */
+        PatchReviewBox: {
+            /** Row */
+            row?: string | null;
+            /** Added By */
+            added_by?: string | null;
+        };
+        /**
+         * PatchReviewRequest
+         * @description Mark an entry of the review queue as reviewed (``reviewed`` false: take the mark
+         *     back), with ``expected_entries`` as for an edit. The other fields are the entry's as the
+         *     queue listed it: with other values now, nothing is written (409).
+         */
+        PatchReviewRequest: {
+            /** Expected Entries */
+            expected_entries: number;
+            /** Reviewed */
+            reviewed: boolean;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "presence" | "geometry" | "class" | "timing";
+            /** Time Us */
+            time_us: number;
+            /** Agent A */
+            agent_a: string;
+            /** Agent B */
+            agent_b: string;
+            /** Boxes */
+            boxes: components["schemas"]["PatchReviewBox"][];
+            /** Boxes Sha256 */
+            boxes_sha256: string;
+            /** Record Sha256 */
+            record_sha256: string;
+            /** Note */
+            note?: string | null;
         };
         /**
          * PatchStartRequest
@@ -3332,11 +3573,15 @@ export interface components {
         RecordingSave: {
             /** Scene Id */
             scene_id?: string | null;
+            /** Run Id */
+            run_id?: string | null;
         };
         /** RecordingStart */
         RecordingStart: {
             /** Scene Id */
             scene_id: string;
+            /** Run Id */
+            run_id?: string | null;
         };
         /** RunCapsule */
         RunCapsule: {
@@ -4572,6 +4817,78 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PatchStepRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_review_queue_api_scenes__scene_id__patches__patch_id__queue_get: {
+        parameters: {
+            query?: {
+                kind?: ("presence" | "geometry" | "class" | "timing") | null;
+                unreviewed?: boolean;
+                max_entries?: number;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchQueue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_reviewed_api_scenes__scene_id__patches__patch_id__reviews_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchReviewRequest"];
             };
         };
         responses: {

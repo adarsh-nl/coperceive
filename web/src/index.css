@@ -46,6 +46,7 @@
   --eval-fp: #E0A431;
   --eval-miss: #8E6CEF;
   --eval-ignored: #6B6B6B;
+  --eval-unscored: #3E8EDE;
 }
 
 :root[data-theme="dark"], body.dark {
@@ -838,6 +839,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .eval-status-fp { color: var(--eval-fp); }
 .eval-status-miss { color: var(--eval-miss); }
 .eval-status-ignored, .eval-status-below_threshold { color: var(--eval-ignored); }
+.eval-status-unscored { color: var(--eval-unscored); }
 .eval-rows { list-style: none; margin: 8px 0 0; padding: 0; }
 .eval-rows li { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 2px 0; }
 .dialog-detail { margin: 6px 0 0; font-size: 13px; }
@@ -1080,7 +1082,8 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .camera-split .camera-missing { display: grid; place-items: center; color: #bdbdbd; }
 .camera-split .camera-frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.camera-split .muted { margin: 0 10px 8px; }
+.camera-split .camera-frame canvas.camera-picture { object-fit: contain; }
+.camera-split .muted { margin: 0 10px 8px; color: #bdbdbd; }
 
 /* The camera strip docked between the 3D view and the timeline. */
 .cam-strip {

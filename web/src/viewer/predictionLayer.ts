@@ -13,19 +13,30 @@ import {
  * Style is the primary cue, colour the second; `below_threshold` shares the `ignored` style.
  */
 
-export const STATUS_COLORS = {
+/** The statuses of an evaluated run, each with its own toggle. */
+export type StatusChip = "tp" | "fp" | "miss" | "ignored";
+
+/** What a box is drawn as: its status, or `unscored` when it was compared with nothing. */
+export type LineKind = StatusChip | "unscored";
+
+export const STATUS_COLORS: Record<LineKind, number> = {
   tp: 0x1fa3a3,
   fp: 0xe0a431,
   miss: 0x8e6cef,
   ignored: 0x6b6b6b,
-} as const;
-
-export type StatusChip = keyof typeof STATUS_COLORS;
+  unscored: 0x3e8ede,
+};
 
 export const STATUS_CHIPS: readonly StatusChip[] = ["tp", "fp", "miss", "ignored"];
 
 /** The status word each chip and legend row shows; `ignored` also covers `below_threshold`. */
-export const STATUS_WORDS: Record<StatusChip, string> = { tp: "TP", fp: "FP", miss: "Miss", ignored: "Ignored" };
+export const STATUS_WORDS: Record<LineKind, string> = {
+  tp: "TP",
+  fp: "FP",
+  miss: "Miss",
+  ignored: "Ignored",
+  unscored: "Prediction, not evaluated",
+};
 
 export const COOPERATIVE_VIEWS: readonly CooperativeView[] = [
   "recovered",
@@ -37,11 +48,12 @@ export const COOPERATIVE_VIEWS: readonly CooperativeView[] = [
 /** Dash and gap in metres (null is solid), line width relative to a ground-truth wire, opacity. */
 export type LineStyle = { dash: readonly [number, number] | null; width: number; opacity: number };
 
-export const STATUS_STYLES: Record<StatusChip, LineStyle> = {
+export const STATUS_STYLES: Record<LineKind, LineStyle> = {
   tp: { dash: null, width: 1, opacity: 1 },
   fp: { dash: [0.6, 0.3], width: 1, opacity: 1 },
   miss: { dash: [0.15, 0.3], width: 1.5, opacity: 1 },
   ignored: { dash: null, width: 1, opacity: 0.5 },
+  unscored: { dash: [1.2, 0.2], width: 1, opacity: 1 },
 };
 
 export function chipFor(status: string): StatusChip {
@@ -98,6 +110,8 @@ export type LayerResult = {
   dimmedGtKeys: Set<string>;
   /** Rows drawn per chip after the filters. */
   counts: Record<StatusChip, number>;
+  /** Rows drawn that were compared with nothing. */
+  unscored: number;
   /** Rows the filters kept, prediction and ground truth. */
   shown: number;
 };
@@ -114,7 +128,7 @@ function emptyCounts(): Record<StatusChip, number> {
   return { tp: 0, fp: 0, miss: 0, ignored: 0 };
 }
 
-function materialFor(chip: StatusChip): THREE.LineBasicMaterial {
+function materialFor(chip: LineKind): THREE.LineBasicMaterial {
   const style = STATUS_STYLES[chip];
   const color = STATUS_COLORS[chip];
   if (style.dash) {
@@ -135,7 +149,7 @@ function materialFor(chip: StatusChip): THREE.LineBasicMaterial {
   });
 }
 
-function segmentsFor(chip: StatusChip, rows: readonly PredictionRow[], tag: RunTag): THREE.LineSegments {
+function segmentsFor(chip: LineKind, rows: readonly PredictionRow[], tag: RunTag): THREE.LineSegments {
   let floats = 0;
   for (const row of rows) {
     floats += row.lines.length - (row.lines.length % 6);
@@ -194,7 +208,7 @@ export function buildPredictionObjects(rows: readonly PredictionRow[], options: 
   const picks = new THREE.Group();
   const dimmedGtKeys = new Set<string>();
   const counts = emptyCounts();
-  const buckets: Record<StatusChip, PredictionRow[]> = { tp: [], fp: [], miss: [], ignored: [] };
+  const buckets: Record<LineKind, PredictionRow[]> = { tp: [], fp: [], miss: [], ignored: [], unscored: [] };
   const gtByPair = new Map<number, PredictionRow>();
   for (const row of rows) {
     if (row.kind === "gt" && row.pair_id !== null) {
@@ -229,8 +243,8 @@ export function buildPredictionObjects(rows: readonly PredictionRow[], options: 
     if (row.score !== null && row.score < options.minScore) {
       continue;
     }
-    const chip = chipFor(row.status);
-    if (!options.showStatuses.has(chip)) {
+    const chip = row.status === "unscored" ? row.status : chipFor(row.status);
+    if (chip !== "unscored" && !options.showStatuses.has(chip)) {
       continue;
     }
     const gt = row.pair_id === null ? null : (gtByPair.get(row.pair_id) ?? null);
@@ -238,16 +252,35 @@ export function buildPredictionObjects(rows: readonly PredictionRow[], options: 
       continue;
     }
     buckets[chip].push(row);
-    counts[chip] += 1;
+    if (chip !== "unscored") {
+      counts[chip] += 1;
+    }
     shown += 1;
     picks.add(pickFor(row, { tag: options.runTag, runId: options.runId, row, gt }));
   }
-  for (const chip of STATUS_CHIPS) {
+  for (const chip of [...STATUS_CHIPS, "unscored"] as const) {
     if (buckets[chip].length > 0) {
       group.add(segmentsFor(chip, buckets[chip], options.runTag));
     }
   }
-  return { group, picks, dimmedGtKeys, counts, shown };
+  return { group, picks, dimmedGtKeys, counts, unscored: buckets.unscored.length, shown };
+}
+
+/**
+ * The score slider's range and step: 0 to 1, made wider in whole numbers when a prediction
+ * of the sample or the score in use lies outside, because a detector's scores may be on
+ * another scale (docs/spec/predictions.md, `score_note`).
+ */
+export function scoreRange(rows: readonly PredictionRow[], inUse: number): { min: number; max: number; step: number } {
+  let min = 0;
+  let max = 1;
+  for (const score of [inUse, ...rows.map((row) => row.score)]) {
+    if (score !== null && Number.isFinite(score)) {
+      min = Math.min(min, Math.floor(score));
+      max = Math.max(max, Math.ceil(score));
+    }
+  }
+  return { min, max, step: 10 ** Math.max(-2, Math.floor(Math.log10(max - min)) - 2) };
 }
 
 function disposeObject(object: THREE.Object3D): void {

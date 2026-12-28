@@ -365,7 +365,7 @@
     "/api/live/recording": {
       "post": {
         "summary": "Start Live Recording",
-        "description": "Start recording into a new scene folder under the served root.",
+        "description": "Start recording into a new scene folder under the served root, and the boxes of\ndetectors into the predictions run ``run_id`` beside it.",
         "operationId": "start_live_recording_api_live_recording_post",
         "requestBody": {
           "content": {
@@ -404,7 +404,7 @@
     "/api/live/recording/save": {
       "post": {
         "summary": "Save Live Recording",
-        "description": "Stop recording and write the scene with the code of ``ros2 convert``.",
+        "description": "Stop recording and write the scene and its predictions run with the code of\n``ros2 convert``.",
         "operationId": "save_live_recording_api_live_recording_save_post",
         "requestBody": {
           "content": {
@@ -1362,6 +1362,158 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/PatchStepRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchHistory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/{scene_id}/patches/{patch_id}/queue": {
+      "get": {
+        "summary": "Scene Review Queue",
+        "description": "The review queue (``coperceive patches queue``) of the scene with the patch applied:\nwhere the agents' boxes disagree under the default thresholds, highest sample score\nfirst, with the patch's marks and the entries its edits removed.",
+        "operationId": "scene_review_queue_api_scenes__scene_id__patches__patch_id__queue_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "presence",
+                    "geometry",
+                    "class",
+                    "timing"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "unreviewed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Unreviewed"
+            }
+          },
+          {
+            "name": "max_entries",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 200,
+              "title": "Max Entries"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchQueue"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/{scene_id}/patches/{patch_id}/reviews": {
+      "post": {
+        "summary": "Mark Reviewed",
+        "description": "Mark an entry of the review queue as reviewed, or take its mark back: one step of\nundo, written only while the queue holds the entry as it was shown.",
+        "operationId": "mark_reviewed_api_scenes__scene_id__patches__patch_id__reviews_post",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchReviewRequest"
               }
             }
           }
@@ -6938,6 +7090,67 @@
         ],
         "title": "LiveBufferState"
       },
+      "LiveDetections": {
+        "properties": {
+          "topic": {
+            "type": "string",
+            "title": "Topic"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "messages": {
+            "type": "integer",
+            "title": "Messages"
+          },
+          "boxes": {
+            "type": "integer",
+            "title": "Boxes"
+          },
+          "drawn": {
+            "type": "integer",
+            "title": "Drawn"
+          },
+          "undrawn": {
+            "type": "integer",
+            "title": "Undrawn"
+          },
+          "late": {
+            "type": "integer",
+            "title": "Late"
+          },
+          "unplaced": {
+            "type": "integer",
+            "title": "Unplaced"
+          }
+        },
+        "type": "object",
+        "required": [
+          "topic",
+          "agent_id",
+          "source",
+          "messages",
+          "boxes",
+          "drawn",
+          "undrawn",
+          "late",
+          "unplaced"
+        ],
+        "title": "LiveDetections",
+        "description": "One detections topic on the timeline. All but ``messages`` count boxes; those that are\nin none of the other counts still wait for their step."
+      },
       "LiveItemOut": {
         "properties": {
           "seq": {
@@ -7195,6 +7408,17 @@
               }
             ],
             "title": "Summary"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
           }
         },
         "type": "object",
@@ -7204,7 +7428,8 @@
           "messages",
           "held_bytes",
           "problem",
-          "summary"
+          "summary",
+          "run_id"
         ],
         "title": "LiveRecording",
         "description": "The session's one recording. ``unsaved``: it takes in nothing more and is kept in\nmemory until it is saved or discarded; ``problem`` says why."
@@ -7405,6 +7630,25 @@
             "type": "array",
             "title": "Waited For"
           },
+          "detections": {
+            "items": {
+              "$ref": "#/components/schemas/LiveDetections"
+            },
+            "type": "array",
+            "title": "Detections"
+          },
+          "detector_wait_s": {
+            "type": "number",
+            "title": "Detector Wait S"
+          },
+          "max_step_boxes": {
+            "type": "integer",
+            "title": "Max Step Boxes"
+          },
+          "max_boxes": {
+            "type": "integer",
+            "title": "Max Boxes"
+          },
           "notes": {
             "items": {
               "type": "string"
@@ -7431,11 +7675,15 @@
           "undrawn",
           "unplaced",
           "waited_for",
+          "detections",
+          "detector_wait_s",
+          "max_step_boxes",
+          "max_boxes",
           "notes",
           "recording"
         ],
         "title": "LiveSteps",
-        "description": "Time steps numbered above ``after``, oldest first, each as the frame document of a\nscene (``/api/scenes/{scene_id}/frame``) with ``unposed_sensors`` (sweeps whose agent has\nno pose at the step) and ``gone_sensors`` (sweeps that have left the live buffer)."
+        "description": "Time steps numbered above ``after``, oldest first, each as the frame document of a\nscene (``/api/scenes/{scene_id}/frame``) with ``predictions`` (the boxes of detectors, as\nthe prediction frame route gives those of a run that is not evaluated), ``boxes_left_out``\n(more than ``max_step_boxes``), ``gone_boxes`` (dropped for ``max_boxes``),\n``unposed_sensors`` (sweeps whose agent has no pose at the step) and ``gone_sensors``\n(sweeps that have left the live buffer)."
       },
       "LiveTopicState": {
         "properties": {
@@ -8375,7 +8623,7 @@
           "target"
         ],
         "title": "PatchHistoryRow",
-        "description": "One log entry as the file holds it. ``state`` is ``applied`` or ``undone`` for an\nedit and null for an undo or a redo; ``target`` is the edit an undo or redo acted on.\nEdits of one undo step carry the same ``group`` in their entry, the id of the first of\nthem, and an undo or redo of the step has that id as its target."
+        "description": "One log entry as the file holds it. ``state`` is ``applied`` or ``undone`` for an\nedit or a review and null for an undo or a redo; ``target`` is what an undo or redo acted\non. Edits of one undo step carry the same ``group`` in their entry, the id of the first of\nthem, and an undo or redo of the step has that id as its target."
       },
       "PatchList": {
         "properties": {
@@ -8578,6 +8826,439 @@
         ],
         "title": "PatchPlanPlace",
         "description": "One agent at one sample. ``reason`` is null where a box would be added, and says why\nnone can be everywhere else."
+      },
+      "PatchQueue": {
+        "properties": {
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "patch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch Id"
+          },
+          "log_entries": {
+            "type": "integer",
+            "title": "Log Entries"
+          },
+          "thresholds": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Thresholds"
+          },
+          "seen_by": {
+            "$ref": "#/components/schemas/DisagreementSeenBy"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "stored_score": {
+            "type": "number",
+            "title": "Stored Score"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/PatchQueueProgress"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "presence",
+                  "geometry",
+                  "class",
+                  "timing"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "unreviewed": {
+            "type": "boolean",
+            "title": "Unreviewed"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/PatchQueueEntry"
+            },
+            "type": "array",
+            "title": "Entries"
+          },
+          "entries_total": {
+            "type": "integer",
+            "title": "Entries Total"
+          },
+          "gone": {
+            "items": {
+              "$ref": "#/components/schemas/PatchQueueEntry"
+            },
+            "type": "array",
+            "title": "Gone"
+          },
+          "gone_total": {
+            "type": "integer",
+            "title": "Gone Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene_id",
+          "patch_id",
+          "log_entries",
+          "thresholds",
+          "seen_by",
+          "score",
+          "stored_score",
+          "progress",
+          "kind",
+          "unreviewed",
+          "entries",
+          "entries_total",
+          "gone",
+          "gone_total"
+        ],
+        "title": "PatchQueue",
+        "description": "The review queue of one scene with a patch of ``log_entries`` log entries applied, as\n``coperceive patches queue --json`` gives it. ``gone`` holds the entries of the stored\nscene that the edits resolved or replaced. ``entries_total`` and ``gone_total`` count what\nthe filters leave; the lists hold at most ``max_entries`` of them."
+      },
+      "PatchQueueEntry": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "reviewed",
+              "stale",
+              "resolved",
+              "replaced"
+            ],
+            "title": "State"
+          },
+          "stale_because": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "boxes",
+                "thresholds",
+                "record"
+              ]
+            },
+            "type": "array",
+            "title": "Stale Because"
+          },
+          "replaced_by": {
+            "items": {
+              "$ref": "#/components/schemas/PatchQueueKey"
+            },
+            "type": "array",
+            "title": "Replaced By"
+          },
+          "sample_score": {
+            "type": "number",
+            "title": "Sample Score"
+          },
+          "record": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PresenceRecord"
+              },
+              {
+                "$ref": "#/components/schemas/GeometryRecord"
+              },
+              {
+                "$ref": "#/components/schemas/ClassRecord"
+              },
+              {
+                "$ref": "#/components/schemas/TimingRecord"
+              }
+            ],
+            "title": "Record",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "class": "#/components/schemas/ClassRecord",
+                "geometry": "#/components/schemas/GeometryRecord",
+                "presence": "#/components/schemas/PresenceRecord",
+                "timing": "#/components/schemas/TimingRecord"
+              }
+            }
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "pair_gate_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pair Gate M"
+          },
+          "boxes": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Boxes"
+          },
+          "boxes_sha256": {
+            "type": "string",
+            "title": "Boxes Sha256"
+          },
+          "record_sha256": {
+            "type": "string",
+            "title": "Record Sha256"
+          },
+          "mark": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mark"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "stale_because",
+          "replaced_by",
+          "sample_score",
+          "record",
+          "count",
+          "pair_gate_m",
+          "boxes",
+          "boxes_sha256",
+          "record_sha256",
+          "mark",
+          "note"
+        ],
+        "title": "PatchQueueEntry",
+        "description": "One entry of the review queue: the record (found ``count`` times where rows are\nidentical), its boxes' keys (agent A's first), and its mark. ``stale_because`` says what\nchanged since a mark that does not hold any more, ``replaced_by`` which entries the edits\nmade out of a ``replaced`` one."
+      },
+      "PatchQueueKey": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "presence",
+              "geometry",
+              "class",
+              "timing"
+            ],
+            "title": "Kind"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "agent_a": {
+            "type": "string",
+            "title": "Agent A"
+          },
+          "agent_b": {
+            "type": "string",
+            "title": "Agent B"
+          },
+          "boxes": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Boxes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "time_us",
+          "agent_a",
+          "agent_b",
+          "boxes"
+        ],
+        "title": "PatchQueueKey",
+        "description": "What names an entry of the review queue. A box is ``{\"row\": ...}`` or\n``{\"added_by\": ...}``, agent A's first."
+      },
+      "PatchQueueProgress": {
+        "properties": {
+          "entries": {
+            "type": "integer",
+            "title": "Entries"
+          },
+          "reviewed": {
+            "type": "integer",
+            "title": "Reviewed"
+          },
+          "stale": {
+            "type": "integer",
+            "title": "Stale"
+          },
+          "resolved": {
+            "type": "integer",
+            "title": "Resolved"
+          },
+          "replaced": {
+            "type": "integer",
+            "title": "Replaced"
+          },
+          "unused_marks": {
+            "type": "integer",
+            "title": "Unused Marks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entries",
+          "reviewed",
+          "stale",
+          "resolved",
+          "replaced",
+          "unused_marks"
+        ],
+        "title": "PatchQueueProgress",
+        "description": "Counts of the whole queue of a scene, whatever is listed. ``resolved`` and ``replaced``\nare entries the edits removed, the latter for another entry; ``unused_marks`` are marks\nwhose entry is not in the queue any more."
+      },
+      "PatchReviewBox": {
+        "properties": {
+          "row": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row"
+          },
+          "added_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Added By"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PatchReviewBox",
+        "description": "How the review queue names a box: exactly one of the two keys."
+      },
+      "PatchReviewRequest": {
+        "properties": {
+          "expected_entries": {
+            "type": "integer",
+            "title": "Expected Entries"
+          },
+          "reviewed": {
+            "type": "boolean",
+            "title": "Reviewed"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "presence",
+              "geometry",
+              "class",
+              "timing"
+            ],
+            "title": "Kind"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "agent_a": {
+            "type": "string",
+            "title": "Agent A"
+          },
+          "agent_b": {
+            "type": "string",
+            "title": "Agent B"
+          },
+          "boxes": {
+            "items": {
+              "$ref": "#/components/schemas/PatchReviewBox"
+            },
+            "type": "array",
+            "maxItems": 2,
+            "title": "Boxes"
+          },
+          "boxes_sha256": {
+            "type": "string",
+            "title": "Boxes Sha256"
+          },
+          "record_sha256": {
+            "type": "string",
+            "title": "Record Sha256"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_entries",
+          "reviewed",
+          "kind",
+          "time_us",
+          "agent_a",
+          "agent_b",
+          "boxes",
+          "boxes_sha256",
+          "record_sha256"
+        ],
+        "title": "PatchReviewRequest",
+        "description": "Mark an entry of the review queue as reviewed (``reviewed`` false: take the mark\nback), with ``expected_entries`` as for an edit. The other fields are the entry's as the\nqueue listed it: with other values now, nothing is written (409)."
       },
       "PatchStartRequest": {
         "properties": {
@@ -9778,6 +10459,17 @@
               }
             ],
             "title": "Scene Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
           }
         },
         "type": "object",
@@ -9788,6 +10480,17 @@
           "scene_id": {
             "type": "string",
             "title": "Scene Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
           }
         },
         "type": "object",

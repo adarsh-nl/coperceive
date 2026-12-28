@@ -22,7 +22,7 @@ export type Appearance = {
   frustumOpacity: number;
   /** null means every camera. An array is the cameras allowed to show an image. */
   frustumImageCameras: string[] | null;
-  /** Score floor for drawn predictions; null means the run's `score_threshold`. */
+  /** Score floor for drawn predictions, on the detector's own scale; null means the run's `score_threshold`. */
   predictionScore: number | null;
   /** The camera strip under the 3D view is shown (C toggles it). */
   stripOpen: boolean;
@@ -309,10 +309,7 @@ function ratio(value: unknown, fallback: number): number {
 }
 
 function score(value: unknown): number | null {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return null;
-  }
-  return Math.min(1, Math.max(0, value));
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 function cameraChoice(value: unknown): string[] | null {

@@ -58,13 +58,11 @@ export function fitFields(kept: SuggestFields, runs: readonly RunInfo[], agents:
   };
 }
 
-/** How to look at the boxes of `run` before adding them: the 3D view draws the boxes of an
- *  evaluated run while it is chosen in the Predictions card (`shownRun`: its Run field). */
+/** How to look at the boxes of `run` before adding them: the 3D view draws the boxes of the
+ *  run chosen in the Predictions card (`shownRun`: its Run field). */
 export function lookHint(run: RunInfo, shownRun: string): string {
-  if (!run.evaluated) {
-    return "This run is not evaluated, so the 3D view cannot draw its boxes before you add them. Add a box, look at it in the 3D view, and use Undo if it is wrong.";
-  }
-  const where = "The 3D view draws the boxes of this run that the Predictions card lets through (by source, status and score)";
+  const by = run.evaluated ? "source, status and score" : "source and score";
+  const where = `The 3D view draws the boxes of this run that the Predictions card lets through (by ${by})`;
   return run.run_id === shownRun
     ? `${where}: look at each box there before you add it.`
     : `To see the boxes of this run before you add them, choose it as Run in the Predictions card. ${where}.`;
