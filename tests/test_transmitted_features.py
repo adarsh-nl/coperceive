@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 from coperceive.cli import main
 from coperceive.evaluation.predictions import read_run_meta
-from coperceive.models.batch import BatchReport, RunOptions, run_batch
+from coperceive.models.batch import BatchError, BatchReport, RunOptions, run_batch
 from coperceive.models.protocol import Result, decode, encode
 from coperceive.models.spec import ModelSpecError, check_options, load_manifest
 from coperceive.models.transmitted import (
@@ -701,8 +701,13 @@ def test_a_run_writes_one_sizes_file_per_scene_and_lists_it(roots: tuple[Path, P
         "transmitted features: 132 bytes in 7 frames (19 a frame) at 8 bits a value"
     )
 
-    # Another scene under the same run id, with another width: both stay listed as they are.
-    _run(roots, "r1", "other", transmit_bits=2)
+    # Another scene under the same run id, with another width, needs --force: run.json holds one
+    # set of options. Then both stay listed as they are, and the earlier scene is named.
+    with pytest.raises(BatchError, match="transmit_bits=8.*transmit_bits=2"):
+        _run(roots, "r1", "other", transmit_bits=2)
+    assert not (out / "r1" / "other").exists()
+    _run(roots, "r1", "other", transmit_bits=2, force=True)
+    assert _provenance(out, "r1")["scenes_with_other_settings"] == ["coop"]
     scenes = _provenance(out, "r1")["transmitted_features"]["scenes"]
     assert scenes["coop"] == entry and scenes["other"]["bits"] == 2
     # A file that is no longer the recorded one is dropped from the listing.

@@ -38,6 +38,7 @@ from coperceive.models.batch import (
     EXIT_EVAL,
     BatchError,
     RunOptions,
+    check_agent_list,
     check_capture,
     select_agents,
 )
@@ -1155,6 +1156,7 @@ def plan_sbatch(
         raise SlurmError(
             f"model run --protocol must be default or legacy, got {options.eval_protocol!r}"
         )
+    check_agent_list(options)
     # Validate every option before anything is written: an unknown option, a bad value or a
     # required option with no value (a manifest option with no default) is refused here,
     # naming the option, instead of on the compute node after the job was submitted.

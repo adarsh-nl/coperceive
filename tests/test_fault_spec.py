@@ -38,7 +38,7 @@ from coperceive.model import (
     Sensor,
     StampedPose,
 )
-from coperceive.models.batch import RunOptions, run_batch
+from coperceive.models.batch import BatchError, RunOptions, run_batch
 from coperceive.models.inputs import build_frame
 from coperceive.models.protocol import Frame
 from coperceive.models.slurm import plan_sbatch
@@ -1137,19 +1137,20 @@ def test_a_model_run_refuses_a_bad_agent_before_any_scene_runs(tmp_path: Path) -
         parent_env=env,
     )
     assert report.status == "complete" and report.completed == ("coop",)
-    # A scene whose boxes exist is not run again without ``force``, so it is not checked
-    # again either; with ``force`` it would run, and is checked before anything is replaced.
+    # A scene whose boxes exist is not run again without ``force``, so another spec is refused
+    # for it; with ``force`` it would run, and is checked before anything is replaced.
     boxes = (out / "r1" / "coop" / "boxes.parquet").read_bytes()
     nobody = _spec(AgentFaults(pose_offset_x=0.5), "nobody")
-    run_batch(
-        manifest,
-        scenes,
-        out,
-        "r1",
-        RunOptions(perturbation=nobody, cache=False, scene_ids=("coop",)),
-        created_utc="2026-11-02T00:00:00Z",
-        parent_env=env,
-    )
+    with pytest.raises(BatchError, match="was written with the faults seed=7, agents.uav.pose"):
+        run_batch(
+            manifest,
+            scenes,
+            out,
+            "r1",
+            RunOptions(perturbation=nobody, cache=False, scene_ids=("coop",)),
+            created_utc="2026-11-02T00:00:00Z",
+            parent_env=env,
+        )
     with pytest.raises(PerturbationError, match="names agent 'nobody', but scene 'coop'"):
         run_batch(
             manifest,

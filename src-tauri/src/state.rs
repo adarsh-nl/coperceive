@@ -427,6 +427,12 @@ pub struct AppPersistentState {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub plugin_python_by_profile: HashMap<String, String>,
 
+    /// The model codebases registered per server profile id: each server's list as
+    /// `model_code_run::SavedCode` documents, kept as plain JSON so that a list this version
+    /// cannot read never costs the rest of the state.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub model_code_by_profile: HashMap<String, serde_json::Value>,
+
     /// At the end of a scene, move on to the next prepared one. Off by default.
     #[serde(default)]
     pub auto_next_scene: bool,
@@ -974,6 +980,7 @@ impl Default for AppPersistentState {
             camera_images_default: None,
             camera_images_by_profile: HashMap::new(),
             plugin_python_by_profile: HashMap::new(),
+            model_code_by_profile: HashMap::new(),
             auto_next_scene: false,
             last_cluster_datasets: HashMap::new(),
             last_cluster_profile: None,
@@ -1877,6 +1884,7 @@ pub mod tests {
                 "cluster-a".into(),
                 "/opt/envs/opencood-official/bin/python".into(),
             )]),
+            model_code_by_profile: HashMap::from([("cluster-a".into(), serde_json::json!([]))]),
             auto_next_scene: true,
             last_cluster_datasets: HashMap::from([("p".into(), serde_json::json!({"path": "/d/opv2v/test"}))]),
             last_cluster_profile: Some("p".into()),

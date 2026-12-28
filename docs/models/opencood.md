@@ -712,7 +712,9 @@ coperceive model run opencood \
   stored; when that is reached, capture stops at a frame boundary and the run goes on. With the option the per-scene result cache is not read,
   because features come only from a model that runs. With `--slurm` the job's run line
   gets `--capture-features` (and `--capture-max-bytes` when given), and the run folder comes
-  home with its `features` folders. The desktop app writes the same job: **New evaluation →
+  home with its `features` folders. That job sees no scene an earlier command stored: its
+  budget and the listing in `run.json` are for its own scenes only, so use a new run id for
+  other scenes. The desktop app's job takes the same options: **New evaluation →
   Save feature maps**, with an optional budget in MiB. An experiment, an experiment grid and
   a robustness sweep have no capture option, so their jobs and job arrays save no maps.
 - **Seeing them.** In the desktop app, with **Settings → Viewer → Feature maps (preview)** on, the viewer's

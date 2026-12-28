@@ -423,14 +423,15 @@ def test_the_budget_and_the_listing_cover_scenes_of_earlier_invocations(tmp_path
     # A second invocation that selects only the other scene, and fails in it: scene a stays
     # listed as it was.
     failing = {"misbehave": "fail"}
-    failed = _run(roots, capture_features=True, scene_ids=("b",), options=failing)
+    failed = _run(roots, capture_features=True, scene_ids=("b",), options=failing, force=True)
     assert failed.failed == ("b",)
     block = _block(out)
     assert block["scenes"] == alone["scenes"] and block["bytes"] == alone["bytes"]
     assert block["status"] == "complete" and not (out / "r1" / "b").exists()
 
     # A third one that completes it: the budget left is the run's, not a fresh one.
-    report = _run(roots, capture_features=True, capture_max_bytes=budget, scene_ids=("b",))
+    again: dict[str, Any] = {"capture_max_bytes": budget, "scene_ids": ("b",), "force": True}
+    report = _run(roots, capture_features=True, **again)
     assert report.completed == ("b",)
     block = _block(out)
     assert block["scenes"]["a"] == alone["scenes"]["a"]
@@ -601,6 +602,7 @@ PROVENANCE_KEYS = [
     "dependencies",
     "slurm_job_id",
     "agents",
+    "source",
 ]
 
 
@@ -965,22 +967,20 @@ def test_the_command_refuses_options_it_cannot_honour(
 
 def _planned(roots: tuple[Path, Path, Scene], tmp_path: Path, *extra: str) -> str:
     """The job script ``model run --slurm`` writes for ``extra``; nothing is submitted."""
-    _, out, _ = roots
     args = run_arguments(
         _command(roots, *extra, "--slurm", "--slurm-partition", "cpu-a")[2:]
         + ["--slurm-scratch-template", "/scratch/$USER/$SLURM_JOB_ID"]
         + ["--slurm-logs", str(tmp_path / "logs"), "--slurm-results", str(tmp_path / "res")]
     )
     manifest, options = prepare_run(args)
-    planned = plan_slurm(args, manifest, options)
-    assert not (out / "r1").exists()  # planning runs nothing
-    return planned.plan.script
+    return plan_slurm(args, manifest, options).plan.script
 
 
 def test_a_planned_job_passes_feature_capture_to_its_run_line(
     roots: tuple[Path, Path, Scene], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # The planner that model run --slurm and the experiment commands share writes it.
+    _, out, _ = roots
     plain = _planned(roots, tmp_path)
     assert "--capture-features" not in plain and "--capture-max-bytes" not in plain
     script = _planned(roots, tmp_path, "--capture-features", "--capture-max-bytes", "500000")
@@ -992,6 +992,7 @@ def test_a_planned_job_passes_feature_capture_to_its_run_line(
     # A budget without the option is refused when the job is planned, as model run does.
     with pytest.raises(SlurmError, match="--capture-max-bytes needs --capture-features"):
         _planned(roots, tmp_path, "--capture-max-bytes", "100")
+    assert not (out / "r1").exists()  # planning runs nothing
     # An experiment has no capture field, and neither experiment plan nor the two commands
     # that write a job array (an experiment grid, a robustness sweep) has such an option.
     for command in (
@@ -1003,3 +1004,23 @@ def test_a_planned_job_passes_feature_capture_to_its_run_line(
             main([*command, "--capture-features"])
         assert stopped.value.code == 2
         assert "unrecognized arguments: --capture-features" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_a_finished_run_id_is_planned_again_with_and_without_feature_capture(
+    roots: tuple[Path, Path, Scene],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    captured: bool,
+) -> None:
+    """The boxes are the same either way, so capture is no other setting of the run id: the
+    planner's check of the finished scenes refuses nothing and warns of nothing."""
+    _, out, _ = roots
+    _run(roots, capture_features=captured)
+    record = (out / "r1" / "run.json").read_bytes()
+    for extra in ((), ("--capture-features",)):
+        script = _planned(roots, tmp_path, *extra)
+        (line,) = [line for line in script.splitlines() if " -m coperceive model run " in line]
+        assert line.endswith(" --capture-features") == bool(extra), line
+    assert "does not record" not in capsys.readouterr().err
+    assert (out / "r1" / "run.json").read_bytes() == record
