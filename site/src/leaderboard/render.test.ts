@@ -39,6 +39,7 @@ function row(rank: number, model: string, map: (number | null)[]): BoardTable["r
     file: `card-${String(rank).repeat(12)}.json`,
     file_sha256: "ef".repeat(32),
     card_id: `card-${String(rank).repeat(12)}`,
+    maintainers_run: false,
     plugin: "synthetic-plugin",
     model,
     map,
@@ -92,6 +93,37 @@ test("an empty board says so and why", () => {
   const html = renderBoard({ ...BOARD, tables: [] });
   assert.match(html, /<h2 id="empty">No results yet<\/h2>/);
   assert.doesNotMatch(html, /<table>/);
+});
+
+test("a maintainers' run is labelled in words, and no other row is", () => {
+  const label = /<span class="ours">Maintainers' run<\/span>/g;
+  assert.equal(renderBoard(BOARD).match(label), null);
+  const ours = { ...row(1, "fusion-a", [0.71]), maintainers_run: true };
+  const html = renderBoard({ ...BOARD, tables: [table("p-v1", [0.5], [ours, row(2, "fusion-b", [0.6])])] });
+  assert.equal(html.match(label)?.length, 1);
+  assert.match(html, /<code>fusion-a<\/code><span class="ours">Maintainers' run<\/span><\/td>/);
+  assert.match(html, /<code>fusion-b<\/code><\/td>/);
+  assert.match(html, /A row marked <strong>Maintainers' run<\/strong>/);
+});
+
+test("the page says which runs are not listed with and without results; the empty text goes by itself", () => {
+  const empty = renderBoard({ ...BOARD, tables: [] });
+  const filled = renderBoard(BOARD);
+  for (const html of [empty, filled]) {
+    assert.match(html, /<h2 id="not-listed">Which runs are not listed<\/h2>/);
+    assert.match(html, /V2XSet are not listed: the project's dataset catalog records the\s+licence of that dataset's data as unknown/);
+    assert.match(html, /<code>drone-side<\/code> model is not ranked: its boxes\s+come from the drone's cameras/);
+  }
+  assert.doesNotMatch(filled, /No results yet|No result has been submitted/);
+  assert.doesNotMatch(empty, /A row marked/);
+});
+
+test("the page claims of a capsule only what every capsule on the board holds", () => {
+  for (const html of [renderBoard({ ...BOARD, tables: [] }), renderBoard(BOARD)]) {
+    assert.match(html, /Each capsule names the model and records the checkpoint and the list of scenes by\s+hash\./);
+    assert.match(html, /Versions, the commit of the model's code and the hash of the plugin manifest are there only\s+when the run recorded them\./);
+    assert.doesNotMatch(html, /code\s+and environment of its run/);
+  }
 });
 
 test("a table of one scene says so in the singular", () => {

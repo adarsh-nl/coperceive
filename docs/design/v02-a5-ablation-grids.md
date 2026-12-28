@@ -513,7 +513,10 @@ and the runs of a grid had to be copied home by hand.
 - **Scoring keeps the answer.** The sweep command without the Slurm flags scores the runs and
   writes each `run.json` again, although it runs no model. Such a command keeps the recorded job
   number, `slurm_array` and scenes, which describe the boxes; otherwise every scored cell would
-  look like a run of the scoring process.
+  look like a run of the scoring process. The checkpoint and environment records stay too, so
+  the capsule of a scored cell still names its checkpoint. Before anything is written, `model
+  run` compares the settings with the recorded ones and refuses a cell that was made with others
+  ([Run records](v02-fix-run-records.md)).
 - **Runs made before this part** have no `slurm_array`. When an array beside such a run has a
   task of its id, it cannot be told whether the array or a single job made the run, and the
   exporter refuses to choose; `--allow-no-job-spec` writes the capsule without a job. The

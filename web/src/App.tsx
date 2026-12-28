@@ -523,7 +523,7 @@ export default function App() {
         </div>
       </header>
       {tab === "viewer" || isDesktop ? (
-        <Viewer token={token} slot={slot} actions={actions} onTheme={setTheme} />
+        <Viewer token={token} slot={slot} actions={actions} live={health.data?.live !== undefined} onTheme={setTheme} />
       ) : null}
 
       {tab === "desk" ? <div className="desk"><h1>Local data desk</h1><p className="muted">This desk runs the allow-listed <code>echo</code> job.</p><div className="grid">

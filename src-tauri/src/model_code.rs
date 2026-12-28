@@ -207,15 +207,8 @@ pub fn register(
     python: Option<&str>,
 ) -> Result<CodeRegistration, String> {
     let (forge, host, owner, name) = address(url)?;
-    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
-    if commit.len() != 40 || !commit.bytes().all(hex) {
-        return Err(refuse("commit"));
-    }
-    let package_start = |c: char| c.is_ascii_alphabetic() || c == '_';
-    let package_rest = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    if !token(package, package_start, package_rest) {
-        return Err(refuse("package"));
-    }
+    check_commit(commit)?;
+    check_package(package)?;
     Ok(CodeRegistration {
         forge,
         host,
@@ -225,6 +218,42 @@ pub fn register(
         package: package.to_string(),
         python: interpreter(python)?,
     })
+}
+
+/// Every refusal of a registration, with the field it belongs to (`url`, `commit`, `package`,
+/// `python`), so that a form can show them all at once. [`register`] stops at the first.
+pub fn problems(
+    url: &str,
+    commit: &str,
+    package: &str,
+    python: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    [
+        ("url", address(url).map(|_| ())),
+        ("commit", check_commit(commit)),
+        ("package", check_package(package)),
+        ("python", interpreter(python).map(|_| ())),
+    ]
+    .into_iter()
+    .filter_map(|(field, checked)| checked.err().map(|message| (field, message)))
+    .collect()
+}
+
+fn check_commit(commit: &str) -> Result<(), String> {
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    if commit.len() != 40 || !commit.bytes().all(hex) {
+        return Err(refuse("commit"));
+    }
+    Ok(())
+}
+
+fn check_package(package: &str) -> Result<(), String> {
+    let start = |c: char| c.is_ascii_alphabetic() || c == '_';
+    let rest = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    if !token(package, start, rest) {
+        return Err(refuse("package"));
+    }
+    Ok(())
 }
 
 /// `<results_root>/coperceive-models`, after the same checks the CLI applies.
@@ -455,6 +484,40 @@ mod tests {
             match plan(case) {
                 Ok(plan) => panic!("{} was accepted: {}", case["name"], plan.command),
                 Err(error) => assert_eq!(error, message, "{}", case["name"]),
+            }
+        }
+    }
+
+    #[test]
+    fn a_form_gets_every_problem_with_its_field_and_the_shared_text() {
+        let named = |field, key| (field, refuse(key));
+        assert_eq!(
+            problems("git@github.com:o/r", "main", "a.b", Some("python3")),
+            [
+                named("url", "url_scheme"),
+                named("commit", "commit"),
+                named("package", "package"),
+                named("python", "python"),
+            ]
+        );
+        let url = "https://github.com/o/r";
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        assert!(problems(url, commit, "pkg", Some("")).is_empty());
+        // The registration refuses a value exactly when the form names its problem.
+        for case in vectors()["refused"].as_array().expect("refused") {
+            let key = text(case, "message");
+            let (url, commit) = (text(case, "url"), text(case, "commit"));
+            let found = problems(
+                &url,
+                &commit,
+                &text(case, "package"),
+                case["python"].as_str(),
+            );
+            if key != "results_root" {
+                assert!(
+                    found.iter().any(|(_, message)| *message == refuse(&key)),
+                    "{key}: {found:?}"
+                );
             }
         }
     }

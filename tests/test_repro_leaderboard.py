@@ -25,6 +25,7 @@ from coperceive.repro.export import card_text, check_card
 from coperceive.repro.leaderboard import (
     BOARD_FILE,
     CLEARED,
+    MAINTAINERS_FILE,
     board_problems,
     board_text,
     build_board,
@@ -462,6 +463,92 @@ def test_the_committed_board_is_current_and_every_committed_capsule_may_be_liste
     entries, problems = check_folder(folder)
     assert problems == []
     assert board_problems(folder, entries) == []
+
+
+def label(folder: Path, value: object) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / MAINTAINERS_FILE).write_text(json.dumps(value), encoding="utf-8")
+
+
+def test_only_the_runs_maintainers_json_lists_are_labelled_as_the_maintainers(
+    tmp_path: Path,
+) -> None:
+    ours, other = submitted(key="fusion-a", ap=0.61), submitted(key="fusion-b", ap=0.71)
+    write(tmp_path, ours)
+    write(tmp_path, other)
+    entries, problems = check_folder(tmp_path)
+    assert problems == []
+    unlabelled = build_board(entries)
+    rows = tables_of(unlabelled)[0]["rows"]
+    assert [row["maintainers_run"] for row in rows] == [False, False]
+    label(tmp_path, {"maintainers_runs": [ours["id"]]})
+    entries, problems = check_folder(tmp_path)
+    assert problems == []
+    board = build_board(entries)
+    rows = tables_of(board)[0]["rows"]
+    # The label changes no order: the submitted result with the higher score stays first.
+    assert [(row["model"], row["rank"], row["maintainers_run"]) for row in rows] == [
+        ("fusion-b", 1, False),
+        ("fusion-a", 2, True),
+    ]
+    # A board written before the list changed is not current.
+    (tmp_path / BOARD_FILE).write_text(board_text(unlabelled), encoding="utf-8")
+    assert len(board_problems(tmp_path, entries)) == 1
+    (tmp_path / BOARD_FILE).write_text(board_text(board), encoding="utf-8")
+    assert board_problems(tmp_path, entries) == []
+
+
+def test_a_capsule_cannot_claim_the_maintainers_label_itself() -> None:
+    card = submitted()
+    card["maintainers_run"] = True
+    problems = capsule_problems(restamp(card))
+    assert any(p.startswith("$.maintainers_run: is not part of the repro card") for p in problems)
+
+
+SHAPE = '{"maintainers_runs": ["card-...", ...]}'
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [],
+        {},
+        {"maintainers_runs": "card-000000000000"},
+        {"maintainers_runs": [1]},
+        {"maintainers_runs": [], "note": "x"},
+    ],
+)
+def test_a_list_of_maintainers_runs_of_another_shape_is_refused(
+    tmp_path: Path, value: object
+) -> None:
+    label(tmp_path, value)
+    _, problems = check_folder(tmp_path)
+    assert len(problems) == 1
+    assert problems[0].startswith(f"{MAINTAINERS_FILE}: is not a list of card ids; write it as ")
+    assert SHAPE in problems[0]
+
+
+def test_a_listed_run_without_its_capsule_or_listed_twice_stops_check_and_build(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    card = submitted()
+    write(tmp_path, card)
+    label(tmp_path, {"maintainers_runs": [card["id"], card["id"], "card-000000000000"]})
+    for command in ("check", "build"):
+        with pytest.raises(SystemExit) as stopped:
+            main(["repro", "leaderboard", command, str(tmp_path)])
+        assert stopped.value.code == 1
+        said = capsys.readouterr().err
+        assert f"{MAINTAINERS_FILE}: {card['id']} is listed more than once; keep one\n" in said
+        assert (
+            f"{MAINTAINERS_FILE}: card-000000000000 has no file capsules/card-000000000000.json; "
+            "remove the id, or add its capsule\n"
+        ) in said
+    assert not (tmp_path / BOARD_FILE).exists()
+    (tmp_path / MAINTAINERS_FILE).write_text("{", encoding="utf-8")
+    _, problems = check_folder(tmp_path)
+    assert len(problems) == 1
+    assert problems[0].startswith(f"{MAINTAINERS_FILE}: the file cannot be read as JSON (")
 
 
 def test_the_command_prepares_checks_and_builds(

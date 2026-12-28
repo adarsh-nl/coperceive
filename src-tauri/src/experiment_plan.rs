@@ -8,7 +8,8 @@
 //! [`experiment_plan_request`] maps the same experiment and the same bindings onto the
 //! [`RunPlanRequest`] New evaluation sends, so the plan the app builds, saves and renders
 //! runs the job the CLI writes. The plan parity cases named `experiment_*` hold the two
-//! equal.
+//! equal; the one with a repair is planned with `coperceive model run --slurm`, because
+//! `coperceive experiment plan` takes no repair.
 //!
 //! What an app plan cannot honour is refused, never dropped. A fault spec travels only as
 //! the text coperceive wrote for it (a capsule's `job.perturbation`): the app checks that
@@ -24,7 +25,8 @@ use crate::hpc::ServerProfile;
 use crate::job_submit::{load_saved_plan, render_run_script, SubmissionPreview, SubmitOptions};
 use crate::run_plan::{
     build_run_plan, list_builtin_pipelines, read_eval_presets, save_run_plan, EvalPresetChoice,
-    PipelineEntry, RunPlan, RunPlanRequest, DEFAULT_EVAL_PROTOCOL, EVAL_PROTOCOLS,
+    PipelineEntry, RepairChoice, RunPlan, RunPlanRequest, BUILTIN_REPAIR, DEFAULT_EVAL_PROTOCOL,
+    EVAL_PROTOCOLS,
 };
 use crate::server_profiles::ServerEntry;
 use crate::slurm_adapter::RemoteRunner;
@@ -56,6 +58,10 @@ pub struct ExperimentInput {
     pub gres: Option<String>,
     #[serde(default)]
     pub constraint: Option<String>,
+    /// The run's repair method (the CLI's `--repair` and `--repair-option`). The experiment
+    /// format has no field for one, so it stands beside the experiment, as the resources do.
+    #[serde(default)]
+    pub repair: Option<RepairChoice>,
 }
 
 /// The plan request of an experiment, the run's own resources for its submission, and one
@@ -141,15 +147,18 @@ pub const TRAINING_REFUSED: &str = "The experiment trains a model (it has a trai
 
 /// What the app says while the experiment builder setting is off, as it is by default.
 pub const EXPERIMENT_BUILDER_OFF: &str = "The experiment builder is turned off in this app, so \
-     it plans no experiment and no plan with a scene selection, a fault spec or a recorded \
-     protocol. Plan the experiment on the cluster with coperceive experiment plan instead.";
+     it plans no experiment and no plan with a scene selection, a fault spec, a repair method \
+     or a recorded protocol. Plan the experiment on the cluster with coperceive experiment plan \
+     instead, or with coperceive model run --slurm when it has a repair method.";
 
 /// Refuses the plan request fields only an experiment sets (a scene selection, a fault spec,
-/// a recorded protocol) while the experiment builder is off, so that no request reaches
-/// them before the builder is turned on.
+/// a repair, a recorded protocol) while the experiment builder is off, so that no request
+/// reaches them before the builder is turned on.
 pub fn experiment_fields_allowed(request: &RunPlanRequest, builder_on: bool) -> Result<(), String> {
-    let set =
-        !request.scene_ids.is_empty() || !request.perturb.is_empty() || request.record_protocol;
+    let set = !request.scene_ids.is_empty()
+        || !request.perturb.is_empty()
+        || request.repair.is_some()
+        || request.record_protocol;
     if set && !builder_on {
         return Err(EXPERIMENT_BUILDER_OFF.to_string());
     }
@@ -283,14 +292,17 @@ pub fn experiment_plan_request(
         evaluate: true,
         scene_ids: block.split.scene_ids.clone().unwrap_or_default(),
         perturb,
+        repair: input.repair.clone(),
         record_protocol: protocol.is_some(),
         option_order: Vec::new(),
     };
+    let mut notes = unchecked_notes(&block, config_checked, "coperceive experiment plan");
+    notes.extend(input.repair.as_ref().map(repair_note));
     Ok(ExperimentPlan {
         request,
         gres: input.gres.clone(),
         constraint: input.constraint.clone(),
-        notes: unchecked_notes(&block, config_checked, "coperceive experiment plan"),
+        notes,
     })
 }
 
@@ -668,6 +680,25 @@ fn extras(bound: &BTreeMap<String, String>, options: &[String]) -> Result<Vec<St
         extras.push(option.clone());
     }
     Ok(extras)
+}
+
+/// What the app cannot know of a repair when it plans the run, and who checks it. What the
+/// built-in method reads is held against the model when the plan is built, if the cluster
+/// lists what the model reads (`run_plan::check_repair_reads`); what another method reads is
+/// known only on the cluster.
+fn repair_note(repair: &RepairChoice) -> String {
+    let (builtin, data) = BUILTIN_REPAIR;
+    let reads = if repair.name == builtin {
+        format!("that a model listed without its modalities carries the {data} data it reads")
+    } else {
+        "that it can read what this model's frames carry".to_string()
+    };
+    format!(
+        "the app does not check that the cluster has the repair method {}, that the method takes \
+         these options, {reads}, or that faults reach this model; coperceive model run checks \
+         these when the job starts, and a refusal ends the job before the model runs",
+        repair.name
+    )
 }
 
 /// One note for each fact of the experiment the app does not check when it plans the run.
@@ -1156,6 +1187,8 @@ pub fn rerun_plan_request(
         evaluate: job.flags.evaluate,
         scene_ids,
         perturb,
+        // A run with a repair method has no job spec, so no capsule's job names one.
+        repair: None,
         record_protocol,
         // `model run` keeps its options in the order given, so the job's order is kept.
         option_order: job.options.iter().map(|row| row.name.clone()).collect(),
@@ -2024,6 +2057,47 @@ mod tests {
     }
 
     #[test]
+    fn a_repair_reaches_the_request_with_a_note_of_what_the_app_does_not_check() {
+        let mut given = input(experiment());
+        let before = plan(&given).unwrap();
+        assert_eq!(before.request.repair, None);
+        // What the app does check of the built-in method is not said of it.
+        let reads = [
+            (
+                "echo-test",
+                "that it can read what this model's frames carry",
+            ),
+            (
+                "bev-grid-search",
+                "that a model listed without its modalities carries the lidar data it reads",
+            ),
+        ];
+        for (name, unread) in reads {
+            let repair = RepairChoice {
+                name: name.to_string(),
+                options: vec!["a=x y".to_string()],
+            };
+            given.repair = Some(repair.clone());
+            let planned = plan(&given).unwrap();
+            assert_eq!(planned.request.repair, Some(repair));
+            let (note, others) = planned.notes.split_last().unwrap();
+            assert_eq!(others, before.notes);
+            let has =
+                format!("the app does not check that the cluster has the repair method {name}, ");
+            assert!(note.starts_with(&has), "{note}");
+            for fact in [
+                "that the method takes these options",
+                unread,
+                "that faults reach this model",
+                "coperceive model run checks these when the job starts",
+            ] {
+                assert!(note.contains(fact), "{fact}: {note}");
+            }
+            assert!(note.ends_with("before the model runs"), "{note}");
+        }
+    }
+
+    #[test]
     fn the_fields_only_an_experiment_sets_are_refused_while_the_builder_is_off() {
         let request = plan(&input(experiment())).unwrap().request;
         assert_eq!(
@@ -2038,14 +2112,18 @@ mod tests {
             Ok(()),
             "New evaluation's"
         );
-        let changes: [fn(&mut RunPlanRequest); 2] = [
+        let changes: [fn(&mut RunPlanRequest); 3] = [
             |r| r.perturb = "seed=0".to_string(),
+            |r| r.repair = Some(RepairChoice::default()),
             |r| r.record_protocol = true,
         ];
         for change in changes {
             let mut one = plain.clone();
             change(&mut one);
-            assert!(experiment_fields_allowed(&one, false).is_err());
+            assert_eq!(
+                experiment_fields_allowed(&one, false),
+                Err(EXPERIMENT_BUILDER_OFF.to_string())
+            );
         }
     }
 

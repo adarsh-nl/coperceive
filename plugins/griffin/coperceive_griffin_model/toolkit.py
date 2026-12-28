@@ -35,7 +35,7 @@ def copy_toolkit(source: str, dest: str) -> None:
 
 
 def toolkit_commit(source: str) -> str | None:
-    """The checkout's HEAD from ``.git`` without running git; None when unknown."""
+    """The checkout's whole HEAD commit, read from ``.git`` without git; None when unknown."""
     head = os.path.join(source, ".git", "HEAD")
     try:
         with open(head, encoding="utf-8") as handle:
@@ -44,7 +44,7 @@ def toolkit_commit(source: str) -> str | None:
             ref = os.path.join(source, ".git", text[5:])
             with open(ref, encoding="utf-8") as handle:
                 text = handle.read().strip()
-        return text[:12] or None
+        return text or None
     except OSError:
         return None
 

@@ -83,6 +83,12 @@ export interface PipelineEntry {
   builtin?: BuiltinPlugin | null;
 }
 
+/** A repair method of a faulted run and its options as `K=V` (`--repair`, `--repair-option`). */
+export interface RepairChoice {
+  name: string;
+  options: string[];
+}
+
 export interface RunPlanRequest {
   profile_id: string;
   pipeline: PipelineSpec;
@@ -117,6 +123,8 @@ export interface RunPlanRequest {
   scene_ids?: string[];
   /** An experiment's fault spec, exactly as coperceive wrote it (`--perturb`). */
   perturb?: string;
+  /** The method that corrects the faulted poses; absent for none. Needs `perturb`. */
+  repair?: RepairChoice;
   /** The run line names the default protocol too, as an experiment that names it does. */
   record_protocol?: boolean;
 }

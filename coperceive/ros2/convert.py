@@ -21,7 +21,7 @@ import shutil
 import sys
 from array import array
 from bisect import bisect_left
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
@@ -87,11 +87,16 @@ _NO_STEP = "no time step within time.frames.tolerance_ms"
 _NO_POSE = "time steps without a pose (outside the recorded poses, or in too wide a gap)"
 _AT_STEPS = "poses written at the time steps (recorded, or interpolated between two recorded)"
 _NO_BOX_POSE = "no pose of the agent at the time of its boxes"
+_BOXES_NOT_RECORDED = (
+    "boxes are not recorded: a live recording holds poses, point clouds and images only. "
+    "coperceive ros2 convert writes the boxes from a ROS 2 recording of this topic"
+)
 _ZERO_STAMP = "header stamps that are zero (time.stamp: header_or_receive uses the receive time)"
+_BAG_CLOCK = "rosbag2 receive time"
 _STAMP_NOTES = {
     "header": "ROS 2 header stamp, sec * 1 000 000 + nanosec // 1000",
-    "header_or_receive": "ROS 2 header stamp; the rosbag2 receive time where the stamp is 0",
-    "receive": "rosbag2 receive time, nanoseconds // 1000 (header stamps not used)",
+    "header_or_receive": f"ROS 2 header stamp; the {_BAG_CLOCK} where the stamp is 0",
+    "receive": f"{_BAG_CLOCK}, nanoseconds // 1000 (header stamps not used)",
 }
 # PointField datatype -> an empty array of that element type (INT8 .. FLOAT64).
 _COLUMNS: dict[int, Callable[[], array[int] | array[float]]] = {
@@ -243,11 +248,11 @@ def convert(
     scene, files = _build(config, final.name, poses, sweeps, pictures, report, boxes)
     scene, predicted = _with_boxes(config, scene, sweeps, boxes, report, run)
     with detections.written_run(None if predicted is None else run, predicted or ()):
-        _write(scene, files, final)
+        write_scene_folder(scene, files, final)
     return report
 
 
-def _write(scene: Scene, files: dict[str, bytes], final: Path) -> None:
+def write_scene_folder(scene: Scene, files: dict[str, bytes], final: Path) -> None:
     """Write through a sibling staging folder; a failure removes the folders this run made."""
     staging = final.with_name(f"{final.name}.{os.getpid()}.partial")  # hidden from the library
     made = [folder for folder in final.parents if not folder.exists()]  # deepest first
@@ -687,7 +692,8 @@ def _build(
     boxes: _Boxes | None = None,
 ) -> tuple[Scene, dict[str, bytes]]:
     """The scene, and the image files to write beside it by their scene-relative paths. Of
-    ``boxes`` only the times are used, for a fixed pose: :func:`_with_boxes` writes them."""
+    ``boxes`` only the times are used, for a fixed pose: :func:`_with_boxes` writes them.
+    None: the scene gets no boxes, whatever the configuration names."""
     frames = config.frames
     steps: list[int] | None = None
     if frames is not None:
@@ -759,7 +765,7 @@ def _build(
         )
     note = _STAMP_NOTES[config.stamp]
     if frames is not None:
-        boxed = any(agent.detections for agent in config.agents)
+        boxed = boxes is not None and any(agent.detections for agent in config.agents)
         note += (
             f"; sweeps{', images and boxes' if boxed else ' and images'} moved to the nearest "
             f"stamp of {frames.topic} within "
@@ -778,6 +784,35 @@ def _build(
         images=tuple(images),
     )
     return scene, files
+
+
+def scene_from_messages(
+    config: BridgeConfig,
+    scene_id: str,
+    messages: Iterable[tuple[str, Converted]],
+    report: Report,
+) -> tuple[Scene, dict[str, bytes]]:
+    """The scene :func:`convert` would build from these converted messages of a live session,
+    each with its topic, in the order they came. ``report`` has a row for every configured
+    topic. Two things differ: a live receive time is this computer's, which the clock's note
+    says, and detected boxes are not written, which the row of every detections topic says.
+    Without time.frames a fixed pose is then not written at the times of the boxes either."""
+    poses: _Poses = {name: [] for name in report.topics}
+    sweeps: _Sweeps = {name: [] for name in report.topics}
+    pictures: _Pictures = {name: [] for name in report.topics}
+    for name, item in messages:
+        if item.pose is not None:
+            poses[name].append((item.time_us, item.pose))
+        elif item.sweep is not None:
+            sweeps[name].append((item.time_us, item.sweep))
+        elif item.picture is not None:
+            pictures[name].append((item.time_us, item.picture))
+    for row in report.topics.values():
+        if row.role == "detections":
+            row.facts.append(_BOXES_NOT_RECORDED)
+    scene, files = _build(config, scene_id, poses, sweeps, pictures, report)
+    note = scene.clock.scale_note.replace(_BAG_CLOCK, "live receive time of this computer")
+    return replace(scene, clock=Clock(scene.clock.unit, note)), files
 
 
 def _with_boxes(

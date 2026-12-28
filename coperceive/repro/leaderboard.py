@@ -9,7 +9,9 @@ either: the pipeline's arguments and the plugin's own report. :func:`capsule_pro
 every rule a capsule on the board must pass; :func:`check_folder` applies them to a
 leaderboard folder and :func:`build_board` groups what it accepted into ``board.json``, which
 the site build renders (``site/vite-leaderboard.ts``). Results scored under different
-evaluation presets are never in one table. The design is ``docs/design/v02-b12-leaderboard.md``.
+evaluation presets are never in one table. ``maintainers.json`` beside the board lists the
+capsules of the project's own runs; a capsule cannot claim that label itself. The design is
+``docs/design/v02-b12-leaderboard.md``.
 """
 
 from __future__ import annotations
@@ -33,6 +35,10 @@ BOARD_FORMAT = "coperceive-leaderboard"
 BOARD_VERSION = 1
 BOARD_FILE = "board.json"
 CAPSULES = "capsules"
+#: Which capsules are the project's own verified runs: ``{"maintainers_runs": [card ids]}``.
+#: Reviewed with the pull request that changes it. A folder without the file lists none.
+MAINTAINERS_FILE = "maintainers.json"
+MAINTAINERS_KEY = "maintainers_runs"
 #: A leaderboard capsule holds no per-scene list, so it stays small; a larger file is refused.
 CAPSULE_LIMIT = 1024 * 1024
 #: What the leaderboard form clears: the dotted field and the value it gets there. The first
@@ -74,6 +80,7 @@ class Entry:
     file: str
     sha256: str
     capsule: Mapping[str, object]
+    maintainers: bool = False
 
 
 def prepare(capsule: object) -> dict[str, object]:
@@ -131,7 +138,7 @@ def check_folder(folder: Path) -> tuple[list[Entry], list[str]]:
     """The capsules of a leaderboard folder (the entries :func:`capsule_files` takes) that
     may be listed, and every problem, each starting with the file it is about."""
     entries: list[Entry] = []
-    problems: list[str] = []
+    ours, problems = maintainers_runs(folder)
     seen: dict[str, str] = {}
     for path in capsule_files(folder):
         where = f"{CAPSULES}/{path.name}"
@@ -159,8 +166,40 @@ def check_folder(folder: Path) -> tuple[list[Entry], list[str]]:
             problems.extend(f"{where}: {problem}" for problem in found)
         else:
             digest = hashlib.sha256(data).hexdigest()
-            entries.append(Entry(path.name, digest, cast(dict[str, object], capsule)))
+            card = cast(dict[str, object], capsule)
+            entries.append(Entry(path.name, digest, card, str(card["id"]) in ours))
     return entries, problems
+
+
+def maintainers_runs(folder: Path) -> tuple[frozenset[str], list[str]]:
+    """The card ids ``<folder>/maintainers.json`` lists, and every problem of that file. An id
+    whose capsule is not in the folder is a problem: a label must never outlive its result."""
+    path = folder / MAINTAINERS_FILE
+    if not path.exists():
+        return frozenset(), []
+    shape = f'{{"{MAINTAINERS_KEY}": ["card-...", ...]}}, the ids of capsules in {CAPSULES}/'
+    try:
+        document: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as error:
+        return frozenset(), [
+            f"{MAINTAINERS_FILE}: the file cannot be read as JSON ({error}); write it as {shape}"
+        ]
+    listed = _object(document).get(MAINTAINERS_KEY)
+    ids = [item for item in _list(listed) if isinstance(item, str)]
+    if list(_object(document)) != [MAINTAINERS_KEY] or ids != listed:
+        return frozenset(), [f"{MAINTAINERS_FILE}: is not a list of card ids; write it as {shape}"]
+    present = {item.name for item in capsule_files(folder)}
+    problems = [
+        f"{MAINTAINERS_FILE}: {card} is listed more than once; keep one"
+        for card in sorted({card for card in ids if ids.count(card) > 1})
+    ]
+    problems.extend(
+        f"{MAINTAINERS_FILE}: {card} has no file {CAPSULES}/{card}.json; remove the id, or add "
+        "its capsule"
+        for card in sorted(set(ids))
+        if f"{card}.json" not in present
+    )
+    return frozenset(ids), problems
 
 
 def capsule_files(folder: Path) -> list[Path]:
@@ -401,6 +440,7 @@ def _table_and_row(entry: Entry) -> tuple[dict[str, object], dict[str, object]]:
         "file": entry.file,
         "file_sha256": entry.sha256,
         "card_id": card["id"],
+        "maintainers_run": entry.maintainers,
         "experiment_id": experiment["id"],
         "plugin": model["plugin"],
         "model": model["key"],

@@ -252,6 +252,15 @@ def test_load_rows_jsonl_reports_the_row(tmp_path: Path) -> None:
         load_rows(tmp_path / "boxes.csv")
 
 
+def test_a_huge_finite_quaternion_is_a_refusal_with_its_row(tmp_path: Path) -> None:
+    """1e200 is a float and its square is not: the length check must not overflow."""
+    path = tmp_path / "boxes.jsonl"
+    lines = [_row(), _row(qw=1e200)]
+    path.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+    with pytest.raises(PredictionError, match=r"^row 1: .*unit quaternion"):
+        load_rows(path)
+
+
 def test_load_rows_parquet(tmp_path: Path) -> None:
     path = tmp_path / "boxes.parquet"
     table = pa.Table.from_pylist([_row(), _row(track_id="7", frame="world")], schema=BOX_SCHEMA)
