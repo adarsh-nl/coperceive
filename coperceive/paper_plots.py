@@ -172,6 +172,7 @@ def write_degradation(
     return _save(figure, stem)
 
 
+@paper_style()
 def write_accuracy_bytes(plot: BudgetPlot, stem: Path) -> tuple[Path, Path, Path]:
     """Accuracy against bytes per frame as ``stem.pdf``, ``stem.svg`` and ``stem.png``."""
     figure = _figure()
