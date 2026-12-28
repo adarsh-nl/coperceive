@@ -9,6 +9,7 @@ These files are the machine-readable contracts next to the reference pages. They
 | Annotation patch | [annotation-patch.schema.json](../spec/annotation-patch.schema.json) |
 | Box comparison of two runs on one scene | [box-comparison.schema.json](../spec/box-comparison.schema.json) |
 | Cluster profile | [cluster-profile.schema.json](../spec/cluster-profile.schema.json) |
+| Communication budget | [communication-budget.schema.json](../spec/communication-budget.schema.json) |
 | Dataset statistics | [dataset-stats.schema.json](../spec/dataset-stats.schema.json) |
 | Run comparison | [compare.schema.json](../spec/compare.schema.json) |
 | Failure ranking (version 1) with groups and named lists (version 2) | [failures.schema.json](../spec/failures.schema.json) |
@@ -25,6 +26,7 @@ These files are the machine-readable contracts next to the reference pages. They
 - [Agent contribution](../guides/agent-contribution.md)
 - [Agent disagreement](../guides/agent-disagreement.md)
 - [Annotation patches](../guides/annotation-patches.md)
+- [Communication budget](../spec/communication-budget.md)
 - [Compare datasets](../guides/compare-datasets.md)
 - [Pipeline output](../spec/pipeline-output.md)
 - [Repro card](../spec/repro-card.md)

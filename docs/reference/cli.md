@@ -510,10 +510,10 @@ options:
 ## `coperceive eval`
 
 ```text
-usage: coperceive eval [-h] {run,presets,report,compare,failures,contribution} ...
+usage: coperceive eval [-h] {run,presets,report,compare,failures,contribution,budget} ...
 
 positional arguments:
-  {run,presets,report,compare,failures,contribution}
+  {run,presets,report,compare,failures,contribution,budget}
     run                 Match a run to ground truth; write matches.parquet and metrics.json.
     presets             List and show the built-in evaluation presets (locked rule sets for eval
                         run).
@@ -521,6 +521,7 @@ positional arguments:
     compare             Compare 2 to 4 runs. Two runs keep the b - a table; --by adds breakdowns.
     failures            Rank the worst frames of a run and tag why each failed.
     contribution        What each agent adds to the ego's result: leave one agent out.
+    budget              Accuracy against measured bytes per frame of 2 or more evaluated runs.
 
 options:
   -h, --help  show this help message and exit
@@ -751,6 +752,29 @@ options:
   --json [PATH]  Write the document (docs/spec/contribution.schema.json) to PATH; no PATH
                         prints it.
   --csv PATH  Write the table as CSV.
+```
+
+## `coperceive eval budget`
+
+```text
+usage: coperceive eval budget [-h] --root ROOT [--predictions PREDICTIONS] [--payload RUN=KIND]
+       [--threshold T] [--out DIR] RUN [RUN ...]
+
+positional arguments:
+  RUN                   Run ids, in any order.
+
+options:
+  -h, --help  show this help message and exit
+  --root ROOT  Directory of scene directories.
+  --predictions PREDICTIONS
+                        Predictions root. Default: ROOT/predictions.
+  --payload RUN=KIND  What the agents of RUN sent, for a run whose run.json does not say it:
+                        features (intermediate fusion), boxes (late), raw_points (early) or none
+                        (a single agent).
+  --threshold T  The threshold whose accuracy the plot shows. Default: the display
+                        threshold.
+  --out DIR  Write communication-budget.json, .csv, .md, .tex, .pdf, .svg and .png into
+                        DIR, in place of those of an earlier report. The plot needs matplotlib.
 ```
 
 ## `coperceive model`

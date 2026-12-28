@@ -90,6 +90,7 @@ nav:
       - Annotation patches: guides/annotation-patches.md
       - Compare datasets: guides/compare-datasets.md
       - What agents send: guides/what-agents-send.md
+      - Communication budget: guides/communication-budget.md
       - Submit to the leaderboard: guides/leaderboard.md
       - Longer notes:
           - Viewer: viewer.md
@@ -116,6 +117,7 @@ nav:
       - Model plugin: spec/model-plugin.md
       - Feature capture: spec/feature-capture.md
       - Transmitted features: spec/transmitted-features.md
+      - Communication budget: spec/communication-budget.md
       - Training curve file: spec/training-curve.md
       - JSON schemas: reference/schemas.md
       - CLI: reference/cli.md
