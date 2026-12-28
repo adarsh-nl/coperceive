@@ -55,6 +55,9 @@ const FAULT_TEXT = (
   }
 ).cases.find((item) => item.name === "experiment_fault_v2")?.perturbation as string;
 
+/** The line of a run without a job spec: shown beside the script and in the dialog. */
+const JOB_SPEC_NOTE = "no plan-7.job.json written: a <b>value</b> does not fit.";
+
 const server: ServerEntry = {
   id: "server-1",
   schema_version: 1,
@@ -185,6 +188,7 @@ let holdMapping: Promise<void> | null = null;
           constraint: null,
           script: SCRIPT,
           preview_hash: "hash-of-render-1",
+          job_spec_note: JOB_SPEC_NOTE,
         };
       case "submit_run_plan":
         return { job_id: "4242", state: "pending", queue_reason: "Priority", plan_id: "plan-7" };
@@ -346,6 +350,7 @@ test("the chooser chain builds the experiment, shows its notes and submits only 
     await click(button("Save plan and show the job script"));
     await until("the job script", () => document.querySelector('pre[aria-label="Experiment job script"]') !== null);
     assert.equal(field('pre[aria-label="Experiment job script"]').textContent, SCRIPT);
+    assert.ok((document.body.textContent ?? "").includes(JOB_SPEC_NOTE), "the job spec's line is beside the script");
     const [render] = called("preview_submission");
     assert.deepEqual(render.args, {
       profileId: "server-1",
@@ -366,6 +371,7 @@ test("the chooser chain builds the experiment, shows its notes and submits only 
     const text = shown.textContent ?? "";
     assert.ok(text.includes("trust_checkpoint_pickle=true: its pickled objects run as code"), text);
     assert.ok(text.includes(`Note: ${NOTE}.`), text);
+    assert.ok(shown.querySelector('[aria-label="Details"]')?.textContent?.includes(JOB_SPEC_NOTE), text);
     assert.ok(text.includes("Faults for one agent: seed=7; agent"), text);
     assert.ok(text.includes("pose offset (x 0.5 m, yaw 10°)"), "what the fault injects, in words");
     assert.ok(text.includes("Checkpoint: cobevt.zip. Its size and hashes are not checked"), text);

@@ -1,0 +1,3494 @@
+{
+  "about": [
+    "The job spec the desktop app writes for each plan parity case, with the case's run id in place of the plan id. src-tauri/tests/plan_parity.rs renders them (COPERCEIVE_UPDATE_PARITY=1 rewrites the jobs), reruns each of them in the app and holds the script to the case's committed render.",
+    "tests/test_app_job_spec.py checks each against the capsule format and holds it to the CLI's job spec of the same case (rerun_app_jobs.json, which tests/test_repro_rerun_parity.py holds to what the CLI writes now). The only fields that may differ are those of `differences`."
+  ],
+  "differences": [
+    {
+      "app": "app",
+      "cli": "cli",
+      "field": "renderer.name",
+      "why": "It says which renderer wrote the job script, and so which side can write the same script again."
+    },
+    {
+      "app": "the commit of the checkout the run imports, read when the plan is saved, or null",
+      "cli": "the commit of the checkout that planned the job",
+      "field": "renderer.coperceive_commit",
+      "why": "The same fact, read by another way. Null in both files, because it changes with every commit."
+    },
+    {
+      "app": "the hash of the app's script (app/<case>.sbatch)",
+      "cli": "the hash of the CLI's script",
+      "field": "script_sha256",
+      "why": "The two scripts differ on the lines of allowed_differences.json (ADR 0021)."
+    },
+    {
+      "app": "coperceive-run-<plan id>",
+      "cli": "model-<plugin>-<run id>",
+      "field": "slurm.job_name",
+      "why": "The app finds its own jobs by that name (ADR 0021, allowed_differences.json)."
+    },
+    {
+      "app": "null",
+      "cli": "the manifest's sha256",
+      "field": "bindings[manifest].sha256",
+      "why": "The app names the plugin manifest from the cluster's model list and never reads the file. run.json records the hash the run itself read, and a capsule holds it in experiment.model.manifest_sha256. Null in both files, because it changes with every manifest edit."
+    }
+  ],
+  "jobs": {
+    "base": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "31b6d68fdb5867f6feba2aec4e19bd8b8febf9ee5ba5953ef1df5f5c069d1b06",
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "ckpt_root_custom": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "0038a044113fcce2273c69ce11360055251a6cb14f1f7e9918d3e7d0e35f5101",
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "config_overrides": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "cobevt.zip",
+          "kind": "file",
+          "name": "option-checkpoint",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "cobevt-lidar-v2xset",
+      "options": [
+        {
+          "name": "checkpoint",
+          "value": {
+            "binding": "option-checkpoint"
+          }
+        },
+        {
+          "name": "config_overrides",
+          "value": "[{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` é\"},{\"path\":[\"postprocess\",\"target_args\",\"score_threshold\"],\"value\":0.3}]"
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "49600c1d2f51875b1c4e599eda859f64450786c1e47fb1324706e6d9c03d108b",
+      "slurm": {
+        "constraint": null,
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 60.0,
+              "model": "cobevt-lidar-v2xset",
+              "per_sample_s": 0.08,
+              "source": "manifest",
+              "staging_s": 180.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 16,
+        "modules": [],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "00:20:00"
+      },
+      "source": null
+    },
+    "evaluate_after_run": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": true,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "d15bcae81914d5955fc219b5e40b21d1022b5c8e2365a4a6127da9ed9f32c9d3",
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "evaluate_with_preset": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_preset": "griffin-25m-acceptance-iou-v1",
+        "eval_protocol": null,
+        "evaluate": true,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "5f43370d00444aed6794ea867903dc185d59fff48e780805dbe378a5497f1ec1",
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "evaluate_with_preset_own_request": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_preset": "griffin-25m-acceptance-iou-v1",
+        "eval_protocol": null,
+        "evaluate": true,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "171b86ee488d9d4dd9b2d0f01c04132bd0b11f0a89ce1156e9444497a76e92f0",
+      "slurm": {
+        "constraint": "feata&featb",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:typea:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": true,
+        "own_gres": true,
+        "partition": "gpu-typea",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "experiment_fault_v2": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "cobevt.zip",
+          "kind": "file",
+          "name": "option-checkpoint",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": true,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "cobevt-lidar-v2xset",
+      "options": [
+        {
+          "name": "checkpoint",
+          "value": {
+            "binding": "option-checkpoint"
+          }
+        }
+      ],
+      "perturbation": "{\"agents\":{\"-rsu 'a' $HOME `id`\":{\"pose_offset_x\":0.5,\"pose_offset_yaw\":10.0}},\"format\":\"coperceive-fault-spec\",\"format_version\":2,\"seed\":7}",
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": [
+        "val00",
+        "val01"
+      ],
+      "script_sha256": "3c96ca76449e20b5db7c8b63d5cc945b5338fdcdcad2031858e05189ba218bd1",
+      "slurm": {
+        "constraint": "feata|featb",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 60.0,
+              "model": "cobevt-lidar-v2xset",
+              "per_sample_s": 0.08,
+              "source": "manifest",
+              "staging_s": 180.0
+            }
+          ],
+          "samples": 298
+        },
+        "gres": "gpu:typea:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 16,
+        "modules": [],
+        "own_constraint": true,
+        "own_gres": true,
+        "partition": "gpu-typea",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "00:20:00"
+      },
+      "source": null
+    },
+    "experiment_preset_own_request": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "cobevt.zip",
+          "kind": "file",
+          "name": "option-checkpoint",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_preset": "coperceive-default-v1",
+        "eval_protocol": "default",
+        "evaluate": true,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "cobevt-lidar-v2xset",
+      "options": [
+        {
+          "name": "checkpoint",
+          "value": {
+            "binding": "option-checkpoint"
+          }
+        },
+        {
+          "name": "trust_checkpoint_pickle",
+          "value": "true"
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": [
+        "val03",
+        "val07"
+      ],
+      "script_sha256": "76d412810a56e47ca94b418e2d61da0fc3bad04ee64718a091d7ee682f3e9601",
+      "slurm": {
+        "constraint": "feata|featb",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 60.0,
+              "model": "cobevt-lidar-v2xset",
+              "per_sample_s": 0.08,
+              "source": "manifest",
+              "staging_s": 180.0
+            }
+          ],
+          "samples": 298
+        },
+        "gres": "gpu:typea:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 16,
+        "modules": [],
+        "own_constraint": true,
+        "own_gres": true,
+        "partition": "gpu-typea",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "00:20:00"
+      },
+      "source": null
+    },
+    "legacy_protocol": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": "legacy",
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "5602ec3cb6ecb207711ba2dc539b961211acef13faed72baeeac737265ba0532",
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "mixed_partition": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "4ecd4ea210c44a32d90ca323935cc89c5d2ebacbbfed5514200f25b33a50bdc4",
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-mixed",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "modules_no_gpu_discovery": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "f423796ed2beb78b8b10b7d416bbee14f5d1838fb42adcc3b94b21a0ac989f4f",
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.12",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "main",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "modules_profile_other_python": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "a359c453c4d6bb6e1791c23d7ab2c87e3142847efe46ab782d57a4e8f465bf05",
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "no_media_root": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "42cc0630e71ca00193c6bfcbb6708182e2ab7258144170bd45bd78eb1bf53a49",
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "no_modules": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "cobevt.zip",
+          "kind": "file",
+          "name": "option-checkpoint",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "cobevt-lidar-v2xset",
+      "options": [
+        {
+          "name": "checkpoint",
+          "value": {
+            "binding": "option-checkpoint"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "c7c78e1937b1f128b62060d6ff57cf46121e661c77eb5feb15576004fb301eb2",
+      "slurm": {
+        "constraint": "feata|featb",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 60.0,
+              "model": "cobevt-lidar-v2xset",
+              "per_sample_s": 0.08,
+              "source": "manifest",
+              "staging_s": 180.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:typea:1",
+        "interpreter_module": null,
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 16,
+        "modules": [],
+        "own_constraint": true,
+        "own_gres": true,
+        "partition": "gpu-typea",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "00:20:00"
+      },
+      "source": null
+    },
+    "no_raw_root": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "cobevt.zip",
+          "kind": "file",
+          "name": "option-checkpoint",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "cobevt-lidar-v2xset",
+      "options": [
+        {
+          "name": "checkpoint",
+          "value": {
+            "binding": "option-checkpoint"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "c7354929e6f3a9fcdff42d8d7b18b8e90890d169356dbfcea51c79e059bcad94",
+      "slurm": {
+        "constraint": null,
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 60.0,
+              "model": "cobevt-lidar-v2xset",
+              "per_sample_s": 0.08,
+              "source": "manifest",
+              "staging_s": 180.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 16,
+        "modules": [],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "00:20:00"
+      },
+      "source": null
+    },
+    "opencood_transmit_bits": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "cobevt.zip",
+          "kind": "file",
+          "name": "option-checkpoint",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "cobevt-lidar-v2xset",
+      "options": [
+        {
+          "name": "checkpoint",
+          "value": {
+            "binding": "option-checkpoint"
+          }
+        },
+        {
+          "name": "transmit_bits",
+          "value": "8"
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "1a35a37b90bac4868ec4e15103a1f55a8affa287f51c1779580c556d76213e61",
+      "slurm": {
+        "constraint": null,
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 60.0,
+              "model": "cobevt-lidar-v2xset",
+              "per_sample_s": 0.08,
+              "source": "manifest",
+              "staging_s": 180.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 16,
+        "modules": [],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "00:20:00"
+      },
+      "source": null
+    },
+    "own_constraint_over_manifest": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "9589aa50ce0b681417a52604be77c9b8bfd3b34e3eb2f826cd3200ba42ffaaf7",
+      "slurm": {
+        "constraint": "feata&featb",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": true,
+        "own_gres": false,
+        "partition": "gpu-typea",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "own_gres_and_constraint": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "cobevt.zip",
+          "kind": "file",
+          "name": "option-checkpoint",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "cobevt-lidar-v2xset",
+      "options": [
+        {
+          "name": "checkpoint",
+          "value": {
+            "binding": "option-checkpoint"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "b89f46d975d6ed7fa7b3200698ec966cda49897580c72ffc4b260c7e04b609cf",
+      "slurm": {
+        "constraint": "feata|featb",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 60.0,
+              "model": "cobevt-lidar-v2xset",
+              "per_sample_s": 0.08,
+              "source": "manifest",
+              "staging_s": 180.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:typea:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 16,
+        "modules": [],
+        "own_constraint": true,
+        "own_gres": true,
+        "partition": "gpu-typea",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "00:20:00"
+      },
+      "source": null
+    },
+    "path_options": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-nusc_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "results_nusc_det.json",
+          "kind": "file",
+          "name": "option-det_json",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        },
+        {
+          "name": "nusc_root",
+          "value": {
+            "binding": "option-nusc_root"
+          }
+        },
+        {
+          "name": "det_json",
+          "value": {
+            "binding": "option-det_json"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "e5b69a525c02b40e1dc1b793be685e2710395d9c8eb2f94981563be696344eac",
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "plugin_python_override": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "plugin_python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "01df95074096f90f991daa7c3653496763026d7b49fff7ac9c5cfb727a6f19fa",
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "proxy_jump_modules": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        },
+        {
+          "name": "min_score",
+          "value": "0.05"
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "590169c80ed39fde92d16a134c70d5c4d8bf50100da6c9ed01d3d0f54604822e",
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.12",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "main-cpu",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "spaces_and_quotes": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "b93f08769915d1089fc74815386fce5c8ea7dae804f841a05af23ba73cbf1bb1",
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "venv_profile": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "4c764750d6b1c840b5c8b209c68dddd41ffc0d7fac62598072d142773cace8d6",
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    },
+    "venv_script_command": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": "93ecd23e0ad35f142757fc4f9055f2e2abe91c703e9a88adac03ae4a1f7c31b1",
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
+    }
+  },
+  "no_job_spec": [
+    {
+      "case": "experiment_fault_repair",
+      "why": "The run uses --repair, and the capsule format has no field for a repair method. The CLI writes no job spec for it either."
+    }
+  ]
+}

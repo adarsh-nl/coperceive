@@ -83,8 +83,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     export.add_argument(
         "--allow-no-job-spec",
         action="store_true",
-        help="With --capsule: when the run has no job spec beside its job script (a run the "
-        "desktop app submitted, or one planned before job specs existed), write the capsule "
+        help="With --capsule: when the run has no job spec beside its job script (planned "
+        "before job specs existed, or with a value a job spec cannot hold), write the capsule "
         "with job set to null instead of refusing. Such a capsule describes the run and cannot "
         "be run again. --time-limit, --gpus and --memory then record the scheduler request; a "
         "job spec that is there is still used and its request wins.",

@@ -100,7 +100,7 @@ export function missingWords(body: RunCapsuleBody): { lead: string; help: string
   if (body.missing_reason === "no_job_spec") {
     return {
       lead:
-        "This run has no capsule, and no job spec where planning writes one (it ran on this computer, or it was submitted from the desktop app). " +
+        "This run has no capsule, and no job spec where planning writes one (it ran on this computer, an earlier version of the desktop app submitted it, or this is a copy that Open predictions made, which leaves the job spec out). " +
         "Its capsule can describe the run but not its job. To make one, run this command where the run's files are:",
       help: `${FOLDERS} If the run's job spec is kept elsewhere, pass --job-spec with its path instead of --allow-no-job-spec, so the capsule records the job. ${CHECKPOINT}`,
     };

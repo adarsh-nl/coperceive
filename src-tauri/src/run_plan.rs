@@ -20,6 +20,7 @@ use crate::hpc::{
     ArgumentKind, ArgumentRole, EnvironmentKind, EnvironmentSetup, PipelineSpec, ServerProfile,
     coperceive_argv, is_under, normalise_path, validate_scratch_template,
 };
+use crate::job_spec::{is_commit, JobFacts, ModelSeconds};
 use crate::server_profiles::ServerEntry;
 use crate::slurm_adapter::RemoteRunner;
 use crate::ssh::shell_quote;
@@ -448,6 +449,10 @@ pub struct RunPlan {
     /// manifest's resources and the scenes' samples): the form's default walltime.
     #[serde(default)]
     pub time_estimate: Option<String>,
+    /// What a built-in run's job spec records of that estimate, and the commit of the
+    /// coperceive it runs (`crate::job_spec`). None on plans saved before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_facts: Option<JobFacts>,
     /// The profile partition's time limit as discovery found it; a longer walltime is
     /// refused before the preview. None when none was discovered.
     #[serde(default)]
@@ -1847,7 +1852,11 @@ pub(crate) fn dropped_python_modules<'a>(
 /// `plan_sbatch` counts for its `--time` estimate. With a selection it first prints
 /// `MISSING=`, the positions in the selection of the ids that name no scene folder there
 /// (`plan_scenes` refuses those), as numbers so that no id has to survive the cluster's
-/// output encoding.
+/// output encoding. Then `KINDS=`, what each path of the JSON list on stdin (the option values
+/// that are spelled as a path, [`option_paths`]) is there: `dir`, `file` or `missing`, as
+/// `_option_kind` in coperceive/models/jobspec.py decides it. Last comes `COMMIT=`, the commit
+/// checked out at that root as the CLI's job spec records it (empty when it is no git checkout;
+/// no line from an older coperceive).
 const PYTHON_FACTS_CODE: &str = r#"import os, sys
 import coperceive
 print("ROOT=" + os.path.dirname(os.path.dirname(os.path.realpath(coperceive.__file__))))
@@ -1863,6 +1872,21 @@ if ids is not None:
     sys.stdout.flush()
     dirs = [d for d in dirs if d.name in ids]
 print("SAMPLES=%d" % sum(len(pose_times(read_scene(d))) for d in dirs))
+sys.stdout.flush()
+import json
+def kind(text):
+    try:
+        path = Path(text).expanduser()
+        return "dir" if path.is_dir() else "file" if path.is_file() else "missing"
+    except (OSError, RuntimeError, ValueError):
+        return "missing"
+print("KINDS=" + ",".join(kind(text) for text in json.loads(sys.stdin.buffer.read() or b"[]")))
+sys.stdout.flush()
+try:
+    from coperceive.repro.export import repo_commit
+    print("COMMIT=" + (repo_commit(Path(coperceive.__file__).resolve().parents[1]) or ""))
+except Exception:
+    pass
 "#;
 
 /// `$1` the python, `$2` its module (loaded first when the shared module probe finds
@@ -1888,7 +1912,7 @@ fn python_facts_script(python: &str, module: &str, scenes: &str, scene_ids: &[St
     );
     crate::ssh::bash_or_sh_module_script(
         "# coperceive-check:plan-python",
-        "if [ -n \"$2\" ] && [ -n \"$MOD\" ]; then \"$MOD\" load \"$2\" >/dev/null 2>&1 || true; fi\n\
+        "if [ -n \"$2\" ] && [ -n \"$MOD\" ]; then \"$MOD\" load \"$2\" >/dev/null 2>&1 </dev/null || true; fi\n\
          printf \"\\n\"\n\
          \"$1\" -B -c \"$4\" \"$3\" \"$5\"",
         &quoted_args,
@@ -2009,18 +2033,37 @@ fn refuse_missing_scenes(
     }
 }
 
+/// The option values of a built-in run that are spelled as a path, in the run line's order, as
+/// the CLI's job spec tells them from text. The checkpoint is not among them: the plan checks
+/// that file itself.
+fn option_paths(values: &BTreeMap<String, serde_json::Value>, ckpt_root: &str) -> Vec<String> {
+    let extras: Vec<String> = match values.get("extras") {
+        Some(serde_json::Value::Array(extras)) => extras.iter().map(value_argv).collect(),
+        _ => Vec::new(),
+    };
+    let given = extras.iter().filter_map(|text| text.split_once('=')).map(|(_, value)| value);
+    std::iter::once(ckpt_root.trim())
+        .chain(given)
+        .filter(|value| value.starts_with(['/', '~']))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Reads the run's python on the cluster for a built-in plan: sets the interpreter's
 /// `package_root` (refused with control characters) and returns the CLI's `--time`
-/// estimate (None, said in the check, when it cannot be computed), with the plan check.
+/// estimate (None, said in the check, when it cannot be computed), what the job spec records
+/// of it and of the option values `paths`, and the plan check.
 fn read_python_facts(
     runner: &dyn RemoteRunner,
     choice: &BuiltinChoice,
     interpreter: &mut RunInterpreter,
     scenes: &str,
     scene_ids: &[String],
-) -> Result<(Option<String>, PlanCheck), String> {
+    paths: Vec<String>,
+) -> Result<(Option<String>, Option<JobFacts>, PlanCheck), String> {
     let Some(python) = interpreter.python.clone() else {
         return Ok((
+            None,
             None,
             check(
                 "python-facts",
@@ -2035,11 +2078,12 @@ fn read_python_facts(
         ));
     };
     let module = interpreter.module.clone().unwrap_or_default();
+    let asked = (!paths.is_empty()).then(|| serde_json::json!(paths).to_string());
     let result = runner
         .run(
             &python_facts_script(&python, &module, scenes, scene_ids),
             LISTING_TIMEOUT,
-            None,
+            asked.as_deref(),
         )
         .map_err(|error| format!("Could not run {python} on the cluster: {error}"))?;
     let values = parse_key_values(&result.stdout);
@@ -2062,29 +2106,40 @@ fn read_python_facts(
     let samples = values.get("SAMPLES").and_then(|text| text.trim().parse::<u64>().ok());
     let mut order: Vec<String> = Vec::new();
     choice.visit(&choice.key, &mut Vec::new(), &mut order)?;
-    let mut sums = Some((0.0_f64, 0.0_f64, 0.0_f64));
-    for key in &order {
-        let model = if key == &choice.key { Some(&choice.model) } else { choice.models.get(key) };
-        let number = |value: Option<&serde_json::Number>| value.and_then(serde_json::Number::as_f64);
-        sums = match (sums, model) {
-            (Some((per, staging, conversion)), Some(model)) => {
-                match number(model.seconds_per_sample.as_ref()) {
-                    Some(per_sample) => Some((
-                        per + per_sample,
-                        staging + number(model.staging_seconds.as_ref()).unwrap_or(0.0),
-                        conversion + number(model.conversion_seconds.as_ref()).unwrap_or(0.0),
-                    )),
-                    None => None,
-                }
-            }
-            _ => None,
-        };
-    }
-    let estimate = match (sums, samples) {
-        (Some((per, staging, conversion)), Some(samples)) => {
+    let number = |value: &Option<serde_json::Number>| value.as_ref().and_then(serde_json::Number::as_f64);
+    let models: Option<Vec<ModelSeconds>> = order
+        .iter()
+        .map(|key| {
+            let model = if key == &choice.key { &choice.model } else { choice.models.get(key)? };
+            Some(ModelSeconds {
+                model: key.clone(),
+                staging_s: number(&model.staging_seconds).unwrap_or(0.0),
+                conversion_s: number(&model.conversion_seconds).unwrap_or(0.0),
+                per_sample_s: number(&model.seconds_per_sample)?,
+            })
+        })
+        .collect();
+    let estimate = match (&models, samples) {
+        (Some(models), Some(samples)) => {
+            let (per, staging, conversion) = models.iter().fold((0.0, 0.0, 0.0), |sums, part| {
+                (sums.0 + part.per_sample_s, sums.1 + part.staging_s, sums.2 + part.conversion_s)
+            });
             Some((cli_time_limit(per, staging, conversion, samples), samples))
         }
         _ => None,
+    };
+    let kinds: Vec<&str> =
+        values.get("KINDS").map(|text| text.trim().split(',').collect()).unwrap_or_default();
+    let facts = JobFacts {
+        coperceive_commit: values.get("COMMIT").filter(|text| is_commit(text)).cloned(),
+        samples,
+        models: models.unwrap_or_default(),
+        // One answer for each path that was asked about, else none of them is known.
+        option_paths: if kinds.len() == paths.len() {
+            paths.into_iter().zip(kinds.into_iter().map(str::to_string)).collect()
+        } else {
+            Vec::new()
+        },
     };
     let detail = match &estimate {
         Some((limit, samples)) => format!(
@@ -2104,6 +2159,7 @@ fn read_python_facts(
     };
     Ok((
         estimate.map(|(limit, _)| limit),
+        Some(facts),
         check("python-facts", "Time estimate and PYTHONPATH", true, detail),
     ))
 }
@@ -3006,21 +3062,22 @@ pub fn build_run_plan(
 
     // 2. The interpreter that runs a built-in model and its python module (the job
     //    loads it after module purge), then the environment pieces on the login node.
-    let (environment, run_interpreter, time_estimate) = match &builtin_choice {
+    let (environment, run_interpreter, time_estimate, job_facts) = match &builtin_choice {
         Some(choice) if environment.kind != EnvironmentKind::Container => {
             let mut found = read_run_interpreter(runner, profile, &environment)?;
             checks.push(interpreter_plan_check(&found));
-            let (estimate, facts) = read_python_facts(
+            let (estimate, facts, checked) = read_python_facts(
                 runner,
                 choice,
                 &mut found,
                 &request.split,
                 &selection.scene_ids,
+                option_paths(&request.values, &request.ckpt_root),
             )?;
-            checks.push(facts);
-            (with_interpreter_module(environment, &found), Some(found), estimate)
+            checks.push(checked);
+            (with_interpreter_module(environment, &found), Some(found), estimate, facts)
         }
-        _ => (environment, None, None),
+        _ => (environment, None, None, None),
     };
     let env_values = run_check(
         runner,
@@ -3382,6 +3439,7 @@ pub fn build_run_plan(
         model_resources: builtin_choice.as_ref().map(BuiltinChoice::resources).transpose()?,
         run_interpreter,
         time_estimate,
+        job_facts,
         partition_max_time: if builtin { partition_max_time(entry) } else { None },
         logs_dir: if builtin { Some(builtin_logs_dir(remote_home.as_deref())?) } else { None },
         checks,
@@ -3918,7 +3976,7 @@ fn find_credential(value: &serde_json::Value, at: &str) -> Option<String> {
     }
 }
 
-fn new_plan_id() -> String {
+pub(crate) fn new_plan_id() -> String {
     use std::io::Read;
     let mut bytes = [0u8; 6];
     let ok = std::fs::File::open("/dev/urandom")
@@ -4680,26 +4738,30 @@ pub fn save_run_plan(
     };
     validated.model_resources =
         save_pipeline.builtin.as_ref().map(BuiltinChoice::resources).transpose()?;
-    // The run's python is read again too: its coperceive (PYTHONPATH) and the --time
-    // estimate are never taken from the client's plan.
+    // The run's python is read again too: its coperceive (PYTHONPATH, its commit) and the
+    // --time estimate are never taken from the client's plan.
     let mut run_interpreter = save_pipeline.run_interpreter.clone();
     let mut time_estimate = None;
+    let mut job_facts = None;
     if let Some(found) = run_interpreter.as_mut() {
         checks.push(interpreter_plan_check(found));
         if let Some(choice) = &save_pipeline.builtin {
-            let (estimate, facts) = read_python_facts(
+            let (estimate, facts, checked) = read_python_facts(
                 runner,
                 choice,
                 found,
                 &validated.split.path,
                 &validated.scene_ids,
+                option_paths(&typed, &validated.ckpt_root.path),
             )?;
-            checks.push(facts);
+            checks.push(checked);
             time_estimate = estimate;
+            job_facts = facts;
         }
     }
     validated.run_interpreter = run_interpreter;
     validated.time_estimate = time_estimate;
+    validated.job_facts = job_facts;
     validated.partition_max_time = if save_pipeline.builtin.is_some() {
         partition_max_time(entry)
     } else {
@@ -8314,6 +8376,28 @@ mod tests {
         let odd = "1,x".to_string();
         let error = refuse_missing_scenes("/s", &ids, Some(&odd)).expect_err("odd");
         assert!(error.contains("not a list of positions"), "{error}");
+
+        // What each path on stdin is, in the order asked, whatever its name holds.
+        use std::io::Write;
+        let folder = root.join("it's \"$x\", caf\u{e9}");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("boxes.json"), "{}").unwrap();
+        let asked = [folder.clone(), folder.join("boxes.json"), folder.join("gone"), "~/".into()];
+        // spawn-guard: allowed (test-only: the system `python3` runs the cluster probe's code, not the bundled interpreter)
+        let mut child = std::process::Command::new("python3")
+            .args(["-B", "-c", PYTHON_FACTS_CODE, scenes.to_str().unwrap(), "c"])
+            .env("PYTHONPATH", root.join("site"))
+            .env("HOME", &root)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("python3 on PATH");
+        let text = serde_json::json!(asked).to_string();
+        child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+        let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        let kinds = parse_key_values(&out).get("KINDS").cloned();
+        assert_eq!(kinds.as_deref(), Some("dir,file,missing,dir"), "{out}");
+        assert_eq!(none.get("KINDS").map(String::as_str), Some(""), "none asked, none answered");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -8502,6 +8586,53 @@ mod tests {
             error.contains("a custom pipeline takes its inputs"),
             "{error}"
         );
+    }
+
+    /// What the job spec says of the time estimate and of the coperceive the run uses comes
+    /// from the cluster at each save: a client's own values are not kept.
+    #[test]
+    fn a_plan_records_the_samples_the_seconds_and_the_commit_the_cluster_gave() {
+        let mut cluster = GriffinCluster::new();
+        let commit = "0a".repeat(20);
+        for (line, expected) in [
+            (format!("COMMIT={commit}\n"), Some(commit.as_str())),
+            ("COMMIT=\n".to_string(), None),
+            (format!("COMMIT={}\n", "zz".repeat(20)), None),
+            (String::new(), None),
+        ] {
+            cluster.python_facts = format!("ROOT=/data/code/coperceive\nSAMPLES=1490\n{line}");
+            let mut built = build_run_plan(&cluster, &entry(), &griffin_request()).expect("build");
+            let read = built.job_facts.clone().expect("facts");
+            assert_eq!(read.coperceive_commit.as_deref(), expected);
+            assert_eq!(read.samples, Some(1490));
+            assert_eq!(read.models.last().map(|part| part.model.as_str()), Some("vehicle-side"));
+            built.job_facts.as_mut().unwrap().samples = Some(1);
+            built.job_facts.as_mut().unwrap().coperceive_commit = Some("ff".repeat(20));
+            let saved = save_run_plan(&cluster, &entry(), &built, &griffin_request()).expect("save");
+            assert_eq!(saved.job_facts, Some(read));
+        }
+        // What each option path is there: the checkpoints folder and the paths among the model's
+        // own options; an answer that does not fit the question is none.
+        let mut request = griffin_request();
+        let extras = ["min_score=0.1", "nusc_root=~/nu", "det_json=/data/b.json"];
+        request.values.insert("extras".to_string(), serde_json::json!(extras));
+        for (kinds, expected) in [
+            ("dir,missing,file", vec![("/data/scenes/ckpts", "dir"), ("~/nu", "missing"), ("/data/b.json", "file")]),
+            ("dir", vec![]),
+        ] {
+            cluster.python_facts = format!("ROOT=/data/code/coperceive\nSAMPLES=1\nKINDS={kinds}\n");
+            let built = build_run_plan(&cluster, &entry(), &request).expect("build");
+            let saved = save_run_plan(&cluster, &entry(), &built, &request).expect("save");
+            for plan in [&built, &saved] {
+                let found = &plan.job_facts.as_ref().unwrap().option_paths;
+                let found: Vec<_> = found.iter().map(|(path, kind)| (path.as_str(), kind.as_str())).collect();
+                assert_eq!(found, expected, "{kinds}");
+            }
+        }
+        // A plan an earlier version saved has none, and reads as before.
+        let mut old = serde_json::to_value(RunPlan::default()).unwrap();
+        assert!(old.as_object_mut().unwrap().remove("job_facts").is_none());
+        assert_eq!(serde_json::from_value::<RunPlan>(old).unwrap().job_facts, None);
     }
 
     #[test]

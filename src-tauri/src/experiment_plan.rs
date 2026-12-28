@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::hpc::ServerProfile;
+use crate::job_spec::sha256_hex;
 use crate::job_submit::{load_saved_plan, render_run_script, SubmissionPreview, SubmitOptions};
 use crate::run_plan::{
     build_run_plan, list_builtin_pipelines, read_eval_presets, save_run_plan, EvalPresetChoice,
@@ -771,7 +772,9 @@ fn unchecked_notes(block: &Block, config_checked: bool, checker: &str) -> Vec<St
 // scenes, options, fault text, protocol and preset) and the submit options that ask the
 // scheduler for what the job asked for, then builds, saves and renders the plan under a new
 // plan id as for any plan. The app's script differs from the CLI's only on the lines ADR 0021
-// lists; the plan parity cases hold that for every rerun case (the app column).
+// lists; the plan parity cases hold that for every rerun case (the app column). A job the app
+// wrote itself (renderer `app`, crate::job_spec) takes the same way and the same checks, and
+// gives the recorded script again but for the plan id ([`script_note`]).
 
 /// The largest capsule file the app reads, as `coperceive repro rerun` (`CAPSULE_LIMIT`).
 pub const CAPSULE_FILE_LIMIT: u64 = 64 << 20;
@@ -813,7 +816,7 @@ pub const RERUN_BUILDER_OFF: &str = "This capsule's job selects scenes, applies 
      paths instead.";
 
 const NO_JOB: &str = "The capsule records no job, so there is no job script to write again. \
-     The common cause is a run submitted from the desktop app, which records none: plan such a \
+     The common cause is a run an earlier version of the desktop app submitted: plan such a \
      run again in New evaluation, or finish one that stopped part-way with Re-run with same plan \
      in Run history.";
 
@@ -868,6 +871,8 @@ pub struct CapsuleRerun {
     pub options: SubmitOptions,
     pub preview: SubmissionPreview,
     pub notes: Vec<String>,
+    /// For a job the app wrote: whether this script is the recorded one but for the plan id.
+    pub script_note: Option<String>,
 }
 
 /// The keys of a capsule's `job` block that a rerun reads (docs/spec/repro-card.md).
@@ -885,6 +890,7 @@ struct Job {
     perturbation: Option<String>,
     slurm: JobSlurm,
     bindings: Vec<JobBinding>,
+    script_sha256: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -960,11 +966,11 @@ fn capsule_job(card: &Value) -> Result<(Job, Block, String), String> {
              coperceive repro check."
         )
     })?;
-    if job.kind != "model-run" || job.renderer.name != "cli" {
+    if job.kind != "model-run" || !matches!(job.renderer.name.as_str(), "cli" | "app") {
         return Err(format!(
             "The capsule's job is a {} job written by the {} renderer; the app runs again only \
-             a job that coperceive model run --slurm or experiment plan wrote. Run it again on \
-             the cluster with coperceive repro rerun.",
+             a job that coperceive model run --slurm, experiment plan or the app itself wrote. \
+             Run it again on the cluster with coperceive repro rerun.",
             job.kind, job.renderer.name
         ));
     }
@@ -990,6 +996,56 @@ fn capsule_job(card: &Value) -> Result<(Job, Block, String), String> {
     }
     let id = card.get("id").and_then(Value::as_str).unwrap_or("");
     Ok((job, block, id.to_string()))
+}
+
+/// `text` for the capsule `card`: `coperceive repro rerun` does not take a job the app wrote
+/// (ADR 0021: the two scripts differ on listed lines), so a message about such a job says what
+/// to do in the app instead of naming that command.
+fn app_words(card: &Value, text: String) -> String {
+    if card["job"]["renderer"]["name"] != "app" {
+        return text;
+    }
+    [
+        (
+            " Run it again on the cluster with coperceive repro rerun and the same paths instead.",
+            " Turn it on in Settings (General, Experiment builder), then open the capsule again.",
+        ),
+        (", or run it again on the cluster with coperceive repro rerun.", "."),
+        (
+            "; run it again on the cluster with coperceive repro rerun, which asks for the \
+             recorded one.",
+            ". Set the recorded one there, or plan a new run in New evaluation.",
+        ),
+        (
+            " Run it again on the cluster with coperceive repro rerun.",
+            " The app never writes such a job: export the capsule again instead of editing it.",
+        ),
+        ("; coperceive repro rerun on the cluster checks or notes it", ""),
+        ("; coperceive repro rerun on the cluster compares them", ""),
+    ]
+    .iter()
+    .fold(text, |text, (cli, app)| text.replace(cli, app))
+}
+
+/// Whether `script`, under the plan id `plan_id`, is the script `job` records but for that id.
+/// None for a job the command line wrote: the app's script of it is always another one.
+fn script_note(job: &Job, script: &str, plan_id: &str) -> Option<String> {
+    if job.renderer.name != "app" {
+        return None;
+    }
+    let digest = sha256_hex(script.replace(plan_id, &job.run_id).as_bytes());
+    Some(match job.script_sha256.as_deref() {
+        Some(recorded) if recorded == digest => {
+            "The script is the recorded one but for the plan id (script_sha256 agrees).".to_string()
+        }
+        Some(_) => "The script is not the recorded one, also apart from the plan id (script_sha256 \
+                    differs). The reason is another path, another setting of the server profile, or \
+                    another version of the app. Read the script before you submit it."
+            .to_string(),
+        None => "The capsule records no script_sha256, so the script cannot be compared with the \
+                 recorded one."
+            .to_string(),
+    })
 }
 
 /// A flag of `coperceive model run` that a job the app writes never passes.
@@ -1038,6 +1094,10 @@ fn binding_source(name: &str) -> Result<Option<&'static str>, String> {
 /// Each name of a capsule's job and where a rerun in the app takes its path from, without
 /// asking the cluster anything; refused when the app cannot write that job again.
 pub fn rerun_capsule(card: &Value) -> Result<RerunCapsule, String> {
+    read_rerun_capsule(card).map_err(|error| app_words(card, error))
+}
+
+fn read_rerun_capsule(card: &Value) -> Result<RerunCapsule, String> {
     let (job, block, capsule_id) = capsule_job(card)?;
     let bindings = job
         .bindings
@@ -1287,7 +1347,7 @@ fn rerun_preset(
 
 /// Whether `text` is laid out as coperceive writes a `--perturb` text: version 2 JSON or
 /// the version 1 pairs (as [`fault_matches`] reads them). The text is passed on unchanged.
-fn canonical_fault_text(text: &str) -> bool {
+pub(crate) fn canonical_fault_text(text: &str) -> bool {
     if text.starts_with('{') {
         canonical_json_layout(text) && serde_json::from_str::<Value>(text).is_ok()
     } else {
@@ -1447,6 +1507,17 @@ pub fn plan_capsule_rerun(
     bindings: &BTreeMap<String, String>,
     builder_on: bool,
 ) -> Result<CapsuleRerun, String> {
+    plan_job_again(runner, entry, card, bindings, builder_on)
+        .map_err(|error| app_words(card, error))
+}
+
+fn plan_job_again(
+    runner: &dyn RemoteRunner,
+    entry: &ServerEntry,
+    card: &Value,
+    bindings: &BTreeMap<String, String>,
+    builder_on: bool,
+) -> Result<CapsuleRerun, String> {
     let (job, block, capsule_id) = capsule_job(card)?;
     let profile = &entry.profile;
     let pipeline = list_builtin_pipelines(runner, profile)
@@ -1495,11 +1566,12 @@ pub fn plan_capsule_rerun(
     refused(&loaded, &preview.script)?;
     Ok(CapsuleRerun {
         capsule_id,
+        script_note: script_note(&job, &preview.script, &loaded.id),
         rerun_of: job.run_id,
         plan_id: loaded.id,
         options: rerun.options,
         preview,
-        notes: rerun.notes,
+        notes: rerun.notes.into_iter().map(|note| app_words(card, note)).collect(),
     })
 }
 
@@ -2335,8 +2407,8 @@ mod tests {
             ("names media-2, which a job", |c| {
                 c["job"]["bindings"][1]["name"] = json!("media-2")
             }),
-            ("written by the app renderer", |c| {
-                c["job"]["renderer"]["name"] = json!("app")
+            ("written by the other renderer", |c| {
+                c["job"]["renderer"]["name"] = json!("other")
             }),
             ("records no job", |c| c["job"] = Value::Null),
             ("not a capsule", |c| c["schema_version"] = json!(1)),
@@ -2354,6 +2426,67 @@ mod tests {
         }
         let error = rerun_refusal(|c| c["job"]["flags"]["eval_protocol"] = json!("other"));
         assert!(error.contains("protocol \"other\""), "{error}");
+    }
+
+    /// A job the app wrote takes the way of the CLI's: the same request, options and
+    /// refusals. No message about it names `coperceive repro rerun`, which does not take it.
+    #[test]
+    fn a_job_the_app_wrote_is_planned_as_the_clis_and_never_sent_to_the_clis_rerun() {
+        let mut card = rerun_card();
+        let of_cli = rerun_of(&card, rerun_paths()).unwrap();
+        card["job"]["renderer"]["name"] = json!("app");
+        let of_app = rerun_of(&card, rerun_paths()).unwrap();
+        assert_eq!(of_app.request, of_cli.request);
+        assert_eq!(of_app.options, of_cli.options);
+        assert_eq!(rerun_capsule(&card).unwrap(), rerun_capsule(&rerun_card()).unwrap());
+
+        let (mut profile, _) = rerun_profile_and_plan();
+        profile.scratch_template = "/work/alice".to_string();
+        let plan = RunPlan::default();
+        let mut texts = vec![app_words(&card, RERUN_BUILDER_OFF.to_string())];
+        texts.extend(of_app.notes.iter().map(|note| app_words(&card, note.clone())));
+        // Nothing of an empty script is what the job asked for: every problem is listed.
+        let problems = rerun_plan_problems(&card, &profile, &plan, "#!/bin/bash\n");
+        assert_eq!(problems.len(), 9, "{problems:?}");
+        texts.extend(problems.into_iter().map(|problem| app_words(&card, problem)));
+        let changes: [fn(&mut Value); 4] = [
+            |c| c["job"]["flags"]["force"] = json!(true),
+            |c| c["job"]["bindings"][1]["name"] = json!("media-2"),
+            |c| c["job"]["scene_ids"] = json!(["a,b"]),
+            |c| c["job"]["kind"] = json!("other"),
+        ];
+        for change in changes {
+            let mut card = card.clone();
+            change(&mut card);
+            let error = match rerun_capsule(&card) {
+                Err(error) => error,
+                Ok(_) => app_words(&card, rerun_of(&card, rerun_paths()).unwrap_err()),
+            };
+            texts.push(error);
+        }
+        for text in &texts {
+            assert!(!text.contains("repro rerun"), "{text}");
+        }
+        // The CLI's job keeps its words.
+        let cli = app_words(&rerun_card(), RERUN_BUILDER_OFF.to_string());
+        assert_eq!(cli, RERUN_BUILDER_OFF);
+    }
+
+    #[test]
+    fn the_rerun_of_an_app_job_says_whether_the_script_is_the_recorded_one() {
+        let recorded = "#SBATCH --job-name=coperceive-run-run-a\n--run-id run-a\n";
+        let again = recorded.replace("run-a", "plan-2");
+        let mut card = rerun_card();
+        let note = |card: &Value, script: &str| script_note(&capsule_job(card).unwrap().0, script, "plan-2");
+        card["job"]["script_sha256"] = json!(sha256_hex(recorded.as_bytes()));
+        assert_eq!(note(&card, &again), None, "the CLI's script is always another one");
+        card["job"]["renderer"]["name"] = json!("app");
+        assert!(note(&card, &again).unwrap().starts_with("The script is the recorded one but for"));
+        let other = note(&card, &again.replace("--run-id", "--run_id")).unwrap();
+        assert!(other.starts_with("The script is not the recorded one"), "{other}");
+        assert!(other.contains("another version of the app"), "{other}");
+        card["job"]["script_sha256"] = Value::Null;
+        assert!(note(&card, &again).unwrap().contains("records no script_sha256"));
     }
 
     #[test]
