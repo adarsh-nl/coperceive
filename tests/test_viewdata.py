@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import struct
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -159,6 +160,45 @@ def test_each_frustum_is_posed_at_its_sample_and_says_whether_it_has_an_image() 
         pose = cast(dict[str, object], row["pose"])
         assert [pose["tx"], pose["ty"], pose["tz"]] == pytest.approx([index + 0.5, 0.0, 1.6])
         assert row["has_image"] is has_image, index
+
+
+def test_a_camera_without_calibration_is_listed_apart_from_the_frustums() -> None:
+    """Its images can be shown, and nothing can be projected onto them. A camera that has no
+    image at all is not listed, and neither is one whose agent has no pose."""
+    bare = Sensor("bare", "vehicle", Modality.CAMERA, SE3.identity(), 64, 48)
+    here, there = (StampedPose(at, SE3.identity()) for at in (0, 100_000))
+    scene = Scene(
+        schema_version=SCHEMA_VERSION,
+        scene_id="bare",
+        world_frame="ENU",
+        clock=Clock("us", "t"),
+        agents=(
+            Agent("vehicle", AgentType.VEHICLE, (here, there)),
+            Agent("late", AgentType.VEHICLE, (there,)),
+        ),
+        sensors=(
+            bare,
+            replace(bare, sensor_id="calibrated", fx=40.0, fy=40.0, cx=32.0, cy=24.0),
+            replace(bare, sensor_id="never"),
+            replace(bare, agent_id="late"),
+        ),
+        annotations=(),
+        objects=(),
+        images=tuple(
+            ImageRef(agent, sensor, 0, f"{agent}-{sensor}.png")
+            for agent, sensor in (("vehicle", "bare"), ("vehicle", "calibrated"), ("late", "bare"))
+        ),
+    )
+    row = {"agent_id": "vehicle", "sensor_id": "bare", "image_width_px": 64, "image_height_px": 48}
+    first, second = frame_document(scene, 0), frame_document(scene, 100_000)
+    assert first["uncalibrated_cameras"] == [{**row, "has_image": True}]
+    assert second["uncalibrated_cameras"] == [
+        {**row, "has_image": False},
+        {**row, "agent_id": "late", "has_image": False},
+    ]
+    for document in (first, second):
+        frustums = cast(list[dict[str, object]], document["frustums"])
+        assert [item["sensor_id"] for item in frustums] == ["calibrated"]
 
 
 def test_camera_without_a_pinhole_has_no_frustum() -> None:

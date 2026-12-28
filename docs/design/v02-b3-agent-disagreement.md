@@ -93,7 +93,7 @@ Per scene: one world placement per box (a pose lookup that is linear in the agen
 ## Part 2 and later readers
 
 - **Scene route and viewer overlay (part 2, built).** See the next section.
-- **Annotation review queue (item B4).** It orders samples by `samples[].score`, and scenes by the scene `score`, from `SceneDisagreement` or from a report. A `presence` record with `listed_adjacent` `both` is a candidate for copying A's box to B; `geometry` and `class` records name both rows to compare.
+- **Annotation review queue (item B4, `coperceive/patches/queue.py`).** It orders samples by `samples[].score`, and scenes by the scene `score`, from `SceneDisagreement`. It does not read a report, which cannot be tied to one state of a scene. A `presence` record with `listed_adjacent` `both` is a candidate for copying A's box to B; `geometry` and `class` records name both rows to compare.
 
 ## Part 2: route and overlay
 

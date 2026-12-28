@@ -7,8 +7,8 @@ nothing is installed. Each configured topic is subscribed to in its serialised f
 every message is converted by :func:`coperceive.ros2.convert.convert_message`, the one
 conversion ``coperceive ros2 convert`` uses. What is converted waits in a bounded buffer
 (:class:`LiveBuffer`) that the app's server hands out on its ``/api/live`` routes
-(``coperceive/app/live_routes.py``). Rules and limits: ``docs/guides/ros2-recordings.md``
-and ``docs/design/v02-b10-ros2-bridge.md``.
+(``coperceive/app/live_routes.py``). Rules and limits: ``docs/guides/ros2-live.md`` and
+``docs/design/v02-b10-ros2-bridge.md``.
 """
 
 from __future__ import annotations

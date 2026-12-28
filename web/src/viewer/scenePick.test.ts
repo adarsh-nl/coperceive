@@ -8,6 +8,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as THREE from "three";
 import type { PickRecord } from "./inspect.ts";
+import { STATUS_CHIPS, buildPredictionObjects } from "./predictionLayer.ts";
+import type { PredictionRow } from "./predictionTypes.ts";
 import { pickScene, viewProjection, type PickLayers } from "./scenePick.ts";
 
 const RECT = { left: 100, top: 50, width: 1600, height: 800 };
@@ -65,6 +67,25 @@ test("a click on a box gives its pick record, on a prediction row its evaluation
   assert.equal(prediction?.kind === "prediction" ? prediction.evalPick : null, evalPick);
   assert.equal(pickAt(layers, -15, 8), null);
   assert.equal(pickAt({ ...layers, boxes: [proxy([0, 0, 0], {})] }, 0, 0), null); // a mesh without a record selects nothing
+});
+
+test("a prediction row is picked from the group the layer puts in the scene, evaluated or not", () => {
+  const place = (x: number, status: string, row: number) => ({
+    ...{ kind: "prediction", agent_id: "v1", source: "fused", category: "car", status, row, score: 0.8, pair_id: null },
+    ...{ center: [x, 0, 0], size_lwh: [4, 2, 1.5], pose: { qw: 1, qx: 0, qy: 0, qz: 0 }, lines: [x, 0, 0, x + 1, 0, 0] },
+  });
+  const rows = [place(0, "tp", 4), place(10, "unscored", 5)] as unknown as PredictionRow[];
+  const { picks } = buildPredictionObjects(rows, {
+    ...{ showStatuses: new Set(STATUS_CHIPS), showSources: new Set(["fused"]), cooperative: new Set<never>() },
+    ...{ minScore: 0, runTag: "A" as const, runId: "run-a" },
+  });
+  picks.updateMatrixWorld();
+  const boxes = [proxy([10, 0, 3], { pick: record }), picks];
+  const hit = pickAt({ boxes: [picks], frustums: [], points: null }, 10, 0);
+  assert.equal(hit?.kind === "prediction" ? hit.evalPick.row : null, rows[1]);
+  const scored = pickAt({ boxes, frustums: [], points: null }, 0, 0);
+  assert.equal(scored?.kind === "prediction" ? scored.evalPick.row : null, rows[0]);
+  assert.equal(pickAt({ boxes, frustums: [], points: null }, 10, 0)?.kind, "box"); // the nearer one
 });
 
 test("a frustum plane in front of a box wins when frustums are offered, and is ignored when they are not", () => {

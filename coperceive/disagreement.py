@@ -562,7 +562,7 @@ def _timing(view: _View, owner: str, other: str, time_us: int) -> Disagreement |
     )
 
 
-def _without_paths(text: str, *paths: Path) -> str:
+def without_paths(text: str, *paths: Path) -> str:
     """``text`` with the absolute forms of ``paths`` replaced by ``.``, longest first.
 
     Only a whole path is replaced, never the start of a longer name, and never a
@@ -583,7 +583,7 @@ def scene_json(
 ) -> dict[str, object]:
     """One scene of the report. Counts, pairs and samples are always complete;
     ``records`` lists at most ``max_records`` (0 lists all), scored records first."""
-    keep = _kept(result.records, max_records)
+    keep = kept_records(result.records, max_records)
     return {
         "scene_id": result.scene_id,
         "directory": directory,
@@ -605,7 +605,7 @@ def scene_json(
     }
 
 
-def _kept(records: Sequence[Disagreement], max_records: int) -> list[int]:
+def kept_records(records: Sequence[Disagreement], max_records: int) -> list[int]:
     """Indexes of the records to list, in order: all, or ``max_records`` of them with the
     scored ones first (0 lists all)."""
     keep = list(range(len(records)))
@@ -666,7 +666,7 @@ class SceneView:
         start = bisect.bisect_left(result.records, time_us, key=lambda record: record.time_us)
         end = bisect.bisect_right(result.records, time_us, key=lambda record: record.time_us)
         here = result.records[start:end]
-        keep = _kept(here, max_records)
+        keep = kept_records(here, max_records)
         sample = next((item for item in result.samples if item.time_us == time_us), None)
         return {
             "scene_id": result.scene_id,
@@ -746,7 +746,7 @@ def disagreement_report(
             scene = read_scene(path, points=False)
         except (OSError, ValueError, KeyError, CoperceiveError) as exc:
             # KeyError: the reader's own error for a manifest without schema_version.
-            text = _without_paths(f"{type(exc).__name__}: {exc}", path, folder, root)
+            text = without_paths(f"{type(exc).__name__}: {exc}", path, folder, root)
             unreadable.append({"directory": path.name, "error": text})
             continue
         result = scene_disagreement(scene, thresholds=limits, adapter=adapter_name(path))
@@ -1055,6 +1055,34 @@ def render_summary(report: Mapping[str, object], *, top: int = 5) -> str:
 # --- command line ------------------------------------------------------------------
 
 
+def add_threshold_options(command: argparse.ArgumentParser) -> None:
+    """One option per threshold of the analysis, with its default."""
+    defaults = DisagreementThresholds()
+    options = (
+        ("center_m", "M", "Report a pair whose centres are more than M metres apart (3D)."),
+        ("yaw_deg", "DEG", "Report a pair whose headings differ by more than DEG degrees."),
+        ("size_m", "M", "Report a pair with a length, width or height difference above M metres."),
+        ("timing_ms", "MS", "Report a label time more than MS ms from the other agent's nearest."),
+        ("match_center_m", "M", "Pair boxes without a common id within max(M, FRACTION x length)."),
+        ("match_size_fraction", "FRACTION", "The FRACTION of the longer box length in that gate."),
+    )
+    for name, metavar, text in options:
+        default = cast(float, getattr(defaults, name))
+        command.add_argument(
+            f"--{name.replace('_', '-')}",
+            type=float,
+            default=default,
+            metavar=metavar,
+            help=f"{text} Default {default:g}.",
+        )
+
+
+def thresholds_of(args: argparse.Namespace) -> DisagreementThresholds:
+    """The thresholds given with :func:`add_threshold_options`."""
+    names = [item.name for item in fields(DisagreementThresholds)]
+    return DisagreementThresholds(**{name: getattr(args, name) for name in names})
+
+
 def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:  # type: ignore[type-arg]
     command = sub.add_parser(
         "disagreement",
@@ -1074,24 +1102,7 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help="Write the report (schema docs/spec/disagreement.schema.json) to this path, "
         "or print it when the path is omitted. Without --json a text summary is printed.",
     )
-    defaults = DisagreementThresholds()
-    options = (
-        ("center_m", "M", "Report a pair whose centres are more than M metres apart (3D)."),
-        ("yaw_deg", "DEG", "Report a pair whose headings differ by more than DEG degrees."),
-        ("size_m", "M", "Report a pair with a length, width or height difference above M metres."),
-        ("timing_ms", "MS", "Report a label time more than MS ms from the other agent's nearest."),
-        ("match_center_m", "M", "Pair boxes without a common id within max(M, FRACTION x length)."),
-        ("match_size_fraction", "FRACTION", "The FRACTION of the longer box length in that gate."),
-    )
-    for name, metavar, text in options:
-        default = cast(float, getattr(defaults, name))
-        command.add_argument(
-            f"--{name.replace('_', '-')}",
-            type=float,
-            default=default,
-            metavar=metavar,
-            help=f"{text} Default {default:g}.",
-        )
+    add_threshold_options(command)
     command.add_argument(
         "--max-records",
         type=int,
@@ -1105,9 +1116,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
 
 def disagreement_command(args: argparse.Namespace) -> None:
     try:
-        values = {item.name: getattr(args, item.name) for item in fields(DisagreementThresholds)}
         report = disagreement_report(
-            Path(args.root), DisagreementThresholds(**values), max_records=args.max_records
+            Path(args.root), thresholds_of(args), max_records=args.max_records
         )
     except DisagreementError as error:
         print(str(error), file=sys.stderr)

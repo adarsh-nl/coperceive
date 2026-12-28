@@ -2,7 +2,7 @@
 
 An annotation patch is a JSON file of edits to the 3D boxes of one prepared scene: move, turn, resize or re-class a box, add one, delete one, or mark a keyframe. The scene and the raw dataset are never changed. Coperceive reads the scene, applies the patch in memory and works with the result.
 
-This page covers the file, the `coperceive patches new`, `check`, `apply` and `export` commands, editing boxes in the viewer, the routes of the app's server and the Python functions. Evaluation does not read patches: scores are computed against the scene's own boxes. To evaluate against corrected boxes, write a corrected copy of the scene (below) and evaluate that copy instead.
+This page covers the file, the `coperceive patches new`, `check`, `apply`, `export` and `queue` commands, editing boxes in the viewer, the routes of the app's server and the Python functions. Evaluation does not read patches: scores are computed against the scene's own boxes. To evaluate against corrected boxes, write a corrected copy of the scene (below) and evaluate that copy instead.
 
 ## Where a patch lives
 
@@ -148,7 +148,11 @@ A key that fits no box, or more than one, stops the patch at that edit: `edit e1
 
 No path, host name or account name belongs in a patch: it is kept beside a dataset and shared with it. A string is refused, in a note too, when it holds an absolute path (also inside quotes, backticks or brackets), a link, `name@host`, a host name that ends in a common domain such as `.org` or `.edu`, or an IPv4 network address. Text such as `left/right`, `N/A`, `km/h` or `1/2` is fine; a slash right after a symbol is taken for a path, so write `deg/s`, not `°/s`. The rule is a net, not a guarantee: it cannot recognise a bare machine or account name, a host under another domain, an IPv6 address, a relative path, or a path written right after a letter or digit, so read a patch before you share it.
 
+A `review` marks an entry of the [review queue](#the-review-queue) as reviewed: `{"id": "m2", "entry": "review", "reviewed": true, "kind": "presence", "time_us": 0, "agent_a": "a", "agent_b": "b", "boxes": [{"row": "<64 hex digits>"}], "thresholds": {...}, "boxes_sha256": "<64 hex digits>", "record_sha256": "<64 hex digits>"}` and an optional `note`. `boxes` holds one key for `presence`, two for `geometry` and `class` and none for `timing`, each a `row` or an `added_by`. With `reviewed: false` it takes the mark back. It changes no box. The app writes these entries; the digests make them impractical to write by hand. A Coperceive from before reviews refuses a patch that holds one.
+
 ## Undo, redo and history
+
+A review is undone and redone like an edit.
 
 The log only grows. `{"id": "...", "entry": "undo"}` takes the most recent edit in effect out of effect; `{"entry": "redo"}` puts the most recently undone edit back. A new edit after an undo ends the chance to redo, and the undone edit stays in the file as history. An undo or a redo with nothing to act on makes the file invalid. Only the edits in effect are applied, in log order.
 
@@ -174,6 +178,8 @@ The server that `coperceive serve` starts reads and writes the patches of the sc
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/entries` | One edit: the fields of its operation (table above, without `id` and `entry`) and `expected_entries`. Answers the history, with the new entry last. |
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/undo` | `{"expected_entries": 3}`, with an optional `note`: appends an `undo`. |
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/redo` | The same for a `redo`. |
+| GET | `/api/scenes/{scene_id}/patches/{patch_id}/queue` | The [review queue](#the-review-queue) of the scene with the patch applied, as `coperceive patches queue --json` gives it per scene; nothing is written. Optional: `kind=`, `unreviewed=true` and `max_entries=` (200; at most 1000). |
+| POST | `/api/scenes/{scene_id}/patches/{patch_id}/reviews` | `{expected_entries, reviewed, kind, time_us, agent_a, agent_b, boxes, boxes_sha256, record_sha256}` as the queue listed the entry, and an optional `note`: marks it, or with `reviewed: false` takes the mark back. 409 when the queue holds it no more, or with other values; 400 when `boxes` cannot name an entry of that kind. |
 | GET | `/api/scenes/{scene_id}/patches/{patch_id}/copies?agent_id=&time_us=` | What copying one box to every other agent at its sample would add ([Copy and fill](#copy-and-fill)); nothing is written. Name the box with one of `track_id=`, `row=` or `added_by=`. `keep_track_id=true` or `false` overrides whether the copies keep the track id. |
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/copies` | `{expected_entries, agent_id, time_us, box, agents, keep_track_id}` and an optional `note`: adds the copies to the `agents` named, as one step. |
 | GET | `/api/scenes/{scene_id}/patches/{patch_id}/fills?agent_id=&track_id=&start_us=&end_us=` | What filling a track between two neighbouring keyframes would add; nothing is written. |
@@ -189,7 +195,7 @@ An edit to append, for example:
  "box": {"track_id": "car-1"}, "frame": "world", "center": [-33.0, -1.5, 0.75]}
 ```
 
-`expected_entries` is the number of log entries the patch had when you last read it. When the file has another number, someone changed it meanwhile: nothing is written, and the answer is 409; read the history again and repeat the change. The server gives each new entry its id: `e<n>` for an edit, `u<n>` for an undo and `r<n>` for a redo, where `n` is the entry's place in the log counted from 1 (the next free number if a hand-written entry took that id). An `add` names its box `{"added_by": "e<n>"}` in later edits.
+`expected_entries` is the number of log entries the patch had when you last read it. When the file has another number, someone changed it meanwhile: nothing is written, and the answer is 409; read the history again and repeat the change. The server gives each new entry its id: `e<n>` for an edit, `m<n>` for a review, `u<n>` for an undo and `r<n>` for a redo, where `n` is the entry's place in the log counted from 1 (the next free number if a hand-written entry took that id). An `add` names its box `{"added_by": "e<n>"}` in later edits.
 
 The two `GET` routes for a copy and a fill answer `{scene_id, patch_id, entries, action, category, track_id, note, places}`: `entries` is the log length the answer holds for (send it as `expected_entries`), `track_id` the one the new boxes get, `note` what to know about the dataset's track ids or about two keyframes of different classes, or `null`, and `places` every agent and sample considered, with `reason` `null` where a box would be added and the reason where none can be. The `POST` makes the same plan again and writes all of its boxes in one write, or nothing.
 
@@ -208,17 +214,44 @@ One writer at a time changes a patch file: it first creates `<patch id>.json.wri
 **Edit boxes** is a preview, off by default: turn on **Edit boxes (preview)** in the main window's Settings → Viewer. The viewer's right panel then has an **Edit boxes** card for the scene on screen. Exporting the labels in the dataset's own format is not in the viewer yet: use `coperceive patches export`.
 
 1. **Open a patch.** The card lists the scene's patches with their number of entries. A patch that no longer matches the scene's boxes, or that cannot be read, is listed with the reason and cannot be opened. To start one, type a patch id and choose **Start a patch** (the same as `coperceive patches new`). While a patch is open, everything the viewer draws from the scene's frames shows the scene with that patch applied: the 3D view, the scene card's counts, the Selected card, the map of agents and boxes around the selection, and the timeline's box count at each sample (read again for every sample after each change). What the server computes from the scene, such as scores, agent disagreement and payload sizes, still uses the boxes as stored. **Close patch** goes back to the scene as stored.
-2. **Choose a box**: click it in the 3D view or choose it in **Box at this sample**, which names each box by its class, track id, agent, place and key, so that two boxes with the same track id read apart. Its fields show its centre in metres in the world frame, its size in metres and its yaw in degrees, counter-clockwise about the world z axis, as the view draws it, and its class.
+2. **Choose a box**: click it in the 3D view or choose it in **Box at this sample**, which names each box by its class, track id, agent, place and key, so that two boxes with the same track id read apart. A click takes the drawn box nearest to you: where a prediction of the run chosen in the Predictions card stands in front, choose the box in the list, or hide the prediction's source in that card. The fields show the box's centre in metres in the world frame, its size in metres and its yaw in degrees, counter-clockwise about the world z axis, as the view draws it, and its class.
 3. **Change it**: edit the fields and choose **Apply changes**, or press Enter in a field. Each changed group (centre, size, yaw, class) becomes one edit in the patch, and one step of undo. A new yaw keeps the box's roll and pitch. **Delete box** deletes it.
 4. **Add a box**: **Add a box…** opens a form at the sample on screen, filled with a copy of the selected box without its track id (move it), or, with no box selected, the place and heading of the scene's first agent; choose the agent the box belongs to, give the class and the size, and an optional track id. A new box is level and stored in the world frame.
 5. **Copy and fill** copies the selected box to the other agents and fills a track between two keyframes; see [Copy and fill](#copy-and-fill).
 6. **Suggestions from a run** lists the boxes a run predicted at the sample and adds the ones you accept; see [Suggestions from a run](#suggestions-from-a-run).
-7. **Undo** and **Redo** say which edit, or which edits of one step, they would act on, and append an undo or a redo to the patch (the file keeps everything; see [Undo, redo and history](#undo-redo-and-history)). The platform's undo keys are not used for this; they stay with the text fields.
-8. **History** lists every entry of the patch in order, the edits of one step in one line: what each edit did, with its numbers, agent and time, whether it is applied or undone (in words), each undo and redo with the edit it acted on, and the note. **Note for the next change** adds a note to the next change you make.
+7. **Review queue** lists where the agents' boxes disagree and leads to each place; see [The review queue](#the-review-queue).
+8. **Undo** and **Redo** say which edit, or which edits of one step, they would act on, and append an undo or a redo to the patch (the file keeps everything; see [Undo, redo and history](#undo-redo-and-history)). The platform's undo keys are not used for this; they stay with the text fields.
+9. **History** lists every entry of the patch in order, the edits of one step in one line: what each edit did, with its numbers, agent and time, whether it is applied or undone (in words), each undo and redo with the edit it acted on, and the note. **Note for the next change** adds a note to the next change you make.
 
 The viewer writes nothing itself: every change is a request to the app's server, which appends one entry, or one step of entries, to the patch file with the checks above. Numbers are sent as world-frame values; for a box stored in an agent's body frame the server converts them with that agent's pose at that sample. Fields refuse what the patch format refuses (a size of 0 or less, a number that is not finite, an empty class, a class or track id over 200 characters, a note over 500, counting characters as the format does); a note or a track id of spaces only counts as none. Anything else the server refuses, such as a path in a note, is shown with the server's reason, and nothing is written.
 
 If the patch changed after the card read it (another window, a second Coperceive, or an editor), the change is refused and nothing is written. The card says so, reads the patch again and shows its history as it is now: check it, then make the change again. If that second read fails too, the card says so and that the history shown may be out of date: close the patch and open it again. A box whose stored values are identical to another box's cannot be named by any key, and the card says so instead of offering its fields. Scenes read from a cluster and opened result bundles have no patches; the card gives the reason.
+
+### The review queue
+
+**Show the queue** lists every place where two agents' boxes disagree in this scene with the open patch applied: the records of [`coperceive disagreement`](agent-disagreement.md) under its default limits. The samples with the highest score come first, and equal scores in time order. Each entry says the time, the kind, the two agents, the object and its state: **open**, **reviewed** or **stale**. Entries that the edits of this patch removed are listed below the others: **resolved**, or **replaced** when the agents now disagree there in another way. A replaced entry names the entries that took its place, and is not counted as resolved. Example: a box moved away from its partner turns one **Class** entry into two **Only one agent** entries.
+
+A walk through one entry of each sort:
+
+1. Open or start a patch, then **Show the queue**. The line above the list says how far you are: `0 of 5 reviewed, 0 entries resolved by this patch.`
+2. Choose an entry **Only one agent** and **Open entry** (or press Enter in the list). The view goes to its sample, and the box of the agent that has the object is selected.
+3. Look at the points. If the other agent should have the object, choose **Copy to the other agents…**: only the agent that lacks it is ticked. **Add 1 box** writes the copy, and the entry moves to **Gone with this patch**, as resolved.
+4. **Next unreviewed** opens the next entry, here a **Pose or size** entry. **Open the box of …** selects the second agent's box. Suppose the difference is right as it is: write why in **Note for the next change**, and choose **Mark as reviewed**. Only an entry that you opened, or chose in the list, can be marked.
+5. Close the viewer and come back later: open the same patch and show the queue. Both are as you left them.
+
+**Take back the mark** undoes the review of the chosen entry at any time; **Undo** takes back the last change of the patch, a mark included. **Kind of disagreement** and **Unreviewed only** shorten the list; at most 200 entries are listed, those with a score first, and the counts always cover all. In the list J goes to the next unreviewed entry and K to the one before.
+
+A mark holds for what you saw. The entry comes back as **stale**, with the reason, when a box of it changed, when other limits are used, or when something around it changed: the pose of an agent whose box the entry names or a neighbouring label time (the scene was prepared again), or what the other agent lists next to this sample. The last can be your own edit: on a dataset that records the observer, copying the object to the other agent at the next sample changes what this entry says. When the entry of a mark is gone, the line above the list says so. Boxes with exactly the same values cannot be told apart: they are one entry with their number, and a mark is for all of them. An entry cannot be opened when no agent has a pose at its time, because the viewer has no such sample, or when its box was deleted; the card says which.
+
+On a dataset without an observer field an object that only one agent lists scores 0, because nothing says that the other agent should have seen it. Those entries come last: choose the kind **Only one agent** to go through them.
+
+For all scenes of a folder in the order to work through them, or for a script:
+
+```bash
+coperceive patches queue --scenes /data/demo/scenes --patch-id review-1 --unreviewed
+```
+
+It prints the same entries, marks and order, the scene with the highest score first (`--json` for a program), with one scene id for that scene alone. `--center-m` and the other limits are those of `coperceive disagreement`; a mark made under other limits shows as stale. `--patch-id` stops with an error when no scene that could be read has a patch of that id. The viewer shows the queue of the scene on screen only. Entries are marked in the viewer; no command changes a patch's log.
 
 ### Copy and fill
 
@@ -249,7 +282,7 @@ A box a model predicted is not a label. This section shows what a run found at t
 3. **Show suggestions…** lists the boxes with class, score, place, size and yaw. Under **Not offered** are the others, each with the reason: below your minimum, another class, no pose for the agent, already accepted, or an existing box of the agent overlaps it with a BEV IoU at or above the limit. The limit is the evaluation's display threshold (0.5) unless you give another; raise it to be offered such a box. The list says which limit was used.
 4. Tick the boxes that are right and choose **Add**. All of them are one step, which one **Undo** takes back. When two offered boxes overlap each other from the same limit on, whatever their classes, the one with the lower score names the other's row: add only one of them. **Choose all** leaves the lower ones out.
 
-**Look before you keep a box.** The card does not draw the suggestions; it gives their place, size and yaw. For an evaluated run, choose the same run in the Predictions card: the 3D view then draws its boxes as far as that card's source, status and score settings let them through. The boxes of a run that is not evaluated cannot be drawn before you add them: add a box, look at it against the points, and use **Undo** if it is wrong.
+**Look before you keep a box.** The card does not draw the suggestions; it gives their place, size and yaw. Choose the same run in the Predictions card: the 3D view then draws its boxes, as far as that card's settings let them through. For an evaluated run these are source, status and score. The boxes of a run that is not evaluated are drawn too, in one style of their own, and are chosen by source and score.
 
 **Boxes that only another agent sees.** A cooperative output can hold objects that the agent whose output it is does not see, and scoring counts them as right because a connected agent labelled them ([evaluation rules](../eval-spec.md)). In a dataset with labels per agent such a box is a wrong label for this agent. The run does not say which boxes these are, so the card warns for every scene with more than one agent. Where another agent has a label at the same place and sample (by the same BEV IoU limit), the suggestion names it: check whether this agent sees the object too.
 
@@ -292,6 +325,8 @@ print([row_digest(box) for box in scene.annotations if box.track_id is None][:3]
 `patched.keyframes` lists the keyframes in effect; `interpolate_track(scene, first, second)` returns the boxes between two of them. `apply_patch_with_keys(scene, patch)` also returns the key of each box of the result, and `next_targets(patch.history)` the edits an undo and a redo would act on.
 
 `coperceive.patches.plan` holds what the viewer's copy and fill use: `copy_plan(patched, keys, agent_id, time_us, key)` and `fill_plan(patched, keys, agent_id, track_id, start_us, end_us)` give a `Plan` whose `places` each hold the box that would be added or the reason why none can be, and `plan_edits(plan)` the `add` edits to give to `append_step`.
+
+`coperceive.patches.queue` holds the review queue: `review_queue(analyse(scene, patch, DisagreementThresholds(), adapter), patch)` gives its entries, and `queue_document` the JSON of the command and the route.
 
 `coperceive.patches.suggest` does the same for a run: `suggest(patched, keys, patch, scene, predictions_root, Ask(run_id, agent_id, source, time_us))` gives `Suggestions`, and `suggestion_edits(found, [(row, track_id)], boxes_sha256=found.boxes_sha256)` the edits of the accepted rows for `append_step`.
 

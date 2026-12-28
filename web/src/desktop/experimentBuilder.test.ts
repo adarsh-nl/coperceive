@@ -2,7 +2,7 @@
 /**
  * The experiment builder's choices as an experiment. The experiment cases of the plan
  * parity fixture (which src-tauri/tests/plan_parity.rs maps with the app's mapping and
- * tests/test_plan_parity.py plans with `coperceive experiment plan`, or, for the case with a
+ * tests/test_plan_parity.py plans with `coperceive experiment plan`, or, for a case with a
  * repair, with `coperceive model run --slurm`, because `experiment plan` takes none) are
  * rebuilt here from the screen's choices: the screen's experiment, bindings, options, fault
  * text and resources are the case's in every field the mapping reads, so the job the screen
@@ -11,11 +11,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { jsonText, JsonNumber, readJson, type OverrideRow } from "./overridesText.ts";
 import {
   BUILTIN_REPAIR,
   confirmationFacts,
   experimentInput,
   faultSummary,
+  needsOverridesCheck,
+  overridesCheckKey,
   readFaultText,
   type BuilderChoices,
   type ExperimentInput,
@@ -77,6 +80,7 @@ function choices(overrides: Partial<BuilderChoices> = {}): BuilderChoices {
     faultText: null,
     gres: "",
     constraint: "",
+    overrides: [],
     ...overrides,
   };
 }
@@ -85,6 +89,16 @@ function input(overrides: Partial<BuilderChoices> = {}): ExperimentInput {
   const made = experimentInput(choices(overrides));
   assert.ok(!("error" in made), "error" in made ? made.error : "");
   return made;
+}
+
+/** The form's rows for a case's `config_overrides` text (numbers, text and lists). */
+function rowsOf(text: string): OverrideRow[] {
+  return (readJson(text) as unknown as { path: string[]; value: string | JsonNumber | JsonNumber[] }[]).map(
+    ({ path, value }) => {
+      if (typeof value === "string") return { path, kind: "text", text: value };
+      return { path, kind: value instanceof JsonNumber ? "number" : "list", text: jsonText(value) };
+    },
+  );
 }
 
 /** Equal as the app's mapping compares a fault object with its text: null fields left out. */
@@ -100,7 +114,7 @@ function withoutNulls(value: unknown): unknown {
   return value;
 }
 
-for (const name of ["experiment_preset_own_request", "experiment_fault_v2"]) {
+for (const name of ["experiment_preset_own_request", "experiment_fault_v2", "experiment_config_overrides"]) {
   test(`the screen's choices for the parity case ${name} are that case's experiment`, () => {
     const parityCase = parity.cases.find((item: any) => item.name === name);
     const wanted = parityCase.experiment;
@@ -116,7 +130,10 @@ for (const name of ["experiment_preset_own_request", "experiment_fault_v2"]) {
       faultText: parityCase.perturbation ?? null,
       gres: parityCase.slurm.gres,
       constraint: parityCase.slurm.constraint,
+      overrides: parityCase.config_overrides ? rowsOf(parityCase.config_overrides) : [],
     });
+    // The one text of the overrides, byte for byte the CLI's (1.0 and 1e-05 included).
+    assert.equal(made.config_overrides, parityCase.config_overrides ?? null);
     const experiment = made.experiment as Record<string, Record<string, unknown>>;
     // The fields the mapping (src-tauri/src/experiment_plan.rs) turns into the plan request.
     // The written experiment must be one the command line reads: every key of the format's
@@ -280,6 +297,80 @@ test("bindings, options and resources follow the model and the choices", () => {
   const withRaw = input({ model: rawModel, trustCheckpointPickle: true });
   assert.equal(withRaw.bindings.raw, "/data/v2xset");
   assert.deepEqual(withRaw.options, []);
+});
+
+test("config overrides become one text; a wrong row is refused and a change needs a new check", () => {
+  const row = { path: ["post", "score"], kind: "number", text: "1.0" } as const;
+  const rows = [{ ...row, path: [...row.path] }];
+  const made = input({ overrides: rows });
+  assert.equal(made.config_overrides, '[{"path":["post","score"],"value":1.0}]');
+  assert.deepEqual(made.experiment.config, {
+    base_sha256: null,
+    overrides: [{ path: ["post", "score"], value: 1 }],
+  });
+  assert.equal(input().config_overrides, null);
+  const wrong = experimentInput(choices({ overrides: [...rows, { ...rows[0], text: "0,5", path: ["b"] }] }));
+  assert.ok("error" in wrong && /^Correct the config overrides first\. Override 2: Write a number/.test(wrong.error));
+
+  assert.equal(needsOverridesCheck(choices()), false);
+  assert.equal(needsOverridesCheck(choices({ overrides: rows })), true);
+
+  const key = (change: Partial<BuilderChoices> = {}, server = "server-1", manifest = "/opt/model.yaml") =>
+    overridesCheckKey(server, manifest, input({ overrides: rows, ...change }));
+  assert.equal(key(), key({ sceneIds: ["s1"], gres: "gpu:typea:1", preset: presetOf("coperceive-default-v1") }));
+  const stale = [
+    key({ overrides: [{ ...rows[0], text: "1" }] }),
+    key({ checkpoint: "/data/checkpoints/other.zip" }),
+    key({ trustCheckpointPickle: true }),
+    key({ pluginPython: "/opt/env/bin/python" }),
+    key({}, "server-2"),
+    key({}, "server-1", "/opt/other/model.yaml"),
+  ];
+  assert.equal(new Set([key(), ...stale]).size, 7, "each change is another check");
+});
+
+test("overrides and a repair together are the parity case's, and the repair needs no new check of the overrides", () => {
+  const both = parity.cases.find((item: any) => item.name === "experiment_overrides_repair");
+  const options = both.repair.options.map((option: string) => {
+    const at = option.indexOf("=");
+    return { name: option.slice(0, at), value: option.slice(at + 1) };
+  });
+  const overridden = { faultText: both.perturbation as string, overrides: rowsOf(both.config_overrides) };
+  const repair = { name: both.repair.name as string, options };
+  const made = input({ ...overridden, repair });
+  assert.equal(made.config_overrides, both.config_overrides);
+  assert.deepEqual(made.experiment.config, both.experiment.config);
+  assert.deepEqual(made.repair, both.repair);
+  const alone = input(overridden);
+  assert.deepEqual({ ...made, repair: null }, alone);
+  assert.equal(overridesCheckKey("s", "/m.yaml", made), overridesCheckKey("s", "/m.yaml", alone));
+
+  // The confirmation says both: the repair after the faults, then the checked overrides.
+  const answer = JSON.stringify({
+    format: "coperceive-config-overrides",
+    format_version: 1,
+    config: "cobevt.zip: config.yaml",
+    base_sha256: null,
+    overrides: [{ path: ["post", "score"], base: 0.25, value: 0.5 }],
+  });
+  const facts = confirmationFacts(choices({ ...overridden, repair }), ["n"], { answer, base_sha256: null });
+  const at = (start: string) => {
+    const found = facts.findIndex((fact) => fact.startsWith(start));
+    assert.ok(found >= 0, `${start} in ${facts.join("\n")}`);
+    return found;
+  };
+  const places = ["Faults for", "Repair: ", "A repaired run has no capsule", "post.score: 0.25 -> 0.5", "Note: n."].map(at);
+  assert.deepEqual(places, [...places].sort((a, b) => a - b));
+  assert.ok(!facts.join("\n").includes("the run's capsule records them"));
+});
+
+test("the confirmation states the checked diff and the last line of the command line", () => {
+  const vectors = JSON.parse(
+    readFileSync(new URL("../../../tests/fixtures/config_overrides/vectors.json", import.meta.url), "utf8"),
+  ) as { diff: { answer: string; lines: string[] }[] };
+  const { answer, lines } = vectors.diff[0];
+  const facts = confirmationFacts(choices(), ["n"], { answer, base_sha256: null });
+  assert.deepEqual(facts.slice(-lines.length - 1), [...lines.map((line) => line.trim()), "Note: n."]);
 });
 
 test("the confirmation lists the model, the scenes, the trust setting, the faults and every note", () => {

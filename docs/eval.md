@@ -206,6 +206,8 @@ Nothing is matched again inside a bin: the AP pass is filtered ([What the evalua
 
 The per-object table in `compare.json` uses a ground-truth key `gt:<scene>:<agent>:<time_us>:<annotation row>` that does not include the run, and a false-positive key `fp:<run>:<scene>:<agent>:<source>:<time_us>:<prediction row>`. Each ground-truth object carries `tp`, `fn` or `ignored` per run and output, with the pair's IoU and centre error. `eval run` writes `outcomes.json` beside `metrics.json` so the desktop can take the fast path.
 
+`coperceive eval budget <run> <run> ... --root <scenes> --out <folder>` sets the accuracy of two or more evaluated runs beside the measured bytes per frame their agents sent: a table, a document and a plot. It refuses runs whose numbers cannot be compared, as `eval compare` does, and runs that were not scored on the same frames. The guide is [Communication budget](guides/communication-budget.md).
+
 ### Two runs on one scene, box by box
 
 `coperceive eval compare <run_a> <run_b> --root <scenes> --box-comparison <scene_id> <path>` also writes the box comparison of that one scene: format `coperceive-box-comparison` version 1, schema [box-comparison.schema.json](spec/box-comparison.schema.json). It takes exactly two runs that have both evaluated the scene. The first run is `a` and the second is `b`. `<path>` and the `--json` path must be two different files; the command refuses one path for both. The Markdown on stdout and `compare.json` are the same bytes with and without the flag, and the file is the same bytes every time: sorted keys, no date, no path.
