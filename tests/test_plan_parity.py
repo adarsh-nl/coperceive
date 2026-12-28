@@ -6,17 +6,17 @@ with ``coperceive model run --slurm`` (never ``--submit``). The app's script is 
 ``src-tauri/tests/plan_parity.rs`` holds the app to (``app/<case>.sbatch``). The two
 WHOLE scripts are compared line by line: a line that is only in one of them must match
 an entry of ``allowed_differences.json`` (with its reason); every app-side entry must
-match in every case it applies to, so the app cannot drop a listed line, and every
-CLI-side entry must still match somewhere. The run block (``set +e``, ``model run``,
-``RC=$?``, ``set -e``, the exit echo), environment.json, the work copy and the exit with
-the run's status are checked in place on both sides, and so is the scratch setup before
-it (``set -euo pipefail``, the scratch directory, its ``mkdir``, the EXIT ``trap``, ``TMPDIR``
-and the work directory). A job that loads no modules on either side (the case
-``no_modules``) is the one place where the module lines differ: the CLI writes its purge
-behind a test for ``module``, a ledger row, and the app writes no module line. The one line
-that differs by design in both, ``model run``, is then parsed by the real ``build_parser()``
-on both sides and compared field by field, and the app's options go through the manifest's
-``check_options``.
+match in every case it applies to, so the app cannot drop a listed line, and so must a
+CLI-side entry that names its cases (one for all cases must still match somewhere). The
+run block (``set +e``, ``model run``, ``RC=$?``, ``set -e``, the exit echo),
+environment.json, the work copy and the exit with the run's status are checked in place
+on both sides, and so is the scratch setup before it (``set -euo pipefail``, the scratch
+directory, its ``mkdir``, the EXIT ``trap``, ``TMPDIR`` and the work directory). A job
+that loads no modules on either side (the case ``no_modules``) is the one place where
+the module lines differ: the CLI writes its purge behind a test for ``module``, a ledger
+row, and the app writes no module line. The one line that differs by design in both,
+``model run``, is then parsed by the real ``build_parser()`` on both sides and compared
+field by field, and the app's options go through the manifest's ``check_options``.
 
 A case with an ``experiment`` is an experiment-derived plan: the CLI side is ``coperceive
 experiment plan`` with the case's paths as bindings (``_experiment_args``), the app side the
@@ -62,8 +62,9 @@ from coperceive.errors import CoperceiveError
 from coperceive.evaluation.presets import get_preset
 from coperceive.evaluation.scoring import config_sha256
 from coperceive.model import Agent, AgentType
-from coperceive.models import registry, slurm
+from coperceive.models import experiment_commands, registry, slurm
 from coperceive.models.commands import repair_selection, run_arguments
+from coperceive.models.overrides import Diff, DiffRow, Override, canonical, parse
 from coperceive.models.spec import check_options, load_manifest, select_model
 from coperceive.robustness import repair as repair_methods
 from coperceive.robustness.repair import (
@@ -240,14 +241,21 @@ def _cli_script(case: dict[str, Any], tmp_path: Path, *, with_ckpt_root: bool = 
         profile["scratch_template"],
         *resources,
     ]
+    checked: contextlib.AbstractContextManager[object] = contextlib.nullcontext()
     methods: contextlib.AbstractContextManager[object] = contextlib.nullcontext()
     if "repair" in case:
         args += _repair_args(case)
         methods = _fixture_repair_installed()
     elif "experiment" in case:
         args = _experiment_args(case, tmp_path, args)
+        # The plugin's check of config overrides reads the checkpoint's own config, which
+        # the fixture's checkpoint does not have: it accepts them all over a base value of
+        # 0, as the app's fake cluster does (tests/test_config_overrides.py runs the check).
+        rows = parse(case.get("config_overrides", ""))
+        answer = Diff("config.yaml", None, tuple(DiffRow(row.path, 0, row.value) for row in rows))
+        checked = mock.patch.object(experiment_commands, "config_diff", return_value=answer)
     captured = io.StringIO()
-    with contextlib.redirect_stdout(captured), patched, methods:
+    with contextlib.redirect_stdout(captured), patched, checked, methods:
         main(args)
     text = captured.getvalue()
     return _logical(text[text.index("#!/bin/bash") :], tmp_path, _code_root(case))
@@ -280,10 +288,13 @@ def _repair_words(repair: dict[str, Any]) -> list[str]:
 
 def _repair_args(case: dict[str, Any]) -> list[str]:
     """What ``model run --slurm`` takes for an experiment case with a repair, besides its
-    paths and resources: scoring, the experiment's scenes, its fault spec and the repair."""
+    paths and resources: its config overrides as the last model option, scoring, the
+    experiment's scenes, its fault spec and the repair."""
     scene_ids = case["experiment"]["split"]["scene_ids"]
+    text = case.get("config_overrides")
+    overrides = [] if text is None else [f"--option=config_overrides={text}"]
     words = ["--evaluate", "--scene-ids", ",".join(scene_ids), "--perturb", case["perturbation"]]
-    return [*words, *_repair_words(case["repair"])]
+    return [*overrides, *words, *_repair_words(case["repair"])]
 
 
 # The ``model run`` flags an experiment case gives ``experiment plan`` as bindings, by the
@@ -708,7 +719,8 @@ def test_every_allowed_difference_still_occurs_and_says_why(tmp_path: Path) -> N
             if any(_entry_matches(entry, side, line) for side, line in pairs[name])
         ]
         assert found, f"no longer different, remove it from allowed_differences.json: {entry}"
-        if entry["side"] in ("app", "both"):
+        # An entry that names its cases names only those whose scripts really differ in it.
+        if entry["side"] in ("app", "both") or "cases" in entry:
             assert found == cases, (entry["match"], "missing in", set(cases) - set(found))
     for field, why in LEDGER["argv_fields"].items():
         assert field in _argv_fields() and why.strip(), field
@@ -974,7 +986,9 @@ def test_the_experiment_cases_hold_coperceives_own_fault_text_and_preset_hashes(
     assert names == {
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_config_overrides",
         "experiment_fault_repair",
+        "experiment_overrides_repair",
     }, names
     for case in _experiment_cases():
         fault = case["experiment"]["fault"]
@@ -993,6 +1007,31 @@ def test_the_experiment_cases_hold_coperceives_own_fault_text_and_preset_hashes(
             assert evaluation["preset"] is not None, case["name"]
             (listed,) = [p for p in CASES["eval_presets"] if p["id"] == evaluation["preset"]["id"]]
             assert evaluation["config_sha256"] == listed["config_sha256"], case["name"]
+
+
+def test_an_experiments_config_overrides_reach_both_jobs_as_one_unchanged_word(
+    tmp_path: Path,
+) -> None:
+    """``experiment_config_overrides``: the recorded text is coperceive's canonical text of
+    the experiment's ``config.overrides`` (the app's builder writes it, held to the same
+    bytes by ``tests/fixtures/config_overrides``), and both run lines carry it as the one
+    word after the last ``--option``."""
+    case = _case("experiment_config_overrides")
+    rows = [
+        Override(tuple(row["path"]), row["value"])
+        for row in case["experiment"]["config"]["overrides"]
+    ]
+    assert rows and canonical(rows) == case["config_overrides"]
+    sides = {"cli": _cli_script(case, tmp_path), "app": _app_script(case["name"])}
+    for side, text in sides.items():
+        words = shlex.split(_run_line(text))
+        options = [words[at + 1] for at, word in enumerate(words) if word == "--option"]
+        assert options[-1] == f"config_overrides={case['config_overrides']}", (side, options)
+        assert [option.partition("=")[0] for option in options] == [
+            "checkpoint",
+            "trust_checkpoint_pickle",
+            "config_overrides",
+        ], side
 
 
 def test_an_experiment_fault_spec_reaches_both_jobs_as_one_unchanged_word(
@@ -1048,6 +1087,38 @@ def test_a_repair_reaches_both_jobs_word_for_word_and_changes_nothing_else(
         assert selection is not None and selection.name == repair["name"], side
         assert ["=".join(option) for option in selection.options] == repair["options"], side
     assert tails["app"].replace("'\\''", "'\"'\"'") == tails["cli"]
+
+
+def test_overrides_and_a_repair_together_keep_their_places_on_both_run_lines(
+    tmp_path: Path,
+) -> None:
+    """``experiment_overrides_repair``: the ``experiment_fault_repair`` case with config
+    overrides as well. On each side the script is that case's but for the run line, which has
+    the recorded text as one more ``--option``, the last one, before the fault spec and the
+    repair words: the order ``plan_sbatch`` writes. ``tests/test_repro_rerun_parity.py``
+    holds that its plan writes no job spec, as for any repaired run."""
+    case, plain = _case("experiment_overrides_repair"), _case("experiment_fault_repair")
+    text = case["config_overrides"]
+    rows = case["experiment"]["config"]["overrides"]
+    assert rows and canonical([Override(tuple(row["path"]), row["value"]) for row in rows]) == text
+    without = json.loads(json.dumps({**case, "name": plain["name"], "about": plain["about"]}))
+    del without["config_overrides"]
+    without["experiment"]["config"]["overrides"] = []
+    assert without == plain
+    sides = {
+        "cli": (_cli_script(case, tmp_path / "both"), _cli_script(plain, tmp_path / "repair")),
+        "app": (_app_script(case["name"]), _app_script(plain["name"])),
+    }
+    for side, (both, repaired) in sides.items():
+        pairs = zip(both.splitlines(), repaired.splitlines(), strict=True)
+        ((line, repaired_line),) = [(a, b) for a, b in pairs if a != b]
+        words = shlex.split(line)
+        at = words.index(f"config_overrides={text}")
+        assert words[at - 1] == "--option" and "--option" not in words[at:], (side, words)
+        assert [*words[: at - 1], *words[at + 1 :]] == shlex.split(repaired_line), side
+        fault = words.index("--perturb")
+        assert at < fault, (side, words)
+        assert words[fault + 1 :] == [case["perturbation"], *_repair_words(case["repair"])], side
 
 
 @pytest.mark.parametrize(
