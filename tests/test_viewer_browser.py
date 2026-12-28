@@ -79,7 +79,7 @@ from coperceive.patches.files import append_entry, append_step, create_patch
 from coperceive.patches.format import load_patch, new_patch, read_document, row_digest
 from coperceive.patches.propagate import interpolate_track, propagate_to_agent
 from coperceive.repro.capsule import card_id, experiment_id
-from coperceive.repro.export import card_text
+from coperceive.repro.export import ExportRequest, card_text, export_card
 from coperceive.ros2.live import Limits, LiveSession
 from coperceive.se3 import SE3
 from coperceive.store import read_scene, write_scene
@@ -4770,6 +4770,18 @@ def test_the_paper_export_offers_run_a_beside_run_b_once_a_run_is_compared(
     box.focus()
     page.keyboard.press("Space")
     assert box.is_checked()
+    radius = page.get_by_role("textbox", name="Radius around the agent (m)")
+    assert radius.input_value() == ""
+    # The field keeps what is typed, says when it is no radius, and nothing is sent then.
+    radius.fill("40")
+    radius.select_text()
+    problem = page.locator("#paper-both-runs-radius-error")
+    for key, text, wrong in (("0", "0", True), (".", "0.", True), ("5", "0.5", False)):
+        page.keyboard.press(key)
+        contributing.wait_for(lambda count=int(wrong): problem.count() == count, f"at {text}")
+        assert radius.input_value() == text
+        assert page.locator("#export-paper").is_disabled() is wrong
+    radius.fill("25")
     with page.expect_request(
         lambda request: request.method == "POST" and request.url.endswith("/export/paper")
     ) as sent:
@@ -4778,11 +4790,71 @@ def test_the_paper_export_offers_run_a_beside_run_b_once_a_run_is_compared(
     assert response is not None and response.ok
     asked = cast(dict[str, object], sent.value.post_data_json)
     assert (asked["against"], asked["agent_id"], asked["source"]) == (other, "ego", "fused")
+    assert asked["radius_m"] == 25
     path = cast(dict[str, str], response.json())["path"]
     with zipfile.ZipFile(contribution_viewer.scenes / path) as archive:
         names = set(archive.namelist())
     assert f"qualitative/{SCENE_CONTRIBUTION}_0_comparison.png" in names
     assert f"figures/comparison_{SCENE_CONTRIBUTION}.svg" in names
+
+
+def test_the_paper_panel_exports_capsules_and_two_runs_together_and_each_alone(
+    contributing: _Session, contribution_viewer: _ContributionViewer
+) -> None:
+    """Three exports from one open panel: with both choices and a radius, then with the
+    capsules alone, then with run A beside run B alone and the radius emptied. A choice that
+    is taken back leaves nothing behind in the next request, the zip or the panel."""
+    page = contributing.page
+    page.locator("#prediction-compare").click()
+    page.get_by_role("option", name=f"B: {CONTRIBUTION_RUNS['car-b']}", exact=True).click()
+    contributing.wait_for(
+        lambda: any(name.startswith("B ") for name in _drawn(contributing)), "run B's wires"
+    )
+    page.click(".top-actions button:has-text('Export')")
+    page.wait_for_selector("div[role='dialog'] h2:has-text('Export')", timeout=5000)
+    page.check("#paper-qualitative")
+    both_runs = page.locator("#paper-both-runs")
+    contributing.wait_for(both_runs.is_enabled, "the two-run box to be offered")
+    report = page.locator("#paper-capsule-report")
+    figure = f"qualitative/{SCENE_CONTRIBUTION}_0_comparison.png"
+    said = "Capsules: 0 runs with a capsule in the zip, 1 run without one."
+
+    def export() -> tuple[set[str], bool, str]:
+        """The optional fields sent, whether the zip has the two-run figure, the report."""
+        with page.expect_request(
+            lambda request: request.method == "POST" and request.url.endswith("/export/paper")
+        ) as sent:
+            page.click("#export-paper")
+        response = sent.value.response()
+        assert response is not None and response.ok
+        contributing.wait_for(page.locator("#export-paper").is_enabled, "the export to finish")
+        asked = cast(dict[str, object], sent.value.post_data_json)
+        path = cast(dict[str, str], response.json())["path"]
+        with zipfile.ZipFile(contribution_viewer.scenes / path) as archive:
+            drawn = figure in archive.namelist()
+        optional = {"against", "agent_id", "source", "radius_m", "capsules", "capsule_base_url"}
+        return optional & set(asked), drawn, report.inner_text()
+
+    both_runs.check()
+    radius = page.get_by_role("textbox", name="Radius around the agent (m)")
+    radius.fill("25")
+    page.check("#paper-capsules")
+    fields, drawn, text = export()
+    assert fields == {"against", "agent_id", "source", "radius_m", "capsules"}
+    assert drawn and said in text, text
+
+    both_runs.uncheck()
+    contributing.wait_for(lambda: radius.count() == 0, "the radius field to go")
+    fields, drawn, text = export()
+    assert fields == {"capsules"}
+    assert not drawn and said in text, text
+
+    page.uncheck("#paper-capsules")
+    both_runs.check()
+    radius.fill("")
+    fields, drawn, text = export()
+    assert fields == {"against", "agent_id", "source"}
+    assert drawn and text == "", text
 
 
 @pytest.fixture
@@ -5757,6 +5829,8 @@ class _CapsuleViewer:
     url: str
     capsule: dict[str, Any]
     sha256: str
+    scenes: Path
+    predictions: Path
 
 
 @pytest.fixture
@@ -5801,7 +5875,7 @@ def capsule_viewer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[
         time.sleep(0.05)
     assert server.started, "uvicorn did not start"
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    yield _CapsuleViewer(f"http://127.0.0.1:{port}", document, digest)
+    yield _CapsuleViewer(f"http://127.0.0.1:{port}", document, digest, scenes, predictions)
     server.should_exit = True
     thread.join(timeout=10)
 
@@ -7813,6 +7887,93 @@ def test_edit_boxes_and_the_fault_studio_each_need_their_setting_and_work_side_b
         assert outline() == [True, 16, 0]
         assert _chosen_box(session).startswith("car a ")
         assert _history(session)[0].startswith("Edit e1: moved the box of row ")
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_the_paper_panel_packs_capsules_when_asked_and_says_which_runs_have_none(
+    browser: Browser, capsule_viewer: _CapsuleViewer
+) -> None:
+    """Off by default. Ticked, the export says the run has no capsule and shows the command;
+    a refused address is an error at its own field, in the server's words, and goes away when
+    the field is changed; and once the card is written the export says it is in the zip."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, capsule_viewer.url)
+    try:
+        session.open()
+        run = page.locator("#prediction-run")
+        session.wait_for(lambda: run.count() == 1, "the run menu")
+        _choose_run(page, session, PLAIN_RUN)
+        page.click(".top-actions button:has-text('Export')")
+        page.wait_for_selector("div[role='dialog'] h2:has-text('Export')", timeout=5000)
+        report = page.locator("#paper-capsule-report")
+        problem = page.locator("#paper-capsule-problem")
+        address = page.locator("#paper-capsule-address")
+
+        def export() -> dict[str, Any]:
+            with page.expect_request(
+                lambda request: request.method == "POST" and request.url.endswith("/export/paper")
+            ) as sent:
+                page.click("#export-paper")
+            assert sent.value.response() is not None
+            enabled = page.locator("#export-paper")
+            session.wait_for(lambda: enabled.is_enabled(), "the export to finish")
+            return cast(dict[str, Any], sent.value.post_data_json)
+
+        def no_serious_problem_in_either_theme() -> None:
+            for theme in ("light", "dark"):
+                page.emulate_media(color_scheme=theme)
+                page.wait_for_function(f"document.documentElement.dataset.theme === '{theme}'")
+                assert _serious_axe(page, ".paper-export") == [], theme
+
+        assert not page.locator("#paper-capsules").is_checked()
+        assert address.count() == 0
+        assert "capsules" not in export()
+        # The region is there before it has anything to say, so its text is announced.
+        assert report.get_attribute("role") == "status"
+        assert report.inner_text() == ""
+
+        page.locator("#paper-capsules").focus()
+        page.keyboard.press("Space")
+        session.wait_for(lambda: address.count() == 1, "the address field")
+        asked = export()
+        assert asked["capsules"] is True and "capsule_base_url" not in asked
+        session.wait_for(lambda: report.inner_text() != "", "the capsule report")
+        said = report.inner_text()
+        assert "Capsules: 0 runs with a capsule in the zip, 1 run without one." in said, said
+        assert f"coperceive repro export {PLAIN_RUN} --root SCENES" in said, said
+        no_serious_problem_in_either_theme()
+
+        address.fill("https://someone:hunter2@example.org")
+        export()
+        session.wait_for(lambda: problem.count() == 1, "the problem beside the field")
+        assert "holds an account name or a password" in problem.inner_text()
+        assert address.get_attribute("aria-invalid") == "true"
+        assert "paper-capsule-problem" in (address.get_attribute("aria-describedby") or "")
+        assert report.inner_text() == ""
+        no_serious_problem_in_either_theme()
+        address.fill("https://example.org/paper")
+        session.wait_for(lambda: problem.count() == 0, "the problem to go away")
+
+        card = export_card(
+            ExportRequest(
+                run_id=PLAIN_RUN,
+                scenes_root=capsule_viewer.scenes,
+                predictions_root=capsule_viewer.predictions,
+                created_utc="2026-12-01T00:00:00Z",
+            )
+        )
+        written = capsule_viewer.predictions / PLAIN_RUN / "capsule.json"
+        written.write_text(card_text(card), encoding="utf-8")
+        assert export()["capsule_base_url"] == "https://example.org/paper"
+        session.wait_for(lambda: report.inner_text() != "", "the second report")
+        assert report.inner_text().strip() == (
+            "Capsules: 1 run with a capsule in the zip, 0 runs without one."
+        )
+        saved = capsule_viewer.scenes / "exports" / f"{SCENE_FULL}-paper.zip"
+        with zipfile.ZipFile(saved) as archive:
+            assert archive.read(f"capsules/run-{PLAIN_RUN}.json") == written.read_bytes()
         assert session.errors == [], session.errors
     finally:
         page.close()

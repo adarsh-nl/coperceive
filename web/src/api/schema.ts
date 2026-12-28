@@ -2780,6 +2780,13 @@ export interface components {
             qualitative: boolean;
             /** Allow Datasets */
             allow_datasets?: string[];
+            /**
+             * Capsules
+             * @default false
+             */
+            capsules: boolean;
+            /** Capsule Base Url */
+            capsule_base_url?: string | null;
             /** Frames */
             frames?: components["schemas"]["PaperFrameIn"][];
             /**
@@ -2793,6 +2800,8 @@ export interface components {
             agent_id?: string | null;
             /** Source */
             source?: string | null;
+            /** Radius M */
+            radius_m?: number | null;
         };
         /** PaperFrameIn */
         PaperFrameIn: {

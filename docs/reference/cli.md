@@ -2362,7 +2362,8 @@ options:
 ```text
 usage: coperceive export bev [-h] --out OUT [--time-us TIME_US] [--maps MAPS] [--format {png,svg}]
        [--theme {dark,light}] [--color {agent,class}] [--colour-by {type,agent}] [--run RUN]
-       [--predictions PREDICTIONS] [--against RUN] [--agent AGENT] [--source SOURCE] scene
+       [--predictions PREDICTIONS] [--against RUN] [--agent AGENT] [--source SOURCE] [--radius-m M]
+       scene
 
 positional arguments:
   scene                 One schema 1 scene directory.
@@ -2396,6 +2397,9 @@ options:
                         single one, else the first).
   --source SOURCE  With --against: the source (single or fused) of the output a two-run
                         figure shows.
+  --radius-m M  With --against: draw only what lies within M metres of the output's agent,
+                        a box by its centre, and count the boxes farther away. Default: every box
+                        the evaluations judged; ignored boxes outside that view are counted.
 ```
 
 ## `coperceive export overlay`
@@ -2433,10 +2437,11 @@ options:
 ```text
 usage: coperceive export paper [-h] --out OUT [--run RUN] [--predictions PREDICTIONS] [--scenes
        SCENES] [--compare COMPARE] [--degradation DEGRADATION] [--failures FAILURES] [--repro-card
-       REPRO_CARD] [--bookmarks BOOKMARKS] [--frames FRAMES] [--decimals DECIMALS] [--bold-best |
-       --no-bold-best] [--include-counts | --no-include-counts] [--metric
-       {precision,recall,ap,recovered,lost_by_fusion}] [--qualitative] [--allow-dataset
-       ALLOW_DATASET] [--against RUN] [--agent AGENT] [--source SOURCE] [--colour-by {type,agent}]
+       REPRO_CARD] [--capsules] [--capsule-base-url URL] [--bookmarks BOOKMARKS] [--frames FRAMES]
+       [--decimals DECIMALS] [--bold-best | --no-bold-best] [--include-counts | --no-include-counts]
+       [--metric {precision,recall,ap,recovered,lost_by_fusion}] [--qualitative] [--allow-dataset
+       ALLOW_DATASET] [--against RUN] [--agent AGENT] [--source SOURCE] [--radius-m M] [--colour-by
+       {type,agent}]
 
 options:
   -h, --help  show this help message and exit
@@ -2451,6 +2456,14 @@ options:
   --failures FAILURES  coperceive-failures JSON. Optional.
   --repro-card REPRO_CARD
                         A repro card JSON file or a directory of them. Repeatable.
+  --capsules  Put the capsule of each run in the tables (capsule.json in the run folder,
+                        or an opened bundle's card) into the zip, and its id beside the results. A
+                        capsule names the job's settings, such as the partition: read it before
+                        you publish it.
+  --capsule-base-url URL
+                        With --capsules: the http or https address where you will publish the
+                        zip's contents. Each id then links to URL/capsules/<file>. Nothing is
+                        contacted.
   --bookmarks BOOKMARKS
                         Bookmark list JSON. Optional.
   --frames FRAMES  JSON list of frames: scene_id, time_us, and optional agent_id and
@@ -2474,6 +2487,9 @@ options:
                         single one, else the first).
   --source SOURCE  With --against: the source (single or fused) of the output a two-run
                         figure shows.
+  --radius-m M  With --against: draw only what lies within M metres of the output's agent,
+                        a box by its centre, and count the boxes farther away. Default: every box
+                        the evaluations judged; ignored boxes outside that view are counted.
   --colour-by {type,agent}
                         How each agent is coloured: type (the default) gives every agent the
                         colour of its type; agent gives each agent its own colour, the same as in

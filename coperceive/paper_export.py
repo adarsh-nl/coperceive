@@ -11,7 +11,8 @@ Comparison breakdowns (``coperceive-compare``), failure rankings
 (``coperceive-failures``) and repro cards (``coperceive-repro-card``) are read
 when a file is passed or sits in the run directory. A missing file becomes a
 plain note in the zip, not a failed export. Degradation curves use
-``coperceive-degradation`` JSON, which a robustness sweep can write later.
+``coperceive-degradation`` JSON, passed with ``--degradation`` or found in the run
+directory; no command writes it.
 
 A second run (``PaperInputs.against``) adds figures of both runs for the qualitative
 frames, from the box comparison of the two (:mod:`coperceive.comparison_figure`). They are
@@ -23,7 +24,7 @@ from __future__ import annotations
 import json
 import re
 import zipfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -33,13 +34,22 @@ from typing import cast
 
 from coperceive.adapters.paths import PathError, confine
 from coperceive.agent_palette import AGENT_COLOR_MODES, UNKNOWN_AGENT_COLOR_MODE
-from coperceive.comparison_figure import RunBars, RunPair
+from coperceive.comparison_figure import RunBars, RunPair, check_radius
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.evaluate import read_metrics
 from coperceive.evaluation.predictions import PredictionError, check_run_id, check_scene_id
 from coperceive.evaluation.report import config_protocol_label, overlap_tag, preset_reference
 from coperceive.model import Scene
+from coperceive.paper_capsules import README as CAPSULES_README
+from coperceive.paper_capsules import (
+    CapsuleAddressError,
+    PaperCapsules,
+    TableCapsules,
+    check_base_address,
+)
+from coperceive.paper_tex import tex_text as _tex_text
 from coperceive.plot import PredictionDraw
+from coperceive.plot_style import paper_style
 
 FORMAT = "coperceive-paper-export"
 FORMAT_VERSION = 1
@@ -77,6 +87,10 @@ class PaperExportError(CoperceiveError):
     """The export cannot be written. The message is safe to show."""
 
 
+class PaperAddressError(PaperExportError):
+    """The address for the capsule links cannot be used. The message does not repeat it."""
+
+
 @dataclass(frozen=True)
 class PaperOptions:
     """What the tables include. Decimals apply to every ratio.
@@ -84,6 +98,11 @@ class PaperOptions:
     ``agent_colors`` is how the qualitative frames colour agents: ``type`` (the
     default, one colour per agent type) or ``agent`` (one colour per agent, as in
     the viewer). It changes nothing else in the zip.
+
+    ``capsules`` puts the reproducibility capsule of each run of the tables into the zip and
+    its id beside the results (:mod:`coperceive.paper_capsules`). ``capsule_base_url`` is the
+    web address where the author will publish the ``capsules`` folder; the ids then link to
+    it. Without ``capsules`` the zip is what it was before these two existed.
     """
 
     decimals: int = 3
@@ -93,6 +112,8 @@ class PaperOptions:
     qualitative: bool = False
     allow_datasets: tuple[str, ...] = ()
     agent_colors: str = "type"
+    capsules: bool = False
+    capsule_base_url: str | None = None
 
     def __post_init__(self) -> None:
         if self.decimals < 0 or self.decimals > 6:
@@ -102,6 +123,16 @@ class PaperOptions:
         unknown = [name for name in self.metrics if name not in METRIC_NAMES]
         if unknown:
             raise PaperExportError(f"unknown metric {unknown[0]!r}")
+        if self.capsule_base_url is not None:
+            if not self.capsules:
+                raise PaperAddressError(
+                    "A capsule address was given, but the export has no capsules to link. Turn "
+                    "the capsules on (--capsules on the command line), or leave the address out."
+                )
+            try:
+                check_base_address(self.capsule_base_url)
+            except CapsuleAddressError as exc:
+                raise PaperAddressError(str(exc)) from exc
 
 
 @dataclass(frozen=True)
@@ -121,7 +152,8 @@ class PaperInputs:
     """Files the exporter may read. Missing paths stay ``None``.
 
     ``against`` is a second run to set beside ``run_id`` in the qualitative frames.
-    ``output_agent`` and ``output_source`` choose the output of those figures.
+    ``output_agent`` and ``output_source`` choose the output of those figures, and
+    ``radius_m`` keeps their panels to that distance around its agent.
     """
 
     run_id: str | None = None
@@ -139,6 +171,7 @@ class PaperInputs:
     against: str | None = None
     output_agent: str | None = None
     output_source: str | None = None
+    radius_m: float | None = None
 
 
 @dataclass(frozen=True)
@@ -164,6 +197,7 @@ class _Built:
     inputs: dict[str, str] = field(default_factory=_str_dict)
     run_ids: list[str] = field(default_factory=_str_list)
     repro_card_ids: list[str] = field(default_factory=_str_list)
+    capsules: dict[str, object] | None = None
 
 
 def dataset_key(value: str) -> str:
@@ -310,7 +344,8 @@ def export_paper(
             json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8"
         )
         (work / "notes.txt").write_text("\n".join(built.notes) + "\n", encoding="utf-8")
-        (work / "README.txt").write_text(_README, encoding="utf-8")
+        readme = _README if built.capsules is None else _README + CAPSULES_README
+        (work / "README.txt").write_text(readme, encoding="utf-8")
         names = sorted(
             path.relative_to(work).as_posix() for path in work.rglob("*") if path.is_file()
         )
@@ -325,8 +360,13 @@ def export_paper(
     return manifest
 
 
-def metrics_tex(documents: Sequence[Mapping[str, object]], options: PaperOptions) -> str:
-    """The metric table for one or more ``metrics.json`` objects."""
+def metrics_tex(
+    documents: Sequence[Mapping[str, object]],
+    options: PaperOptions,
+    capsules: TableCapsules | None = None,
+) -> str:
+    """The metric table for one or more ``metrics.json`` objects of one run. ``capsules``
+    adds the mark of the run's capsule to each row, in a column of its own."""
     rows = _metric_rows(documents)
     if not rows:
         return _plain_tex(NOTE_METRICS)
@@ -359,7 +399,17 @@ def metrics_tex(documents: Sequence[Mapping[str, object]], options: PaperOptions
         else:
             pieces.append(f" S[table-format=1.{options.decimals},detect-weight]")
     spec = "lll" + "".join(pieces)
-    return _tabular(caption, spec, header, body)
+    if capsules is None or not capsules.marks:
+        return _tabular(caption, spec, header, body)
+    run_id = next(iter(capsules.marks))
+    return _tabular(
+        caption,
+        spec + " l",
+        [*header, "Capsule"],
+        [[*cells, capsules.cell(run_id)] for cells in body],
+        comment=capsules.header(),
+        legend=capsules.legend([run_id]),
+    )
 
 
 def _config_of(document: Mapping[str, object]) -> Mapping[str, object] | None:
@@ -443,12 +493,18 @@ def _run_presets(document: Mapping[str, object]) -> list[object]:
     return found
 
 
-def comparison_tex(document: Mapping[str, object], options: PaperOptions) -> str:
-    """Breakdown tables from one ``coperceive-compare`` document."""
+def comparison_tex(
+    document: Mapping[str, object],
+    options: PaperOptions,
+    capsules: TableCapsules | None = None,
+) -> str:
+    """Breakdown tables from one ``coperceive-compare`` document. ``capsules`` adds a last
+    row with the mark of each run's capsule under the run's column."""
     blocks = _breakdown_blocks(document)
     if not blocks:
         return _plain_tex(NOTE_COMPARISON)
-    parts = [_PREAMBLE, "% comparison breakdowns", ""]
+    marked = "" if capsules is None else capsules.header()
+    parts = [f"{_PREAMBLE}\n{marked}% comparison breakdowns", ""]
     protocol = document.get("protocol")
     recorded = cast(dict[object, object], protocol) if isinstance(protocol, dict) else {}
     label = recorded.get("label")
@@ -457,7 +513,7 @@ def comparison_tex(document: Mapping[str, object], options: PaperOptions) -> str
     # The evaluation presets of the compared runs, when compare.json records any.
     note += _preset_note(_run_presets(document))
     for block in blocks:
-        parts.append(_breakdown_table(block, options, overlap_tag(criterion), note))
+        parts.append(_breakdown_table(block, options, overlap_tag(criterion), note, capsules))
         parts.append("")
     return "\n".join(parts).rstrip() + "\n"
 
@@ -500,10 +556,20 @@ def failures_tex(document: Mapping[str, object], options: PaperOptions) -> str:
 
 def _fill(work: Path, options: PaperOptions, inputs: PaperInputs, built: _Built) -> None:
     _check_against(options, inputs)
+    capsules = (
+        PaperCapsules(inputs.predictions_root, options.capsule_base_url)
+        if options.capsules
+        else None
+    )
     documents = _load_metrics(inputs, built)
     if documents:
         built.inputs["metrics"] = "present"
-        text = metrics_tex(documents, options)
+        marks = (
+            None
+            if capsules is None or inputs.run_id is None
+            else capsules.for_metrics(inputs.run_id, documents, ["tables/metrics.tex"])
+        )
+        text = metrics_tex(documents, options, marks)
         _write_text(work, "tables/metrics.tex", text, built)
         _try_pr(work, inputs, documents, built)
     else:
@@ -523,9 +589,16 @@ def _fill(work: Path, options: PaperOptions, inputs: PaperInputs, built: _Built)
     else:
         built.inputs["comparison"] = "present"
         built.inputs["breakdowns"] = "present"
-        _write_text(work, "tables/comparison.tex", comparison_tex(compare, options), built)
-        _write_text(work, "tables/breakdowns.tex", comparison_tex(compare, options), built)
+        tables = ["tables/comparison.tex", "tables/breakdowns.tex"]
+        run_ids = _bin_runs(
+            row for block in _breakdown_blocks(compare) for row in _dicts(block["bins"])
+        )
+        marks = None if capsules is None else capsules.for_comparison(compare, run_ids, tables)
+        for name in tables:
+            _write_text(work, name, comparison_tex(compare, options, marks), built)
         _try_bars(work, compare, built)
+    if capsules is not None:
+        _pack_capsules(work, capsules, built)
 
     degradation = _load_named(
         inputs.degradation_path, DEGRADATION_FORMAT, "degradation", inputs.explicit_degradation
@@ -550,8 +623,9 @@ def _fill(work: Path, options: PaperOptions, inputs: PaperInputs, built: _Built)
         _write_text(work, "tables/failures.tex", failures_tex(failures, options), built)
 
     ids, repro_notes = _repro_ids(inputs.repro_card_paths)
-    built.repro_card_ids.extend(ids)
-    if ids:
+    packed = list(built.repro_card_ids)
+    built.repro_card_ids.extend(item for item in ids if item not in packed)
+    if built.repro_card_ids:
         built.inputs["repro_cards"] = "present"
     else:
         built.inputs["repro_cards"] = "missing"
@@ -560,6 +634,18 @@ def _fill(work: Path, options: PaperOptions, inputs: PaperInputs, built: _Built)
     frames = _qualitative(work, options, inputs, built)
     if inputs.against is not None:
         _against(work, options, inputs, frames, built)
+
+
+def _pack_capsules(work: Path, capsules: PaperCapsules, built: _Built) -> None:
+    """The capsules the tables name, byte for byte, and what the zip says about them."""
+    for relative, data in capsules.files().items():
+        dest = work / relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+        built.files[relative] = "capsule"
+    built.repro_card_ids.extend(capsules.card_ids())
+    built.notes.extend(capsules.notes())
+    built.capsules = capsules.manifest()
 
 
 def _load_metrics(inputs: PaperInputs, built: _Built) -> list[Mapping[str, object]]:
@@ -832,17 +918,8 @@ def _first_mean(ap: object) -> tuple[str | None, float | None]:
     return None, None
 
 
-def _breakdown_table(
-    block: Mapping[str, object],
-    options: PaperOptions,
-    tag: str = "(BEV)",
-    note: str = "protocol not recorded",
-) -> str:
-    bins = _dicts(block.get("bins"))
-    if not bins:
-        return _plain_tex(NOTE_COMPARISON)
-    thresholds = [row.get("threshold") for row in bins if isinstance(row.get("threshold"), str)]
-    shown = f"AP@{thresholds[0]} {tag}" if thresholds else f"AP {tag}"
+def _bin_runs(bins: Iterable[Mapping[str, object]]) -> list[str]:
+    """The run ids of a breakdown's bins, in the order they first appear."""
     run_ids: list[str] = []
     for row in bins:
         runs = row.get("runs")
@@ -850,9 +927,27 @@ def _breakdown_table(
             for run_id in cast(dict[object, object], runs):
                 if isinstance(run_id, str) and run_id not in run_ids:
                     run_ids.append(run_id)
-    header = ["Bin", *[f"{run_id} {shown}" for run_id in run_ids]]
+    return run_ids
+
+
+def _breakdown_table(
+    block: Mapping[str, object],
+    options: PaperOptions,
+    tag: str = "(BEV)",
+    note: str = "protocol not recorded",
+    capsules: TableCapsules | None = None,
+) -> str:
+    bins = _dicts(block.get("bins"))
+    if not bins:
+        return _plain_tex(NOTE_COMPARISON)
+    thresholds = [row.get("threshold") for row in bins if isinstance(row.get("threshold"), str)]
+    shown = f"AP@{thresholds[0]} {tag}" if thresholds else f"AP {tag}"
+    run_ids = _bin_runs(bins)
+    # Without capsules the header stays as it always was, a run id written as it is.
+    names = run_ids if capsules is None else [_tex_text(run_id) for run_id in run_ids]
+    header = ["Bin", *[f"{name} {shown}" for name in names]]
     if options.include_counts:
-        header.extend(f"{run_id} objects" for run_id in run_ids)
+        header.extend(f"{name} objects" for name in names)
     body: list[list[str]] = []
     numeric: list[list[float | None]] = []
     for row in bins:
@@ -879,7 +974,13 @@ def _breakdown_table(
     if options.include_counts:
         spec += " S[table-format=4.0]" * len(run_ids)
     title = f"{block.get('agent', '')} {block.get('source', '')} by {block.get('name', '')}".strip()
-    return _tabular(f"{title}. {note}.", spec, header, body)
+    if capsules is None or not any(run_id in capsules.marks for run_id in run_ids):
+        return _tabular(f"{title}. {note}.", spec, header, body)
+    foot = ["Capsule", *[capsules.cell(run_id) for run_id in run_ids]]
+    if options.include_counts:
+        foot.extend("{}" for _run_id in run_ids)
+    legend = capsules.legend(run_ids)
+    return _tabular(f"{title}. {note}.", spec, header, body, foot=foot, legend=legend)
 
 
 def _try_pr(
@@ -1174,12 +1275,17 @@ def _qualitative(
 def _check_against(options: PaperOptions, inputs: PaperInputs) -> None:
     """Refuse a request for two-run figures that lacks something they need."""
     if inputs.against is None:
-        if (inputs.output_agent, inputs.output_source) != (None, None):
+        if (inputs.output_agent, inputs.output_source, inputs.radius_m) != (None, None, None):
             raise PaperExportError(
-                "an agent and a source choose the output of the two-run figures; name the "
+                "an agent, a source and a radius belong to the two-run figures; name the "
                 "second run too (--against, or against in a request), or leave them out"
             )
         return
+    if inputs.radius_m is not None:
+        try:
+            check_radius(inputs.radius_m)
+        except CoperceiveError as exc:
+            raise PaperExportError(str(exc)) from exc
     if inputs.run_id is None or inputs.predictions_root is None:
         raise PaperExportError(
             "a figure of two runs needs the first run and its predictions root "
@@ -1240,7 +1346,8 @@ def _against(
                 "`coperceive eval run` again"
             ) from exc
         if figure.pair is not None:
-            _draw_pair(work, scene, frame, figure.pair, options.agent_colors, built)
+            look = (options.agent_colors, inputs.radius_m)
+            _draw_pair(work, scene, frame, figure.pair, look, built)
         if frame.scene_id not in scenes:
             scenes.add(frame.scene_id)
             built.notes.extend(note for note in figure.notes if note not in built.notes)
@@ -1257,16 +1364,25 @@ def _bars(bars: RunBars, stem: Path) -> tuple[Path, Path]:
     return write_comparison_bars(bars, stem)
 
 
+@paper_style()
 def _draw_pair(
-    work: Path, scene: Scene, frame: PaperFrame, pair: RunPair, agent_colors: str, built: _Built
+    work: Path,
+    scene: Scene,
+    frame: PaperFrame,
+    pair: RunPair,
+    look: tuple[str, float | None],
+    built: _Built,
 ) -> None:
-    """The panels as PNG and PDF."""
+    """The panels as PNG and PDF. ``look`` is how agents are coloured and the radius shown."""
     from coperceive.plot import PlotError, render_bev_pair
 
+    colours, radius_m = look
     for fmt in ("png", "pdf"):
         dest = work / "qualitative" / f"{frame.scene_id}_{frame.time_us}_comparison.{fmt}"
         try:
-            render_bev_pair(scene, dest, pair, theme="light", agent_colors=agent_colors)
+            render_bev_pair(
+                scene, dest, pair, theme="light", agent_colors=colours, radius_m=radius_m
+            )
         except (PlotError, OSError, CoperceiveError, ValueError) as exc:
             # An OSError names a path of this machine, which has no place in a shared zip.
             told = isinstance(exc, (PlotError, CoperceiveError))
@@ -1317,6 +1433,7 @@ def _frames_from_bookmarks(path: Path, scenes_root: Path, built: _Built) -> list
     return frames
 
 
+@paper_style()
 def _draw_frame(
     work: Path, frame: PaperFrame, inputs: PaperInputs, built: _Built, agent_colors: str
 ) -> bool:
@@ -1407,6 +1524,8 @@ def _draw(work: Path, stem: str, built: _Built, draw: Callable[[Path], tuple[Pat
 
 
 def _manifest(built: _Built, created_utc: str) -> dict[str, object]:
+    # Only an export that was asked for its capsules has the key.
+    capsules = {} if built.capsules is None else {"capsules": built.capsules}
     return {
         "format": FORMAT,
         "format_version": FORMAT_VERSION,
@@ -1415,6 +1534,7 @@ def _manifest(built: _Built, created_utc: str) -> dict[str, object]:
         "repro_card_ids": list(built.repro_card_ids),
         "inputs": dict(built.inputs),
         "notes": list(built.notes),
+        **capsules,
         "files": [],
     }
 
@@ -1485,22 +1605,6 @@ def _as_text(value: object) -> str:
     return ""
 
 
-def _tex_text(value: str) -> str:
-    pieces: list[str] = []
-    for character in value:
-        if character == "\\":
-            pieces.append("\\textbackslash{}")
-        elif character in "%&_#${}":
-            pieces.append("\\" + character)
-        elif character == "~":
-            pieces.append("\\textasciitilde{}")
-        elif character == "^":
-            pieces.append("\\textasciicircum{}")
-        else:
-            pieces.append(character)
-    return "{" + "".join(pieces) + "}"
-
-
 _PREAMBLE = (
     "% coperceive paper export. Load booktabs and siunitx.\n"
     "% Bold values need \\sisetup{detect-weight=true,detect-inline-weight=math}."
@@ -1511,9 +1615,20 @@ def _plain_tex(message: str) -> str:
     return _PREAMBLE + "\n\\noindent " + _tex_text(message)[1:-1] + "\n"
 
 
-def _tabular(caption: str, spec: str, header: Sequence[str], body: Sequence[Sequence[str]]) -> str:
+def _tabular(
+    caption: str,
+    spec: str,
+    header: Sequence[str],
+    body: Sequence[Sequence[str]],
+    *,
+    foot: Sequence[str] = (),
+    comment: str = "",
+    legend: str = "",
+) -> str:
+    """A table. ``foot`` is a last row under a rule of its own, ``comment`` whole comment
+    lines after the first ones, ``legend`` LaTeX between the tabular and the table's end."""
     lines = [
-        _PREAMBLE,
+        f"{_PREAMBLE}\n{comment}".rstrip("\n"),
         "\\begin{table}",
         "\\centering",
         "\\caption{" + _tex_text(caption)[1:-1] + "}",
@@ -1524,7 +1639,12 @@ def _tabular(caption: str, spec: str, header: Sequence[str], body: Sequence[Sequ
     ]
     for row in body:
         lines.append(" & ".join(row) + " \\\\")
-    lines.extend(["\\bottomrule", "\\end{tabular}", "\\end{table}", ""])
+    if foot:
+        lines.extend(["\\midrule", " & ".join(foot) + " \\\\"])
+    lines.extend(["\\bottomrule", "\\end{tabular}"])
+    if legend:
+        lines.append(legend)
+    lines.extend(["\\end{table}", ""])
     return "\n".join(lines)
 
 
@@ -1546,9 +1666,12 @@ def paper_inputs_from_cli(
     qualitative: bool,
     allow_datasets: tuple[str, ...],
     agent_colors: str = "type",
+    capsules: bool = False,
+    capsule_base_url: str | None = None,
     against: str | None = None,
     output_agent: str | None = None,
     output_source: str | None = None,
+    radius_m: float | None = None,
 ) -> tuple[PaperOptions, PaperInputs]:
     """Shared by ``coperceive export paper``. Explicit files win over sidecars."""
     options = PaperOptions(
@@ -1559,6 +1682,8 @@ def paper_inputs_from_cli(
         qualitative=qualitative,
         allow_datasets=allow_datasets,
         agent_colors=agent_colors,
+        capsules=capsules,
+        capsule_base_url=capsule_base_url,
     )
     cards = list(repro_cards)
     explicit_compare = compare is not None
@@ -1600,6 +1725,7 @@ def paper_inputs_from_cli(
         against=against,
         output_agent=output_agent,
         output_source=output_source,
+        radius_m=radius_m,
     )
     return options, paper_inputs
 
