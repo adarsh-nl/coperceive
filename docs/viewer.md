@@ -100,7 +100,7 @@ Lidar points are 2 CSS pixels and do not shrink with distance. A 6 pixel size fi
 | --- | --- | --- |
 | GET | `/api/scenes` | `{scene_id}` rows |
 | GET | `/api/scenes/{scene_id}` | agents, sensors, `times_us`, `point_sweeps`, `image_rows`, `images_staged` |
-| GET | `/api/scenes/{scene_id}/frame?time_us=` | poses, box lines, frustums, point-sensor counts; each box carries `row_digest`, the key that names it in an [annotation patch](guides/annotation-patches.md#in-the-apps-server) |
+| GET | `/api/scenes/{scene_id}/frame?time_us=` | poses, box lines, frustums, point-sensor counts (a sweep is listed only when its agent has a pose at that sample); each box carries `row_digest`, the key that names it in an [annotation patch](guides/annotation-patches.md#in-the-apps-server) |
 | GET | `/api/scenes/{scene_id}/points?time_us=&agent_id=&sensor_id=` | little-endian float32 `x, y, z` in the world frame |
 | GET | `/api/scenes/{scene_id}/image?time_us=&agent_id=&sensor_id=` | the image file recorded for that sample, or 404; a link that resolves outside the scene is 400 unless it lands under a `--media-root` |
 | GET | `/api/scenes/{scene_id}/map` | whether a sidecar map is linked |
@@ -124,6 +124,7 @@ Lidar points are 2 CSS pixels and do not shrink with distance. A 6 pixel size fi
 | POST | `/api/scenes/{scene_id}/patches` | start a patch (`{patch_id}`); 409 when it exists |
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/entries`, `/undo`, `/redo` | append an edit, an undo or a redo, with `expected_entries`; 409 when the patch changed meanwhile, 400 when the checker or the apply step refuses it |
 | POST | `/api/scenes/{scene_id}/fault-preview` | body `{time_us, spec, plugin, model, ego_agent}`; answer `{format, format_version, scene_id, time_us, spec, spec_version, ego_agent_id, ego_rule, model, warnings, agents}`: what the fault spec does to every agent at that sample, with no model run; see [Fault preview](#fault-preview) |
+| GET, POST | `/api/live/…` | a live ROS 2 session and its recording, only on the server of `coperceive ros2 live` (404 elsewhere): [Live topics](guides/ros2-recordings.md#routes) |
 | POST | `/api/scenes/{scene_id}/export/rerun` | `{path, samples}` |
 | POST | `/api/scenes/{scene_id}/export/sequence` | `{path, frames, width, height, fps, format}` for one camera |
 | POST | `/api/scenes/{scene_id}/export/view` | the same fields for uploaded canvas frames |
@@ -435,6 +436,10 @@ The ego is the one a run would leave untouched. Without `plugin` it is the first
 `repairs` lists every method `--repair` accepts, in name order: a built-in one with its `version` and the `modalities` it reads, a method of an installed package by `name` only (`source: package`, both null), because listing never imports a package. Each model's `repairs` names the methods `model run --repair` accepts for it: those that read a modality the model reads, every package method (what it reads is checked when a run names it), and none for a model that faults cannot reach, since a repair needs a fault spec.
 
 Both routes follow the rules of every other route: with `--token` they need `Authorization: Bearer`, and the `POST` needs `X-Coperceive-Request: 1`. The scene id rules are those of the other scene routes. A scene folder that is a link, or a JSON, parquet or `.bin` file in it that is a link, is refused (400) even when it points inside the served folder: replace the link with the folder or file, or serve the folder it points to.
+
+## Live session
+
+On the server of `coperceive ros2 live` the scene list starts with **Live ROS 2 session**, and the viewer opens on it unless the address names another scene. Its timeline grows as messages arrive: a playhead on the newest step moves on, any other stays where it is. The **Live session** card at the top of the right panel says what the step on screen lacks (an agent without a pose is named, never placed by guess), why sweeps are not drawn and which setting helps, how many sweeps the page was too slow to read, how many messages the timeline could not place in time, which topics give detected boxes (they are not drawn and not recorded), and when the session has ended, and holds **Record**, which writes a new scene with the code of `ros2 convert`. The page asks for new steps only while the session is on screen and running. Predictions, exports and the other blocks that need a scene on disk are there once the session is recorded. The address does not name live steps, because they cannot be opened again. Steps, limits and routes: [Live topics](guides/ros2-recordings.md#live-topics).
 
 ## Fault studio
 

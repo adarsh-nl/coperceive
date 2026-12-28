@@ -2120,7 +2120,8 @@ positional arguments:
                   of a rosbag2 SQLite recording.
     live          Subscribe to the topics of a running ROS 2 system with your own ROS 2 Python
                   client (rclpy) and serve what they carry, converted as ros2 convert converts it,
-                  on 127.0.0.1 only. Stops with Ctrl-C.
+                  on 127.0.0.1 only: the page at that address shows them as they arrive and can
+                  record them into a new scene. Stops with Ctrl-C.
 
 options:
   -h, --help  show this help message and exit
@@ -2163,7 +2164,7 @@ options:
   --config CONFIG  Topic configuration (YAML), the same file as for ros2 convert. See
                      docs/guides/ros2-recordings.md.
   --root ROOT  The folder of scenes the server also serves, as coperceive serve --root. It
-                     may hold no scene yet.
+                     may hold no scene yet. Record, in the page, writes its new scenes there.
   --port PORT  The port on 127.0.0.1 to serve on (default 8731; 0: a free port the system
                      picks, reported with --port-file).
   --port-file PATH  Write the port the server listens on to this file, as the one line port=<n>,

@@ -62,6 +62,7 @@ export type FrameFrustum = {
   has_image?: boolean;
 };
 export type FrameSensor = { agent_id: string; sensor_id: string; count: number };
+export type FrameSensorKey = { agent_id: string; sensor_id: string };
 /** A box marked as a keyframe by an edit of the open annotation patch; `box` is the key that
  *  names it in an edit. */
 export type PatchKeyframe = {
@@ -77,6 +78,10 @@ export type FrameDocument = {
   boxes: FrameBox[];
   frustums: FrameFrustum[];
   point_sensors: FrameSensor[];
+  /** A live step only (live.ts): sweeps not drawn, because their agent has no pose at the step… */
+  unposed_sensors?: FrameSensorKey[];
+  /** …or because their points have left the live buffer. */
+  gone_sensors?: FrameSensorKey[];
   /** In a patched frame: what the patch did to the scene (the parts the viewer reads). */
   patch?: { patch_id: string; entries: number; keyframes: PatchKeyframe[] };
 };
