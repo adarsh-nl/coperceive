@@ -42,7 +42,7 @@ A sweep cell without the record counts as made with the sweep's agents, because 
 
 ## A Slurm job into a run folder that exists
 
-The job runs in an empty scratch folder and copies its `run.json` over the one in the run folder. It cannot see the scenes that are already there, so the check inside `run_batch` cannot catch other agents, and the new record would claim the old scenes for its own list. `plan_slurm` therefore makes the check on `<out>/<run_id>` before anything is written (`check_job_agents`), for `model run --slurm`, `experiment plan` and `experiment submit`.
+The job runs in an empty scratch folder and copies its `run.json` over the one in the run folder. It cannot see the scenes that are already there, so the check inside `run_batch` cannot catch other agents, and the new record would claim the old scenes for its own list. `plan_slurm` therefore makes the check on `<out>/<run_id>` before anything is written (`check_job_run`), for `model run --slurm`, `experiment plan` and `experiment submit`.
 
 | Option for `--slurm --force` with other agents | Verdict |
 | --- | --- |
@@ -58,7 +58,7 @@ Known limits: a job that is still queued has made no run folder, so a second job
 
 | Caller | Could it get the wrong boxes? |
 | --- | --- |
-| `robustness sweep` | No. The list is in the digest of each cell's run id, so each list has its own folder and cache. A cell of an earlier version is therefore accepted without the record (`RunOptions.run_id_names_agents`), and an earlier sweep can still be scored. |
+| `robustness sweep` | No. The list is in the digest of each cell's run id, so each list has its own folder and cache. A cell of an earlier version is therefore accepted without the record (`RunOptions.run_id_names_request`), and an earlier sweep can still be scored. |
 | `eval contribution` | Not by its own commands, which never pass `--agents`. A clean run that had met the defect could be compared without a refusal. The plan and the report now refuse a clean run that records a list, and the report a leave-one-out run that does. A run without the record is taken as the model's own choice, and one note names it. |
 | `model run --slurm`, sweep jobs and arrays | Not in the job: it writes into its own empty scratch folder. The run copied home, with its cache, could meet it in a later command on the same run id, and a job of some scenes left the others with an earlier list's boxes. The job is now refused (above). |
 | Capsule and `repro rerun` | No. The capsule's job holds the list, and a rerun is a job of its own, in an empty scratch folder; submitting it into a run folder that exists is refused. |

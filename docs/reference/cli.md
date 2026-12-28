@@ -890,7 +890,9 @@ options:
   --agents AGENTS  Comma-separated agent ids; default: every agent of a type the model takes.
                         Recorded in run.json: a run id whose scenes were written with other agents
                         is refused without --force, and with --slurm always.
-  --source SOURCE
+  --source SOURCE  One of the sources the manifest lists for the model; default: the first.
+                        Recorded in run.json and checked for a run id that has scenes, like
+                        --agents.
   --scene-ids SCENE_IDS
                         Comma-separated scene ids.
   --raw-root RAW_ROOT
@@ -925,7 +927,9 @@ options:
   --work WORK
   --force  Write the selected scenes again. A scene comes from the run's cache when
                         it was computed with the same checkpoint, manifest, options, agents,
-                        faults and repair; add --no-cache to run the model for every scene.
+                        source, faults and repair; add --no-cache to run the model for every
+                        scene. Needed for a run id whose scenes were written with other settings;
+                        with --slurm that is always refused.
   --perturb PERTURB  Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7,
                         or one JSON object (needed for per-agent faults; see the Perturbations
                         page of the docs). Refused for a model whose manifest says that it reads
