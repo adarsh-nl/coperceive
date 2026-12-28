@@ -95,6 +95,7 @@ from coperceive.models.faults import fault_models, installed_manifest
 from coperceive.models.registry import RegistryError
 from coperceive.models.spec import ModelSpecError
 from coperceive.paper_export import (
+    PaperAddressError,
     PaperExportError,
     PaperFrame,
     PaperInputs,
@@ -515,13 +516,17 @@ class PaperExportRequest(BaseModel):
     metrics: list[str] = Field(default_factory=lambda: ["precision", "recall", "ap"])
     qualitative: bool = False
     allow_datasets: list[str] = Field(default_factory=list)
+    capsules: bool = False
+    capsule_base_url: str | None = None
     frames: list[PaperFrameIn] = Field(default_factory=list)
     agent_colors: str = "type"
     # A second run to draw beside ``run_id`` in the qualitative frames, and the output
     # (agent and source) of those figures; without one, the output the viewer opens on.
+    # ``radius_m`` keeps their panels to that many metres around the output's agent.
     against: str | None = None
     agent_id: str | None = None
     source: str | None = None
+    radius_m: float | None = None
 
 
 class ViewSequenceRequest(BaseModel):
@@ -1608,6 +1613,8 @@ def create_app(
                 metrics=tuple(body.metrics),
                 qualitative=body.qualitative,
                 allow_datasets=tuple(body.allow_datasets),
+                capsules=body.capsules,
+                capsule_base_url=body.capsule_base_url,
                 agent_colors=body.agent_colors,
             )
             frames = tuple(_paper_frame(app.state.root, item) for item in body.frames)
@@ -1648,8 +1655,12 @@ def create_app(
                     against=body.against,
                     output_agent=body.agent_id,
                     output_source=body.source,
+                    radius_m=body.radius_m,
                 ),
             )
+        except PaperAddressError as exc:
+            # The panel shows this text beside its address field.
+            return _json_error(400, str(exc), field="capsule_base_url")
         except PaperExportError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except ValueError as exc:
@@ -1660,6 +1671,7 @@ def create_app(
             "path": relative,
             "notes": notes if isinstance(notes, list) else [],
             "repro_card_ids": card_ids if isinstance(card_ids, list) else [],
+            **({"capsules": manifest["capsules"]} if body.capsules else {}),
         }
 
     @app.get("/api/scene-search/index", response_model=SceneSearchAnswer)
@@ -2540,10 +2552,10 @@ def _export_body(root: Path, result: SequenceExport) -> dict[str, object]:
     }
 
 
-def _json_error(status: int, detail: str):
+def _json_error(status: int, detail: str, **more: str):
     from fastapi.responses import JSONResponse
 
-    return JSONResponse(status_code=status, content={"detail": detail})
+    return JSONResponse(status_code=status, content={"detail": detail, **more})
 
 
 async def _event_stream(db_path: Path) -> AsyncIterator[str]:

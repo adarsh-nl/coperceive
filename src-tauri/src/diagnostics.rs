@@ -459,11 +459,11 @@ pub fn copy(context: &Value, note: &str) -> Result<(), String> {
     }
 }
 
+/// Writes the zip under another name in the same folder and renames it when it is complete, so
+/// `destination` never holds half a zip. A save that fails leaves no file of its own behind and
+/// keeps an older zip as it was. When `destination` is a link to a file, that file is replaced and
+/// the link stays; a link to nothing is itself replaced.
 pub fn save_zip_in(dir: &Path, destination: &Path, context: &Value, note: &str) -> Result<PathBuf, String> {
-    use std::io::Write;
-    use zip::write::SimpleFileOptions;
-    use zip::CompressionMethod;
-
     let bundle = build_bundle_in(dir, context);
     let report_text = copy_text_in(dir, context, note);
     let parent = destination.parent().ok_or_else(|| "Choose a folder for diagnostics.".to_string())?;
@@ -473,8 +473,44 @@ pub fn save_zip_in(dir: &Path, destination: &Path, context: &Value, note: &str) 
     if zip_path.extension().and_then(|ext| ext.to_str()) != Some("zip") {
         zip_path.set_extension("zip");
     }
+    // A rename onto a link would replace the link and leave the file it names as it was.
+    let target = match fs::symlink_metadata(&zip_path) {
+        Ok(found) if found.file_type().is_symlink() => fs::canonicalize(&zip_path).unwrap_or_else(|_| zip_path.clone()),
+        _ => zip_path.clone(),
+    };
 
-    let file = fs::File::create(&zip_path).map_err(|error| format!("Could not create zip: {error}"))?;
+    let (partial, file) = create_partial(&target).map_err(|error| format!("Could not create zip: {error}"))?;
+    let saved = write_zip(file, &report_text, &bundle)
+        .and_then(|()| fs::rename(&partial, &target).map_err(|error| format!("Could not save zip: {error}")));
+    if let Err(error) = saved {
+        let _ = fs::remove_file(&partial);
+        return Err(error);
+    }
+    Ok(zip_path)
+}
+
+/// A new hidden file beside `target`. Each call makes its own, so two saves at the same time never
+/// write to one file, and a file that a killed app left behind is passed over.
+fn create_partial(target: &Path) -> std::io::Result<(PathBuf, fs::File)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = target.with_file_name(format!(".coperceive-diagnostics-{}-{id}.partial", std::process::id()));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// The zip's content. The file is closed when this returns: Windows does not rename an open one.
+fn write_zip(file: fs::File, report_text: &str, bundle: &Bundle) -> Result<(), String> {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::CompressionMethod;
+
     let mut zip = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
@@ -487,7 +523,7 @@ pub fn save_zip_in(dir: &Path, destination: &Path, context: &Value, note: &str) 
     }
 
     zip.finish().map_err(|error| format!("Could not finish zip: {error}"))?;
-    Ok(zip_path)
+    Ok(())
 }
 
 /// Save the exact redacted bundle as a zip: report.txt plus one file per
@@ -612,6 +648,91 @@ mod tests {
         assert!(names.contains("crash-"), "{names}");
         assert!(names.contains("desktop.log"), "{names}");
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_zip_replaces_the_older_one_only_when_it_is_complete() {
+        let dir = temp_home();
+        let target = dir.join("out").join("diagnostics.zip");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, "an older file").unwrap();
+        // A second name for the older file: written in place, it would change too.
+        let older = dir.join("older");
+        fs::hard_link(&target, &older).unwrap();
+
+        let saved = save_zip_in(&dir, &target, &serde_json::json!({}), "").unwrap();
+
+        assert_eq!(saved, target);
+        assert_eq!(fs::read_to_string(&older).unwrap(), "an older file");
+        assert!(zip::ZipArchive::new(fs::File::open(&target).unwrap()).unwrap().by_name("report.txt").is_ok());
+        let names: Vec<_> = fs::read_dir(target.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["diagnostics.zip"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_that_fails_leaves_no_file_behind() {
+        let dir = temp_home();
+        // A folder with a file in it has the zip's name: the finished zip cannot take its place.
+        let target = dir.join("out").join("diagnostics.zip");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("kept.txt"), "kept").unwrap();
+
+        let error = save_zip_in(&dir, &target, &serde_json::json!({}), "").unwrap_err();
+
+        assert!(error.starts_with("Could not save zip: "), "{error}");
+        assert_eq!(fs::read_to_string(target.join("kept.txt")).unwrap(), "kept");
+        let names: Vec<_> = fs::read_dir(target.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["diagnostics.zip"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_saves_to_one_place_never_share_a_partial_file() {
+        use std::io::Write;
+        let dir = temp_home();
+        let target = dir.join("diagnostics.zip");
+        let (first, mut file) = create_partial(&target).unwrap();
+        file.write_all(b"the first save").unwrap();
+
+        let (second, _other) = create_partial(&target).unwrap();
+        let saved = save_zip_in(&dir, &target, &serde_json::json!({}), "").unwrap();
+
+        assert_ne!(first, second);
+        assert_eq!((first.parent(), second.parent()), (target.parent(), target.parent()));
+        assert_eq!(fs::read_to_string(&first).unwrap(), "the first save");
+        assert!(zip::ZipArchive::new(fs::File::open(saved).unwrap()).unwrap().by_name("report.txt").is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_to_a_link_replaces_the_linked_file_and_keeps_the_link() {
+        let dir = temp_home();
+        let (elsewhere, chosen) = (dir.join("elsewhere"), dir.join("chosen"));
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::create_dir_all(&chosen).unwrap();
+        let (linked, link) = (elsewhere.join("kept.zip"), chosen.join("diagnostics.zip"));
+        fs::write(&linked, "an older file").unwrap();
+        std::os::unix::fs::symlink(&linked, &link).unwrap();
+        let opens = |path: &Path| {
+            zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap().by_name("report.txt").is_ok()
+        };
+
+        assert_eq!(save_zip_in(&dir, &link, &serde_json::json!({}), "").unwrap(), link);
+
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(!fs::symlink_metadata(&linked).unwrap().file_type().is_symlink() && opens(&linked));
+        for folder in [&elsewhere, &chosen] {
+            assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+        }
+
+        // A link to nothing: the zip takes its place.
+        fs::remove_file(&linked).unwrap();
+        save_zip_in(&dir, &link, &serde_json::json!({}), "").unwrap();
+        assert!(!fs::symlink_metadata(&link).unwrap().file_type().is_symlink() && opens(&link));
+        assert!(!linked.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

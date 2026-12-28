@@ -610,6 +610,7 @@ pub fn run_local_streaming(
     stream_local(bin, args, limits, cancel, false, &mut |pipe, line| {
         pipe == Pipe::Stdout && on_line(line)
     })
+    .map(|(result, _)| result)
 }
 
 /// [`run_local_streaming`] that also hands each stderr line to `on_line` as it
@@ -624,6 +625,19 @@ pub fn run_local_streaming_pipes(
     cancel: &AtomicBool,
     on_line: &mut dyn FnMut(Pipe, &str) -> bool,
 ) -> Result<CommandResult, StreamError> {
+    run_local_streaming_code(bin, args, limits, cancel, on_line).map(|(result, _)| result)
+}
+
+/// [`run_local_streaming_pipes`] that also returns the exit code (None when a signal ended the
+/// command). For ssh it is the remote command's own code, or 255 when ssh itself failed or lost
+/// the connection.
+pub fn run_local_streaming_code(
+    bin: &str,
+    args: &[String],
+    limits: StreamLimits,
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(Pipe, &str) -> bool,
+) -> Result<(CommandResult, Option<i32>), StreamError> {
     stream_local(bin, args, limits, cancel, true, on_line)
 }
 
@@ -634,7 +648,7 @@ fn stream_local(
     cancel: &AtomicBool,
     stderr_lines: bool,
     on_line: &mut dyn FnMut(Pipe, &str) -> bool,
-) -> Result<CommandResult, StreamError> {
+) -> Result<(CommandResult, Option<i32>), StreamError> {
     if cancel.load(Ordering::SeqCst) {
         return Err(StreamError::Cancelled);
     }
@@ -658,17 +672,18 @@ pub fn run_command_streaming(
     stream_command(command, limits, cancel, false, &mut |pipe, line| {
         pipe == Pipe::Stdout && on_line(line)
     })
+    .map(|(result, _)| result)
 }
 
 /// The streaming loop behind every function above: `stderr_lines` says whether
-/// stderr lines reach `on_line` too, each with its pipe.
+/// stderr lines reach `on_line` too, each with its pipe. Returns the exit code too.
 fn stream_command(
     mut command: std::process::Command,
     limits: StreamLimits,
     cancel: &AtomicBool,
     stderr_lines: bool,
     on_line: &mut dyn FnMut(Pipe, &str) -> bool,
-) -> Result<CommandResult, StreamError> {
+) -> Result<(CommandResult, Option<i32>), StreamError> {
     if cancel.load(Ordering::SeqCst) {
         return Err(StreamError::Cancelled);
     }
@@ -796,11 +811,12 @@ fn stream_command(
             }
         }
         if let (Some(done), false, Some(stderr)) = (status, stdout_open, stderr_text.as_ref()) {
-            return Ok(CommandResult {
+            let result = CommandResult {
                 success: done.success(),
                 stdout: stdout_text,
                 stderr: stderr.clone(),
-            });
+            };
+            return Ok((result, done.code()));
         }
         if cancel.load(Ordering::SeqCst) {
             stop(&mut child);
