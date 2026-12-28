@@ -7776,6 +7776,17 @@
               }
             ],
             "title": "Source"
+          },
+          "radius_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Radius M"
           }
         },
         "type": "object",

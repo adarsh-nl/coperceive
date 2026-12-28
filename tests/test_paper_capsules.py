@@ -690,7 +690,8 @@ def test_capsules_and_a_second_run_do_not_change_each_other(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The two-run figures and the capsules in one export: the zip is what each option alone
-    adds, and an export with one of them holds nothing of the other."""
+    adds, and an export with one of them holds nothing of the other. A radius changes the
+    two-run panels and nothing else, from the app and from the command."""
     monkeypatch.setattr("coperceive.paper_export._now", lambda: STAMP)
     root = tmp_path / "scenes"
     write_set(root, tmp_path / "contribution.csv")
@@ -734,6 +735,29 @@ def test_capsules_and_a_second_run_do_not_change_each_other(
     assert both.manifest["inputs"]["box_comparison"] == "present"
     assert "capsules" not in pair.manifest
     assert "box_comparison" not in capsules.manifest["inputs"]
+
+    def changed(one: Zip, other: Zip) -> set[str]:
+        assert set(one.files) == set(other.files)
+        return {name for name in one.files if one.files[name] != other.files[name]}
+
+    # With a radius the panels are other pictures under the same names. The bars, the tables,
+    # the capsule, the manifest and the notes are the ones of the export without it.
+    near_pair = export(against=RUNS["car-b"], radius_m=25)
+    near_both = export(capsules=True, against=RUNS["car-b"], radius_m=25)
+    panels = {f"qualitative/{SCENE}_0_comparison.{kind}" for kind in ("png", "pdf")}
+    assert panels < figures
+    assert changed(near_pair, pair) == panels
+    assert changed(near_both, both) == panels
+    for name in set(near_both.files) - EXTRA:
+        alone = near_pair if name in figures else capsules
+        assert near_both.files[name] == alone.files[name], name
+
+    out = tmp_path / "cli.zip"
+    command = ["export", "paper", "--out", str(out), "--run", CLEAN, "--capsules"]
+    command += ["--predictions", str(root / "predictions"), "--scenes", str(root)]
+    command += ["--qualitative", "--frames", json.dumps(frames)]
+    _main_ok([*command, "--against", RUNS["car-b"], "--radius-m", "25"])
+    assert changed(_read(out), near_both) == set()
 
 
 def test_an_address_without_capsules_is_refused() -> None:

@@ -4767,6 +4767,18 @@ def test_the_paper_export_offers_run_a_beside_run_b_once_a_run_is_compared(
     box.focus()
     page.keyboard.press("Space")
     assert box.is_checked()
+    radius = page.get_by_role("textbox", name="Radius around the agent (m)")
+    assert radius.input_value() == ""
+    # The field keeps what is typed, says when it is no radius, and nothing is sent then.
+    radius.fill("40")
+    radius.select_text()
+    problem = page.locator("#paper-both-runs-radius-error")
+    for key, text, wrong in (("0", "0", True), (".", "0.", True), ("5", "0.5", False)):
+        page.keyboard.press(key)
+        contributing.wait_for(lambda count=int(wrong): problem.count() == count, f"at {text}")
+        assert radius.input_value() == text
+        assert page.locator("#export-paper").is_disabled() is wrong
+    radius.fill("25")
     with page.expect_request(
         lambda request: request.method == "POST" and request.url.endswith("/export/paper")
     ) as sent:
@@ -4775,6 +4787,7 @@ def test_the_paper_export_offers_run_a_beside_run_b_once_a_run_is_compared(
     assert response is not None and response.ok
     asked = cast(dict[str, object], sent.value.post_data_json)
     assert (asked["against"], asked["agent_id"], asked["source"]) == (other, "ego", "fused")
+    assert asked["radius_m"] == 25
     path = cast(dict[str, str], response.json())["path"]
     with zipfile.ZipFile(contribution_viewer.scenes / path) as archive:
         names = set(archive.namelist())
@@ -4785,9 +4798,9 @@ def test_the_paper_export_offers_run_a_beside_run_b_once_a_run_is_compared(
 def test_the_paper_panel_exports_capsules_and_two_runs_together_and_each_alone(
     contributing: _Session, contribution_viewer: _ContributionViewer
 ) -> None:
-    """Three exports from one open panel: with both choices, then with the capsules alone,
-    then with run A beside run B alone. A choice that is taken back leaves nothing behind in
-    the next request, the zip or the panel."""
+    """Three exports from one open panel: with both choices and a radius, then with the
+    capsules alone, then with run A beside run B alone and the radius emptied. A choice that
+    is taken back leaves nothing behind in the next request, the zip or the panel."""
     page = contributing.page
     page.locator("#prediction-compare").click()
     page.get_by_role("option", name=f"B: {CONTRIBUTION_RUNS['car-b']}", exact=True).click()
@@ -4816,22 +4829,26 @@ def test_the_paper_panel_exports_capsules_and_two_runs_together_and_each_alone(
         path = cast(dict[str, str], response.json())["path"]
         with zipfile.ZipFile(contribution_viewer.scenes / path) as archive:
             drawn = figure in archive.namelist()
-        optional = {"against", "agent_id", "source", "capsules", "capsule_base_url"}
+        optional = {"against", "agent_id", "source", "radius_m", "capsules", "capsule_base_url"}
         return optional & set(asked), drawn, report.inner_text()
 
     both_runs.check()
+    radius = page.get_by_role("textbox", name="Radius around the agent (m)")
+    radius.fill("25")
     page.check("#paper-capsules")
     fields, drawn, text = export()
-    assert fields == {"against", "agent_id", "source", "capsules"}
+    assert fields == {"against", "agent_id", "source", "radius_m", "capsules"}
     assert drawn and said in text, text
 
     both_runs.uncheck()
+    contributing.wait_for(lambda: radius.count() == 0, "the radius field to go")
     fields, drawn, text = export()
     assert fields == {"capsules"}
     assert not drawn and said in text, text
 
     page.uncheck("#paper-capsules")
     both_runs.check()
+    radius.fill("")
     fields, drawn, text = export()
     assert fields == {"against", "agent_id", "source"}
     assert drawn and text == "", text

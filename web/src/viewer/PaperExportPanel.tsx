@@ -3,6 +3,7 @@ import { AGENT_COLOUR_OPTIONS, isAgentColourMode } from "./exportColours";
 import {
   PAPER_METRICS,
   bothRunsNote,
+  checkRadius,
   type PaperCapsuleReport,
   type PaperComparison,
   type PaperOptions,
@@ -34,6 +35,8 @@ export default function PaperExportPanel({
   onChange,
   onExport,
 }: PaperExportPanelProps) {
+  const asksRadius = options.qualitative && options.bothRuns && comparison !== null;
+  const radiusError = asksRadius ? checkRadius(options.bothRunsRadius).error : null;
   return (
     <fieldset className="paper-export" disabled={disabled}>
       <legend>Paper</legend>
@@ -118,6 +121,27 @@ export default function PaperExportPanel({
             Run A beside run B
           </label>
         ) : null}
+        {asksRadius ? (
+          <label htmlFor="paper-both-runs-radius">
+            Radius around the agent (m)
+            <input
+              id="paper-both-runs-radius"
+              type="text"
+              inputMode="decimal"
+              size={6}
+              placeholder="all"
+              value={options.bothRunsRadius}
+              aria-invalid={radiusError ? "true" : undefined}
+              aria-describedby={radiusError ? "paper-both-runs-radius-error" : "paper-both-runs-note"}
+              onChange={(event) => onChange({ ...options, bothRunsRadius: event.target.value })}
+            />
+          </label>
+        ) : null}
+        {radiusError ? (
+          <span id="paper-both-runs-radius-error" className="bad">
+            {radiusError}
+          </span>
+        ) : null}
         <label htmlFor="paper-griffin">
           <input
             id="paper-griffin"
@@ -144,7 +168,14 @@ export default function PaperExportPanel({
         {options.qualitative ? <span id="paper-both-runs-note"> {bothRunsNote(runA, comparison)}</span> : null}
       </p>
       <PaperCapsules options={options} problem={addressProblem} onChange={onChange} />
-      <button id="export-paper" type="button" className="ghost" onClick={onExport} disabled={disabled}>
+      <button
+        id="export-paper"
+        type="button"
+        className="ghost"
+        onClick={onExport}
+        disabled={disabled || radiusError !== null}
+        aria-describedby={radiusError ? "paper-both-runs-radius-error" : undefined}
+      >
         Export for paper
       </button>
       {/* Always there: a screen reader announces a change inside a status region it knows. */}

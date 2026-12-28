@@ -890,7 +890,9 @@ options:
   --agents AGENTS  Comma-separated agent ids; default: every agent of a type the model takes.
                         Recorded in run.json: a run id whose scenes were written with other agents
                         is refused without --force, and with --slurm always.
-  --source SOURCE
+  --source SOURCE  One of the sources the manifest lists for the model; default: the first.
+                        Recorded in run.json and checked for a run id that has scenes, like
+                        --agents.
   --scene-ids SCENE_IDS
                         Comma-separated scene ids.
   --raw-root RAW_ROOT
@@ -925,7 +927,9 @@ options:
   --work WORK
   --force  Write the selected scenes again. A scene comes from the run's cache when
                         it was computed with the same checkpoint, manifest, options, agents,
-                        faults and repair; add --no-cache to run the model for every scene.
+                        source, faults and repair; add --no-cache to run the model for every
+                        scene. Needed for a run id whose scenes were written with other settings;
+                        with --slurm that is always refused.
   --perturb PERTURB  Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7,
                         or one JSON object (needed for per-agent faults; see the Perturbations
                         page of the docs). Refused for a model whose manifest says that it reads
@@ -2357,7 +2361,8 @@ options:
 ```text
 usage: coperceive export bev [-h] --out OUT [--time-us TIME_US] [--maps MAPS] [--format {png,svg}]
        [--theme {dark,light}] [--color {agent,class}] [--colour-by {type,agent}] [--run RUN]
-       [--predictions PREDICTIONS] [--against RUN] [--agent AGENT] [--source SOURCE] scene
+       [--predictions PREDICTIONS] [--against RUN] [--agent AGENT] [--source SOURCE] [--radius-m M]
+       scene
 
 positional arguments:
   scene                 One schema 1 scene directory.
@@ -2391,6 +2396,9 @@ options:
                         single one, else the first).
   --source SOURCE  With --against: the source (single or fused) of the output a two-run
                         figure shows.
+  --radius-m M  With --against: draw only what lies within M metres of the output's agent,
+                        a box by its centre, and count the boxes farther away. Default: every box
+                        the evaluations judged; ignored boxes outside that view are counted.
 ```
 
 ## `coperceive export overlay`
@@ -2431,7 +2439,8 @@ usage: coperceive export paper [-h] --out OUT [--run RUN] [--predictions PREDICT
        REPRO_CARD] [--capsules] [--capsule-base-url URL] [--bookmarks BOOKMARKS] [--frames FRAMES]
        [--decimals DECIMALS] [--bold-best | --no-bold-best] [--include-counts | --no-include-counts]
        [--metric {precision,recall,ap,recovered,lost_by_fusion}] [--qualitative] [--allow-dataset
-       ALLOW_DATASET] [--against RUN] [--agent AGENT] [--source SOURCE] [--colour-by {type,agent}]
+       ALLOW_DATASET] [--against RUN] [--agent AGENT] [--source SOURCE] [--radius-m M] [--colour-by
+       {type,agent}]
 
 options:
   -h, --help  show this help message and exit
@@ -2477,6 +2486,9 @@ options:
                         single one, else the first).
   --source SOURCE  With --against: the source (single or fused) of the output a two-run
                         figure shows.
+  --radius-m M  With --against: draw only what lies within M metres of the output's agent,
+                        a box by its centre, and count the boxes farther away. Default: every box
+                        the evaluations judged; ignored boxes outside that view are counted.
   --colour-by {type,agent}
                         How each agent is coloured: type (the default) gives every agent the
                         colour of its type; agent gives each agent its own colour, the same as in

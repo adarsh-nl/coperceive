@@ -24,6 +24,9 @@ export type PaperOptions = {
   capsuleAddress: string;
   /** Also draw run A beside run B for the qualitative frame, when a run B is compared. */
   bothRuns: boolean;
+  /** The radius field as it is typed: metres around the output's agent the two-run panels
+   * show. Empty shows every judged box. */
+  bothRunsRadius: string;
 };
 
 /** The compared run (run B) and the output the viewer shows, for the two-run figures. */
@@ -52,6 +55,8 @@ export type PaperRequest = {
   against?: string;
   agent_id?: string;
   source?: string;
+  /** Set only with two-run figures of a limited radius. */
+  radius_m?: number;
 };
 
 export function defaultPaperOptions(): PaperOptions {
@@ -67,7 +72,32 @@ export function defaultPaperOptions(): PaperOptions {
     capsules: false,
     capsuleAddress: "",
     bothRuns: false,
+    bothRunsRadius: "",
   };
+}
+
+/** The radius that is typed: any number above 0, as the command takes it, or null for an
+ * empty field. Otherwise what is wrong with it. */
+export function checkRadius(text: string): { radiusM: number | null; error: string | null } {
+  if (text.trim() === "") {
+    return { radiusM: null, error: null };
+  }
+  const value = Number(text);
+  if (Number.isFinite(value) && value > 0) {
+    return { radiusM: value, error: null };
+  }
+  return {
+    radiusM: null,
+    error: "The radius must be a number above 0, for example 40 or 12.5. Leave it empty to show every judged box.",
+  };
+}
+
+function radiusField(text: string): { radius_m?: number } {
+  const { radiusM, error } = checkRadius(text);
+  if (error !== null) {
+    throw new Error(error);
+  }
+  return radiusM === null ? {} : { radius_m: radiusM };
 }
 
 export function clampDecimals(value: number): number {
@@ -120,7 +150,12 @@ export function paperRequestBody(
     ...(options.capsules ? { capsules: true as const } : {}),
     ...(options.capsules && address ? { capsule_base_url: address } : {}),
     ...(options.qualitative && options.bothRuns && runId && frame && comparison
-      ? { against: comparison.against, agent_id: comparison.agentId, source: comparison.source }
+      ? {
+          against: comparison.against,
+          agent_id: comparison.agentId,
+          source: comparison.source,
+          ...radiusField(options.bothRunsRadius),
+        }
       : {}),
   };
 }
@@ -133,7 +168,9 @@ export function bothRunsNote(runA: string, comparison: PaperComparison | null): 
   return (
     `Run A beside run B adds the AP of ${runA} and ${comparison.against} per range and occlusion bin, ` +
     `for the output ${comparison.agentId} ${comparison.source}. The figure of both at this sample follows ` +
-    "the rule for the qualitative frames: it is added for fixtures, for Griffin and CARLA once allowed here, and for no other dataset."
+    "the rule for the qualitative frames: it is added for fixtures, for Griffin and CARLA once allowed here, and for no other dataset. " +
+    "A radius limits it to that many metres around the output's agent and counts the boxes farther away; " +
+    "without one it shows every box the evaluations judged."
   );
 }
 

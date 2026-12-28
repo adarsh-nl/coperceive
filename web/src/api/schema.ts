@@ -2689,6 +2689,8 @@ export interface components {
             agent_id?: string | null;
             /** Source */
             source?: string | null;
+            /** Radius M */
+            radius_m?: number | null;
         };
         /** PaperFrameIn */
         PaperFrameIn: {

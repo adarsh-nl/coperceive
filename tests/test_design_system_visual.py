@@ -1857,7 +1857,29 @@ _EXPERIMENT_BRIDGE = r"""
     prediction_stream: () => ({
       offset: 0, size: 0, boxes: 0, sources: [], progress: null, idle: true, latest: null,
     }),
+    model_code_list: () => ownModels,
+    model_code_register: () => {
+      ownModels = [ownModel];
+      return { codes: ownModels, problems: [] };
+    },
+    model_code_clone: () => {
+      const report = { state: "cloned", folder: ownFolder, atMs: 1700000000000,
+                       message: ownFolder + " is at commit " + ownCommit + " with no changes." };
+      ownModels = [{ ...ownModel, state: "cloned", report }];
+      return ownModels;
+    },
   };
+  // "Bring your own model": one registration and its clone command.
+  const ownCommit = "0123456789abcdef0123456789abcdef01234567";
+  const ownKey = "github.com/example-lab/example-model/" + ownCommit;
+  const ownFolder = "/data/results/coperceive-models/" + ownKey;
+  const ownModel = {
+    key: ownKey, url: "https://github.com/example-lab/example-model.git", commit: ownCommit,
+    package: "example_pkg", python: "/opt/envs/a/bin/python",
+    state: "not_cloned", report: null, folder: ownFolder, problem: null, running: null,
+    cloneCommand: "sh -c 'the clone script' sh " + ownFolder,
+  };
+  let ownModels = [];
   window.__TAURI_INTERNALS__ = {
     invoke: async (command, args) => {
       window.__experimentCalls.push({ command, args });
@@ -1867,6 +1889,66 @@ _EXPERIMENT_BRIDGE = r"""
   };
 }
 """
+
+
+def test_own_model_is_registered_and_cloned_only_from_the_dialog(
+    visual_browser: Browser, app_url: str
+) -> None:
+    """Bring your own model on New experiment in a real browser, with the keyboard: register,
+    read the exact clone command with the focus on Cancel, Esc sends nothing, Clone sends the
+    text on screen once. The panel fits a narrow window. Every command is answered in the
+    page."""
+    fixture = Path(__file__).resolve().parent / "fixtures" / "plan_parity"
+    listing = json.loads((fixture / "model_list_no_raw.json").read_text(encoding="utf-8"))
+    context = visual_browser.new_context(viewport={"width": 760, "height": 700})
+    page = context.new_page()
+    try:
+        page.add_init_script(RICH_FIXTURE_INIT_SCRIPT)
+        page.goto(f"{app_url}/#/connect", wait_until="networkidle")
+        page.wait_for_selector(".c-sidebar", timeout=15000)
+        page.evaluate(_EXPERIMENT_BRIDGE, listing)
+        page.evaluate(
+            "() => window.dispatchEvent("
+            "new CustomEvent('coperceive-experiment-builder', { detail: true }))"
+        )
+        page.locator(".c-sidebar button", has_text="New experiment").first.click()
+        panel = page.get_by_label("Bring your own model")
+        opener = panel.get_by_role("button", name="Bring your own model…")
+        opener.wait_for(timeout=10000)
+        calls = page.evaluate("() => window.__experimentCalls")
+        assert not [call for call in calls if call["command"].startswith("model_code")]
+        opener.focus()
+        page.keyboard.press("Enter")
+        address = "https://github.com/example-lab/example-model"
+        panel.get_by_label("Repository address").fill(address)
+        page.keyboard.press("Enter")
+        clone = panel.get_by_role("button", name="Clone…")
+        clone.wait_for(timeout=5000)
+        overflow = panel.evaluate("(el) => el.scrollWidth - el.clientWidth")
+        assert overflow <= 0, f"the panel is {overflow} px wider than its column"
+
+        clone.focus()
+        page.keyboard.press("Enter")
+        dialog = page.locator('[role="alertdialog"]')
+        dialog.wait_for(timeout=5000)
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
+        command = dialog.locator("pre").inner_text()
+        assert command.startswith("sh -c 'the clone script' sh /data/results/coperceive-models/")
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="detached", timeout=5000)
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Clone…"
+
+        clone.click()
+        dialog.wait_for(timeout=5000)
+        dialog.locator(".c-confirm-actions button", has_text="Clone").dblclick()
+        dialog.wait_for(state="detached", timeout=5000)
+        panel.get_by_role("status").wait_for(timeout=5000)
+        assert "with no changes." in panel.get_by_role("status").inner_text()
+        calls = page.evaluate("() => window.__experimentCalls")
+        (sent,) = [call for call in calls if call["command"] == "model_code_clone"]
+        assert sent["args"]["command"] == command
+    finally:
+        context.close()
 
 
 def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
