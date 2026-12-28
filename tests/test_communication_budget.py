@@ -687,6 +687,20 @@ def test_hostile_names(root: Path, tmp_path: Path, drawn: list[Any]) -> None:
     assert len(shown_name("x" * 500)) <= 60
 
 
+def test_the_latex_table_has_each_remark_once_below_it(root: Path) -> None:
+    for run_id in ("raw-a", "raw-b"):
+        write_boxes(root, run_id, ALL[:4], recorded=provenance("c"))
+        evaluate(root, run_id)
+    said = {"raw-a": "features", "raw-b": "features"}
+    latex = latex_text(_build(root, ["mid-8", "raw-a", "raw-b"], said))
+    table, below = latex.split("\\end{tabular}}")
+    assert "not measured" not in table and "Remark" not in table
+    assert len({line.count(" & ") for line in table.splitlines() if " & " in line}) == 1
+    assert "{\\shortstack[r]{Mean bytes\\\\per frame}}" in table
+    assert below.count("not measured") == 1 and "Runs 2, 3: not measured: " in below
+    assert "-{}-option transmit\\_bits=32" in below and "--" not in below
+
+
 def test_a_run_that_is_a_link_out_of_the_root(root: Path, capsys: Any) -> None:
     outside = root.parent / "outside"
     shutil.move(root / "predictions" / "mid-8", outside)

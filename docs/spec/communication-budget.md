@@ -6,7 +6,7 @@
 | --- | --- |
 | `communication-budget.json` | The document described here ([schema](communication-budget.schema.json)). The other files are made from it. |
 | `communication-budget.csv` | One row per run, unrounded values, an empty cell for a value that is not known. |
-| `communication-budget.md`, `.tex` | The table for a note or a paper, with the caption and, in Markdown, the notes. The LaTeX table needs `booktabs` and `graphicx`. |
+| `communication-budget.md`, `.tex` | The table for a note or a paper, with the caption and, in Markdown, the notes. The LaTeX table needs `booktabs` and `graphicx`; it has the remarks as notes under the table, each once with the numbers of its runs, and fits a wide float (`table*`) best. |
 | `communication-budget.pdf`, `.svg`, `.png` | The plot of accuracy against mean bytes per frame. Not written, and an earlier one is removed, when matplotlib is missing or no run has both numbers. |
 
 The JSON, CSV, Markdown and LaTeX files hold no path, no time and no version of Coperceive; the `model` text of a run may name its plugin's version. The PDF and SVG files name the matplotlib version that drew them, and the SVG file has a fixed date: 1970-01-01, or the one in the environment variable `SOURCE_DATE_EPOCH`. The same runs give the same bytes, in whatever order they are named; the plot files also need the same matplotlib version and the same `SOURCE_DATE_EPOCH`, if it is set.

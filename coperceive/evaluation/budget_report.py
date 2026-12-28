@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import tempfile
+import textwrap
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import cast
@@ -35,6 +36,7 @@ _LATEX = {
     "|": "\\textbar{}",
     **{character: "\\" + character for character in "%&_#${}"},
 }
+_LIGATURE = re.compile(r"([-`'])(?=\1)")  # LaTeX sets two of these as one other character
 _Json = dict[str, object]
 
 
@@ -158,14 +160,26 @@ def markdown_text(document: Mapping[str, object]) -> str:
 
 def latex_escape(text: str) -> str:
     clean = one_line(text).replace("\N{REPLACEMENT CHARACTER}", "?")  # not in LaTeX's fonts
-    return "".join(_LATEX.get(character, character) for character in clean)
+    escaped = "".join(_LATEX.get(character, character) for character in clean)
+    return _LIGATURE.sub(r"\1{}", escaped)
+
+
+def _latex_header(text: str) -> str:
+    lines = textwrap.wrap(text, 10)
+    stacked = "\\\\".join(map(latex_escape, lines))
+    return f"\\shortstack[r]{{{stacked}}}" if len(lines) > 1 else latex_escape(text)
 
 
 def latex_text(document: Mapping[str, object]) -> str:
-    """A booktabs table. Every cell is in braces, so one that starts with ``[`` is not read as
-    an argument of the line break before it."""
+    """A booktabs table with the remarks under it, each once with the numbers of its runs: a
+    column for them would make every number too small to read. Every cell is in braces, so one
+    that starts with ``[`` is not read as an argument of the line break before it."""
     header, rows = _table(document)
-    spec = "rll" + "r" * (len(header) - 4) + "p{4cm}"
+    spec = "rll" + "r" * (len(header) - 4)
+    remarks: dict[str, list[str]] = {}
+    for row in rows:
+        if row[-1]:
+            remarks.setdefault(row[-1], []).append(row[0])
     lines = [
         "% coperceive communication budget. Load booktabs and graphicx.",
         "\\begin{table}\n\\centering",
@@ -173,9 +187,16 @@ def latex_text(document: Mapping[str, object]) -> str:
         "\\resizebox{\\textwidth}{!}{%",
         "\\begin{tabular}{" + spec + "}\n\\toprule",
     ]
-    body = [" & ".join("{" + latex_escape(cell) + "}" for cell in row) for row in [header, *rows]]
-    lines += [f"{body[0]} \\\\", "\\midrule", *(f"{row} \\\\" for row in body[1:])]
-    return "\n".join([*lines, "\\bottomrule", "\\end{tabular}}", "\\end{table}", ""])
+    body = [[_latex_header(cell) for cell in header], *([*map(latex_escape, row)] for row in rows)]
+    ruled = [" & ".join(f"{{{cell}}}" for cell in row[:-1]) + " \\\\" for row in body]
+    lines += [ruled[0], "\\midrule", *ruled[1:], "\\bottomrule", "\\end{tabular}}"]
+    if remarks:
+        lines += ["\\par\\smallskip", "{\\raggedright\\footnotesize"]
+        for remark, numbers in remarks.items():
+            runs = f"Run {numbers[0]}" if len(numbers) == 1 else f"Runs {', '.join(numbers)}"
+            lines.append(f"{latex_escape(f'{runs}: {remark}')}\\par")
+        lines += ["}"]
+    return "\n".join([*lines, "\\end{table}", ""])
 
 
 def budget_plot(document: Mapping[str, object]) -> BudgetPlot | None:
