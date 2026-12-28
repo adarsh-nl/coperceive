@@ -11,7 +11,8 @@ Comparison breakdowns (``coperceive-compare``), failure rankings
 (``coperceive-failures``) and repro cards (``coperceive-repro-card``) are read
 when a file is passed or sits in the run directory. A missing file becomes a
 plain note in the zip, not a failed export. Degradation curves use
-``coperceive-degradation`` JSON, which a robustness sweep can write later.
+``coperceive-degradation`` JSON, passed with ``--degradation`` or found in the run
+directory; no command writes it.
 
 A second run (``PaperInputs.against``) adds figures of both runs for the qualitative
 frames, from the box comparison of the two (:mod:`coperceive.comparison_figure`). They are
@@ -33,13 +34,14 @@ from typing import cast
 
 from coperceive.adapters.paths import PathError, confine
 from coperceive.agent_palette import AGENT_COLOR_MODES, UNKNOWN_AGENT_COLOR_MODE
-from coperceive.comparison_figure import RunBars, RunPair
+from coperceive.comparison_figure import RunBars, RunPair, check_radius
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.evaluate import read_metrics
 from coperceive.evaluation.predictions import PredictionError, check_run_id, check_scene_id
 from coperceive.evaluation.report import config_protocol_label, overlap_tag, preset_reference
 from coperceive.model import Scene
 from coperceive.plot import PredictionDraw
+from coperceive.plot_style import paper_style
 
 FORMAT = "coperceive-paper-export"
 FORMAT_VERSION = 1
@@ -121,7 +123,8 @@ class PaperInputs:
     """Files the exporter may read. Missing paths stay ``None``.
 
     ``against`` is a second run to set beside ``run_id`` in the qualitative frames.
-    ``output_agent`` and ``output_source`` choose the output of those figures.
+    ``output_agent`` and ``output_source`` choose the output of those figures, and
+    ``radius_m`` keeps their panels to that distance around its agent.
     """
 
     run_id: str | None = None
@@ -139,6 +142,7 @@ class PaperInputs:
     against: str | None = None
     output_agent: str | None = None
     output_source: str | None = None
+    radius_m: float | None = None
 
 
 @dataclass(frozen=True)
@@ -1174,12 +1178,17 @@ def _qualitative(
 def _check_against(options: PaperOptions, inputs: PaperInputs) -> None:
     """Refuse a request for two-run figures that lacks something they need."""
     if inputs.against is None:
-        if (inputs.output_agent, inputs.output_source) != (None, None):
+        if (inputs.output_agent, inputs.output_source, inputs.radius_m) != (None, None, None):
             raise PaperExportError(
-                "an agent and a source choose the output of the two-run figures; name the "
+                "an agent, a source and a radius belong to the two-run figures; name the "
                 "second run too (--against, or against in a request), or leave them out"
             )
         return
+    if inputs.radius_m is not None:
+        try:
+            check_radius(inputs.radius_m)
+        except CoperceiveError as exc:
+            raise PaperExportError(str(exc)) from exc
     if inputs.run_id is None or inputs.predictions_root is None:
         raise PaperExportError(
             "a figure of two runs needs the first run and its predictions root "
@@ -1240,7 +1249,8 @@ def _against(
                 "`coperceive eval run` again"
             ) from exc
         if figure.pair is not None:
-            _draw_pair(work, scene, frame, figure.pair, options.agent_colors, built)
+            look = (options.agent_colors, inputs.radius_m)
+            _draw_pair(work, scene, frame, figure.pair, look, built)
         if frame.scene_id not in scenes:
             scenes.add(frame.scene_id)
             built.notes.extend(note for note in figure.notes if note not in built.notes)
@@ -1257,16 +1267,25 @@ def _bars(bars: RunBars, stem: Path) -> tuple[Path, Path]:
     return write_comparison_bars(bars, stem)
 
 
+@paper_style()
 def _draw_pair(
-    work: Path, scene: Scene, frame: PaperFrame, pair: RunPair, agent_colors: str, built: _Built
+    work: Path,
+    scene: Scene,
+    frame: PaperFrame,
+    pair: RunPair,
+    look: tuple[str, float | None],
+    built: _Built,
 ) -> None:
-    """The panels as PNG and PDF."""
+    """The panels as PNG and PDF. ``look`` is how agents are coloured and the radius shown."""
     from coperceive.plot import PlotError, render_bev_pair
 
+    colours, radius_m = look
     for fmt in ("png", "pdf"):
         dest = work / "qualitative" / f"{frame.scene_id}_{frame.time_us}_comparison.{fmt}"
         try:
-            render_bev_pair(scene, dest, pair, theme="light", agent_colors=agent_colors)
+            render_bev_pair(
+                scene, dest, pair, theme="light", agent_colors=colours, radius_m=radius_m
+            )
         except (PlotError, OSError, CoperceiveError, ValueError) as exc:
             # An OSError names a path of this machine, which has no place in a shared zip.
             told = isinstance(exc, (PlotError, CoperceiveError))
@@ -1317,6 +1336,7 @@ def _frames_from_bookmarks(path: Path, scenes_root: Path, built: _Built) -> list
     return frames
 
 
+@paper_style()
 def _draw_frame(
     work: Path, frame: PaperFrame, inputs: PaperInputs, built: _Built, agent_colors: str
 ) -> bool:
@@ -1549,6 +1569,7 @@ def paper_inputs_from_cli(
     against: str | None = None,
     output_agent: str | None = None,
     output_source: str | None = None,
+    radius_m: float | None = None,
 ) -> tuple[PaperOptions, PaperInputs]:
     """Shared by ``coperceive export paper``. Explicit files win over sidecars."""
     options = PaperOptions(
@@ -1600,6 +1621,7 @@ def paper_inputs_from_cli(
         against=against,
         output_agent=output_agent,
         output_source=output_source,
+        radius_m=radius_m,
     )
     return options, paper_inputs
 

@@ -17,9 +17,13 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import matplotlib
 import numpy as np
 import pytest
-from coperceive.comparison_figure import RunPair, RunPanel
+from coperceive.comparison_figure import ComparisonFigureError, RunPair, RunPanel
+from coperceive.hdmap.frame import FrameMap
+from coperceive.hdmap.opendrive import LAYER_ROAD_EDGE, MapPolyline
+from coperceive.hdmap.store import HdMap
 from coperceive.model import (
     SCHEMA_VERSION,
     Agent,
@@ -39,10 +43,11 @@ from coperceive.pair_layout import (
     place_labels,
     rect_of,
 )
-from coperceive.plot import render_bev_pair
+from coperceive.plot import PlotError, render_bev_pair
 from coperceive.se3 import SE3
+from matplotlib.cbook import is_math_text
 from matplotlib.figure import Figure
-from matplotlib.patches import Polygon
+from matplotlib.patches import Circle, Polygon
 from PIL import Image, ImageDraw
 
 pixels: Any = np  # numpy's overloads for arrays read from a picture are not fully typed
@@ -269,12 +274,20 @@ def measure(figure: Any, path: Path, dark_ink: bool) -> list[tuple[str, float, f
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
 @pytest.mark.parametrize("colours", ["agent", "type"])
+@pytest.mark.parametrize("radius_m", [None, 40.0])
 def test_every_outline_and_letter_stands_out_from_a_dense_sweep(
-    scene: Scene, tmp_path: Path, drawn: list[Any], theme: str, colours: str
+    scene: Scene,
+    tmp_path: Path,
+    drawn: list[Any],
+    theme: str,
+    colours: str,
+    radius_m: float | None,
 ) -> None:
-    dest = tmp_path / f"road-{theme}-{colours}.png"
-    result = render_bev_pair(scene, dest, road_pair(), theme=theme, agent_colors=colours)
-    assert result.points > 40_000
+    dest = tmp_path / f"road-{theme}-{colours}-{radius_m or 'all'}.png"
+    result = render_bev_pair(
+        scene, dest, road_pair(), theme=theme, agent_colors=colours, radius_m=radius_m
+    )
+    assert result.points > (40_000 if radius_m is None else 20_000)
     measured = measure(drawn[0], dest, dark_ink=theme == "light")
     assert len(measured) == sum(result.boxes)
     assert {letter for letter, _share, _contrast in measured} >= {"T", "F", "M"}
@@ -301,10 +314,13 @@ def test_a_car_is_large_enough_to_see_on_a_long_road(
     assert CAR[0] * 72.0 * inches / (east - west) >= 13.0
 
 
+@pytest.mark.parametrize("radius_m", [None, 40.0])
 def test_no_letter_or_name_covers_another_a_marker_or_leaves_its_panel(
-    scene: Scene, tmp_path: Path, drawn: list[Any]
+    scene: Scene, tmp_path: Path, drawn: list[Any], radius_m: float | None
 ) -> None:
-    render_bev_pair(scene, tmp_path / "road.png", road_pair(), agent_colors="agent")
+    render_bev_pair(
+        scene, tmp_path / "road.png", road_pair(), agent_colors="agent", radius_m=radius_m
+    )
     (figure,) = drawn
     renderer = figure.canvas.get_renderer()
     for panel in figure.axes[:2]:
@@ -376,6 +392,323 @@ def test_only_ignored_boxes_are_still_all_drawn(scene: Scene, tmp_path: Path) ->
     result = render_bev_pair(scene, tmp_path / "ignored.svg", pair)
     assert result.boxes == (3, 3)
     assert [dict(side) for side in result.outside] == [{}, {}]
+
+
+# ---- the crop around an agent ----------------------------------------------------------
+
+LETTERS = {"tp": "T", "fp": "F", "miss": "M", "ignored": "I"}
+WORDS = {
+    "tp": ("true positive", "true positives"),
+    "fp": ("false positive", "false positives"),
+    "miss": ("miss", "misses"),
+    "ignored": ("ignored", "ignored"),
+}
+
+
+def _crop_line(figure: Any) -> str:
+    """The second line of the page title."""
+    (title,) = (text.get_text() for text in figure.texts if text.get_text().startswith("road at"))
+    first, second = title.split("\n")
+    assert first == "road at 0 µs, output ego/fused"
+    return second
+
+
+def _circles(axes: Any) -> list[Any]:
+    return [patch for patch in axes.patches if isinstance(patch, Circle)]
+
+
+def _renamed(scene: Scene, names: dict[str, str | None]) -> Scene:
+    agents = tuple(replace(agent, display_name=names[agent.agent_id]) for agent in scene.agents)
+    return replace(scene, agents=agents)
+
+
+@pytest.mark.parametrize("radius_m", [12.5, 40.0, 95.0, 500.0])
+def test_a_radius_draws_the_boxes_within_it_and_counts_every_other_one(
+    scene: Scene, tmp_path: Path, drawn: list[Any], radius_m: float
+) -> None:
+    pair = road_pair()
+    result = render_bev_pair(scene, tmp_path / "near.svg", pair, radius_m=radius_m)
+    for side, panel in enumerate(pair.panels):
+        # By hand: the distance of a box is that of its centre from the ego.
+        distances = [math.dist(box[:2], POSITIONS["ego"]) for box in ROAD if box[3 + side] != "-"]
+        beyond = Counter(
+            str(row["status"])
+            for row, away in zip(panel.rows, distances, strict=True)
+            if away > radius_m
+        )
+        assert dict(result.outside[side]) == dict(beyond)
+        assert result.boxes[side] + sum(beyond.values()) == len(panel.rows)
+        letters = Counter(text.get_text() for text in parts(drawn[0].axes[side])[1])
+        left_out = Counter({LETTERS[status]: count for status, count in beyond.items()})
+        everything = Counter(LETTERS[str(row["status"])] for row in panel.rows)
+        assert letters + left_out == everything, "drawn or counted, never neither"
+        said = _titles(drawn[0])[side]
+        if beyond:
+            listed = [
+                f"{beyond[key]} {many if beyond[key] > 1 else one}"
+                for key, (one, many) in WORDS.items()
+                if key in beyond
+            ]
+            assert said[-2:] == [f"not drawn, farther than {radius_m:g} m:", ", ".join(listed)]
+        else:
+            assert said[-1] == f"no box is farther than {radius_m:g} m"
+    assert drawn[0].axes[0].get_xlim() == drawn[0].axes[1].get_xlim()
+    assert drawn[0].axes[0].get_ylim() == drawn[0].axes[1].get_ylim()
+
+
+def test_a_radius_names_the_agents_beyond_it_and_enlarges_the_boxes(
+    scene: Scene, tmp_path: Path, drawn: list[Any]
+) -> None:
+    pair = road_pair()
+    whole = render_bev_pair(scene, tmp_path / "all.svg", pair)
+    near = render_bev_pair(scene, tmp_path / "near.svg", pair, radius_m=30.0)
+    west, east = near.extent_m[:2]
+    assert east - west < 0.5 * (whole.extent_m[1] - whole.extent_m[0])
+    assert near.points < whole.points
+    assert _crop_line(drawn[1]) == "within 30 m of ego; farther away: helper"
+    for axes in drawn[1].axes[:2]:
+        for points in axes.collections[0].get_offsets():
+            assert math.dist(points, POSITIONS["ego"]) <= 30.0
+        # The circle is shown, and the trails end at it.
+        (circle,) = _circles(axes)
+        assert (circle.get_center(), circle.get_radius()) == (POSITIONS["ego"], 30.0)
+        assert len(axes.lines) == 2 and all(line.get_clip_path() for line in axes.lines)
+    assert not _circles(drawn[0].axes[0])
+
+    # An agent whose marker shows another name than its id is named by both.
+    named = _renamed(scene, {"ego": "Vehicle 1", "helper": "Vehicle 2", "mast": None})
+    render_bev_pair(named, tmp_path / "named.svg", pair, radius_m=30.0)
+    assert _crop_line(drawn[2]) == "within 30 m of Vehicle 1 (ego); farther away: Vehicle 2"
+
+
+def _road_edge(*places: tuple[float, float]) -> HdMap:
+    """A map in the scene's own frame with one road edge through these places."""
+    level = FrameMap(((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)), (0.0, 0.0, 0.0), False)
+    points = tuple((east, north, 0.0) for east, north in places)
+    edge = MapPolyline(LAYER_ROAD_EDGE, "1", None, None, None, None, points)
+    return HdMap("synthetic", Path("none"), 1.0, "", level, {}, {}, (edge,))
+
+
+def test_a_map_line_ends_at_the_circle(scene: Scene, tmp_path: Path, drawn: list[Any]) -> None:
+    """Read from the pixels that change when the map is drawn: a line from the ego to a corner
+    of the panel, which lies beyond the circle."""
+    x, y = POSITIONS["ego"]
+    pair = road_pair([(x + 20.0, y + 20.0, 0.0, "tp", "tp"), (x - 20.0, y - 20.0, 0.0, "fp", "fp")])
+    options: dict[str, Any] = {"radius_m": 29.0, "points": False}
+    bare = render_bev_pair(scene, tmp_path / "bare.png", pair, **options)
+    west, _east, _south, north = bare.extent_m
+    assert math.dist((west, north), (x, y)) > 30.0
+    hdmap = _road_edge((x, y), (west, north))
+    mapped = render_bev_pair(scene, tmp_path / "mapped.png", pair, hdmap=hdmap, **options)
+    assert (bare.map_drawn, mapped.map_drawn) == (False, True)
+    assert mapped.extent_m == bare.extent_m
+    rows, columns = pixels.nonzero(luminance(bare.dest) != luminance(mapped.dest))
+    changed = pixels.stack([columns + 0.5, rows + 0.5], axis=1)
+    renderer, found = drawn[1].canvas.get_renderer(), 0
+    for axes in drawn[1].axes[:2]:
+        area = axes.get_window_extent(renderer)
+        inside = changed[[bool(area.contains(*place)) for place in changed]]
+        middle, rim = axes.transData.transform([(x, y), (x + 29.0, y)])
+        reach = pixels.hypot(*(inside - middle).T).max()
+        # Up to the circle, and not a pixel more than its soft edge.
+        assert -3.0 <= reach - math.dist(middle, rim) <= 1.5
+        found += len(inside)
+    assert found == len(changed) > 0
+
+
+def test_what_lies_exactly_on_the_circle_is_inside(
+    scene: Scene, tmp_path: Path, drawn: list[Any]
+) -> None:
+    x, y = POSITIONS["ego"]
+    pair = road_pair([(x + 12.5, y, 0.0, "tp", "miss"), (x, y - 12.5, 90.0, "fp", "tp")])
+    at = render_bev_pair(scene, tmp_path / "at.svg", pair, radius_m=12.5)
+    under = render_bev_pair(scene, tmp_path / "under.svg", pair, radius_m=math.nextafter(12.5, 0))
+    assert (at.boxes, under.boxes) == ((2, 2), (0, 0))
+    # The radius is printed in full: 12.5 would be another limit than the one applied.
+    assert _crop_line(drawn[1]).startswith("within 12.499999999999998 m of ego; ")
+    assert _titles(drawn[1])[0][-2] == "not drawn, farther than 12.499999999999998 m:"
+    away = math.dist(POSITIONS["helper"], POSITIONS["ego"])
+    render_bev_pair(scene, tmp_path / "agent.svg", pair, radius_m=away)
+    render_bev_pair(scene, tmp_path / "less.svg", pair, radius_m=math.nextafter(away, 0))
+    assert "farther away" not in _crop_line(drawn[2])
+    assert _crop_line(drawn[3]).endswith("farther away: helper")
+
+
+def test_a_radius_that_holds_only_its_agent_still_draws_that_agent(
+    scene: Scene, tmp_path: Path, drawn: list[Any]
+) -> None:
+    pair = road_pair()
+    result = render_bev_pair(
+        scene, tmp_path / "alone.png", pair, agent_colors="agent", radius_m=0.5
+    )
+    assert result.boxes == (0, 0)
+    assert [sum(side.values()) for side in result.outside] == [len(p.rows) for p in pair.panels]
+    assert _crop_line(drawn[0]) == "within 0.5 m of ego; farther away: helper, mast"
+    assert _legend(drawn[0]) == ["ego"]
+    for axes in drawn[0].axes[:2]:
+        assert [text.get_text() for text in axes.texts] == ["ego"]
+
+
+@pytest.mark.parametrize("radius_m", [1e9, 1e308])
+def test_a_huge_radius_shows_everything_and_has_no_circle(
+    scene: Scene, tmp_path: Path, drawn: list[Any], radius_m: float
+) -> None:
+    pair = road_pair()
+    result = render_bev_pair(scene, tmp_path / "huge.png", pair, radius_m=radius_m)
+    assert result.boxes == tuple(len(panel.rows) for panel in pair.panels), "ignored ones too"
+    assert result.points > 40_000
+    assert "farther away" not in _crop_line(drawn[0])
+    for axes, title in zip(drawn[0].axes, _titles(drawn[0]), strict=True):
+        assert title[-1].startswith("no box is farther than 1")
+        assert not _circles(axes) and len(axes.lines) == 3
+
+
+def test_the_legend_of_a_crop_names_only_what_is_inside_it(
+    scene: Scene, tmp_path: Path, drawn: list[Any]
+) -> None:
+    pair = road_pair(
+        [
+            (5.0, 5.4, 0.0, "tp", "tp"),
+            (15.0, -5.4, 0.0, "tp", "fp"),
+            (60.0, 1.8, 0.0, "miss", "miss"),
+            (70.0, 1.8, 0.0, "ignored", "ignored"),
+        ]
+    )
+    judged = ["T: true positive", "F: false positive"]
+    for index, (colours, agents) in enumerate((("agent", ["ego"]), ("type", ["vehicle"]))):
+        dest = tmp_path / f"{colours}.png"
+        render_bev_pair(scene, dest, pair, agent_colors=colours, radius_m=17.0)
+        assert _legend(drawn[index]) == [*agents, *judged]
+        for title in _titles(drawn[index]):
+            assert title[-2:] == ["not drawn, farther than 17 m:", "1 miss, 1 ignored"]
+    # A radius that takes them in lists them, and the ignored box too, wherever it lies.
+    render_bev_pair(scene, tmp_path / "wide.png", pair, agent_colors="agent", radius_m=80.0)
+    assert _legend(drawn[2]) == [
+        *["ego", "helper", "mast"],
+        *judged,
+        *["M: miss", "I: ignored ground truth"],
+    ]
+
+
+def test_an_agent_without_a_position_is_shown_while_its_trail_is_inside_and_else_named(
+    scene: Scene, tmp_path: Path, drawn: list[Any]
+) -> None:
+    """The helper's first pose is taken away: at the sample it has a trail and no place."""
+    agents = tuple(
+        replace(agent, poses=agent.poses[1:]) if agent.agent_id == "helper" else agent
+        for agent in scene.agents
+    )
+    late = replace(scene, agents=agents)
+    for index, (radius_m, there) in enumerate(((30.0, False), (60.0, True))):
+        render_bev_pair(
+            late, tmp_path / f"{index}.png", road_pair(), agent_colors="agent", radius_m=radius_m
+        )
+        assert ("helper" in _legend(drawn[index])) is there
+        # Nobody knows how far away it is, so it is not called farther away.
+        said = "" if there else "; no position: helper"
+        assert _crop_line(drawn[index]) == f"within {radius_m:g} m of ego{said}"
+    # Beside an agent that is farther away, and as a number when the names do not fit.
+    render_bev_pair(late, tmp_path / "both.svg", road_pair(), radius_m=15.0)
+    assert _crop_line(drawn[2]) == "within 15 m of ego; farther away: mast; no position: helper"
+    wide = _renamed(late, {"ego": None, "helper": "W" * 60, "mast": "W" * 60})
+    render_bev_pair(wide, tmp_path / "wide.svg", road_pair(), radius_m=15.0)
+    counted = "within 15 m of ego; farther away: 1 agent; no position: 1 agent"
+    assert _crop_line(drawn[3]) == counted
+
+
+HOSTILE = (
+    "cost$lr_2$",
+    "two\nlines\tand a tab",
+    "\u202eright to left \x1b[31m",
+    "<b>&amp;</b>",
+    "\n",
+    "x" * 5_000,
+)
+
+
+@pytest.mark.parametrize("count", [1, 6, 200])
+def test_the_title_names_the_farther_agents_that_fit_and_counts_the_rest(
+    scene: Scene, tmp_path: Path, drawn: list[Any], count: int
+) -> None:
+    ego, *others = scene.agents
+    place = SE3.identity()
+    names = HOSTILE if count > 1 else HOSTILE[-1:]
+    crowd = tuple(
+        Agent(
+            f"far-{index}",
+            AgentType.VEHICLE,
+            (StampedPose(0, place.translation(300.0 + 5.0 * index, 0.0, 0.0)),),
+            display_name=names[index % len(names)],
+        )
+        for index in range(count)
+    )
+    ego = replace(ego, display_name=HOSTILE[0] if count > 1 else None)
+    busy = replace(scene, agents=(ego, *others, *crowd))
+    render_bev_pair(busy, tmp_path / "busy.png", road_pair(), agent_colors="agent", radius_m=50.0)
+    (figure,) = drawn
+    line = _crop_line(figure)
+    if count == 1:
+        assert line == f"within 50 m of ego; farther away: {'x' * 59}…"
+    else:
+        cost = r"cost\$lr_2\$"
+        start = f"within 50 m of {cost} (ego); farther away: "
+        assert line.startswith(f"{start}{cost}, two lines and a tab")
+        named, rest = line[len(start) :].rsplit(" and ", 1)
+        assert int(rest.removesuffix(" more")) + named.count(", ") + 1 == count
+    assert line.isprintable() and not is_math_text(line)
+    (title,) = (text for text in figure.texts if text.get_text().endswith(line))
+    assert title.get_fontsize() == 11, "many or long names do not make the title small"
+    # The title keeps clear of the panels, and all lies on the page.
+    renderer = figure.canvas.get_renderer()
+    width, height = figure.canvas.get_width_height()
+    page = [title.get_window_extent(renderer), figure.legends[0].get_window_extent(renderer)]
+    page += [axes.get_tightbbox(renderer) for axes in figure.axes]
+    for index, box in enumerate(page):
+        assert 0 <= box.x0 < box.x1 <= width and 0 <= box.y0 < box.y1 <= height
+        assert not any(box.overlaps(other) for other in page[index + 1 :])
+
+
+def test_farther_agents_whose_names_do_not_fit_or_cannot_be_printed(
+    scene: Scene, tmp_path: Path, drawn: list[Any]
+) -> None:
+    """The middle takes most of the line, or the shown name holds nothing to print."""
+    blank = _renamed(scene, {"ego": None, "helper": "\x07\u200e", "mast": None})
+    render_bev_pair(blank, tmp_path / "blank.svg", road_pair(), radius_m=30.0)
+    assert _crop_line(drawn[0]) == "within 30 m of ego; farther away: helper"
+    wide = _renamed(scene, {"ego": "W" * 60, "helper": "W" * 60, "mast": None})
+    for index, (radius_m, words) in enumerate(((30.0, "1 agent"), (15.0, "2 agents"))):
+        render_bev_pair(wide, tmp_path / f"{index}.svg", road_pair(), radius_m=radius_m)
+        assert _crop_line(drawn[index + 1]).endswith(f" (ego); farther away: {words}")
+
+
+@pytest.mark.parametrize("suffix", ["png", "svg", "pdf"])
+def test_a_crop_drawn_twice_is_the_same_file(
+    scene: Scene, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "0")
+    monkeypatch.setitem(matplotlib.rcParams, "svg.hashsalt", "test")
+    files = [tmp_path / f"{name}.{suffix}" for name in ("one", "two")]
+    for dest in files:
+        render_bev_pair(scene, dest, road_pair(), agent_colors="agent", radius_m=40.0)
+    assert files[0].read_bytes() == files[1].read_bytes()
+
+
+@pytest.mark.parametrize("radius_m", [0.0, -5.0, math.nan, math.inf])
+def test_a_radius_that_is_no_distance_is_refused(
+    scene: Scene, tmp_path: Path, radius_m: float
+) -> None:
+    with pytest.raises(ComparisonFigureError, match="number of metres above 0"):
+        render_bev_pair(scene, tmp_path / "none.svg", road_pair(), radius_m=radius_m)
+    assert not (tmp_path / "none.svg").exists()
+
+
+def test_a_radius_around_an_agent_without_a_position_is_refused(
+    scene: Scene, tmp_path: Path
+) -> None:
+    pair = replace(road_pair(), agent_id="nobody")
+    with pytest.raises(PlotError, match="'nobody' has no position at this sample"):
+        render_bev_pair(scene, tmp_path / "none.svg", pair, radius_m=20.0)
+    assert not (tmp_path / "none.svg").exists()
 
 
 # ---- where the parts go ----------------------------------------------------------------

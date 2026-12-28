@@ -4767,6 +4767,18 @@ def test_the_paper_export_offers_run_a_beside_run_b_once_a_run_is_compared(
     box.focus()
     page.keyboard.press("Space")
     assert box.is_checked()
+    radius = page.get_by_role("textbox", name="Radius around the agent (m)")
+    assert radius.input_value() == ""
+    # The field keeps what is typed, says when it is no radius, and nothing is sent then.
+    radius.fill("40")
+    radius.select_text()
+    problem = page.locator("#paper-both-runs-radius-error")
+    for key, text, wrong in (("0", "0", True), (".", "0.", True), ("5", "0.5", False)):
+        page.keyboard.press(key)
+        contributing.wait_for(lambda count=int(wrong): problem.count() == count, f"at {text}")
+        assert radius.input_value() == text
+        assert page.locator("#export-paper").is_disabled() is wrong
+    radius.fill("25")
     with page.expect_request(
         lambda request: request.method == "POST" and request.url.endswith("/export/paper")
     ) as sent:
@@ -4775,6 +4787,7 @@ def test_the_paper_export_offers_run_a_beside_run_b_once_a_run_is_compared(
     assert response is not None and response.ok
     asked = cast(dict[str, object], sent.value.post_data_json)
     assert (asked["against"], asked["agent_id"], asked["source"]) == (other, "ego", "fused")
+    assert asked["radius_m"] == 25
     path = cast(dict[str, str], response.json())["path"]
     with zipfile.ZipFile(contribution_viewer.scenes / path) as archive:
         names = set(archive.namelist())

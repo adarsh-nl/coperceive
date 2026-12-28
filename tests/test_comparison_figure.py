@@ -214,12 +214,14 @@ def _with_long_names(scene: Any) -> Any:
 
 
 @pytest.mark.parametrize(
-    ("run_id", "all_counts", "long_names"),
+    ("run_id", "all_counts", "long_names", "radius_m"),
     [
-        ("model-b", False, False),
-        ("a-long-run-id-" * 7, False, False),
-        ("model-b", True, False),
-        ("W" * 64, True, True),
+        ("model-b", False, False, None),
+        ("a-long-run-id-" * 7, False, False, None),
+        ("model-b", True, False, None),
+        ("W" * 64, True, True, None),
+        ("model-b", False, False, 25.0),
+        ("W" * 64, True, True, 25.0),
     ],
 )
 def test_no_title_axis_legend_or_chart_runs_into_another(
@@ -229,6 +231,7 @@ def test_no_title_axis_legend_or_chart_runs_into_another(
     run_id: str,
     all_counts: bool,
     long_names: bool,
+    radius_m: float | None,
 ) -> None:
     """Measured on the drawn page: every part lies inside it and no two parts overlap."""
     figure = _figure(library)
@@ -241,7 +244,10 @@ def test_no_title_axis_legend_or_chart_runs_into_another(
     scene = read_scene(library / SCENE)
     if long_names:
         scene = _with_long_names(scene)
-    render_bev_pair(scene, tmp_path / "pair.png", pair, bars=figure.bars, agent_colors="agent")
+    options: dict[str, Any] = {} if radius_m is None else {"radius_m": radius_m}
+    render_bev_pair(
+        scene, tmp_path / "pair.png", pair, bars=figure.bars, agent_colors="agent", **options
+    )
     (made,) = drawn
     renderer = made.canvas.get_renderer()
     parts = {f"axes {index}": axes.get_tightbbox(renderer) for index, axes in enumerate(made.axes)}
@@ -259,10 +265,14 @@ def test_no_title_axis_legend_or_chart_runs_into_another(
         assert axes.get_title().startswith(("A: " + run_id, "B: " + run_id))
         panel = axes.get_window_extent(renderer)
         at_markers = [text for text in axes.texts if text.get_fontstyle() == "italic"]
-        assert len(at_markers) == 3
+        assert len(at_markers) == (3 if radius_m is None else 1)
+        # In the crop the ego stands at the panel's side, and its two inch name is set against
+        # it. Names are measured upright and drawn in italics, which takes a little more room.
+        # The measured overrun is 0.14 pixels, of 200 in an inch; a larger one is a new fault.
+        slack = 0.0 if radius_m is None else 0.25
         for text in at_markers:
             box = text.get_window_extent(renderer)
-            assert panel.x0 <= box.x0 < box.x1 <= panel.x1, text.get_text()
+            assert panel.x0 - slack <= box.x0 < box.x1 <= panel.x1 + slack, text.get_text()
             assert panel.y0 <= box.y0 < box.y1 <= panel.y1, text.get_text()
 
 
@@ -537,6 +547,16 @@ def test_export_bev_against_writes_the_figure_and_says_what_it_drew(
     assert "output ego/fused boxes_a 4 boxes_b 5 outside_a 0 outside_b 0" in said
     assert len(drawn[0].axes) == 4, "two panels and two charts"
 
+    # Within 25 m of the ego are A and B. C (30 m or 31 m) and X and Y (50 m) are farther.
+    main(_bev(library, out, "--run", CLEAN, "--against", OTHER, *look, "--radius-m", "25"))
+    assert "boxes_a 2 boxes_b 2 outside_a 2 outside_b 3" in capsys.readouterr().out
+    titles = [axes.get_title().splitlines()[-2:] for axes in drawn[1].axes[:2]]
+    assert titles == [
+        ["not drawn, farther than 25 m:", "1 true positive, 1 false positive"],
+        ["not drawn, farther than 25 m:", "1 true positive, 2 false positives"],
+    ]
+    assert "farther away: car-b, rsu" in drawn[1].texts[0].get_text()
+
 
 @pytest.mark.parametrize(
     ("extra", "words"),
@@ -544,6 +564,8 @@ def test_export_bev_against_writes_the_figure_and_says_what_it_drew(
         (("--against", OTHER), "add --run RUN"),
         (("--run", CLEAN, "--agent", "ego"), "add --against RUN"),
         (("--run", CLEAN, "--source", "fused"), "add --against RUN"),
+        (("--run", CLEAN, "--radius-m", "20"), "add --against RUN"),
+        (("--run", CLEAN, "--against", OTHER, "--radius-m", "0"), "number of metres above 0"),
         (("--run", CLEAN, "--against", OTHER, "--color", "class"), "--color class has no effect"),
         (("--run", CLEAN, "--against", OTHER, "--source", "single"), "ego/fused"),
         (("--run", CLEAN, "--against", "nobody"), "no run 'nobody'"),
@@ -690,6 +712,12 @@ def test_a_two_run_export_names_what_it_lacks(library: Path, tmp_path: Path) -> 
             "at least one frame",
         ),
         (drawing, PaperInputs(output_source="fused"), "name the second run too"),
+        (drawing, PaperInputs(radius_m=20.0), "name the second run too"),
+        (
+            drawing,
+            PaperInputs(run_id=CLEAN, predictions_root=predictions, against=OTHER, radius_m=-1.0),
+            "number of metres above 0",
+        ),
     )
     for options, inputs, words in cases:
         with pytest.raises(PaperExportError, match=words):
@@ -706,17 +734,25 @@ def _post(root: Path, **fields: Any) -> Any:
     return client.post(f"/api/scenes/{SCENE}/export/paper", headers=HEADERS, json=body)
 
 
+@pytest.mark.parametrize("radius_m", [None, 25.0])
 def test_the_command_and_the_app_write_the_same_two_run_figures(
-    own_library: Path, tmp_path: Path
+    own_library: Path, tmp_path: Path, drawn: list[Any], radius_m: float | None
 ) -> None:
-    reply = _post(own_library, against=OTHER, agent_id="ego", source="fused", agent_colors="agent")
+    fields = {"against": OTHER, "agent_id": "ego", "source": "fused", "agent_colors": "agent"}
+    limit: dict[str, Any] = {} if radius_m is None else {"radius_m": radius_m}
+    reply = _post(own_library, **fields, **limit)
     assert reply.status_code == 200, reply.text
     served = _members(own_library / reply.json()["path"])
     dest = tmp_path / "paper.zip"
     command = ["export", "paper", "--out", str(dest), "--run", CLEAN, "--against", OTHER]
     command += ["--predictions", str(own_library / "predictions"), "--scenes", str(own_library)]
     command += ["--qualitative", "--frames", json.dumps([{"scene_id": SCENE, "time_us": 0}])]
+    command += [] if radius_m is None else ["--radius-m", str(radius_m)]
     main([*command, "--agent", "ego", "--source", "fused", "--colour-by", "agent"])
+    panels = [made for made in drawn if made.axes[0].get_title().startswith("A: ")]
+    assert len(panels) == 4, "PNG and PDF from the app and from the command"
+    for made in panels:
+        assert ("within 25 m of ego" in made.texts[0].get_text()) is (radius_m is not None)
     written = _members(dest)
     assert set(served) == set(written) and PAIR | BARS <= set(written)
     for name in PAIR | BARS:
