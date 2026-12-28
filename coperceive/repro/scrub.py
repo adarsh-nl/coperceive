@@ -109,6 +109,11 @@ def _string_leaks(value: str, markers: tuple[str, ...]) -> list[str]:
     return found
 
 
+def holds_token(value: str) -> bool:
+    """Whether ``value`` holds something shaped like an access token or a private key."""
+    return _TOKEN_VALUE.search(value) is not None
+
+
 def _has_path(value: str) -> bool:
     if _looks_absolute(value) or _HOME_PATH.search(value):
         return True

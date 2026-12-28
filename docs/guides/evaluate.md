@@ -98,6 +98,26 @@ Definitions, units and bin edges: [Evaluate, "Failure groups and lists"](../eval
 
 The demo's own run id is `demo` after `coperceive demo create`. That run is labelled as a simulated detector in the generator, not as a trained model.
 
+## Export the tables for a paper
+
+`coperceive export paper` writes one zip of LaTeX tables and figures for a scored run; the viewer's Export dialog has the same export under **Paper**. To let a reader go from a number to the run behind it, add the runs' capsules, here for `my-run` of [Score a model run in one step](#score-a-model-run-in-one-step):
+
+```bash
+# Write the run's capsule into its folder, then export
+coperceive repro export my-run --capsule --allow-no-job-spec --root /path/to/scenes \
+  --predictions /path/to/predictions --out /path/to/predictions/my-run/capsule.json
+coperceive export paper --run my-run --predictions /path/to/predictions \
+  --capsules --capsule-base-url https://example.org/my-paper --out paper.zip
+```
+
+- `--allow-no-job-spec` is for a run made without `--slurm`, as `my-run` was: its capsule describes the run and holds no job. Leave it out for a run planned with `--slurm` or submitted by the desktop app, unless the app said that it wrote no job spec.
+- Imported predictions, such as `det-v1`, cannot have a capsule. Leave out `--capsule` and `--allow-no-job-spec`: the command then writes the run's version 1 repro card to the same file, and the export packs it and labels it as one.
+- Each row of the metrics table, and each run's column of a comparison, then shows its capsule's id. The legend under the table names the file in the zip and its SHA-256.
+- With an address the ids are links to `<address>/capsules/<file>`. Load `hyperref` in the paper and publish the zip's `capsules` folder at that address. A capsule names your job's settings, such as the partition, so read it first. Leave the address out for plain ids.
+- A run without a capsule gets no mark, and the command says which command writes one. After you score a run again its old capsule no longer matches, and neither does an old `compare.json` that counts other results: the export leaves the capsule out of that table and says so.
+
+What is compared, and the files: [Paper export, "Capsules"](../spec/paper-export.md#capsules).
+
 ## More detail
 
 - [Evaluate](../eval.md)
