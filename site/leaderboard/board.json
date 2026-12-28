@@ -1,5 +1,99 @@
 {
   "format": "coperceive-leaderboard",
   "format_version": 1,
-  "tables": []
+  "tables": [
+    {
+      "dataset": {
+        "id": "griffin",
+        "version": "25m"
+      },
+      "preset": {
+        "criterion": "iou_bev",
+        "display_threshold": 0.5,
+        "id": "griffin-25m-acceptance-iou-mapped-v1",
+        "sha256": "99373a90f5d957ce18caa9d54b6418a45da93cf89f09c2c485e7ddd8c139e4b2",
+        "thresholds": [
+          0.5,
+          0.7
+        ],
+        "title": "Griffin-25m acceptance table, BEV IoU, ground-truth classes mapped"
+      },
+      "rows": [
+        {
+          "card_id": "card-897a88b97534",
+          "checkpoint_sha256": "1a5743b22739a60318ae6e7815fc43851944df3a1fad04862026ffabd157a74e",
+          "coperceive_version": "0.1.4",
+          "created_utc": "2026-12-27T14:42:17Z",
+          "experiment_id": "exp-175e0bb58a11",
+          "file": "card-897a88b97534.json",
+          "file_sha256": "39e225f20be70266e0874be96a8dd70800b09241416a5f30e3339959db39c0df",
+          "gpu": "NVIDIA A40",
+          "gt": 8827,
+          "maintainers_run": true,
+          "map": [
+            0.17955569177367933,
+            0.10784255572173594
+          ],
+          "model": "early-fusion",
+          "plugin": "griffin",
+          "plugin_commit": "9c02ba4a37201edfc2b95ddbcdc2ff9aff47e7f4",
+          "plugin_version": "0.1.0",
+          "rank": 1,
+          "ranked_by": 0.17955569177367933,
+          "scenes_evaluated": 10
+        },
+        {
+          "card_id": "card-fbb88b57b08b",
+          "checkpoint_sha256": "dc1b92896c0cb93afacc7f9ea9e38f1747ad6903bede966bf9ef38ccfe22d35a",
+          "coperceive_version": "0.1.4",
+          "created_utc": "2026-12-27T14:12:49Z",
+          "experiment_id": "exp-bd6653dddf38",
+          "file": "card-fbb88b57b08b.json",
+          "file_sha256": "e6797e9931d4ffa8bb9ec9972ea6fce7c0c39006069161bde28da7bd9b1d6647",
+          "gpu": "NVIDIA A40",
+          "gt": 8827,
+          "maintainers_run": true,
+          "map": [
+            0.1498409108090827,
+            0.10555833624344439
+          ],
+          "model": "vehicle-side",
+          "plugin": "griffin",
+          "plugin_commit": "9c02ba4a37201edfc2b95ddbcdc2ff9aff47e7f4",
+          "plugin_version": "0.1.0",
+          "rank": 2,
+          "ranked_by": 0.1498409108090827,
+          "scenes_evaluated": 10
+        },
+        {
+          "card_id": "card-5012b915e107",
+          "checkpoint_sha256": "5ad20982df8766062a5fa8fb46aa3494b067faa19dd2e6ab634c357e4db9283b",
+          "coperceive_version": "0.1.4",
+          "created_utc": "2026-12-27T15:34:07Z",
+          "experiment_id": "exp-4065df050f71",
+          "file": "card-5012b915e107.json",
+          "file_sha256": "43b981163e09122a1d6d5775bb4cc3b178e11a2977d3e38a5cd83fbfd3d2b150",
+          "gpu": "NVIDIA A40",
+          "gt": 8827,
+          "maintainers_run": true,
+          "map": [
+            0.1324727010635082,
+            0.08821817783974883
+          ],
+          "model": "instance-fusion",
+          "plugin": "griffin",
+          "plugin_commit": "9c02ba4a37201edfc2b95ddbcdc2ff9aff47e7f4",
+          "plugin_version": "0.1.0",
+          "rank": 3,
+          "ranked_by": 0.1324727010635082,
+          "scenes_evaluated": 10
+        }
+      ],
+      "split": {
+        "name": null,
+        "scene_count": 10,
+        "scene_ids_sha256": "682ec16ac035d40b43c23fbe28af3070f309b4b279d75409918880dcac6bcefc"
+      }
+    }
+  ]
 }

@@ -191,7 +191,7 @@ depends_on:
 When `model run` needs a child for the dependent model:
 
 1. If `--artifacts DIR` is given, it looks up `DIR/<model>/<artifact>` and passes that path in `configure.artifacts`.
-2. Otherwise (unless `--no-auto-dependencies` is set), it runs the dependency model first as a standalone predictions run named `<run_id>-<model>` sharing the same `--work` directory, so both runs get their own `boxes.parquet` and `run.json` provenance.
+2. Otherwise (unless `--no-auto-dependencies` is set), it runs the dependency model first as a standalone predictions run named `<run_id>-<model>` sharing the same `--work` directory, so both runs get their own `boxes.parquet` and `run.json` provenance. The dependency gets the value of each `--option` that it requires (one without a default, such as Griffin's `ckpt_root`); its other options keep their defaults.
 3. The artefact path reaches the dependent child exclusively through `configure.artifacts["drone-side"]["track_query"]`, and is recorded in `provenance.dependencies`. If the dependent model itself is served completely from the cache, no dependency is run.
 
 ## Slurm mode and provenance timings
