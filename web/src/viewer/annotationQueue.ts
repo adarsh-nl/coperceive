@@ -82,7 +82,7 @@ export function stateText(item: QueueItem, items: readonly QueueItem[]): string 
   return "Not reviewed.";
 }
 
-export function progressText({ progress }: PatchQueue): string {
+export function progressText({ progress }: Pick<PatchQueue, "progress">): string {
   const { entries, reviewed, stale, resolved, replaced, unused_marks: unused } = progress;
   const back = stale > 0 ? `, ${stale} back after a change` : "";
   const other = replaced > 0 ? `, ${replaced} replaced by another` : "";
