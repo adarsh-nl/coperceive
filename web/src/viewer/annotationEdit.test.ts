@@ -459,6 +459,23 @@ test("a box accepted from a run names the run in its line, and a step names it o
   assert.deepEqual(text(alike), ["Edits e1 to e2, one step: added 2 boxes of class car"]);
 });
 
+test("a review reads as what it marked, and undo names it", () => {
+  const review = (id: string, reviewed: boolean) => ({
+    entry: { id, entry: "review", reviewed, kind: "geometry", time_us: 0, agent_a: "cav-a", agent_b: "rsu", boxes: [{ row: ROW }, { added_by: "e3" }], note: "late" },
+    state: "applied" as const,
+    target: null,
+  });
+  const undo = { entry: { id: "u3", entry: "undo" }, state: null, target: "m2" };
+  const history: PatchHistory = { ...HISTORY, undo_target: "m1", history: [review("m1", true), review("m2", false), undo] };
+  const what = `the geometry entry of the box of row ${ROW.slice(0, 8)} and the box added by e3`;
+  assert.deepEqual(
+    historyLines(history).map((line) => line.text),
+    [`Review m1: marked ${what} as reviewed`, `Review m2: took back the mark of ${what}`, "Undo u3 of m2"],
+  );
+  assert.deepEqual([historyLines(history)[0]?.agentId, historyLines(history)[0]?.timeUs, historyLines(history)[0]?.note], ["cav-a", 0, "late"]);
+  assert.equal(stepText(history, "undo"), `Undo review m1: marked ${what} as reviewed`);
+});
+
 test("a 409 keeps the server's reason and says what the viewer did", () => {
   const reason = "patch review-1 changed after it was read. Nothing was written.";
   const text = conflictText(reason);

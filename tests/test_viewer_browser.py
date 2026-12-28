@@ -6182,6 +6182,25 @@ def long_track_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
     yield from _serve_edits(tmp_path, _propagate_scene(3_000_000))
 
 
+def _queue_scene() -> Scene:
+    """The disagreement fixture's five records under the edit scene's id, with a third agent
+    that labels nothing, and a box of ``b`` at 300000 µs, where no agent has a pose."""
+    scene = disagreement_scene(SCENE_EDIT)
+    quiet = replace(scene.agents[0], agent_id="c")
+    late = replace(scene.annotations[-1], time_us=300_000)
+    return replace(
+        scene,
+        agents=display_names((*scene.agents, quiet)),
+        annotations=(*scene.annotations, late),
+    )
+
+
+@pytest.fixture
+def queue_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
+    """A server over the scene with six records, as :func:`_serve_edits` sets it up."""
+    yield from _serve_edits(tmp_path, _queue_scene())
+
+
 def _scene_files(viewer: _EditViewer) -> dict[str, bytes]:
     root = viewer.scenes / SCENE_EDIT
     files = (path for path in root.rglob("*") if path.is_file())
@@ -6865,6 +6884,187 @@ def test_copy_and_fill_show_what_will_change_and_each_is_one_step_of_undo(
         assert viewer.log()[-1]["op"] == "clear_keyframe"
         session.wait_for(lambda: between.count() == 0, "no pair of keyframes any more")
         assert _scene_files(viewer) == scene_files
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def _show_queue(session: _Session, progress: str) -> Locator:
+    """Open the patch and the review queue from the keyboard; the list of entries."""
+    _wait_listed(session)
+    card = _edit_card(session)
+    card.get_by_role("button", name="Open review-1").press("Enter")
+    show = card.get_by_role("button", name="Show the queue")
+    session.wait_for(lambda: show.count() == 1, "the open patch")
+    assert not any("/queue" in url for url in session.requests), "asked for before it is shown"
+    show.press("Enter")
+    session.wait_for(lambda: progress in card.inner_text(), f"queue with {progress!r}")
+    return card.get_by_label("Entries, highest score first")
+
+
+def test_the_review_queue_leads_from_an_entry_to_its_box_and_keeps_what_was_done(
+    browser: Browser, queue_viewer: _EditViewer
+) -> None:
+    """From the keyboard: the entries in order, one opened, its box copied to the agent that
+    lacks it and the entry resolved, the next one marked as reviewed with a note; after a
+    reload both are still so, and Undo takes the mark back."""
+    viewer = queue_viewer
+    scene_files = _scene_files(viewer)
+    session = _open_edit_page(browser, viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    try:
+        entries = _show_queue(session, "0 of 6 reviewed, 0 entries resolved by this patch.")
+        lines = entries.locator("option").all_inner_texts()
+        first = "1. 100000 µs · score 2 · Pose or size · Vehicle 1, Vehicle 2 · car 7 · open"
+        assert lines[0] == first
+        assert [line.split(" µs")[0] for line in lines] == [
+            *("1. 100000", "2. 100000", "3. 200000", "4. 250000", "5. 300000", "6. 0")
+        ]
+        entries.focus()
+        page.keyboard.press("k")  # before the first comes the last: car 8, which only a has
+        opened = "Opened entry 6 of 6 at 0 µs. Its box of Vehicle 1 is selected below."
+        session.wait_for(lambda: opened in card.inner_text(), "the last entry opened")
+        session.wait_for(lambda: _chosen_box(session).startswith("car 8 · Vehicle 1"), "its box")
+        assert _focused(entries) and "Vehicle 2 has no box for it here." in card.inner_text()
+
+        card.get_by_role("button", name="Copy to the other agents…").press("Enter")
+        plan = _plan(session, "Copy car 8 of Vehicle 1 at 0 µs to the other agents")
+        assert "Adds 1 box of class car" in plan.inner_text()  # only the agent of the entry
+        assert not plan.get_by_role("checkbox", name="Vehicle 3: add a box").is_checked()
+        plan.get_by_role("button", name="Add 1 box").press("Enter")
+        solved = "0 of 5 reviewed, 1 entry resolved by this patch."
+        session.wait_for(lambda: solved in card.inner_text(), "the entry resolved")
+        assert [(entry["op"], entry["agent_id"]) for entry in viewer.log()] == [("add", "b")]
+        assert entries.locator("option:checked").inner_text().endswith("car 8 · resolved")
+
+        entries.focus()
+        page.keyboard.press("j")
+        session.wait_status(f"{SCENE_EDIT} at 100000 µs")
+        session.wait_for(lambda: _chosen_box(session).startswith("car 7 · Vehicle 1"), "car 7")
+        assert _focused(entries)
+        card.get_by_label("Note for the next change (optional)").fill("late pose of b")
+        mark = card.get_by_role("button", name="Mark as reviewed", exact=True)
+        session.wait_for(lambda: mark.get_attribute("aria-disabled") != "true", "mark ready")
+        mark.press("Enter")
+        both = "1 of 5 reviewed, 1 entry resolved by this patch."
+        session.wait_for(lambda: both in card.inner_text(), "the mark")
+        assert "Reviewed (m2). Note: “late pose of b”" in card.inner_text()
+        entry = viewer.log()[1]
+        assert (entry["entry"], entry["kind"]) == ("review", "geometry")
+        assert entry["note"] == "late pose of b"
+        assert _history(session)[1].startswith("Review m2: marked the geometry entry of ")
+        assert card.locator("ol.edit-history").get_attribute("tabindex") == "0"
+        for theme in ("light", "dark"):
+            page.emulate_media(color_scheme=theme)
+            page.wait_for_function(f"document.documentElement.dataset.theme === '{theme}'")
+            serious = _serious_axe(page, "section[aria-label='Edit boxes']")
+            assert serious == [], (theme, serious)
+
+        session.requests.clear()
+        page.reload(wait_until="networkidle")
+        entries = _show_queue(session, both)
+        lines = entries.locator("option").all_inner_texts()
+        assert lines[0].endswith("car 7 · reviewed") and lines[-1].endswith("car 8 · resolved")
+        card.get_by_label("Unreviewed only").press("Space")
+        session.wait_for(lambda: entries.locator("option").count() == 4, "the unreviewed only")
+        # The first entry of the list was not opened or chosen yet, so it cannot be marked; nor
+        # can the one that moves up when the marked one leaves the list.
+        mark = card.get_by_role("button", name="Mark as reviewed", exact=True)
+        assert mark.get_attribute("aria-disabled") == "true"
+        assert "Open an entry, or choose it in the list, before you mark it." in card.inner_text()
+        _press(session, "Next unreviewed")
+        session.wait_for(lambda: mark.get_attribute("aria-disabled") != "true", "mark ready again")
+        mark.press("Enter")
+        session.wait_for(lambda: "2 of 5 reviewed" in card.inner_text(), "the second mark")
+        session.wait_for(lambda: entries.locator("option").count() == 3, "the marked entry left")
+        assert _focused(mark) and mark.get_attribute("aria-disabled") == "true"
+        mark.press("Enter")
+        page.wait_for_timeout(300)
+        assert len(viewer.log()) == 3
+        for left in ("1 of 5 reviewed", "0 of 5 reviewed"):
+            _press(session, "Undo")
+            session.wait_for(lambda text=left: text in card.inner_text(), "a mark undone")
+        assert _scene_files(viewer) == scene_files
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_queue_entry_that_cannot_be_opened_says_why(
+    browser: Browser, queue_viewer: _EditViewer
+) -> None:
+    """A label time without any pose is no sample of the viewer, and the box of an entry that
+    was resolved by deleting it is gone: each is said, and nothing is selected."""
+    viewer = queue_viewer
+    scene = read_scene(viewer.scenes / SCENE_EDIT, points=False)
+    gone = {"agent_id": "a", "time_us": 0, "box": {"track_id": "8"}}
+    delete = {"entry": "edit", "op": "delete", **gone}
+    append_entry(viewer.scenes, scene, "review-1", delete, expected_entries=0)
+    session = _open_edit_page(browser, viewer, editing=True)
+    card = _edit_card(session)
+    try:
+        entries = _show_queue(session, "0 of 5 reviewed, 1 entry resolved by this patch.")
+        entries.select_option(index=4)
+        _press(session, "Open entry")
+        why = "Entry 5 cannot be opened: no agent has a pose at 300000 µs"
+        session.wait_for(lambda: why in card.inner_text(), "the reason")
+        entries.select_option(index=5)
+        _press(session, "Open entry")
+        why = "Its box of Vehicle 1 is gone: an edit of this patch deleted it."
+        session.wait_for(lambda: why in card.inner_text(), "the box that is gone")
+        assert _chosen_box(session) == "Choose a box"
+        assert session.errors == [], session.errors
+    finally:
+        session.page.close()
+
+
+def test_an_entry_that_was_left_changes_nothing_later(
+    browser: Browser, queue_viewer: _EditViewer
+) -> None:
+    """An entry whose sample was left before it was drawn selects nothing on a later visit, and
+    the box of an opened entry, chosen again in the list, starts an ordinary copy."""
+    session = _open_edit_page(browser, queue_viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    held: list[Route] = []
+    holding = True
+
+    def hold(route: Route) -> None:
+        if holding:
+            held.append(route)
+        else:
+            route.continue_()
+
+    try:
+        page.route(lambda url: "/patches/review-1/frame?time_us=100000" in url, hold)
+        entries = _show_queue(session, "0 of 6 reviewed")
+        entries.select_option(index=0)
+        _press(session, "Open entry")
+        session.wait_for(lambda: session.slider("aria-valuenow") == 1, "the entry's sample")
+        slider = page.locator("[role=slider][aria-label=Sample]")
+        slider.press("ArrowRight")
+        session.wait_for(lambda: session.slider("aria-valuenow") == 2, "the next sample")
+        holding = False
+        for route in held:
+            route.continue_()
+        slider.press("ArrowLeft")
+        drawn = "car 9 · Vehicle 1"
+        session.wait_for(
+            lambda: any(text.startswith(drawn) for text in _box_options(session)), "it drawn"
+        )
+        page.wait_for_timeout(300)
+        assert _chosen_box(session) == "Choose a box"
+        assert "Opened entry 1" not in card.inner_text()
+
+        entries.select_option(index=5)
+        _press(session, "Open entry")
+        session.wait_for(lambda: _chosen_box(session).startswith("car 8 · Vehicle 1"), "car 8")
+        card.get_by_label("Box at this sample").select_option(index=0)
+        _choose_box(session, "car 8 · Vehicle 1")
+        _press(session, "Copy to the other agents…")
+        plan = _plan(session, "Copy car 8 of Vehicle 1 at 0 µs to the other agents")
+        assert "Adds 2 boxes of class car" in plan.inner_text()
         assert session.errors == [], session.errors
     finally:
         page.close()

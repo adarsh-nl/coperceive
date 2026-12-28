@@ -6365,6 +6365,9 @@ export default function Viewer({
                   sceneId={summary.scene_id}
                   frame={cameraFrame && cameraFrame.scene_id === summary.scene_id ? cameraFrame : null}
                   agents={summary.agents}
+                  times={summary.times_us}
+                  playheadUs={timeUs ?? null}
+                  onJump={(time) => goToViewLocation({ scene: summary.scene_id, timeUs: time })}
                   names={agentNames}
                   runs={runs}
                   runNote={runNote}
