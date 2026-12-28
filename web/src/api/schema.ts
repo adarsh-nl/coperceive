@@ -643,6 +643,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/scenes/{scene_id}/patches/{patch_id}/suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Plan Run Suggestions
+         * @description The boxes a run predicted for one output (``agent_id`` and ``source``) at a sample,
+         *     as boxes that could be added for ``for_agent`` (the output's own agent when left out),
+         *     each with the reason when it is not offered. Without ``min_score`` every score is
+         *     kept; ``overlap`` is the BEV IoU from which an existing box counts as the same (the
+         *     evaluation's display threshold when left out). Nothing is written.
+         */
+        get: operations["plan_run_suggestions_api_scenes__scene_id__patches__patch_id__suggestions_get"];
+        put?: never;
+        /**
+         * Append Run Suggestions
+         * @description Add the accepted suggestions as ``add`` edits that name the run, as one undo step:
+         *     all of them or none.
+         */
+        post: operations["append_run_suggestions_api_scenes__scene_id__patches__patch_id__suggestions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scenes/{scene_id}/patches/{patch_id}/frame": {
         parameters: {
             query?: never;
@@ -2666,6 +2695,48 @@ export interface components {
             sensor_id?: string | null;
         };
         /**
+         * PatchAcceptRequest
+         * @description Add the suggestions of ``accept``, all in one undo step, with ``expected_entries`` as
+         *     for an edit. The other fields are those the suggestions were asked for with, and
+         *     ``boxes_sha256`` is the one they came with. ``note`` goes on the first new edit.
+         */
+        PatchAcceptRequest: {
+            /** Expected Entries */
+            expected_entries: number;
+            /** Run Id */
+            run_id: string;
+            /** Agent Id */
+            agent_id: string;
+            /** Source */
+            source: string;
+            /** Time Us */
+            time_us: number;
+            /** For Agent */
+            for_agent?: string | null;
+            /** Min Score */
+            min_score?: number | null;
+            /** Category */
+            category?: string | null;
+            /** Overlap */
+            overlap?: number | null;
+            /** Boxes Sha256 */
+            boxes_sha256: string;
+            /** Accept */
+            accept: components["schemas"]["PatchAcceptedRow"][];
+            /** Note */
+            note?: string | null;
+        };
+        /**
+         * PatchAcceptedRow
+         * @description A suggestion to add: its ``row``, and the track id the person gives it, if any.
+         */
+        PatchAcceptedRow: {
+            /** Row */
+            row: number;
+            /** Track Id */
+            track_id?: string | null;
+        };
+        /**
          * PatchBoxKeyIn
          * @description How an edit names its box: exactly one of the three keys.
          */
@@ -2885,6 +2956,87 @@ export interface components {
             expected_entries: number;
             /** Note */
             note?: string | null;
+        };
+        /**
+         * PatchSuggestion
+         * @description One box the run predicted. ``row`` counts the rows of the run's file for the scene.
+         *     ``center`` (metres) and ``yaw_deg`` are in the world frame, null where the box has no
+         *     place there. ``reason`` is null for a box that can be added, and says why not everywhere
+         *     else. ``overlap_iou`` is its largest BEV IoU with a box the agent has here (``near``).
+         *     ``scene_class`` is false for a class that no box of the prepared scene has. From the
+         *     overlap limit on, ``other_agent`` says which label another agent has at this place, and
+         *     ``overlaps_row`` is the row of an offered box with a higher score at this place, with
+         *     ``overlaps_row_iou``.
+         */
+        PatchSuggestion: {
+            /** Row */
+            row: number;
+            /** Category */
+            category: string;
+            /** Scene Class */
+            scene_class: boolean;
+            /** Score */
+            score: number;
+            /** Center */
+            center: number[] | null;
+            /** Size Lwh */
+            size_lwh: number[] | null;
+            /** Yaw Deg */
+            yaw_deg: number | null;
+            /** Overlap Iou */
+            overlap_iou: number | null;
+            /** Near */
+            near: string | null;
+            /** Other Agent */
+            other_agent: string | null;
+            /** Overlaps Row */
+            overlaps_row: number | null;
+            /** Overlaps Row Iou */
+            overlaps_row_iou: number | null;
+            /** Reason */
+            reason: string | null;
+        };
+        /**
+         * PatchSuggestions
+         * @description What the run predicted for the output ``agent_id`` and ``source`` at ``time_us``, as
+         *     boxes for ``for_agent``, for the patch as it is with ``entries`` log entries. Nothing is
+         *     written. ``suggestions`` holds every box, the highest score first. ``overlap`` is the
+         *     BEV IoU from which an existing box counts as the same, ``scene_classes`` the classes of
+         *     the scene's own boxes, and ``notes`` what no check can tell.
+         */
+        PatchSuggestions: {
+            /** Scene Id */
+            scene_id: string;
+            /** Patch Id */
+            patch_id: string;
+            /** Entries */
+            entries: number;
+            /** Run Id */
+            run_id: string;
+            /** Model */
+            model: string | null;
+            /** Agent Id */
+            agent_id: string;
+            /** Source */
+            source: string;
+            /** For Agent */
+            for_agent: string;
+            /** Time Us */
+            time_us: number;
+            /** Min Score */
+            min_score: number | null;
+            /** Category */
+            category: string | null;
+            /** Overlap */
+            overlap: number;
+            /** Boxes Sha256 */
+            boxes_sha256: string;
+            /** Scene Classes */
+            scene_classes: string[];
+            /** Notes */
+            notes: string[];
+            /** Suggestions */
+            suggestions: components["schemas"]["PatchSuggestion"][];
         };
         /** PayloadAgent */
         PayloadAgent: {
@@ -4559,6 +4711,83 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PatchFillRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    plan_run_suggestions_api_scenes__scene_id__patches__patch_id__suggestions_get: {
+        parameters: {
+            query: {
+                run_id: string;
+                agent_id: string;
+                source: string;
+                time_us: number;
+                for_agent?: string | null;
+                min_score?: number | null;
+                category?: string | null;
+                overlap?: number | null;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchSuggestions"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    append_run_suggestions_api_scenes__scene_id__patches__patch_id__suggestions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchAcceptRequest"];
             };
         };
         responses: {

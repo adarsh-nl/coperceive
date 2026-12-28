@@ -129,7 +129,7 @@ Every edit has `id` (unique in the log), `entry: "edit"`, `op`, `agent_id`, `tim
 | `set_rotation` | `box`, `frame`, `rotation: [qw, qx, qy, qz]`, a unit quaternion | Replaces the rotation. |
 | `set_size` | `box`, `size_lwh: [length, width, height]` in metres, each above 0 | Replaces the size. |
 | `set_class` | `box`, `category` | Replaces the class. |
-| `add` | `frame`, `track_id` (a string or `null`), `category`, `center`, `rotation`, `size_lwh` | Adds a box for that agent and time, stored in `frame`, without a visibility value. In the body frame the agent needs a pose sample at exactly that time. |
+| `add` | `frame`, `track_id` (a string or `null`), `category`, `center`, `rotation`, `size_lwh`; optional `prediction` | Adds a box for that agent and time, stored in `frame`, without a visibility value. In the body frame the agent needs a pose sample at exactly that time. |
 | `delete` | `box` | Removes the box. |
 | `keyframe` | `box` | Marks a box that has a track id as an anchor for interpolation. Changes nothing. |
 | `clear_keyframe` | `box` | Removes the mark of a box that is a keyframe. Refused when it is not one. |
@@ -143,6 +143,8 @@ Every edit has `id` (unique in the log), `entry: "edit"`, `op`, `agent_id`, `tim
 - `{"added_by": "e7"}`: the box that the `add` edit `e7` created.
 
 A key that fits no box, or more than one, stops the patch at that edit: `edit e1 (delete) cannot be applied: 2 boxes of agent cav-a at 1000000 us have track id 'car-1', so the key is ambiguous. Nothing was guessed. Name one box by its row digest: ...`. Boxes whose rows are identical in every value cannot be named by any key and cannot be edited by a patch. The track id, agent and time of a box cannot be edited; delete the box and add another.
+
+`prediction` says that an added box was [accepted from a run](#suggestions-from-a-run): `{"run_id": "det-v1", "model": "my detector 1.0", "agent_id": "cav-a", "source": "fused", "boxes_sha256": "<64 hex digits>", "row": 12, "score": 0.83}`, all seven and no other. `agent_id` and `source` name the output, `row` counts the rows of the run's `boxes.parquet` for the scene from 0, `boxes_sha256` is the sha256 of that file, and `model` is `null` when the run names none or one that the next paragraph refuses. The checker does not look for the run: a patch can be shared without it.
 
 No path, host name or account name belongs in a patch: it is kept beside a dataset and shared with it. A string is refused, in a note too, when it holds an absolute path (also inside quotes, backticks or brackets), a link, `name@host`, a host name that ends in a common domain such as `.org` or `.edu`, or an IPv4 network address. Text such as `left/right`, `N/A`, `km/h` or `1/2` is fine; a slash right after a symbol is taken for a path, so write `deg/s`, not `°/s`. The rule is a net, not a guarantee: it cannot recognise a bare machine or account name, a host under another domain, an IPv6 address, a relative path, or a path written right after a letter or digit, so read a patch before you share it.
 
@@ -176,6 +178,8 @@ The server that `coperceive serve` starts reads and writes the patches of the sc
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/copies` | `{expected_entries, agent_id, time_us, box, agents, keep_track_id}` and an optional `note`: adds the copies to the `agents` named, as one step. |
 | GET | `/api/scenes/{scene_id}/patches/{patch_id}/fills?agent_id=&track_id=&start_us=&end_us=` | What filling a track between two neighbouring keyframes would add; nothing is written. |
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/fills` | `{expected_entries, agent_id, track_id, start_us, end_us}` and an optional `note`: adds a box at every sample that can get one, as one step. |
+| GET | `/api/scenes/{scene_id}/patches/{patch_id}/suggestions?run_id=&agent_id=&source=&time_us=` | The boxes a run predicted for that output at that sample, as [suggestions](#suggestions-from-a-run); nothing is written. Optional: `for_agent=` (another agent to add them for), `min_score=`, `category=` and `overlap=` (the BEV IoU from which an existing box counts as the same). |
+| POST | `/api/scenes/{scene_id}/patches/{patch_id}/suggestions` | The same fields, with `expected_entries`, the `boxes_sha256` of the answer, `accept: [{"row": 12, "track_id": null}]` and an optional `note`: adds the accepted boxes, as one step. |
 | GET | `/api/scenes/{scene_id}/patches/{patch_id}/frame?time_us=` | The scene's frame document at that sample with the patch applied, and a `patch` block: `patch_id`, `entries`, `edits_in_effect`, `edited`, `added`, `deleted` and the `keyframes` in effect, each with the `box` key that names it in an edit. |
 
 An edit to append, for example:
@@ -188,6 +192,8 @@ An edit to append, for example:
 `expected_entries` is the number of log entries the patch had when you last read it. When the file has another number, someone changed it meanwhile: nothing is written, and the answer is 409; read the history again and repeat the change. The server gives each new entry its id: `e<n>` for an edit, `u<n>` for an undo and `r<n>` for a redo, where `n` is the entry's place in the log counted from 1 (the next free number if a hand-written entry took that id). An `add` names its box `{"added_by": "e<n>"}` in later edits.
 
 The two `GET` routes for a copy and a fill answer `{scene_id, patch_id, entries, action, category, track_id, note, places}`: `entries` is the log length the answer holds for (send it as `expected_entries`), `track_id` the one the new boxes get, `note` what to know about the dataset's track ids or about two keyframes of different classes, or `null`, and `places` every agent and sample considered, with `reason` `null` where a box would be added and the reason where none can be. The `POST` makes the same plan again and writes all of its boxes in one write, or nothing.
+
+`GET .../suggestions` answers the question with its limits as used, `entries`, `model`, `boxes_sha256`, `scene_classes`, `notes` (what no check can tell) and `suggestions`: every box of the output at the sample, the highest score first, with its `row`, `category`, `scene_class` (false for a class no box of the prepared scene has), `score`, `center`, `size_lwh` and `yaw_deg` in the world frame, `overlap_iou` and `near` for the existing box it overlaps most, `other_agent` (which label another agent has at this place, or `null`), `overlaps_row` and `overlaps_row_iou` (the offered box with a higher score at this place, or `null`), and `reason`, `null` where the box can be added. The `POST` makes the same list again; a row that is not offered, or a run whose file changed since, refuses the whole request.
 
 An entry is written only when the patch with it passes the same checks as `coperceive patches check --scenes` and applies to the scene; otherwise the answer is 400 with the checker's or the apply step's message, and the file is unchanged. A field that the request format does not know, a number given for a text, a text or `true` given for a number, or a time that is not a whole number is 422; numbers are written as you sent them. A scene or a patch that does not exist is 404.
 
@@ -206,8 +212,9 @@ One writer at a time changes a patch file: it first creates `<patch id>.json.wri
 3. **Change it**: edit the fields and choose **Apply changes**, or press Enter in a field. Each changed group (centre, size, yaw, class) becomes one edit in the patch, and one step of undo. A new yaw keeps the box's roll and pitch. **Delete box** deletes it.
 4. **Add a box**: **Add a box…** opens a form at the sample on screen, filled with a copy of the selected box without its track id (move it), or, with no box selected, the place and heading of the scene's first agent; choose the agent the box belongs to, give the class and the size, and an optional track id. A new box is level and stored in the world frame.
 5. **Copy and fill** copies the selected box to the other agents and fills a track between two keyframes; see [Copy and fill](#copy-and-fill).
-6. **Undo** and **Redo** say which edit, or which edits of one step, they would act on, and append an undo or a redo to the patch (the file keeps everything; see [Undo, redo and history](#undo-redo-and-history)). The platform's undo keys are not used for this; they stay with the text fields.
-7. **History** lists every entry of the patch in order, the edits of one step in one line: what each edit did, with its numbers, agent and time, whether it is applied or undone (in words), each undo and redo with the edit it acted on, and the note. **Note for the next change** adds a note to the next change you make.
+6. **Suggestions from a run** lists the boxes a run predicted at the sample and adds the ones you accept; see [Suggestions from a run](#suggestions-from-a-run).
+7. **Undo** and **Redo** say which edit, or which edits of one step, they would act on, and append an undo or a redo to the patch (the file keeps everything; see [Undo, redo and history](#undo-redo-and-history)). The platform's undo keys are not used for this; they stay with the text fields.
+8. **History** lists every entry of the patch in order, the edits of one step in one line: what each edit did, with its numbers, agent and time, whether it is applied or undone (in words), each undo and redo with the edit it acted on, and the note. **Note for the next change** adds a note to the next change you make.
 
 The viewer writes nothing itself: every change is a request to the app's server, which appends one entry, or one step of entries, to the patch file with the checks above. Numbers are sent as world-frame values; for a box stored in an agent's body frame the server converts them with that agent's pose at that sample. Fields refuse what the patch format refuses (a size of 0 or less, a number that is not finite, an empty class, a class or track id over 200 characters, a note over 500, counting characters as the format does); a note or a track id of spaces only counts as none. Anything else the server refuses, such as a path in a note, is shown with the server's reason, and nothing is written.
 
@@ -232,6 +239,25 @@ Both add boxes and never change or replace one. The card first says what will ch
 The dataset is the one that the scene's `COMPLETE.json` names, or, when it names none that Coperceive knows, the one its world frame belongs to alone. A copy without a track id cannot be recognised as the object another agent already has under its own id: that agent then gets a second box. The card says so; look at the 3D view before you add it.
 
 The commands have no counterpart: `coperceive patches` starts, checks and applies a patch and appends no edits. `patches check` and `patches apply` read copies, fills, steps and removed marks like any other entry.
+
+### Suggestions from a run
+
+A box a model predicted is not a label. This section shows what a run found at the sample on screen, and you decide box by box; nothing is ticked when the list opens, and nothing is written until you choose **Add**. An accepted box is an ordinary added box: move it, change its class, delete it or undo it like any other.
+
+1. Choose the **Run** (the runs the viewer lists for the scene), the **Output of agent** and the **Source**. The boxes are suggested for the agent whose output they are; **Add for agent** takes another one, and the boxes are then carried by the two agents' poses as under [Propagation](#propagation). That agent may not see the object. The form starts with the run chosen in the Predictions card.
+2. Set limits if you want to. Without a **Minimum score** every box is listed, the highest score first; the run's own note on its scores is shown, because scores of two models do not compare. **Predicted class** keeps one class.
+3. **Show suggestions…** lists the boxes with class, score, place, size and yaw. Under **Not offered** are the others, each with the reason: below your minimum, another class, no pose for the agent, already accepted, or an existing box of the agent overlaps it with a BEV IoU at or above the limit. The limit is the evaluation's display threshold (0.5) unless you give another; raise it to be offered such a box. The list says which limit was used.
+4. Tick the boxes that are right and choose **Add**. All of them are one step, which one **Undo** takes back. When two offered boxes overlap each other from the same limit on, whatever their classes, the one with the lower score names the other's row: add only one of them. **Choose all** leaves the lower ones out.
+
+**Look before you keep a box.** The card does not draw the suggestions; it gives their place, size and yaw. For an evaluated run, choose the same run in the Predictions card: the 3D view then draws its boxes as far as that card's source, status and score settings let them through. The boxes of a run that is not evaluated cannot be drawn before you add them: add a box, look at it against the points, and use **Undo** if it is wrong.
+
+**Boxes that only another agent sees.** A cooperative output can hold objects that the agent whose output it is does not see, and scoring counts them as right because a connected agent labelled them ([evaluation rules](../eval-spec.md)). In a dataset with labels per agent such a box is a wrong label for this agent. The run does not say which boxes these are, so the card warns for every scene with more than one agent. Where another agent has a label at the same place and sample (by the same BEV IoU limit), the suggestion names it: check whether this agent sees the object too.
+
+An added box has no track id unless you type one beside it: the track ids in a run are the model's own numbers, not the dataset's. The class is kept as the run wrote it. When no box of the prepared scene has that class (boxes added in the patch do not count), the list says so; change it afterwards in the **Class** field.
+
+**Which runs can be used.** A run does not record which version of the scene it was made on, or its dataset. Every box the run has for the scene must belong to an agent of the scene and lie exactly at one of its pose times, otherwise the run is refused; nothing more can be checked, and the card says so. Compare each box with the points before you keep it. A run made with faults injected or with noise added to its inputs is refused, because its boxes can be shifted and the run does not record by how much. An output with more than 1,000 boxes at the sample is refused too, because the boxes are compared with each other. A run that says nothing about faults, such as an import, is used, and the card says that it does not tell.
+
+Each accepted box records where it came from (`prediction`, above). The history names the run, and `coperceive patches check --history` also the row and the score. [Exported label files](#export-the-labels-in-the-datasets-own-format) have no field for it: there an accepted box is a box like any other, and the patch that the export's manifest names says which boxes came from a run. The commands have no counterpart that adds suggestions, for the reason given under [Copy and fill](#copy-and-fill).
 
 ## Propagation
 
@@ -266,6 +292,8 @@ print([row_digest(box) for box in scene.annotations if box.track_id is None][:3]
 `patched.keyframes` lists the keyframes in effect; `interpolate_track(scene, first, second)` returns the boxes between two of them. `apply_patch_with_keys(scene, patch)` also returns the key of each box of the result, and `next_targets(patch.history)` the edits an undo and a redo would act on.
 
 `coperceive.patches.plan` holds what the viewer's copy and fill use: `copy_plan(patched, keys, agent_id, time_us, key)` and `fill_plan(patched, keys, agent_id, track_id, start_us, end_us)` give a `Plan` whose `places` each hold the box that would be added or the reason why none can be, and `plan_edits(plan)` the `add` edits to give to `append_step`.
+
+`coperceive.patches.suggest` does the same for a run: `suggest(patched, keys, patch, scene, predictions_root, Ask(run_id, agent_id, source, time_us))` gives `Suggestions`, and `suggestion_edits(found, [(row, track_id)], boxes_sha256=found.boxes_sha256)` the edits of the accepted rows for `append_step`.
 
 ## More detail
 

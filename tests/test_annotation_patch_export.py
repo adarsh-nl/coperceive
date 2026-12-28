@@ -246,6 +246,28 @@ def test_exported_labels_read_back_as_the_patched_boxes(name: str, tmp_path: Pat
 
 
 @pytest.mark.parametrize("name", list(RELEASES))
+def test_a_box_accepted_from_a_run_is_exported_like_any_other(name: str, tmp_path: Path) -> None:
+    case = _case(tmp_path, name)
+    box = case.sample(0, 0)[0]
+    x, y, z = box.center
+    ids = LABEL_FORMATS[case.release.adapter].holds_ids
+    added = _add(replace(box, center=(x + 9.0, y, z)), "9001" if ids else None)
+    prediction = {
+        "run_id": "det-v1",
+        "model": "my detector 1.0",
+        "agent_id": box.agent_id,
+        "source": "fused",
+        "boxes_sha256": "0" * 64,
+        "row": 12,
+        "score": 0.83,
+    }
+    plain = case.export(tmp_path / "plain", added)
+    accepted = case.export(tmp_path / "accepted", {**added, "prediction": prediction})
+    assert plain.total("added") == accepted.total("added") == 1 and accepted.left_out == ()
+    assert _hashes(tmp_path / "plain") == _hashes(tmp_path / "accepted")
+
+
+@pytest.mark.parametrize("name", list(RELEASES))
 def test_an_empty_patch_exports_the_recorded_files(name: str, tmp_path: Path) -> None:
     case = _case(tmp_path, name)
     result = case.export(tmp_path / "out")

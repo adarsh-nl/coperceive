@@ -6348,6 +6348,9 @@ export default function Viewer({
                   frame={cameraFrame && cameraFrame.scene_id === summary.scene_id ? cameraFrame : null}
                   agents={summary.agents}
                   names={agentNames}
+                  runs={runs}
+                  runNote={runNote}
+                  shownRun={runId}
                   pick={pick}
                   token={effectiveToken}
                   onPick={setPick}

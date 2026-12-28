@@ -54,7 +54,7 @@ from coperceive.evaluation.box_comparison import (
 )
 from coperceive.evaluation.config import DEFAULT_CONFIG
 from coperceive.evaluation.evaluate import evaluate_run
-from coperceive.evaluation.predictions import write_run
+from coperceive.evaluation.predictions import PredictionBox, RunMeta, write_run
 from coperceive.evaluation.presets import get_preset
 from coperceive.hdmap.opendrive import parse_opendrive
 from coperceive.hdmap.store import write_map
@@ -4554,6 +4554,8 @@ def test_agent_contribution_follows_the_agent_and_the_sample_and_names_a_run_wit
     choose.select_option("rsu")
     contributing.wait_for(lambda: _contribution_rows(contributing) == ["lost"], "rsu's change")
     assert page.get_by_role("button", name="Previous change").is_disabled()
+    for name in ("Previous change", "Next change"):
+        assert page.get_by_role("button", name=name).get_attribute("class") == "ghost"
     page.get_by_role("button", name="Next change").click()
     contributing.wait_status(f"{SCENE_CONTRIBUTION} at 100000 µs")
     late = page.locator("ol.contribution-list > li")
@@ -6953,6 +6955,263 @@ def test_every_place_of_a_long_fill_is_reached_from_the_keyboard(
         assert session.errors == [], session.errors
     finally:
         page.close()
+
+
+SUGGEST_RUN = "det-v1"
+
+
+@pytest.fixture
+def suggest_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
+    """The four-agent scene with a run of made-up boxes of ``ego``: one on its car 7, three more
+    at 0 µs (a car, a truck and a car on the truck's place) and one at 100000 µs. A second,
+    empty run comes first in the list. Neither is evaluated."""
+    scene = _propagate_scene()
+
+    def row(
+        x: float, y: float, score: float, category: str = "car", time_us: int = 0
+    ) -> PredictionBox:
+        return PredictionBox(
+            scene_id=SCENE_EDIT,
+            agent_id="ego",
+            source="fused",
+            time_us=time_us,
+            category=category,
+            score=score,
+            track_id="run-track",
+            center=(x, y, 0.75),
+            size_lwh=(4.0, 1.8, 1.5),
+            box_from_rpy=SE3.identity(),
+            frame=BoxFrame.BODY,
+        )
+
+    meta = RunMeta(
+        run_id=SUGGEST_RUN,
+        model="made-up detector 1.0",
+        score_note="made-up confidence, 0 to 1",
+        categories=("car", "truck"),
+        sources=(("fused", "all agents"),),
+        created_utc="2026-01-01T00:00:00Z",
+    )
+    rows = (
+        row(6.1, 1.0, 0.9),
+        row(20.0, 0.0, 0.8),
+        row(30.0, 0.0, 0.7, "truck"),
+        row(20.0, 0.0, 0.6, time_us=100_000),
+        row(30.5, 0.0, 0.5),
+    )
+    runs = tmp_path / "scenes" / "predictions"
+    write_run(runs, SUGGEST_RUN, meta, rows)
+    first = replace(meta, run_id="a-first-run")
+    write_run(runs, first.run_id, first, (), scene_ids=(SCENE_EDIT,))
+    yield from _serve_edits(tmp_path, scene)
+
+
+def _run_files(viewer: _EditViewer) -> dict[str, bytes]:
+    files = (path for path in (viewer.scenes / "predictions").rglob("*") if path.is_file())
+    return {str(path): path.read_bytes() for path in files}
+
+
+def test_boxes_of_a_run_are_suggested_and_the_accepted_ones_are_one_step_that_names_it(
+    browser: Browser, suggest_viewer: _EditViewer
+) -> None:
+    """From the keyboard: the form starts with the run of the Predictions card and says how to
+    see its boxes. They are listed best first, with none ticked and nothing written; one on an
+    existing box is not offered and says why, and one on a better suggestion says so and is
+    left out of Choose all. The two accepted become add edits with the row's numbers, the run,
+    the row and the score, and one Undo takes both back. No scene or run file is written."""
+    viewer = suggest_viewer
+    before = {**_scene_files(viewer), **_run_files(viewer)}
+    scene = read_scene(viewer.scenes / SCENE_EDIT, points=False)
+    session = _open_edit_page(browser, viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    show = card.get_by_role("button", name="Show suggestions…")
+    try:
+        _choose_run(page, session, f"{SUGGEST_RUN} (not evaluated)")
+        _open_patch_at_box(session, "car 7 · Vehicle 1")
+        session.wait_for(lambda: show.get_attribute("aria-disabled") != "true", "the button ready")
+        section = card.get_by_role("region", name="Suggestions from a run")
+        assert section.locator("select").first.input_value() == SUGGEST_RUN  # the field Run
+        assert "This run is not evaluated, so the 3D view cannot draw" in section.inner_text()
+        minimum = card.get_by_label("Minimum score (empty: every score)")
+        minimum.fill("high")
+        show.focus()
+        page.keyboard.press("Enter")
+        session.wait_for(lambda: "Give a number, or leave it empty" in card.inner_text(), "error")
+        assert minimum.get_attribute("aria-invalid") == "true"
+        assert not any("/suggestions" in url for url in session.requests)
+
+        minimum.fill("")
+        show.focus()
+        page.keyboard.press("Enter")
+        plan = _plan(session, "Boxes of run det-v1 for Vehicle 1 at 0 µs")
+        session.wait_for(lambda: _focused(plan.locator("h5")), "focus on the list's title")
+        text = plan.inner_text()
+        said = "4 boxes of this output (Vehicle 1, fused): 3 can be added, 1 not"
+        assert said in text and "None is chosen. Nothing is written yet." in text
+        assert "A box counts as labelled already from BEV IoU 0.5." in text
+        assert "ego may not see every one of these boxes." in text
+        assert "does not record which version of the scene it was made on" in text
+        offered = plan.get_by_role("list", name="Suggested boxes")
+        assert offered.locator("li").all_inner_texts() == [
+            "Row 1: car, score 0.8 · at 2.0, 20.0, 0.8 m · 4.0 × 1.8 × 1.5 m · yaw 90.0°",
+            "Row 2: truck, score 0.7 · at 2.0, 30.0, 0.8 m · 4.0 × 1.8 × 1.5 m · yaw 90.0°"
+            " · no box of the prepared scene has this class",
+            "Row 4: car, score 0.5 · at 2.0, 30.5, 0.8 m · 4.0 × 1.8 × 1.5 m · yaw 90.0°"
+            " · overlaps the suggestion of row 2 (BEV IoU 0.78): add only one of them",
+        ]
+        others = plan.get_by_role("list", name="Boxes not offered")
+        assert "already has a box here: car with track id 7, BEV IoU 0.95" in others.inner_text()
+        boxes = plan.get_by_role("checkbox")
+        assert [boxes.nth(i).is_checked() for i in range(boxes.count())] == [False] * 3
+        plan.get_by_role("button", name="Choose all 2 that do not overlap each other").click()
+        assert [boxes.nth(i).is_checked() for i in range(3)] == [True, True, False]
+        plan.get_by_role("button", name="Choose none").click()
+        add = plan.get_by_role("button", name="Add 0 suggested boxes")
+        assert add.get_attribute("aria-disabled") == "true"
+        add.focus()
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(200)
+        assert viewer.log() == []
+
+        boxes.first.focus()
+        page.keyboard.press("Space")
+        plan.get_by_label("Track id for the box of row 1 (optional)").fill("31")
+        boxes.nth(1).focus()
+        page.keyboard.press("Space")
+        looks: tuple[tuple[int, Literal["light", "dark"]], ...] = ((1400, "light"), (760, "dark"))
+        for width, theme in looks:
+            page.set_viewport_size({"width": width, "height": 900})
+            page.emulate_media(color_scheme=theme)
+            page.wait_for_function(f"document.documentElement.dataset.theme === '{theme}'")
+            serious = _serious_axe(page, "section[aria-label='Edit boxes']")
+            assert serious == [], (theme, serious)
+            assert plan.evaluate("group => group.scrollWidth <= group.clientWidth + 1"), width
+        page.set_viewport_size({"width": 1400, "height": 900})
+        plan.get_by_role("button", name="Add 2 suggested boxes").focus()
+        page.keyboard.press("Enter")
+        session.wait_for(lambda: len(viewer.log()) == 2, "two entries in the file")
+        path = viewer.scenes / "predictions" / SUGGEST_RUN / SCENE_EDIT / "boxes.parquet"
+        for entry, row, score, track in zip(
+            viewer.log(), (1, 2), (0.8, 0.7), ("31", None), strict=True
+        ):
+            assert (entry["op"], entry["group"], entry["track_id"]) == ("add", "e1", track)
+            assert entry["prediction"] == {
+                "run_id": SUGGEST_RUN,
+                "model": "made-up detector 1.0",
+                "agent_id": "ego",
+                "source": "fused",
+                "boxes_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "row": row,
+                "score": score,
+            }
+        added = apply_patch(scene, load_patch(read_document(viewer.patch))).scene.annotations[4:]
+        assert [(box.category, box.center, box.frame) for box in added] == [
+            ("car", (20.0, 0.0, 0.75), BoxFrame.BODY),
+            ("truck", (30.0, 0.0, 0.75), BoxFrame.BODY),
+        ]
+        line = "Edits e1 to e2, one step: added 2 boxes from run det-v1"
+        session.wait_for(
+            lambda: _history(session) == [f"{line} · Vehicle 1 at 0 µs · applied"], "the step"
+        )
+        status = card.locator("[role=status]").first
+        assert "Added 2 boxes from run det-v1 in one step." in status.inner_text()
+        session.wait_for(lambda: _focused(show), "focus back on the button")
+        session.wait_for(
+            lambda: any(text.startswith("truck (no track id)") for text in _box_options(session)),
+            "the accepted boxes drawn, to edit like any other",
+        )
+
+        _press(session, "Undo")
+        session.wait_for(lambda: _history(session)[-1] == "Undo u3 of e1 to e2", "one undo")
+        assert apply_patch(scene, load_patch(read_document(viewer.patch))).scene == scene
+        assert {**_scene_files(viewer), **_run_files(viewer)} == before
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_suggestions_for_another_agent_are_carried_and_a_stale_list_writes_nothing(
+    browser: Browser, suggest_viewer: _EditViewer
+) -> None:
+    """A box of Vehicle 1 is offered for Drone 1 in the drone's body frame, by the two poses.
+    While the list is on screen another writer appends: Add is answered 409, nothing is
+    written, the list goes away and focus stays in the card. A step to another sample takes a
+    list away too, and an answer that comes after the form changed is not shown."""
+    viewer = suggest_viewer
+    scene = read_scene(viewer.scenes / SCENE_EDIT, points=False)
+    session = _open_edit_page(browser, viewer, editing=True)
+    card = _edit_card(session)
+    show = card.get_by_role("button", name="Show suggestions…")
+    try:
+        _choose_run(session.page, session, f"{SUGGEST_RUN} (not evaluated)")
+        _open_patch_at_box(session, "car 7 · Vehicle 1")
+        card.get_by_label("Add for agent").select_option(label="Drone 1")
+        card.get_by_label("Predicted class").select_option("truck")
+        _press(session, "Show suggestions…")
+        plan = _plan(session, "Boxes of run det-v1 for Drone 1 at 0 µs")
+        assert "carried to uav by the two agents' poses" in plan.inner_text()
+        assert "its class is car, and you asked for truck." in plan.inner_text()
+        plan.get_by_role("button", name="Choose all 1").click()
+        append_entry(
+            viewer.scenes,
+            scene,
+            "review-1",
+            {
+                "entry": "edit",
+                "op": "delete",
+                "agent_id": "mast",
+                "time_us": 0,
+                "box": {"track_id": "7"},
+            },
+            expected_entries=0,
+        )
+        plan.get_by_role("button", name="Add 1 suggested box").click()
+        status = card.locator("[role=status]").first
+        session.wait_for(lambda: "changed after it was read" in status.inner_text(), "the refusal")
+        assert len(viewer.log()) == 1
+        session.wait_for(lambda: plan.count() == 0, "the old list gone")
+        session.wait_for(lambda: _focused(show), "focus on the button")
+
+        _press(session, "Show suggestions…")
+        plan = _plan(session, "Boxes of run det-v1 for Drone 1")
+        plan.get_by_role("checkbox").first.check()
+        plan.get_by_role("button", name="Add 1 suggested box").click()
+        session.wait_for(lambda: len(viewer.log()) == 2, "the box in the file")
+        added = apply_patch(scene, load_patch(read_document(viewer.patch))).scene.annotations[-1]
+        assert (added.agent_id, added.category, added.track_id) == ("uav", "truck", None)
+        # World (2, 30, 0.75), seen from the drone at (0, 0, 20), which is not turned.
+        assert added.frame is BoxFrame.BODY
+        assert added.center == pytest.approx((2.0, 30.0, -19.25), abs=1e-9)
+        line = "Edit e2: added a box of class truck from run det-v1 (score 0.7)"
+        session.wait_for(lambda: _history(session)[-1].startswith(line), "the run in the history")
+
+        _press(session, "Show suggestions…")
+        plan = _plan(session, "Boxes of run det-v1 for Drone 1")
+        assert "already accepted, as edit e2." in plan.inner_text()
+        _go_to_sample(session, "ArrowRight", 100_000)
+        session.wait_for(lambda: plan.count() == 0, "the list gone with its sample")
+
+        asked = "**/patches/review-1/suggestions*"
+        held: list[Route] = []
+
+        def hold(route: Route) -> None:
+            held.append(route)
+
+        session.page.route(asked, hold)
+        _press(session, "Show suggestions…")
+        session.wait_for(lambda: len(held) == 1, "the question on its way")
+        card.get_by_label("Predicted class").select_option("car")
+        held.pop().continue_()
+        session.wait_for(lambda: show.get_attribute("aria-disabled") != "true", "the late answer")
+        assert plan.count() == 0
+        session.page.unroute(asked)
+        _press(session, "Show suggestions…")
+        plan = _plan(session, "Boxes of run det-v1 for Drone 1 at 100000 µs")
+        assert "1 box of this output (Vehicle 1, fused): 1 can be added." in plan.inner_text()
+        assert session.errors == [], session.errors
+    finally:
+        session.page.close()
 
 
 # -- fault studio ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@
 import { apiBase, authHeaders, errorDetail } from "../api/client";
 import type { PatchEdit, PatchHistory, PatchList } from "./annotationEdit";
 import type { CopySource, KeyframePair, PatchPlan } from "./annotationPropagate";
+import type { Accepted, SuggestAsk, Suggestions } from "./annotationSuggest";
 
 /** An answer: the body, or the HTTP status (0: the server could not be reached) and the reason. */
 export type Answer<T> = { ok: true; body: T } | { ok: false; status: number; message: string };
@@ -45,6 +46,18 @@ function isPlan(value: unknown): value is PatchPlan {
   if (!value || typeof value !== "object") return false;
   const body = value as Record<string, unknown>;
   return typeof body.entries === "number" && typeof body.category === "string" && Array.isArray(body.places);
+}
+
+function isSuggestions(value: unknown): value is Suggestions {
+  if (!value || typeof value !== "object") return false;
+  const body = value as Record<string, unknown>;
+  return (
+    typeof body.entries === "number" &&
+    typeof body.boxes_sha256 === "string" &&
+    typeof body.overlap === "number" &&
+    Array.isArray(body.notes) &&
+    Array.isArray(body.suggestions)
+  );
 }
 
 async function ask<T>(path: string, init: RequestInit, valid: (value: unknown) => value is T): Promise<Answer<T>> {
@@ -143,4 +156,34 @@ export function appendPlan(
   const [tail, fields] = "copies" in what ? (["copies", what.copies] as const) : (["fills", what.fills] as const);
   const body = JSON.stringify({ expected_entries: expected, ...fields, ...(note.trim() === "" ? {} : { note }) });
   return ask(patchesPath(sceneId, patchId, tail), { method: "POST", headers: changeHeaders(token), body }, isHistory);
+}
+
+/** What the run predicted for one output at the sample, and which of its boxes can be added.
+ *  Nothing is written. */
+export function readSuggestions(
+  sceneId: string,
+  patchId: string,
+  asked: SuggestAsk,
+  token: string,
+): Promise<Answer<Suggestions>> {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(asked)) if (value !== null) query.set(name, String(value));
+  return ask(`${patchesPath(sceneId, patchId, "suggestions")}?${query}`, { headers: authHeaders(token) }, isSuggestions);
+}
+
+/** Append the accepted suggestions as one step for a log of `expected` entries. `digest` is the
+ *  one the suggestions came with: a run that changed meanwhile is refused. */
+export function acceptSuggestions(
+  sceneId: string,
+  patchId: string,
+  asked: SuggestAsk,
+  digest: string,
+  accept: Accepted[],
+  note: string,
+  expected: number,
+  token: string,
+): Promise<Answer<PatchHistory>> {
+  const fields = { ...asked, boxes_sha256: digest, accept, ...(note.trim() === "" ? {} : { note }) };
+  const body = JSON.stringify({ expected_entries: expected, ...fields });
+  return ask(patchesPath(sceneId, patchId, "suggestions"), { method: "POST", headers: changeHeaders(token), body }, isHistory);
 }

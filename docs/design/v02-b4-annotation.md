@@ -1,7 +1,7 @@
 # v0.2 B4: assisted cross-agent annotation
 
 Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; section 11 added on 2026-12-24 at `b874536`, section 12 on 2026-12-25 at `b1abe78`, section 13 on 2026-12-26 at `8322ead`, section 14 on 2026-12-26 at `5784e6e`,
-section 15 on 2026-12-27 at `f731df1`. B4 lands in about eight parts. This note is kept up to date by each part;
+sections 15 and 16 on 2026-12-27 at `f731df1`. B4 lands in about eight parts. This note is kept up to date by each part;
 part 1 (the data model and the geometry, no UI and no HTTP route) is described in full, the later parts as a plan.
 
 ## 1. What existed on the base
@@ -64,7 +64,8 @@ unknown key is refused.
   depend on row order or on how the Parquet file was written (the hash of the file, the alternative, does). A patch whose fingerprint
   differs from the scene's is refused with a message that gives both.
 - `log`: an ordered list of entries. An edit has `id`, `entry: "edit"`, `op`, `agent_id`, `time_us`, the box key, the values of its
-  operation, an optional `note` (up to 500 characters, written by the author) and an optional `group` (section 14). `undo` and `redo` entries have an `id` and an optional note.
+  operation, an optional `note` (up to 500 characters, written by the author) and an optional `group` (section 14). An `add` may carry
+  `prediction` (section 16). `undo` and `redo` entries have an `id` and an optional note.
 - **No paths, hosts or account names.** There is no field for an author, a machine or a file, and every string is refused when it holds
   an absolute path (a `/`, `~/`, `~name/` or drive letter that no letter or digit precedes, so also inside quotes, backticks and brackets,
   or a `\\` share), a URL, an `account@host`, a host name under one of ten common top-level domains, or an IPv4 address. The rule is the
@@ -161,7 +162,7 @@ nothing in between; there the caller gives the times, for example another agent'
 | 2b (section 12) | routes: list patches, start one (through 2a's writer), append an entry, undo, redo, history, the patched frame (POST only for changes) | 2a's `patch_location` and `create_patch`; the frame document carries each box's key (`row_digest`) |
 | 3 (section 13) | the viewer's edit mode behind a setting that is off: numeric fields, add, delete, undo and redo buttons, the history list | 2b's routes and `row_digest`; the operations and `frame` |
 | 4 (section 14) | propagation in the UI: "copy to the other agents", "fill between keyframes"; the `group` key that makes several edits one undo step; the `clear_keyframe` operation | `propagate_to_agent`, `interpolate_track`, `PatchedScene.keyframes`, 2b's writer; the results are ordinary `add` edits |
-| 5 | model predictions as editable suggestions | `add`; an optional provenance key |
+| 5 (section 16) | the boxes a run predicted as suggestions for one agent at one sample; the `prediction` key that says which row of which run an added box came from | `add`, `propagate_to_agent`, 2b's writer, part 4's plan and `append_step`; the results are ordinary `add` edits |
 | 6 | the review queue: it reads the agent-disagreement report, orders scenes by its scene score and samples by its per-sample scores, and turns a disagreement record into a box key by the record's agent, time and track id, or by `row_digest` for a box without one | `row_digest`, `BoxKey`; a "reviewed" mark as a new entry kind |
 | 7a (section 15) | exporters per dataset format with a "what the format can hold" table: `coperceive patches export`, `coperceive.patches.export`, `label_formats` | `apply_patch_with_keys`, `row_digest`; 2a's rule for where a copy may be written |
 | 7b | an **Export labels…** button in the viewer's Edit boxes card, over 7a's `export_labels` through a route; turns the setting on | 7a; 2b's routes; part 3's card |
@@ -549,3 +550,78 @@ the names of the fields kept or emptied.
 parsed; how long a long scene takes is in the pull request's measurements. Whether other tools accept a label without `speed` or the fields
 listed above is unverified. A generic scene whose two agents name one box file takes no edit, because the change would reach both, and
 neither does a YAML file whose `vehicles` holds a repeated or merged key, because its entries are then not its boxes one by one.
+
+## 16. Part 5: a run's boxes as suggestions
+
+`coperceive/patches/suggest.py` (which predicted boxes can be added, and the edits of the accepted ones; reads the run, writes nothing), the
+`prediction` key in `format.py`, two routes, and in the viewer `AnnotationSuggestPanel.tsx` (a section of the Edit boxes card) with
+`annotationSuggest.ts` (wording and the form; pure). The setting is part 3's `annotation_editing`, still off.
+
+**A prediction is not a label until a person accepts it.** As in section 14, `GET .../suggestions` answers a plan, `POST` to the same path
+makes it again and appends the accepted rows with `append_step`: one write, one step of undo. The plan lists every box of the asked output
+at the sample, the highest score first, each with its place in the world or the reason why it is not offered. Nothing is ticked at first;
+**Choose all** ticks only what is listed. There is no action over several samples, because nobody would have looked at those boxes.
+
+**Where the boxes come from.** A run is named by its id, one of the runs the viewer already lists for the scene. No path is taken.
+**What ties a run to the scene.** `run.json` records neither a fingerprint of the scenes nor a dataset name, so a run made on another version
+of the scene cannot be recognised as such. Options were to refuse every run (nothing could be suggested), to add a fingerprint to the
+predictions format (no existing run has one), or to check what can be checked and say the rest. Chosen: the last. Every row the run has for
+the scene passes the checks of an import (`validate_boxes`: agent, source, and a time that is exactly a pose sample of the agent). One row
+that fails refuses the whole run, with its number; the run may be of another version, or its files damaged. Every plan says that the version
+and the dataset are not recorded. A changed pose or box at the same times is not detected: the person compares the boxes with the points.
+
+**Runs with faults or noise are refused.** A run is refused when its recorded perturbation turns something on, or when `eval_noise` is
+anything but `none` (the rule by which a leaderboard entry is refused). Converting was the option. It is not possible: with noisy poses the
+boxes come from sweeps placed wrongly, the file does not say which pose each box was computed from, and with a delay the object has moved.
+A run that records nothing about faults (an import) is allowed, and the plan says so. Provenance that cannot be read is refused.
+
+**Which are offered.** The minimum score is the person's; there is no default, because score scales differ between models, and the run's own
+note on its scores is shown. A class can be chosen. A box is taken to have a label already when its BEV IoU with a box that the agent has in
+the *patched* scene is at the limit or above, by the evaluation's `bev_iou` and with its comparison (equal counts). The limit is the
+evaluation's display threshold unless another is given, and the list's summary shows it. All classes count: a car on a labelled truck is a
+wrong class, not a missing box. A filtered box stays in the answer with its reason. Raising the limit is the way to be offered an overlapping
+one. A row whose box was accepted for the agent and is still in the scene is not offered again, also after that box was moved.
+
+**Two predictions of one object.** A run can leave a car and a truck on one place, or many boxes. So the plan also compares the offered boxes
+with each other, best score first, by the same function and limit. The later one names the row it overlaps and **Choose all** leaves it out.
+It is not hidden, because two objects can stand closer than the limit: the person decides.
+
+**For which agent.** A row's `agent_id` is the agent whose output it is, and a cooperative run gives one list, usually the ego's
+(`docs/spec/predictions.md`). So a box is suggested for that agent. For another agent it is what `propagate_to_agent` gives, stored in the
+frame of the row as a copy is, with that function's reason where the agent has no pose; the plan says that the agent may not see the
+object. For its own agent the edit holds the row's numbers in the row's frame, bit for bit.
+
+The output's own agent may not see the object either: a `fused` output is scored against the connected agents' labels too
+(`docs/eval-spec.md` A.4), so a box can be right there and a wrong label for the ego in a dataset labelled per agent. Refusing such outputs
+would leave out the boxes this part is for. So the plan warns, for a `fused` source and for any source when the scene has several agents
+(source names are free text), and a suggestion names the label another agent has at the same place and exact time, by the same limit.
+
+**Track ids and classes.** An accepted box has no track id unless the person types one: a run's ids are the tracker's own numbers and would
+join the box to a track it does not belong to. An id the agent already uses at the sample refuses the step, as any `add`. A class is kept as
+predicted. One that no box of the prepared scene has is marked so and never mapped; the Class field changes it afterwards.
+
+**Provenance: `prediction`.** A closed object on an `add`: `run_id`, `model`, `agent_id`, `source`, `boxes_sha256`, `row`, `score`. The row number
+alone is not enough, because a run can be written again; with the digest of `boxes.parquet` the row stays checkable. The file is read once,
+so the digest is that of the rows shown, and a `POST` for another digest is refused. Free text in `note` was the option; a program cannot
+read it back. It is optional, under version 1 (section 4). Every text passes the text rule of section 4. A run whose id, source or agent
+name fails it is refused, since it could not be named; a model text that fails it (often a checkpoint path) is stored as `null`, and the plan
+says so. The checker checks the shape, not that the run exists: a patch is shared without its runs. The ordinary `entries` route does not
+take the key. Later edits leave it on the `add`; a copy of the box does not get it, and neither does a corrected copy of the scene, whose
+table has no column for it.
+
+**In the dataset's own format** (section 15) an accepted box is written like any added box: no label format has a field for `prediction`. The
+export's manifest names the patch and its digest, and the patch says which boxes came from a run.
+
+**CLI.** No command, for the reason of section 14: none appends an edit. `patches check --history` names the run, the row and the score.
+
+**Hostile files.** A run can come from anywhere. The readers of the evaluation refuse wrong types, NaN, sizes of 0 or less and a quaternion
+that is not of unit length, however large, with the row's number. A box whose finite numbers overflow in the world frame is listed with that
+reason, and an overlap that is no number counts as none, so no NaN reaches the answer. A `run.json` nested too deeply is a refusal, and so
+are more than 1,000 boxes of one output at one sample: they are compared pair by pair, and the time grows with the square of their number.
+
+**Keyboard and focus** follow section 14. The offered boxes and the others are two lists, each a stop for Tab. An answer that arrives after a
+field was changed is dropped, because it belongs to another question.
+
+**Not in part 5.** Drawing the suggestions in the 3D view. It draws the boxes of an evaluated run chosen in the Predictions card, so the form
+starts with that run, and the card says whether a run's boxes can be seen there or only once added. Also not: replacing a box by a
+prediction; accepting over several samples; a scene fingerprint in `run.json`.

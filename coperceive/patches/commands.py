@@ -154,7 +154,8 @@ def add_parser(sub: Any) -> None:
         "--history",
         action="store_true",
         help="Also print every log entry: each edit as applied or undone, with the first edit "
-        "of its step when several edits are undone together, and each undo and redo.",
+        "of its step when several edits are undone together and the run, row and score of a box "
+        "that was accepted from a run's predictions, and each undo and redo.",
     )
     check.set_defaults(func=_guard(_check))
 
@@ -308,6 +309,9 @@ def _check(args: argparse.Namespace) -> None:
             detail = f"{row.op} {row.state}" if row.entry == "edit" else f"of {row.target}"
             if row.group is not None:
                 detail += f" (step {row.group})"
+            if row.prediction is not None:
+                made = row.prediction
+                detail += f" (from run {made.run_id}, row {made.row}, score {made.score:.4g})"
             print(f"  {row.id}  {row.entry}  {detail}")
     if args.scenes is not None:
         scene = read_scene(_scene_folder(str(args.scenes), patch.scene_id), points=False)
