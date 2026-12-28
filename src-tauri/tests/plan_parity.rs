@@ -45,6 +45,7 @@ use coperceive_desktop::hpc::{
     DiscoveredPartition, EnvironmentKind, EnvironmentSetup, JobDefaults,
 };
 use coperceive_desktop::job_submit::{load_saved_plan, render_run_script, SubmitOptions};
+use coperceive_desktop::model_code_plan::CodeChoice;
 use coperceive_desktop::run_plan::{
     build_run_plan, check_repair_reads, list_builtin_pipelines, requested_repair, save_run_plan,
     EvalPresetChoice, PipelineEntry, RepairChoice, RunPlanRequest, BUILTIN_REPAIR,
@@ -73,6 +74,8 @@ struct FakeCluster {
     facts_asked: Mutex<Vec<String>>,
     /// `coperceive eval presets list --json`: the presets of cases.json.
     eval_presets: String,
+    /// The clone folder of the case's `code`, with the interpreter recorded beside it.
+    model_code: String,
     written: Mutex<Option<String>>,
 }
 
@@ -99,6 +102,9 @@ impl RemoteRunner for FakeCluster {
         }
         if command.contains("coperceive-check:eval-presets") {
             return answered(self.eval_presets.clone());
+        }
+        if command.contains("coperceive-check:model-code") {
+            return answered(self.model_code.clone());
         }
         if command.contains("coperceive-check:plan-python") {
             let asked = command.trim_end_matches("; fi").rsplit(' ').next().unwrap_or("");
@@ -260,8 +266,15 @@ fn fake_cluster(cases: &Value, case: &Value) -> FakeCluster {
                    "config": {"ranking_scope": "per_frame", "gt_scope": "connected_union"}})
         })
         .collect();
+    let record = match case["recorded_python"].as_str() {
+        Some(python) => format!("RECORD=1\n{python}\n"),
+        None => "RECORD=0".to_string(),
+    };
     FakeCluster {
         model_list,
+        model_code: format!(
+            "\ncoperceive-model-code\nCLONE=1\nBUILT=1\n{record}\ncoperceive-model-code-end\n"
+        ),
         scenes: format!("{root}/scenes"),
         pyvenv_cfg: text(case, "pyvenv_cfg").to_string(),
         python_facts: format!(
@@ -397,7 +410,14 @@ fn form_request(
         repair: None,
         record_protocol: false,
         option_order: Vec::new(),
+        code: model_code(case),
+        no_recorded_python: false,
     }
+}
+
+/// The registered codebase of a case, as "Bring your own model" sends it.
+fn model_code(case: &Value) -> Option<CodeChoice> {
+    serde_json::from_value(case["code"].clone()).expect("cases.json: code")
 }
 
 /// An experiment case's request: the case's experiment, with the bindings of its inputs
@@ -459,6 +479,7 @@ fn experiment_request(
         constraint: own("constraint"),
         // The repair the screen sends beside the experiment (the CLI's --repair).
         repair: serde_json::from_value(case["repair"].clone()).expect("cases.json: repair"),
+        code: model_code(case),
     };
     experiment_plan_request(&entry.id, pipeline, &presets, &input)
         .map_err(|e| format!("experiment_plan_request: {e}"))
@@ -525,7 +546,19 @@ fn rerun_paths(case: &Value, job: &Value) -> BTreeMap<String, String> {
                 .as_str()
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("{root}/ckpts")),
-            "plugin_python" => text(case, "plugin_python").to_string(),
+            "plugin_python" => case["recorded_python"]
+                .as_str()
+                .unwrap_or_else(|| text(case, "plugin_python"))
+                .to_string(),
+            "option-code_dir" => {
+                let code = model_code(case).expect("cases.json: code");
+                format!(
+                    "{}/coperceive-models/{}/{}",
+                    text(&case["profile"], "results_root"),
+                    code.url.trim_start_matches("https://"),
+                    code.commit
+                )
+            }
             _ => continue,
         };
         paths.insert(name.to_string(), path);

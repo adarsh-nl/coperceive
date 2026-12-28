@@ -17,6 +17,7 @@ use coperceive_desktop::platform;
 use coperceive_desktop::controller::{self, ControllerConfig};
 use coperceive_desktop::detect::{self, DetectOptions, DetectionReport};
 use coperceive_desktop::experiment_plan;
+use coperceive_desktop::model_code_plan::still_registered;
 use coperceive_desktop::run_plan::{self, PipelineEntry, RunPlan, RunPlanRequest};
 use coperceive_desktop::job_submit::{
     self as job_submit, JobSubmitOutcome, SubmissionPreview, SubmitOptions,
@@ -3469,9 +3470,9 @@ fn cluster_progress_payload(
 }
 
 /// Stops a running `remote_scan`, `dataset_index`, `dataset_detect`,
-/// `model_code_clone` or `check_scene` started with this request id: its local
-/// ssh (for a scene check, the bundled Python) is killed within 25 ms and the
-/// command returns its "Stopped …" message (`check_scene`: "The check was
+/// `model_code_clone`, `model_code_build` or `check_scene` started with this
+/// request id: its local ssh (for a scene check, the bundled Python) is killed
+/// within 25 ms and the command returns its "Stopped …" message (`check_scene`: "The check was
 /// stopped. Nothing was saved."). An id whose command has not registered yet
 /// (the async command had not started running) is kept, so that command starts
 /// cancelled; the last `cluster_datasets::EARLY_CANCELS_KEPT` such ids are
@@ -3717,6 +3718,11 @@ async fn read_custom_pipeline(
     .map_err(|error| format!("Could not read the pipeline registration: {error}"))?
 }
 
+/// The model code in the server's list now, which a plan made from it is held to.
+fn registered_code(profile_id: &str) -> Vec<coperceive_desktop::model_code_run::SavedCode> {
+    coperceive_desktop::model_code_run::saved(&state::load_state(), profile_id)
+}
+
 /// Builds and checks a run plan. Nothing is submitted: the plan only renders the
 /// argv, environment, checks and the contract-check script for the user to see.
 #[tauri::command]
@@ -3728,7 +3734,9 @@ async fn build_run_plan(
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
-        run_plan::build_run_plan(&runner, &entry, &request)
+        let plan = run_plan::build_run_plan(&runner, &entry, &request)?;
+        still_registered(&registered_code(&profile_id), plan.code.as_ref())?;
+        Ok(plan)
     })
     .await
     .map_err(|error| format!("Could not build the run plan: {error}"))?
@@ -3746,6 +3754,7 @@ async fn save_run_plan(
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
+        still_registered(&registered_code(&profile_id), plan.code.as_ref())?;
         run_plan::save_run_plan(&runner, &entry, &plan, &request)
     })
     .await
@@ -3764,6 +3773,7 @@ async fn preview_submission(
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
         let plan = job_submit::load_saved_plan(&runner, &entry.profile, &plan_id)?;
+        still_registered(&registered_code(&profile_id), plan.code.as_ref())?;
         job_submit::render_run_script(&entry.profile, &plan, &options)
     })
     .await
@@ -3783,9 +3793,10 @@ async fn submit_run_plan(
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
-        job_submit::submit_saved_plan(
+        job_submit::submit_listed_plan(
             &runner,
             &entry.profile,
+            &registered_code(&profile_id),
             &plan_id,
             &options,
             &preview_hash,
@@ -5568,6 +5579,7 @@ fn main() {
             model_code_commands::model_code_register,
             model_code_commands::model_code_remove,
             model_code_commands::model_code_clone,
+            model_code_commands::model_code_build,
             dataset_prepare,
             dataset_prepare_submit,
             dataset_status,

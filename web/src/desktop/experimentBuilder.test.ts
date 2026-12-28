@@ -100,7 +100,7 @@ function withoutNulls(value: unknown): unknown {
   return value;
 }
 
-for (const name of ["experiment_preset_own_request", "experiment_fault_v2"]) {
+for (const name of ["experiment_preset_own_request", "experiment_fault_v2", "own_code_experiment"]) {
   test(`the screen's choices for the parity case ${name} are that case's experiment`, () => {
     const parityCase = parity.cases.find((item: any) => item.name === name);
     const wanted = parityCase.experiment;
@@ -116,6 +116,7 @@ for (const name of ["experiment_preset_own_request", "experiment_fault_v2"]) {
       faultText: parityCase.perturbation ?? null,
       gres: parityCase.slurm.gres,
       constraint: parityCase.slurm.constraint,
+      code: parityCase.code ?? null,
     });
     const experiment = made.experiment as Record<string, Record<string, unknown>>;
     // The fields the mapping (src-tauri/src/experiment_plan.rs) turns into the plan request.
@@ -139,6 +140,7 @@ for (const name of ["experiment_preset_own_request", "experiment_fault_v2"]) {
       "option-checkpoint": parityCase.checkpoint,
     });
     assert.deepEqual(made.options, extras);
+    assert.deepEqual(made.code, parityCase.code);
     assert.equal(made.perturbation, parityCase.perturbation ?? null);
     assert.deepEqual([made.gres, made.constraint], [parityCase.slurm.gres, parityCase.slurm.constraint]);
     // What the screen does not know stays unstated (a note of the mapping, never a guess).

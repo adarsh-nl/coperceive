@@ -1837,16 +1837,22 @@ _EXPERIMENT_BRIDGE = r"""
       scenes: [ready("s1"), ready("s2"), ready("s3"),
                { ...ready("s4"), state: "stale", reason: "raw changed" }],
     }),
-    experiment_plan_request: () => ({
-      request: { model: "cobevt-lidar-v2xset" }, gres: null, constraint: null,
-      notes: ["checkpoint.md5 is not checked when the app plans the run"],
-    }),
-    build_run_plan: () => plan,
-    save_run_plan: () => ({ ...plan, saved_path: "/data/results/plans/plan-7.json" }),
+    experiment_plan_request: (args) => {
+      planned = args.input.code ? { ...plan, ...ownCodePlan } : plan;
+      return {
+        request: { model: "cobevt-lidar-v2xset" }, gres: null, constraint: null,
+        notes: ["checkpoint.md5 is not checked when the app plans the run"],
+      };
+    },
+    build_run_plan: () => planned,
+    save_run_plan: () => ({ ...planned, saved_path: "/data/results/plans/plan-7.json" }),
     preview_submission: () => ({
       plan_id: "plan-7", job_name: "coperceive-run-plan-7", partition: "gpu-a",
       walltime: "00:20:00", cpus_per_task: 8, gres: "gpu:1", constraint: null, script,
       preview_hash: "hash-of-render-7",
+      ...(planned.code ? { code: { ...planned.code, plugin_python: planned.plugin_python,
+                                   allow_partial_weights: false,
+                                   trust_checkpoint_pickle: false } } : {}),
     }),
     submit_run_plan: () => ({ job_id: "4242", state: "pending", queue_reason: "Priority",
                               plan_id: "plan-7" }),
@@ -1863,22 +1869,37 @@ _EXPERIMENT_BRIDGE = r"""
       return { codes: ownModels, problems: [] };
     },
     model_code_clone: () => {
-      const report = { state: "cloned", folder: ownFolder, atMs: 1700000000000,
+      const report = { step: "clone", state: "cloned", folder: ownFolder, atMs: 1700000000000,
                        message: ownFolder + " is at commit " + ownCommit + " with no changes." };
       ownModels = [{ ...ownModel, state: "cloned", report }];
       return ownModels;
     },
+    model_code_build: () => {
+      const report = { step: "build", state: "built", folder: ownFolder, atMs: 1700000001000,
+                       message: "The compiled modules are in " + ownFolder + ".build/src." };
+      ownModels = [{ ...ownModel, state: "built", report }];
+      return ownModels;
+    },
   };
-  // "Bring your own model": one registration and its clone command.
+  // "Bring your own model": one registration, its two commands and the plan of its run.
   const ownCommit = "0123456789abcdef0123456789abcdef01234567";
   const ownKey = "github.com/example-lab/example-model/" + ownCommit;
   const ownFolder = "/data/results/coperceive-models/" + ownKey;
   const ownModel = {
     key: ownKey, url: "https://github.com/example-lab/example-model.git", commit: ownCommit,
-    package: "example_pkg", python: "/opt/envs/a/bin/python",
+    package: "example_pkg", python: "/opt/envs/a/bin/python", setup: "example_pkg/setup.py",
     state: "not_cloned", report: null, folder: ownFolder, problem: null, running: null,
     cloneCommand: "sh -c 'the clone script' sh " + ownFolder,
+    buildCommand: "sh -c 'the build script' sh " + ownFolder + " " + ownFolder + ".build",
   };
+  const ownCodePlan = {
+    argv: ["model", "run", "--option", "code_dir=" + ownFolder, "--option", "code_build=true",
+           "--plugin-python", ownModel.python],
+    plugin_python: ownModel.python,
+    code: { url: ownModel.url, commit: ownCommit, package: "example_pkg", folder: ownFolder,
+            build: true, interpreter: "recorded" },
+  };
+  let planned = plan;
   let ownModels = [];
   window.__TAURI_INTERNALS__ = {
     invoke: async (command, args) => {
@@ -1924,6 +1945,7 @@ def test_own_model_is_registered_and_cloned_only_from_the_dialog(
         page.keyboard.press("Enter")
         clone = panel.get_by_role("button", name="Clone…")
         clone.wait_for(timeout=5000)
+        assert panel.get_by_role("button", name="Build…").is_disabled(), "nothing to build yet"
         overflow = panel.evaluate("(el) => el.scrollWidth - el.clientWidth")
         assert overflow <= 0, f"the panel is {overflow} px wider than its column"
 
@@ -1947,6 +1969,123 @@ def test_own_model_is_registered_and_cloned_only_from_the_dialog(
         calls = page.evaluate("() => window.__experimentCalls")
         (sent,) = [call for call in calls if call["command"] == "model_code_clone"]
         assert sent["args"]["command"] == command
+    finally:
+        context.close()
+
+
+def test_registered_code_is_built_and_run_by_keyboard(
+    visual_browser: Browser, app_url: str
+) -> None:
+    """From a registration to the confirmation of its run, with the keyboard: clone and build
+    (each from its dialog, which opens on Cancel), Use this code and its compiled modules, then
+    the job's dialog with the commit, package, interpreter, modules and both trust settings of
+    its script. No serious axe finding in the panel or in the two new dialogs. Every command is
+    answered in the page, and no job is submitted."""
+    root = Path(__file__).resolve().parents[1]
+    fixture = root / "tests" / "fixtures" / "plan_parity"
+    listing = json.loads((fixture / "model_list_no_raw.json").read_text(encoding="utf-8"))
+    axe = root / "web" / "node_modules" / "axe-core" / "axe.min.js"
+    if not axe.is_file():
+        _unavailable("axe-core is not installed in web/node_modules, so nothing can be checked")
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    context = visual_browser.new_context(viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+
+    def accessible(state: str, selector: str) -> None:
+        page.evaluate(axe.read_text(encoding="utf-8"))
+        found = page.evaluate("(selector) => axe.run(selector)", selector)
+        serious = [
+            (item["id"], [node["target"] for node in item["nodes"]])
+            for item in found["violations"]
+            if item["impact"] in ("serious", "critical")
+        ]
+        assert serious == [], f"{state}: {serious}"
+
+    try:
+        page.add_init_script(RICH_FIXTURE_INIT_SCRIPT)
+        page.goto(f"{app_url}/#/connect", wait_until="networkidle")
+        page.wait_for_selector(".c-sidebar", timeout=15000)
+        page.evaluate(_EXPERIMENT_BRIDGE, listing)
+        page.evaluate(
+            "() => window.dispatchEvent("
+            "new CustomEvent('coperceive-experiment-builder', { detail: true }))"
+        )
+        page.locator(".c-sidebar button", has_text="New experiment").first.click()
+        dataset = page.locator('select[aria-label="Dataset"]')
+        dataset.wait_for(timeout=10000)
+        dataset.select_option("v2xset|/data/sets/v2xset")
+        page.locator("fieldset label").first.wait_for(timeout=5000)
+        page.locator('select[aria-label="Model"]').select_option("opencood/cobevt-lidar-v2xset")
+        page.locator("#experiment-checkpoint").fill("/data/sets/checkpoints/cobevt.zip")
+        panel = page.get_by_label("Bring your own model")
+        panel.get_by_role("button", name="Bring your own model…").focus()
+        page.keyboard.press("Enter")
+        address = panel.get_by_label("Repository address")
+        address.wait_for(timeout=5000)
+        address.fill("https://github.com/example-lab/example-model")
+        page.keyboard.press("Enter")
+
+        dialog = page.locator('[role="alertdialog"]')
+        for step, said in (("Clone", "with no changes."), ("Build", "The compiled modules are in")):
+            button = panel.get_by_role("button", name=f"{step}…")
+            button.wait_for(timeout=5000)
+            button.focus()
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
+            if step == "Build":
+                assert "the build script" in dialog.locator("pre").inner_text()
+                assert "it can do anything your account can" in dialog.inner_text()
+                accessible("build dialog", '[role="alertdialog"]')
+            dialog.locator(".c-confirm-actions button", has_text=step).focus()
+            page.keyboard.press("Enter")
+            dialog.wait_for(state="detached", timeout=5000)
+            panel.get_by_role("status").filter(has_text=said).wait_for(timeout=5000)
+
+        use = panel.get_by_role("button", name="Use this code")
+        use.focus()
+        page.keyboard.press("Enter")
+        modules = panel.get_by_role("checkbox", name="Use the compiled modules of its build folder")
+        modules.wait_for(timeout=5000)
+        assert use.get_attribute("aria-pressed") == "true"
+        assert not modules.is_checked(), "only when asked"
+        modules.focus()
+        page.keyboard.press("Space")
+        assert modules.is_checked()
+        accessible("chosen code", '[aria-label="Bring your own model"]')
+
+        page.get_by_role("button", name="Check plan").focus()
+        page.keyboard.press("Enter")
+        save = page.get_by_role("button", name="Save plan and show the job script")
+        save.wait_for(timeout=5000)
+        calls = page.evaluate("() => window.__experimentCalls")
+        (mapping,) = [call for call in calls if call["command"] == "experiment_plan_request"]
+        code = mapping["args"]["input"]["code"]
+        assert (code["commit"], code["package"], code["build"]) == (commit, "example_pkg", True)
+        save.focus()
+        page.keyboard.press("Enter")
+        opener = page.get_by_role("button", name="Submit job…")
+        opener.wait_for(timeout=5000)
+        opener.focus()
+        page.keyboard.press("Enter")
+        dialog.wait_for(timeout=5000)
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
+        text = dialog.inner_text()
+        for fact in (
+            f"at commit {commit}. The job runs this repository's code under your account.",
+            "Package: example_pkg.",
+            "Interpreter: /opt/envs/a/bin/python, recorded with the clone.",
+            "Compiled modules: used",
+            "Weights: strict",
+            "Pickle: not allowed",
+        ):
+            assert fact in text, f"{fact} in {text}"
+        accessible("job dialog", '[role="alertdialog"]')
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="detached", timeout=5000)
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Submit job…"
+        calls = page.evaluate("() => window.__experimentCalls")
+        assert not [call for call in calls if call["command"] == "submit_run_plan"]
     finally:
         context.close()
 

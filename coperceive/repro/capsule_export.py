@@ -36,6 +36,7 @@ from coperceive.evaluation.evaluate import METRICS_FILE, read_metrics
 from coperceive.evaluation.predictions import RunMeta, read_run_meta
 from coperceive.evaluation.predictions import predictions_root as default_predictions_root
 from coperceive.evaluation.report import LEGACY_LABEL, config_protocol_label
+from coperceive.models.codebase import FORGES, CodeError, clone_folder
 from coperceive.repro.capsule import (
     OVERRIDES_OPTION,
     canonical_json,
@@ -262,7 +263,7 @@ def export_capsule(request: CapsuleRequest) -> dict[str, object]:
             ),
             "key": provenance.get("model"),
             "manifest_sha256": provenance.get("manifest_sha256"),
-            "code": None,
+            "code": _model_code(provenance, unknown),
         },
         "checkpoint": checkpoint,
         "config": {"base_sha256": None, "overrides": _overrides(provenance)},
@@ -471,6 +472,30 @@ def _eval(scored: list[dict[str, object]]) -> dict[str, object]:
         "protocol": "legacy" if config_protocol_label(mapping) == LEGACY_LABEL else "default",
         "config_sha256": hashlib.sha256(configs.pop().encode("utf-8")).hexdigest(),
     }
+
+
+def _model_code(provenance: Mapping[str, object], unknown: list[str]) -> dict[str, object] | None:
+    """The registered codebase the run imported, from its clone folder's name, when that is the
+    commit the worker checked and imported (``code_commit``); listed as unknown otherwise. The
+    folder itself never reaches the capsule. ``None`` for a run without a clone folder."""
+    recorded = provenance.get("options")
+    options = cast(dict[str, object], recorded) if isinstance(recorded, dict) else {}
+    folder = options.get("code_dir")
+    if not isinstance(folder, str) or not folder:
+        return None
+    try:
+        host, owner, name, commit = clone_folder(folder)
+        if provenance.get("code_commit") != commit:
+            raise CodeError("the worker did not report this commit")
+    except CodeError:
+        unknown.append("experiment.model.code")
+        return None
+    code: dict[str, object] = {"forge": FORGES[host], "owner": owner, "name": name}
+    code["commit"] = commit
+    # Without the option the run took the plugin's default package, which only the plugin
+    # knows: the format leaves the key out then.
+    package = options.get("code_package")
+    return {**code, "package": package} if package else code
 
 
 def _overrides(provenance: Mapping[str, object]) -> list[object]:

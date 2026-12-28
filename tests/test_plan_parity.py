@@ -63,6 +63,7 @@ from coperceive.evaluation.presets import get_preset
 from coperceive.evaluation.scoring import config_sha256
 from coperceive.model import Agent, AgentType
 from coperceive.models import registry, slurm
+from coperceive.models.codebase import clone_target, register
 from coperceive.models.commands import repair_selection, run_arguments
 from coperceive.models.spec import check_options, load_manifest, select_model
 from coperceive.robustness import repair as repair_methods
@@ -186,7 +187,8 @@ def _cli_script(case: dict[str, Any], tmp_path: Path, *, with_ckpt_root: bool = 
         src.parent.mkdir(parents=True, exist_ok=True)
         src.write_bytes(b"checkpoint\n")
         checkpoint_args = ["--option", f"checkpoint={src}"]
-    options = [word for extra in case.get("extras", []) for word in ("--option", extra)]
+    extras = [*_model_code(case, tmp_path), *case.get("extras", [])]
+    options = [word for extra in extras for word in ("--option", extra)]
     protocol = case.get("eval_protocol")
     override: list[str] = []
     if "plugin_python" in case:
@@ -253,6 +255,35 @@ def _cli_script(case: dict[str, Any], tmp_path: Path, *, with_ckpt_root: bool = 
     return _logical(text[text.index("#!/bin/bash") :], tmp_path, _code_root(case))
 
 
+def _model_code(case: dict[str, Any], tmp_path: Path) -> list[str]:
+    """The options of a case that runs a registered model codebase: its clone folder under the
+    results folder, as ``coperceive model clone --run`` leaves it (empty here), with the
+    interpreter the case says was recorded beside it."""
+    code = case.get("code")
+    if code is None:
+        return []
+    registration = register(code["url"], code["commit"], code["package"])
+    results = _under(tmp_path, case["profile"]["results_root"])
+    folder = Path(clone_target(registration, str(results)))
+    folder.mkdir(parents=True)
+    for above in folder.parents[:4]:
+        above.chmod(0o700)  # what the record's check asks of the folders that hold it
+    recorded = case["recorded_python"]
+    if recorded is not None:
+        interpreter = _under(tmp_path, recorded)
+        interpreter.parent.mkdir(parents=True, exist_ok=True)
+        # "missing" and "not_executable" are no case's own state: the refusal test sets them.
+        state = case.get("recorded_state", "runs")
+        if state != "missing":
+            interpreter.write_text("", encoding="utf-8")
+            interpreter.chmod(0o755 if state == "runs" else 0o644)
+        record = Path(f"{folder}.python")
+        record.write_text(f"{interpreter}\n", encoding="utf-8")
+        record.chmod(0o600)
+    build = ["code_build=true"] if code["build"] else []
+    return [f"code_dir={folder}", f"code_package={code['package']}", *build]
+
+
 class _FixtureRepair:
     """The repair method the parity cases name: as a package's, it may take any option."""
 
@@ -299,7 +330,7 @@ _BIND_FLAGS = {
     "--slurm-logs": "logs",
     "--slurm-results": "results",
 }
-_PATH_OPTIONS = ("checkpoint", "ckpt_root")
+_PATH_OPTIONS = ("checkpoint", "ckpt_root", "code_dir")
 
 
 def _experiment_args(case: dict[str, Any], tmp_path: Path, model_run: list[str]) -> list[str]:
@@ -961,6 +992,48 @@ def test_both_sides_pass_the_plugin_interpreter_last_and_change_nothing_else(
         assert line == f"{base_line} --plugin-python {case['plugin_python']}", (side, line)
 
 
+@pytest.mark.parametrize(
+    ("name", "ends"),
+    [
+        ("own_code_recorded", ["--plugin-python", "/opt/envs/own/bin/python"]),
+        ("own_code_no_record", ["--no-recorded-python"]),
+        ("own_code_experiment", ["--no-recorded-python"]),
+    ],
+)
+def test_both_sides_end_a_run_of_registered_code_as_its_record_says(
+    name: str, ends: list[str], tmp_path: Path
+) -> None:
+    """The job of a run from a clone folder never reads the interpreter record: both run
+    lines end with what the plan found there, and name ``code_build`` only when asked."""
+    case = _case(name)
+    for side, text in (("cli", _cli_script(case, tmp_path)), ("app", _app_script(name))):
+        words = shlex.split(_run_line(text))
+        assert words[-len(ends) :] == ends, (side, words)
+        assert len([word for word in words if word.endswith("-python")]) == 1, (side, words)
+        assert ("code_build=true" in words) == case["code"]["build"], (side, words)
+
+
+@pytest.mark.parametrize("state", ["missing", "not_executable"])
+def test_neither_side_writes_a_job_for_a_recorded_interpreter_that_cannot_run(
+    state: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The CLI refuses the plan with the sentence of the shared cases. The app's refusal is
+    held to the same sentence by its own test of those cases (``model_code_plan.rs``)."""
+    shared = json.loads((PARITY.parent / "model_code" / "vectors.json").read_text(encoding="utf-8"))
+    (sentence,) = [
+        record["refused"]
+        for record in shared["records"]
+        if record.get("interpreter") == state and "refused" in record
+    ]
+    case = {**_case("own_code_recorded"), "recorded_state": state}
+    with pytest.raises(SystemExit) as caught:
+        _cli_script(case, tmp_path)
+    assert caught.value.code == 1
+    said = _logical(capsys.readouterr().err, tmp_path)
+    assert sentence.format(interpreter=case["recorded_python"]) in said
+    assert not list(tmp_path.rglob("*.sbatch"))
+
+
 def _experiment_cases() -> list[dict[str, Any]]:
     return [case for case in CASES["cases"] if "experiment" in case]
 
@@ -975,6 +1048,7 @@ def test_the_experiment_cases_hold_coperceives_own_fault_text_and_preset_hashes(
         "experiment_preset_own_request",
         "experiment_fault_v2",
         "experiment_fault_repair",
+        "own_code_experiment",
     }, names
     for case in _experiment_cases():
         fault = case["experiment"]["fault"]

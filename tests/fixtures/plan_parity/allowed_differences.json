@@ -159,6 +159,8 @@
         "spaces_and_quotes",
         "no_raw_root",
         "opencood_transmit_bits",
+        "own_code_recorded",
+        "own_code_no_record",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -167,6 +169,7 @@
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -221,6 +224,7 @@
         "own_constraint_over_manifest",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -256,11 +260,14 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
+        "own_code_recorded",
+        "own_code_no_record",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -274,11 +281,14 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
+        "own_code_recorded",
+        "own_code_no_record",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -292,11 +302,14 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
+        "own_code_recorded",
+        "own_code_no_record",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -310,11 +323,14 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
+        "own_code_recorded",
+        "own_code_no_record",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -328,11 +344,14 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
+        "own_code_recorded",
+        "own_code_no_record",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -346,11 +365,14 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
+        "own_code_recorded",
+        "own_code_no_record",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -386,6 +408,7 @@
         "own_constraint_over_manifest",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -457,6 +480,8 @@
         "spaces_and_quotes",
         "no_raw_root",
         "opencood_transmit_bits",
+        "own_code_recorded",
+        "own_code_no_record",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -465,6 +490,7 @@
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -501,6 +527,8 @@
         "spaces_and_quotes",
         "no_raw_root",
         "opencood_transmit_bits",
+        "own_code_recorded",
+        "own_code_no_record",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -509,6 +537,7 @@
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -547,6 +576,7 @@
         "own_constraint_over_manifest",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -596,6 +626,7 @@
         "own_constraint_over_manifest",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -645,6 +676,7 @@
         "own_constraint_over_manifest",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -692,6 +724,8 @@
         "spaces_and_quotes",
         "no_raw_root",
         "opencood_transmit_bits",
+        "own_code_recorded",
+        "own_code_no_record",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -700,6 +734,7 @@
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -752,6 +787,8 @@
         "spaces_and_quotes",
         "no_raw_root",
         "opencood_transmit_bits",
+        "own_code_recorded",
+        "own_code_no_record",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -760,6 +797,7 @@
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -880,6 +918,7 @@
         "evaluate_after_run",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -896,6 +935,7 @@
         "evaluate_after_run",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -909,6 +949,7 @@
       "cases": [
         "evaluate_after_run",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -978,6 +1019,7 @@
       "cite": "docs/adr/0029-experiment-plans-score-their-selected-scenes.md; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines; src-tauri/src/experiment_plan.rs",
       "cases": [
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -994,6 +1036,7 @@
         "evaluate_after_run",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -1010,6 +1053,7 @@
         "evaluate_after_run",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -1026,6 +1070,7 @@
         "evaluate_after_run",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     },
@@ -1042,6 +1087,7 @@
         "evaluate_after_run",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "own_code_experiment",
         "experiment_fault_repair"
       ]
     }

@@ -23,6 +23,8 @@ use serde_json::Value;
 
 use crate::hpc::ServerProfile;
 use crate::job_submit::{load_saved_plan, render_run_script, SubmissionPreview, SubmitOptions};
+use crate::model_code::register;
+use crate::model_code_plan::CodeChoice;
 use crate::run_plan::{
     build_run_plan, list_builtin_pipelines, read_eval_presets, save_run_plan, EvalPresetChoice,
     PipelineEntry, RepairChoice, RunPlan, RunPlanRequest, BUILTIN_REPAIR, DEFAULT_EVAL_PROTOCOL,
@@ -62,6 +64,10 @@ pub struct ExperimentInput {
     /// format has no field for one, so it stands beside the experiment, as the resources do.
     #[serde(default)]
     pub repair: Option<RepairChoice>,
+    /// The registered codebase the run imports. The experiment names the same one
+    /// (`model.code`); how it is used on this server (its folder, its build) stands here.
+    #[serde(default)]
+    pub code: Option<CodeChoice>,
 }
 
 /// The plan request of an experiment, the run's own resources for its submission, and one
@@ -247,6 +253,7 @@ pub fn experiment_plan_request(
         )
     })?;
     refuse_unsupported(&block)?;
+    check_code(block.model.code.as_ref(), input.code.as_ref())?;
     let (eval_preset, config_checked) = checked_preset(&block.eval, presets)?;
     let protocol = match block.eval.protocol.as_deref() {
         Some(name) if !EVAL_PROTOCOLS.contains(&name) => {
@@ -295,8 +302,14 @@ pub fn experiment_plan_request(
         repair: input.repair.clone(),
         record_protocol: protocol.is_some(),
         option_order: Vec::new(),
+        code: input.code.clone(),
+        no_recorded_python: false,
     };
     let mut notes = unchecked_notes(&block, config_checked, "coperceive experiment plan");
+    if input.code.is_some() {
+        // Held to the registration by `check_code`.
+        notes.retain(|note| !note.starts_with("model.code "));
+    }
     notes.extend(input.repair.as_ref().map(repair_note));
     Ok(ExperimentPlan {
         request,
@@ -304,6 +317,38 @@ pub fn experiment_plan_request(
         constraint: input.constraint.clone(),
         notes,
     })
+}
+
+/// Refuses a registered codebase that is not the one the experiment names (`model.code`), so
+/// that the record of a run never names other code than it ran.
+fn check_code(named: Option<&Value>, chosen: Option<&CodeChoice>) -> Result<(), String> {
+    let Some(chosen) = chosen else {
+        return Ok(());
+    };
+    let code = register(
+        &chosen.url,
+        &chosen.commit,
+        &chosen.package,
+        chosen.python.as_deref(),
+    )?;
+    let same = |field: &str, value: &str| {
+        named.and_then(|named| named.get(field)).and_then(Value::as_str) == Some(value)
+    };
+    if same("forge", &code.forge)
+        && same("owner", &code.owner)
+        && same("name", &code.name)
+        && same("commit", &code.commit)
+        && same("package", &code.package)
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "The run uses the model code {} at commit {}, but the experiment's model.code does not \
+         name it with that package. Choose the code the experiment names, or build the \
+         experiment again with this one.",
+        code.clone_url(),
+        code.commit
+    ))
 }
 
 /// What a `model run` job cannot honour, refused with the CLI's reason
@@ -1189,6 +1234,8 @@ pub fn rerun_plan_request(
         record_protocol,
         // `model run` keeps its options in the order given, so the job's order is kept.
         option_order: job.options.iter().map(|row| row.name.clone()).collect(),
+        code: None,
+        no_recorded_python: true,
     };
     let slurm = &job.slurm;
     let options = SubmitOptions {
@@ -1889,6 +1936,39 @@ mod tests {
         assert!(error.contains("has no checkpoint option"), "{error}");
         sized.experiment["checkpoint"]["size_bytes"] = Value::Null;
         experiment_plan_request("p", &no_checkpoint, &presets(), &sized).expect("no checkpoint");
+    }
+
+    #[test]
+    fn registered_code_runs_only_as_the_experiment_names_it() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let mut own = input(experiment());
+        own.code = Some(CodeChoice {
+            url: "https://github.com/example-lab/example-model".to_string(),
+            commit: commit.to_string(),
+            package: "example_pkg".to_string(),
+            python: None,
+            build: true,
+        });
+        let plan = |own: &ExperimentInput| {
+            experiment_plan_request("p", &opencood(), &presets(), own)
+        };
+        let error = plan(&own).unwrap_err();
+        assert!(error.contains("the experiment's model.code does not name it"), "{error}");
+        own.experiment["model"]["code"] = json!({
+            "forge": "github", "owner": "example-lab", "name": "example-model",
+            "commit": commit, "package": "example_pkg",
+        });
+        let planned = plan(&own).expect("the same code");
+        assert_eq!(planned.request.code, own.code);
+        assert!(!planned.notes.iter().any(|note| note.starts_with("model.code ")));
+        for field in ["owner", "name", "commit", "package"] {
+            let mut other = own.clone();
+            other.experiment["model"]["code"][field] = json!("other");
+            assert!(plan(&other).is_err(), "{field}");
+        }
+        own.code = None;
+        let named = plan(&own).expect("planned without it").notes;
+        assert!(named.iter().any(|note| note.starts_with("model.code ")), "{named:?}");
     }
 
     #[test]
