@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``coperceive patches new``, ``apply``, ``export`` and ``check``."""
+"""``coperceive patches new``, ``apply``, ``export``, ``check`` and ``queue``."""
 
 from __future__ import annotations
 
@@ -12,6 +12,12 @@ from pathlib import Path
 from typing import Any, cast
 
 from coperceive.adapters.scene_paths import ScenePathError, scene_path
+from coperceive.disagreement import (
+    KINDS,
+    DisagreementError,
+    add_threshold_options,
+    thresholds_of,
+)
 from coperceive.errors import CoperceiveError
 from coperceive.patches.apply import apply_patch
 from coperceive.patches.export import MANIFEST, LabelExport, export_labels
@@ -22,10 +28,13 @@ from coperceive.patches.format import (
     check_patch,
     counted,
     load_patch,
+    patch_id_problem,
     read_document,
 )
 from coperceive.patches.label_formats import LABEL_FORMATS
+from coperceive.patches.queue import DEFAULT_MAX_ENTRIES, library_queue
 from coperceive.store import read_scene
+from coperceive.viewdata import scene_directories
 
 _SCENES = "Directory of scene directories. The scene is the directory named by its scene id."
 
@@ -159,12 +168,56 @@ def add_parser(sub: Any) -> None:
     )
     check.set_defaults(func=_guard(_check))
 
+    queue = commands.add_parser(
+        "queue",
+        help="List where the agents' boxes disagree, in the order to review it.",
+        description="Print the review queue of one scene, or of every scene in --scenes with the "
+        "highest score first: the records of `coperceive disagreement`, the samples of a scene "
+        "by their score, each open, reviewed, or reviewed before something changed (stale). With "
+        "--patch-id a scene is taken with that patch applied: the entries its edits removed are "
+        "listed as resolved, or as replaced when others took their place. It is the queue of "
+        "Edit boxes in the viewer, which is where an entry is marked as reviewed. Nothing is "
+        "written.",
+    )
+    queue.add_argument(
+        "scene_id", nargs="?", default=None, help="Only this scene (default: every scene)."
+    )
+    queue.add_argument("--scenes", required=True, help=_SCENES + " The scenes are only read.")
+    queue.add_argument(
+        "--patch-id",
+        default=None,
+        metavar="ID",
+        help="The patch to apply, in each scene that has one of this id; the other scenes are "
+        "taken as they are stored. Without it no patch is applied and no mark is read.",
+    )
+    queue.add_argument(
+        "--patches",
+        default=None,
+        metavar="DIR",
+        help=f"Read the patches from DIR/SCENE_ID/ instead of SCENES/{PATCHES_DIR}/SCENE_ID/.",
+    )
+    queue.add_argument("--kind", choices=KINDS, default=None, help="List only this kind.")
+    queue.add_argument(
+        "--unreviewed", action="store_true", help="List only the open and the stale entries."
+    )
+    queue.add_argument(
+        "--max-entries",
+        type=int,
+        default=DEFAULT_MAX_ENTRIES,
+        metavar="N",
+        help="List at most N entries per scene, records with a score first; 0 lists all. The "
+        f"counts always cover every entry. Default {DEFAULT_MAX_ENTRIES}.",
+    )
+    queue.add_argument("--json", action="store_true", help="Print the queue as JSON.")
+    add_threshold_options(queue)
+    queue.set_defaults(func=_guard(_queue))
+
 
 def _guard(action: Callable[[argparse.Namespace], None]) -> Callable[[argparse.Namespace], None]:
     def run(args: argparse.Namespace) -> None:
         try:
             action(args)
-        except PatchError as error:
+        except (PatchError, DisagreementError) as error:
             print(str(error), file=sys.stderr)
             raise SystemExit(1) from None
         except (CoperceiveError, OSError, ValueError, KeyError) as error:
@@ -299,14 +352,17 @@ def _check(args: argparse.Namespace) -> None:
         )
     patch = load_patch(document)
     undone = sum(1 for row in patch.history if row.state == "undone")
+    reviews = counted(len(patch.reviews), "review", "reviews")
     print(
         f"patch {patch.patch_id} for scene {patch.scene_id}: format ok, "
         f"{counted(len(patch.history), 'log entry', 'log entries')}, "
         f"{counted(len(patch.edits), 'edit', 'edits')} in effect, {undone} undone"
+        + (f", {reviews} in effect" if patch.reviews else "")
     )
     if args.history:
         for row in patch.history:
-            detail = f"{row.op} {row.state}" if row.entry == "edit" else f"of {row.target}"
+            did = "" if row.op is None else f"{row.op} "
+            detail = f"of {row.target}" if row.state is None else f"{did}{row.state}"
             if row.group is not None:
                 detail += f" (step {row.group})"
             if row.prediction is not None:
@@ -322,3 +378,110 @@ def _check(args: argparse.Namespace) -> None:
             f"added, {patched.deleted} deleted), "
             f"{counted(len(patched.keyframes), 'keyframe', 'keyframes')}"
         )
+
+
+def _queue(args: argparse.Namespace) -> None:
+    root = Path(str(args.scenes))
+    if args.patches is not None and args.patch_id is None:
+        raise PatchError("--patches says where to look for a patch: give its id with --patch-id.")
+    problem = None if args.patch_id is None else patch_id_problem(args.patch_id)
+    if problem is not None:
+        raise PatchError(f"{args.patch_id!r} cannot be a patch id: it {problem}.")
+    if args.max_entries < 0:
+        raise PatchError(
+            f"--max-entries is {args.max_entries}. Give 0 to list every entry, or a number above 0."
+        )
+    if args.scene_id is not None:
+        folders = [_scene_folder(str(args.scenes), str(args.scene_id))]
+    else:
+        folders = scene_directories(root) if root.is_dir() else []
+        if not folders or folders == [root]:
+            raise PatchError(
+                f"{args.scenes} holds no scene directory (one with manifest.json). Give the "
+                "directory that contains the scene directories."
+            )
+    result = library_queue(
+        root,
+        folders,
+        thresholds_of(args),
+        patch_id=args.patch_id,
+        patches=None if args.patches is None else Path(str(args.patches)),
+        kind=args.kind,
+        unreviewed=bool(args.unreviewed),
+        max_entries=args.max_entries,
+    )
+    unreadable = cast(list[dict[str, str]], result["unreadable"])
+    if args.scene_id is not None and unreadable:
+        raise PatchError(unreadable[0]["error"])
+    if result["scenes_with_patch"] == 0:
+        broken = counted(len(unreadable), "scene", "scenes")
+        raise PatchError(
+            f"no scene here has a patch {args.patch_id}"
+            + (f" ({broken} could not be read)" if unreadable else "")
+            + ". Check the id and the folder (--patches), or leave --patch-id out to list the "
+            "scenes as they are stored."
+        )
+    if args.json:
+        print(json.dumps(result, indent=2, allow_nan=False))
+    else:
+        for line in _queue_lines(result):
+            print(line)
+
+
+def _queue_lines(result: dict[str, object]) -> list[str]:
+    limits = cast(dict[str, float], result["thresholds"])
+    rows = cast(list[dict[str, Any]], result["scenes"])
+    lines = [
+        f"Review queue of {counted(len(rows), 'scene', 'scenes')}, highest score first. "
+        + "Thresholds: "
+        + ", ".join(f"{name} {value:g}" for name, value in limits.items())
+        + "."
+    ]
+    if result["patch_id"] is not None:
+        having = counted(cast(int, result["scenes_with_patch"]), "scene has", "scenes have")
+        lines.append(f"{having} a patch {result['patch_id']}.")
+    for row in rows:
+        queue = cast(dict[str, Any], row["queue"])
+        done = cast(dict[str, int], queue["progress"])
+        unused = counted(done["unused_marks"], "mark", "marks")
+        lines.append("")
+        lines.append(
+            f"{row['directory']}: score {queue['score']:g}, {done['reviewed']} of "
+            f"{done['entries']} reviewed, {done['stale']} stale, {done['resolved']} resolved"
+            + (f", {done['replaced']} replaced" if done["replaced"] else "")
+            + (f", {unused} for an entry that is gone" if done["unused_marks"] else "")
+            + (f" (patch {queue['patch_id']})" if queue["patch_id"] is not None else "")
+        )
+        for name, what in (("entries", "entries"), ("gone", "resolved or replaced")):
+            listed = cast(list[dict[str, Any]], queue[name])
+            lines += [f"  {_queue_line(entry)}" for entry in listed]
+            left = cast(int, queue[f"{name}_total"]) - len(listed)
+            if left:
+                lines.append(f"  and {left} more {what}: raise --max-entries to list them")
+    for item in cast(list[dict[str, str]], result["unreadable"]):
+        lines.append(f"{item['directory']}: not read: {item['error']}")
+    return lines
+
+
+def _queue_line(entry: dict[str, Any]) -> str:
+    record = cast(dict[str, Any], entry["record"])
+    boxes: list[str] = []
+    for side, key in zip("ab", cast(list[dict[str, str]], entry["boxes"]), strict=False):
+        track = record[f"track_id_{side}"]
+        name = f"row {key['row'][:8]}" if "row" in key else f"added by {key['added_by']}"
+        named = "" if track is None else f" {track}"
+        boxes.append(f"{record[f'category_{side}']}{named} ({name})")
+    found = f" (found {entry['count']} times: identical boxes)" if entry["count"] > 1 else ""
+    state = str(entry["state"])
+    if entry["replaced_by"]:
+        names = cast(list[dict[str, Any]], entry["replaced_by"])
+        now = [f"{key['kind']} of {key['agent_a']}, {key['agent_b']}" for key in names]
+        state += f" by {'; '.join(dict.fromkeys(now))}"
+    if entry["stale_because"]:
+        state += f" ({', '.join(entry['stale_because'])} changed)"
+    note = "" if entry["note"] is None else f'\t"{entry["note"]}"'
+    return (
+        f"{entry['sample_score']:g}\t{record['time_us']} us\t{record['kind']}\t"
+        f"{record['agent_a']}, {record['agent_b']}\t{' and '.join(boxes) or '-'}{found}\t"
+        f"{state}{note}"
+    )

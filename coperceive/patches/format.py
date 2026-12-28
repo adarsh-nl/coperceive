@@ -3,15 +3,16 @@
 
 A patch is one JSON object (``docs/spec/annotation-patch.schema.json``). It names its
 scene by id and by a fingerprint of the scene's annotation table, and holds an
-append-only ``log``. A log entry is an edit (one operation on one box), an ``undo`` or
-a ``redo``. Replaying the log from the start gives the edits in effect:
+append-only ``log``. A log entry is an edit (one operation on one box), a ``review``
+(an entry of the review queue marked as reviewed, or that taken back), an ``undo`` or a
+``redo``. Replaying the log from the start gives the edits and reviews in effect:
 
-- an edit goes into effect and ends the chance to redo anything undone before it;
+- an edit or a review goes into effect and ends the chance to redo anything undone before it;
 - ``undo`` takes the most recent step in effect out of effect;
 - ``redo`` puts the most recently undone step back into effect.
 
-A step is one edit, or several edits that follow each other in the log and carry the same
-``group``: the id of the first of them. Nothing is ever removed from the log, so it is
+A step is one review, one edit, or several edits that follow each other in the log and carry
+the same ``group``: the id of the first of them. Nothing is ever removed from the log, so it is
 also the history of the patch.
 """
 
@@ -36,7 +37,7 @@ FORMAT_VERSION = 1
 #: The folder beside the scene folders that holds ``<scene_id>/<patch_id>.json``. Never a
 #: folder inside a scene: preparing a scene again can delete and rewrite the scene's folder.
 PATCHES_DIR = "annotation-patches"
-ENTRIES = ("edit", "undo", "redo")
+ENTRIES = ("edit", "review", "undo", "redo")
 OPS = (
     "set_center",
     "set_rotation",
@@ -48,6 +49,17 @@ OPS = (
     "clear_keyframe",
 )
 FRAMES = ("body", "world")
+#: The kinds of disagreement a review can name, with the number of boxes each is about.
+REVIEW_KINDS = {"presence": 1, "geometry": 2, "class": 2, "timing": 0}
+#: The limits of the analysis a review was made under (``DisagreementThresholds``).
+REVIEW_LIMITS = (
+    "center_m",
+    "yaw_deg",
+    "size_m",
+    "timing_ms",
+    "match_center_m",
+    "match_size_fraction",
+)
 
 Vec3 = tuple[float, float, float]
 _Check = Callable[[object], str | None]
@@ -124,9 +136,37 @@ class Edit:
 
 
 @dataclass(frozen=True)
+class ReviewKey:
+    """What names one entry of the review queue: the kind of disagreement, the time, the two
+    agents, and the boxes it is about (``row`` or ``added_by``), agent A's first."""
+
+    kind: str
+    time_us: int
+    agent_a: str
+    agent_b: str
+    boxes: tuple[BoxKey, ...]
+
+
+@dataclass(frozen=True)
+class Review:
+    """An entry of the review queue marked as reviewed (``reviewed`` false: taken back).
+    ``thresholds``, ``boxes_sha256`` and ``record_sha256`` say what the person saw: a mark
+    holds only while all three are what the queue finds now (:mod:`coperceive.patches.queue`).
+    """
+
+    id: str
+    key: ReviewKey
+    reviewed: bool
+    thresholds: tuple[float, ...]
+    boxes_sha256: str
+    record_sha256: str
+    note: str | None = None
+
+
+@dataclass(frozen=True)
 class HistoryRow:
-    """One log entry. ``state`` is ``applied`` or ``undone`` for an edit; ``target`` is
-    the edit an undo or a redo acted on, or the first edit of the step it acted on.
+    """One log entry. ``state`` is ``applied`` or ``undone`` for an edit or a review;
+    ``target`` is what an undo or a redo acted on, or the first edit of the step it acted on.
     ``group`` is the id of the first edit of the step an edit belongs to, when it has one.
     ``prediction`` is where an added box came from, when a run predicted it."""
 
@@ -141,7 +181,7 @@ class HistoryRow:
 
 @dataclass(frozen=True)
 class Patch:
-    """A checked patch: ``edits`` are the edits in effect, in log order."""
+    """A checked patch: ``edits`` and ``reviews`` are those in effect, in log order."""
 
     patch_id: str
     scene_id: str
@@ -149,6 +189,7 @@ class Patch:
     annotations_sha256: str
     edits: tuple[Edit, ...]
     history: tuple[HistoryRow, ...]
+    reviews: tuple[Review, ...] = ()
 
 
 def row_digest(box: Annotation) -> str:
@@ -352,6 +393,29 @@ def _prediction(value: object) -> str | None:
     return None
 
 
+def _reviewed_boxes(value: object) -> str | None:
+    if not isinstance(value, list):
+        return "must be a list of box keys"
+    for index, item in enumerate(cast(list[object], value)):
+        problem = _box(item)
+        if problem is not None:
+            return f"[{index}] {problem}"
+        if "track_id" in cast(dict[str, object], item):
+            return f"[{index}] must name the box by row or added_by"
+    return None
+
+
+def _thresholds(value: object) -> str | None:
+    table = _table(value)
+    if table is not None and set(table) == set(REVIEW_LIMITS):
+        numbers = _numbers(list(table.values()), len(REVIEW_LIMITS))
+        yaw = cast(float, table["yaw_deg"])  # a number, when `numbers` is not None
+        if numbers is not None and min(numbers) >= 0.0 and yaw <= 180.0:
+            return None
+    names = ", ".join(REVIEW_LIMITS)
+    return f"must be an object with exactly {names}: numbers of 0 or more, yaw_deg at most 180"
+
+
 _CHECKS: dict[str, _Check] = {
     "patch_id": _name,
     "scene_id": _scene_id,
@@ -370,6 +434,18 @@ _CHECKS: dict[str, _Check] = {
     "category": _TEXT,
     "track_id": _optional_text,
     "prediction": _prediction,
+    "reviewed": lambda value: None if isinstance(value, bool) else "must be true or false",
+    "kind": lambda value: (
+        None
+        if isinstance(value, str) and value in REVIEW_KINDS
+        else f"must be one of {', '.join(REVIEW_KINDS)}"
+    ),
+    "agent_a": _TEXT,
+    "agent_b": _TEXT,
+    "boxes": _reviewed_boxes,
+    "thresholds": _thresholds,
+    "boxes_sha256": _digest,
+    "record_sha256": _digest,
 }
 _TOP = ("format", "format_version", "patch_id", "scene", "log")
 _SCENE = ("scene_id", "annotation_count", "annotations_sha256")
@@ -386,6 +462,10 @@ OP_KEYS: dict[str, tuple[str, ...]] = {
     "keyframe": (*_SAMPLE, "box"),
     "clear_keyframe": (*_SAMPLE, "box"),
 }
+_REVIEW = (
+    *("id", "entry", "reviewed", "kind", "time_us", "agent_a", "agent_b", "boxes"),
+    *("thresholds", "boxes_sha256", "record_sha256"),
+)
 
 
 def _fields(
@@ -410,10 +490,11 @@ def _fields(
 def _replay(
     log: list[object], problems: list[str]
 ) -> tuple[list[dict[str, object]], list[HistoryRow]]:
-    """Check every entry and replay the log: the edits in effect, and one row per entry."""
+    """Check every entry and replay the log: the edits and reviews in effect, and one row
+    per entry."""
     tables: dict[str, dict[str, object]] = {}
     seen: set[str] = set()
-    done: list[list[str]] = []  # the steps in effect: the ids of the edits of each
+    done: list[list[str]] = []  # the steps in effect: the ids of the entries of each
     undone: list[list[str]] = []
     rows: list[HistoryRow] = []
     group: str | None = None  # the group of the entry before this one, when it is an edit
@@ -423,7 +504,10 @@ def _replay(
         entry = _table(item)
         kind = None if entry is None else entry.get("entry")
         if entry is None or not isinstance(kind, str) or kind not in ENTRIES:
-            problems.append(f"{path}: must be an object whose entry is edit, undo or redo")
+            problems.append(
+                f"{path}: must be an object whose entry is edit, review, undo or redo; an entry "
+                "of another kind needs a newer Coperceive"
+            )
             continue
         op = entry.get("op") if kind == "edit" else None
         if kind == "edit" and (not isinstance(op, str) or op not in OP_KEYS):
@@ -432,6 +516,13 @@ def _replay(
         if isinstance(op, str):
             origin = ("prediction",) if op == "add" else ()
             _fields(entry, path, OP_KEYS[op], problems, optional=("note", "group", *origin))
+        elif kind == "review":
+            _fields(entry, path, _REVIEW, problems)
+            boxes, about = entry.get("boxes"), entry.get("kind")
+            count = REVIEW_KINDS.get(about) if isinstance(about, str) else None
+            if isinstance(boxes, list) and count not in (None, len(cast(list[object], boxes))):
+                named = counted(count, "box", "boxes")
+                problems.append(f"{path}.boxes: a {about} entry is about {named}")
         else:
             _fields(entry, path, ("id", "entry"), problems)
         entry_id = entry.get("id")
@@ -456,6 +547,10 @@ def _replay(
             else:
                 done.append([entry_id])
             undone.clear()
+        elif kind == "review":
+            tables[entry_id] = entry
+            done.append([entry_id])
+            undone.clear()
         elif kind == "undo":
             if not done:
                 problems.append(f"{path}: undo, but no edit is in effect at this point of the log")
@@ -479,7 +574,7 @@ def _replay(
     applied = set(in_effect)
     history = [
         replace(row, state="applied" if row.id in applied else "undone")
-        if row.entry == "edit"
+        if row.entry in ("edit", "review")
         else row
         for row in rows
     ]
@@ -487,13 +582,13 @@ def _replay(
 
 
 def next_targets(history: Iterable[HistoryRow]) -> tuple[str | None, str | None]:
-    """The edit that an ``undo`` appended now would take out of effect, and the edit that
-    a ``redo`` would put back, from a checked patch's history; None where there is none. A
+    """The edit or review that an ``undo`` appended now would take out of effect, and the one
+    that a ``redo`` would put back, from a checked patch's history; None where there is none. A
     step of several edits is named by its first edit, whose id is the step's ``group``."""
     done: list[str] = []
     undone: list[str] = []
     for row in history:
-        if row.entry == "edit":
+        if row.entry in ("edit", "review"):
             if row.group is None or row.group == row.id:
                 done.append(row.id)
             undone.clear()
@@ -578,6 +673,25 @@ def _edit(table: dict[str, object]) -> Edit:
     )
 
 
+def _review(table: dict[str, object]) -> Review:
+    limits = cast(dict[str, float], table["thresholds"])
+    return Review(
+        id=cast(str, table["id"]),
+        key=ReviewKey(
+            kind=cast(str, table["kind"]),
+            time_us=cast(int, table["time_us"]),
+            agent_a=cast(str, table["agent_a"]),
+            agent_b=cast(str, table["agent_b"]),
+            boxes=tuple(BoxKey(**key) for key in cast(list[dict[str, str]], table["boxes"])),
+        ),
+        reviewed=cast(bool, table["reviewed"]),
+        thresholds=tuple(float(limits[name]) for name in REVIEW_LIMITS),
+        boxes_sha256=cast(str, table["boxes_sha256"]),
+        record_sha256=cast(str, table["record_sha256"]),
+        note=cast(str | None, table.get("note")),
+    )
+
+
 def load_patch(document: object) -> Patch:
     """The checked patch, or :class:`PatchError` naming what is wrong with the document."""
     problems = check_patch(document)
@@ -597,8 +711,9 @@ def load_patch(document: object) -> Patch:
         scene_id=cast(str, scene["scene_id"]),
         annotation_count=cast(int, scene["annotation_count"]),
         annotations_sha256=cast(str, scene["annotations_sha256"]),
-        edits=tuple(_edit(table) for table in tables),
+        edits=tuple(_edit(table) for table in tables if table["entry"] == "edit"),
         history=tuple(history),
+        reviews=tuple(_review(table) for table in tables if table["entry"] == "review"),
     )
 
 

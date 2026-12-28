@@ -447,6 +447,14 @@ function entryLine(row: Row, history: PatchHistory): HistoryLine {
   const entry = row.entry;
   const id = typeof entry.id === "string" ? entry.id : "?";
   const note = typeof entry.note === "string" ? entry.note : null;
+  const timeUs = typeof entry.time_us === "number" ? entry.time_us : null;
+  if (entry.entry === "review") {
+    const boxes = Array.isArray(entry.boxes) ? entry.boxes.map(keyText).join(" and ") : "";
+    const what = `the ${String(entry.kind)} entry${boxes ? ` of ${boxes}` : ""}`;
+    const did = entry.reviewed === true ? `marked ${what} as reviewed` : `took back the mark of ${what}`;
+    const agentId = typeof entry.agent_a === "string" ? entry.agent_a : null;
+    return { id, text: `Review ${id}: ${did}`, state: row.state ?? "applied", agentId, timeUs, note };
+  }
   if (entry.entry !== "edit") {
     const kind = entry.entry === "redo" ? "Redo" : "Undo";
     const target = stepName(stepRows(history, row.target), row.target);
@@ -472,7 +480,7 @@ function entryLine(row: Row, history: PatchHistory): HistoryLine {
     text: `Edit ${id}: ${did}`,
     state: row.state ?? "applied",
     agentId: typeof entry.agent_id === "string" ? entry.agent_id : null,
-    timeUs: typeof entry.time_us === "number" ? entry.time_us : null,
+    timeUs,
     note,
   };
 }
@@ -482,7 +490,7 @@ export function stepText(history: PatchHistory, kind: "undo" | "redo"): string |
   const target = kind === "undo" ? history.undo_target : history.redo_target;
   if (!target) return null;
   const line = historyLines(history).find((item) => item.id === target);
-  return line ? `${kind === "undo" ? "Undo" : "Redo"} ${line.text.replace(/^Edit/, "edit")}` : `${kind} ${target}`;
+  return line ? `${kind === "undo" ? "Undo" : "Redo"} ${line.text.replace(/^(Edit|Review)/, (word) => word.toLowerCase())}` : `${kind} ${target}`;
 }
 
 export const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
