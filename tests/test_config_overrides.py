@@ -701,7 +701,11 @@ def test_a_finished_run_id_goes_on_with_the_same_overrides_only(
     text = _text((THRESHOLD, 1.0))
     same = ["--option", f"config_overrides={text}"]
     main([*argv, *same])
-    main([*argv, *same])
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as finished:
+        main([*argv, *same])
+    assert finished.value.code == 1
+    assert "run 'r' already has every selected scene; use --force" in capsys.readouterr().err
     meta = json.loads((site["out"] / "r" / "run.json").read_text(encoding="utf-8"))
     assert meta["provenance"]["completed_scenes"] == ["coop"]
     assert meta["provenance"]["frames_run"] == 0, "the finished scene is skipped"
