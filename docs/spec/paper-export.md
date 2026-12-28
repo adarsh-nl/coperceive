@@ -29,6 +29,62 @@ A result scored with `coperceive eval run --preset` records the evaluation prese
 
 The breakdown tables read the runs' presets from `run_presets` in `compare.json`, which `coperceive eval compare --json` writes when at least one run records a preset.
 
+## Capsules
+
+`--capsules` (the Paper panel's **Reproducibility capsules**) ties each result to the [capsule](repro-card.md) of the run it comes from. It is off by default, and without it no byte of the zip changes. With it:
+
+| Path | What changes |
+| --- | --- |
+| `capsules/` | One file per run that a table marks: the run's capsule, byte for byte. |
+| `tables/metrics.tex` | A last column **Capsule** with the capsule's id (`card-` and 12 hex digits) in each row, and a legend under the table. |
+| `tables/comparison.tex`, `tables/breakdowns.tex` | A last row **Capsule** with the id under each run's column, and a legend under each table. Run ids in the headers are escaped for LaTeX. |
+| `manifest.json` | A key `capsules`. The ids join `repro_card_ids`. |
+| `README.txt`, `notes.txt` | What the folder is; one sentence for each run without a mark, and for each mark beside numbers that were not compared. |
+
+**Where a capsule is read.** `capsule.json` in the run's folder, or for the run of an opened bundle the bundle's `repro/card.json`: the file the viewer's [Capsule fold](../viewer.md#capsule) shows, under the same check. Nothing is searched for elsewhere and no capsule is made. A version 1 repro card at that place is packed too, and the legend says it is one: it is the only document a run that `coperceive model run` did not make can have.
+
+**File names.** `capsules/run-<run id>.json` for a run id of at most 80 lower-case letters, digits, `.`, `_` and `-`. Any other run id gives `capsules/id-<first 12 digits of the run id's sha256>-<its plain characters>.json`, so that two runs never share a file, also on a system that ignores letter case.
+
+**Links.** `--capsule-base-url URL` is the address where you will publish the zip's contents. Each id then links to `URL/capsules/<file>` with `\href`, and the `.tex` file says in a comment at its top that it needs `hyperref`. Without an address the ids are plain text and no package is added. The legend is there in both cases, because a printed page has no links: it gives each id's run, its file in the zip and the file's SHA-256. The address must be a whole `http` or `https` address, without an account, a password, an access token, a `?` or a `#`, and with every other special character percent-encoded. It is written into the `.tex` files and the manifest and nowhere else; nothing is contacted, so check the links after you publish the folder.
+
+**Before you publish.** The files are complete capsules. They hold no path of a home folder and no account or host name, but they do name the job's settings (partition, GPU request, node features, modules, job number) and every scene. Read them before you publish the folder.
+
+**For a reader of the paper.** Follow the link, or take the file that the legend names from the published folder. Its SHA-256 (for example `sha256sum FILE`) must be the one in the legend. `coperceive repro check FILE` then checks the document. A capsule holds no data and no weights: to run its job again, a reader needs their own copies ([Running a capsule's job again](repro-card.md#running-a-capsules-job-again)).
+
+**Does the capsule belong to the numbers?** A capsule is linked only when nothing it records contradicts the table:
+
+- its run id, always (the viewer's check);
+- the hash of the evaluation config and the evaluation preset, against every `metrics.json` of the table;
+- the scores: a capsule's pooled scores are built again from the run folder and compared as `coperceive repro check --predictions --run-id` does, and the precision, recall and AP that the table prints for each scene must be what that scene's counts and match file give; a version 1 card's scores are compared scene by scene;
+- for the breakdown tables also what `compare.json` states: the protocol, the thresholds, the run's evaluation preset (a comparison without `run_presets` was made from scores without one), and for each output the true positives, misses and false positives counted from its `objects`. They must be the capsule's counts. When the comparison covers fewer objects, because it was made over some of the scenes, they must not be higher.
+
+A capsule that contradicts the table is left out, without a mark or a link, and named with the reason. The export is still written. A capsule without scores, and the capsule of an opened bundle (which holds only part of the run's match files, so only the counts are compared), is linked with a sentence that says which numbers were not compared.
+
+**What stays open.** The AP of a bin (distance, occlusion, class or agent count) is in no capsule. The manifest and the notes say so for every breakdown table with a mark. A comparison made from scores with the same counts but another ranking of the same boxes is not detected, so run `coperceive eval compare --json` again after you score a run again.
+
+**In the manifest.** `format_version` stays 1: the key is only added, and only when asked for.
+
+```json
+"capsules": {
+  "base_url": null,
+  "linked": [
+    {"run_id": "det-v1", "tables": ["tables/metrics.tex", "tables/comparison.tex"],
+     "file": "capsules/run-det-v1.json", "card_id": "card-0123456789ab", "schema_version": 2,
+     "sha256": "...", "size_bytes": 5120,
+     "compared": {"tables/metrics.tex": ["run_id", "evaluation", "scores"],
+                  "tables/comparison.tex": ["run_id", "protocol", "counts"]},
+     "not_compared": {"tables/comparison.tex": "the AP of a bin is in no capsule, ..."}}
+  ],
+  "not_linked": [
+    {"run_id": "det-v2", "tables": ["tables/comparison.tex", "tables/breakdowns.tex"],
+     "state": "missing", "reason": "the run folder has no capsule.json",
+     "command": "coperceive repro export det-v2 --capsule --root SCENES ..."}
+  ]
+}
+```
+
+`compared` says for each table what was held against it: `run_id`; `evaluation`, the config's hash and the preset; `scores`, the scores of the metrics table; `protocol`, a comparison's protocol, thresholds and preset; `counts`, a comparison's true positives, misses and false positives. `not_compared` gives, for each table with numbers that were not compared, the reason. `state` is `missing`, `refused` (the file fails its check) or `differs` (it is the capsule of other numbers). `command` writes the missing file. A run can be in both lists, with different `tables`. The command prints the same sentences, and the export route returns the object as `capsules`.
+
 ## Optional inputs
 
 Discovered next to the run when `--run` and `--predictions` are set, or passed explicitly. An explicit file with the wrong `format` stops the export. A discovered file with the wrong format is ignored.
@@ -84,5 +140,7 @@ coperceive export paper --out paper.zip --predictions PREDICTIONS --scenes SCENE
 - The panels show a frame, so they follow the allow list above: they are never drawn for `opv2v`, `v2xset` and `v2v4real`. The bars hold scores only, like the tables, and are written for every dataset.
 - The two-run files are added to the zip; every table and figure of run A is the same with and without them. In `manifest.json`, `run_ids` lists both runs and `inputs` has `box_comparison`. `notes` also holds the lines of the box comparison: a run that stopped early, another config or evaluation preset. Read the bars with them.
 - The bars use no colour: run A is filled and run B hatched.
+- `--radius-m` changes the two-run panels only: the bars, the tables and the [capsules](#capsules) are the same with and without it.
+- `--capsules` can be used in the same export and marks the tables only. The two-run figures carry no mark, and run B's [capsule](#capsules) is in the zip only when a table shows run B.
 
 In the app, the Paper panel's **Run A beside run B** box does the same for the frame shown. It appears with **Qualitative frames** and needs a run under **Run** and one under **Compare** in the Predictions block; the output is the one shown there. **Radius around the agent (m)** is `--radius-m`; left empty, the panels show every box the evaluations judged, as the command does. `POST /api/scenes/{id}/export/paper` takes `against`, `agent_id`, `source` and `radius_m`.

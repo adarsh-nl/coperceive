@@ -2436,9 +2436,9 @@ options:
 ```text
 usage: coperceive export paper [-h] --out OUT [--run RUN] [--predictions PREDICTIONS] [--scenes
        SCENES] [--compare COMPARE] [--degradation DEGRADATION] [--failures FAILURES] [--repro-card
-       REPRO_CARD] [--bookmarks BOOKMARKS] [--frames FRAMES] [--decimals DECIMALS] [--bold-best |
-       --no-bold-best] [--include-counts | --no-include-counts] [--metric
-       {precision,recall,ap,recovered,lost_by_fusion}] [--qualitative] [--allow-dataset
+       REPRO_CARD] [--capsules] [--capsule-base-url URL] [--bookmarks BOOKMARKS] [--frames FRAMES]
+       [--decimals DECIMALS] [--bold-best | --no-bold-best] [--include-counts | --no-include-counts]
+       [--metric {precision,recall,ap,recovered,lost_by_fusion}] [--qualitative] [--allow-dataset
        ALLOW_DATASET] [--against RUN] [--agent AGENT] [--source SOURCE] [--radius-m M] [--colour-by
        {type,agent}]
 
@@ -2455,6 +2455,14 @@ options:
   --failures FAILURES  coperceive-failures JSON. Optional.
   --repro-card REPRO_CARD
                         A repro card JSON file or a directory of them. Repeatable.
+  --capsules  Put the capsule of each run in the tables (capsule.json in the run folder,
+                        or an opened bundle's card) into the zip, and its id beside the results. A
+                        capsule names the job's settings, such as the partition: read it before
+                        you publish it.
+  --capsule-base-url URL
+                        With --capsules: the http or https address where you will publish the
+                        zip's contents. Each id then links to URL/capsules/<file>. Nothing is
+                        contacted.
   --bookmarks BOOKMARKS
                         Bookmark list JSON. Optional.
   --frames FRAMES  JSON list of frames: scene_id, time_us, and optional agent_id and

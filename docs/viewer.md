@@ -289,6 +289,8 @@ The POST bodies take `agent_colors`, `"type"` (the default, so an existing clien
 
 `coperceive export bev --run <run_id>` and a `run_id` in the bird's-eye POST draw the match rows of that evaluated run at the sample on top of the ground-truth boxes, in the status colours and line styles of [the predictions spec](spec/predictions.md#colours-and-styles); the legend names each status and a matched ground-truth box is dimmed to 40 %. The predictions root is `<scenes root>/predictions` when it holds a run, or `--predictions` (`coperceive serve --predictions`, `coperceive export bev --predictions`). Without one, the three prediction routes and a `run_id` answer 404 `no predictions root`.
 
+**Reproducibility capsules** in the Paper panel is off by default. Ticked, the zip gets the [capsule](#capsule) of each run in the tables, and each result shows its capsule's id. **Web address (optional)** is where you will publish the zip's contents; with it the ids are links. A refused address is explained at the field. The address is written only into the files of the export: the viewer does not keep it and nothing opens it. After the export the panel says how many runs have a capsule in the zip and how many have none, with the reason and the command that writes one. It is the export of `coperceive export paper --capsules --capsule-base-url URL` ([Paper export, "Capsules"](spec/paper-export.md#capsules)).
+
 ### Two runs side by side
 
 ```bash
