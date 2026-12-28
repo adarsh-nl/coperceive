@@ -5,7 +5,8 @@ steps the viewer draws, and the recording of the session into a new scene.
 They are added to every app by :func:`coperceive.app.server.create_app` and answer 404
 unless the server was started by ``coperceive ros2 live`` (``app.state.live``), so the
 app's own guard (token, Host and CSRF rules) covers them like every other ``/api`` route.
-Only the three recording routes write, and only a new scene folder under the served root.
+Only the three recording routes write, and only a new scene folder and its predictions run
+under the served root.
 Nothing here imports ROS: the session (:mod:`coperceive.ros2.live`) holds converted items.
 """
 
@@ -19,10 +20,20 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from coperceive.adapters.naming import display_names
+from coperceive.evaluation.predictions import predictions_root
 from coperceive.model import Agent, BoxFrame
 from coperceive.ros2.live import LiveItem, LiveSession
 from coperceive.ros2.record import Recorder, RecordError, RecordingState
-from coperceive.ros2.timeline import LIVE_SCENE_ID, MAX_STEPS, LiveTimeline, NotOnTimeline
+from coperceive.ros2.timeline import (
+    DETECTOR_WAIT_NS,
+    LIVE_SCENE_ID,
+    MAX_BOXES,
+    MAX_STEP_BOXES,
+    MAX_STEPS,
+    BoxCounts,
+    LiveTimeline,
+    NotOnTimeline,
+)
 from coperceive.se3 import SE3
 
 MAX_PAGE = 1000  # items in one answer of /api/live/items
@@ -170,12 +181,31 @@ class LiveRecording(BaseModel):
     held_bytes: int
     problem: str | None
     summary: str | None  # of the saved scene, as ros2 convert prints it
+    run_id: str | None  # the predictions run of a detector's boxes; null when there is none
+
+
+class LiveDetections(BaseModel):
+    """One detections topic on the timeline. All but ``messages`` count boxes; those that are
+    in none of the other counts still wait for their step."""
+
+    topic: str
+    agent_id: str
+    source: str | None  # null when the configuration says that its boxes are ground truth
+    messages: int
+    boxes: int
+    drawn: int  # on a step
+    undrawn: int  # on no step
+    late: int  # came when their step was final
+    unplaced: int  # left the buffer before their step was made
 
 
 class LiveSteps(BaseModel):
     """Time steps numbered above ``after``, oldest first, each as the frame document of a
-    scene (``/api/scenes/{scene_id}/frame``) with ``unposed_sensors`` (sweeps whose agent has
-    no pose at the step) and ``gone_sensors`` (sweeps that have left the live buffer)."""
+    scene (``/api/scenes/{scene_id}/frame``) with ``predictions`` (the boxes of detectors, as
+    the prediction frame route gives those of a run that is not evaluated), ``boxes_left_out``
+    (more than ``max_step_boxes``), ``gone_boxes`` (dropped for ``max_boxes``),
+    ``unposed_sensors`` (sweeps whose agent has no pose at the step) and ``gone_sensors``
+    (sweeps that have left the live buffer)."""
 
     frames: list[dict[str, object]]
     last_step: int  # pass it as ``after`` in the next request
@@ -190,16 +220,22 @@ class LiveSteps(BaseModel):
     undrawn: int  # sweeps on no step
     unplaced: int  # items that left the buffer while their step waited for a topic
     waited_for: list[str]  # the topics the timeline waited for when those left
+    detections: list[LiveDetections]
+    detector_wait_s: float  # the longest a step waits for a detector that is behind
+    max_step_boxes: int  # one step shows this many boxes
+    max_boxes: int  # the timeline holds this many boxes
     notes: list[str]  # topics that give nothing or are not shown, each with the reason
     recording: LiveRecording
 
 
 class RecordingStart(BaseModel):
     scene_id: str
+    run_id: str | None = None  # the predictions run of a detector's boxes; null: ros2-detections
 
 
 class RecordingSave(BaseModel):
     scene_id: str | None = None  # another name than the one it was started with
+    run_id: str | None = None  # the same for its predictions run
 
 
 def _pose(value: SE3) -> LivePose:
@@ -244,9 +280,35 @@ def _notes(session: LiveSession) -> list[str]:
         elif topic.read and not topic.converted:
             reason = max(topic.skipped, key=lambda key: topic.skipped[key], default="skipped")
             notes.append(f"{topic.name}: none of {topic.read} messages converted: {reason}.")
-        if topic.role == "detections" and topic.state != "refused":
-            notes.append(f"{topic.name}: its boxes are not drawn here and not recorded.")
+    notes.extend(
+        f"{topic.name}: its images are recorded, and not shown while the session is live."
+        for topic in session.topic_states()
+        if topic.role == "camera" and topic.state != "refused"
+    )
     return notes
+
+
+def _detections(session: LiveSession, boxes: dict[str, BoxCounts]) -> list[LiveDetections]:
+    found: list[LiveDetections] = []
+    for topic in session.topic_states():
+        entry = session.config.detection_topic(topic.name)
+        if entry is None or topic.state == "refused":
+            continue
+        counts = boxes[topic.name]
+        found.append(
+            LiveDetections(
+                topic=topic.name,
+                agent_id=topic.agent_id,
+                source=entry.source,
+                messages=topic.converted,
+                boxes=counts.came,
+                drawn=counts.drawn,
+                undrawn=counts.undrawn,
+                late=counts.late,
+                unplaced=counts.unplaced,
+            )
+        )
+    return found
 
 
 def _recording(state: RecordingState) -> LiveRecording:
@@ -489,6 +551,10 @@ def add_live_routes(app: FastAPI) -> None:
             undrawn=page.undrawn,
             unplaced=page.unplaced,
             waited_for=list(page.waited_for),
+            detections=_detections(session, page.boxes),
+            detector_wait_s=DETECTOR_WAIT_NS / 1e9,
+            max_step_boxes=MAX_STEP_BOXES,
+            max_boxes=MAX_BOXES,
             notes=_notes(session),
             recording=_recording(recording().state()),
         )
@@ -511,13 +577,18 @@ def add_live_routes(app: FastAPI) -> None:
 
     @app.post("/api/live/recording")
     def start_live_recording(body: RecordingStart) -> LiveRecording:
-        """Start recording into a new scene folder under the served root."""
-        return _record(lambda: recording().start(body.scene_id))
+        """Start recording into a new scene folder under the served root, and the boxes of
+        detectors into the predictions run ``run_id`` beside it."""
+        return _record(lambda: recording().start(body.scene_id, body.run_id))
 
     @app.post("/api/live/recording/save")
     def save_live_recording(body: RecordingSave) -> LiveRecording:
-        """Stop recording and write the scene with the code of ``ros2 convert``."""
-        return _record(lambda: recording().save(body.scene_id))
+        """Stop recording and write the scene and its predictions run with the code of
+        ``ros2 convert``."""
+        saved = _record(lambda: recording().save(body.scene_id, body.run_id))
+        if app.state.predictions is None:  # this may be the first run beside the scenes
+            app.state.predictions = predictions_root(app.state.root, None)
+        return saved
 
     @app.post("/api/live/recording/discard")
     def discard_live_recording() -> LiveRecording:

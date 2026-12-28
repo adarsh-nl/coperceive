@@ -199,7 +199,8 @@ export interface paths {
         put?: never;
         /**
          * Start Live Recording
-         * @description Start recording into a new scene folder under the served root.
+         * @description Start recording into a new scene folder under the served root, and the boxes of
+         *     detectors into the predictions run ``run_id`` beside it.
          */
         post: operations["start_live_recording_api_live_recording_post"];
         delete?: never;
@@ -219,7 +220,8 @@ export interface paths {
         put?: never;
         /**
          * Save Live Recording
-         * @description Stop recording and write the scene with the code of ``ros2 convert``.
+         * @description Stop recording and write the scene and its predictions run with the code of
+         *     ``ros2 convert``.
          */
         post: operations["save_live_recording_api_live_recording_save_post"];
         delete?: never;
@@ -2417,6 +2419,31 @@ export interface components {
             max_bytes: number;
         };
         /**
+         * LiveDetections
+         * @description One detections topic on the timeline. All but ``messages`` count boxes; those that are
+         *     in none of the other counts still wait for their step.
+         */
+        LiveDetections: {
+            /** Topic */
+            topic: string;
+            /** Agent Id */
+            agent_id: string;
+            /** Source */
+            source: string | null;
+            /** Messages */
+            messages: number;
+            /** Boxes */
+            boxes: number;
+            /** Drawn */
+            drawn: number;
+            /** Undrawn */
+            undrawn: number;
+            /** Late */
+            late: number;
+            /** Unplaced */
+            unplaced: number;
+        };
+        /**
          * LiveItemOut
          * @description One converted message. The points of a sweep, the PNG of an image and the boxes of a
          *     detections message are fetched by ``seq``.
@@ -2506,6 +2533,8 @@ export interface components {
             problem: string | null;
             /** Summary */
             summary: string | null;
+            /** Run Id */
+            run_id: string | null;
         };
         /** LiveSensor */
         LiveSensor: {
@@ -2549,8 +2578,11 @@ export interface components {
         /**
          * LiveSteps
          * @description Time steps numbered above ``after``, oldest first, each as the frame document of a
-         *     scene (``/api/scenes/{scene_id}/frame``) with ``unposed_sensors`` (sweeps whose agent has
-         *     no pose at the step) and ``gone_sensors`` (sweeps that have left the live buffer).
+         *     scene (``/api/scenes/{scene_id}/frame``) with ``predictions`` (the boxes of detectors, as
+         *     the prediction frame route gives those of a run that is not evaluated), ``boxes_left_out``
+         *     (more than ``max_step_boxes``), ``gone_boxes`` (dropped for ``max_boxes``),
+         *     ``unposed_sensors`` (sweeps whose agent has no pose at the step) and ``gone_sensors``
+         *     (sweeps that have left the live buffer).
          */
         LiveSteps: {
             /** Frames */
@@ -2584,6 +2616,14 @@ export interface components {
             unplaced: number;
             /** Waited For */
             waited_for: string[];
+            /** Detections */
+            detections: components["schemas"]["LiveDetections"][];
+            /** Detector Wait S */
+            detector_wait_s: number;
+            /** Max Step Boxes */
+            max_step_boxes: number;
+            /** Max Boxes */
+            max_boxes: number;
             /** Notes */
             notes: string[];
             recording: components["schemas"]["LiveRecording"];
@@ -3533,11 +3573,15 @@ export interface components {
         RecordingSave: {
             /** Scene Id */
             scene_id?: string | null;
+            /** Run Id */
+            run_id?: string | null;
         };
         /** RecordingStart */
         RecordingStart: {
             /** Scene Id */
             scene_id: string;
+            /** Run Id */
+            run_id?: string | null;
         };
         /** RunCapsule */
         RunCapsule: {

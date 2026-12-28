@@ -320,6 +320,37 @@ def read_boxes(root: Path, run_id: str, scene_id: str) -> tuple[PredictionBox, .
     return _scene_boxes(_parquet_rows(_boxes_path(root, run_id, scene_id)), scene_id)
 
 
+class SceneBoxes:
+    """The rows of one scene's ``boxes.parquet``, held as columns. A scene may have a million
+    boxes, which take many times the memory as objects, so a row becomes a
+    :class:`PredictionBox` when its time is asked for."""
+
+    def __init__(self, table: pa.Table, scene_id: str) -> None:
+        self._table = table
+        self._scene_id = scene_id
+        self._rows: dict[int, list[int]] = {}
+        for index, value in enumerate(table.column("time_us").to_pylist()):
+            self._rows.setdefault(_req_time({"time_us": value}, "time_us"), []).append(index)
+        self.nbytes = table.nbytes
+
+    def at(self, time_us: int) -> list[tuple[int, PredictionBox]]:
+        """The boxes at ``time_us`` in file order, each with its row number in the file."""
+        indices = self._rows.get(time_us)
+        if indices is None:
+            return []
+        rows = _rows_of(self._table.take(pa.array(indices)))
+        return [
+            (index, _box_from_row({**row, "scene_id": self._scene_id}, index))
+            for index, row in zip(indices, rows, strict=True)
+        ]
+
+
+def read_scene_boxes(root: Path, run_id: str, scene_id: str) -> SceneBoxes:
+    """``<root>/<run_id>/<scene_id>/boxes.parquet`` for a reader that wants one time at a time."""
+    path = _boxes_path(root, run_id, scene_id)
+    return SceneBoxes(_table(path, path), scene_id)
+
+
 def read_boxes_with_digest(
     root: Path, run_id: str, scene_id: str
 ) -> tuple[tuple[PredictionBox, ...], str]:
@@ -465,6 +496,10 @@ def _parquet_rows(path: Path) -> list[dict[str, object]]:
 
 
 def _table_rows(where: Path | io.BytesIO, path: Path) -> list[dict[str, object]]:
+    return _rows_of(_table(where, path))
+
+
+def _table(where: Path | io.BytesIO, path: Path) -> pa.Table:
     try:
         table = pq.read_table(where)
     except Exception as error:  # pyarrow error types are not in the stubs
@@ -473,6 +508,10 @@ def _table_rows(where: Path | io.BytesIO, path: Path) -> list[dict[str, object]]
     missing = [name for name in BOX_SCHEMA.names if name not in present]
     if missing:
         raise PredictionError(f"{path.name} is missing column(s) {', '.join(missing)}")
+    return table
+
+
+def _rows_of(table: pa.Table) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     for item in table.to_pylist():
         converted: dict[str, object] = {}

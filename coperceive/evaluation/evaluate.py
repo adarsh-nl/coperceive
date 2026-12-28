@@ -753,7 +753,8 @@ def _cooperative_columns(
 # --- rows and the metrics object ----------------------------------------------------
 
 
-def _box_columns(world: WorldBox) -> dict[str, object]:
+def box_columns(world: WorldBox) -> dict[str, object]:
+    """The place and size of a box as the columns of ``matches.parquet`` hold them."""
     rotation = world.rotation
     return {
         "cx": world.center[0],
@@ -816,7 +817,7 @@ def _match_rows(
                     "iou_bev": None if pair is None else pair.iou_bev,
                     "centre_error_m": None if pair is None else pair.centre_error_m,
                     "yaw_error_deg": None if pair is None else pair.yaw_error_deg,
-                    **_box_columns(item.world),
+                    **box_columns(item.world),
                     "status_single": coop.status_single,
                     "status_fused": coop.status_fused,
                     "other_kind": coop.other_kind,
@@ -845,7 +846,7 @@ def _match_rows(
                     "iou_bev": None if pair is None else pair.iou_bev,
                     "centre_error_m": None if pair is None else pair.centre_error_m,
                     "yaw_error_deg": None if pair is None else pair.yaw_error_deg,
-                    **_box_columns(placed.world),
+                    **box_columns(placed.world),
                     "status_single": None,
                     "status_fused": None,
                     "other_kind": None,

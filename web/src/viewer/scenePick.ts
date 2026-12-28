@@ -20,7 +20,7 @@ export type SceneHit =
   | { kind: "point"; world: Vec3; index: number };
 
 export type PickLayers = {
-  /** Pick meshes of ground-truth boxes and drawn prediction rows. */
+  /** Pick meshes of ground-truth boxes, and the groups that hold those of the drawn prediction rows. */
   boxes: readonly THREE.Object3D[];
   /** Pick planes of camera frustums; empty when frustums are not wanted (measure mode). */
   frustums: readonly THREE.Object3D[];
@@ -46,7 +46,7 @@ export function pickScene(
   const x = clientX - rect.left;
   const y = clientY - rect.top;
   raycaster.setFromCamera(new THREE.Vector2((x / rect.width) * 2 - 1, -(y / rect.height) * 2 + 1), camera);
-  const boxHit = raycaster.intersectObjects([...layers.boxes], false)[0];
+  const boxHit = raycaster.intersectObjects([...layers.boxes], true)[0];
   const frustumHit = raycaster.intersectObjects([...layers.frustums], false)[0];
   if (boxHit && (!frustumHit || boxHit.distance <= frustumHit.distance)) {
     const evalHit: unknown = boxHit.object.userData.evalPick;

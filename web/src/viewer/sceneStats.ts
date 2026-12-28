@@ -183,7 +183,7 @@ export function formatDistance(metres: number): string {
  * the chosen agent when it still has cameras, else the first.
  */
 export function stripAgents(
-  frustums: readonly FrameFrustum[],
+  frustums: readonly { agent_id: string }[],
   chosen: string | null,
 ): { agents: string[]; current: string | null; next: string | null } {
   const agents: string[] = [];

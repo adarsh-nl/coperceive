@@ -365,7 +365,7 @@
     "/api/live/recording": {
       "post": {
         "summary": "Start Live Recording",
-        "description": "Start recording into a new scene folder under the served root.",
+        "description": "Start recording into a new scene folder under the served root, and the boxes of\ndetectors into the predictions run ``run_id`` beside it.",
         "operationId": "start_live_recording_api_live_recording_post",
         "requestBody": {
           "content": {
@@ -404,7 +404,7 @@
     "/api/live/recording/save": {
       "post": {
         "summary": "Save Live Recording",
-        "description": "Stop recording and write the scene with the code of ``ros2 convert``.",
+        "description": "Stop recording and write the scene and its predictions run with the code of\n``ros2 convert``.",
         "operationId": "save_live_recording_api_live_recording_save_post",
         "requestBody": {
           "content": {
@@ -7090,6 +7090,67 @@
         ],
         "title": "LiveBufferState"
       },
+      "LiveDetections": {
+        "properties": {
+          "topic": {
+            "type": "string",
+            "title": "Topic"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "messages": {
+            "type": "integer",
+            "title": "Messages"
+          },
+          "boxes": {
+            "type": "integer",
+            "title": "Boxes"
+          },
+          "drawn": {
+            "type": "integer",
+            "title": "Drawn"
+          },
+          "undrawn": {
+            "type": "integer",
+            "title": "Undrawn"
+          },
+          "late": {
+            "type": "integer",
+            "title": "Late"
+          },
+          "unplaced": {
+            "type": "integer",
+            "title": "Unplaced"
+          }
+        },
+        "type": "object",
+        "required": [
+          "topic",
+          "agent_id",
+          "source",
+          "messages",
+          "boxes",
+          "drawn",
+          "undrawn",
+          "late",
+          "unplaced"
+        ],
+        "title": "LiveDetections",
+        "description": "One detections topic on the timeline. All but ``messages`` count boxes; those that are\nin none of the other counts still wait for their step."
+      },
       "LiveItemOut": {
         "properties": {
           "seq": {
@@ -7347,6 +7408,17 @@
               }
             ],
             "title": "Summary"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
           }
         },
         "type": "object",
@@ -7356,7 +7428,8 @@
           "messages",
           "held_bytes",
           "problem",
-          "summary"
+          "summary",
+          "run_id"
         ],
         "title": "LiveRecording",
         "description": "The session's one recording. ``unsaved``: it takes in nothing more and is kept in\nmemory until it is saved or discarded; ``problem`` says why."
@@ -7557,6 +7630,25 @@
             "type": "array",
             "title": "Waited For"
           },
+          "detections": {
+            "items": {
+              "$ref": "#/components/schemas/LiveDetections"
+            },
+            "type": "array",
+            "title": "Detections"
+          },
+          "detector_wait_s": {
+            "type": "number",
+            "title": "Detector Wait S"
+          },
+          "max_step_boxes": {
+            "type": "integer",
+            "title": "Max Step Boxes"
+          },
+          "max_boxes": {
+            "type": "integer",
+            "title": "Max Boxes"
+          },
           "notes": {
             "items": {
               "type": "string"
@@ -7583,11 +7675,15 @@
           "undrawn",
           "unplaced",
           "waited_for",
+          "detections",
+          "detector_wait_s",
+          "max_step_boxes",
+          "max_boxes",
           "notes",
           "recording"
         ],
         "title": "LiveSteps",
-        "description": "Time steps numbered above ``after``, oldest first, each as the frame document of a\nscene (``/api/scenes/{scene_id}/frame``) with ``unposed_sensors`` (sweeps whose agent has\nno pose at the step) and ``gone_sensors`` (sweeps that have left the live buffer)."
+        "description": "Time steps numbered above ``after``, oldest first, each as the frame document of a\nscene (``/api/scenes/{scene_id}/frame``) with ``predictions`` (the boxes of detectors, as\nthe prediction frame route gives those of a run that is not evaluated), ``boxes_left_out``\n(more than ``max_step_boxes``), ``gone_boxes`` (dropped for ``max_boxes``),\n``unposed_sensors`` (sweeps whose agent has no pose at the step) and ``gone_sensors``\n(sweeps that have left the live buffer)."
       },
       "LiveTopicState": {
         "properties": {
@@ -10363,6 +10459,17 @@
               }
             ],
             "title": "Scene Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
           }
         },
         "type": "object",
@@ -10373,6 +10480,17 @@
           "scene_id": {
             "type": "string",
             "title": "Scene Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
           }
         },
         "type": "object",
