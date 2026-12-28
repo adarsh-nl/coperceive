@@ -73,8 +73,15 @@ from coperceive.model import (
     StampedPose,
 )
 from coperceive.patches.apply import apply_patch, apply_patch_with_keys
+from coperceive.patches.export import LabelExport
 from coperceive.patches.files import append_entry, append_step, create_patch
-from coperceive.patches.format import load_patch, new_patch, read_document, row_digest
+from coperceive.patches.format import (
+    PatchError,
+    load_patch,
+    new_patch,
+    read_document,
+    row_digest,
+)
 from coperceive.patches.propagate import interpolate_track, propagate_to_agent
 from coperceive.repro.capsule import card_id, experiment_id
 from coperceive.repro.export import ExportRequest, card_text, export_card
@@ -97,6 +104,7 @@ from tests.fault_studio_fixture import CLEAN as STUDIO_CLEAN
 from tests.fault_studio_fixture import OTHER_SCENE as SCENE_STUDIO_B
 from tests.fault_studio_fixture import SCENE as SCENE_STUDIO
 from tests.fault_studio_fixture import write_set as write_studio_set
+from tests.label_releases import RELEASES
 from tests.ros2_live_drive import boxes as live_boxes
 from tests.ros2_live_drive import config as live_config
 from tests.ros2_live_drive import image as live_image
@@ -6090,10 +6098,11 @@ def _edit_scene() -> Scene:
 class _EditViewer:
     url: str
     scenes: Path
+    scene_id: str = SCENE_EDIT
 
     @property
     def patch(self) -> Path:
-        return self.scenes / "annotation-patches" / SCENE_EDIT / "review-1.json"
+        return self.scenes / "annotation-patches" / self.scene_id / "review-1.json"
 
     def log(self) -> list[dict[str, object]]:
         document = cast(dict[str, object], read_document(self.patch))
@@ -6109,9 +6118,6 @@ def edit_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
 def _serve_edits(tmp_path: Path, scene: Scene) -> Iterator[_EditViewer]:
     """A server over ``scene`` with two patches beside it: review-1, empty, and old,
     started for boxes that the scene no longer has."""
-    bundle = _bundle_dir()
-    if bundle is None:
-        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
     scenes = tmp_path / "scenes"
     write_scene(scene, scenes / SCENE_EDIT)
     (scenes / SCENE_EDIT / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
@@ -6121,6 +6127,14 @@ def _serve_edits(tmp_path: Path, scene: Scene) -> Iterator[_EditViewer]:
     (scenes / "annotation-patches" / SCENE_EDIT / "old.json").write_text(
         json.dumps(stale), encoding="utf-8"
     )
+    yield from _serve_scenes(scenes, SCENE_EDIT)
+
+
+def _serve_scenes(scenes: Path, scene_id: str) -> Iterator[_EditViewer]:
+    """A server over ``scenes``, which holds ``scene_id`` and its patch review-1."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
     app = create_app(root=scenes, token=None, static=bundle)
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
@@ -6130,7 +6144,7 @@ def _serve_edits(tmp_path: Path, scene: Scene) -> Iterator[_EditViewer]:
     while not server.started and time.monotonic() < deadline:
         time.sleep(0.05)
     assert server.started, "uvicorn did not start"
-    yield _EditViewer(f"http://127.0.0.1:{port}", scenes)
+    yield _EditViewer(f"http://127.0.0.1:{port}", scenes, scene_id)
     server.should_exit = True
     thread.join(timeout=10)
 
@@ -6210,13 +6224,18 @@ def _scene_files(viewer: _EditViewer) -> dict[str, bytes]:
     return {str(path.relative_to(root)): path.read_bytes() for path in files}
 
 
-def _open_edit_page(browser: Browser, viewer: _EditViewer, *, editing: bool) -> _Session:
+def _open_edit_page(browser: Browser, viewer: _EditViewer, *, editing: bool | None) -> _Session:
+    """The viewer with the setting on and the card shown, with it off, or (None) as it is for
+    somebody who never touched it."""
     page = browser.new_page(viewport={"width": 1400, "height": 900}, reduced_motion="reduce")
-    if editing:
-        page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {annotation_editing: true};")
+    if editing is not None:
+        state = json.dumps({"annotation_editing": editing})
+        page.add_init_script(f"window.__COPERCEIVE_INITIAL_STATE__ = {state};")
     session = _Session(page, viewer.url)
     page.goto(f"{viewer.url}/#/viewer", wait_until="networkidle")
-    session.wait_status(f"{SCENE_EDIT} at 0 µs")
+    session.wait_status(f"{viewer.scene_id} at 0 µs")
+    if editing:
+        _press(session, "Show")
     return session
 
 
@@ -6282,7 +6301,30 @@ def _wait_entries(session: _Session, viewer: _EditViewer, count: int) -> None:
     )
 
 
-def test_box_editing_is_off_by_default_and_asks_for_no_patch(
+def test_box_editing_is_there_by_default_and_asks_for_no_patch_until_it_is_shown(
+    browser: Browser, edit_viewer: _EditViewer
+) -> None:
+    session = _open_edit_page(browser, edit_viewer, editing=None)
+    card = _edit_card(session)
+    try:
+        session.page.wait_for_timeout(300)
+        assert card.count() == 1 and card.locator("p, form, li").count() == 0
+        assert not any("/patches" in url for url in session.requests), session.requests
+        show = card.get_by_role("button", name="Show", exact=True)
+        assert show.get_attribute("aria-expanded") == "false"
+        show.focus()
+        session.page.keyboard.press("Enter")
+        _wait_listed(session)
+        hide = card.get_by_role("button", name="Hide", exact=True)
+        assert _focused(hide) and hide.get_attribute("aria-expanded") == "true"
+        session.page.keyboard.press("Enter")
+        session.wait_for(lambda: card.locator("p, form, li").count() == 0, "the card closed")
+        assert session.errors == [], session.errors
+    finally:
+        session.page.close()
+
+
+def test_box_editing_that_was_turned_off_stays_off_and_asks_for_no_patch(
     browser: Browser, edit_viewer: _EditViewer
 ) -> None:
     session = _open_edit_page(browser, edit_viewer, editing=False)
@@ -6867,6 +6909,189 @@ def test_a_save_refused_after_the_session_ended_goes_to_another_name(
         page.close()
 
 
+# --- Export labels (the raw dataset's own label files, from the Edit boxes card) --------
+SCENE_LABELS = "own-scene"
+
+
+@pytest.fixture
+def labels_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
+    """A server over a scene prepared from a small synthetic dataset in ``raw`` beside it,
+    whose label format holds no tilt. Patch review-1 moves one box and tilts another."""
+    raw, scenes = tmp_path / "raw", tmp_path / "scenes"
+    raw.mkdir()
+    release = RELEASES["generic"](raw)
+    ingest(GenericAdapter(), raw, scenes, params=release.params, workers=1)
+    scene = read_scene(scenes / SCENE_LABELS, points=False)
+    create_patch(scenes, scene, "review-1")
+    moved, tilted = scene.annotations[:2]
+    body = {"entry": "edit", "agent_id": moved.agent_id, "time_us": moved.time_us, "frame": "body"}
+    edits: list[dict[str, object]] = [
+        {**body, "op": "set_center", "box": {"row": row_digest(moved)}, "center": [9.0, 1.0, 0.8]},
+        {
+            **body,
+            "op": "set_rotation",
+            "box": {"row": row_digest(tilted)},
+            "rotation": [0.9961946980917455, 0.08715574274765817, 0.0, 0.0],
+        },
+    ]
+    for count, edit in enumerate(edits):
+        append_entry(scenes, scene, "review-1", edit, expected_entries=count)
+    yield from _serve_scenes(scenes, SCENE_LABELS)
+
+
+def _files(folder: Path) -> dict[str, bytes]:
+    files = (path for path in folder.rglob("*") if path.is_file())
+    return {path.relative_to(folder).as_posix(): path.read_bytes() for path in files}
+
+
+def _open_labels_dialog(session: _Session) -> Locator:
+    """Open Export labels… from the keyboard, and wait until its fields are there."""
+    opener = _edit_card(session).get_by_role("button", name="Export labels…")
+    session.wait_for(lambda: opener.count() == 1, "the open patch")
+    opener.focus()
+    session.page.keyboard.press("Enter")
+    dialog = session.page.get_by_role("dialog", name="Export labels")
+    session.wait_for(lambda: dialog.locator("input[name='raw']").count() == 1, "the fields")
+    return dialog
+
+
+def test_the_labels_are_checked_then_written_and_never_over_a_folder(
+    browser: Browser, labels_viewer: _EditViewer, shots: Path
+) -> None:
+    """From the keyboard: the dialog asks nothing before it is opened, refuses empty and
+    relative folders at their fields, checks without writing, offers what the format cannot
+    hold only as a choice, writes the folder the command writes, and refuses it a second time
+    in the exporter's words. Escape closes it and gives the focus back."""
+    viewer = labels_viewer
+    raw, scenes = viewer.scenes.parent / "raw", viewer.scenes
+    out, before = viewer.scenes.parent / "labels", _files(raw)
+    session = _open_edit_page(browser, viewer, editing=True)
+    page = session.page
+
+    def exports() -> int:
+        return sum("label-export" in url for url in session.requests)
+
+    try:
+        _wait_listed(session)
+        _press(session, "Open review-1")
+        _wait_entries(session, viewer, 2)
+        assert exports() == 0, session.requests
+        dialog = _open_labels_dialog(session)
+        said = dialog.inner_text
+        assert "The format is generic." in said() and "computer" in said()
+        dialog.locator("summary").press("Enter")
+        session.wait_for(lambda: "a tilted box cannot be held" in said(), "what the format holds")
+
+        dialog.get_by_role("button", name="Check").press("Enter")
+        session.wait_for(lambda: "Give a folder that does not exist yet." in said(), "the problems")
+        fields = {name: dialog.locator(f"input[name='{name}']") for name in ("raw", "out")}
+        fields["raw"].fill(str(raw))
+        fields["out"].fill("labels")
+        fields["out"].press("Enter")
+        session.wait_for(lambda: "Give the full path" in said(), "the relative folder refused")
+        assert fields["out"].get_attribute("aria-invalid") == "true"
+        assert exports() == 1  # opening it
+
+        fields["out"].fill(str(out))
+        fields["out"].press("Enter")
+        title = dialog.locator("h3")
+        cannot = "The format cannot hold 1 part of this patch"
+        session.wait_for(lambda: title.all_inner_texts() == [cannot], "the check's result", 60)
+        session.wait_for(lambda: _focused(title), "focus on the result")
+        assert "Nothing is written yet." in said() and "1 changed, 0 added, 0 deleted." in said()
+        assert "the box is tilted" in dialog.locator("ul[tabindex]").inner_text()
+        # The labels read as written, and the choice is a tick box beside its sentence.
+        labels = [text.strip() for text in dialog.locator("label").all_inner_texts()]
+        assert "Raw dataset folder: the one the scene was prepared from" in labels, labels
+        assert "Leave these out of the export, and list them in its manifest" in labels, labels
+        tick = dialog.get_by_role("checkbox", name="Leave these out")
+        row = "(box) => getComputedStyle(box.parentElement).flexDirection === 'row'"
+        assert tick.evaluate(row) and tick.evaluate("(box) => box.offsetWidth < 30")
+        write = dialog.get_by_role("button", name="Write the folder")
+        assert write.get_attribute("aria-disabled") == "true"
+        asked = exports()
+        write.press("Enter")
+        tick.press("Space")
+        session.wait_for(lambda: write.get_attribute("aria-disabled") != "true", "the choice made")
+        assert exports() == asked and not out.exists()
+        assert _serious_axe(page, "dialog.label-export") == []
+        page.screenshot(path=str(shots / "export-labels.png"))
+
+        write.press("Enter")
+        done = "The labels are written"
+        session.wait_for(lambda: title.all_inner_texts() == [done], "the export's end", 60)
+        session.wait_for(lambda: _focused(title), "focus on the result")
+        assert str(out) in said() and "Left out:" in said()
+        other = viewer.scenes.parent / "by-command"
+        command = ["patches", "export", str(viewer.patch), "--scenes", str(scenes), "--leave-out"]
+        main([*command, f"--raw={raw}", f"--out={other}"])
+        written = _files(out)
+        assert written == _files(other) and "agents/ego/boxes.csv" in written
+
+        page.keyboard.press("Escape")
+        session.wait_for(lambda: dialog.count() == 0, "the dialog closed")
+        opener = _edit_card(session).get_by_role("button", name="Export labels…")
+        session.wait_for(lambda: _focused(opener), "focus back on the button")
+        _open_labels_dialog(session)
+        assert title.all_inner_texts() == [done] and fields["out"].input_value() == str(out)
+        dialog.get_by_role("button", name="Check").press("Enter")
+        refused = "This export was refused"
+        session.wait_for(lambda: title.all_inner_texts() == [refused], "the refusal", 60)
+        assert f"{out} exists. Labels are exported only into a folder that does not" in said()
+        assert _files(out) == written and _files(raw) == before
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_running_check_is_shown_and_goes_on_when_the_dialog_is_closed(
+    browser: Browser, labels_viewer: _EditViewer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While it runs the dialog says so and its buttons cannot start another; the page works on,
+    and a dialog opened again, also after a reload, shows the running check and then its end."""
+    release = threading.Event()
+
+    def held(*_args: object, **_options: object) -> LabelExport:
+        assert release.wait(120)
+        raise PatchError("the raw folder went away")
+
+    monkeypatch.setattr("coperceive.app.label_export.check_labels", held)
+    session = _open_edit_page(browser, labels_viewer, editing=True)
+    page = session.page
+    try:
+        _wait_listed(session)
+        _press(session, "Open review-1")
+        dialog = _open_labels_dialog(session)
+        dialog.locator("input[name='raw']").fill("/raw")
+        dialog.locator("input[name='out']").fill("/labels")
+        dialog.get_by_role("button", name="Check").press("Enter")
+        title = dialog.locator("h3")
+        session.wait_for(lambda: title.all_inner_texts() == ["Checking…"], "the running check")
+        assert dialog.get_by_role("button", name="Check").get_attribute("aria-disabled") == "true"
+        assert "In the desktop app, keep the viewer window open" in dialog.inner_text()
+        dialog.get_by_role("button", name="Close").press("Enter")
+        session.wait_for(lambda: dialog.count() == 0, "the dialog closed")
+        _press(session, "Close patch")
+        _wait_listed(session)
+
+        page.reload(wait_until="networkidle")
+        session.wait_status(f"{SCENE_LABELS} at 0 µs")
+        _press(session, "Show")
+        _wait_listed(session)
+        _press(session, "Open review-1")
+        _open_labels_dialog(session)
+        session.wait_for(lambda: title.all_inner_texts() == ["Checking…"], "the check still there")
+        assert dialog.locator("input[name='out']").input_value() == "/labels"
+        release.set()
+        refused = ["This export was refused"]
+        session.wait_for(lambda: title.all_inner_texts() == refused, "the check's end", 60)
+        assert "the raw folder went away" in dialog.inner_text()
+        assert session.errors == [], session.errors
+    finally:
+        release.set()
+        page.close()
+
+
 def test_a_server_without_a_live_session_is_never_asked_for_one(session: _Session) -> None:
     session.choose_scene(SCENE_BARE)
     assert not [url for url in session.requests if "/api/live" in url]
@@ -7070,6 +7295,7 @@ def test_the_review_queue_leads_from_an_entry_to_its_box_and_keeps_what_was_done
 
         session.requests.clear()
         page.reload(wait_until="networkidle")
+        _press(session, "Show")
         entries = _show_queue(session, both)
         lines = entries.locator("option").all_inner_texts()
         assert lines[0].endswith("car 7 · reviewed") and lines[-1].endswith("car 8 · resolved")
@@ -7967,6 +8193,7 @@ def test_edit_boxes_and_the_fault_studio_each_need_their_setting_and_work_side_b
         session.wait_for(lambda: drawn(sent), "the sent sweeps")
         asked = previews()
 
+        _press(session, "Show")
         _edit_card(session).get_by_label("New patch id").fill("beside-faults")
         _press(session, "Start a patch")
         _choose_box(session, "car a ")

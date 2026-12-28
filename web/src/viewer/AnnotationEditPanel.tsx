@@ -34,6 +34,7 @@ import AnnotationQueuePanel from "./AnnotationQueuePanel";
 import AnnotationSuggestPanel from "./AnnotationSuggestPanel";
 import type { FrameSource } from "./cache";
 import { toPick, type PickRecord } from "./inspect";
+import LabelExportPanel from "./LabelExportPanel";
 import type { RunInfo } from "./predictionTypes";
 import type { FrameDocument, SceneSummary } from "./types";
 import "./annotationEdit.css";
@@ -132,15 +133,17 @@ function BoxInputs<F extends BoxFields>({
 }
 
 /**
- * Edit boxes (Settings → Viewer → Edit boxes (preview)): open or start an annotation patch
+ * Edit boxes (Settings → Viewer → Edit boxes): once shown, open or start an annotation patch
  * of the scene, change the selected box's centre, size, yaw or class, add or delete a box, go
  * through where the agents disagree, copy a box to the other agents, fill a track between
- * keyframes, accept boxes a run predicted, undo and redo, and read the patch's history. Every
+ * keyframes, accept boxes a run predicted, export the labels, undo and redo, and read the
+ * patch's history. The card starts closed and asks the server for nothing until it is shown. Every
  * change is one step that the app's server appends to the patch file for the log the viewer last
  * read; the scene and the dataset are never changed.
  */
 export default function AnnotationEditPanel(props: Props) {
   const { sceneId, frame, agents, times, names, runs, runNote, shownRun, pick, token, onPick, onSource, onPause, onJump, playheadUs } = props;
+  const [shown, setShown] = useState(false);
   // The answer to list request `n`; a newer request shows "Reading" until its answer arrives.
   const [answered, setAnswered] = useState<{ n: number; load: ListLoad } | null>(null);
   const [asked, setAsked] = useState(0);
@@ -182,6 +185,7 @@ export default function AnnotationEditPanel(props: Props) {
   const list: ListLoad = answered && answered.n === asked ? answered.load : { state: "loading" };
 
   useEffect(() => {
+    if (!shown) return;
     let active = true;
     void listPatches(sceneId, token).then((answer) => {
       if (!active) return;
@@ -191,7 +195,7 @@ export default function AnnotationEditPanel(props: Props) {
     return () => {
       active = false;
     };
-  }, [sceneId, token, asked]);
+  }, [shown, sceneId, token, asked]);
 
   // The 3D view shows the open patch's boxes; a new log length is a new revision of them.
   const openId = open?.patch_id ?? null;
@@ -415,8 +419,8 @@ export default function AnnotationEditPanel(props: Props) {
     setLacking(made && box && agentId !== null ? { pick: made, key: editKeyText(box), agentId } : null);
   };
 
-  let body: ReactNode;
-  if (!open) {
+  let body: ReactNode = null;
+  if (shown && !open) {
     body = (
       <>
         {list.state === "loading" ? <p className="muted">Reading the scene's patches…</p> : null}
@@ -461,7 +465,7 @@ export default function AnnotationEditPanel(props: Props) {
         ) : null}
       </>
     );
-  } else {
+  } else if (open) {
     const undoText = stepText(open, "undo");
     const redoText = stepText(open, "redo");
     const fieldsReady = selected && fields && frame && !identicalRow(frame, selected);
@@ -623,6 +627,7 @@ export default function AnnotationEditPanel(props: Props) {
           onDone={onDone}
           onError={onError}
         />
+        <LabelExportPanel sceneId={sceneId} open={open} names={names} token={token} />
         <h4 className="edit-history-head">History</h4>
         {lines.length === 0 ? <p className="muted">The patch has no entries yet.</p> : null}
         {/* A stop of its own for Tab: a long history scrolls and holds no control. */}
@@ -659,7 +664,19 @@ export default function AnnotationEditPanel(props: Props) {
           >
             Close patch
           </button>
-        ) : null}
+        ) : (
+          <button
+            type="button"
+            className="link side-card-action"
+            aria-expanded={shown}
+            onClick={() => {
+              setMessage(null);
+              setShown((current) => !current);
+            }}
+          >
+            {shown ? "Hide" : "Show"}
+          </button>
+        )}
       </h3>
       <div role="status">
         {message ? (

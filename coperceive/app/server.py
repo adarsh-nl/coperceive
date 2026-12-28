@@ -48,6 +48,7 @@ from coperceive.app.jobs import (
     open_db,
     run_job,
 )
+from coperceive.app.label_export import add_label_export_routes
 from coperceive.app.lease import ViewerLease
 from coperceive.app.lease import renews as lease_renews
 from coperceive.app.live_routes import add_live_routes
@@ -852,6 +853,7 @@ def create_app(
     bundle_info: str | Path | None = None,
     lease: ViewerLease | None = None,
     live: LiveSession | None = None,
+    network: bool = False,
 ) -> FastAPI:
     """The app over ``root``.
 
@@ -872,6 +874,8 @@ def create_app(
     once the viewer is idle.
     ``live`` is the session of ``coperceive ros2 live``, which the ``/api/live`` routes
     read; without it they answer 404.
+    ``network`` says that the server listens on an address other computers can reach: it then
+    takes no folder outside ``root`` from a page (``coperceive/app/label_export.py``).
     """
     root_path_obj = Path(root).resolve()
     root_path_obj.mkdir(parents=True, exist_ok=True)
@@ -1313,6 +1317,13 @@ def create_app(
             return frames.frame(scene, document, patch, time_us)
 
         return _patch_call(read)
+
+    add_label_export_routes(
+        app,
+        scene_of=lambda scene_id: _patch_scene(app, scene_id),
+        call=_patch_call,
+        network=network,
+    )
 
     @app.get(
         "/api/scenes/{scene_id}/predictions/{run_id}/box-comparison",
@@ -1985,7 +1996,8 @@ def _patches_unavailable(app: FastAPI) -> str | None:
             "Annotation patches are kept beside scenes on this computer, and these scenes are "
             "read from a cluster through a local cache, where a patch would be lost with the "
             "cache. On the cluster, `coperceive patches new --patches DIR` keeps one in a "
-            "folder of your own."
+            "folder of your own, and `coperceive patches export` writes the corrected labels "
+            "where the raw dataset is."
         )
     if app.state.bundle_info is not None:
         return (

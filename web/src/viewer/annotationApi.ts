@@ -68,7 +68,7 @@ function isQueue(value: unknown): value is PatchQueue {
   return counted && typeof body.progress === "object" && body.progress !== null && Array.isArray(body.entries) && Array.isArray(body.gone);
 }
 
-async function ask<T>(path: string, init: RequestInit, valid: (value: unknown) => value is T): Promise<Answer<T>> {
+export async function ask<T>(path: string, init: RequestInit, valid: (value: unknown) => value is T): Promise<Answer<T>> {
   let response: Response;
   try {
     response = await fetch(`${apiBase()}${path}`, init);

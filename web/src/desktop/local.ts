@@ -102,7 +102,7 @@ export interface AppPersistentState {
   viewer_point_size?: number;
   /** Settings → Viewer → Camera view; absent = the last used view. */
   default_viewpoint?: string | null;
-  /** Settings → Viewer → Edit boxes (preview), main window only (default off). */
+  /** Settings → Viewer → Edit boxes, main window only (default on). */
   annotation_editing?: boolean;
   /** Settings → Viewer → Fault studio (preview), main window only (default off). */
   fault_studio?: boolean;
@@ -122,7 +122,7 @@ export interface ViewerPreferences {
   /** Settings → Viewer display defaults; Settings in the viewer window may write them. */
   viewer_point_size?: number;
   default_viewpoint?: string | null;
-  /** Edit boxes (preview); the viewer window only reads it. */
+  /** Edit boxes; the viewer window only reads it. */
   annotation_editing?: boolean;
   /** Fault studio (preview); the viewer window only reads it. */
   fault_studio?: boolean;
