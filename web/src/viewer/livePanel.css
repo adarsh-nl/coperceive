@@ -1,0 +1,12 @@
+/* "Live session" (LivePanel.tsx), at the top of the right panel. Same tokens as its neighbours. */
+.live-panel p, .live-panel label, .live-panel li, .live-panel button, .live-panel summary { font-size: 12px; }
+.live-panel p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.live-notes { margin: 0 0 8px; padding-left: 8px; border-left: 2px solid var(--text); list-style: none; }
+.live-notes li { margin: 2px 0; overflow-wrap: anywhere; }
+.live-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
+.live-actions:empty { display: none; }
+.live-recording { padding-top: 8px; border-top: 1px solid var(--line); }
+.live-recording label { display: grid; gap: 4px; margin-bottom: 8px; }
+.live-recording input { width: 100%; min-width: 0; }
+.live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
+.live-summary { max-height: 200px; overflow: auto; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }

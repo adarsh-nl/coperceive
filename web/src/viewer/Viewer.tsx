@@ -46,6 +46,9 @@ import { pickScene } from "./scenePick";
 import { MEASURE_IDLE, useMeasure, type MeasureHandlers } from "./useMeasure";
 import PayloadPanel from "./PayloadPanel";
 import FailuresPanel from "./FailuresPanel";
+import LivePanel from "./LivePanel";
+import { growTimes, isLiveScene, LIVE_SCENE_ID, LIVE_SCENE_LABEL, summaryPath } from "./live";
+import { useLiveSession } from "./useLiveSession";
 import PoseInspector from "./PoseInspector";
 import { Inspector, Radar, SceneCard } from "./SidePanel";
 import {
@@ -1404,11 +1407,14 @@ export default function Viewer({
   slot,
   actions,
   poster = false,
+  live: liveServer = false,
   scrubTo = null,
   onClock,
   onTheme,
 }: {
   token: string;
+  /** The server has a live ROS 2 session (`coperceive ros2 live`): it is the first scene of the list. */
+  live?: boolean;
   slot: HTMLElement | null;
   actions: HTMLElement | null;
   poster?: boolean;
@@ -1506,6 +1512,7 @@ export default function Viewer({
   // At the end of a scene: a heads-up offering the next one, or (Settings) go on.
   const sceneFinishedRef = useRef<() => void>(() => undefined);
   sceneFinishedRef.current = () => {
+    if (isLiveScene(sceneIdRef.current)) return; // its timeline grows on
     const { order, ready, autoNext: continueOn } = navRef.current;
     const { scene, skipped } = neighbourScene(order, ready, sceneIdRef.current, 1);
     const skippedNote = skipped.length > 0 ? `Skipped ${skipped.join(", ")} (not prepared). ` : "";
@@ -3302,6 +3309,7 @@ export default function Viewer({
         }
         return [];
       });
+      if (liveServer) ids.unshift(LIVE_SCENE_ID);
       let initialScene = "";
       const saved =
         typeof window !== "undefined"
@@ -3338,7 +3346,12 @@ export default function Viewer({
       }
     });
     return () => controller.abort();
-  }, [effectiveToken, sceneListRev, poster]);
+  }, [effectiveToken, sceneListRev, poster, liveServer]);
+  // Opened without a scene in its address, the page of a live session shows the session.
+  const openedOnScene = useRef(hashScene() !== "");
+  useEffect(() => {
+    if (liveServer && !openedOnScene.current) setSceneId(LIVE_SCENE_ID);
+  }, [liveServer]);
 
   useEffect(() => {
     if (!sceneId) {
@@ -3352,7 +3365,7 @@ export default function Viewer({
     const controller = new AbortController();
     readingSceneRef.current = sceneId;
     void (async () => {
-      const response = await fetch(`${apiBase()}/api/scenes/${encodeURIComponent(sceneId)}`, {
+      const response = await fetch(`${apiBase()}${summaryPath(sceneId)}`, {
         headers: authHeaders(effectiveToken),
         signal: controller.signal,
       });
@@ -3441,12 +3454,17 @@ export default function Viewer({
           autoPlayRef.current = false;
         }
       }
+      if (isLiveScene(body.scene_id)) {
+        // Read again while its steps are already coming in: they stay, and so does following.
+        if (summaryRef.current?.scene_id === body.scene_id) body.times_us = summaryRef.current.times_us;
+        initialFrame = Math.max(0, body.times_us.length - 1);
+      }
       if (loopChoiceRef.current !== null) {
         loopRef.current = loopChoiceRef.current;
         setLoop(loopChoiceRef.current);
       } else {
         const durationUs = body.times_us.length >= 2 ? body.times_us[body.times_us.length - 1] - body.times_us[0] : 0;
-        const next = durationUs < 60_000_000;
+        const next = durationUs < 60_000_000 && !isLiveScene(body.scene_id);
         loopRef.current = next;
         setLoop(next);
       }
@@ -3972,6 +3990,44 @@ export default function Viewer({
     };
   }, [cameraFrame, appearance.frustumImages, appearance.frustumImageCameras, appearance.frustumOpacity, appearance.frustums, hidden, effectiveToken, viewpoint, cameraId, summary, frameIndex, poster, sceneId]);
 
+  // A live session: its steps join the timeline as they are read. A replay of earlier steps
+  // is not disturbed: what comes meanwhile joins when it pauses.
+  const liveShown = isLiveScene(sceneId);
+  const waitingSteps = useRef<number[]>([]);
+  const addLiveSteps = (times: number[], max: number) => {
+    const shown = summaryRef.current;
+    if (!shown || !isLiveScene(shown.scene_id)) return;
+    waitingSteps.current.push(...times);
+    if (playingRef.current) return;
+    const next = growTimes(shown.times_us, waitingSteps.current, frameRef.current, max);
+    waitingSteps.current = [];
+    summaryRef.current = { ...shown, times_us: next.times };
+    frameRef.current = next.index;
+    setSummary(summaryRef.current);
+    setFrameIndex(next.index);
+  };
+  const live = useLiveSession({
+    active: liveShown && summary?.scene_id === sceneId,
+    token: effectiveToken,
+    cacheRef,
+    onSteps: addLiveSteps,
+    onRestart: () => {
+      const shown = summaryRef.current;
+      waitingSteps.current = [];
+      if (!shown || !isLiveScene(shown.scene_id)) return;
+      cacheRef.current.clear(); // also the sweeps of steps that had not joined yet
+      if (shown.times_us.length === 0) return;
+      setPlaying(false);
+      frameRef.current = 0;
+      setFrameIndex(0);
+      setSummary({ ...shown, times_us: [] });
+    },
+  });
+  const liveSteps = live.steps;
+  useEffect(() => {
+    if (!playing && liveSteps && waitingSteps.current.length > 0) addLiveSteps([], liveSteps.max_steps);
+  });
+
   const sceneKey = summary?.scene_id ?? "";
   // Keyed by scene like the run list, so a switch never shows the previous town's map note.
   const mapInfo = mapInfoFor && mapInfoFor.sceneId === sceneKey ? mapInfoFor.info : null;
@@ -4056,6 +4112,8 @@ export default function Viewer({
   const placeShown: ViewLocation | null =
     poster || !summary || summary.scene_id !== sceneId
       ? null
+      : liveShown
+        ? {} // a step of a live session cannot be opened again from an address
       : {
           scene: summary.scene_id,
           timeUs: summary.times_us[frameIndex],
@@ -4096,7 +4154,7 @@ export default function Viewer({
   const gtDetail = pickedGt && livePred ? gtEvalDetail(livePred, gtKey(pickedGt.agentId, pickedGt.trackId, pickedGt.center)) : null;
 
   useEffect(() => {
-    if (!summary) {
+    if (!summary || isLiveScene(summary.scene_id)) {
       return;
     }
     const sceneId = summary.scene_id;
@@ -4305,7 +4363,7 @@ export default function Viewer({
   const frameScene = cameraFrame?.scene_id ?? "";
   const frameTime = cameraFrame?.time_us ?? null;
   useEffect(() => {
-    if (!disagreeOn || poster || !frameScene || frameTime === null) return;
+    if (!disagreeOn || poster || !frameScene || isLiveScene(frameScene) || frameTime === null) return;
     const controller = new AbortController();
     const answer = (view: DisagreementView | null, note: string) => setDisagree({ sceneId: frameScene, timeUs: frameTime, view, note });
     void (async () => {
@@ -4409,7 +4467,8 @@ export default function Viewer({
   const [featureBytes, setFeatureBytes] = useState<{ key: string; bytes: Uint8Array | null; note: string } | null>(null);
   const featureCache = useRef(createPlanesCache());
   const featureScene = summary?.scene_id ?? "";
-  const featureRun = featureSetting && featureOn && !poster && featureScene && run ? run.run_id : "";
+  // A live session has no runs and no folder, so there is nothing to ask for it.
+  const featureRun = featureSetting && featureOn && !poster && featureScene && !isLiveScene(featureScene) && run ? run.run_id : "";
   const featureKey = featureRun ? `${featureScene}|${featureRun}` : "";
   useEffect(() => {
     if (!featureKey) return;
@@ -4569,6 +4628,11 @@ export default function Viewer({
       return;
     }
     const stage = stageRef.current;
+    if (isLiveScene(summary.scene_id)) {
+      if (stage) replaceMap(stage, new ArrayBuffer(0)); // the map of the scene shown before
+      setMapNote("");
+      return;
+    }
     const controller = new AbortController();
     void (async () => {
       const base = `${apiBase()}/api/scenes/${encodeURIComponent(summary.scene_id)}`;
@@ -5500,7 +5564,7 @@ export default function Viewer({
             ? [{ value: "", label: "No scenes" }]
             : sceneOrder.map((id) => {
                 if (readyScenes.has(id)) {
-                  return { value: id, label: id };
+                  return { value: id, label: isLiveScene(id) ? LIVE_SCENE_LABEL : id };
                 }
                 // A scene of this dataset that the viewer cannot show yet.
                 const state = activeDatasetStatuses[id];
@@ -5574,7 +5638,13 @@ export default function Viewer({
       >
         Measure
       </button>
-      <button type="button" className="ghost" onClick={() => setExportOpen(true)} disabled={!summary}>
+      <button
+        type="button"
+        className="ghost"
+        onClick={() => setExportOpen(true)}
+        disabled={!summary || liveShown}
+        title={liveShown ? "Record the live session, then export from the scene it becomes" : undefined}
+      >
         Export
       </button>
       <button
@@ -5867,6 +5937,7 @@ export default function Viewer({
               </button>
             </div>
           </details>
+          {liveShown ? null : (
           <PredictionsBlock
             runs={summary ? runs : []}
             note={runs && runs.length === 0 ? runNote : livePredNote || liveSeries?.note || ""}
@@ -5902,7 +5973,8 @@ export default function Viewer({
             onScore={(value) => setAppearance((current) => ({ ...current, predictionScore: value }))}
             token={effectiveToken}
           />
-          {poster ? null : (
+          )}
+          {poster || liveShown ? null : (
             <ComparisonPanel
               on={comparisonOn}
               onToggle={() => {
@@ -5926,7 +5998,7 @@ export default function Viewer({
               name={(agentId) => agentNames.get(agentId) ?? agentId}
             />
           )}
-          {poster ? null : (
+          {poster || liveShown ? null : (
             <DisagreementPanel
               on={disagreeOn}
               onToggle={() => setDisagreeOn((current) => !current)}
@@ -5938,7 +6010,7 @@ export default function Viewer({
               onJump={(time) => summary && goToViewLocation({ scene: summary.scene_id, timeUs: time })}
             />
           )}
-          {poster || !featureSetting ? null : (
+          {poster || liveShown || !featureSetting ? null : (
             <FeatureMapsPanel
               on={featureOn}
               onToggle={() => setFeatureOn((current) => !current)}
@@ -5950,7 +6022,7 @@ export default function Viewer({
               name={(agentId) => agentNames.get(agentId) ?? agentId}
             />
           )}
-          {poster ? null : (
+          {poster || liveShown ? null : (
             <ContributionPanel
               on={contribOn}
               onToggle={() => setContribOn((current) => !current)}
@@ -5969,7 +6041,7 @@ export default function Viewer({
               token={effectiveToken}
             />
           )}
-          {poster || !faultStudioOn ? null : (
+          {poster || liveShown || !faultStudioOn ? null : (
             <FaultStudioPanel
               sceneId={frameScene}
               timeUs={frameTime}
@@ -6389,6 +6461,21 @@ export default function Viewer({
           onKeyDown={onRightKeyDown}
         />
         <aside className="panel panel-right" aria-label="Agent telemetry" style={{ width: `${layout.right_px}px` }}>
+              {liveShown ? (
+                <LivePanel
+                  live={live}
+                  frame={cameraFrame?.scene_id === sceneId ? cameraFrame : null}
+                  name={(agentId) => agentNames.get(agentId) ?? agentId}
+                  following={frameIndex >= last && !playing}
+                  onNewest={() => {
+                    releaseStall();
+                    setPlaying(false);
+                    setFrameIndex(last);
+                  }}
+                  onSaved={() => setSceneListRev((rev) => rev + 1)}
+                  onOpen={(id) => goToViewLocation({ scene: id })}
+                />
+              ) : null}
               <SceneCard summary={summary} frame={cameraFrame} evalSummary={evalSummary} />
               <Inspector
                 pick={pick}
@@ -6403,13 +6490,16 @@ export default function Viewer({
                   setEvalPick(null);
                 }}
               />
-              {boxEditing && summary && summary.scene_id === sceneId ? (
+              {boxEditing && !liveShown && summary && summary.scene_id === sceneId ? (
                 <AnnotationEditPanel
                   key={summary.scene_id}
                   sceneId={summary.scene_id}
                   frame={cameraFrame && cameraFrame.scene_id === summary.scene_id ? cameraFrame : null}
                   agents={summary.agents}
                   names={agentNames}
+                  runs={runs}
+                  runNote={runNote}
+                  shownRun={runId}
                   pick={pick}
                   token={effectiveToken}
                   onPick={setPick}
@@ -6451,6 +6541,8 @@ export default function Viewer({
                   setFrameIndex(index);
                 }}
               />
+              {liveShown ? null : (
+              <>
               <PayloadPanel
                 summary={summary && summary.scene_id === sceneId ? summary : null}
                 index={Math.min(frameIndex, last)}
@@ -6463,6 +6555,8 @@ export default function Viewer({
                 }}
               />
               <FailuresPanel run={runs === null ? undefined : (run?.run_id ?? null)} runs={runs ?? []} token={effectiveToken} />
+              </>
+              )}
               <details className="side-fold">
                 <summary>Telemetry</summary>
               {(!summary || (summary.agents ?? []).filter((agent) => !hidden[agent.agent_id]).length === 0) ? (

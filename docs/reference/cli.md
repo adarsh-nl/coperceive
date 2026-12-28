@@ -1421,18 +1421,22 @@ options:
 ## `coperceive patches`
 
 ```text
-usage: coperceive patches [-h] {new,apply,check} ...
+usage: coperceive patches [-h] {new,apply,export,check} ...
 
 An annotation patch is a JSON file of edits to the boxes of one scene. It is kept beside the
 scenes, in SCENES/annotation-patches/SCENE/. Checking a patch applies it in memory; applying it
-writes a corrected copy into a new folder. The scene and the raw dataset are never changed.
+writes a corrected copy of the scene into a new folder, and exporting it writes the corrected
+label files in the dataset's own format into a new folder. The scene and the raw dataset are never
+changed.
 
 positional arguments:
-  {new,apply,check}
-    new              Start an empty patch for a scene: one new file, never overwritten.
-    apply            Write a copy of a patch's scene with the patch applied, as a new prepared
-                     scene.
-    check            Check a patch file and, with --scenes, that it applies to its scene.
+  {new,apply,export,check}
+    new                 Start an empty patch for a scene: one new file, never overwritten.
+    apply               Write a copy of a patch's scene with the patch applied, as a new prepared
+                        scene.
+    export              Write the corrected label files of a patch's scene in the dataset's own
+                        format.
+    check               Check a patch file and, with --scenes, that it applies to its scene.
 
 options:
   -h, --help  show this help message and exit
@@ -1484,6 +1488,39 @@ options:
                    directory of its own, to open that directory as a scenes directory.
 ```
 
+## `coperceive patches export`
+
+```text
+usage: coperceive patches export [-h] --scenes SCENES --raw DIR --out DIR [--param NAME=VALUE]
+       [--leave-out] [--json] patch
+
+Apply a patch to its scene and write the scene's label files again, in the raw dataset's own
+format and by their original names, into the new folder --out with a coperceive-label-export.json
+that counts what changed. Boxes without an edit keep their recorded values and fields. Only label
+files are written: copy them over a copy of the dataset to use them. The raw dataset, the scene
+and the patch are only read. Datasets: opv2v, v2xset, v2v4real, v2x-real, dair-v2x-c, griffin,
+generic.
+
+positional arguments:
+  patch               Path to a patch file.
+
+options:
+  -h, --help  show this help message and exit
+  --scenes SCENES  Directory of scene directories. The scene is the directory named by its
+                      scene id. The scene is only read.
+  --raw DIR  The raw dataset the scene was prepared from (what `coperceive adapters
+                      ingest` got as --raw-root). It is only read. Boxes that differ from the
+                      scene's are refused.
+  --out DIR  The folder to create. It must not exist yet, and must lie outside every
+                      scene's directory, the patches folder and the raw dataset.
+  --param NAME=VALUE  An adapter parameter that the scene does not record, for example split=val
+                      for dair-v2x-c. Repeatable.
+  --leave-out  Export also when the format cannot hold a part of the patch: that part is
+                      left out, and listed in the output and in the manifest. Without this the
+                      export is refused.
+  --json  Print the manifest as JSON, with the folder as out, instead of text.
+```
+
 ## `coperceive patches check`
 
 ```text
@@ -1497,7 +1534,8 @@ options:
   --scenes SCENES  Directory of scene directories. The scene is the directory named by its scene
                    id. The patch is applied in memory and nothing is written.
   --history  Also print every log entry: each edit as applied or undone, with the first edit
-                   of its step when several edits are undone together, and each undo and redo.
+                   of its step when several edits are undone together and the run, row and score
+                   of a box that was accepted from a run's predictions, and each undo and redo.
 ```
 
 ## `coperceive remote`
@@ -1784,7 +1822,8 @@ positional arguments:
                         module, path or job number of your site, and no scene names (their count
                         and hash stay).
     check               Check one leaderboard capsule, or a leaderboard folder: every file in its
-                        capsules folder, and that its board.json is the one build writes.
+                        capsules folder, the ids maintainers.json lists as the maintainers' own
+                        runs, and that its board.json is the one build writes.
     build               Check every capsule of a leaderboard folder and write FOLDER/board.json,
                         which the site build renders.
 
@@ -2084,7 +2123,8 @@ positional arguments:
                   of a rosbag2 SQLite recording.
     live          Subscribe to the topics of a running ROS 2 system with your own ROS 2 Python
                   client (rclpy) and serve what they carry, converted as ros2 convert converts it,
-                  on 127.0.0.1 only. Stops with Ctrl-C.
+                  on 127.0.0.1 only: the page at that address shows them as they arrive and can
+                  record them into a new scene. Stops with Ctrl-C.
 
 options:
   -h, --help  show this help message and exit
@@ -2127,7 +2167,7 @@ options:
   --config CONFIG  Topic configuration (YAML), the same file as for ros2 convert. See
                      docs/guides/ros2-recordings.md.
   --root ROOT  The folder of scenes the server also serves, as coperceive serve --root. It
-                     may hold no scene yet.
+                     may hold no scene yet. Record, in the page, writes its new scenes there.
   --port PORT  The port on 127.0.0.1 to serve on (default 8731; 0: a free port the system
                      picks, reported with --port-file).
   --port-file PATH  Write the port the server listens on to this file, as the one line port=<n>,

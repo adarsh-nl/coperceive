@@ -80,7 +80,8 @@ def add_parser(sub: Any) -> None:
         "live",
         help="Subscribe to the topics of a running ROS 2 system with your own ROS 2 Python "
         "client (rclpy) and serve what they carry, converted as ros2 convert converts it, "
-        "on 127.0.0.1 only. Stops with Ctrl-C.",
+        "on 127.0.0.1 only: the page at that address shows them as they arrive and can record "
+        "them into a new scene. Stops with Ctrl-C.",
     )
     live.add_argument(
         "--config",
@@ -92,7 +93,7 @@ def add_parser(sub: Any) -> None:
         "--root",
         required=True,
         help="The folder of scenes the server also serves, as coperceive serve --root. It "
-        "may hold no scene yet.",
+        "may hold no scene yet. Record, in the page, writes its new scenes there.",
     )
     live.add_argument(
         "--port",
@@ -174,8 +175,9 @@ def live_command(args: argparse.Namespace) -> None:
         print(str(exc), file=sys.stderr)
         raise SystemExit(1) from None
     print(
-        f"ROS 2 live: waiting for the topics {', '.join(session.topics)}. Their state is at "
-        "/api/live/status on the address below (127.0.0.1 only). Stop with Ctrl-C.",
+        f"ROS 2 live: waiting for the topics {', '.join(session.topics)}. Open the address "
+        "below in a browser on this computer, then its viewer, to see them (127.0.0.1 only). "
+        "Stop with Ctrl-C.",
         file=sys.stderr,
     )
     provider.start_thread()
@@ -191,3 +193,9 @@ def live_command(args: argparse.Namespace) -> None:
         )
     finally:
         provider.stop()
+        if session.unsaved is not None:
+            print(
+                f"The recording {session.unsaved} was not saved: the session ended first, and "
+                "what it held is gone. Save a recording in the page before you stop the session.",
+                file=sys.stderr,
+            )

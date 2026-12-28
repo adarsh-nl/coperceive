@@ -177,10 +177,10 @@ export default function ContributionPanel(props: Props) {
                   ))}
                 </ul>
                 <div className="disagree-nav">
-                  <button type="button" disabled={previous === null} onClick={() => previous !== null && props.onJump(previous)}>
+                  <button type="button" className="ghost" disabled={previous === null} onClick={() => previous !== null && props.onJump(previous)}>
                     Previous change
                   </button>
-                  <button type="button" disabled={next === null} onClick={() => next !== null && props.onJump(next)}>
+                  <button type="button" className="ghost" disabled={next === null} onClick={() => next !== null && props.onJump(next)}>
                     Next change
                   </button>
                 </div>
