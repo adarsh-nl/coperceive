@@ -1,7 +1,7 @@
 # v0.2 B4: assisted cross-agent annotation
 
 Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; section 11 added on 2026-12-24 at `b874536`, section 12 on 2026-12-25 at `b1abe78`, section 13 on 2026-12-26 at `8322ead`, section 14 on 2026-12-26 at `5784e6e`,
-sections 15 and 16 on 2026-12-27 at `f731df1`. B4 lands in about eight parts. This note is kept up to date by each part;
+sections 15 and 16 on 2026-12-27 at `f731df1`, section 17 on 2026-12-28 at `399defe`. B4 lands in about eight parts. This note is kept up to date by each part;
 part 1 (the data model and the geometry, no UI and no HTTP route) is described in full, the later parts as a plan.
 
 ## 1. What existed on the base
@@ -65,7 +65,8 @@ unknown key is refused.
   differs from the scene's is refused with a message that gives both.
 - `log`: an ordered list of entries. An edit has `id`, `entry: "edit"`, `op`, `agent_id`, `time_us`, the box key, the values of its
   operation, an optional `note` (up to 500 characters, written by the author) and an optional `group` (section 14). An `add` may carry
-  `prediction` (section 16). `undo` and `redo` entries have an `id` and an optional note.
+  `prediction` (section 16). A `review` (section 17) marks an entry of the review queue. `undo` and `redo` entries have an `id` and an
+  optional note.
 - **No paths, hosts or account names.** There is no field for an author, a machine or a file, and every string is refused when it holds
   an absolute path (a `/`, `~/`, `~name/` or drive letter that no letter or digit precedes, so also inside quotes, backticks and brackets,
   or a `\\` share), a URL, an `account@host`, a host name under one of ten common top-level domains, or an IPv4 address. The rule is the
@@ -91,7 +92,7 @@ computed again from the new boxes, because a class change, an add or a delete ca
 
 The log is **append-only**, and undo and redo are entries. Replaying it from the start:
 
-(For "edit" read "step" where edits carry a `group`, section 14.)
+(For "edit" read "step" where edits carry a `group`, section 14. A `review`, section 17, is a step like an edit.)
 
 1. an edit goes into effect and empties the list of undone edits;
 2. `undo` takes the most recent edit in effect out of effect and puts it on that list;
@@ -163,7 +164,8 @@ nothing in between; there the caller gives the times, for example another agent'
 | 3 (section 13) | the viewer's edit mode behind a setting that is off: numeric fields, add, delete, undo and redo buttons, the history list | 2b's routes and `row_digest`; the operations and `frame` |
 | 4 (section 14) | propagation in the UI: "copy to the other agents", "fill between keyframes"; the `group` key that makes several edits one undo step; the `clear_keyframe` operation | `propagate_to_agent`, `interpolate_track`, `PatchedScene.keyframes`, 2b's writer; the results are ordinary `add` edits |
 | 5 (section 16) | the boxes a run predicted as suggestions for one agent at one sample; the `prediction` key that says which row of which run an added box came from | `add`, `propagate_to_agent`, 2b's writer, part 4's plan and `append_step`; the results are ordinary `add` edits |
-| 6 | the review queue: it reads the agent-disagreement report, orders scenes by its scene score and samples by its per-sample scores, and turns a disagreement record into a box key by the record's agent, time and track id, or by `row_digest` for a box without one | `row_digest`, `BoxKey`; a "reviewed" mark as a new entry kind |
+| 6 (section 17) | the review queue of the open scene in the card, the `review` entry kind, `coperceive patches queue` for a scene or a library in scene order | `row_digest`, `BoxKey`; the agent-disagreement analysis; part 4's copy |
+| 6b | the library's scene order in the viewer: a list of the scenes with their scores and progress, computed one scene at a time, and a way to open one with its patch. Split from 6 to keep one pull request within the size limit; until then the order is the command's | 6's `library_queue`; part 3's card, which today forgets the open patch when the scene changes |
 | 7a (section 15) | exporters per dataset format with a "what the format can hold" table: `coperceive patches export`, `coperceive.patches.export`, `label_formats` | `apply_patch_with_keys`, `row_digest`; 2a's rule for where a copy may be written |
 | 7b | an **Export labels…** button in the viewer's Edit boxes card, over 7a's `export_labels` through a route; turns the setting on | 7a; 2b's routes; part 3's card |
 
@@ -625,3 +627,60 @@ field was changed is dropped, because it belongs to another question.
 **Not in part 5.** Drawing the suggestions in the 3D view. It draws the boxes of an evaluated run chosen in the Predictions card, so the form
 starts with that run, and the card says whether a run's boxes can be seen there or only once added. Also not: replacing a box by a
 prediction; accepting over several samples; a scene fingerprint in `run.json`.
+
+## 17. Part 6: the review queue
+
+**The queue is the agent-disagreement analysis, ordered.** `coperceive/patches/queue.py` calls `scene_disagreement` and adds no score of its
+own: scenes by their score, samples by theirs, both highest first, the records of a sample in the analysis' order. Equal scores go by folder
+name and by time. Records with score 0 stay in the queue, at its end: on a dataset without an observer field every `presence` record scores
+0, and an object one agent lacks could not be reached otherwise. The route and the command print one document, `queue_document`'s.
+
+**Which state.** The scene with the open patch applied, because a person has to see that an edit solved an entry. The labels as stored are
+analysed too: a record that is in them and not in the patched scene is listed apart, with the score it had. It is `resolved` only when the
+edits left no new entry in its place. Otherwise it is `replaced`, names those entries and is not counted as resolved: moving one box of a
+class pair away breaks the pair, and the two agents now disagree about each box alone. An entry took its place when the stored scene did
+not have it, it is between the same two agents at the same time (for a `timing` entry also at the other label time), and it is about one
+of its boxes; a `timing` entry names no box and is about everything at that time. An entry about the same boxes that was there before is
+a disagreement of its own and does not count. With an empty patch the queue is exactly the analysis of the scene. Ordering by the stored labels, the alternative, would keep places still while working
+but would show solved samples first and have no place for a disagreement that an edit made.
+
+**A written report is not reused.** A report of `coperceive disagreement` names a scene by folder and records no fingerprint of its boxes or
+poses, so nothing shows that it belongs to the scene as it is now, and no report describes the scene with a patch. The queue is always
+computed. The app keeps one analysis, for the scene, the edits in effect and the thresholds; marking entries reads it again and compares
+nothing. The routes run in the server's thread pool, one scene per request, and nothing is asked for before **Show the queue**.
+
+**Marks: the entry kind `review`.** Section 4 allows a new entry kind under version 1 until the first release that ships patches. A Coperceive
+from before this part refuses such a file (`must be an object whose entry is edit, undo or redo`) and reads no part of it. A review is a
+step for undo and redo. It is not an edit: `Patch.edits` and the patched scene do not know it. `reviewed: false` takes a mark back at any
+later time, which undo, last in first out, cannot; the last review of an entry counts.
+
+- **Key** (`ReviewKey`): kind, time, agent A, agent B and the boxes, each by `row` or `added_by`. A track id is refused here: an edit may use
+  it, but it could name another box later. A pair whose partner changed is another entry. Rows with the same values in every field share
+  one digest, so no key tells their records apart: they are one entry with a `count`, and a mark is for all of them. Numbering them
+  instead would let a mark move from one box to another when the order of the table changes.
+- **What was seen:** the six thresholds, a digest of the boxes' values and a digest of the record. The record's digest covers what depends on
+  more than the boxes: the place in the world of every box it names (poses; the record itself prints only agent A's centre, which stays
+  when agent B's pose changes; a `presence` entry names one box, so there only the pose of the agent that has it counts), the neighbouring label times, whether the other list holds the object there, and the `count`. It
+  leaves out row numbers, the score and `match` (how the pair was found, which an edit elsewhere can change). Numbers are rounded to
+  6 decimals first, so that the last bit of a transform on another computer does not end a mark.
+- **Stale:** when one of the three differs the entry is back, with the reason `boxes`, `thresholds` or `record` (the last only when it is the only
+  one). Not only a scene prepared again gives `record`: where the observer is recorded, copying a box to the other agent at the next sample
+  changes what that agent lists there, and the person's words were about the old list. A changed fingerprint of the scene's boxes refuses the whole patch, as before (section 4). A mark whose entry is gone is counted
+  as `unused_marks`, which the card and the command say, and holds again if the entry returns unchanged.
+- **Writing:** the client sends the entry with the digests it was shown. The server writes the mark only when its own queue holds that entry
+  with those digests (409 otherwise) and adds the thresholds itself. The card marks only an entry the person opened or chose in the
+  list, not the one that moves up when a marked entry leaves it, so nobody marks what they did not see.
+
+**From an entry to the work.** Opening goes to the sample by the viewer's one way to a place and selects the box by its key in the card. For a
+`presence` record that is the box of the agent that has it, and part 4's **Copy to the other agents…** then starts with only the agent that
+lacks it ticked; the same box chosen in another way later starts an ordinary copy. Going to another sample, or picking another box,
+before the entry's sample is drawn drops the request. An entry at a time without any pose is no sample of the viewer and says so; so does one whose box was deleted.
+**Next** goes on from the entry last opened and around the end. J and K do the same in the list. N and P stay the viewer's scene keys.
+
+**Size.** One answer lists 200 entries unless asked for more, at most 1,000, those with a score first; counts always cover the whole queue. The
+filters run on the server, so entries left out are reached by kind or by listing the unreviewed only.
+
+**CLI.** `coperceive patches queue` reads. It does not mark, for the reason of section 14: no command appends an entry to a patch.
+
+**Not in part 6.** The scene order in the viewer (part 6b). A digest of all poses in the patch (section 10): the record's digest notices
+only poses that change this entry.

@@ -1818,6 +1818,10 @@ _EXPERIMENT_BRIDGE = r"""
   };
   const script = "#!/bin/bash\n#SBATCH --job-name=coperceive-run-plan-7\n" +
     "srun python -m coperceive model run opencood --scene-ids=s3,s2\n";
+  const checkedOverrides = JSON.stringify({
+    format: "coperceive-config-overrides", format_version: 1, config: "config.yaml",
+    base_sha256: null, overrides: [{ path: ["post", "score"], base: 0.25, value: 0.5 }],
+  });
   window.__experimentScript = script;
   window.__experimentCalls = [];
   const saved = {};
@@ -1842,8 +1846,12 @@ _EXPERIMENT_BRIDGE = r"""
       return {
         request: { model: "cobevt-lidar-v2xset" }, gres: null, constraint: null,
         notes: ["checkpoint.md5 is not checked when the app plans the run"],
+        overrides_check: args.input.config_overrides
+          ? { answer: checkedOverrides, base_sha256: null } : null,
       };
     },
+    overrides_check_command: () => "coperceive model overrides --json",
+    overrides_check_run: () => ({ answer: checkedOverrides, base_sha256: null }),
     build_run_plan: () => planned,
     save_run_plan: () => ({ ...planned, saved_path: "/data/results/plans/plan-7.json" }),
     preview_submission: () => ({
@@ -2090,16 +2098,123 @@ def test_registered_code_is_built_and_run_by_keyboard(
         context.close()
 
 
+# What a keyboard user is on: the accessible name of the element with the focus.
+_FOCUS_NAME = """
+() => {
+  const active = document.activeElement;
+  return active.getAttribute("aria-label") || (active.textContent || "").trim();
+}
+"""
+
+# The text colour of an element and the first background behind it that is not transparent.
+_TEXT_ON_BACKGROUND = """
+(selector) => {
+  const element = document.querySelector(selector);
+  let behind = element;
+  while (getComputedStyle(behind).backgroundColor === "rgba(0, 0, 0, 0)") {
+    behind = behind.parentElement;
+  }
+  return [getComputedStyle(element).color, getComputedStyle(behind).backgroundColor];
+}
+"""
+
+
+def _accessible_in_both_themes(page: Any, selector: str, danger: str | None = None) -> None:
+    """No serious or critical axe violation in ``selector`` in light and in dark, and the red
+    text of ``danger`` at 4.5:1 or more on what is behind it. The theme is put back."""
+    axe = Path(__file__).resolve().parents[1] / "web/node_modules/axe-core/axe.min.js"
+    before = page.evaluate("() => document.documentElement.dataset.theme || ''")
+    for theme in ("light", "dark"):
+        page.evaluate("(name) => { document.documentElement.dataset.theme = name; }", theme)
+        page.wait_for_timeout(250)
+        if danger is not None:
+            ratio = _contrast(*page.evaluate(_TEXT_ON_BACKGROUND, danger))
+            assert ratio >= 4.5, f"{theme}: the problem's contrast is {ratio:.2f}:1"
+        if axe.is_file():
+            page.evaluate(axe.read_text(encoding="utf-8"))
+            results = page.evaluate(
+                "(selector) => axe.run(selector, { runOnly: { type: 'tag',"
+                " values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })",
+                selector,
+            )
+            serious = [
+                found
+                for found in results.get("violations", [])
+                if found.get("impact") in ("serious", "critical")
+            ]
+            assert serious == [], f"{theme}: axe violations in {selector}: {serious}"
+    page.evaluate("(name) => { document.documentElement.dataset.theme = name; }", before)
+
+
+def _check_one_override_by_keyboard(page: Any, dialog: Any) -> None:
+    """The config overrides step without a mouse: a row is added, a key added and removed, a
+    wrong value named at its field, the check's dialog opened, left with Esc and confirmed. The
+    step with a problem, the dialog and the checked diff are accessible in both themes."""
+    step = '[aria-label="Step 6: Config overrides (optional)"]'
+
+    def press(*keys: str) -> str:
+        for key in keys:
+            page.keyboard.press(key)
+        return page.evaluate(_FOCUS_NAME)
+
+    page.get_by_role("button", name="Add override").focus()
+    assert press("Enter") == "Add override"
+    page.get_by_label("Override 1, key 1 of the path").wait_for(timeout=5000)
+    assert press(*["Shift+Tab"] * 5) == "Override 1, key 1 of the path"
+    page.keyboard.type("post")
+    assert press("Tab", "Enter", "Shift+Tab") == "Override 1, key 2 of the path"
+    page.keyboard.type("score")
+    assert press("Tab", "Enter", "Tab") == "Remove key from the end of override 1"
+    assert page.get_by_label("Override 1, key 3 of the path").count() == 1
+    assert press("Enter") == "Override 1, key 2 of the path", "the focus stays in the row"
+    assert page.get_by_label("Override 1, key 3 of the path").count() == 0
+    assert press(*["Tab"] * 4) == "Override 1, value"
+    page.keyboard.type("0,5")
+    value = page.get_by_label("Override 1, value")
+    assert value.get_attribute("aria-invalid") == "true"
+    keys = page.locator(f'{step} input[aria-label*="of the path"]')
+    marked = keys.evaluate_all("(all) => all.map((key) => key.getAttribute('aria-invalid'))")
+    assert marked == ["false", "false"], "only the field at fault is announced as invalid"
+    assert "Write a number with a point" in page.locator("#override-0-problem").inner_text()
+    _accessible_in_both_themes(page, step, danger="#override-0-problem")
+
+    page.keyboard.press("ControlOrMeta+a")
+    page.keyboard.type("0.5")
+    assert press("Tab", "Tab", "Tab") == "Check overrides on the cluster…"
+    page.keyboard.press("Enter")
+    dialog.wait_for(timeout=5000)
+    assert dialog.locator("pre").inner_text() == "coperceive model overrides --json"
+    assert page.evaluate(_FOCUS_NAME) == "Cancel"
+    _accessible_in_both_themes(page, '[role="alertdialog"]')
+    page.keyboard.press("Escape")
+    dialog.wait_for(state="detached", timeout=5000)
+    ran = "() => window.__experimentCalls.filter((c) => c.command === 'overrides_check_run').length"
+    assert page.evaluate(ran) == 0, "Esc runs nothing"
+    assert page.evaluate(_FOCUS_NAME) == "Check overrides on the cluster…"
+    page.keyboard.press("Enter")
+    dialog.wait_for(timeout=5000)
+    dialog.locator("pre").wait_for(timeout=5000)
+    assert press("Tab") == "Check overrides"
+    page.keyboard.press("Enter")
+    dialog.wait_for(state="detached", timeout=5000)
+    assert page.evaluate(ran) == 1
+    assert page.evaluate(_FOCUS_NAME) == "Check overrides on the cluster…"
+    diff = page.get_by_label("Checked config overrides")
+    assert "post.score: 0.25 -> 0.5" in diff.inner_text()
+    _accessible_in_both_themes(page, step)
+
+
 def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
     visual_browser: Browser, app_url: str
 ) -> None:
     """New experiment in a real browser: listed only once its Settings row is turned on, the
-    chooser chain from an indexed dataset to a model of the cluster's list, the plan's notes
-    before submit, and the shared confirmation dialog with the exact script and the focus on
-    Cancel. Esc submits nothing; the confirm button submits one job with the hash of the
-    script on screen, and Job watch follows it. Turned off on the screen, the workspace shows
-    New evaluation; turned off from another screen, the window stays there. Every desktop
-    command is answered in the page."""
+    chooser chain from an indexed dataset to a model of the cluster's list, one config
+    override typed and checked by keyboard only (both themes, axe), the plan's notes before
+    submit, and the shared confirmation dialog with the exact script and the focus on Cancel.
+    Esc submits nothing; the confirm button submits one job with the hash of the script on
+    screen, and Job watch follows it. Turned off on the screen, the workspace shows New
+    evaluation; turned off from another screen, the window stays there. Every desktop command
+    is answered in the page."""
     fixture = Path(__file__).resolve().parent / "fixtures" / "plan_parity"
     listing = json.loads((fixture / "model_list_no_raw.json").read_text(encoding="utf-8"))
     context = visual_browser.new_context(viewport={"width": 1280, "height": 800})
@@ -2136,6 +2251,8 @@ def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
         assert groups == ["Trained on v2xset (the scenes' dataset)", "Trained on opv2v"]
         model.select_option("opencood/cobevt-lidar-v2xset")
         page.locator("#experiment-checkpoint").fill("/data/sets/checkpoints/cobevt.zip")
+        dialog = page.locator('[role="alertdialog"]')
+        _check_one_override_by_keyboard(page, dialog)
         page.get_by_role("button", name="Check plan").click()
         notes = page.get_by_label("Plan notes")
         notes.wait_for(timeout=5000)
@@ -2146,6 +2263,7 @@ def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
         assert sent["experiment"]["split"]["scene_ids"] == ["s3", "s2"]
         assert sent["experiment"]["model"]["key"] == "cobevt-lidar-v2xset"
         assert sent["options"] == [], "the pickle box is off by default"
+        assert sent["config_overrides"] == '[{"path":["post","score"],"value":0.5}]'
         assert sent["bindings"] == {
             "scenes": "/data/results/coperceive-cache/v2xset/0123456789ab/test",
             "option-checkpoint": "/data/sets/checkpoints/cobevt.zip",
@@ -2154,7 +2272,6 @@ def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
         page.get_by_role("button", name="Save plan and show the job script").click()
         opener = page.get_by_role("button", name="Submit job…")
         opener.wait_for(timeout=5000)
-        dialog = page.locator('[role="alertdialog"]')
         assert dialog.count() == 0, "showing the script opens no dialog"
         opener.focus()
         page.keyboard.press("Enter")
@@ -2164,6 +2281,7 @@ def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
         assert dialog.locator("pre").inner_text() == script
         text = dialog.inner_text()
         assert "Note: checkpoint.md5 is not checked" in text
+        assert "post.score: 0.25 -> 0.5" in text, "the checked diff"
         assert "trust_checkpoint_pickle: pickled objects are refused" in text
         page.keyboard.press("Escape")
         dialog.wait_for(state="detached", timeout=5000)

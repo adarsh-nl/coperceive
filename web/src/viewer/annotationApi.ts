@@ -8,6 +8,7 @@
 import { apiBase, authHeaders, errorDetail } from "../api/client";
 import type { PatchEdit, PatchHistory, PatchList } from "./annotationEdit";
 import type { CopySource, KeyframePair, PatchPlan } from "./annotationPropagate";
+import type { PatchQueue, QueueAsk, ReviewMark } from "./annotationQueue";
 import type { Accepted, SuggestAsk, Suggestions } from "./annotationSuggest";
 
 /** An answer: the body, or the HTTP status (0: the server could not be reached) and the reason. */
@@ -58,6 +59,13 @@ function isSuggestions(value: unknown): value is Suggestions {
     Array.isArray(body.notes) &&
     Array.isArray(body.suggestions)
   );
+}
+
+function isQueue(value: unknown): value is PatchQueue {
+  if (!value || typeof value !== "object") return false;
+  const body = value as Record<string, unknown>;
+  const counted = typeof body.entries_total === "number" && typeof body.gone_total === "number";
+  return counted && typeof body.progress === "object" && body.progress !== null && Array.isArray(body.entries) && Array.isArray(body.gone);
 }
 
 async function ask<T>(path: string, init: RequestInit, valid: (value: unknown) => value is T): Promise<Answer<T>> {
@@ -117,6 +125,18 @@ export function appendStep(
 ): Promise<Answer<PatchHistory>> {
   const body = JSON.stringify({ expected_entries: expected });
   return ask(patchesPath(sceneId, patchId, kind), { method: "POST", headers: changeHeaders(token), body }, isHistory);
+}
+
+/** The review queue of the scene with the patch applied. Nothing is written. */
+export function readQueue(sceneId: string, patchId: string, asked: QueueAsk, token: string): Promise<Answer<PatchQueue>> {
+  const query = new URLSearchParams({ unreviewed: String(asked.unreviewed), ...(asked.kind ? { kind: asked.kind } : {}) });
+  return ask(`${patchesPath(sceneId, patchId, "queue")}?${query}`, { headers: authHeaders(token) }, isQueue);
+}
+
+/** Mark an entry of the queue as reviewed, or take its mark back, for a log of `expected` entries. */
+export function appendReview(sceneId: string, patchId: string, mark: ReviewMark, expected: number, token: string): Promise<Answer<PatchHistory>> {
+  const body = JSON.stringify({ expected_entries: expected, ...mark });
+  return ask(patchesPath(sceneId, patchId, "reviews"), { method: "POST", headers: changeHeaders(token), body }, isHistory);
 }
 
 /** What copying the box to the other agents would add; `keep` null: the server's rule for the

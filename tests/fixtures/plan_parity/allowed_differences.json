@@ -1,5 +1,5 @@
 {
-  "about": "Lines that legitimately differ between the app's Griffin job (tests/fixtures/plan_parity/app/<case>.sbatch) and `coperceive model run --slurm` for the same inputs. tests/test_plan_parity.py fails on a one-sided line no entry matches. side: cli, app or both; match: a full-line regex for ONE line (a trailing '  # comment' is dropped first); cases: the cases the entry applies to (default: all). Every app-side and both-side entry must match a one-sided line in EVERY case it applies to, so the app cannot drop the line; a cli-side entry must still match somewhere. kind: intended, the only kind (docs/adr/0021-app-model-runs-follow-the-cli-slurm-job.md decides it). Not listed, so they must be identical: the module lines (python/<v> from the venv's pyvenv.cfg, then the manifest's), --gres (gpu:1, or the run's own request), --constraint (the manifest's, or the run's own node features), --time (the CLI's estimate), --mail-type, --output/--error (~/logs/%x-%j), PYTHONPATH, --cpus-per-task, --mem, set -euo pipefail, the module guard (the lines that stop the job with a message when its shell has no `module`) and module purge in a job that loads modules, the partition, and the run block (`set +e`, model run, `RC=$?`, `set -e`, `echo \"model run exit $RC\"`), which the test also checks in place on both sides with the work copy and the exit after it. The scratch setup is also compared step by step on both sides (tests/test_plan_parity.py _scratch_setup: set -euo pipefail first, the scratch folder on the profile's template, its mkdir, the EXIT trap, TMPDIR and the work folder, in that order, before module purge, or before the PYTHONPATH export in a job that loads no modules), so the one-sided scratch lines here excuse only the variable's name (SCRATCH, SCRATCH_DIR), the app's mode 0700 and each side's own folders. A job that loads no modules is the one place where the module lines differ: the CLI writes a purge behind a test for `module`, the app writes no module line (row module_purge, case no_modules). An entry that names a case's paths lists its cases; spaces_and_quotes and proxy_jump_modules have their own rows for those lines, with the same reasons.",
+  "about": "Lines that legitimately differ between the app's Griffin job (tests/fixtures/plan_parity/app/<case>.sbatch) and `coperceive model run --slurm` for the same inputs. tests/test_plan_parity.py fails on a one-sided line no entry matches. side: cli, app or both; match: a full-line regex for ONE line (a trailing '  # comment' is dropped first); cases: the cases the entry applies to (default: all). Every app-side and both-side entry must match a one-sided line in EVERY case it applies to, so the app cannot drop the line, and so must a cli-side entry that names its cases; a cli-side entry for all cases must still match somewhere. kind: intended, the only kind (docs/adr/0021-app-model-runs-follow-the-cli-slurm-job.md decides it). Not listed, so they must be identical: the module lines (python/<v> from the venv's pyvenv.cfg, then the manifest's), --gres (gpu:1, or the run's own request), --constraint (the manifest's, or the run's own node features), --time (the CLI's estimate), --mail-type, --output/--error (~/logs/%x-%j), PYTHONPATH, --cpus-per-task, --mem, set -euo pipefail, the module guard (the lines that stop the job with a message when its shell has no `module`) and module purge in a job that loads modules, the partition, and the run block (`set +e`, model run, `RC=$?`, `set -e`, `echo \"model run exit $RC\"`), which the test also checks in place on both sides with the work copy and the exit after it. The scratch setup is also compared step by step on both sides (tests/test_plan_parity.py _scratch_setup: set -euo pipefail first, the scratch folder on the profile's template, its mkdir, the EXIT trap, TMPDIR and the work folder, in that order, before module purge, or before the PYTHONPATH export in a job that loads no modules), so the one-sided scratch lines here excuse only the variable's name (SCRATCH, SCRATCH_DIR), the app's mode 0700 and each side's own folders. A job that loads no modules is the one place where the module lines differ: the CLI writes a purge behind a test for `module`, the app writes no module line (row module_purge, case no_modules). An entry that names a case's paths lists its cases; spaces_and_quotes and proxy_jump_modules have their own rows for those lines, with the same reasons.",
   "lines": [
     {
       "id": "comments",
@@ -159,8 +159,6 @@
         "spaces_and_quotes",
         "no_raw_root",
         "opencood_transmit_bits",
-        "own_code_recorded",
-        "own_code_no_record",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -169,8 +167,13 @@
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -221,11 +224,7 @@
         "venv_script_command",
         "plugin_python_override",
         "evaluate_after_run",
-        "own_constraint_over_manifest",
-        "experiment_preset_own_request",
-        "experiment_fault_v2",
-        "own_code_experiment",
-        "experiment_fault_repair"
+        "own_constraint_over_manifest"
       ]
     },
     {
@@ -260,15 +259,18 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
-        "own_code_recorded",
-        "own_code_no_record",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -281,15 +283,18 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
-        "own_code_recorded",
-        "own_code_no_record",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -302,15 +307,18 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
-        "own_code_recorded",
-        "own_code_no_record",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -323,15 +331,18 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
-        "own_code_recorded",
-        "own_code_no_record",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -344,15 +355,18 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
-        "own_code_recorded",
-        "own_code_no_record",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -365,15 +379,18 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
-        "own_code_recorded",
-        "own_code_no_record",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -405,11 +422,7 @@
         "venv_script_command",
         "plugin_python_override",
         "evaluate_after_run",
-        "own_constraint_over_manifest",
-        "experiment_preset_own_request",
-        "experiment_fault_v2",
-        "own_code_experiment",
-        "experiment_fault_repair"
+        "own_constraint_over_manifest"
       ]
     },
     {
@@ -480,8 +493,6 @@
         "spaces_and_quotes",
         "no_raw_root",
         "opencood_transmit_bits",
-        "own_code_recorded",
-        "own_code_no_record",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -490,8 +501,13 @@
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -527,8 +543,6 @@
         "spaces_and_quotes",
         "no_raw_root",
         "opencood_transmit_bits",
-        "own_code_recorded",
-        "own_code_no_record",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -537,8 +551,13 @@
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -573,11 +592,7 @@
         "venv_script_command",
         "plugin_python_override",
         "evaluate_after_run",
-        "own_constraint_over_manifest",
-        "experiment_preset_own_request",
-        "experiment_fault_v2",
-        "own_code_experiment",
-        "experiment_fault_repair"
+        "own_constraint_over_manifest"
       ]
     },
     {
@@ -623,11 +638,7 @@
         "venv_script_command",
         "plugin_python_override",
         "evaluate_after_run",
-        "own_constraint_over_manifest",
-        "experiment_preset_own_request",
-        "experiment_fault_v2",
-        "own_code_experiment",
-        "experiment_fault_repair"
+        "own_constraint_over_manifest"
       ]
     },
     {
@@ -673,11 +684,7 @@
         "venv_script_command",
         "plugin_python_override",
         "evaluate_after_run",
-        "own_constraint_over_manifest",
-        "experiment_preset_own_request",
-        "experiment_fault_v2",
-        "own_code_experiment",
-        "experiment_fault_repair"
+        "own_constraint_over_manifest"
       ]
     },
     {
@@ -724,8 +731,6 @@
         "spaces_and_quotes",
         "no_raw_root",
         "opencood_transmit_bits",
-        "own_code_recorded",
-        "own_code_no_record",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -734,8 +739,13 @@
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -787,8 +797,6 @@
         "spaces_and_quotes",
         "no_raw_root",
         "opencood_transmit_bits",
-        "own_code_recorded",
-        "own_code_no_record",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -797,8 +805,13 @@
         "no_modules",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -918,8 +931,11 @@
         "evaluate_after_run",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -935,8 +951,11 @@
         "evaluate_after_run",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -949,8 +968,10 @@
       "cases": [
         "evaluate_after_run",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_overrides_repair",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -996,7 +1017,8 @@
       "why": "The scoring line of an experiment that names its protocol and an evaluation preset: `--protocol default --preset coperceive-default-v1` on both sides, as the run line records the protocol; the rest of the line differs as in scoring-eval-run-cli, because the CLI scores the copy it staged into scratch.",
       "cite": "docs/adr/0029-experiment-plans-score-their-selected-scenes.md; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines; src-tauri/src/experiment_plan.rs",
       "cases": [
-        "experiment_preset_own_request"
+        "experiment_preset_own_request",
+        "experiment_config_overrides"
       ]
     },
     {
@@ -1007,7 +1029,8 @@
       "why": "The scoring step of an experiment's job that selects scenes (split.scene_ids, the run line's --scene-ids): the app scores its run in place on the whole scenes folder, so it names the selected scenes with --scenes; the CLI stages only the selected scenes into scratch and scores that copy, which holds no others. The same scenes are scored on both sides; the rest of the line differs as in scoring-eval-run-cli and scoring-eval-run-app.",
       "cite": "docs/adr/0029-experiment-plans-score-their-selected-scenes.md; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines; src-tauri/src/experiment_plan.rs",
       "cases": [
-        "experiment_preset_own_request"
+        "experiment_preset_own_request",
+        "experiment_config_overrides"
       ]
     },
     {
@@ -1019,8 +1042,10 @@
       "cite": "docs/adr/0029-experiment-plans-score-their-selected-scenes.md; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines; src-tauri/src/experiment_plan.rs",
       "cases": [
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_overrides_repair",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -1036,8 +1061,11 @@
         "evaluate_after_run",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -1053,8 +1081,11 @@
         "evaluate_after_run",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -1070,8 +1101,11 @@
         "evaluate_after_run",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     },
     {
@@ -1087,8 +1121,11 @@
         "evaluate_after_run",
         "experiment_preset_own_request",
         "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_overrides_repair",
         "own_code_experiment",
-        "experiment_fault_repair"
+        "own_code_overrides"
       ]
     }
   ],

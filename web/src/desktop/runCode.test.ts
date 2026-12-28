@@ -94,7 +94,7 @@ test("an experiment's dialog takes the trust settings from the script's facts, n
     preset: null,
     faultText: null,
   } as unknown as BuilderChoices;
-  const facts = confirmationFacts(choices, [], rendered({ trust_checkpoint_pickle: true })).join("\n");
+  const facts = confirmationFacts(choices, [], null, rendered({ trust_checkpoint_pickle: true })).join("\n");
   assert.match(facts, /Pickle: allowed/);
   assert.doesNotMatch(facts, /loaded without trust_checkpoint_pickle/);
   assert.match(confirmationFacts(choices, []).join("\n"), /loaded without trust_checkpoint_pickle/);

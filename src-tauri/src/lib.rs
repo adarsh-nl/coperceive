@@ -24,6 +24,7 @@ pub mod library;
 pub mod model_code;
 pub mod model_code_plan;
 pub mod model_code_run;
+pub mod overrides_check;
 pub mod pack;
 pub mod platform;
 pub mod remote;

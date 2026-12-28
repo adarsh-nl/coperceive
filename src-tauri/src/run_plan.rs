@@ -20,7 +20,9 @@ use crate::hpc::{
     ArgumentKind, ArgumentRole, EnvironmentKind, EnvironmentSetup, PipelineSpec, ServerProfile,
     coperceive_argv, is_under, normalise_path, validate_scratch_template,
 };
-use crate::model_code_plan::{code_run, push_interpreter, with_code, CodeChoice, CodeRun, PlanCode};
+use crate::model_code_plan::{
+    code_run, push_interpreter, with_code, CheckedCode, CodeChoice, CodeRun, PlanCode,
+};
 use crate::server_profiles::ServerEntry;
 use crate::slurm_adapter::RemoteRunner;
 use crate::ssh::shell_quote;
@@ -289,6 +291,10 @@ pub struct RunPlanRequest {
     /// capsule's job names its interpreter or had none.
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_recorded_python: bool,
+    /// What an experiment's config overrides were checked with, for a run of registered code:
+    /// the plan is refused when its own folder or interpreter differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_code: Option<CheckedCode>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -5038,6 +5044,7 @@ mod tests {
             option_order: Vec::new(),
             code: None,
             no_recorded_python: false,
+            checked_code: None,
         }
     }
 

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Boxes from ``vision_msgs/msg/Detection3DArray``: which layout a recording has, the decoder,
-the conversion, and the predictions run ``coperceive ros2 convert`` writes beside the scene.
+the conversion, and the predictions run ``coperceive ros2 convert`` and the recording of a
+``coperceive ros2 live`` session write beside the scene.
 
 A detector's boxes are its output, not the truth, and evaluation reads a scene's annotations
 as ground truth. So boxes become a predictions run (``docs/spec/predictions.md``), and
@@ -124,6 +125,20 @@ LAYOUT_ADVICE = (
 
 class DetectionError(ValueError):
     """The detections cannot be converted, or their run not written. Says what to do."""
+
+
+@dataclass(frozen=True)
+class Advice:
+    """What a refusal of the predictions run tells the user to change: here, options of
+    ``ros2 convert``. A recording names the fields of the live card instead."""
+
+    run: str = "Choose another run with --run"
+    name: str = "Choose another name with --run"
+    scene: str = "another scene name with --out"
+    again: str = "run the command again"
+
+
+COMMAND = Advice()
 
 
 def layout_of(definition: str) -> str | None:
@@ -431,6 +446,7 @@ class PlannedRun:
     root: Path  # <scenes root>/predictions
     meta: RunMeta
     scene_id: str
+    advice: Advice = COMMAND
 
     @property
     def folder(self) -> Path:
@@ -438,11 +454,16 @@ class PlannedRun:
 
 
 def plan_run(
-    config: BridgeConfig, final: Path, recording: Path | None, run_id: str | None
+    config: BridgeConfig,
+    final: Path,
+    recording: Path | None,
+    run_id: str | None,
+    advice: Advice = COMMAND,
 ) -> PlannedRun | None:
     """Where the detector topics of ``config`` are written, or None when it has none. A run that
     exists gains this scene only when it was written from the same topics, sources, class maps
-    and lowest scores; a scene it already holds is never written over."""
+    and lowest scores; a scene it already holds is never written over. Its creation time and
+    its notes, a sentence for the reader, are kept as they are and not compared."""
     topics = [
         (agent.agent_id, entry)
         for agent in config.agents
@@ -473,32 +494,33 @@ def plan_run(
         meta = _run_meta(name, topics)
     except PredictionError as exc:
         raise DetectionError(
-            f"The predictions run cannot be written: {exc}. Choose another name with --run, or "
-            "for the scene with --out."
+            f"The predictions run cannot be written: {exc}. {advice.name}, or {advice.scene}."
         ) from None
     folder = root / name
     if (folder / final.name).exists():
         raise DetectionError(
             f"The predictions run {folder} already holds the scene {final.name}, and nothing is "
-            "written over. Choose another run with --run, or another scene name with --out. "
+            f"written over. {advice.run}, or {advice.scene}. "
             f"There is no scene at {final} yet, so {folder / final.name} may be left from a "
             "conversion that was interrupted, or from a scene that was removed: if you do not "
-            "need it, remove that folder and run the command again."
+            f"need it, remove that folder and {advice.again}."
         )
     if folder.exists():
         stored = _stored(folder / RUN_FILE)
-        created = stored.get("created_utc")
-        if not isinstance(created, str) or {**stored, "created_utc": ""} != {
-            **meta.to_json(),
-            "created_utc": "",
-        }:
+        created, notes = stored.get("created_utc"), stored.get("notes")
+        kept = {"created_utc": created, "notes": notes}
+        if (
+            not isinstance(created, str)
+            or not isinstance(notes, str)
+            or {**meta.to_json(), **kept} != stored
+        ):
             raise DetectionError(
                 f"The predictions run {folder} was not written from the same detections topics, "
                 "sources, classes and min_score, and one run holds the output of one detector. "
-                "Choose another run with --run."
+                f"{advice.run}."
             )
-        meta = replace(meta, created_utc=created)
-    return PlannedRun(root, meta, final.name)
+        meta = replace(meta, created_utc=created, notes=notes)
+    return PlannedRun(root, meta, final.name, advice)
 
 
 def _stored(path: Path) -> dict[str, object]:
@@ -531,8 +553,8 @@ def _run_meta(run_id: str, topics: Sequence[tuple[str, DetectionTopic]]) -> RunM
         sources=tuple((source, "; ".join(texts)) for source, texts in sources.items()),
         created_utc=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         notes=(
-            "Written by coperceive ros2 convert from recorded detections: a detector's output, "
-            "not ground truth."
+            "Written by coperceive ros2 from detections published on ROS 2 topics: a detector's "
+            "output, not ground truth."
         ),
     )
 
@@ -550,8 +572,8 @@ def written_run(
     made = [path for path in folder.parents if not path.exists()]  # deepest first
     if folder.exists():
         raise DetectionError(
-            f"The predictions run {run.folder} got the scene {run.scene_id} while this command "
-            "ran, and nothing is written over. Choose another run with --run."
+            f"The predictions run {run.folder} got the scene {run.scene_id} meanwhile, and "
+            f"nothing is written over. {run.advice.run}."
         )
     try:
         write_run(run.root, run.meta.run_id, run.meta, boxes, scene_ids=(run.scene_id,))

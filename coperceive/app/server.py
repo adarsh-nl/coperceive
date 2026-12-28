@@ -52,6 +52,7 @@ from coperceive.app.lease import ViewerLease
 from coperceive.app.lease import renews as lease_renews
 from coperceive.app.live_routes import add_live_routes
 from coperceive.app.patch_views import (
+    Kind,
     PatchAcceptRequest,
     PatchCopyRequest,
     PatchedFrames,
@@ -60,9 +61,14 @@ from coperceive.app.patch_views import (
     PatchHistory,
     PatchList,
     PatchPlan,
+    PatchQueueKey,
+    PatchQueueProgress,
+    PatchReviewRequest,
     PatchStartRequest,
     PatchStepRequest,
     PatchSuggestions,
+    QueueFilter,
+    ReviewQueues,
     history_view,
     patch_list,
     plan_view,
@@ -95,6 +101,7 @@ from coperceive.models.faults import fault_models, installed_manifest
 from coperceive.models.registry import RegistryError
 from coperceive.models.spec import ModelSpecError
 from coperceive.paper_export import (
+    PaperAddressError,
     PaperExportError,
     PaperFrame,
     PaperInputs,
@@ -116,6 +123,7 @@ from coperceive.patches.files import (
 )
 from coperceive.patches.format import BoxKey, Patch, PatchError, box_key
 from coperceive.patches.plan import Plan, copy_plan, fill_plan, plan_edits
+from coperceive.patches.queue import ReviewQueue, queue_document, review_entry, review_queue
 from coperceive.patches.suggest import Ask, Suggestions, suggest, suggestion_edits
 from coperceive.payload_sizes import PayloadError, check_ids, measure_payloads
 from coperceive.plot import (
@@ -515,13 +523,17 @@ class PaperExportRequest(BaseModel):
     metrics: list[str] = Field(default_factory=lambda: ["precision", "recall", "ap"])
     qualitative: bool = False
     allow_datasets: list[str] = Field(default_factory=list)
+    capsules: bool = False
+    capsule_base_url: str | None = None
     frames: list[PaperFrameIn] = Field(default_factory=list)
     agent_colors: str = "type"
     # A second run to draw beside ``run_id`` in the qualitative frames, and the output
     # (agent and source) of those figures; without one, the output the viewer opens on.
+    # ``radius_m`` keeps their panels to that many metres around the output's agent.
     against: str | None = None
     agent_id: str | None = None
     source: str | None = None
+    radius_m: float | None = None
 
 
 class ViewSequenceRequest(BaseModel):
@@ -718,16 +730,60 @@ class DisagreementEntry(BaseModel):
     pair_gate_m: float | None
 
 
-class DisagreementScoreRule(BaseModel):
-    formula: str
-    unit: str
-    weights: dict[str, float]
+class PatchQueueEntry(BaseModel):
+    """One entry of the review queue: the record (found ``count`` times where rows are
+    identical), its boxes' keys (agent A's first), and its mark. ``stale_because`` says what
+    changed since a mark that does not hold any more, ``replaced_by`` which entries the edits
+    made out of a ``replaced`` one."""
+
+    state: Literal["open", "reviewed", "stale", "resolved", "replaced"]
+    stale_because: list[Literal["boxes", "thresholds", "record"]]
+    replaced_by: list[PatchQueueKey]
+    sample_score: float
+    record: Annotated[
+        PresenceRecord | GeometryRecord | ClassRecord | TimingRecord, Field(discriminator="kind")
+    ]
+    count: int
+    pair_gate_m: float | None
+    boxes: list[dict[str, str]]
+    boxes_sha256: str
+    record_sha256: str
+    mark: str | None
+    note: str | None
 
 
 class DisagreementSeenBy(BaseModel):
     available: bool
     dataset: str
     field: str
+
+
+class PatchQueue(BaseModel):
+    """The review queue of one scene with a patch of ``log_entries`` log entries applied, as
+    ``coperceive patches queue --json`` gives it. ``gone`` holds the entries of the stored
+    scene that the edits resolved or replaced. ``entries_total`` and ``gone_total`` count what
+    the filters leave; the lists hold at most ``max_entries`` of them."""
+
+    scene_id: str
+    patch_id: str | None
+    log_entries: int
+    thresholds: dict[str, float]
+    seen_by: DisagreementSeenBy
+    score: float
+    stored_score: float
+    progress: PatchQueueProgress
+    kind: Kind | None
+    unreviewed: bool
+    entries: list[PatchQueueEntry]
+    entries_total: int
+    gone: list[PatchQueueEntry]
+    gone_total: int
+
+
+class DisagreementScoreRule(BaseModel):
+    formula: str
+    unit: str
+    weights: dict[str, float]
 
 
 class DisagreementSampleScore(BaseModel):
@@ -878,6 +934,8 @@ def create_app(
     app.state.scene_index_lock = threading.Lock()
     # The cached scene with one annotation patch applied, for the patched frame route.
     app.state.patched_frames = PatchedFrames()
+    # The agents' disagreement in that scene with and without the patch, for the review queue.
+    app.state.review_queues = ReviewQueues()
     # The converted messages of a `coperceive ros2 live` session (coperceive/app/live_routes.py).
     app.state.live = live
     static_dir = _STATIC if static is None else Path(static).resolve()
@@ -1024,7 +1082,16 @@ def create_app(
     ) -> dict[str, object]:
         _scene_dir(app.state.root, scene_id)
         root = _predictions_root(app)
-        return _eval_view(lambda: frame_rows(root, run_id, scene_id, time_us, compare=compare))
+        return _eval_view(
+            lambda: frame_rows(
+                root,
+                run_id,
+                scene_id,
+                time_us,
+                compare=compare,
+                scene=lambda: _cached_scene(app, scene_id),
+            )
+        )
 
     @app.get("/api/scenes/{scene_id}/predictions/{run_id}/series")
     def scene_prediction_series(
@@ -1110,6 +1177,40 @@ def create_app(
     ) -> dict[str, object]:
         """Append a redo: the most recently undone edit is put back into effect."""
         return _append(app, scene_id, patch_id, body.entry("redo"), body.expected_entries)
+
+    @app.get("/api/scenes/{scene_id}/patches/{patch_id}/queue", response_model=PatchQueue)
+    def scene_review_queue(
+        scene_id: str, patch_id: str, query: Annotated[QueueFilter, Query()]
+    ) -> dict[str, object]:
+        """The review queue (``coperceive patches queue``) of the scene with the patch applied:
+        where the agents' boxes disagree under the default thresholds, highest sample score
+        first, with the patch's marks and the entries its edits removed."""
+        scene = _patch_scene(app, scene_id)
+        chosen = query.model_dump()
+        return _patch_call(lambda: queue_document(_queue(app, scene, patch_id), **chosen))
+
+    @app.post("/api/scenes/{scene_id}/patches/{patch_id}/reviews", response_model=PatchHistory)
+    def mark_reviewed(scene_id: str, patch_id: str, body: PatchReviewRequest) -> dict[str, object]:
+        """Mark an entry of the review queue as reviewed, or take its mark back: one step of
+        undo, written only while the queue holds the entry as it was shown."""
+        scene = _patch_scene(app, scene_id)
+
+        def write() -> dict[str, object]:
+            expected = body.expected_entries
+            entry = review_entry(
+                _queue(app, scene, patch_id, expected),
+                body.key(),
+                reviewed=body.reviewed,
+                boxes_sha256=body.boxes_sha256,
+                record_sha256=body.record_sha256,
+                note=body.note,
+            )
+            document, patch = append_entry(
+                app.state.root, scene, patch_id, entry, expected_entries=expected
+            )
+            return history_view(scene_id, document, patch)
+
+        return _patch_call(write)
 
     @app.get("/api/scenes/{scene_id}/patches/{patch_id}/copies", response_model=PatchPlan)
     def plan_box_copies(
@@ -1599,6 +1700,8 @@ def create_app(
                 metrics=tuple(body.metrics),
                 qualitative=body.qualitative,
                 allow_datasets=tuple(body.allow_datasets),
+                capsules=body.capsules,
+                capsule_base_url=body.capsule_base_url,
                 agent_colors=body.agent_colors,
             )
             frames = tuple(_paper_frame(app.state.root, item) for item in body.frames)
@@ -1639,8 +1742,12 @@ def create_app(
                     against=body.against,
                     output_agent=body.agent_id,
                     output_source=body.source,
+                    radius_m=body.radius_m,
                 ),
             )
+        except PaperAddressError as exc:
+            # The panel shows this text beside its address field.
+            return _json_error(400, str(exc), field="capsule_base_url")
         except PaperExportError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except ValueError as exc:
@@ -1651,6 +1758,7 @@ def create_app(
             "path": relative,
             "notes": notes if isinstance(notes, list) else [],
             "repro_card_ids": card_ids if isinstance(card_ids, list) else [],
+            **({"capsules": manifest["capsules"]} if body.capsules else {}),
         }
 
     @app.get("/api/scene-search/index", response_model=SceneSearchAnswer)
@@ -1970,6 +2078,14 @@ def _patched(
         check_unchanged(patch_id, len(patch.history), expected)
     frames: PatchedFrames = app.state.patched_frames
     return patch, *frames.patched(scene, document, patch)
+
+
+def _queue(app: FastAPI, scene: Scene, patch_id: str, expected: int | None = None) -> ReviewQueue:
+    patch, patched, keys = _patched(app, scene, patch_id, expected)
+    adapter = adapter_name(_scene_dir(app.state.root, scene.scene_id))
+    queues: ReviewQueues = app.state.review_queues
+    analysis = queues.analysis(scene, patch, (patched, keys), _LIMITS, adapter)
+    return review_queue(analysis, patch)
 
 
 def _planned(
@@ -2531,10 +2647,10 @@ def _export_body(root: Path, result: SequenceExport) -> dict[str, object]:
     }
 
 
-def _json_error(status: int, detail: str):
+def _json_error(status: int, detail: str, **more: str):
     from fastapi.responses import JSONResponse
 
-    return JSONResponse(status_code=status, content={"detail": detail})
+    return JSONResponse(status_code=status, content={"detail": detail, **more})
 
 
 async def _event_stream(db_path: Path) -> AsyncIterator[str]:

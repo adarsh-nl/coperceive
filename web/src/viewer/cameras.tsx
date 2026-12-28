@@ -6,7 +6,7 @@ import type { FrameCache } from "./cache";
 import { agentInk, type AgentInks } from "./agentPalette";
 import { capDevicePixelRatio } from "./dpr";
 import { IconImage } from "./controls";
-import { cameraKey, type FrameBox, type FrameFrustum, type FrameSensor } from "./types";
+import { cameraKey, hasFrustum, isPose, type FrameBox, type FrameSensor, type StripCamera } from "./types";
 import { projectToImage, type Pinhole } from "./project";
 import { stripAgents } from "./sceneStats";
 import type { CameraStripMode } from "./cameraStripSetting";
@@ -236,14 +236,15 @@ async function fetchImage(
   return rememberBitmap(key, await decodeBitmap(entry.buffer.slice(0), entry.type, width));
 }
 
-function pinhole(camera: FrameFrustum): Pinhole | null {
+function pinhole(camera: StripCamera): Pinhole | null {
   const { fx, fy, cx, cy, pose, image_width_px, image_height_px } = camera;
   if (
     typeof fx !== "number" ||
     typeof fy !== "number" ||
     typeof cx !== "number" ||
     typeof cy !== "number" ||
-    fy === 0
+    fy === 0 ||
+    !isPose(pose)
   ) {
     return null;
   }
@@ -256,6 +257,14 @@ function pinhole(camera: FrameFrustum): Pinhole | null {
     imageWidth: typeof image_width_px === "number" ? image_width_px : null,
     imageHeight: typeof image_height_px === "number" ? image_height_px : null,
   };
+}
+
+/** The image alone, in its own size: the style sheet fits it to its place (`object-fit`). A
+ * camera without calibration has nothing that can be projected onto it. */
+function drawPicture(canvas: HTMLCanvasElement, bitmap: ImageBitmap) {
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
 }
 
 function drawOverlay(
@@ -385,7 +394,7 @@ function CameraPanel({
   showLidar,
   missingText,
 }: {
-  camera: FrameFrustum;
+  camera: StripCamera;
   /** The agent's display name, or its raw id when the scene has none. */
   agentLabel: string;
   bitmap: ImageBitmap | null | undefined;
@@ -403,13 +412,14 @@ function CameraPanel({
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !model || !bitmap) {
+    if (!canvas || !bitmap) {
       return;
     }
     let paintFrame = 0;
     paintFrame = window.requestAnimationFrame(() => {
       paintFrame = 0;
-      drawOverlay(canvas, bitmap, model, boxes, clouds, inks, hidden, showBoxes, showLidar);
+      if (model) drawOverlay(canvas, bitmap, model, boxes, clouds, inks, hidden, showBoxes, showLidar);
+      else drawPicture(canvas, bitmap);
     });
     return () => {
       if (paintFrame !== 0) {
@@ -424,7 +434,7 @@ function CameraPanel({
       <figcaption title={camera.agent_id}>{label}</figcaption>
       {bitmap ? (
         <div className="camera-frame">
-          <canvas ref={canvasRef} role="img" aria-label={`${label} at this sample`} />
+          <canvas ref={canvasRef} className={model ? undefined : "camera-picture"} role="img" aria-label={`${label} at this sample`} />
         </div>
       ) : (
         <p className="camera-missing">{bitmap === null ? missingText : "Loading image…"}</p>
@@ -438,8 +448,8 @@ const SPLIT_WIDTH = 960;
 
 export type CameraHud = { speed: string; heading: number; stamp: string };
 
-function agentOrder(frustums: readonly FrameFrustum[]): { agentId: string; cameras: FrameFrustum[] }[] {
-  const groups: { agentId: string; cameras: FrameFrustum[] }[] = [];
+function agentOrder(frustums: readonly StripCamera[]): { agentId: string; cameras: StripCamera[] }[] {
+  const groups: { agentId: string; cameras: StripCamera[] }[] = [];
   for (const camera of frustums) {
     const group = groups.find((item) => item.agentId === camera.agent_id);
     if (group) {
@@ -469,7 +479,7 @@ function Thumb({
   showAgent = false,
   selected = false,
 }: {
-  camera: FrameFrustum;
+  camera: StripCamera;
   agentLabel: string;
   sceneId: string;
   timeUs: number;
@@ -545,18 +555,12 @@ function Thumb({
     if (!canvas || !picture) {
       return;
     }
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      return;
-    }
-    canvas.width = picture.width;
-    canvas.height = picture.height;
-    ctx.drawImage(picture, 0, 0);
+    drawPicture(canvas, picture);
   }, [picture]);
 
   const width = camera.image_width_px ?? null;
   const height = camera.image_height_px ?? null;
-  const ratio = width && height ? width / height : camera.aspect > 0 ? camera.aspect : 16 / 9;
+  const ratio = width && height ? width / height : camera.aspect && camera.aspect > 0 ? camera.aspect : 16 / 9;
   return (
     <div
       className={selected ? "cam-thumb-wrap is-selected" : "cam-thumb-wrap"}
@@ -590,15 +594,17 @@ function Thumb({
           </span>
         ) : null}
       </button>
-      <button
-        type="button"
-        className="cam-thumb-image"
-        aria-pressed={imageOn}
-        aria-label={`${imageOn ? "Hide" : "Show"} ${camera.agent_id} ${camera.sensor_id} on its frustum`}
-        onClick={onToggleImage}
-      >
-        <IconImage />
-      </button>
+      {hasFrustum(camera) ? (
+        <button
+          type="button"
+          className="cam-thumb-image"
+          aria-pressed={imageOn}
+          aria-label={`${imageOn ? "Hide" : "Show"} ${camera.agent_id} ${camera.sensor_id} on its frustum`}
+          onClick={onToggleImage}
+        >
+          <IconImage />
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -633,7 +639,8 @@ export default function CameraStrip({
   sceneId: string;
   timeUs: number;
   nextTimeUs: number | null;
-  frustums: FrameFrustum[];
+  /** The cameras of the scene, those without a frustum included. */
+  frustums: StripCamera[];
   /** The scene's agent colours (agentPalette.ts): the group swatch and edge. */
   inks: AgentInks;
   /** `agent_id -> display name`; an agent missing here is labelled by its id. */
@@ -658,7 +665,7 @@ export default function CameraStrip({
   /** "Switch agent": show the next agent's cameras. */
   onSwitchAgent?: (agentId: string) => void;
   /** Boxes whose centre falls in this camera's image, or null when it cannot be told. */
-  boxCount?: (camera: FrameFrustum) => number | null;
+  boxCount?: (camera: StripCamera) => number | null;
   /** "all": every camera in one horizontally scrolling filmstrip; "agent": one agent at a time. */
   mode?: CameraStripMode;
   /** The header's quick toggle; it writes the same setting as Settings → Viewer. */
@@ -916,7 +923,7 @@ export function CameraSplit({
   sceneId: string;
   timeUs: number;
   nextTimeUs: number | null;
-  camera: FrameFrustum;
+  camera: StripCamera;
   boxes: FrameBox[];
   pointSensors: FrameSensor[];
   /** The scene's agent colours (agentPalette.ts): projected box strokes. */
@@ -935,6 +942,7 @@ export function CameraSplit({
   const [clouds, setClouds] = useState<Cloud[]>([]);
   const [cloudTime, setCloudTime] = useState<number | null>(null);
   const [note, setNote] = useState("");
+  const calibrated = pinhole(camera) !== null;
 
   useEffect(() => {
     let cancelled = false;
@@ -967,7 +975,7 @@ export function CameraSplit({
   }, [imagesAvailable, sceneId, timeUs, nextTimeUs, token, camera.agent_id, camera.sensor_id, boxes]);
 
   useEffect(() => {
-    if (!showLidar) {
+    if (!showLidar || !calibrated) {
       return;
     }
     let cancelled = false;
@@ -997,7 +1005,7 @@ export function CameraSplit({
     return () => {
       cancelled = true;
     };
-  }, [cacheRef, sceneId, timeUs, token, pointSensors, showLidar]);
+  }, [cacheRef, sceneId, timeUs, token, pointSensors, showLidar, calibrated]);
 
   const heading = hud?.heading ?? 0;
   return (
@@ -1006,12 +1014,16 @@ export function CameraSplit({
         <strong>
           {camera.sensor_id} <span title={camera.agent_id}>{names.get(camera.agent_id) ?? camera.agent_id}</span>
         </strong>
-        <button type="button" className="pip-toggle" aria-pressed={showBoxes} onClick={() => setShowBoxes((current) => !current)}>
-          Boxes
-        </button>
-        <button type="button" className="pip-toggle" aria-pressed={showLidar} onClick={() => setShowLidar((current) => !current)}>
-          Lidar
-        </button>
+        {calibrated ? (
+          <>
+            <button type="button" className="pip-toggle" aria-pressed={showBoxes} onClick={() => setShowBoxes((current) => !current)}>
+              Boxes
+            </button>
+            <button type="button" className="pip-toggle" aria-pressed={showLidar} onClick={() => setShowLidar((current) => !current)}>
+              Lidar
+            </button>
+          </>
+        ) : null}
         <button type="button" className="camera-split-close" aria-label="Close camera (Esc)" aria-keyshortcuts="Escape" onClick={onClose}>
           ×
         </button>
@@ -1045,6 +1057,9 @@ export function CameraSplit({
           </p>
         </div>
       </div>
+      {calibrated ? null : (
+        <p className="muted">This camera has no calibration in the scene, so no boxes and no lidar points can be drawn on its image.</p>
+      )}
       {note ? <p className="muted">{note}</p> : null}
     </section>
   );

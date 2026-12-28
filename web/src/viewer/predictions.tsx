@@ -2,7 +2,7 @@ import { IconInfo, Menu, Slider } from "./controls";
 import PanelState from "../desktop/PanelState";
 import { sameEvalProtocol } from "../desktop/runPlan";
 import { PANEL_DEFINITIONS } from "../desktop/panelStates";
-import { COOPERATIVE_VIEWS, STATUS_CHIPS, STATUS_STYLES, STATUS_WORDS, type StatusChip } from "./predictionLayer";
+import { COOPERATIVE_VIEWS, STATUS_CHIPS, STATUS_STYLES, STATUS_WORDS, type LineKind, type StatusChip } from "./predictionLayer";
 import { noiseLabel } from "./noiseLabel";
 import { perturbationSummary } from "./perturbationSummary";
 import { presetLabel, presetWarning } from "./presetWarning";
@@ -15,6 +15,9 @@ const COOPERATIVE_WORDS: Record<CooperativeView, string> = {
   only_other_agent: "Only other agent",
   nobody: "Nobody",
 };
+
+/** The score slider's range and step (`scoreRange` in predictionLayer.ts). */
+type ScoreRange = { min: number; max: number; step: number };
 
 type PredictionsBlockProps = {
   /** null while the run list loads; [] when the scene has none. */
@@ -37,18 +40,23 @@ type PredictionsBlockProps = {
   onToggleCooperative: (view: CooperativeView) => void;
   /** Rows drawn per status at this sample after the filters; null before the first frame. */
   counts: Record<StatusChip, number> | null;
+  /** Boxes of a run that is not evaluated drawn at this sample; null before the first frame. */
+  unscoredCount: number | null;
   /** Scene counts of the selected output, from `metrics.json`. */
   cooperativeCounts: CooperativeCounts | null;
   /** The score the slider is at, and the run's `score_threshold` it starts from. */
   score: number;
+  /** The score the user has set; null when none is set. */
+  chosenScore: number | null;
   scoreDefault: number | null;
+  scores: ScoreRange;
   onScore: (value: number | null) => void;
   /** The server's bearer token, for the run's capsule. */
   token: string;
 };
 
 /** A 24 px line in a status style, the same dash and width ratios as the data layer. */
-export function LineSample({ chip, tag = "A" }: { chip: StatusChip; tag?: RunTag }) {
+export function LineSample({ chip, tag = "A" }: { chip: LineKind; tag?: RunTag }) {
   const style = STATUS_STYLES[chip];
   const scale = 10;
   const dash = style.dash ? `${style.dash[0] * scale} ${style.dash[1] * scale}` : undefined;
@@ -91,6 +99,57 @@ function Chip({
   );
 }
 
+/** The controls of boxes that were compared with nothing: a run that is not evaluated for the
+ * scene, or the detectors of a live session. */
+export function UnscoredControls({
+  sources,
+  hiddenSources,
+  onToggleSource,
+  count,
+  score,
+  scores,
+  onScore,
+}: {
+  sources: readonly string[];
+  hiddenSources: ReadonlySet<string>;
+  onToggleSource: (source: string) => void;
+  /** Boxes drawn at this sample; null before the first frame. */
+  count: number | null;
+  /** The lowest score drawn; null draws every box. */
+  score: number | null;
+  scores: ScoreRange;
+  onScore: (value: number | null) => void;
+}) {
+  return (
+    <>
+      <div className="chip-row" role="group" aria-label="Sources">
+        {sources.map((source) => (
+          <Chip key={source} on={!hiddenSources.has(source)} label={source} onClick={() => onToggleSource(source)} />
+        ))}
+      </div>
+      <Slider
+        label={score === null ? "Every score" : `Score ≥ ${score.toFixed(2)}`}
+        value={score ?? scores.min}
+        {...scores}
+        valueText={score === null ? "every score" : score.toFixed(2)}
+        onChange={onScore}
+      />
+      {score === null ? null : (
+        <button type="button" className="ghost" onClick={() => onScore(null)}>
+          Show every score
+        </button>
+      )}
+      <ul className="eval-legend" aria-label="Status legend">
+        <li>
+          <LineSample chip="unscored" />
+          <span>{STATUS_WORDS.unscored}</span>
+          {count === null ? null : <span className="num">{count}</span>}
+        </li>
+      </ul>
+    </>
+  );
+}
+
 export default function PredictionsBlock({
   runs,
   note,
@@ -108,9 +167,12 @@ export default function PredictionsBlock({
   cooperative,
   onToggleCooperative,
   counts,
+  unscoredCount,
   cooperativeCounts,
   score,
+  chosenScore,
   scoreDefault,
+  scores,
   onScore,
   token,
 }: PredictionsBlockProps) {
@@ -199,6 +261,27 @@ export default function PredictionsBlock({
               description={PANEL_DEFINITIONS.predictions.error.description}
             />
           ) : null}
+          {run && !run.evaluated ? (
+            <>
+              <p className="muted">
+                To score them against the scene's ground truth, run <code>coperceive eval run</code> with this
+                run's name.
+              </p>
+              <UnscoredControls
+                sources={sources}
+                hiddenSources={hiddenSources}
+                onToggleSource={onToggleSource}
+                count={unscoredCount}
+                score={chosenScore}
+                scores={scores}
+                onScore={onScore}
+              />
+              {note ? <p className="muted">{note}</p> : null}
+              <p className="muted eval-note">
+                {run.run.model} · score: {run.run.score_note}
+              </p>
+            </>
+          ) : null}
           {run?.evaluated ? (
             <>
               <Menu
@@ -263,9 +346,7 @@ export default function PredictionsBlock({
               <Slider
                 label={`Score ≥ ${score.toFixed(2)}`}
                 value={score}
-                min={0}
-                max={1}
-                step={0.01}
+                {...scores}
                 valueText={score.toFixed(2)}
                 onChange={onScore}
               />

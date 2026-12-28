@@ -9,6 +9,10 @@
 //! when the user checks a plan and again when they save it. It applies the CLI's own rules to
 //! the record (`registered_python` in `coperceive/models/codebase.py`) and refuses a plan it
 //! cannot answer for: it never guesses an interpreter.
+//!
+//! The check of an experiment's config overrides (`crate::overrides_check`) runs with the same
+//! code options and the same interpreter, read the same way ([`chosen_run`]), and the plan is
+//! held to what was checked ([`CheckedCode`]).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -95,6 +99,35 @@ pub struct PlanCode {
     pub registered_python: Option<String>,
 }
 
+impl PlanCode {
+    /// The code as the options of a run line, in their order there.
+    pub fn options(&self) -> Vec<String> {
+        code_options(&self.folder, &self.package, self.build)
+    }
+}
+
+/// The clone folder and the interpreter (empty: none is recorded) that a passed check of
+/// config overrides ran with. A plan request that carries them is planned only with the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckedCode {
+    pub folder: String,
+    pub plugin_python: String,
+}
+
+fn code_options(folder: &str, package: &str, build: bool) -> Vec<String> {
+    let mut words = vec![format!("code_dir={folder}"), format!("code_package={package}")];
+    if build {
+        words.push("code_build=true".to_string());
+    }
+    words
+}
+
+/// The clone folder of a registered codebase; what the page sent is checked again.
+fn chosen_folder(code: &CodeChoice, results_root: &str) -> Result<String, String> {
+    let registration = register(&code.url, &code.commit, &code.package, code.python.as_deref())?;
+    clone_target(&registration, results_root)
+}
+
 /// The request with its registered codebase written as the options the plugin takes, before
 /// the user's own, as `coperceive experiment plan` orders them. Checked again here: the
 /// request comes from the page.
@@ -109,8 +142,7 @@ pub fn with_code(request: &RunPlanRequest, results_root: &str) -> Result<RunPlan
                 .to_string(),
         );
     }
-    let registration = register(&code.url, &code.commit, &code.package, code.python.as_deref())?;
-    let folder = clone_target(&registration, results_root)?;
+    let folder = chosen_folder(code, results_root)?;
     let typed = match request.values.get("extras") {
         Some(Value::Array(typed)) => typed.clone(),
         _ => Vec::new(),
@@ -123,13 +155,8 @@ pub fn with_code(request: &RunPlanRequest, results_root: &str) -> Result<RunPlan
             ));
         }
     }
-    let mut extras = vec![
-        Value::from(format!("code_dir={folder}")),
-        Value::from(format!("code_package={}", code.package)),
-    ];
-    if code.build {
-        extras.push(Value::from("code_build=true"));
-    }
+    let words = code_options(&folder, &code.package, code.build);
+    let mut extras: Vec<Value> = words.into_iter().map(Value::from).collect();
     extras.extend(typed);
     let mut planned = request.clone();
     planned.values.insert("extras".to_string(), Value::from(extras));
@@ -217,11 +244,49 @@ pub fn code_run(
         _ => &[],
     };
     let options = options(extras.iter().filter_map(Value::as_str));
-    let Some((folder, package, build)) = named(&options).filter(|_| takes_code(declared)) else {
+    let Some(code) = named(&options).filter(|_| takes_code(declared)) else {
         return Ok(None);
     };
+    let recorded = !request.no_recorded_python;
+    let run = read_run(runner, code, request.code.as_ref(), given, recorded)?;
+    let same = |checked: &CheckedCode| {
+        checked.folder == run.code.folder && checked.plugin_python == run.plugin_python
+    };
+    if request.checked_code.as_ref().is_some_and(|checked| !same(checked)) {
+        return Err(
+            "The config overrides were checked with another interpreter or another folder of the \
+             model code than this run would use now: the record beside the clone or the server \
+             profile changed since. Check the overrides again, then check the plan again."
+                .to_string(),
+        );
+    }
+    Ok(Some(run))
+}
+
+/// The same facts for a codebase chosen from the server's list, before there is a plan request:
+/// the check of config overrides runs with the options and the interpreter of the job.
+pub fn chosen_run(
+    runner: &dyn RemoteRunner,
+    code: &CodeChoice,
+    results_root: &str,
+    given: &str,
+) -> Result<CodeRun, String> {
+    let folder = chosen_folder(code, results_root)?;
+    let words = (folder.as_str(), code.package.as_str(), code.build);
+    read_run(runner, words, Some(code), given, true)
+}
+
+/// A clone folder with its package and build choice, as the login node answers for it.
+/// `recorded`: without a `given` interpreter the run takes the recorded one.
+fn read_run(
+    runner: &dyn RemoteRunner,
+    (folder, package, build): (&str, &str, bool),
+    chosen: Option<&CodeChoice>,
+    given: &str,
+    recorded: bool,
+) -> Result<CodeRun, String> {
     let parts = clone_folder(folder)?;
-    let state = read_record(runner, folder, given.is_empty() && !request.no_recorded_python)?;
+    let state = read_record(runner, folder, given.is_empty() && recorded)?;
     if !state.cloned {
         return Err(format!(
             "The model code is not on the server: {folder} is not a git clone. Clone it first \
@@ -241,7 +306,6 @@ pub fn code_run(
         Some(python) => (python, InterpreterFrom::Recorded),
         None => (String::new(), InterpreterFrom::Manifest),
     };
-    let chosen = request.code.as_ref();
     let code = PlanCode {
         url: address(&parts),
         commit: parts[3].clone(),
@@ -254,7 +318,7 @@ pub fn code_run(
             .and_then(|code| code.python.clone())
             .filter(|python| !python.is_empty()),
     };
-    Ok(Some(CodeRun { code, plugin_python }))
+    Ok(CodeRun { code, plugin_python })
 }
 
 struct RecordState {
@@ -631,6 +695,41 @@ mod tests {
         assert_eq!(run.code.interpreter, InterpreterFrom::Manifest);
         assert_eq!(run.code.url, "https://github.com/example-lab/example-model.git");
         assert_eq!((run.code.commit.as_str(), run.code.package.as_str()), (COMMIT, ""));
+    }
+
+    #[test]
+    fn a_plan_runs_only_the_code_its_overrides_were_checked_with() {
+        let recorded = |path: &str| answer(1, 1, &format!("RECORD=1\n{path}\n"));
+        // The check asks what the plan asks, and gets the same options and interpreter.
+        let runner = recorded(PYTHON);
+        let checked = chosen_run(&runner, &choice(true), ROOT, "").expect("a run");
+        assert_eq!(planned(&runner, Some(choice(true)), ""), Ok(checked.clone()));
+        let sent = runner.1.lock().unwrap().clone();
+        assert!(sent.len() == 2 && sent[0] == sent[1], "{sent:?}");
+        let mut request = request(Some(choice(true)), json!([]));
+        let extras = with_code(&request, ROOT).expect("valid").values["extras"].clone();
+        assert_eq!(json!(checked.code.options()), extras);
+
+        request.checked_code = Some(CheckedCode {
+            folder: checked.code.folder.clone(),
+            plugin_python: checked.plugin_python.clone(),
+        });
+        let run = |runner: &Fake, request: &RunPlanRequest, root: &str, given: &str| {
+            code_run(runner, &with_code(request, root)?, &declared(), given)
+        };
+        assert_eq!(run(&runner, &request, ROOT, ""), Ok(Some(checked)));
+        let stale = |runner: &Fake, request: &RunPlanRequest, root: &str, given: &str| {
+            let error = run(runner, request, root, given).unwrap_err();
+            assert!(error.contains("Check the overrides again"), "{error}");
+        };
+        stale(&recorded("/opt/envs/model-b/bin/python"), &request, ROOT, "");
+        stale(&answer(1, 1, "RECORD=0"), &request, ROOT, "");
+        stale(&runner, &request, "/data/other/runs", "");
+        stale(&runner, &request, ROOT, "/opt/b/python");
+        // Checked while nothing was recorded, and a record is there now.
+        request.checked_code.as_mut().expect("set").plugin_python = String::new();
+        stale(&runner, &request, ROOT, "");
+        assert!(run(&answer(1, 1, "RECORD=0"), &request, ROOT, "").is_ok());
     }
 
     #[test]

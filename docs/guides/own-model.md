@@ -101,6 +101,8 @@ The job line is the one `coperceive model run --slurm` writes for the same state
 
 A saved plan holds to its registration. If you remove the registration from the list, or register the same commit again with another package or interpreter, the plan is refused when you prepare or submit the job; choose the code again and check a new plan. The Sweeps screen does not offer registered code.
 
+In New experiment, registered code and [config overrides](experiments.md#config-overrides-in-the-app) can be used together. The check of the overrides then uses the same clone folder, package, build choice and interpreter as the job, and imports none of the code. Choose the code first: a check that passed before does not count after you change it. The app also reads the clone's state and the recorded interpreter when it prepares and runs that check, and **Check plan** then reads them twice: to hold the plan to the check, and to build it.
+
 The experiment names the code in `model.code`, and so does the capsule of the finished run, once the worker has reported the same commit.
 
 ## Run a model from the clone

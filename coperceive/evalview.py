@@ -14,7 +14,10 @@ This module does not import a web framework; ``coperceive.app.server`` maps
 ``scene_id`` pass the scene-id rule, and every file a reader opens is resolved
 under it (:func:`coperceive.evaluation.evaluate.scene_file`). A ``run_id`` or
 ``scene_id`` that fails the rule is a 400; a run, a scene without predictions or a
-scene that has not been evaluated is a 404. Nothing here writes.
+scene that has not been evaluated is a 404, with one exception: the frame of a run that is
+not evaluated for the scene gives the run's own boxes, each with the status ``unscored``
+(:func:`unscored_row`), so that a detector's output can be looked at without a score.
+Nothing here writes.
 
 The match rows of one ``(run_id, scene_id)`` are kept in a small per-process
 cache keyed by the ``mtime_ns`` of ``matches.parquet``, so scrubbing through a
@@ -29,6 +32,7 @@ every outcome record of the scene and is slow on a long scene.
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
@@ -39,32 +43,44 @@ from coperceive.evaluation.box_comparison import build_box_comparison
 from coperceive.evaluation.commands import FailuresRequest, failures_document
 from coperceive.evaluation.contribution import dropped_agent
 from coperceive.evaluation.evaluate import (
+    MATCH_SCHEMA,
     MATCHES_FILE,
     METRICS_FILE,
     EvaluationError,
+    box_columns,
     read_matches,
     read_metrics,
     scene_file,
     scene_output_dir,
+    world_box,
 )
 from coperceive.evaluation.failure_groups import Measures, scene_measures
+from coperceive.evaluation.geometry import WorldBox
 from coperceive.evaluation.outcomes import OUTCOMES_FILE
 from coperceive.evaluation.predictions import (
     BOXES_FILE,
     RUN_FILE,
+    PredictionBox,
     PredictionError,
+    SceneBoxes,
     check_run_id,
     check_scene_id,
     list_runs,
     read_run_meta,
+    read_scene_boxes,
 )
 from coperceive.evaluation.report import preset_reference
+from coperceive.model import Scene
 from coperceive.se3 import SE3
 from coperceive.store import read_scene
 from coperceive.viewdata import box_lines, scene_directories
 
 CACHE_LIMIT = 8
 """How many ``(run_id, scene_id)`` match tables stay in memory; the oldest goes first."""
+
+UNSCORED_CACHE_BYTES = 256 * 1024**2
+"""How many bytes of runs that are not evaluated stay in memory, in at most
+:data:`CACHE_LIMIT` scenes; the oldest goes first. A larger scene is held alone."""
 
 MEASURE_CACHE_LIMIT = 256
 """How many scenes' pose and timing measures stay in memory; the oldest goes first."""
@@ -83,6 +99,11 @@ SERIES_KEYS = ("tp", "fp", "miss", "precision", "recall")
 RUN_OUTPUT_KEYS = ("agent_id", "source", "totals", "ap", "cooperative")
 
 
+UNSCORED = "unscored"
+"""The status of a box that was compared with nothing: its run is not evaluated for the scene,
+or it comes from a detector of a live session."""
+
+
 class EvalViewError(CoperceiveError):
     """A view request that cannot be answered; ``status`` is the HTTP status it maps to."""
 
@@ -98,6 +119,8 @@ class _CacheEntry:
 
 
 _cache: dict[tuple[str, str, int], _CacheEntry] = {}
+_unscored: dict[Path, tuple[tuple[int, int], SceneBoxes]] = {}
+_unscored_lock = threading.Lock()
 _measures: dict[Path, tuple[tuple[int, ...], Measures]] = {}
 _measures_lock = threading.Lock()
 _comparisons: dict[tuple[Path, str, str, str], tuple[tuple[object, ...], dict[str, object]]] = {}
@@ -153,14 +176,26 @@ def runs_for_scene(root: Path, scene_id: str) -> dict[str, object]:
 
 
 def frame_rows(
-    root: Path, run_id: str, scene_id: str, time_us: int, *, compare: str | None
+    root: Path,
+    run_id: str,
+    scene_id: str,
+    time_us: int,
+    *,
+    compare: str | None,
+    scene: Callable[[], Scene] | None = None,
 ) -> dict[str, object]:
     """The ``/frame`` body: the ``matches.parquet`` rows of ``run_id`` at ``time_us``.
 
-    Each row carries the §``matches.parquet`` columns plus ``center``, ``size_lwh``,
+    A run that is not evaluated for the scene gives its boxes as they are, placed by the
+    poses of ``scene`` and with no threshold (null); without ``scene``, or with ``compare``, it
+    is a 404. Each row carries the §``matches.parquet`` columns plus ``center``, ``size_lwh``,
     ``pose`` and ``lines`` (the 24-vertex edge list the scene frame uses for boxes).
     ``compare`` names a second run whose rows are returned under ``"compare"``.
     """
+    if scene is not None and compare is None:
+        directory = _boxes_dir(root, run_id, scene_id)
+        if not (directory / METRICS_FILE).is_file():
+            return _unscored_frame(root, run_id, scene_id, directory, time_us, scene)
     body = _frame(root, run_id, scene_id, time_us)
     body["compare"] = _frame(root, compare, scene_id, time_us) if compare is not None else None
     return body
@@ -254,6 +289,8 @@ def clear_cache() -> None:
     """Forget every cached match table, scene measure and box comparison (tests, a server
     that changes root)."""
     _cache.clear()
+    with _unscored_lock:
+        _unscored.clear()
     with _measures_lock:
         _measures.clear()
     with _comparisons_lock:
@@ -309,8 +346,8 @@ def _check(*, run_id: str | None = None, scene_id: str | None = None) -> None:
         raise EvalViewError(str(error), status=400) from error
 
 
-def _evaluated_dir(root: Path, run_id: str, scene_id: str) -> Path:
-    """``<root>/<run_id>/<scene_id>`` when the run exists, has boxes and has been evaluated."""
+def _boxes_dir(root: Path, run_id: str, scene_id: str) -> Path:
+    """``<root>/<run_id>/<scene_id>`` when the run exists and has boxes for the scene."""
     _check(run_id=run_id, scene_id=scene_id)
     try:
         directory = scene_output_dir(root, run_id, scene_id)
@@ -320,6 +357,12 @@ def _evaluated_dir(root: Path, run_id: str, scene_id: str) -> Path:
         raise EvalViewError(f"no run {run_id!r} under the predictions root", status=404)
     if not (directory / BOXES_FILE).is_file():
         raise EvalViewError(f"run {run_id!r} has no predictions for scene {scene_id!r}", status=404)
+    return directory
+
+
+def _evaluated_dir(root: Path, run_id: str, scene_id: str) -> Path:
+    """The folder of :func:`_boxes_dir` when the run is evaluated for the scene too."""
+    directory = _boxes_dir(root, run_id, scene_id)
     if not (directory / METRICS_FILE).is_file():
         raise EvalViewError(
             f"run {run_id!r} is not evaluated for scene {scene_id!r}: "
@@ -402,6 +445,84 @@ def _frame(root: Path, run_id: str, scene_id: str, time_us: int) -> dict[str, ob
         "score_threshold": config.get("score_threshold"),
         "rows": rows,
     }
+
+
+def unscored_row(index: int, box: PredictionBox, world: WorldBox) -> dict[str, object]:
+    """A box that was compared with nothing, in the shape of a row of ``matches.parquet``
+    whose columns about a comparison are empty; ``index`` numbers it."""
+    row: dict[str, object] = {name: None for name in MATCH_SCHEMA.names}
+    row |= {
+        "kind": "prediction",
+        "agent_id": box.agent_id,
+        "source": box.source,
+        "time_us": box.time_us,
+        "category": box.category,
+        "row": index,
+        "score": box.score,
+        "track_id": box.track_id,
+        "status": UNSCORED,
+    }
+    return _row_json(row | box_columns(world))
+
+
+def place_box(scene: Scene, box: PredictionBox) -> WorldBox:
+    """Where a predicted box stands in the world: the evaluator's own placement."""
+    return world_box(
+        scene,
+        box.agent_id,
+        box.time_us,
+        box.center,
+        box.size_lwh,
+        box.box_from_rpy,
+        box.frame,
+    )
+
+
+def _unscored_frame(
+    root: Path,
+    run_id: str,
+    scene_id: str,
+    directory: Path,
+    time_us: int,
+    load: Callable[[], Scene],
+) -> dict[str, object]:
+    placed: list[tuple[int, PredictionBox, WorldBox]] = []
+    try:
+        found = _unscored_boxes(root, run_id, scene_id, directory / BOXES_FILE).at(time_us)
+        if found:
+            scene = load()  # once a frame: it looks at the scene's files each time
+            placed = [(index, box, place_box(scene, box)) for index, box in found]
+    except (OSError, CoperceiveError) as error:
+        raise EvalViewError(
+            f"The boxes of run {run_id!r} cannot be placed in scene {scene_id!r}: {error}. "
+            "Write the run again for this scene.",
+            status=404,
+        ) from error
+    return {
+        "run_id": run_id,
+        "time_us": time_us,
+        "display_threshold": None,
+        "score_threshold": None,
+        "rows": [unscored_row(*item) for item in placed],
+        "compare": None,
+    }
+
+
+def _unscored_boxes(root: Path, run_id: str, scene_id: str, path: Path) -> SceneBoxes:
+    with _unscored_lock:  # the page asks for several samples at once: one of them reads
+        info = path.stat()
+        key = (info.st_mtime_ns, info.st_size)
+        held = _unscored.pop(path, None)
+        if held is None or held[0] != key:
+            held = (key, read_scene_boxes(root, run_id, scene_id))
+        room = UNSCORED_CACHE_BYTES - held[1].nbytes
+        while _unscored and (
+            len(_unscored) >= CACHE_LIMIT
+            or sum(boxes.nbytes for _, boxes in _unscored.values()) > room
+        ):
+            del _unscored[next(iter(_unscored))]
+        _unscored[path] = held
+        return held[1]
 
 
 def _series(root: Path, run_id: str, scene_id: str) -> dict[str, object]:

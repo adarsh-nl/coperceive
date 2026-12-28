@@ -2,7 +2,7 @@
 
 `coperceive ros2 convert` turns a recorded ROS 2 bag into one scene: each agent's poses, LiDAR sweeps, camera images and detected boxes. It needs no ROS 2 installation and imports nothing of ROS; it reads the recording file directly and never writes to it.
 
-`coperceive ros2 live` takes the same topics from a running ROS 2 system instead, through your own ROS 2 installation, shows them in the viewer as they arrive and can record them into a scene: see [Live topics](#live-topics).
+`coperceive ros2 live` takes the same topics from a running ROS 2 system instead, through your own ROS 2 installation, shows them in the viewer as they arrive and can record them into a scene: see [Live ROS 2 topics](ros2-live.md).
 
 **Not yet verified on a real recording.** The reader follows the public message definitions and is tested with synthetic recordings only. Check the first scene you convert against what you know of the drive, and treat a wrong-looking result as a defect to report.
 
@@ -108,7 +108,7 @@ Times are whole microseconds: `sec * 1 000 000 + nanosec // 1000`.
 
 ## Camera images
 
-Each converted image is a PNG file at `images/<agent>/<sensor>/<time in microseconds>.png` inside the scene folder, listed in the scene's image table with that path. The pixels are the message's own: `bgr8` and `bgra8` are reordered to RGB, `mono16` keeps its 16 bits, and nothing is scaled or colour-corrected. The app's camera strip shows a small 8-bit copy, so a `mono16` image may look almost white there although the PNG file holds every value. When every image of a camera has the same size, the size is written to the camera; no focal length or principal point is written, because calibration is not read.
+Each converted image is a PNG file at `images/<agent>/<sensor>/<time in microseconds>.png` inside the scene folder, listed in the scene's image table with that path. The pixels are the message's own: `bgr8` and `bgra8` are reordered to RGB, `mono16` keeps its 16 bits, and nothing is scaled or colour-corrected. The app's camera strip and split view show an 8-bit copy, so a `mono16` image may look almost white there although the PNG file holds every value. When every image of a camera has the same size, the size is written to the camera; no focal length or principal point is written, because calibration is not read. So the camera has no frustum in the 3D view, and no boxes or points are drawn on its image; the split view says so.
 
 Before an image is copied, its sizes are checked against the message: at most 16 384 pixels a side and 67 108 864 pixels, a row length (`step`) of at least the width times the bytes of one pixel, and `step` times the height equal to the bytes of the image. An image that fails a check is skipped with the reason.
 
@@ -143,7 +143,7 @@ agents:
 
 The summary says for every topic which of the two was done, and how many boxes were written. The scene's `manifest.json` says it too, in the agent's `platform` (`ros2_predictions_<source>` or `ros2_ground_truth`), and `run.json` states that its boxes are a detector's output.
 
-To see a detector's boxes in the viewer, score the run first; the viewer draws runs that have been scored:
+The viewer draws a detector's boxes as they are, marked **Prediction, not evaluated**, when the run is chosen in its Predictions block. To compare them with ground truth, score the run:
 
 ```bash
 coperceive eval run ros2-detections --root /data/scenes
@@ -170,81 +170,3 @@ One line per configured topic gives the messages read, converted and skipped, th
 ## Limits
 
 One recording file becomes one scene, held in memory while it is written: at most 4 GiB of points, 4 GiB of PNG images, 1 000 000 boxes, 256 MiB per message. For a long drive, convert parts of it with `--start` and `--end`, or record with a split size or duration and convert one `.db3` file at a time. A recording with a non-empty `-wal` or `-journal` file beside it is refused: it was probably not closed, and part of it may be only in that file. The design note `docs/design/v02-b10-ros2-bridge.md` lists every field that is read and every limit.
-
-## Live topics
-
-`coperceive ros2 live` subscribes to the topics of a topic configuration on a running ROS 2 system and serves what they carry on this machine's loopback address, `127.0.0.1`, only. The viewer of that address shows them as they arrive, and **Record** makes a scene of them. You start the command, and it runs until you stop it with Ctrl-C; nothing else starts it.
-
-**Not yet verified with a real ROS 2 system.** It is tested with a small stand-in for the ROS 2 Python client only. The calls it makes to that client are listed in the design note; check the first session against what you know your robots publish, and treat a wrong-looking result as a defect to report.
-
-### What it needs
-
-The ROS 2 Python client, `rclpy`, of your own ROS 2 installation, importable by the Python that runs Coperceive (3.11 or later). Coperceive installs nothing of ROS and downloads nothing: in a shell where `rclpy` cannot be imported, the command says so and stops before it opens a port. `rclpy` is built for one Python version, so a ROS 2 installation built for an older Python than 3.11 cannot be used.
-
-### Steps
-
-1. Use the topic configuration of `ros2 convert` (see [Configuration fields](#configuration-fields)). The same file serves both commands.
-2. In a shell where your ROS 2 setup file is sourced (for example `source /opt/ros/<distro>/setup.bash`, the place depends on your installation), start the session. `--root` is the folder of scenes the server also serves, as for `coperceive serve`; it may hold no scene yet:
-
-    ```bash
-    coperceive ros2 live --config topics.yaml --root /data/scenes
-    ```
-
-3. Open `http://127.0.0.1:8731/#/viewer` in a browser on the same computer. With a token, enter it under the gear button. The viewer opens on **Live ROS 2 session**, the first entry of its scene list.
-4. To keep a part of the drive, give a name and press **Record**, then **Stop and save**. **Open** shows the new scene.
-5. Stop with Ctrl-C, after saving.
-
-### What it does
-
-- **Topics.** Each configured topic waits until the ROS graph lists it (the graph is asked once a second), then is checked by its type as `ros2 convert` checks a recording's: a pose topic must be a `PoseStamped` or `Odometry`, a point cloud topic a `PointCloud2`, a camera topic an `Image`, a detections topic a `Detection3DArray`. Live messages do not carry their definition, so a detections topic without `layout` in the configuration is refused. A topic listed with another type, or with several types, is refused, and its state says why; the other topics go on. A refused topic is not looked at again: correct the configuration or the publisher and start the session again.
-- **Conversion.** Messages are taken in their serialised form and converted by the code of `ros2 convert`: the same frames, the same stamps (`time.stamp`), the same checks, the same reasons for what is skipped, and the same counts as in the summary of `ros2 convert`. The receive time that `time.stamp: receive` and `header_or_receive` use is this machine's clock when the ROS 2 client hands the message on. In `/api/live/items` every item keeps its own time; the time steps of the viewer and of a recording follow `time.frames`.
-- **Quality of service.** Topics are subscribed to with the ROS 2 client's sensor-data profile. As far as is known, and not verified with a real ROS 2 system (see the note at the top of this section), that profile keeps only the newest few messages that the session has not taken yet: when messages arrive faster than they are converted (large camera images become PNG files, which takes time), the client drops the older ones before the session sees them, and those are not counted.
-- **The buffer.** Converted items wait in memory, numbered from 1 in the order they were converted. Each pose topic keeps its newest 2000 items, each point cloud and camera topic its newest 20, each detections topic its newest 200, and the sweeps, images and boxes (counted as 1 KiB each) of all topics together at most 512 MiB; past a limit the oldest leave first. Nothing waits for a reader: a reader that falls behind finds that the items it did not fetch in time are gone. `/api/live/items` says how many of the items after its `after` number it missed (`missed`), and a sweep, image or message of boxes that has left answers 410. A message larger than the whole buffer is skipped and counted.
-
-### The timeline
-
-The viewer shows the time steps that `ros2 convert` would make of the same messages (see [Time steps](#time-steps)). **Set `time.frames`** unless your poses are stamped with the scan times: without it, a robot whose topics are stamped independently, the usual case, shows its poses and no lidar at all, because no pose has exactly the time of a sweep. The card below then says **No lidar is drawn** and names this setting; add it to the configuration and start the session again. A step appears once every topic has sent something later, usually one message period after it happened; a topic that is silent for 2 seconds is no longer waited for. While the playhead is on the newest step it moves on with the session. Step back, scrub or play to look at something, then press **Go to the newest step** (or End on the timeline).
-
-The **Live session** card at the top of the right panel says what is missing:
-
-- **No pose.** An agent without a pose at the step is named, and its sweep is not drawn. No pose is guessed.
-- **On no step.** Sweeps whose agent has no pose at their time, or that are further than `tolerance_ms` from a step, are counted, with the setting that helps.
-- **Points not read in time.** No step or pose is lost when the page is slow: the server makes the steps in time by itself. The points can be: the server keeps the newest 20 sweeps of a topic, and a sweep that leaves before the page has read it is gone, because the page is slow or because its step was held back (below). Its step is shown without it and says so, and the card counts these sweeps. The page reads the newest sweeps first. It also counts the steps it did not read before they left the timeline (the newest 1200 are kept), for example in a background tab.
-- **Held back too long.** A step waits until every topic has gone past it, and the buffer keeps only the newest 20 sweeps of a topic: two seconds at ten sweeps a second, one at twenty. When a topic sends much less often than the LiDARs do, or the clock of one robot is that far behind the others', sweeps leave the buffer before their step can be made. They are missing from the timeline (with `time.frames`, whole steps are, when the sweeps of its topic leave), and the card counts them and names the topics it waited for. Leave a slow topic you do not need out of the configuration, or set the robots' clocks together. A recording is not affected: it keeps every message.
-- **Too late.** Messages with a time the timeline has already passed are counted. When you start a replay again, start the session again too.
-- **Topics.** A topic without a publisher, a refused topic, and a topic none of whose messages could be converted are listed with the reason.
-- **Detected boxes.** The boxes of a detections topic are not drawn and not recorded, and the card says so for each such topic. The timeline does not wait for these topics. The boxes can be read from the [routes](#routes) below.
-- **The end.** When the ROS 2 client stops, or the server no longer answers, the card says so. The steps read so far stay.
-
-A step joins the timeline once its points are read or known to be gone, so with large sweeps the timeline can lag behind the session. The timeline holds the newest 1200 steps. The points of older steps stay available as long as the browser's memory limit (Settings, Viewer) allows; a step whose points are gone says so. Camera images are not shown live; they are recorded.
-
-### Recording
-
-**Record** keeps every message the session converts, also those the page did not show in time, until **Stop and save**. The scene is then written by the code of `ros2 convert`, `time.frames` included, into a new folder under `--root`, and is the scene `ros2 convert` would write for a recording of the same messages, without the boxes of detections topics. **What was written** shows the same summary; for a detections topic it says that its boxes are not recorded. Without `time.frames`, an agent with a fixed pose then has no pose at the times of its boxes either. To keep them, record the topics with ROS 2 and [convert the recording](#detected-boxes).
-
-- A name that already exists is refused; nothing is ever written over.
-- Everything is held in memory until you save (at most 4 GiB of points and 4 GiB of images, then it stops by itself and asks you to save). **Discard** forgets it.
-- When saving fails, the recording is kept: choose another name or free some space, then press **Save**.
-- Save before you stop the command. A recording that was not saved is lost with it, and the command says so.
-
-### Routes
-
-The routes are under `/api`, with the token and address rules below. All but the last are `GET` routes that change nothing.
-
-| Route | Answer |
-| --- | --- |
-| `/api/live/status` | The world frame, the stamp choice, each agent (with its fixed pose, if any), each sensor's place on its agent, each topic's state (`waiting`, `subscribed` or `refused`, with the problem), its counts (read, converted, skipped by reason, notes, `frame_id` values, items that left the buffer; for detections also the source, whether the configuration calls them ground truth, and class ids that are not listed), whether the ROS 2 client is running, and the buffer's size and limits. |
-| `/api/live/items?after=N&limit=M` | The items numbered above `N` (default 0), oldest first, at most `M` (1 to 1000, default 200): topic, agent, sensor, kind (`pose`, `points`, `image` or `boxes`), time in microseconds, receive time, the pose (`world ← body`) of a pose, the number of points of a sweep, the size of an image, the number of boxes. Then the newest number, the oldest number still held, and `missed`. |
-| `/api/live/items/{seq}/points` | One sweep as the scene format stores it: little-endian float32 `x y z intensity` per point, in the sensor's own frame (its place is in the status). |
-| `/api/live/items/{seq}/image` | One camera image as the PNG file `ros2 convert` would write for it. |
-| `/api/live/items/{seq}/boxes` | The boxes of one detections message: class, score, id, centre, size and rotation, in the frame the answer names (`body` or `world`), with `ground_truth` and `source` as the configuration gives them. |
-| `/api/live/scene`, `/api/live/frame?time_us=T`, `/api/live/points?time_us=T&agent_id=A&sensor_id=S` | The session's summary, one time step, and one sweep in the world, in the form of the scene routes the viewer uses. A step or sweep that is no longer kept answers 410. |
-| `/api/live/steps?after=N&limit=M` | The time steps numbered above `N`, oldest first, then the server's counts for the card above (sweeps drawn and on no step, messages held back too long or too late), the `time.frames` topic and the state of the recording. |
-| `POST /api/live/recording`, `/api/live/recording/save`, `/api/live/recording/discard` | Start a recording (`{"scene_id": "yard-run-4"}`), write it, or forget it. They need the header `X-Coperceive-Request: 1`, as every writing route of the app. |
-
-On a server not started by `coperceive ros2 live` these routes answer 404, the desktop app's own server included: a live session is a second server beside it, on its own port, with its own token.
-
-### Address and token
-
-The server is the app's own server, bound to `127.0.0.1` only; there is no option for another address. `--port` chooses its port (default 8731), and `--port 0` with `--port-file PATH` lets the system pick a free one and writes `port=<n>` to that file, as `coperceive serve --port-file` does. With a token (`--token-file PATH`, a file you own with mode 0600 or 0400, or the `COPERCEIVE_TOKEN` environment variable), every `/api` request needs `Authorization: Bearer <token>`. Without one, only requests addressed to `127.0.0.1`, `localhost` or `[::1]` on the server's port are answered, as for `coperceive serve`. The session subscribes and reads: it publishes nothing to the ROS 2 system. It writes nothing but the scenes you record.
-
