@@ -6,7 +6,7 @@ import { downloadTownMap, onTownMapProgress, isTauriEnvironment } from "../deskt
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { CSS2DObject, CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
-import { apiBase, authHeaders, errorDetail } from "../api/client";
+import { apiBase, authHeaders, errorDetail, requestError, RequestError } from "../api/client";
 import {
   classColor,
   defaultAppearance,
@@ -74,7 +74,14 @@ import {
 } from "../desktop/local";
 import { getRevealLabel, getModifierKey } from "../desktop/platform";
 import PaperExportPanel from "./PaperExportPanel";
-import { defaultPaperOptions, paperRequestBody, paperSavedNote, type PaperOptions } from "./paperExport";
+import {
+  defaultPaperOptions,
+  paperCapsuleReport,
+  paperRequestBody,
+  paperSavedNote,
+  type PaperCapsuleReport,
+  type PaperOptions,
+} from "./paperExport";
 import {
   formatClock,
   indexAfter,
@@ -1525,6 +1532,8 @@ export default function Viewer({
     error: string;
   } | null>(null);
   const [paperOptions, setPaperOptions] = useState<PaperOptions>(defaultPaperOptions);
+  const [paperAddressProblem, setPaperAddressProblem] = useState("");
+  const [paperCapsules, setPaperCapsules] = useState<PaperCapsuleReport | null>(null);
   const [exportNote, setExportNote] = useState("");
   const [exportSource, setExportSource] = useState("view");
   const [exportFormat, setExportFormat] = useState<"mp4" | "gif" | "png">("mp4");
@@ -4606,10 +4615,11 @@ export default function Viewer({
       body: JSON.stringify(payload),
     });
     if (!response.ok) {
-      throw new Error(await errorDetail(response));
+      throw await requestError(response);
     }
     return (await response.json()) as {
       path?: unknown;
+      capsules?: unknown;
       frames?: unknown;
       width?: unknown;
       height?: unknown;
@@ -4757,6 +4767,8 @@ export default function Viewer({
     }
     setExporting(true);
     setPlotNote("");
+    setPaperAddressProblem("");
+    setPaperCapsules(null);
     setExportNote("Writing the paper export…");
     try {
       const when = summary.times_us[Math.min(frameIndex, Math.max(summary.times_us.length - 1, 0))];
@@ -4785,7 +4797,13 @@ export default function Viewer({
         await downloadExported(path);
       }
       setExportNote(paperSavedNote(savedName));
+      setPaperCapsules(paperCapsuleReport(saved.capsules));
     } catch (error) {
+      if (error instanceof RequestError && error.field === "capsule_base_url") {
+        setPaperAddressProblem(error.message);
+        setExportNote("The paper export was not written: check the capsules' web address below.");
+        return;
+      }
       setExportNote(error instanceof Error ? error.message : "Paper export failed.");
     } finally {
       setExporting(false);
@@ -6631,7 +6649,12 @@ export default function Viewer({
           disabled={!summary || exporting}
           runA={run?.evaluated ? run.run_id : ""}
           comparison={paperComparison}
-          onChange={setPaperOptions}
+          addressProblem={paperAddressProblem}
+          capsuleReport={paperCapsules}
+          onChange={(next) => {
+            setPaperOptions(next);
+            setPaperAddressProblem("");
+          }}
           onExport={() => void exportPaper()}
         />
         {plotUrl ? <img className="plot-preview" src={plotUrl} alt={plotAlt} /> : null}

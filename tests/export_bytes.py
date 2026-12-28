@@ -7,9 +7,9 @@
 left at its default) or ``reference`` (``tests/plot_reference_base.py``, the module as
 it was before exports could colour by agent). The figures land in ``<directory>/files``.
 
-One process per kind and variant, because a figure depends on what its process drew
-before: the paper export's plots set process-wide matplotlib settings (fonts, the SVG
-text mode, the SVG id salt) and every later bird's-eye or camera figure inherits them.
+One process per kind and variant, so that nothing a figure leaves behind in its process
+can reach another one. The paper export's plots once left their matplotlib settings (fonts,
+the SVG text mode, the SVG id salt), and every later bird's-eye or camera figure took them.
 """
 
 from __future__ import annotations

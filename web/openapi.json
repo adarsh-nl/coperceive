@@ -7731,6 +7731,22 @@
             "type": "array",
             "title": "Allow Datasets"
           },
+          "capsules": {
+            "type": "boolean",
+            "title": "Capsules",
+            "default": false
+          },
+          "capsule_base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capsule Base Url"
+          },
           "frames": {
             "items": {
               "$ref": "#/components/schemas/PaperFrameIn"
@@ -7775,6 +7791,17 @@
               }
             ],
             "title": "Source"
+          },
+          "radius_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Radius M"
           }
         },
         "type": "object",
