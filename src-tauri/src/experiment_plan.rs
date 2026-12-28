@@ -1285,6 +1285,20 @@ fn rerun_preset(
     }
 }
 
+/// Whether `text` is a fault spec as coperceive writes it, for a text that comes with no
+/// `fault` object to hold it against ([`fault_matches`]): the canonical layout and, for
+/// version 2, the format's own header around its agents. The CLI reads it again.
+pub fn is_fault_text(text: &str) -> bool {
+    canonical_fault_text(text)
+        && (!text.starts_with('{')
+            || serde_json::from_str::<Value>(text).is_ok_and(|fault| {
+                fault["format"] == "coperceive-fault-spec"
+                    && fault["format_version"] == 2
+                    && fault["seed"].is_u64()
+                    && fault["agents"].is_object()
+            }))
+}
+
 /// Whether `text` is laid out as coperceive writes a `--perturb` text: version 2 JSON or
 /// the version 1 pairs (as [`fault_matches`] reads them). The text is passed on unchanged.
 fn canonical_fault_text(text: &str) -> bool {

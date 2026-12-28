@@ -135,13 +135,14 @@ class FaultModel(BaseModel):
 
 
 class FaultRepair(BaseModel):
-    """A method ``--repair`` accepts. A package's method has no version or modalities here:
-    listing never imports it."""
+    """A method ``--repair`` accepts; ``options`` are the defaults a run records. A package's
+    method has only its name here: listing never imports it."""
 
     name: str
     source: Literal["builtin", "package"]
     version: str | None
     modalities: list[str] | None
+    options: dict[str, str] | None
 
 
 class FaultPlugin(BaseModel):

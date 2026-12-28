@@ -39,11 +39,13 @@ const React = await import("react");
 const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { default: NewExperiment } = await import("./NewExperiment.tsx");
+const { useStudioAsks } = await import("./studioJob.ts");
 const { emptyProfile } = await import("./hpc.ts");
 const { writeCachedIndex } = await import("./indexCache.ts");
 import type { ClusterIndexDocument } from "./clusterDatasets.ts";
 import type { ServerEntry } from "./hpc.ts";
 import type { BuiltinPlugin, PipelineEntry, RunPlan } from "./runPlan.ts";
+import type { StudioAsk, StudioJob } from "./studioJob.ts";
 
 const fixtures = new URL("../../../tests/fixtures/plan_parity/", import.meta.url);
 const listing = JSON.parse(readFileSync(new URL("model_list_no_raw.json", fixtures), "utf8")) as {
@@ -125,8 +127,17 @@ interface Call {
 const calls: Call[] = [];
 // While set, experiment_plan_request waits for it: a choice can change while the mapping runs.
 let holdMapping: Promise<void> | null = null;
+// What the viewer's fault studio asks for (the shell gives it once), the shell's event for it,
+// and the state the job watch reads.
+let studioAsked: StudioAsk | null = null;
+let onStudioJob: (() => void) | null = null;
+let watched: Record<string, unknown> = { state: "pending", queue_reason: "Priority" };
+let unreachable = "";
+let nextJob = "4242";
 
+Object.assign(dom.window, { __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => undefined } });
 (dom.window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+  transformCallback: (callback: unknown) => callback,
   invoke: async (command: string, args: Record<string, unknown> = {}) => {
     calls.push({ command, args });
     switch (command) {
@@ -187,18 +198,34 @@ let holdMapping: Promise<void> | null = null;
           preview_hash: "hash-of-render-1",
         };
       case "submit_run_plan":
-        return { job_id: "4242", state: "pending", queue_reason: "Priority", plan_id: "plan-7" };
+        return { job_id: nextJob, state: "pending", queue_reason: "Priority", plan_id: "plan-7" };
       case "job_watch_status":
+        if (unreachable) throw unreachable;
         return {
-          job_id: "4242",
+          job_id: args.jobId,
           plan_id: "plan-7",
           job_name: "coperceive-run-plan-7",
-          state: "pending",
-          queue_reason: "Priority",
           elapsed: null,
           time_left: null,
           node: null,
+          ...watched,
         };
+      case "take_studio_request": {
+        const taken = studioAsked;
+        studioAsked = null;
+        return taken;
+      }
+      case "record_studio_job":
+        return null;
+      case "run_evaluation":
+        return null;
+      case "job_watch_logs":
+        return { text: "", truncated: false };
+      case "plugin:event|listen":
+        if (args.event === "studio-job") onStudioJob = args.handler as () => void;
+        return 1;
+      case "plugin:event|unlisten":
+        return null;
       case "prediction_stream":
         return { offset: 0, size: 0, boxes: 0, sources: [], progress: null, idle: true, latest: null };
       default:
@@ -532,6 +559,187 @@ test("a choice changed while the plan is being checked drops the result of the e
     assert.deepEqual(last.experiment.split.scene_ids, ["s3", "s2"]);
   } finally {
     holdMapping = null;
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+test("a fault studio request fills the steps in; its job is noted only once the user confirms it", async () => {
+  const shown: number[] = [];
+  function Shell() {
+    useStudioAsks(() => shown.push(1));
+    return React.createElement(NewExperiment);
+  }
+  const request = { scene_id: "s2", plugin: "opencood", model: "cobevt-lidar-v2xset", spec: FAULT_TEXT, repair: "bev-grid-search" };
+  const dataset = { profile_id: "server-1", cache: `/home/tester/results/${RELATIVE}`, raw_root: "/data/v2xset" };
+  studioAsked = { request, dataset };
+  const started = Date.now();
+  // Every note says when its state was read; that time is checked here and then left out.
+  const noted = () =>
+    called("record_studio_job").map((call) => {
+      const { read_at, ...note } = call.args.job as StudioJob;
+      assert.ok(read_at >= started && read_at <= Date.now(), String(read_at));
+      return note;
+    });
+  const submits = called("submit_run_plan").length;
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(Shell));
+  });
+  const ticked = () => ["s3", "s1", "s2"].filter((id) => box(id, "fieldset").checked);
+  const submitFromDialog = async () => {
+    await click(button("Check plan"));
+    await until("the checked plan", () => document.querySelector('[aria-label="Plan"]') !== null);
+    await click(button("Save plan and show the job script"));
+    await until("the script", () => document.querySelector('pre[aria-label="Experiment job script"]') !== null);
+    await click(button("Submit job…"));
+    const open = dialog();
+    assert.ok(open);
+    assert.equal(document.activeElement?.textContent, "Cancel", "Cancel has the focus");
+    assert.ok((open.textContent ?? "").includes(SCRIPT), "the exact script is in the dialog");
+    return open;
+  };
+  try {
+    await until("the model", () => document.querySelector<HTMLSelectElement>('select[aria-label="Model"]')?.value === "opencood/cobevt-lidar-v2xset");
+    assert.deepEqual(shown, [1], "the screen is brought forward once");
+    assert.equal(field<HTMLSelectElement>('select[aria-label="Dataset"]').value, "v2xset|/data/v2xset");
+    assert.deepEqual(ticked(), ["s2"], "only the scene on screen");
+    assert.equal(field<HTMLTextAreaElement>("#experiment-faults").value, FAULT_TEXT);
+    assert.equal(field<HTMLInputElement>("#experiment-repair").value, "bev-grid-search");
+    const banner = () => document.querySelector('[aria-label="From the fault studio"]')?.textContent ?? "";
+    assert.match(banner(), /^Faulted run from the fault studio, scene s2\. .* Nothing is submitted until you confirm the job script\.$/);
+
+    // Agents belong to a scene: with a second scene the step says what coperceive will refuse.
+    const refusal = "coperceive refuses the whole job before the model starts";
+    assert.ok(!(document.body.textContent ?? "").includes(refusal));
+    await click(box("s1", "fieldset"));
+    assert.ok((field('[aria-label="Step 3: Scenes"]').textContent ?? "").includes(refusal));
+    assert.equal(banner(), "", "with other scenes the steps are no longer the request's");
+    await click(box("s1", "fieldset"));
+
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/cobevt.zip");
+    const open = await submitFromDialog();
+    const input = called("experiment_plan_request").at(-1)?.args.input as Record<string, any>;
+    assert.deepEqual([input.experiment.split.scene_ids, input.perturbation, input.repair], [["s2"], FAULT_TEXT, { name: "bev-grid-search", options: [] }]);
+    // Nothing is submitted or noted before the confirmation, and nothing after Cancel.
+    await click(Array.from(open.querySelectorAll("button")).find((item) => item.textContent === "Cancel")!);
+    assert.equal(dialog(), null);
+    assert.deepEqual([called("submit_run_plan").length, noted().length], [submits, 0]);
+
+    await click(button("Submit job…"));
+    await click(Array.from(dialog()!.querySelectorAll("button")).find((item) => item.textContent === "Submit job")!);
+    await until("the first note", () => noted().length > 0);
+    assert.equal(called("submit_run_plan").length, submits + 1);
+    const note = { request, repair_options: [], job_id: "4242", plan_id: "plan-7", server_name: "Cluster A", followed: true };
+    assert.deepEqual(noted()[0], { ...note, state: "pending", queue_reason: "Priority", exit_code: null });
+
+    // A read that fails is noted as such, with the last state, until one works again.
+    unreachable = "ssh: connection refused";
+    await click(button("Refresh now"));
+    await until("the failed read", () => noted().at(-1)?.followed === false);
+    assert.deepEqual(noted().at(-1), { ...note, state: "pending", queue_reason: "Priority", exit_code: null, followed: false });
+    unreachable = "";
+    await click(button("Refresh now"));
+    await until("the next read", () => noted().at(-1)?.followed === true);
+
+    // Every state the job watch reads is noted; no second poller asks for it.
+    watched = { state: "failed", queue_reason: null, exit_code: 5 };
+    await click(button("Refresh now"));
+    await until("the failed state", () => noted().at(-1)?.state === "failed");
+    assert.deepEqual(noted().at(-1), { ...note, state: "failed", queue_reason: null, exit_code: 5 });
+
+    // The clean run next: the same screen, the checkpoint kept, no faults; the first job stays watched.
+    studioAsked = { request: { ...request, spec: null, repair: null }, dataset };
+    await act(async () => onStudioJob?.());
+    await until("the clean request", () => banner().startsWith("Clean run from the fault studio, scene s2."));
+    await until("the model again", () => field<HTMLSelectElement>('select[aria-label="Model"]').value === "opencood/cobevt-lidar-v2xset");
+    assert.equal(box("Inject the faults of a recorded fault spec").checked, false);
+    assert.equal(field<HTMLInputElement>("#experiment-checkpoint").value, "/data/checkpoints/cobevt.zip");
+    nextJob = "4243";
+    watched = { state: "running", queue_reason: null };
+    assert.match(banner(), /The steps below are filled in from it\./);
+    const again = await submitFromDialog();
+    await click(Array.from(again.querySelectorAll("button")).find((item) => item.textContent === "Submit job")!);
+    await until("the clean job's note", () => noted().at(-1)?.job_id === "4243" && noted().at(-1)?.state === "running");
+    assert.deepEqual(noted().at(-1)?.request, { ...request, spec: null, repair: null });
+    assert.equal(document.querySelectorAll('[aria-label="Job watch"]').length, 2);
+    assert.equal(banner(), "", "submitted: the request is done");
+
+    // What the app cannot fill in is said, and nothing is guessed.
+    studioAsked = { request: { ...request, scene_id: "elsewhere" }, dataset };
+    await act(async () => onStudioJob?.());
+    await until("the unknown scene", () => banner().includes("The dataset the viewer shows is not indexed in this app with this scene"));
+    assert.ok(!banner().includes("The steps below are filled in from it."));
+    studioAsked = { request: { ...request, scene_id: "elsewhere" }, dataset: null };
+    await act(async () => onStudioJob?.());
+    await until("the unknown scene again", () => banner().includes("No dataset indexed in this app has this scene."));
+    studioAsked = { request: { ...request, scene_id: "s4", model: "gone" }, dataset };
+    await act(async () => onStudioJob?.());
+    await until("the stale scene", () => banner().includes("This scene is not prepared on the cluster"));
+    assert.ok(banner().includes("The cluster's list has no model opencood/gone"));
+    assert.deepEqual(ticked(), []);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+  // The screen closed over a running job: its last note says that nothing follows it any more.
+  const last = noted().filter((note) => note.job_id === "4243").at(-1);
+  assert.deepEqual([last?.state, last?.followed], ["running", false]);
+});
+
+test("the consent to load pickled objects never passes to a model it was not given for", async () => {
+  function Shell() {
+    useStudioAsks(() => undefined);
+    return React.createElement(NewExperiment);
+  }
+  const dataset = { profile_id: "server-1", cache: `/home/tester/results/${RELATIVE}`, raw_root: "/data/v2xset" };
+  const request = { scene_id: "s2", plugin: "opencood", model: "cobevt-lidar-v2xset", spec: FAULT_TEXT, repair: null };
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  studioAsked = { request, dataset };
+  await act(async () => {
+    root.render(React.createElement(Shell));
+  });
+  const banner = () => document.querySelector('[aria-label="From the fault studio"]')?.textContent ?? "";
+  const chosen = () => document.querySelector<HTMLSelectElement>('select[aria-label="Model"]')?.value;
+  const trust = () => box("trust_checkpoint_pickle=true");
+  const ask = async (change: object, model: string) => {
+    studioAsked = { request: { ...request, ...change }, dataset };
+    await act(async () => onStudioJob?.());
+    await until(`the model ${model}`, () => studioAsked === null && banner() !== "" && chosen() === `opencood/${model}` && box("s2", "fieldset").checked);
+  };
+  try {
+    await until("the model", () => chosen() === "opencood/cobevt-lidar-v2xset");
+    assert.equal(trust().checked, false);
+    await click(trust());
+    // The clean job of the same model on the same server keeps it, as it keeps the checkpoint.
+    await ask({ spec: null }, "cobevt-lidar-v2xset");
+    assert.equal(trust().checked, true);
+    // Another model does not get it, and neither does the first one when it is asked for again.
+    await ask({ model: "fcooper-lidar-opv2v" }, "fcooper-lidar-opv2v");
+    assert.equal(trust().checked, false);
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/fcooper.zip");
+    await click(button("Check plan"));
+    await until("the checked plan", () => document.querySelector('[aria-label="Plan"]') !== null);
+    const input = called("experiment_plan_request").at(-1)?.args.input as { experiment: any; options: string[] };
+    assert.deepEqual([input.experiment.model.key, input.options], ["fcooper-lidar-opv2v", []]);
+    await ask({}, "cobevt-lidar-v2xset");
+    assert.equal(trust().checked, false);
+    // A request without a model leaves the choice to the user, and the consent with it.
+    await click(trust());
+    studioAsked = { request: { ...request, plugin: null, model: null }, dataset };
+    await act(async () => onStudioJob?.());
+    await until("no model", () => banner() !== "" && chosen() === "");
+    await change(field('select[aria-label="Model"]'), "opencood/cobevt-lidar-v2xset");
+    assert.equal(trust().checked, false);
+  } finally {
     await act(async () => {
       root.unmount();
     });

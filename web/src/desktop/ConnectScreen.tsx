@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { JobsIndicator } from "./JobsIndicator";
 import { ViewLinkNotice } from "./ViewLinkNotice";
+import { useStudioAsks } from "./studioJob";
 import { useEffect, useState } from "react";
 import {
   LocalExecutionTarget,
@@ -416,6 +417,8 @@ export default function ConnectScreen({ onConnected }: ConnectScreenProps) {
       window.dispatchEvent(new CustomEvent("coperceive-hpc-section", { detail: { tab: section } }));
     }, 0);
   };
+
+  useStudioAsks(() => navigateHpcSection("experiment"));
 
   const handlePickFolder = async () => {
     try {

@@ -33,6 +33,7 @@ use coperceive_desktop::server_profiles::{self, ServerEntry, SshHostSettings};
 use coperceive_desktop::sidecar::SidecarSession;
 use coperceive_desktop::slurm_adapter::SshRunner;
 use coperceive_desktop::state::{self, AppPersistentState};
+use coperceive_desktop::studio_job;
 use coperceive_desktop::sweep_array;
 
 pub struct AppState {
@@ -80,6 +81,9 @@ pub struct AppState {
     /// The shared link (`coperceive://open?…`) the main window has not taken yet; see
     /// `receive_view_links`.
     pub view_link: coperceive_desktop::view_link::Pending,
+    /// The job the viewer's fault studio asks New experiment for, and the jobs submitted from
+    /// such a request; see `studio_job_in_main_window`.
+    pub studio_jobs: studio_job::StudioJobs,
 }
 
 impl Default for AppState {
@@ -109,6 +113,7 @@ impl Default for AppState {
             cluster_versions: coperceive_desktop::cluster_datasets::VersionCache::default(),
             cluster_updates: coperceive_desktop::cluster_update::RunningUpdates::default(),
             view_link: coperceive_desktop::view_link::Pending::default(),
+            studio_jobs: studio_job::StudioJobs::default(),
         }
     }
 }
@@ -1121,6 +1126,93 @@ fn prepare_scene_in_main_window(app: &tauri::AppHandle, scene_id: &str) -> Resul
     Ok(shown)
 }
 
+/// Hands a job of the viewer's fault studio to the main window (docs/viewer.md, "Fault
+/// studio"): the request is checked, the window comes forward, and only then the request is
+/// kept (it counts as planned) and the window told that one waits. False: no main window, and
+/// nothing kept. New experiment fills itself in from it; the user completes and confirms it
+/// there. Without a request only that screen is shown, where the submitted jobs are followed.
+/// Nothing is planned or submitted here.
+fn studio_job_in_main_window(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    request: Option<studio_job::StudioRequest>,
+) -> Result<bool, String> {
+    use tauri::{Emitter, Manager};
+    let settings = state::load_state();
+    studio_job::allowed(settings.fault_studio, settings.experiment_builder)?;
+    let request = request
+        .map(studio_job::StudioRequest::checked)
+        .transpose()?;
+    let main = app.get_webview_window("main");
+    if !main.is_some_and(|main| present_main_window(&main)) {
+        return Ok(false);
+    }
+    state.studio_jobs.ask(request)?;
+    let _ = app.emit_to("main", "studio-job", ());
+    Ok(true)
+}
+
+/// What `take_studio_request` answers: the request (None: only show the screen) and the
+/// cluster dataset the viewer reads now, to find the scene's dataset and server by.
+#[derive(serde::Serialize)]
+struct TakenStudioRequest {
+    request: Option<studio_job::StudioRequest>,
+    dataset: Option<serde_json::Value>,
+}
+
+/// The fault studio's request that waits for the main window, once. An app command, as
+/// `take_view_link`: the viewer window cannot call it.
+#[tauri::command]
+fn take_studio_request(state: tauri::State<'_, Arc<AppState>>) -> Option<TakenStudioRequest> {
+    let request = state.studio_jobs.take()?;
+    let dataset = open_stream_dataset(&state).map(|(profile_id, cache, raw_root)| {
+        serde_json::json!({ "profile_id": profile_id, "cache": cache, "raw_root": raw_root })
+    });
+    Some(TakenStudioRequest { request, dataset })
+}
+
+/// Notes what New experiment's job watch read of a job submitted from a fault studio
+/// request, and tells an open viewer to read the notes again (a fixed line of script).
+#[tauri::command]
+fn record_studio_job(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    job: studio_job::StudioJob,
+) -> Result<(), String> {
+    use tauri::Manager;
+    state.studio_jobs.record(job)?;
+    if let Some(viewer) = app.get_webview_window("viewer") {
+        let _ = viewer.eval("window.dispatchEvent(new Event('coperceive-studio-jobs'))");
+    }
+    Ok(())
+}
+
+/// The cluster dataset (profile, prepared scenes, raw root) the live stream server reads:
+/// only while that server is alive and still serves it (a local folder or another dataset
+/// may have replaced it since).
+fn open_stream_dataset(state: &AppState) -> Option<(String, String, String)> {
+    let current_key = state.stream_key.lock().ok().and_then(|key| key.clone());
+    let alive = state
+        .sidecar
+        .lock()
+        .ok()
+        .map(|mut lock| {
+            lock.as_mut()
+                .map(|session| session.is_alive())
+                .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    state
+        .stream_dataset
+        .lock()
+        .ok()
+        .and_then(|current| current.clone())
+        .filter(|(profile, cache, raw)| {
+            alive
+                && current_key.as_deref() == Some(stream_session_key(profile, cache, raw).as_str())
+        })
+}
+
 fn reveal_last_export_inner(state: &AppState) -> Result<(), String> {
     let dest_path = state.pending_export.last_saved()?;
     platform::reveal_path(Path::new(&dest_path))
@@ -1510,6 +1602,31 @@ mod viewer_bridge {
             .await
             .map_err(|e| format!("Update install task failed: {e}"))?
     }
+
+    /// The fault studio asks for a job, or (without a request) for the screen that follows
+    /// its jobs. The main window plans and submits, after the user confirms there.
+    #[tauri::command]
+    pub async fn viewer_studio_job(
+        window: tauri::WebviewWindow,
+        app: tauri::AppHandle,
+        state: tauri::State<'_, Arc<AppState>>,
+        request: Option<studio_job::StudioRequest>,
+    ) -> Result<bool, String> {
+        ensure_viewer_window(&window)?;
+        let st = state.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || studio_job_in_main_window(&app, &st, request))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
+    #[tauri::command]
+    pub fn viewer_studio_jobs(
+        window: tauri::WebviewWindow,
+        state: tauri::State<'_, Arc<AppState>>,
+    ) -> Result<studio_job::Listed, String> {
+        ensure_viewer_window(&window)?;
+        Ok(state.studio_jobs.listed())
+    }
 }
 
 fn build_viewer_bridge_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
@@ -1527,6 +1644,8 @@ fn build_viewer_bridge_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             viewer_bridge::viewer_update_preferences,
             viewer_bridge::viewer_check_update,
             viewer_bridge::viewer_install_update,
+            viewer_bridge::viewer_studio_job,
+            viewer_bridge::viewer_studio_jobs,
         ])
         .build()
 }
@@ -3935,28 +4054,8 @@ async fn open_predictions(
 ) -> Result<ImportedPredictions, String> {
     use coperceive_desktop::run_predictions::{self, RunSource};
     let entry = find_server_entry(&profile_id)?;
-    // The dataset the live stream server reads, for a custom pipeline's run: only
-    // while that server is alive and still serves it (a local folder or another
-    // dataset may have replaced it since).
-    let open_dataset = {
-        let current_key = state.stream_key.lock().ok().and_then(|key| key.clone());
-        let alive = state
-            .sidecar
-            .lock()
-            .ok()
-            .map(|mut lock| lock.as_mut().map(|session| session.is_alive()).unwrap_or(false))
-            .unwrap_or(false);
-        state
-            .stream_dataset
-            .lock()
-            .ok()
-            .and_then(|current| current.clone())
-            .filter(|(profile, cache, raw)| {
-                profile == &profile_id
-                    && alive
-                    && current_key.as_deref() == Some(stream_session_key(profile, cache, raw).as_str())
-            })
-    };
+    // The dataset the live stream server reads, for a custom pipeline's run.
+    let open_dataset = open_stream_dataset(&state).filter(|(profile, _, _)| profile == &profile_id);
     // Read the saved plan; for a custom pipeline, import against the open dataset.
     let (cache, raw_root, store) = {
         let entry = entry.clone();
@@ -5510,6 +5609,8 @@ fn main() {
             start_local,
             stop_local,
             take_view_link,
+            take_studio_request,
+            record_studio_job,
             import_from_folder,
             cancel_import,
             get_storage_info,

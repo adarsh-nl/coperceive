@@ -970,6 +970,24 @@ export async function prepareSceneInMainWindow(sceneId: string): Promise<boolean
   return false;
 }
 
+/** Whether this page can hand a fault studio job to the main window: the app's viewer window. */
+export function canAskStudioJob(): boolean {
+  return isTauriEnvironment() && isViewerWindow();
+}
+
+/** Ask New experiment in the main window for a job (null: only show it); true when it is shown. */
+export async function askStudioJob(request: import("./studioJob").StudioRequest | null): Promise<boolean> {
+  return await viewerInvoke<boolean>("viewer_studio_job", { request });
+}
+
+/** The fault studio's planned request and submitted jobs, as the app last read them. */
+export async function studioJobs(): Promise<{
+  planned: import("./studioJob").StudioRequest | null;
+  jobs: import("./studioJob").StudioJob[];
+}> {
+  return await viewerInvoke("viewer_studio_jobs");
+}
+
 /** Bring the main window forward on its Library (from the viewer window). */
 export async function showLibrary(): Promise<boolean> {
   if (isTauriEnvironment() && isViewerWindow()) {

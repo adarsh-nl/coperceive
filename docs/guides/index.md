@@ -8,6 +8,7 @@ Short task pages. Each one links to the longer note that already lived in the re
 - [Evaluate predictions](evaluate.md)
 - [Evaluate a model on the HPC from the app](evaluate-on-hpc.md)
 - [Robustness sweeps](robustness.md)
+- [Fault studio](fault-studio.md)
 - [Agent disagreement](agent-disagreement.md)
 - [Agent contribution](agent-contribution.md)
 - [Compare two models](compare-models.md)

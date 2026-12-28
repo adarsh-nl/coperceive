@@ -76,6 +76,7 @@ nav:
       - Evaluate predictions: guides/evaluate.md
       - Evaluate a model on the HPC from the app: guides/evaluate-on-hpc.md
       - Robustness sweeps: guides/robustness.md
+      - Fault studio: guides/fault-studio.md
       - Agent disagreement: guides/agent-disagreement.md
       - Agent contribution: guides/agent-contribution.md
       - Compare two models: guides/compare-models.md

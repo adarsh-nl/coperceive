@@ -2035,8 +2035,8 @@ export interface components {
         };
         /**
          * FaultRepair
-         * @description A method ``--repair`` accepts. A package's method has no version or modalities here:
-         *     listing never imports it.
+         * @description A method ``--repair`` accepts; ``options`` are the defaults a run records. A package's
+         *     method has only its name here: listing never imports it.
          */
         FaultRepair: {
             /** Name */
@@ -2050,6 +2050,10 @@ export interface components {
             version: string | null;
             /** Modalities */
             modalities: string[] | null;
+            /** Options */
+            options: {
+                [key: string]: string;
+            } | null;
         };
         /** GeometryRecord */
         GeometryRecord: {

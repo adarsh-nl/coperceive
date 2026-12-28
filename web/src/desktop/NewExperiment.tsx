@@ -11,7 +11,7 @@
  * shown, and the job is submitted only from the shared confirmation dialog. Job watch
  * follows it and reads its results.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import IdentifierInput from "./IdentifierInput";
 import JobWatch from "./JobWatch";
 import { Step } from "./NewEvaluation";
@@ -38,6 +38,7 @@ import {
   type ZooModelChoice,
 } from "./experimentChoices";
 import {
+  agentScenesNote,
   BUILTIN_REPAIR,
   confirmationFacts,
   experimentInput,
@@ -65,6 +66,7 @@ import {
   type RunPlan,
   type SubmissionPreview,
 } from "./runPlan";
+import { findIndexedScene, studioAsk, submittedAsk, type ScenePlace, type StudioJob } from "./studioJob";
 import type { ServerEntry } from "./hpc";
 import { errorText } from "./errors";
 
@@ -81,10 +83,20 @@ const NO_REPAIR: RepairFields = { name: "", options: [] };
 
 const list = { margin: "0.25rem 0", paddingLeft: "1.1rem", fontSize: "0.82rem" } as const;
 
-type Scenes = { state: "idle" | "loading" } | { state: "error"; message: string } | ({ state: "ready" } & ExperimentScenes);
+type Scenes = { state: "idle" | "loading" } | { state: "error"; message: string } | ({ state: "ready"; place: string } & ExperimentScenes);
 // A checked mapping with what it was made from, and a submitted job with the server it went to.
 type Checked = { profileId: string; serverName: string; choices: BuilderChoices; mapped: ExperimentPlan };
-type Submitted = { outcome: JobSubmitOutcome; plan: RunPlan; walltime: string; profileId: string; serverName: string };
+type Submitted = {
+  outcome: JobSubmitOutcome;
+  plan: RunPlan;
+  walltime: string;
+  profileId: string;
+  serverName: string;
+  studio: StudioJob | null;
+};
+// The choices of a fault studio request that wait for its server's scenes and models.
+type Wanted = ScenePlace & { sceneId: string; modelId: string };
+const placeKey = (place: ScenePlace) => JSON.stringify([place.profileId, place.datasetKey, place.splitName]);
 
 export default function NewExperiment() {
   const [profiles, setProfiles] = useState<ServerEntry[]>([]);
@@ -112,8 +124,16 @@ export default function NewExperiment() {
   const [walltime, setWalltime] = useState("");
   const [preview, setPreview] = useState<SubmissionPreview | null>(null);
   const [confirming, setConfirming] = useState<SubmissionPreview | null>(null);
-  // The last job submitted from this screen, on its server: Job watch follows it whatever is chosen next.
-  const [submitted, setSubmitted] = useState<Submitted | null>(null);
+  // The jobs submitted from this screen, newest first, each on its server: Job watch follows them
+  // whatever is chosen or submitted next.
+  const [submitted, setSubmitted] = useState<Submitted[]>([]);
+  // What the viewer's fault studio last asked for, and what of it could not be filled in.
+  // `askOpen`: the steps still show it (no job submitted yet, and no other scenes chosen).
+  const ask = useSyncExternalStore(studioAsk.subscribe, studioAsk.current);
+  const askOpen = useSyncExternalStore(studioAsk.subscribe, studioAsk.isOpen);
+  const [wanted, setWanted] = useState<Wanted | null>(null);
+  const [askNote, setAskNote] = useState("");
+  const [askPlaced, setAskPlaced] = useState(true);
   const [busy, setBusy] = useState<"check" | "prepare" | null>(null);
   const [error, setError] = useState("");
 
@@ -177,6 +197,13 @@ export default function NewExperiment() {
     setPreview(null);
     setConfirming(null);
     setError("");
+    setWanted(null); // the user goes on alone
+  };
+  // The user chose another server, dataset, split or scene: the steps are no longer the fault
+  // studio's, unless it left that choice to the user.
+  const changedPlace = () => {
+    changed();
+    if (askOpen && askPlaced) studioAsk.finish();
   };
   // A choice's new value, after the checked plan is dropped.
   const choose = <T,>(set: (value: T) => void) => (value: T) => {
@@ -246,6 +273,7 @@ export default function NewExperiment() {
       return;
     }
     let current = true;
+    const place = placeKey({ profileId, datasetKey, splitName });
     setScenes({ state: "loading" });
     void datasetStatus(profile.id, {
       adapter: dataset.adapter,
@@ -259,7 +287,7 @@ export default function NewExperiment() {
         if ("error" in found) {
           setScenes({ state: "error", message: found.error });
         } else {
-          setScenes({ state: "ready", ...found });
+          setScenes({ state: "ready", place, ...found });
           setSelected(new Set(found.sceneIds));
         }
       })
@@ -270,8 +298,53 @@ export default function NewExperiment() {
       current = false;
     };
     // The split object is rebuilt each render; its identity is the profile, dataset and split.
+    // A fault studio request reads them again: its scene may have been prepared meanwhile.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profileId, datasetKey, splitName]);
+  }, [profileId, datasetKey, splitName, ask]);
+
+  // A request of the viewer's fault studio fills the steps in as the user would, in order: the
+  // faults and the server now, the dataset and split once that server is chosen (after the
+  // effect above that clears them), the one scene and the model once both lists are read.
+  useEffect(() => {
+    if (!ask || !askOpen || profiles.length === 0) return;
+    const { request, dataset: open } = ask;
+    changed();
+    setIndexRead((count) => count + 1);
+    setWithFaults(request.spec !== null);
+    setFaultText(request.spec ?? "");
+    setRepairFields({ name: request.repair ?? "", options: [] });
+    const asked = request.plugin !== null && request.model !== null ? `${request.plugin}/${request.model}` : "";
+    const found = findIndexedScene(profiles.map((entry) => entry.id), request.scene_id, open);
+    // Loading pickled objects runs code. That consent was given for one model on one server: it
+    // stays for the clean job after the faulted one, and never passes to another model.
+    const sameModel = !("error" in found) && found.profileId === profileId && asked !== "" && asked === modelId;
+    if (!sameModel) setTrustPickle(false);
+    setModelId("");
+    setAskNote("error" in found ? found.error : "");
+    setAskPlaced(!("error" in found));
+    if ("error" in found) return;
+    setProfileId(found.profileId);
+    setWanted({ ...found, sceneId: request.scene_id, modelId: asked });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ask, profiles]);
+  useEffect(() => {
+    if (!wanted || wanted.profileId !== profileId) return;
+    setDatasetKey(wanted.datasetKey);
+    setSplitName(wanted.splitName);
+  }, [wanted, profileId]);
+  useEffect(() => {
+    if (!wanted || scenes.state !== "ready" || scenes.place !== placeKey(wanted) || pipelines === null) return;
+    const ready = scenes.sceneIds.includes(wanted.sceneId);
+    const listed = models.some((entry) => `${entry.plugin}/${entry.key}` === wanted.modelId);
+    setSelected(new Set(ready ? [wanted.sceneId] : []));
+    if (listed) setModelId(wanted.modelId);
+    const notes = [
+      ready ? "" : "This scene is not prepared on the cluster: prepare it in the dataset view, then set the job up again from the fault studio.",
+      listed || wanted.modelId === "" ? "" : `The cluster's list has no model ${wanted.modelId}: choose another below, or install it there.`,
+    ];
+    setAskNote(notes.filter(Boolean).join(" "));
+    setWanted(null);
+  }, [wanted, scenes, pipelines, models]);
 
   const checkPlan = async () => {
     if (!profile || !choices) return;
@@ -341,8 +414,14 @@ export default function NewExperiment() {
     try {
       const { profileId: server, serverName } = checked;
       const result = await submitRunPlan(server, plan.id, submitOptions(), shown.preview_hash, true);
-      setSubmitted({ outcome: result, plan, walltime: shown.walltime, profileId: server, serverName });
+      const repaired = readRepair(checked.choices.repair);
+      const asked = ask && submittedAsk(ask.request, checked.choices, repaired && "error" in repaired ? null : repaired);
+      const outcome = { state: result.state, queue_reason: result.queue_reason, exit_code: null, read_at: Date.now(), followed: true };
+      const studio = asked ? { ...asked, job_id: result.job_id, plan_id: plan.id, server_name: serverName, ...outcome } : null;
+      setSubmitted((jobs) => [{ outcome: result, plan, walltime: shown.walltime, profileId: server, serverName, studio }, ...jobs]);
       setConfirming(null);
+      // A request that came while this job was being sent is not done.
+      if (studioAsk.current() === ask) studioAsk.finish();
     } catch (e) {
       throw new Error(errorText(e), { cause: e });
     }
@@ -356,6 +435,7 @@ export default function NewExperiment() {
 
   // The dialog states the choices the plan was made from, never the ones on screen.
   const facts = checked ? confirmationFacts(checked.choices, checked.mapped.notes) : [];
+  const scenesNote = withFaults ? agentScenesNote(faultText, sceneIds.length) : null;
   const datasetName = dataset ? `${dataset.adapter} · ${dataset.rawRoot}` : "";
   const sceneValue =
     scenes.state === "ready" ? `${sceneIds.length} of ${scenes.sceneIds.length} prepared scenes` : "";
@@ -397,6 +477,15 @@ export default function NewExperiment() {
               {error}
             </div>
           ) : null}
+          {ask && askOpen ? (
+            <div role="status" aria-label="From the fault studio" className="c-banner" style={{ margin: "0 0 12px" }}>
+              <strong>{ask.request.spec === null ? "Clean run" : "Faulted run"} from the fault studio</strong>, scene{" "}
+              <span className="c-mono">{ask.request.scene_id}</span>.{" "}
+              {askPlaced ? "The steps below are filled in from it." : "The app does not choose its dataset."} Enter the
+              checkpoint if the model takes one, go through the steps, then choose Check plan. Nothing is submitted until
+              you confirm the job script.{askNote ? ` ${askNote}` : ""}
+            </div>
+          ) : null}
           {profiles.length === 0 ? (
             <p className="c-page-note" style={{ padding: "12px 0" }}>
               Add a server first in Servers, then come back to build an experiment.
@@ -408,7 +497,10 @@ export default function NewExperiment() {
                   aria-label="Server"
                   className="c-select"
                   value={profileId}
-                  onChange={(event) => choose(setProfileId)(event.target.value)}
+                  onChange={(event) => {
+                    changedPlace();
+                    setProfileId(event.target.value);
+                  }}
                 >
                   {profiles.map((entry) => (
                     <option key={entry.id} value={entry.id}>
@@ -431,7 +523,7 @@ export default function NewExperiment() {
                       className="c-select"
                       value={datasetKey}
                       onChange={(event) => {
-                        changed();
+                        changedPlace();
                         setDatasetKey(event.target.value);
                         const next = datasets.find((entry) => `${entry.adapter}|${entry.rawRoot}` === event.target.value);
                         setSplitName(next?.splits.length === 1 ? (next.splits[0].split ?? "all") : "");
@@ -450,7 +542,10 @@ export default function NewExperiment() {
                         aria-label="Split"
                         className="c-select"
                         value={splitName}
-                        onChange={(event) => choose(setSplitName)(event.target.value)}
+                        onChange={(event) => {
+                          changedPlace();
+                          setSplitName(event.target.value);
+                        }}
                       >
                         <option value="">Choose a split…</option>
                         {dataset.splits.map((entry) => (
@@ -492,7 +587,7 @@ export default function NewExperiment() {
                           type="checkbox"
                           checked={selected.has(id)}
                           onChange={(event) => {
-                            changed();
+                            changedPlace();
                             const next = new Set(selected);
                             if (event.target.checked) next.add(id);
                             else next.delete(id);
@@ -504,6 +599,7 @@ export default function NewExperiment() {
                     ))}
                   </fieldset>
                 ) : null}
+                {scenesNote ? <span className="c-step-note">{scenesNote}</span> : null}
               </Step>
 
               <Step index={4} title="Model" value={model?.zoo.title ?? ""} done={Boolean(model)} open={sceneIds.length > 0}>
@@ -633,7 +729,7 @@ export default function NewExperiment() {
               <Step
                 index={7}
                 title="Faults"
-                value={withFaults ? "from a capsule's fault spec" : model ? "none" : ""}
+                value={withFaults ? "from a fault spec coperceive wrote" : model ? "none" : ""}
                 done={Boolean(model) && (!withFaults || (fault !== null && !("error" in fault) && !repairProblem))}
                 open={Boolean(model)}
               >
@@ -648,7 +744,7 @@ export default function NewExperiment() {
                 {withFaults ? (
                   <>
                     <label style={label} htmlFor="experiment-faults">
-                      Fault spec text (a capsule&apos;s job.perturbation)
+                      Fault spec text (from the viewer&apos;s fault studio, or a capsule&apos;s job.perturbation)
                     </label>
                     <textarea
                       id="experiment-faults"
@@ -662,8 +758,8 @@ export default function NewExperiment() {
                       onChange={(event) => choose(setFaultText)(event.target.value)}
                     />
                     <span id="experiment-faults-help" className="c-step-note">
-                      Paste the text exactly as coperceive wrote it: the app passes it to the job
-                      unchanged and refuses a text that is not coperceive&apos;s own.
+                      Leave or paste the text exactly as coperceive wrote it: the app passes it to
+                      the job unchanged and refuses a text that is not coperceive&apos;s own.
                       {fault ? ` ${"error" in fault ? fault.error : faultSummary(fault)}` : ""}
                     </span>
                     <label style={label} htmlFor="experiment-repair">
@@ -865,23 +961,28 @@ export default function NewExperiment() {
                 </section>
               ) : null}
 
-              {submitted ? (
-                <div className="c-banner" role="status" style={{ marginTop: "0.75rem" }}>
-                  Submitted as job <strong>{submitted.outcome.job_id}</strong>: {jobStateLabel(submitted.outcome)}
+              {submitted.map((job) => (
+                <div
+                  key={`${job.profileId}|${job.outcome.job_id}`}
+                  className="c-banner"
+                  role="status"
+                  style={{ marginTop: "0.75rem" }}
+                >
+                  Submitted as job <strong>{job.outcome.job_id}</strong>: {jobStateLabel(job.outcome)}
                   <JobWatch
-                    key={submitted.outcome.job_id}
-                    profileId={submitted.profileId}
-                    planId={submitted.plan.id}
-                    initialOutcome={submitted.outcome}
-                    evalProtocol={submitted.plan.eval_protocol}
-                    evalPreset={submitted.plan.eval_preset}
+                    profileId={job.profileId}
+                    planId={job.plan.id}
+                    initialOutcome={job.outcome}
+                    evalProtocol={job.plan.eval_protocol}
+                    evalPreset={job.plan.eval_preset}
                     builtin
                     evaluate
-                    serverName={submitted.serverName}
-                    timeLimit={submitted.walltime}
+                    serverName={job.serverName}
+                    timeLimit={job.walltime}
+                    studio={job.studio}
                   />
                 </div>
-              ) : null}
+              ))}
             </>
           )}
         </div>

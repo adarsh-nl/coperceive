@@ -6033,6 +6033,20 @@
               }
             ],
             "title": "Modalities"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
           }
         },
         "type": "object",
@@ -6040,10 +6054,11 @@
           "name",
           "source",
           "version",
-          "modalities"
+          "modalities",
+          "options"
         ],
         "title": "FaultRepair",
-        "description": "A method ``--repair`` accepts. A package's method has no version or modalities here:\nlisting never imports it."
+        "description": "A method ``--repair`` accepts; ``options`` are the defaults a run records. A package's\nmethod has only its name here: listing never imports it."
       },
       "GeometryRecord": {
         "properties": {
