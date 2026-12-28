@@ -1857,7 +1857,29 @@ _EXPERIMENT_BRIDGE = r"""
     prediction_stream: () => ({
       offset: 0, size: 0, boxes: 0, sources: [], progress: null, idle: true, latest: null,
     }),
+    model_code_list: () => ownModels,
+    model_code_register: () => {
+      ownModels = [ownModel];
+      return { codes: ownModels, problems: [] };
+    },
+    model_code_clone: () => {
+      const report = { state: "cloned", folder: ownFolder, atMs: 1700000000000,
+                       message: ownFolder + " is at commit " + ownCommit + " with no changes." };
+      ownModels = [{ ...ownModel, state: "cloned", report }];
+      return ownModels;
+    },
   };
+  // "Bring your own model": one registration and its clone command.
+  const ownCommit = "0123456789abcdef0123456789abcdef01234567";
+  const ownKey = "github.com/example-lab/example-model/" + ownCommit;
+  const ownFolder = "/data/results/coperceive-models/" + ownKey;
+  const ownModel = {
+    key: ownKey, url: "https://github.com/example-lab/example-model.git", commit: ownCommit,
+    package: "example_pkg", python: "/opt/envs/a/bin/python",
+    state: "not_cloned", report: null, folder: ownFolder, problem: null, running: null,
+    cloneCommand: "sh -c 'the clone script' sh " + ownFolder,
+  };
+  let ownModels = [];
   window.__TAURI_INTERNALS__ = {
     invoke: async (command, args) => {
       window.__experimentCalls.push({ command, args });
@@ -1867,6 +1889,66 @@ _EXPERIMENT_BRIDGE = r"""
   };
 }
 """
+
+
+def test_own_model_is_registered_and_cloned_only_from_the_dialog(
+    visual_browser: Browser, app_url: str
+) -> None:
+    """Bring your own model on New experiment in a real browser, with the keyboard: register,
+    read the exact clone command with the focus on Cancel, Esc sends nothing, Clone sends the
+    text on screen once. The panel fits a narrow window. Every command is answered in the
+    page."""
+    fixture = Path(__file__).resolve().parent / "fixtures" / "plan_parity"
+    listing = json.loads((fixture / "model_list_no_raw.json").read_text(encoding="utf-8"))
+    context = visual_browser.new_context(viewport={"width": 760, "height": 700})
+    page = context.new_page()
+    try:
+        page.add_init_script(RICH_FIXTURE_INIT_SCRIPT)
+        page.goto(f"{app_url}/#/connect", wait_until="networkidle")
+        page.wait_for_selector(".c-sidebar", timeout=15000)
+        page.evaluate(_EXPERIMENT_BRIDGE, listing)
+        page.evaluate(
+            "() => window.dispatchEvent("
+            "new CustomEvent('coperceive-experiment-builder', { detail: true }))"
+        )
+        page.locator(".c-sidebar button", has_text="New experiment").first.click()
+        panel = page.get_by_label("Bring your own model")
+        opener = panel.get_by_role("button", name="Bring your own model…")
+        opener.wait_for(timeout=10000)
+        calls = page.evaluate("() => window.__experimentCalls")
+        assert not [call for call in calls if call["command"].startswith("model_code")]
+        opener.focus()
+        page.keyboard.press("Enter")
+        address = "https://github.com/example-lab/example-model"
+        panel.get_by_label("Repository address").fill(address)
+        page.keyboard.press("Enter")
+        clone = panel.get_by_role("button", name="Clone…")
+        clone.wait_for(timeout=5000)
+        overflow = panel.evaluate("(el) => el.scrollWidth - el.clientWidth")
+        assert overflow <= 0, f"the panel is {overflow} px wider than its column"
+
+        clone.focus()
+        page.keyboard.press("Enter")
+        dialog = page.locator('[role="alertdialog"]')
+        dialog.wait_for(timeout=5000)
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
+        command = dialog.locator("pre").inner_text()
+        assert command.startswith("sh -c 'the clone script' sh /data/results/coperceive-models/")
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="detached", timeout=5000)
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Clone…"
+
+        clone.click()
+        dialog.wait_for(timeout=5000)
+        dialog.locator(".c-confirm-actions button", has_text="Clone").dblclick()
+        dialog.wait_for(state="detached", timeout=5000)
+        panel.get_by_role("status").wait_for(timeout=5000)
+        assert "with no changes." in panel.get_by_role("status").inner_text()
+        calls = page.evaluate("() => window.__experimentCalls")
+        (sent,) = [call for call in calls if call["command"] == "model_code_clone"]
+        assert sent["args"]["command"] == command
+    finally:
+        context.close()
 
 
 def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
@@ -1991,5 +2073,75 @@ def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
         page.evaluate(builder_event, False)
         entry.first.wait_for(state="detached", timeout=5000)
         assert library.get_attribute("aria-selected") == "true", "still on the Library"
+    finally:
+        context.close()
+
+
+def test_new_experiment_sends_a_repair_with_the_fault_spec_and_says_it_in_the_dialog(
+    visual_browser: Browser, app_url: str
+) -> None:
+    """The repair fields of New experiment in a real browser: there only with a fault spec, the
+    built-in method offered, an option row reached with Tab from the method, the values sent
+    beside the experiment as typed, and the repair said in the confirmation, which opens on
+    Cancel. No job is submitted."""
+    fixture = Path(__file__).resolve().parent / "fixtures" / "plan_parity"
+    listing = json.loads((fixture / "model_list_no_raw.json").read_text(encoding="utf-8"))
+    cases = json.loads((fixture / "cases.json").read_text(encoding="utf-8"))
+    (fault,) = [
+        case["perturbation"] for case in cases["cases"] if case["name"] == "experiment_fault_repair"
+    ]
+    context = visual_browser.new_context(viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    try:
+        page.add_init_script(RICH_FIXTURE_INIT_SCRIPT)
+        page.goto(f"{app_url}/#/connect", wait_until="networkidle")
+        page.wait_for_selector(".c-sidebar", timeout=15000)
+        page.evaluate(_EXPERIMENT_BRIDGE, listing)
+        page.evaluate(
+            "() => window.dispatchEvent("
+            "new CustomEvent('coperceive-experiment-builder', { detail: true }))"
+        )
+        page.locator(".c-sidebar button", has_text="New experiment").first.click()
+        dataset = page.locator('select[aria-label="Dataset"]')
+        dataset.wait_for(timeout=10000)
+        dataset.select_option("v2xset|/data/sets/v2xset")
+        page.locator("fieldset label").first.wait_for(timeout=5000)
+        page.locator('select[aria-label="Model"]').select_option("opencood/cobevt-lidar-v2xset")
+        page.locator("#experiment-checkpoint").fill("/data/sets/checkpoints/cobevt.zip")
+        method = page.locator("#experiment-repair")
+        assert method.count() == 0, "no repair without a fault spec"
+        page.locator("label", has_text="Inject the faults of a recorded fault spec").click()
+        page.locator("#experiment-faults").fill(fault)
+        offered = page.locator("#experiment-repair-names option")
+        assert [option.get_attribute("value") for option in offered.all()] == ["bev-grid-search"]
+        method.focus()
+        page.keyboard.type("bev-grid-search")
+        page.get_by_role("button", name="Add repair option", exact=True).click()
+        method.focus()
+        page.keyboard.press("Tab")
+        page.keyboard.type("cell_m")
+        page.keyboard.press("Tab")
+        page.keyboard.type("0.5 $HOME")
+        page.get_by_role("button", name="Check plan").click()
+        page.get_by_label("Plan notes").wait_for(timeout=5000)
+        calls = page.evaluate("() => window.__experimentCalls")
+        (mapping,) = [call for call in calls if call["command"] == "experiment_plan_request"]
+        sent = mapping["args"]["input"]
+        assert sent["repair"] == {"name": "bev-grid-search", "options": ["cell_m=0.5 $HOME"]}
+        assert sent["perturbation"] == fault
+
+        page.get_by_role("button", name="Save plan and show the job script").click()
+        page.get_by_role("button", name="Submit job…").click()
+        dialog = page.locator('[role="alertdialog"]')
+        dialog.wait_for(timeout=5000)
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
+        text = dialog.inner_text()
+        assert "Repair: bev-grid-search corrects the faulted poses" in text
+        assert "with cell_m=0.5 $HOME." in text
+        assert "A repaired run has no capsule" in text
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="detached", timeout=5000)
+        calls = page.evaluate("() => window.__experimentCalls")
+        assert not [call for call in calls if call["command"] == "submit_run_plan"]
     finally:
         context.close()

@@ -534,9 +534,35 @@ def _filled(out: Path, *, but: str | None = None) -> bool:
         raise PatchError(f"cannot list {out} ({error}). Choose a new or empty folder.") from None
 
 
+def check_new_folder(scene_folder: Path, raw_root: Path, out: Path) -> None:
+    """Refuse ``out`` unless nothing exists there, not even a link, and it lies outside
+    ``raw_root`` and every place a patched copy of the scene stays out of."""
+    raw = ("raw", f"the raw dataset {raw_root}", raw_root)
+    _check_place(scene_folder, out, "Exported labels are", raw)
+    if os.path.lexists(out):
+        raise PatchError(
+            f"{out} exists. Labels are exported only into a folder that does not exist yet, so "
+            "that nothing is overwritten or mixed with them: choose another name."
+        )
+
+
 def _check_out(scene_folder: Path, out: Path) -> None:
+    _check_place(scene_folder, out, "A patched copy is")
+    if not out.exists() and not out.is_symlink():
+        return
+    if not out.is_dir():
+        raise PatchError(f"{out} exists and is not a folder. Choose a new or empty folder.")
+    if _filled(out):
+        raise PatchError(
+            f"{out} is not empty. A patched copy is written only into a new or empty folder, "
+            "so that nothing is overwritten or mixed with it: choose another folder, or empty "
+            "this one."
+        )
+
+
+def _check_place(scene_folder: Path, out: Path, result: str, *more: tuple[str, str, Path]) -> None:
     scenes = scene_folder.parent
-    places = _places(scenes, scene_folder.name)
+    places = [*more, *_places(scenes, scene_folder.name)]
     patches = scenes / PATCHES_DIR
     places.append(("patches", f"the folder of the patches of every scene in {scenes}", patches))
     found = _lies_in(out, places)
@@ -549,18 +575,7 @@ def _check_out(scene_folder: Path, out: Path) -> None:
             "patches": "the patches folder: choose a new folder outside it",
         }[kind]
         raise PatchError(
-            f"{out} is {what}, inside it or reached through it. A patched copy is never "
-            f"written into {why}."
-        )
-    if not out.exists() and not out.is_symlink():
-        return
-    if not out.is_dir():
-        raise PatchError(f"{out} exists and is not a folder. Choose a new or empty folder.")
-    if _filled(out):
-        raise PatchError(
-            f"{out} is not empty. A patched copy is written only into a new or empty folder, "
-            "so that nothing is overwritten or mixed with it: choose another folder, or empty "
-            "this one."
+            f"{out} is {what}, inside it or reached through it. {result} never written into {why}."
         )
 
 

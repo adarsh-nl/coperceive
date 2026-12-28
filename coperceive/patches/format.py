@@ -84,10 +84,29 @@ class BoxKey:
 
 
 @dataclass(frozen=True)
+class PredictionSource:
+    """The row of a run's ``boxes.parquet`` that an ``add`` edit took its box from.
+
+    ``agent_id`` and ``source`` name the output the row belongs to, ``boxes_sha256`` is the
+    digest of the file's bytes and ``row`` counts its rows from 0. ``score`` is the row's.
+    ``model`` is None when the run names no model, or one that may not stand in a patch.
+    """
+
+    run_id: str
+    model: str | None
+    agent_id: str
+    source: str
+    boxes_sha256: str
+    row: int
+    score: float
+
+
+@dataclass(frozen=True)
 class Edit:
     """One operation on one box of ``agent_id`` at ``time_us``. ``frame`` says how
     ``center`` and ``rotation`` are given: in the body frame of ``agent_id`` at
-    ``time_us``, or in the world frame. Fields an operation does not use are None."""
+    ``time_us``, or in the world frame. ``prediction`` says which row of a run an added
+    box was taken from. Fields an operation does not use are None."""
 
     id: str
     op: str
@@ -101,13 +120,15 @@ class Edit:
     category: str | None = None
     track_id: str | None = None
     note: str | None = None
+    prediction: PredictionSource | None = None
 
 
 @dataclass(frozen=True)
 class HistoryRow:
     """One log entry. ``state`` is ``applied`` or ``undone`` for an edit; ``target`` is
     the edit an undo or a redo acted on, or the first edit of the step it acted on.
-    ``group`` is the id of the first edit of the step an edit belongs to, when it has one."""
+    ``group`` is the id of the first edit of the step an edit belongs to, when it has one.
+    ``prediction`` is where an added box came from, when a run predicted it."""
 
     id: str
     entry: str
@@ -115,6 +136,7 @@ class HistoryRow:
     state: str | None
     target: str | None
     group: str | None = None
+    prediction: PredictionSource | None = None
 
 
 @dataclass(frozen=True)
@@ -250,6 +272,12 @@ def scene_id_problem(value: object) -> str | None:
     return _scene_id(value)
 
 
+def text_problem(value: object) -> str | None:
+    """Why the checker refuses ``value`` as a class, an agent id, a track id or another short
+    text of a patch, or None when it accepts it."""
+    return _TEXT(value)
+
+
 def box_key(value: object) -> BoxKey:
     """The checked box key of ``{"track_id": ...}``, ``{"row": ...}`` or ``{"added_by": ...}``."""
     problem = _box(value)
@@ -294,6 +322,36 @@ def _box(value: object) -> str | None:
     return None if problem is None else f"{key} {problem}"
 
 
+def _score(value: object) -> str | None:
+    return None if _numbers([value], 1) is not None else "must be a finite number"
+
+
+def _optional_text(value: object) -> str | None:
+    return None if value is None else _TEXT(value)
+
+
+_PREDICTION_CHECKS: dict[str, _Check] = {
+    "run_id": _TEXT,
+    "model": _optional_text,
+    "agent_id": _TEXT,
+    "source": _TEXT,
+    "boxes_sha256": _digest,
+    "row": _whole(0, 2**63, "a whole number, 0 or more"),
+    "score": _score,
+}
+
+
+def _prediction(value: object) -> str | None:
+    table = _table(value)
+    if table is None or set(table) != set(_PREDICTION_CHECKS):
+        return f"must be an object with exactly {', '.join(_PREDICTION_CHECKS)}"
+    for key, check in _PREDICTION_CHECKS.items():
+        problem = check(table[key])
+        if problem is not None:
+            return f"{key} {problem}"
+    return None
+
+
 _CHECKS: dict[str, _Check] = {
     "patch_id": _name,
     "scene_id": _scene_id,
@@ -310,12 +368,14 @@ _CHECKS: dict[str, _Check] = {
     "rotation": _vector(4, "a unit quaternion [qw, qx, qy, qz] (norm within 1e-6 of 1)"),
     "size_lwh": _vector(3, "three numbers above 0 [length, width, height], metres", positive=True),
     "category": _TEXT,
-    "track_id": lambda value: None if value is None else _TEXT(value),
+    "track_id": _optional_text,
+    "prediction": _prediction,
 }
 _TOP = ("format", "format_version", "patch_id", "scene", "log")
 _SCENE = ("scene_id", "annotation_count", "annotations_sha256")
 _SAMPLE = ("id", "entry", "op", "agent_id", "time_us")
-#: The keys each operation needs. Optional are ``note`` (any entry) and ``group`` (an edit).
+#: The keys each operation needs. Optional are ``note`` (any entry), ``group`` (an edit) and
+#: ``prediction`` (an ``add`` edit).
 OP_KEYS: dict[str, tuple[str, ...]] = {
     "set_center": (*_SAMPLE, "box", "frame", "center"),
     "set_rotation": (*_SAMPLE, "box", "frame", "rotation"),
@@ -370,7 +430,8 @@ def _replay(
             problems.append(f"{path}.op: must be one of {', '.join(OPS)}")
             continue
         if isinstance(op, str):
-            _fields(entry, path, OP_KEYS[op], problems, optional=("note", "group"))
+            origin = ("prediction",) if op == "add" else ()
+            _fields(entry, path, OP_KEYS[op], problems, optional=("note", "group", *origin))
         else:
             _fields(entry, path, ("id", "entry"), problems)
         entry_id = entry.get("id")
@@ -411,7 +472,9 @@ def _replay(
             done.append(undone.pop())
             target = done[-1][0]
         op = op if isinstance(op, str) else None
-        rows.append(HistoryRow(entry_id, kind, op, None, target, group))
+        source = entry.get("prediction")
+        came_from = None if _prediction(source) is not None else prediction_source(source)
+        rows.append(HistoryRow(entry_id, kind, op, None, target, group, came_from))
     in_effect = [entry_id for step in done for entry_id in step]
     applied = set(in_effect)
     history = [
@@ -480,6 +543,20 @@ def _vec3(value: object) -> Vec3 | None:
     return None if numbers is None else (numbers[0], numbers[1], numbers[2])
 
 
+def prediction_source(value: object) -> PredictionSource:
+    """The ``prediction`` object of an ``add`` edit that passed the checks."""
+    table = cast(dict[str, object], value)
+    return PredictionSource(
+        run_id=cast(str, table["run_id"]),
+        model=cast(str | None, table["model"]),
+        agent_id=cast(str, table["agent_id"]),
+        source=cast(str, table["source"]),
+        boxes_sha256=cast(str, table["boxes_sha256"]),
+        row=cast(int, table["row"]),
+        score=float(cast(float, table["score"])),
+    )
+
+
 def _edit(table: dict[str, object]) -> Edit:
     key = cast(dict[str, str] | None, table.get("box"))
     frame = table.get("frame")
@@ -497,6 +574,7 @@ def _edit(table: dict[str, object]) -> Edit:
         category=cast(str | None, table.get("category")),
         track_id=cast(str | None, table.get("track_id")),
         note=cast(str | None, table.get("note")),
+        prediction=prediction_source(table["prediction"]) if "prediction" in table else None,
     )
 
 

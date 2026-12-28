@@ -914,7 +914,9 @@ options:
   --agents AGENTS  Comma-separated agent ids; default: every agent of a type the model takes.
                         Recorded in run.json: a run id whose scenes were written with other agents
                         is refused without --force, and with --slurm always.
-  --source SOURCE
+  --source SOURCE  One of the sources the manifest lists for the model; default: the first.
+                        Recorded in run.json and checked for a run id that has scenes, like
+                        --agents.
   --scene-ids SCENE_IDS
                         Comma-separated scene ids.
   --raw-root RAW_ROOT
@@ -949,7 +951,9 @@ options:
   --work WORK
   --force  Write the selected scenes again. A scene comes from the run's cache when
                         it was computed with the same checkpoint, manifest, options, agents,
-                        faults and repair; add --no-cache to run the model for every scene.
+                        source, faults and repair; add --no-cache to run the model for every
+                        scene. Needed for a run id whose scenes were written with other settings;
+                        with --slurm that is always refused.
   --perturb PERTURB  Perturbation spec, for example latency_frames=2,pose_noise_xy=0.2,seed=7,
                         or one JSON object (needed for per-agent faults; see the Perturbations
                         page of the docs). Refused for a model whose manifest says that it reads
@@ -1444,18 +1448,22 @@ options:
 ## `coperceive patches`
 
 ```text
-usage: coperceive patches [-h] {new,apply,check} ...
+usage: coperceive patches [-h] {new,apply,export,check} ...
 
 An annotation patch is a JSON file of edits to the boxes of one scene. It is kept beside the
 scenes, in SCENES/annotation-patches/SCENE/. Checking a patch applies it in memory; applying it
-writes a corrected copy into a new folder. The scene and the raw dataset are never changed.
+writes a corrected copy of the scene into a new folder, and exporting it writes the corrected
+label files in the dataset's own format into a new folder. The scene and the raw dataset are never
+changed.
 
 positional arguments:
-  {new,apply,check}
-    new              Start an empty patch for a scene: one new file, never overwritten.
-    apply            Write a copy of a patch's scene with the patch applied, as a new prepared
-                     scene.
-    check            Check a patch file and, with --scenes, that it applies to its scene.
+  {new,apply,export,check}
+    new                 Start an empty patch for a scene: one new file, never overwritten.
+    apply               Write a copy of a patch's scene with the patch applied, as a new prepared
+                        scene.
+    export              Write the corrected label files of a patch's scene in the dataset's own
+                        format.
+    check               Check a patch file and, with --scenes, that it applies to its scene.
 
 options:
   -h, --help  show this help message and exit
@@ -1507,6 +1515,39 @@ options:
                    directory of its own, to open that directory as a scenes directory.
 ```
 
+## `coperceive patches export`
+
+```text
+usage: coperceive patches export [-h] --scenes SCENES --raw DIR --out DIR [--param NAME=VALUE]
+       [--leave-out] [--json] patch
+
+Apply a patch to its scene and write the scene's label files again, in the raw dataset's own
+format and by their original names, into the new folder --out with a coperceive-label-export.json
+that counts what changed. Boxes without an edit keep their recorded values and fields. Only label
+files are written: copy them over a copy of the dataset to use them. The raw dataset, the scene
+and the patch are only read. Datasets: opv2v, v2xset, v2v4real, v2x-real, dair-v2x-c, griffin,
+generic.
+
+positional arguments:
+  patch               Path to a patch file.
+
+options:
+  -h, --help  show this help message and exit
+  --scenes SCENES  Directory of scene directories. The scene is the directory named by its
+                      scene id. The scene is only read.
+  --raw DIR  The raw dataset the scene was prepared from (what `coperceive adapters
+                      ingest` got as --raw-root). It is only read. Boxes that differ from the
+                      scene's are refused.
+  --out DIR  The folder to create. It must not exist yet, and must lie outside every
+                      scene's directory, the patches folder and the raw dataset.
+  --param NAME=VALUE  An adapter parameter that the scene does not record, for example split=val
+                      for dair-v2x-c. Repeatable.
+  --leave-out  Export also when the format cannot hold a part of the patch: that part is
+                      left out, and listed in the output and in the manifest. Without this the
+                      export is refused.
+  --json  Print the manifest as JSON, with the folder as out, instead of text.
+```
+
 ## `coperceive patches check`
 
 ```text
@@ -1520,7 +1561,8 @@ options:
   --scenes SCENES  Directory of scene directories. The scene is the directory named by its scene
                    id. The patch is applied in memory and nothing is written.
   --history  Also print every log entry: each edit as applied or undone, with the first edit
-                   of its step when several edits are undone together, and each undo and redo.
+                   of its step when several edits are undone together and the run, row and score
+                   of a box that was accepted from a run's predictions, and each undo and redo.
 ```
 
 ## `coperceive remote`
@@ -1807,7 +1849,8 @@ positional arguments:
                         module, path or job number of your site, and no scene names (their count
                         and hash stay).
     check               Check one leaderboard capsule, or a leaderboard folder: every file in its
-                        capsules folder, and that its board.json is the one build writes.
+                        capsules folder, the ids maintainers.json lists as the maintainers' own
+                        runs, and that its board.json is the one build writes.
     build               Check every capsule of a leaderboard folder and write FOLDER/board.json,
                         which the site build renders.
 
@@ -2107,7 +2150,8 @@ positional arguments:
                   of a rosbag2 SQLite recording.
     live          Subscribe to the topics of a running ROS 2 system with your own ROS 2 Python
                   client (rclpy) and serve what they carry, converted as ros2 convert converts it,
-                  on 127.0.0.1 only. Stops with Ctrl-C.
+                  on 127.0.0.1 only: the page at that address shows them as they arrive and can
+                  record them into a new scene. Stops with Ctrl-C.
 
 options:
   -h, --help  show this help message and exit
@@ -2150,7 +2194,7 @@ options:
   --config CONFIG  Topic configuration (YAML), the same file as for ros2 convert. See
                      docs/guides/ros2-recordings.md.
   --root ROOT  The folder of scenes the server also serves, as coperceive serve --root. It
-                     may hold no scene yet.
+                     may hold no scene yet. Record, in the page, writes its new scenes there.
   --port PORT  The port on 127.0.0.1 to serve on (default 8731; 0: a free port the system
                      picks, reported with --port-file).
   --port-file PATH  Write the port the server listens on to this file, as the one line port=<n>,
@@ -2341,7 +2385,8 @@ options:
 ```text
 usage: coperceive export bev [-h] --out OUT [--time-us TIME_US] [--maps MAPS] [--format {png,svg}]
        [--theme {dark,light}] [--color {agent,class}] [--colour-by {type,agent}] [--run RUN]
-       [--predictions PREDICTIONS] [--against RUN] [--agent AGENT] [--source SOURCE] scene
+       [--predictions PREDICTIONS] [--against RUN] [--agent AGENT] [--source SOURCE] [--radius-m M]
+       scene
 
 positional arguments:
   scene                 One schema 1 scene directory.
@@ -2375,6 +2420,9 @@ options:
                         single one, else the first).
   --source SOURCE  With --against: the source (single or fused) of the output a two-run
                         figure shows.
+  --radius-m M  With --against: draw only what lies within M metres of the output's agent,
+                        a box by its centre, and count the boxes farther away. Default: every box
+                        the evaluations judged; ignored boxes outside that view are counted.
 ```
 
 ## `coperceive export overlay`
@@ -2412,10 +2460,11 @@ options:
 ```text
 usage: coperceive export paper [-h] --out OUT [--run RUN] [--predictions PREDICTIONS] [--scenes
        SCENES] [--compare COMPARE] [--degradation DEGRADATION] [--failures FAILURES] [--repro-card
-       REPRO_CARD] [--bookmarks BOOKMARKS] [--frames FRAMES] [--decimals DECIMALS] [--bold-best |
-       --no-bold-best] [--include-counts | --no-include-counts] [--metric
-       {precision,recall,ap,recovered,lost_by_fusion}] [--qualitative] [--allow-dataset
-       ALLOW_DATASET] [--against RUN] [--agent AGENT] [--source SOURCE] [--colour-by {type,agent}]
+       REPRO_CARD] [--capsules] [--capsule-base-url URL] [--bookmarks BOOKMARKS] [--frames FRAMES]
+       [--decimals DECIMALS] [--bold-best | --no-bold-best] [--include-counts | --no-include-counts]
+       [--metric {precision,recall,ap,recovered,lost_by_fusion}] [--qualitative] [--allow-dataset
+       ALLOW_DATASET] [--against RUN] [--agent AGENT] [--source SOURCE] [--radius-m M] [--colour-by
+       {type,agent}]
 
 options:
   -h, --help  show this help message and exit
@@ -2430,6 +2479,14 @@ options:
   --failures FAILURES  coperceive-failures JSON. Optional.
   --repro-card REPRO_CARD
                         A repro card JSON file or a directory of them. Repeatable.
+  --capsules  Put the capsule of each run in the tables (capsule.json in the run folder,
+                        or an opened bundle's card) into the zip, and its id beside the results. A
+                        capsule names the job's settings, such as the partition: read it before
+                        you publish it.
+  --capsule-base-url URL
+                        With --capsules: the http or https address where you will publish the
+                        zip's contents. Each id then links to URL/capsules/<file>. Nothing is
+                        contacted.
   --bookmarks BOOKMARKS
                         Bookmark list JSON. Optional.
   --frames FRAMES  JSON list of frames: scene_id, time_us, and optional agent_id and
@@ -2453,6 +2510,9 @@ options:
                         single one, else the first).
   --source SOURCE  With --against: the source (single or fused) of the output a two-run
                         figure shows.
+  --radius-m M  With --against: draw only what lies within M metres of the output's agent,
+                        a box by its centre, and count the boxes farther away. Default: every box
+                        the evaluations judged; ignored boxes outside that view are counted.
   --colour-by {type,agent}
                         How each agent is coloured: type (the default) gives every agent the
                         colour of its type; agent gives each agent its own colour, the same as in

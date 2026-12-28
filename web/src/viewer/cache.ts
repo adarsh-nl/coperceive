@@ -23,6 +23,7 @@
  * when the source or the patch's revision changes.
  */
 import { apiBase, authHeaders, errorDetail } from "../api/client";
+import { dropSweep, scenePath } from "./live";
 import { chooseEvictions, type CacheEntry } from "./streamBuffer";
 import { isFrame, type FrameDocument } from "./types";
 
@@ -57,7 +58,7 @@ export type FrameSource = { sceneId: string; patchId: string; revision: string }
 
 /** The frame URL path of a sample: the scene's own, or the patched one of the source's scene. */
 export function framePath(sceneId: string, timeUs: number, source: FrameSource | null): string {
-  const scene = `/api/scenes/${encodeURIComponent(sceneId)}`;
+  const scene = scenePath(sceneId); // a live session has its own address
   if (source && source.sceneId === sceneId) {
     return `${scene}/patches/${encodeURIComponent(source.patchId)}/frame?time_us=${timeUs}`;
   }
@@ -90,6 +91,8 @@ export type FrameCache = {
     token: string,
     options?: LoadOptions,
   ) => Promise<ArrayBuffer>;
+  /** Keep a frame that came another way than `loadFrame` (a live session's new step). */
+  putFrame: (frame: FrameDocument) => void;
   /** Scene change: abort everything and forget every entry. */
   clear: () => void;
   /**
@@ -448,16 +451,20 @@ export function createFrameCache(
     entry.promise = (async () => {
       try {
         const response = await fetch(
-          `${apiBase()}/api/scenes/${encodeURIComponent(sceneId)}/points?time_us=${timeUs}&agent_id=${encodeURIComponent(agentId)}&sensor_id=${encodeURIComponent(sensorId)}`,
+          `${apiBase()}${scenePath(sceneId)}/points?time_us=${timeUs}&agent_id=${encodeURIComponent(agentId)}&sensor_id=${encodeURIComponent(sensorId)}`,
           { headers: authHeaders(token), signal: entry.controller.signal },
         );
-        if (!response.ok) {
+        if (!response.ok && response.status !== 410) {
           throw new Error(await errorDetail(response));
         }
-        const buffer = await response.arrayBuffer();
+        // 410: a live sweep that has left the server's buffer. The step says so (dropSweep) and
+        // is drawn without it.
+        const buffer = response.ok ? await response.arrayBuffer() : new ArrayBuffer(0);
         if (mine !== generation || entry.controller.signal.aborted) {
           throw abortError("The scene changed while the points were loading.");
         }
+        const frame = response.ok ? undefined : frames.get(`${sceneId}|${timeUs}`);
+        if (frame) dropSweep(frame.body, agentId, sensorId);
         rememberPoints(key, timeUs, buffer);
         return buffer;
       } finally {
@@ -477,6 +484,10 @@ export function createFrameCache(
     bytes: () => frameBytes + pointBytes,
     loadFrame,
     loadPoints,
+    putFrame(frame) {
+      rememberFrame(`${frame.scene_id}|${frame.time_us}`, frame.time_us, frame);
+      onFrame?.(frame);
+    },
     clear() {
       generation += 1;
       for (const entry of inflight.values()) {

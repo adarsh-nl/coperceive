@@ -2,7 +2,7 @@
 
 An annotation patch is a JSON file of edits to the 3D boxes of one prepared scene: move, turn, resize or re-class a box, add one, delete one, or mark a keyframe. The scene and the raw dataset are never changed. Coperceive reads the scene, applies the patch in memory and works with the result.
 
-This page covers the file, the `coperceive patches new`, `check` and `apply` commands, editing boxes in the viewer, the routes of the app's server and the Python functions. Evaluation does not read patches: scores are computed against the scene's own boxes. To evaluate against corrected boxes, write a corrected copy of the scene (below) and evaluate that copy instead.
+This page covers the file, the `coperceive patches new`, `check`, `apply` and `export` commands, editing boxes in the viewer, the routes of the app's server and the Python functions. Evaluation does not read patches: scores are computed against the scene's own boxes. To evaluate against corrected boxes, write a corrected copy of the scene (below) and evaluate that copy instead.
 
 ## Where a patch lives
 
@@ -65,7 +65,47 @@ coperceive patches apply /data/demo/scenes/annotation-patches/demo-junction/revi
 
 `--out` must be a new folder or an empty one. It must lie outside the folder of every prepared scene in `--scenes`, outside its `annotation-patches` folder and outside the raw dataset that a cluster scene's `raw` link leads to, however the path is written: directly, through a link, through `..`, or in other letter case on a file system that ignores case. A patch that cannot be applied writes nothing. Name the folder after the scene id, inside a folder of its own as above, and open `/data/demo/patched` as a scenes folder in the viewer, or evaluate against it.
 
-Camera image paths are written as recorded. They are relative to the scene's folder, so the copy does not show the camera images; the command says how many there are. `COMPLETE.json` is written under a temporary name and renamed last, so if writing fails part way the folder holds an incomplete copy without it: delete the folder and run the command again. Two commands that write into the same folder at the same time never mix their files: the second one stops. The copy is in Coperceive's prepared-scene format, not in the dataset's own format.
+Camera image paths are written as recorded. They are relative to the scene's folder, so the copy does not show the camera images; the command says how many there are. `COMPLETE.json` is written under a temporary name and renamed last, so if writing fails part way the folder holds an incomplete copy without it: delete the folder and run the command again. Two commands that write into the same folder at the same time never mix their files: the second one stops. The copy is in Coperceive's prepared-scene format. For the dataset's own format, export the labels.
+
+## Export the labels in the dataset's own format
+
+```bash
+coperceive adapters ingest generic --raw-root examples/generic/driving --out /data/own/scenes
+coperceive patches new generic-driving review-1 --scenes /data/own/scenes
+# add entries to the patch, then:
+coperceive patches export /data/own/scenes/annotation-patches/generic-driving/review-1.json \
+  --scenes /data/own/scenes --raw examples/generic/driving --out /data/own/labels
+```
+
+`export` applies the patch and writes the scene's label files again, in the format of the raw dataset and by their names in it, into the new folder `--out`. It writes only label files, and `coperceive-label-export.json`, which records the patch and counts the boxes kept, changed, added, deleted and left out in each file. To use the labels, copy the folder's files over a copy of the dataset. The raw dataset, the scene and the patch are only read.
+
+`--raw` is the folder the scene was prepared from (`--raw-root` of `coperceive adapters ingest`). Its boxes must be the ones the scene has: a folder whose boxes differ from the scene's in number, agent, time, track id, class, place, size, rotation or visibility is refused. A difference only in fields Coperceive does not read, such as `speed`, is not noticed, and the export then holds that folder's values. A `dair-v2x-c` scene does not record its split: add `--param split=val`, or `train`. `--out` must not exist yet and must lie outside the raw dataset and the places a [corrected copy](#write-a-corrected-copy) may not lie in. `--json` prints the manifest.
+
+What stays as it was:
+
+- A file without an edit is copied byte for byte. In the other files every value of an unedited box, and every field Coperceive does not read, is kept; the layout and the comments of a YAML file are not.
+- An edited box gets the new centre, angles, size or class, and nothing else about it is known. `speed`, `ass_id` and `obj_type`, the visibility in Griffin and further CSV columns keep the recorded value, which may not be true any more. In a DAIR-V2X-C label whose corners changed, the fields that describe the old place (`3d_location`, `3d_dimensions`, `rotation`, `2d_box`, `alpha`, `occluded_state`, `truncated_state`) are set to null. The command names these fields. After a change of class alone it names only further CSV columns, because the other fields do not depend on the class.
+- An added box has the fields that place it, its class and its id, and no others.
+
+Every dataset Coperceive has an adapter for can be exported. What its format can hold:
+
+| Dataset | Label files | Whose boxes | Track id | Class | Tilt | Visibility |
+| --- | --- | --- | --- | --- | --- | --- |
+| `opv2v` | `.yaml` per frame | each agent's own | a whole number, required | none: every box reads as `vehicle`, another class cannot be held | yes | no |
+| `v2xset` | `.yaml` per frame | each agent's own | a whole number, required | none: every box reads as `vehicle`, another class cannot be held | yes | no |
+| `v2v4real` | `.yaml` per frame | each agent's own | a whole number, required | `obj_type`, which Coperceive does not read: another class cannot be held | yes | no |
+| `v2x-real` | `.yaml` per frame | each agent's own | a whole number, required | `obj_type`: the classes the adapter knows, and those already in the scene's files | yes | no |
+| `dair-v2x-c` | `.json` per frame | one shared list, on agent `vehicle`: a box of `infrastructure` cannot be held | none: ids are list positions, so a given id cannot be held, and deleting a box renumbers those after it | `Car`, `Truck`, `Van`, `Bus`, and those already in the scene's files | no: a tilted box cannot be held | no |
+| `griffin` | `.txt` per frame | each agent's own | a whole number, required | any one word | yes, except in a file whose lines have 9 fields | yes: kept as recorded, and an added box has none |
+| `generic` | one `.csv` per agent | each agent's own; an agent without a `boxes` file cannot hold one | optional | any text | no: a tilted box cannot be held | no |
+
+Every format holds a box only where the dataset has a label file for that agent at that time, and none holds keyframe marks. The adapters' own rules for reading these files are in the [geometry conventions](../geometry/conventions.md). A scene prepared with an adapter of your own has no export; use `coperceive patches apply`.
+
+When the format cannot hold a part of the patch, the export stops, lists every such part and writes nothing. With `--leave-out` it writes the rest and lists what is missing, in its output and in the manifest: a class or a tilt that cannot be held stays as recorded on that box, and a new box that cannot be held is not written.
+
+In DAIR-V2X-C the order of the eight corners is not documented, and Coperceive may read length and width the other way round than other tools do (finding DAIR-10 of the geometry conventions). A new box follows Coperceive's order. Its corners are at the right places; another tool can see its heading turned by 90 degrees.
+
+Before the folder gets its name, the written files are read back with the adapter and compared with the patched boxes, to within a thousandth of a millimetre and a millionth of a radian. An export that is stopped part way leaves a folder `.NAME.partial` beside `--out` and never one that looks finished; delete it and run the command again.
 
 ## The file
 
@@ -89,7 +129,7 @@ Every edit has `id` (unique in the log), `entry: "edit"`, `op`, `agent_id`, `tim
 | `set_rotation` | `box`, `frame`, `rotation: [qw, qx, qy, qz]`, a unit quaternion | Replaces the rotation. |
 | `set_size` | `box`, `size_lwh: [length, width, height]` in metres, each above 0 | Replaces the size. |
 | `set_class` | `box`, `category` | Replaces the class. |
-| `add` | `frame`, `track_id` (a string or `null`), `category`, `center`, `rotation`, `size_lwh` | Adds a box for that agent and time, stored in `frame`, without a visibility value. In the body frame the agent needs a pose sample at exactly that time. |
+| `add` | `frame`, `track_id` (a string or `null`), `category`, `center`, `rotation`, `size_lwh`; optional `prediction` | Adds a box for that agent and time, stored in `frame`, without a visibility value. In the body frame the agent needs a pose sample at exactly that time. |
 | `delete` | `box` | Removes the box. |
 | `keyframe` | `box` | Marks a box that has a track id as an anchor for interpolation. Changes nothing. |
 | `clear_keyframe` | `box` | Removes the mark of a box that is a keyframe. Refused when it is not one. |
@@ -103,6 +143,8 @@ Every edit has `id` (unique in the log), `entry: "edit"`, `op`, `agent_id`, `tim
 - `{"added_by": "e7"}`: the box that the `add` edit `e7` created.
 
 A key that fits no box, or more than one, stops the patch at that edit: `edit e1 (delete) cannot be applied: 2 boxes of agent cav-a at 1000000 us have track id 'car-1', so the key is ambiguous. Nothing was guessed. Name one box by its row digest: ...`. Boxes whose rows are identical in every value cannot be named by any key and cannot be edited by a patch. The track id, agent and time of a box cannot be edited; delete the box and add another.
+
+`prediction` says that an added box was [accepted from a run](#suggestions-from-a-run): `{"run_id": "det-v1", "model": "my detector 1.0", "agent_id": "cav-a", "source": "fused", "boxes_sha256": "<64 hex digits>", "row": 12, "score": 0.83}`, all seven and no other. `agent_id` and `source` name the output, `row` counts the rows of the run's `boxes.parquet` for the scene from 0, `boxes_sha256` is the sha256 of that file, and `model` is `null` when the run names none or one that the next paragraph refuses. The checker does not look for the run: a patch can be shared without it.
 
 No path, host name or account name belongs in a patch: it is kept beside a dataset and shared with it. A string is refused, in a note too, when it holds an absolute path (also inside quotes, backticks or brackets), a link, `name@host`, a host name that ends in a common domain such as `.org` or `.edu`, or an IPv4 network address. Text such as `left/right`, `N/A`, `km/h` or `1/2` is fine; a slash right after a symbol is taken for a path, so write `deg/s`, not `°/s`. The rule is a net, not a guarantee: it cannot recognise a bare machine or account name, a host under another domain, an IPv6 address, a relative path, or a path written right after a letter or digit, so read a patch before you share it.
 
@@ -136,6 +178,8 @@ The server that `coperceive serve` starts reads and writes the patches of the sc
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/copies` | `{expected_entries, agent_id, time_us, box, agents, keep_track_id}` and an optional `note`: adds the copies to the `agents` named, as one step. |
 | GET | `/api/scenes/{scene_id}/patches/{patch_id}/fills?agent_id=&track_id=&start_us=&end_us=` | What filling a track between two neighbouring keyframes would add; nothing is written. |
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/fills` | `{expected_entries, agent_id, track_id, start_us, end_us}` and an optional `note`: adds a box at every sample that can get one, as one step. |
+| GET | `/api/scenes/{scene_id}/patches/{patch_id}/suggestions?run_id=&agent_id=&source=&time_us=` | The boxes a run predicted for that output at that sample, as [suggestions](#suggestions-from-a-run); nothing is written. Optional: `for_agent=` (another agent to add them for), `min_score=`, `category=` and `overlap=` (the BEV IoU from which an existing box counts as the same). |
+| POST | `/api/scenes/{scene_id}/patches/{patch_id}/suggestions` | The same fields, with `expected_entries`, the `boxes_sha256` of the answer, `accept: [{"row": 12, "track_id": null}]` and an optional `note`: adds the accepted boxes, as one step. |
 | GET | `/api/scenes/{scene_id}/patches/{patch_id}/frame?time_us=` | The scene's frame document at that sample with the patch applied, and a `patch` block: `patch_id`, `entries`, `edits_in_effect`, `edited`, `added`, `deleted` and the `keyframes` in effect, each with the `box` key that names it in an edit. |
 
 An edit to append, for example:
@@ -149,6 +193,8 @@ An edit to append, for example:
 
 The two `GET` routes for a copy and a fill answer `{scene_id, patch_id, entries, action, category, track_id, note, places}`: `entries` is the log length the answer holds for (send it as `expected_entries`), `track_id` the one the new boxes get, `note` what to know about the dataset's track ids or about two keyframes of different classes, or `null`, and `places` every agent and sample considered, with `reason` `null` where a box would be added and the reason where none can be. The `POST` makes the same plan again and writes all of its boxes in one write, or nothing.
 
+`GET .../suggestions` answers the question with its limits as used, `entries`, `model`, `boxes_sha256`, `scene_classes`, `notes` (what no check can tell) and `suggestions`: every box of the output at the sample, the highest score first, with its `row`, `category`, `scene_class` (false for a class no box of the prepared scene has), `score`, `center`, `size_lwh` and `yaw_deg` in the world frame, `overlap_iou` and `near` for the existing box it overlaps most, `other_agent` (which label another agent has at this place, or `null`), `overlaps_row` and `overlaps_row_iou` (the offered box with a higher score at this place, or `null`), and `reason`, `null` where the box can be added. The `POST` makes the same list again; a row that is not offered, or a run whose file changed since, refuses the whole request.
+
 An entry is written only when the patch with it passes the same checks as `coperceive patches check --scenes` and applies to the scene; otherwise the answer is 400 with the checker's or the apply step's message, and the file is unchanged. A field that the request format does not know, a number given for a text, a text or `true` given for a number, or a time that is not a whole number is 422; numbers are written as you sent them. A scene or a patch that does not exist is 404.
 
 One writer at a time changes a patch file: it first creates `<patch id>.json.writing` beside it, exclusively, then reads and checks the patch, writes the new text into that file and renames it over the patch, so a reader finds the whole old file or the whole new one. Starting a patch takes the same file and then gives it the patch's name, so a reader finds no patch or the whole new one. A second writer that finds `.writing` stops with 409 and changes nothing. On Windows a file that another program has open cannot be replaced: the change is then a 409 too, and repeating it once the file is closed works. If a writer stopped part way (the computer turned off), that file stays and every change is refused with a message that names it: when no other Coperceive is changing the patch, delete it.
@@ -159,15 +205,16 @@ One writer at a time changes a patch file: it first creates `<patch id>.json.wri
 
 ## In the viewer
 
-**Edit boxes** is a preview, off by default: turn on **Edit boxes (preview)** in the main window's Settings → Viewer. The viewer's right panel then has an **Edit boxes** card for the scene on screen. Writing a corrected dataset in its own format is not in the viewer yet.
+**Edit boxes** is a preview, off by default: turn on **Edit boxes (preview)** in the main window's Settings → Viewer. The viewer's right panel then has an **Edit boxes** card for the scene on screen. Exporting the labels in the dataset's own format is not in the viewer yet: use `coperceive patches export`.
 
 1. **Open a patch.** The card lists the scene's patches with their number of entries. A patch that no longer matches the scene's boxes, or that cannot be read, is listed with the reason and cannot be opened. To start one, type a patch id and choose **Start a patch** (the same as `coperceive patches new`). While a patch is open, everything the viewer draws from the scene's frames shows the scene with that patch applied: the 3D view, the scene card's counts, the Selected card, the map of agents and boxes around the selection, and the timeline's box count at each sample (read again for every sample after each change). What the server computes from the scene, such as scores, agent disagreement and payload sizes, still uses the boxes as stored. **Close patch** goes back to the scene as stored.
 2. **Choose a box**: click it in the 3D view or choose it in **Box at this sample**, which names each box by its class, track id, agent, place and key, so that two boxes with the same track id read apart. Its fields show its centre in metres in the world frame, its size in metres and its yaw in degrees, counter-clockwise about the world z axis, as the view draws it, and its class.
 3. **Change it**: edit the fields and choose **Apply changes**, or press Enter in a field. Each changed group (centre, size, yaw, class) becomes one edit in the patch, and one step of undo. A new yaw keeps the box's roll and pitch. **Delete box** deletes it.
 4. **Add a box**: **Add a box…** opens a form at the sample on screen, filled with a copy of the selected box without its track id (move it), or, with no box selected, the place and heading of the scene's first agent; choose the agent the box belongs to, give the class and the size, and an optional track id. A new box is level and stored in the world frame.
 5. **Copy and fill** copies the selected box to the other agents and fills a track between two keyframes; see [Copy and fill](#copy-and-fill).
-6. **Undo** and **Redo** say which edit, or which edits of one step, they would act on, and append an undo or a redo to the patch (the file keeps everything; see [Undo, redo and history](#undo-redo-and-history)). The platform's undo keys are not used for this; they stay with the text fields.
-7. **History** lists every entry of the patch in order, the edits of one step in one line: what each edit did, with its numbers, agent and time, whether it is applied or undone (in words), each undo and redo with the edit it acted on, and the note. **Note for the next change** adds a note to the next change you make.
+6. **Suggestions from a run** lists the boxes a run predicted at the sample and adds the ones you accept; see [Suggestions from a run](#suggestions-from-a-run).
+7. **Undo** and **Redo** say which edit, or which edits of one step, they would act on, and append an undo or a redo to the patch (the file keeps everything; see [Undo, redo and history](#undo-redo-and-history)). The platform's undo keys are not used for this; they stay with the text fields.
+8. **History** lists every entry of the patch in order, the edits of one step in one line: what each edit did, with its numbers, agent and time, whether it is applied or undone (in words), each undo and redo with the edit it acted on, and the note. **Note for the next change** adds a note to the next change you make.
 
 The viewer writes nothing itself: every change is a request to the app's server, which appends one entry, or one step of entries, to the patch file with the checks above. Numbers are sent as world-frame values; for a box stored in an agent's body frame the server converts them with that agent's pose at that sample. Fields refuse what the patch format refuses (a size of 0 or less, a number that is not finite, an empty class, a class or track id over 200 characters, a note over 500, counting characters as the format does); a note or a track id of spaces only counts as none. Anything else the server refuses, such as a path in a note, is shown with the server's reason, and nothing is written.
 
@@ -192,6 +239,25 @@ Both add boxes and never change or replace one. The card first says what will ch
 The dataset is the one that the scene's `COMPLETE.json` names, or, when it names none that Coperceive knows, the one its world frame belongs to alone. A copy without a track id cannot be recognised as the object another agent already has under its own id: that agent then gets a second box. The card says so; look at the 3D view before you add it.
 
 The commands have no counterpart: `coperceive patches` starts, checks and applies a patch and appends no edits. `patches check` and `patches apply` read copies, fills, steps and removed marks like any other entry.
+
+### Suggestions from a run
+
+A box a model predicted is not a label. This section shows what a run found at the sample on screen, and you decide box by box; nothing is ticked when the list opens, and nothing is written until you choose **Add**. An accepted box is an ordinary added box: move it, change its class, delete it or undo it like any other.
+
+1. Choose the **Run** (the runs the viewer lists for the scene), the **Output of agent** and the **Source**. The boxes are suggested for the agent whose output they are; **Add for agent** takes another one, and the boxes are then carried by the two agents' poses as under [Propagation](#propagation). That agent may not see the object. The form starts with the run chosen in the Predictions card.
+2. Set limits if you want to. Without a **Minimum score** every box is listed, the highest score first; the run's own note on its scores is shown, because scores of two models do not compare. **Predicted class** keeps one class.
+3. **Show suggestions…** lists the boxes with class, score, place, size and yaw. Under **Not offered** are the others, each with the reason: below your minimum, another class, no pose for the agent, already accepted, or an existing box of the agent overlaps it with a BEV IoU at or above the limit. The limit is the evaluation's display threshold (0.5) unless you give another; raise it to be offered such a box. The list says which limit was used.
+4. Tick the boxes that are right and choose **Add**. All of them are one step, which one **Undo** takes back. When two offered boxes overlap each other from the same limit on, whatever their classes, the one with the lower score names the other's row: add only one of them. **Choose all** leaves the lower ones out.
+
+**Look before you keep a box.** The card does not draw the suggestions; it gives their place, size and yaw. For an evaluated run, choose the same run in the Predictions card: the 3D view then draws its boxes as far as that card's source, status and score settings let them through. The boxes of a run that is not evaluated cannot be drawn before you add them: add a box, look at it against the points, and use **Undo** if it is wrong.
+
+**Boxes that only another agent sees.** A cooperative output can hold objects that the agent whose output it is does not see, and scoring counts them as right because a connected agent labelled them ([evaluation rules](../eval-spec.md)). In a dataset with labels per agent such a box is a wrong label for this agent. The run does not say which boxes these are, so the card warns for every scene with more than one agent. Where another agent has a label at the same place and sample (by the same BEV IoU limit), the suggestion names it: check whether this agent sees the object too.
+
+An added box has no track id unless you type one beside it: the track ids in a run are the model's own numbers, not the dataset's. The class is kept as the run wrote it. When no box of the prepared scene has that class (boxes added in the patch do not count), the list says so; change it afterwards in the **Class** field.
+
+**Which runs can be used.** A run does not record which version of the scene it was made on, or its dataset. Every box the run has for the scene must belong to an agent of the scene and lie exactly at one of its pose times, otherwise the run is refused; nothing more can be checked, and the card says so. Compare each box with the points before you keep it. A run made with faults injected or with noise added to its inputs is refused, because its boxes can be shifted and the run does not record by how much. An output with more than 1,000 boxes at the sample is refused too, because the boxes are compared with each other. A run that says nothing about faults, such as an import, is used, and the card says that it does not tell.
+
+Each accepted box records where it came from (`prediction`, above). The history names the run, and `coperceive patches check --history` also the row and the score. [Exported label files](#export-the-labels-in-the-datasets-own-format) have no field for it: there an accepted box is a box like any other, and the patch that the export's manifest names says which boxes came from a run. The commands have no counterpart that adds suggestions, for the reason given under [Copy and fill](#copy-and-fill).
 
 ## Propagation
 
@@ -221,9 +287,13 @@ print([row_digest(box) for box in scene.annotations if box.track_id is None][:3]
 
 `coperceive.patches.files` holds what the commands and the server use: `patch_location(scenes, scene_id, patch_id, patches=None)` gives the path of a patch file and creates nothing (`patch_folder` the folder), `create_patch(scenes, scene, patch_id, patches=None)` writes a new, empty patch, `read_patch_file` and `list_patches` read them, `append_entry(scenes, scene, patch_id, entry, expected_entries=...)` appends one entry with the rules of [the app's server](#in-the-apps-server), `append_step(scenes, scene, patch_id, edits, expected_entries=...)` several edits as one step, and `write_patched_copy(scene_folder, patch, out)` writes a corrected copy. Each raises `PatchError` with the reason and what to do: `PatchConflict` when a patch exists, changed meanwhile or is being written, `PatchMissing` when there is no such patch.
 
+`coperceive.patches.export` has `export_labels(scene_folder, patch, raw_root, out, patch_sha256=..., params=..., leave_out=False)`, which does what `coperceive patches export` does and returns the manifest's content; `coperceive.patches.label_formats.LABEL_FORMATS` is the table above.
+
 `patched.keyframes` lists the keyframes in effect; `interpolate_track(scene, first, second)` returns the boxes between two of them. `apply_patch_with_keys(scene, patch)` also returns the key of each box of the result, and `next_targets(patch.history)` the edits an undo and a redo would act on.
 
 `coperceive.patches.plan` holds what the viewer's copy and fill use: `copy_plan(patched, keys, agent_id, time_us, key)` and `fill_plan(patched, keys, agent_id, track_id, start_us, end_us)` give a `Plan` whose `places` each hold the box that would be added or the reason why none can be, and `plan_edits(plan)` the `add` edits to give to `append_step`.
+
+`coperceive.patches.suggest` does the same for a run: `suggest(patched, keys, patch, scene, predictions_root, Ask(run_id, agent_id, source, time_us))` gives `Suggestions`, and `suggestion_edits(found, [(row, track_id)], boxes_sha256=found.boxes_sha256)` the edits of the accepted rows for `append_step`.
 
 ## More detail
 

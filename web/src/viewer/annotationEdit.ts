@@ -389,14 +389,23 @@ function stepName(rows: Row[], id: string | null): string {
   return rows.length > 1 && typeof last === "string" ? `${id} to ${last}` : (id ?? "?");
 }
 
+/** The run that predicted an added box, when the edit records one: " from run det-v1". */
+function runText(entry: Record<string, unknown> | undefined): string {
+  const made = entry?.prediction as Record<string, unknown> | undefined;
+  return typeof made?.run_id === "string" ? ` from run ${made.run_id}` : "";
+}
+
 /** One line for a step of several edits: what they did together, where and in effect or not. */
 function stepLine(rows: Row[], id: string): HistoryLine {
   const entries = rows.map((row) => row.entry);
   const [first] = entries;
   const same = (key: string) => entries.every((entry) => entry[key] === first?.[key]);
-  const added = same("op") && first?.op === "add" && same("category") && same("track_id");
+  const added = same("op") && first?.op === "add";
+  const run = entries.every((entry) => runText(entry) === runText(first)) ? runText(first) : "";
+  const alike = same("category") && same("track_id");
   const track = typeof first?.track_id === "string" ? ` with track id ${first.track_id}` : "";
-  const did = added ? `added ${rows.length} boxes of class ${String(first?.category)}${track}` : `${rows.length} changes`;
+  const what = alike ? ` of class ${String(first?.category)}${track}` : "";
+  const did = added && (alike || run) ? `added ${rows.length} boxes${what}${run}` : `${rows.length} changes`;
   const times = entries.map((entry) => entry.time_us).filter((time) => typeof time === "number");
   const agentIds = [...new Set(entries.map((entry) => String(entry.agent_id)))];
   const noted = entries.find((entry) => typeof entry.note === "string")?.note;
@@ -448,7 +457,9 @@ function entryLine(row: Row, history: PatchHistory): HistoryLine {
   if (op === "add") {
     const category = typeof entry.category === "string" ? ` of class ${entry.category}` : "";
     const track = typeof entry.track_id === "string" ? ` with track id ${entry.track_id}` : "";
-    did = `added a box${category}${track}`;
+    const score = (entry.prediction as Record<string, unknown> | undefined)?.score;
+    const scored = typeof score === "number" ? ` (score ${Number(score.toPrecision(4))})` : "";
+    did = `added a box${category}${track}${runText(entry)}${scored}`;
   } else if (op === "keyframe") {
     did = `marked ${keyText(entry.box)} as a keyframe`;
   } else if (op === "clear_keyframe") {

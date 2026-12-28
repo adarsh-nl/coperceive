@@ -34,7 +34,13 @@ from typing import cast
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.predictions import list_runs, read_run_meta
 from coperceive.model import Scene
-from coperceive.models.batch import EXIT_EVAL, BatchError, RunOptions, select_agents
+from coperceive.models.batch import (
+    EXIT_EVAL,
+    BatchError,
+    RunOptions,
+    check_agent_list,
+    select_agents,
+)
 from coperceive.models.faults import FaultRefused, check_fault_target, fault_ego
 from coperceive.models.inputs import raw_files, selected_sensors
 from coperceive.models.jobspec import JOB_SPEC_SUFFIX, plan_job_spec, write_job_spec
@@ -1149,6 +1155,7 @@ def plan_sbatch(
         raise SlurmError(
             f"model run --protocol must be default or legacy, got {options.eval_protocol!r}"
         )
+    check_agent_list(options)
     # Validate every option before anything is written: an unknown option, a bad value or a
     # required option with no value (a manifest option with no default) is refused here,
     # naming the option, instead of on the compute node after the job was submitted.

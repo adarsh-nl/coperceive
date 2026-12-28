@@ -61,6 +61,27 @@ Symbolic links: `coperceive-models` and the three folders between it and the clo
 
 When the checks pass, the command writes one more file, beside the clone and not in it: `<clone folder>.python`, one line with the interpreter you gave with `--python` (an empty line without it). Each run of the command writes it again, so running it with another `--python` changes the record; nothing else changes.
 
+## Register and clone in the app
+
+The desktop app registers and clones for a server you have added, over your own SSH connection. Turn on Settings → General → Experiment builder (preview), open New experiment, choose the server, then choose **Bring your own model…** under the model step.
+
+| Step | In the app | With the command line |
+|---|---|---|
+| Register | Fill in the address, the commit, the package and, if you need it, the interpreter, then **Register**. A refused value shows its reason at its field, in the command line's own words. The app saves the values in its own state file for this server. Nothing runs. | The values are options of the clone command. |
+| Clone | **Clone…** shows the exact command with the commit, the package and the interpreter. Only **Clone** in that dialog sends it. | `coperceive model clone --run` |
+| Build and run | Not in the app yet: both are done with the command line, on the server (next sections). | `coperceive model build`, `coperceive model run` |
+
+The app and the command line build the same text, byte for byte, so a clone made by one is checked and reused by the other. The app differs in four ways:
+
+- **The folder** is under the results folder of the server's profile. If you change that folder, the app shows the model as not cloned there.
+- **The interpreter record** beside a clone is written, not read, by the app: running Clone writes the record again with the interpreter you registered in the app, or an empty line if you left it out.
+- **The state** (not cloned, cloned, needs attention, unknown) is what the last command from this app reported, with its time. The app never looks at the cluster in the background, so it does not know about a clone you made or removed another way. Choose Clone again to check a folder.
+- **Where it runs** is the login node.
+
+The app waits up to 41 minutes for a clone and runs one at a time per server. You can leave the screen meanwhile: open the panel again to see the new output or to choose **Stop waiting**. If the connection is lost, the limit is reached, the app is closed or you choose **Stop waiting**, the state is **Unknown**: the command may still be running on the cluster. It is safe to run it again: Clone only checks a folder that exists and refuses one that is not exactly the commit. Remove such a folder only when no clone or build of yours is running there any more.
+
+**Remove from list** takes the registration off the app's list. It deletes nothing on the cluster: the clone, its `.python` file and any `.build` folder stay until you remove them.
+
 ## Run a model from the clone
 
 Give the OpenCOOD plugin the clone folder and the package with two options:
@@ -76,7 +97,7 @@ coperceive model run opencood \
   --option code_package=<package>
 ```
 
-Without `--plugin-python`, a run whose `code_dir` names a clone takes the interpreter recorded beside it, if the clone command was given one, and says so on its error output (`interpreter: <path>, recorded with the clone <folder>`). It then runs exactly as if you had given `--plugin-python <path>`: a Slurm job's `model run` line carries it, the job spec records it as the `plugin_python` binding and `run.json` as `provenance.plugin_python`. `--plugin-python` always wins. The record is read where you plan the run: with `--slurm`, the job's `model run` line carries the interpreter taken from the record as `--plugin-python`, or, when there was no record, `--no-recorded-python` (a switch not shown in the help), so the job runs what its job spec names even if a record appears or changes before the job starts. The app does not read the record when it plans a job: such a job's `model run` reads it on the cluster when the job starts. The record must be yours: if it, or one of the four folders from `coperceive-models` down to the one that holds the clone, could be changed by another account, or it does not hold one full interpreter path, the run is refused before anything starts. A clone made before the record existed has none, and the plugin's own interpreter is used.
+Without `--plugin-python`, a run whose `code_dir` names a clone takes the interpreter recorded beside it, if the clone command was given one, and says so on its error output (`interpreter: <path>, recorded with the clone <folder>`). It then runs exactly as if you had given `--plugin-python <path>`: a Slurm job's `model run` line carries it, the job spec records it as the `plugin_python` binding and `run.json` as `provenance.plugin_python`. `--plugin-python` always wins. The record is read where you plan the run: with `--slurm`, the job's `model run` line carries the interpreter taken from the record as `--plugin-python`, or, when there was no record, `--no-recorded-python` (a switch not shown in the help), so the job runs what its job spec names even if a record appears or changes before the job starts. Runs with a code folder are planned with the command line for now: the app neither offers one nor reads the record. The record must be yours: if it, or one of the four folders from `coperceive-models` down to the one that holds the clone, could be changed by another account, or it does not hold one full interpreter path, the run is refused before anything starts. A clone made before the record existed has none, and the plugin's own interpreter is used.
 
 | Option | Meaning |
 |---|---|
@@ -143,7 +164,7 @@ The check holds at the moment it runs. In a results folder others can write, som
 
 ## What comes next
 
-The app's register form, its confirmation dialogs for the clone and the build commands, and the run dialog's details are a separate change.
+Building and running such a model from the app is a separate change: the build command in the same dialog, the job line with the recorded interpreter, the run dialog with the commit and both trust settings, and the model in an experiment. Until then the app registers and clones, and you build with `coperceive model build` and run with `coperceive model run`.
 
 ## More detail
 

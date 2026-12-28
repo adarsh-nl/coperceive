@@ -35,7 +35,7 @@ Every value on the page is **measured**: it is the score the result's capsule re
 
 ## What the leaderboard form leaves out
 
-A capsule names your site: the job script's settings (partition, GPU request, node features, modules, the scratch folder), the scheduler request, the paths it read and the job number. It also names every scene. Two more fields are free-form and can name either: the arguments the pipeline was given (their values hold the paths it read) and the plugin's own report (its metrics file, copied whole). The leaderboard form sets each of these to `null` or an empty list and lists it under `unknown`. The table's scores come from the capsule's pooled results, which the form keeps. It keeps what was run: the dataset, the number of scenes and the sha256 of their sorted names, the model, the checkpoint's hashes, the evaluation config and preset, the code commits and the environment.
+A capsule names your site: the job script's settings (partition, GPU request, node features, modules, the scratch folder), the scheduler request, the paths it read and the job number. It also names every scene. Two more fields are free-form and can name either: the arguments the pipeline was given (their values hold the paths it read) and the plugin's own report (its metrics file, copied whole). The leaderboard form sets each of these to `null` or an empty list and lists it under `unknown`. The table's scores come from the capsule's pooled results, which the form keeps. It keeps what was run: the dataset, the number of scenes and the sha256 of their sorted names, the model, the checkpoint's hashes, the evaluation config and preset, the code commits the run reported and the environment. The environment is the one coperceive ran in on the cluster: the versions of its own Python and packages, not of the Python environment a plugin runs its model in.
 
 The sha256 of the scene names is taken over the sorted names, one per line, each followed by a line feed. Two results on the same scenes have the same hash, so they share a table; anyone with the dataset can compute it to see which scenes a table covers.
 
@@ -56,16 +56,26 @@ Each refusal names the field, says what is wrong and what to run. A capsule is r
 
 The `capsules` folder holds `README.md` and capsules only. Hidden entries (a name that starts with `.`) are skipped; any other entry is read as a capsule and refused unless it is one. A folder or a link there is refused.
 
-## Why the board started empty
+## Which of the project's own runs are listed
 
-The board lists the project's own runs only when they were verified, labelled as the maintainers' runs. When the leaderboard was added, the verified runs that have a capsule were made on a dataset whose data licence the project's dataset catalog records as unknown, so none of them was added as a first entry. Earlier runs on a dataset with a recorded licence were planned before job specs existed, so they have no capsule.
+A row marked **Maintainers' run** is one of the project's own runs. The mark comes from `site/leaderboard/maintainers.json`, a list of capsule ids that only the maintainers change:
+
+```json
+{"maintainers_runs": ["card-0123456789ab"]}
+```
+
+The mark changes no rank. Leave the file alone when you submit a result; a pull request that marks a submitted result as the maintainers' is not accepted. `check` and `build` refuse a file of another shape, an id listed twice, and an id whose capsule is not in the `capsules` folder. A folder without the file marks nothing.
+
+The runs the project lists are of the released checkpoints of the [Griffin plugin](../models.md#griffin-plugin-pluginsgriffin) for the vehicle: `vehicle-side`, `early-fusion` and `instance-fusion`, each over the ten validation scenes. A run is added only when it gives the same number of boxes in every scene as an earlier verified run and the same score to within 0.0005, and only when the terms on the dataset's page, read for that pull request, do not forbid it. Until a run meets all of this, it is not on the board. Griffin's authors ask to be cited: see [Citation](../datasets/griffin.md#citation). The `drone-side` model is not ranked: its boxes come from the drone's cameras, so they do not belong beside the vehicle's results.
+
+The project's own runs on V2XSet are not listed, because the project's dataset catalog records the licence of that dataset's data as unknown. A run without a capsule is not listed either. The page says the same, with and without results.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `coperceive repro leaderboard prepare CAPSULE --out FOLDER` | Writes the leaderboard form of a capsule as `FOLDER/<id>.json`, making the folder when it is missing; a `--out` whose name ends in `.json` is the file itself. Writes nothing when the capsule breaks a rule the form cannot fix. |
-| `coperceive repro leaderboard check PATH` | Checks one leaderboard capsule, or a leaderboard folder: every file in its `capsules` folder, and that its `board.json` is the one `build` writes. Prints every problem and exits with 1. |
+| `coperceive repro leaderboard check PATH` | Checks one leaderboard capsule, or a leaderboard folder: every file in its `capsules` folder, the ids in its `maintainers.json`, and that its `board.json` is the one `build` writes. Prints every problem and exits with 1. |
 | `coperceive repro leaderboard build FOLDER` | Checks every capsule of the folder and writes `FOLDER/board.json`. Writes nothing when a capsule is refused. |
 
 The site build reads `board.json`, refuses to build when an entry of `capsules` (other than `README.md` and hidden ones) is not on the board with the sha256 of its bytes or a listed file is missing, and writes the page with a copy of each capsule beside it, linked from its row. The refusal comes first, before anything is bundled and before `dist/` is touched: `npm run build` exits with 1 and prints each problem, for example `site/leaderboard/capsules/<file> is not on the board as it is.` followed by the command that writes the board again.
