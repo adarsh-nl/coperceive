@@ -169,4 +169,4 @@ The clean run has neither faults nor repair and the same model string (with its 
 
 **Parity.** No new shape of request: the panel's request makes the input of the cases `experiment_fault_v2` and `experiment_fault_repair` (a test holds it to them).
 
-**Not built here.** The sweep half (b1d2). Filling in config overrides or registered code from a run: the user enters them. Repair options in the panel: New experiment has them. With a model chosen, a run with other repair options is not offered as the result; with No model it is.
+**Not built here.** The sweep half (b1d2). Filling in config overrides or registered code from a run: the user enters them. Saving feature maps in a job of the panel: New experiment has no option for it, and maps change no box, so a run with them and one without are still a pair. Repair options in the panel: New experiment has them. With a model chosen, a run with other repair options is not offered as the result; with No model it is.

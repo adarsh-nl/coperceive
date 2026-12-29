@@ -88,6 +88,10 @@ type TimelineProps = {
   evalCompare?: EvalSeries | null;
   /** Samples with an agent-disagreement score above 0, drawn as tall notches. */
   disagreementMarks?: readonly number[];
+  /** Runs of samples with a feature map, drawn as a band under the track. */
+  featureRanges?: readonly { start: number; end: number }[];
+  /** The first sample after the maps stop, and why: drawn as an open diamond. */
+  featureStop?: { sample: number; text: string } | null;
   onIndex: (index: number) => void;
   onStep: (delta: number) => void;
   onToggle: () => void;
@@ -113,6 +117,8 @@ export default function Timeline({
   evalSeries = null,
   evalCompare = null,
   disagreementMarks = [],
+  featureRanges = [],
+  featureStop = null,
   onIndex,
   onStep,
   onToggle,
@@ -377,6 +383,28 @@ export default function Timeline({
                 title={`Agents disagree at sample ${mark + 1}`}
               />
             ))}
+            {featureRanges.map((range) => (
+              <span
+                key={`feature-${range.start}`}
+                className="marker marker-feature"
+                style={{
+                  left: `${length > 1 ? (range.start / last) * 100 : 0}%`,
+                  width: `${length > 1 ? (Math.max(range.end - range.start, 0.5) / last) * 100 : 100}%`,
+                }}
+                title={
+                  range.start === range.end
+                    ? `Feature map at sample ${range.start + 1}`
+                    : `Feature maps from sample ${range.start + 1} to ${range.end + 1}`
+                }
+              />
+            ))}
+            {featureStop ? (
+              <span
+                className="marker marker-feature-stop"
+                style={{ left: `${length > 1 ? (featureStop.sample / last) * 100 : 0}%` }}
+                title={featureStop.text}
+              />
+            ) : null}
             {dropRanges.map((range) => (
               <span
                 key={`recall-${range.start}`}

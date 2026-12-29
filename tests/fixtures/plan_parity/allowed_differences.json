@@ -159,6 +159,7 @@
         "spaces_and_quotes",
         "no_raw_root",
         "opencood_transmit_bits",
+        "capture_features",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -259,6 +260,7 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
+        "capture_features",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
@@ -283,6 +285,7 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
+        "capture_features",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
@@ -307,6 +310,7 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
+        "capture_features",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
@@ -331,6 +335,7 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
+        "capture_features",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
@@ -355,6 +360,7 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
+        "capture_features",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
@@ -379,6 +385,7 @@
       "cases": [
         "no_raw_root",
         "opencood_transmit_bits",
+        "capture_features",
         "config_overrides",
         "own_gres_and_constraint",
         "no_modules",
@@ -493,6 +500,7 @@
         "spaces_and_quotes",
         "no_raw_root",
         "opencood_transmit_bits",
+        "capture_features",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -543,6 +551,7 @@
         "spaces_and_quotes",
         "no_raw_root",
         "opencood_transmit_bits",
+        "capture_features",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -731,6 +740,7 @@
         "spaces_and_quotes",
         "no_raw_root",
         "opencood_transmit_bits",
+        "capture_features",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
@@ -797,6 +807,7 @@
         "spaces_and_quotes",
         "no_raw_root",
         "opencood_transmit_bits",
+        "capture_features",
         "config_overrides",
         "plugin_python_override",
         "evaluate_after_run",
