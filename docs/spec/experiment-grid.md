@@ -111,6 +111,9 @@ an absolute path that does not end in `/`, copies that file into its scratch fol
 points the model's checkpoint option at the copy. The task map holds paths of the cluster;
 do not share it.
 
+The cells' job specs, for capsules of their runs, are in one file beside the script
+([Repro card](repro-card.md#the-job-spec-file)).
+
 ## The grid's record
 
 `<out>/<run-id>.grid.json`, format `coperceive-experiment-grid-record` version 1:
@@ -124,4 +127,6 @@ do not share it.
 | `slurm_array` | The array's record: `script` and `task_map` relative to `out`, `tasks`, `limit`, `time_limit`, and `job_id` once `--submit` has submitted it, else null. |
 
 The record names no path but the two files relative to `out`, so it can be shared with the
-results.
+results. `coperceive experiment fetch` reads it to bring the cells' results home
+([Experiments](../guides/experiments.md#fetch)); a record whose cell ids are not this grid's is
+refused.

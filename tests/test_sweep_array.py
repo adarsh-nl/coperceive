@@ -162,8 +162,10 @@ def test_the_array_script_and_task_map_of_a_2_by_2_grid_are_the_golden_text(
     golden_map = (FIXTURES / "array.tasks.txt").read_text(encoding="utf-8")
     assert neutral(script, root, run_ids) == golden_script
     assert neutral(task_map, root, run_ids) == golden_map
-    # One script, its file list, the task map and the record; no per-cell script.
+    # One script, its file list, the task map, the tasks' job specs and the record; no
+    # per-cell script.
     assert sorted(_array_files(root)) == [
+        "job.array.jobs.jsonl",
         "job.array.json",
         "job.array.sbatch",
         "job.array.scenes.txt",
@@ -1452,6 +1454,7 @@ ARRAY_FILE_ORDER = (
     "job.array.scenes.txt",
     "job.array.tasks.txt",
     "job.array.sbatch",
+    "job.array.jobs.jsonl",
     "job.array.json",
 )
 
