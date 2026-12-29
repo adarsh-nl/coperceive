@@ -54,6 +54,13 @@ from tests.test_repro_capsule import capsule
 THRESHOLD = ["postprocess", "target_args", "score_threshold"]
 AWKWARD = "-x it's $HOME `id` é"
 SCRATCH = "/scratch/$USER/$SLURM_JOB_ID"
+# The cases the desktop app reads too (web/src/desktop/overridesText.test.ts): its form
+# writes the same text, and it shows the same diff.
+VECTORS: dict[str, Any] = json.loads(
+    (Path(__file__).parent / "fixtures" / "config_overrides" / "vectors.json").read_text(
+        encoding="utf-8"
+    )
+)
 
 
 def _text(*rows: tuple[list[str], object]) -> str:
@@ -101,6 +108,65 @@ def test_a_value_outside_the_format_is_refused_with_what_to_write(text: str, mes
     with pytest.raises(OverridesError) as refused:
         config_overrides.parse(text)
     assert message in str(refused.value)
+
+
+def _rows_text(case: dict[str, Any]) -> str:
+    """The rows of a shared case as one JSON list, each value as the case spells it."""
+    rows = [f'{{"path":{json.dumps(row["path"])},"value":{row["value"]}}}' for row in case["rows"]]
+    return f"[{','.join(rows)}]"
+
+
+@pytest.mark.parametrize("case", VECTORS["texts"], ids=lambda case: case["name"])
+def test_the_shared_cases_have_this_canonical_text(case: dict[str, Any]) -> None:
+    text = config_overrides.canonical(
+        [Override(tuple(row["path"]), row["value"]) for row in json.loads(_rows_text(case))]
+    )
+    assert text == case["text"]
+    assert config_overrides.canonical(config_overrides.parse(text)) == text
+
+
+@pytest.mark.parametrize("case", VECTORS["refused"], ids=lambda case: case["name"])
+def test_the_shared_refusals_are_refused_here_too(case: dict[str, Any]) -> None:
+    with pytest.raises(OverridesError) as refused:
+        config_overrides.parse(_rows_text(case))
+    assert case["cli"] in str(refused.value)
+
+
+@pytest.mark.parametrize("case", VECTORS["diff"], ids=lambda case: case["name"])
+def test_the_shared_diffs_have_these_lines_and_this_answer(case: dict[str, Any]) -> None:
+    answer = json.loads(case["answer"])
+    diff = config_overrides.Diff(
+        answer["config"],
+        answer["base_sha256"],
+        tuple(
+            config_overrides.DiffRow(tuple(row["path"]), row["base"], row["value"])
+            for row in answer["overrides"]
+        ),
+    )
+    assert config_overrides.diff_lines(diff) == case["lines"]
+    printed = json.dumps(config_overrides.diff_json(diff), indent=2, sort_keys=True)
+    assert printed == case["answer"]
+
+
+def test_a_whole_number_that_no_float_holds_is_text_here_and_refused_by_the_app() -> None:
+    """The one text the two sides treat differently (overridesText.test.ts has the app's
+    half): Python's whole numbers have no upper limit, the app takes what a float holds."""
+    beyond = 10**309
+    text = config_overrides.canonical([Override(("a",), beyond)])
+    assert text == f'[{{"path":["a"],"value":{beyond}}}]'
+    assert config_overrides.parse(text) == (Override(("a",), beyond),)
+
+
+def test_the_app_holds_a_name_and_a_text_to_the_formats_own_rules() -> None:
+    root = Path(__file__).resolve().parents[1]
+    app = (root / "web/src/desktop/overridesText.ts").read_text(encoding="utf-8")
+    schema = json.loads((root / "docs/spec/repro-card-v2.schema.json").read_text(encoding="utf-8"))
+    rules = schema["$defs"]
+    assert rules["value"]["pattern"] == rules["label"]["pattern"]
+    for name, rule in (("NAME_PATTERN", "name"), ("TEXT_PATTERN", "value")):
+        assert f"{name} = String.raw`{rules[rule]['pattern']}`;" in app, name
+    for name in ("MAX_OVERRIDES", "MAX_TEXT", "MAX_DEPTH"):
+        assert f"{name} = {getattr(config_overrides, name)};" in app, name
 
 
 def test_check_options_holds_the_option_to_the_format() -> None:
@@ -619,6 +685,48 @@ def test_an_overridden_run_never_reuses_a_cache_without_its_overrides(
     assert overridden["cache_hits"] == 0 and overridden["frames_run"] > 0
     assert overridden["options"]["config_overrides"] == text
     assert run(f"config_overrides={text}")["cache_hits"] == 1
+
+
+def test_a_finished_run_id_goes_on_with_the_same_overrides_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Asked for again, here or as a job: the same overrides are the same request, so a finished
+    scene is skipped. None, another value or ``1`` for ``1.0`` is another one: it is refused with
+    both texts, and no file changes."""
+    site = _site(tmp_path)
+    argv = ["model", "run", "--manifest", str(_fake_manifest(tmp_path)), "--run-id", "r"]
+    argv += ["--scenes", str(site["scenes"]), "--out", str(site["out"]), "--model", "default"]
+    slurm = ["--slurm", "--slurm-partition", "test-partition", "--slurm-scratch-template", SCRATCH]
+    slurm += ["--slurm-logs", str(site["logs"]), "--slurm-results", str(tmp_path / "results")]
+    text = _text((THRESHOLD, 1.0))
+    same = ["--option", f"config_overrides={text}"]
+    main([*argv, *same])
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as finished:
+        main([*argv, *same])
+    assert finished.value.code == 1
+    assert "run 'r' already has every selected scene; use --force" in capsys.readouterr().err
+    meta = json.loads((site["out"] / "r" / "run.json").read_text(encoding="utf-8"))
+    assert meta["provenance"]["completed_scenes"] == ["coop"]
+    assert meta["provenance"]["frames_run"] == 0, "the finished scene is skipped"
+
+    def files() -> dict[Path, bytes]:
+        return {path: path.read_bytes() for path in site["out"].rglob("*") if path.is_file()}
+
+    before = files()
+    for other in ("", _text((THRESHOLD, 0.5)), _text((THRESHOLD, 1))):
+        option = ("--option", f"config_overrides={other}") if other else ()
+        for job in ((), tuple(slurm)):
+            capsys.readouterr()
+            with pytest.raises(SystemExit) as stopped:
+                main([*argv, *option, *job])
+            assert stopped.value.code == 1
+            error = capsys.readouterr().err
+            assert f"was written with --option config_overrides={text}, and this run" in error
+            assert f"is asked with --option config_overrides={other}. " in error
+            assert files() == before
+    main([*argv, *same, *slurm])
+    assert (site["out"] / ".slurm" / "r.sbatch").is_file()
 
 
 @pytest.fixture

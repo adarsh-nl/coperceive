@@ -12,8 +12,17 @@
  * module reads that text to fill the experiment's `fault` object and shows what it says, and
  * passes the text on unchanged. It never writes a fault spec text.
  */
+import { diffLines, readOverrides, type OverrideRow } from "./overridesText.ts";
 import type { ZooModelChoice } from "./experimentChoices.ts";
-import { pluginPythonProblem, type EvalPresetChoice, type RepairChoice, type RunPlanRequest } from "./runPlan.ts";
+import { experimentCode, runCodeFacts } from "./runCode.ts";
+import {
+  pluginPythonProblem,
+  type CodeChoice,
+  type CodeFacts,
+  type EvalPresetChoice,
+  type RepairChoice,
+  type RunPlanRequest,
+} from "./runPlan.ts";
 import { faultSpecSummary } from "../viewer/perturbationSummary.ts";
 
 /** The input of the desktop shell's `experiment_plan_request` (`ExperimentInput` in Rust). */
@@ -28,8 +37,18 @@ export interface ExperimentInput {
   /** The run's own GPU request and node features; null keeps the plan's and the model's. */
   gres: string | null;
   constraint: string | null;
+  /** The run's `config_overrides` text (overridesText.ts); null without overrides. */
+  config_overrides: string | null;
   /** The run's repair method, beside the experiment (its format has no field for one). */
   repair: RepairChoice | null;
+  /** The registered codebase `experiment.model.code` names; absent for the plugin's own. */
+  code?: CodeChoice;
+}
+
+/** A check of config overrides that passed: the cluster's answer, as printed. */
+export interface OverridesCheck {
+  answer: string;
+  base_sha256: string | null;
 }
 
 /** What the mapping answers: the plan request, the run's own resources and its notes. */
@@ -39,6 +58,8 @@ export interface ExperimentPlan {
   constraint: string | null;
   /** One line for each fact of the experiment the app does not check. */
   notes: string[];
+  /** The check the plan's config overrides passed; null when it needed none. */
+  overrides_check?: OverridesCheck | null;
 }
 
 /** Everything the chooser chain has chosen. */
@@ -54,6 +75,8 @@ export interface BuilderChoices {
   checkpoint: string;
   trustCheckpointPickle: boolean;
   pluginPython: string;
+  /** The registered codebase the run imports; left out or null for the plugin's own. */
+  code?: CodeChoice | null;
   /** The evaluation preset; the run is scored under the default AP protocol either way. */
   preset: EvalPresetChoice | null;
   /** The fault spec text as coperceive wrote it, as pasted; null for no faults. */
@@ -62,7 +85,12 @@ export interface BuilderChoices {
   repair?: RepairFields | null;
   gres: string;
   constraint: string;
+  /** The config overrides as typed. */
+  overrides: readonly OverrideRow[];
 }
+
+/** The model option that carries config overrides. */
+export const OVERRIDES_OPTION = "config_overrides";
 
 /** The model option that lets an old torch load a checkpoint's pickled objects. */
 export const TRUST_PICKLE_OPTION = "trust_checkpoint_pickle";
@@ -256,6 +284,12 @@ export function experimentInput(choices: BuilderChoices): ExperimentInput | { er
   const repair = readRepair(choices.repair);
   if (repair && "error" in repair) return repair;
   if (repair && !fault) return { error: "A repair corrects faulted poses: add a fault spec, or remove the repair." };
+  const overrides = readOverrides(choices.overrides);
+  if (overrides.text === null) {
+    const at = overrides.problems.findIndex((problem) => problem !== null);
+    const problem = at < 0 ? overrides.problem : `Override ${at + 1}: ${overrides.problems[at]?.text}`;
+    return { error: `Correct the config overrides first. ${problem}` };
+  }
   const bindings: Record<string, string> = { scenes: choices.sceneFolder };
   if (modelReadsRaw(choices.model)) bindings.raw = choices.rawRoot;
   if (takesCheckpoint) bindings["option-checkpoint"] = checkpoint;
@@ -274,9 +308,16 @@ export function experimentInput(choices: BuilderChoices): ExperimentInput | { er
       scene_ids_sha256: null,
       listing_sha256: null,
     },
-    model: { plugin: choices.model.plugin, key: choices.model.key, plugin_version: null, manifest_sha256: null, code: null },
+    model: {
+      plugin: choices.model.plugin,
+      key: choices.model.key,
+      plugin_version: null,
+      manifest_sha256: null,
+      code: choices.code ? experimentCode(choices.code) : null,
+    },
     checkpoint: { file_name: takesCheckpoint ? baseName(checkpoint) : null, sha256: null, md5: null, size_bytes: null },
-    config: { base_sha256: null, overrides: [] },
+    // The text carries the numbers as typed; this copy says the same values.
+    config: { base_sha256: null, overrides: JSON.parse(overrides.text || "[]") as unknown },
     eval: {
       preset: choices.preset ? { id: choices.preset.id, sha256: choices.preset.sha256 } : null,
       protocol: choices.preset ? "default" : null,
@@ -292,16 +333,42 @@ export function experimentInput(choices: BuilderChoices): ExperimentInput | { er
     options,
     gres: choices.gres.trim() === "" ? null : choices.gres.trim(),
     constraint: choices.constraint.trim() === "" ? null : choices.constraint.trim(),
+    config_overrides: overrides.text || null,
     repair,
+    ...(choices.code ? { code: choices.code } : {}),
   };
+}
+
+/** Whether the plan needs a passed check first, as `coperceive experiment plan` checks. */
+export function needsOverridesCheck(choices: BuilderChoices): boolean {
+  return choices.overrides.length > 0 && modelTakes(choices.model, OVERRIDES_OPTION);
+}
+
+/**
+ * What a check on a server stands for: any change of it makes the check stale. The desktop
+ * shell holds the plan to the check itself; this only says what the page shows.
+ */
+export function overridesCheckKey(profileId: string, manifest: string, input: ExperimentInput): string {
+  const { "option-checkpoint": checkpoint, plugin_python: python } = input.bindings;
+  const { model } = input.experiment;
+  // The registered code with its build and interpreter, which `model` does not say.
+  const code = input.code ?? null;
+  return JSON.stringify([profileId, manifest, model, code, checkpoint, python, input.options, input.config_overrides]);
 }
 
 /**
  * The facts the confirmation shows beside the job script: what the experiment runs, the
  * checkpoint (whose size and hashes the experiment does not state, so no note names them)
- * and the trust setting it is loaded with, its faults, and every note of the mapping.
+ * and the trust setting it is loaded with, its faults and their repair, the config overrides
+ * as the check the plan passed states them, and every note of the mapping. For a run of a
+ * registered codebase, `code` (read with the script) gives the code and the trust settings.
  */
-export function confirmationFacts(choices: BuilderChoices, notes: readonly string[]): string[] {
+export function confirmationFacts(
+  choices: BuilderChoices,
+  notes: readonly string[],
+  check: OverridesCheck | null = null,
+  code: CodeFacts | null = null,
+): string[] {
   const checkpoint = modelTakes(choices.model, "checkpoint") ? baseName(choices.checkpoint) : null;
   const repair = readRepair(choices.repair);
   const facts = [
@@ -312,7 +379,9 @@ export function confirmationFacts(choices: BuilderChoices, notes: readonly strin
     `Scenes: ${choices.sceneIds.length} prepared scene${choices.sceneIds.length === 1 ? "" : "s"} of ${choices.adapter}${choices.split ? ` ${choices.split}` : ""}.`,
     `Evaluation preset: ${choices.preset ? choices.preset.id : "none (scored under the AP protocol alone)"}; default AP protocol.`,
   ];
-  if (modelTakes(choices.model, TRUST_PICKLE_OPTION)) {
+  if (code) {
+    facts.push(...runCodeFacts(code));
+  } else if (modelTakes(choices.model, TRUST_PICKLE_OPTION)) {
     facts.push(
       choices.trustCheckpointPickle
         ? `The checkpoint is loaded with ${TRUST_PICKLE_OPTION}=true: its pickled objects run as code. Only for a checkpoint you trust.`
@@ -334,5 +403,6 @@ export function confirmationFacts(choices: BuilderChoices, notes: readonly strin
       "The time estimate does not include the repair: give a longer walltime if the method is slow.",
     );
   }
+  if (check) facts.push(...diffLines(check.answer).map((line) => line.trim()));
   return [...facts, ...notes.map((note) => `Note: ${note}.`)];
 }

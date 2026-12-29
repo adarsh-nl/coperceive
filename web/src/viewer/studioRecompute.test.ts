@@ -19,6 +19,7 @@ import {
   cleanRunsFor,
   describesScene,
   draftFromSpec,
+  enterAgain,
   jobChoice,
   jobDiffers,
   jobLine,
@@ -107,6 +108,7 @@ test("a request from the panel makes the experiment of the plan parity cases: no
       repair: { name: request.repair ?? "", options: [] },
       gres: "",
       constraint: "",
+      overrides: [],
     };
     const made = experimentInput(choices) as Exclude<ReturnType<typeof experimentInput>, { error: string }>;
     assert.ok(!("error" in made));
@@ -280,6 +282,20 @@ test("the clean run had the same options, but for those that change no box", () 
   newer.run.created_utc = "2026-12-27T00:00:00Z";
   const fits = clean({});
   assert.equal(cleanRunFor([newer, fits], faulted), fits);
+});
+
+test("the clean job of a run with config overrides or a clone folder names what the user enters again", () => {
+  const said = (options?: Record<string, unknown>) => enterAgain(run("faulted", { perturbation: RECORDED, options }));
+  const overrides = '[{"path":["train_params","max_cav"],"value":2}]';
+  const end = "That is not handed over: set it in New experiment yourself.";
+  // The manifest's defaults are recorded too, and an earlier version records no options.
+  assert.equal(said({ config_overrides: "", code_dir: "", code_build: false, score_threshold: -1 }), "");
+  assert.equal(said(undefined), "");
+  assert.equal(said({ config_overrides: overrides, code_dir: "" }), `Its clean job also needs the same config overrides (step 6). ${end}`);
+  assert.equal(
+    said({ config_overrides: overrides, code_dir: "/clone/a" }),
+    `Its clean job also needs the same config overrides (step 6) and the same model code (Bring your own model). ${end}`,
+  );
 });
 
 const READ = new Date(2026, 11, 28, 14, 2).getTime();

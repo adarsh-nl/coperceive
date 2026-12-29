@@ -13,6 +13,7 @@ import type { RunInfo } from "./predictionTypes";
 import {
   cleanRunsFor,
   describesScene,
+  enterAgain,
   jobChoice,
   jobDiffers,
   jobLine,
@@ -199,6 +200,7 @@ export default function FaultRecompute({
             {!clean && cleanRuns.length > 0
               ? ` Run ${cleanRuns[0].run.run_id} is not taken for it, because these options differ: ${cleanRuns[0].options.join(", ")}. The clean run needs the options of the faulted one.`
               : ""}
+            {!clean && inApp ? ` ${enterAgain(run)}` : ""}
           </p>
           <button type="button" className="ghost" disabled={!clean} onClick={() => clean && onCompare(clean.run_id, run.run_id)}>
             Show the {repaired ? "repaired" : "faulted"} run beside the clean run

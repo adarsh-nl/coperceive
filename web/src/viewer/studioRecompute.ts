@@ -192,6 +192,22 @@ export function cleanRunFor(runs: readonly RunInfo[] | null, faulted: RunInfo): 
   return cleanRunsFor(runs, faulted).find((item) => item.options.length === 0)?.run ?? null;
 }
 
+/**
+ * What the clean job of a run needs and a request does not carry, in a sentence, or "": the run's
+ * config overrides and the clone folder its model's code came from. New experiment has a place
+ * for both, but only the user can fill it.
+ */
+export function enterAgain(run: RunInfo): string {
+  const options = run.run.provenance?.options;
+  const needs = [
+    options?.config_overrides ? "the same config overrides (step 6)" : "",
+    options?.code_dir ? "the same model code (Bring your own model)" : "",
+  ].filter(Boolean);
+  return needs.length > 0
+    ? `Its clean job also needs ${needs.join(" and ")}. That is not handed over: set it in New experiment yourself.`
+    : "";
+}
+
 /** The repair a run records, in words, for a panel that cannot hold it against its own choice. */
 export function runRepair(run: RunInfo): string {
   const repair = run.run.provenance?.repair;

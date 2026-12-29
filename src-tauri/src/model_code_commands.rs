@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The "Bring your own model" commands of the run screen: the registrations of a server and the
-//! clone the user confirmed. `coperceive_desktop::model_code_run` decides and checks
-//! everything; these read the server and the saved list, and pass lines on.
+//! clone and the build the user confirmed. `coperceive_desktop::model_code_run` decides and
+//! checks everything; these read the server and the saved list, and pass lines on.
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use tauri::Emitter;
 
-use coperceive_desktop::model_code_run::{self, CodeView, Problem, SavedCode};
+use coperceive_desktop::model_code_run::{self, CodeView, Problem, SavedCode, Step};
 use coperceive_desktop::state;
 
 use crate::{cluster_progress_payload, find_server_entry, plan_runner, AppState, ClusterCommand};
@@ -69,7 +69,7 @@ pub async fn model_code_register(
 }
 
 /// Takes a registration off the app's list; the cluster is not touched. Refused while its own
-/// clone runs.
+/// clone or build runs.
 #[tauri::command]
 pub async fn model_code_remove(
     state: tauri::State<'_, Arc<AppState>>,
@@ -101,7 +101,21 @@ pub async fn model_code_clone(
     request_id: Option<String>,
 ) -> Result<Vec<CodeView>, String> {
     let running = ClusterCommand::register(state.inner(), request_id);
-    blocking(move || run(&app, &running, &profile_id, &key, &command)).await
+    blocking(move || run(&app, &running, &profile_id, &key, Step::Clone, &command)).await
+}
+
+/// Called only by the dialog's Build button; `command` is the text the dialog showed.
+#[tauri::command]
+pub async fn model_code_build(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    profile_id: String,
+    key: String,
+    command: String,
+    request_id: Option<String>,
+) -> Result<Vec<CodeView>, String> {
+    let running = ClusterCommand::register(state.inner(), request_id);
+    blocking(move || run(&app, &running, &profile_id, &key, Step::Build, &command)).await
 }
 
 /// Each output line is a `cluster-command-progress` event (kind "model-code", event "output",
@@ -112,6 +126,7 @@ fn run(
     running: &ClusterCommand,
     profile_id: &str,
     key: &str,
+    step: Step,
     shown: &str,
 ) -> Result<Vec<CodeView>, String> {
     let entry = find_server_entry(profile_id)?;
@@ -120,7 +135,7 @@ fn run(
     let turn = running
         .state
         .model_code_steps
-        .start(profile_id, key, &event_id)?;
+        .start(profile_id, key, step, &event_id)?;
     // Read after the turn is taken, so the report of an earlier command is in it.
     let code = model_code_run::saved(&state::load_state(), profile_id)
         .into_iter()
@@ -135,6 +150,7 @@ fn run(
         &runner,
         &entry.profile.results_root,
         &code,
+        step,
         shown,
         &running.cancel,
         &mut |line| send(serde_json::json!({ "event": "output", "line": line })),

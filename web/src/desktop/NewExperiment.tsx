@@ -2,7 +2,8 @@
 /**
  * "New experiment" (v0.2 experiment builder, behind Settings → General → "Experiment
  * builder (preview)"): choose a dataset the app has indexed, its prepared scenes, a model of
- * the cluster's model list, its checkpoint, an evaluation preset and optional faults.
+ * the cluster's model list, its checkpoint with optional config overrides, an evaluation
+ * preset and optional faults.
  *
  * The choices become an experiment (experimentBuilder.ts), which the desktop shell maps
  * onto the plan request New evaluation sends (`experiment_plan_request`, the mapping the
@@ -12,6 +13,7 @@
  * follows it and reads its results.
  */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import ConfigOverrides from "./ConfigOverrides";
 import IdentifierInput from "./IdentifierInput";
 import JobWatch from "./JobWatch";
 import { Step } from "./NewEvaluation";
@@ -26,6 +28,8 @@ import {
   listEvalPresets,
   listPipelineOptions,
   listServerProfiles,
+  overridesCheckCommand,
+  overridesCheckRun,
   previewSubmission,
   saveRunPlan,
   submitRunPlan,
@@ -38,6 +42,7 @@ import {
   type ExperimentScenes,
   type ZooModelChoice,
 } from "./experimentChoices";
+import { diffLines, readOverrides, type OverrideRow } from "./overridesText";
 import {
   agentScenesNote,
   BUILTIN_REPAIR,
@@ -45,6 +50,9 @@ import {
   experimentInput,
   faultSummary,
   modelTakes,
+  needsOverridesCheck,
+  OVERRIDES_OPTION,
+  overridesCheckKey,
   readFaultText,
   readRepair,
   repairSummary,
@@ -61,12 +69,14 @@ import {
   jobStateLabel,
   submissionSummary,
   walltimeProblem,
+  type CodeChoice,
   type EvalPresetChoices,
   type JobSubmitOutcome,
   type PipelineEntry,
   type RunPlan,
   type SubmissionPreview,
 } from "./runPlan";
+import { takesOwnCode } from "./runCode";
 import { findIndexedScene, studioAsk, submittedAsk, type NotedJob, type ScenePlace } from "./studioJob";
 import type { ServerEntry } from "./hpc";
 import { errorText } from "./errors";
@@ -113,6 +123,12 @@ export default function NewExperiment() {
   const [checkpoint, setCheckpoint] = useState("");
   const [trustPickle, setTrustPickle] = useState(false);
   const [pluginPython, setPluginPython] = useState("");
+  // The server's default interpreter (Settings), and the registered code this run imports.
+  const [pythonDefault, setPythonDefault] = useState("");
+  const [ownCode, setOwnCode] = useState<CodeChoice | null>(null);
+  const [overrides, setOverrides] = useState<OverrideRow[]>([]);
+  // The last check of config overrides that passed, and what it was a check of.
+  const [passed, setPassed] = useState<{ key: string; lines: string[] } | null>(null);
   const [presetId, setPresetId] = useState("");
   const [withFaults, setWithFaults] = useState(false);
   const [faultText, setFaultText] = useState("");
@@ -135,6 +151,7 @@ export default function NewExperiment() {
   const [wanted, setWanted] = useState<Wanted | null>(null);
   const [askNote, setAskNote] = useState("");
   const [askPlaced, setAskPlaced] = useState(true);
+  const [codeLeftOut, setCodeLeftOut] = useState(false);
   const [busy, setBusy] = useState<"check" | "prepare" | null>(null);
   const [error, setError] = useState("");
 
@@ -162,6 +179,8 @@ export default function NewExperiment() {
   const preset = fittingPresets.find((entry) => entry.id === presetId) ?? null;
   const takesCheckpoint = modelTakes(model, "checkpoint");
   const takesPickle = modelTakes(model, TRUST_PICKLE_OPTION);
+  const takesCode = takesOwnCode(model?.pipeline.builtin?.models[model.key]?.options);
+  const code = takesCode ? ownCode : null;
   const fault = withFaults && faultText.trim() !== "" ? readFaultText(faultText) : null;
 
   const repair = withFaults ? readRepair(repairFields) : null;
@@ -180,13 +199,21 @@ export default function NewExperiment() {
           checkpoint,
           trustCheckpointPickle: trustPickle,
           pluginPython,
+          code,
           preset,
           faultText: withFaults ? faultText : null,
           repair: withFaults ? repairFields : null,
           gres,
           constraint,
+          overrides,
         }
       : null;
+  const manifest = model?.pipeline.plugin_manifest ?? "";
+  const overridesKey = () => {
+    const input = choices ? experimentInput(choices) : null;
+    return input && !("error" in input) ? overridesCheckKey(profileId, manifest, input) : null;
+  };
+  const diff = passed !== null && passed.key === overridesKey() ? passed.lines : null;
 
   // Any change of a choice drops the checked plan, its script and an open confirmation; a
   // check or save still running for the earlier choices then shows nothing (generation).
@@ -211,6 +238,21 @@ export default function NewExperiment() {
     changed();
     set(value);
   };
+
+  // The interpreter recorded with the clone runs registered code, unless the field names one.
+  const codeChosen = useRef(false);
+  const chooseCode = (choice: CodeChoice | null) => {
+    changed();
+    codeChosen.current = choice !== null;
+    if ((choice === null) !== (ownCode === null)) setPluginPython(choice ? "" : pythonDefault);
+    setOwnCode(choice);
+    setCodeLeftOut(false);
+  };
+  // Another model that takes no registered code: the choice and its interpreter go with it.
+  useEffect(() => {
+    if (model && !takesCode && ownCode) chooseCode(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [model, takesCode]);
 
   const chooseRepair = choose(setRepairFields);
   const setOption = (at: number, part: Partial<RepairFields["options"][number]>) =>
@@ -238,6 +280,8 @@ export default function NewExperiment() {
     setSplitName("");
     setModelId("");
     setPresetId("");
+    setOwnCode(null);
+    codeChosen.current = false;
     void listPipelineOptions(profileId)
       .then((listed) => {
         if (current) setPipelines(listed);
@@ -254,13 +298,15 @@ export default function NewExperiment() {
       .catch((e) => {
         if (current) setPresets({ presets: [], unavailable: errorText(e) });
       });
+    const starts = (interpreter: string) => {
+      if (!current) return;
+      setPythonDefault(interpreter);
+      // Code chosen before this answer keeps the field empty: its recorded interpreter runs it.
+      if (!codeChosen.current) setPluginPython(interpreter);
+    };
     void getPluginPythonSetting(profileId)
-      .then((value) => {
-        if (current) setPluginPython(typeof value === "string" ? value : "");
-      })
-      .catch(() => {
-        if (current) setPluginPython("");
-      });
+      .then((value) => starts(typeof value === "string" ? value : ""))
+      .catch(() => starts(""));
     return () => {
       current = false;
     };
@@ -316,10 +362,19 @@ export default function NewExperiment() {
     setRepairFields({ name: request.repair ?? "", options: [] });
     const asked = request.plugin !== null && request.model !== null ? `${request.plugin}/${request.model}` : "";
     const found = findIndexedScene(profiles.map((entry) => entry.id), request.scene_id, open);
-    // Loading pickled objects runs code. That consent was given for one model on one server: it
-    // stays for the clean job after the faulted one, and never passes to another model.
+    // Loading pickled objects runs code, and so does registered code. That consent was given for
+    // one model on one server: it stays for the clean job after the faulted one, and never passes
+    // to another model.
     const sameModel = !("error" in found) && found.profileId === profileId && asked !== "" && asked === modelId;
-    if (!sameModel) setTrustPickle(false);
+    if (!sameModel) {
+      setTrustPickle(false);
+      if (ownCode) {
+        chooseCode(null);
+        setCodeLeftOut(true);
+      }
+    }
+    // The config overrides stay in their rows, and their check is asked for again.
+    setPassed(null);
     setModelId("");
     setAskNote("error" in found ? found.error : "");
     setAskPlaced(!("error" in found));
@@ -354,6 +409,10 @@ export default function NewExperiment() {
       setError(input.error);
       return;
     }
+    if (needsOverridesCheck(choices) && diff === null) {
+      setError("Check the config overrides on the cluster first (Check overrides on the cluster…, in their step).");
+      return;
+    }
     changed();
     const mine = generation.current;
     const made = { profileId: profile.id, serverName: profile.profile.name, choices };
@@ -370,6 +429,23 @@ export default function NewExperiment() {
     } finally {
       setBusy(null);
     }
+  };
+
+  /** The choices as the input of the overrides check, or the reason they are not ready. */
+  const inputToCheck = () => {
+    const input = choices ? experimentInput(choices) : { error: "Choose the scenes and the model first." };
+    if ("error" in input) throw new Error(input.error);
+    return input;
+  };
+
+  const runOverridesCheck = async (command: string) => {
+    const input = inputToCheck();
+    const mine = generation.current;
+    const check = await overridesCheckRun(profileId, input, manifest, command);
+    // A fault studio request filled the steps in meanwhile: it goes on, and asks for a new check.
+    if (generation.current !== mine) return;
+    changed();
+    setPassed({ key: overridesCheckKey(profileId, manifest, input), lines: diffLines(check.answer) });
   };
 
   const prepareSubmission = async () => {
@@ -435,9 +511,22 @@ export default function NewExperiment() {
       : "Build an experiment on one of your servers",
   });
 
-  // The dialog states the choices the plan was made from, never the ones on screen.
-  const facts = checked ? confirmationFacts(checked.choices, checked.mapped.notes) : [];
+  // The dialog states the choices the plan was made from, never the ones on screen, with the
+  // check its config overrides passed and the registered code of the script it shows.
+  const facts = checked
+    ? confirmationFacts(checked.choices, checked.mapped.notes, checked.mapped.overrides_check, confirming?.code)
+    : [];
   const scenesNote = withFaults ? agentScenesNote(faultText, sceneIds.length) : null;
+  // What a fault studio request does not name and this screen still holds or has left out.
+  const besideAsk = [
+    overrides.length > 0
+      ? "The config overrides of step 6 were entered here, not in the fault studio: this job has them too, after a new check on the cluster, unless you remove them."
+      : "",
+    ownCode ? `The job also imports the registered code chosen here, commit ${ownCode.commit}.` : "",
+    codeLeftOut
+      ? "The registered code chosen before is left out: it stays only for a request that names the same model on the same server. If this job needs it, choose Use this code again under Bring your own model."
+      : "",
+  ].filter(Boolean);
   const datasetName = dataset ? `${dataset.adapter} · ${dataset.rawRoot}` : "";
   const sceneValue =
     scenes.state === "ready" ? `${sceneIds.length} of ${scenes.sceneIds.length} prepared scenes` : "";
@@ -458,6 +547,8 @@ export default function NewExperiment() {
                 <dd>{sceneValue || "—"}</dd>
                 <dt>Model</dt>
                 <dd>{model ? model.zoo.title : "—"}</dd>
+                <dt>Config overrides</dt>
+                <dd>{overrides.length > 0 ? `${overrides.length} (${diff ? "checked" : "not checked"})` : "None"}</dd>
                 <dt>Evaluation preset</dt>
                 <dd className={preset ? "c-mono" : undefined}>{preset ? preset.id : "None"}</dd>
                 <dt>Faults</dt>
@@ -486,6 +577,7 @@ export default function NewExperiment() {
               {askPlaced ? "The steps below are filled in from it." : "The app does not choose its dataset."} Enter the
               checkpoint if the model takes one, go through the steps, then choose Check plan. Nothing is submitted until
               you confirm the job script.{askNote ? ` ${askNote}` : ""}
+              {besideAsk.map((text) => ` ${text}`)}
             </div>
           ) : null}
           {profiles.length === 0 ? (
@@ -648,7 +740,13 @@ export default function NewExperiment() {
                 ) : null}
               </Step>
 
-              {profile ? <OwnModels key={profile.id} server={{ id: profile.id, name: profile.profile.name }} /> : null}
+              {profile ? (
+                <OwnModels
+                  key={profile.id}
+                  server={{ id: profile.id, name: profile.profile.name }}
+                  use={takesCode ? { choice: ownCode, onChoose: chooseCode } : null}
+                />
+              ) : null}
 
               <Step
                 index={5}
@@ -694,13 +792,33 @@ export default function NewExperiment() {
                   id="experiment-plugin-python"
                   className="c-path-input"
                   value={pluginPython}
-                  placeholder="from the model's manifest"
+                  placeholder={code ? "the one recorded with the clone" : "from the model's manifest"}
                   onChange={(event) => choose(setPluginPython)(event.target.value)}
                 />
               </Step>
 
               <Step
                 index={6}
+                title="Config overrides (optional)"
+                value={overrides.length > 0 ? `${overrides.length} given` : model ? "none" : ""}
+                done={Boolean(model) && (overrides.length === 0 || diff !== null)}
+                open={Boolean(model)}
+              >
+                <ConfigOverrides
+                  rows={overrides}
+                  read={readOverrides(overrides)}
+                  takesOverrides={modelTakes(model, OVERRIDES_OPTION)}
+                  serverName={profile?.profile.name ?? ""}
+                  ownCode={code !== null}
+                  onChange={choose(setOverrides)}
+                  diff={diff}
+                  askCommand={async () => overridesCheckCommand(profileId, inputToCheck(), manifest)}
+                  runCheck={runOverridesCheck}
+                />
+              </Step>
+
+              <Step
+                index={7}
                 title="Evaluation"
                 value={preset ? preset.id : model ? "no preset" : ""}
                 done={Boolean(model)}
@@ -731,7 +849,7 @@ export default function NewExperiment() {
               </Step>
 
               <Step
-                index={7}
+                index={8}
                 title="Faults"
                 value={withFaults ? "from a fault spec coperceive wrote" : model ? "none" : ""}
                 done={Boolean(model) && (!withFaults || (fault !== null && !("error" in fault) && !repairProblem))}
@@ -837,7 +955,7 @@ export default function NewExperiment() {
                 ) : null}
               </Step>
 
-              <Step index={8} title="Resources (optional)" value={gres || constraint ? `${gres} ${constraint}`.trim() : ""} done={Boolean(model)} open={Boolean(model)}>
+              <Step index={9} title="Resources (optional)" value={gres || constraint ? `${gres} ${constraint}`.trim() : ""} done={Boolean(model)} open={Boolean(model)}>
                 <label style={label} htmlFor="experiment-gres">
                   GPU request
                 </label>
