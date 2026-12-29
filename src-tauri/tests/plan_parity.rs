@@ -774,6 +774,29 @@ fn the_app_refuses_each_refusal_case_with_its_message() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// `config_base_refusal` of cases.json: the experiment of `experiment_config_base_sha256`,
+/// naming another config than the one the check read. `coperceive experiment plan` refuses it
+/// with the same words (tests/test_plan_parity.py).
+#[test]
+fn the_app_refuses_an_experiment_for_another_config_as_the_cli_does() {
+    let cases = read_cases();
+    let refusal = &cases["config_base_refusal"];
+    let mut case = find_case(&cases, text(refusal, "case")).clone();
+    let entry = entry_for(&cases, &case, false);
+    let named = &mut case["experiment"]["config"]["base_sha256"];
+    let fits = std::mem::replace(named, refusal["base_sha256"].clone());
+    assert_eq!(
+        render(&cases, &case, &entry).unwrap_err(),
+        format!(
+            "experiment_plan_request: The checkpoint's own config has sha256 {}, the experiment \
+             names config.base_sha256 {}: {}",
+            fits.as_str().unwrap(),
+            text(refusal, "base_sha256"),
+            text(refusal, "error")
+        )
+    );
+}
+
 /// The app's rules for a repair, on the rows of `repair_rules` the CLI is held to as well
 /// (tests/test_plan_parity.py): `refused` rows are refused by both, `taken` rows by neither,
 /// `job` rows only by the CLI, because the app cannot know what decides them, and `app` rows

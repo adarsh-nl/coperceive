@@ -1146,6 +1146,138 @@
       "config_overrides": "[{\"path\":[\"model\",\"args\",\"voxel_size\"],\"value\":[0.8,0.8,4]},{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` \u00e9\"},{\"path\":[\"postprocess\",\"target_args\",\"score_threshold\"],\"value\":0.3},{\"path\":[\"train_params\",\"eps\"],\"value\":1e-05},{\"path\":[\"train_params\",\"weight\"],\"value\":1.0}]"
     },
     {
+      "name": "experiment_config_base_sha256",
+      "about": "The experiment_config_overrides case as an experiment file that also names the config its overrides were written for (config.base_sha256). Each side holds that hash against the config the plugin's check read from the checkpoint, and then writes the script of the case without it: the hash adds nothing to the job. config_base_refusal, at the end of this file, is the same experiment naming another config, which both sides refuse. The app's page fills its form from this experiment (web/src/desktop/experimentFile.ts) and sends the same text of the overrides. The values are synthetic.",
+      "root": "/data/v2xset",
+      "model": "cobevt-lidar-v2xset",
+      "plugin": "opencood",
+      "manifest": "plugins/opencood/coperceive_opencood_model/model.yaml",
+      "model_list": "model_list_no_raw.json",
+      "profile": {
+        "partition": "gpu-typea",
+        "discovered_gpu_types": [
+          "typea"
+        ],
+        "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+        "results_root": "/home/tester/results",
+        "modules": [
+          "python/3.9.18"
+        ],
+        "coperceive_command": [
+          "/opt/venv/bin/python",
+          "-m",
+          "coperceive"
+        ],
+        "kind": "modules"
+      },
+      "cli_logs": "/home/tester/logs",
+      "python": "/opt/venv/bin/python",
+      "pyvenv_cfg": "home = /opt/python/3.9.18/bin\ninclude-system-site-packages = false\nversion = 3.9.18\n",
+      "coperceive_root": "/opt/coperceive",
+      "samples": 298,
+      "raw_root": false,
+      "media_root": false,
+      "ckpt_root": false,
+      "checkpoint": "/data/v2xset/checkpoints/cobevt.zip",
+      "slurm": {
+        "gres": "gpu:typea:1",
+        "constraint": "feata|featb"
+      },
+      "extras": [
+        "trust_checkpoint_pickle=true"
+      ],
+      "experiment": {
+        "dataset": {
+          "id": null,
+          "version": null,
+          "manifest_sha256": null,
+          "adapter": null
+        },
+        "split": {
+          "name": "test",
+          "scene_count": 2,
+          "scene_ids": [
+            "val03",
+            "val07"
+          ],
+          "scene_ids_sha256": null,
+          "listing_sha256": null
+        },
+        "model": {
+          "plugin": "opencood",
+          "plugin_version": null,
+          "key": "cobevt-lidar-v2xset",
+          "manifest_sha256": null,
+          "code": null
+        },
+        "checkpoint": {
+          "file_name": "cobevt.zip",
+          "sha256": null,
+          "md5": null,
+          "size_bytes": null
+        },
+        "config": {
+          "base_sha256": "abababababababababababababababababababababababababababababababab",
+          "overrides": [
+            {
+              "path": [
+                "model",
+                "args",
+                "voxel_size"
+              ],
+              "value": [
+                0.8,
+                0.8,
+                4
+              ]
+            },
+            {
+              "path": [
+                "name"
+              ],
+              "value": "-x it's $HOME `id` \u00e9"
+            },
+            {
+              "path": [
+                "postprocess",
+                "target_args",
+                "score_threshold"
+              ],
+              "value": 0.3
+            },
+            {
+              "path": [
+                "train_params",
+                "eps"
+              ],
+              "value": 1e-05
+            },
+            {
+              "path": [
+                "train_params",
+                "weight"
+              ],
+              "value": 1.0
+            }
+          ]
+        },
+        "eval": {
+          "preset": {
+            "id": "coperceive-default-v1",
+            "sha256": "fbba943623807aaf9649fbc96efe97eb1a871973fbfb5f66dcf85dbc8fb57dac"
+          },
+          "protocol": "default",
+          "config_sha256": "18da13b42a31572f82eb9597c8b99e6888d909d5805b70a563e654bd95886302"
+        },
+        "fault": null,
+        "seeds": {
+          "fault": null,
+          "model": null
+        }
+      },
+      "config_overrides": "[{\"path\":[\"model\",\"args\",\"voxel_size\"],\"value\":[0.8,0.8,4]},{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` \u00e9\"},{\"path\":[\"postprocess\",\"target_args\",\"score_threshold\"],\"value\":0.3},{\"path\":[\"train_params\",\"eps\"],\"value\":1e-05},{\"path\":[\"train_params\",\"weight\"],\"value\":1.0}]"
+    },
+    {
       "name": "experiment_overrides_repair",
       "about": "The experiment_fault_repair case with config overrides as well (config.overrides, and config_overrides, the one canonical text of them: the text of the config_overrides case). On both run lines the overrides are the last --option, and the fault spec and the repair words come after it, as plan_sbatch writes them; nothing else in either script changes from the case without overrides. The CLI side is `coperceive model run --slurm --evaluate` with the text as --option, because `coperceive experiment plan` takes no repair; it checks the text's form only, and `coperceive model overrides` is the check against the checkpoint's own config. The app needs that check passed first, as for every experiment with overrides; the test's cluster answers it. The run has no job spec and no capsule because of the repair, with or without overrides: rerun_cases.json lists the case under no_job_spec. The values are synthetic.",
       "root": "/data/v2xset",
@@ -1310,5 +1442,10 @@
       "cite": "CHANGELOG.md Unreleased/Security (results folder); src-tauri/src/hpc.rs validate_sbatch_path; coperceive/models/slurm.py validate_logs_dir"
     }
   ],
+  "config_base_refusal": {
+    "case": "experiment_config_base_sha256",
+    "base_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "error": "its overrides were written for another config. Bind the checkpoint the experiment was written for."
+  },
   "pending_app": []
 }

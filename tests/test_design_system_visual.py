@@ -1847,7 +1847,10 @@ _EXPERIMENT_BRIDGE = r"""
       overrides_check: { answer: checkedOverrides, base_sha256: null },
     }),
     overrides_check_command: () => "coperceive model overrides --json",
-    overrides_check_run: () => ({ answer: checkedOverrides, base_sha256: null }),
+    // The sha256 of the config in the checkpoint: a test may name one.
+    overrides_check_run: () => ({
+      answer: checkedOverrides, base_sha256: window.__checkedConfig ?? null,
+    }),
     build_run_plan: () => plan,
     save_run_plan: () => ({ ...plan, saved_path: "/data/results/plans/plan-7.json" }),
     preview_submission: () => ({
@@ -2062,6 +2065,105 @@ def _check_one_override_by_keyboard(page: Any, dialog: Any) -> None:
     diff = page.get_by_label("Checked config overrides")
     assert "post.score: 0.25 -> 0.5" in diff.inner_text()
     _accessible_in_both_themes(page, step)
+
+
+def test_an_experiment_file_fills_the_overrides_of_the_plan_and_starts_nothing(
+    visual_browser: Browser, app_url: str
+) -> None:
+    """From choosing an experiment file in New experiment to the plan request: its overrides
+    fill the form and its config is named, what the form does not take is listed, and nothing
+    runs until the check's own dialog. A file that is no experiment changes nothing, and a
+    check that finds another config says so. Every command is answered in the page."""
+    fixture = Path(__file__).resolve().parent / "fixtures" / "plan_parity"
+    listing = json.loads((fixture / "model_list_no_raw.json").read_text(encoding="utf-8"))
+    cases = json.loads((fixture / "cases.json").read_text(encoding="utf-8"))["cases"]
+    (case,) = [one for one in cases if one["name"] == "experiment_config_base_sha256"]
+    sha = case["experiment"]["config"]["base_sha256"]
+    overrides = [{"path": ["post", "score"], "value": 0.5}]
+    config = {"base_sha256": sha, "overrides": overrides}
+    content = json.dumps({**case["experiment"], "config": config})
+    context = visual_browser.new_context(viewport={"width": 760, "height": 700})
+    page = context.new_page()
+
+    def choose(name: str, text: str) -> None:
+        page.get_by_label("Fill the config overrides from an experiment file").set_input_files(
+            {"name": name, "mimeType": "application/json", "buffer": text.encode("utf-8")}
+        )
+
+    def check(diff_with: str) -> None:
+        page.evaluate("(sha) => { window.__checkedConfig = sha; }", diff_with)
+        page.get_by_role("button", name="Check overrides on the cluster…").click()
+        dialog = page.locator('[role="alertdialog"]')
+        dialog.locator("pre").wait_for(timeout=5000)
+        dialog.get_by_role("button", name="Check overrides").click()
+        dialog.wait_for(state="detached", timeout=5000)
+        page.get_by_label("Checked config overrides").wait_for(timeout=5000)
+
+    try:
+        page.add_init_script(RICH_FIXTURE_INIT_SCRIPT)
+        page.goto(f"{app_url}/#/connect", wait_until="networkidle")
+        page.wait_for_selector(".c-sidebar", timeout=15000)
+        page.evaluate(_EXPERIMENT_BRIDGE, listing)
+        page.evaluate(
+            "() => window.dispatchEvent("
+            "new CustomEvent('coperceive-experiment-builder', { detail: true }))"
+        )
+        page.locator(".c-sidebar button", has_text="New experiment").first.click()
+        dataset = page.locator('select[aria-label="Dataset"]')
+        dataset.wait_for(timeout=10000)
+        dataset.select_option("v2xset|/data/sets/v2xset")
+        page.locator("fieldset label").first.wait_for(timeout=5000)
+        page.locator('select[aria-label="Model"]').select_option("opencood/cobevt-lidar-v2xset")
+        page.locator("#experiment-checkpoint").fill("/data/sets/checkpoints/cobevt.zip")
+
+        before = len(page.evaluate("() => window.__experimentCalls"))
+        section = page.get_by_role("region", name="Open an experiment file")
+        choose("experiment.json", content)
+        left = section.get_by_label("Not taken from the file")
+        left.wait_for(timeout=5000)
+        assert "Took 1 config override from experiment.json" in section.inner_text()
+        assert "checkpoint.file_name: cobevt.zip" in left.inner_text()
+        value = page.get_by_label("Override 1, value")
+        assert value.input_value() == "0.5"
+        written = page.get_by_label("Config of the opened file")
+        assert sha in written.inner_text()
+        _accessible_in_both_themes(page, '[aria-label="Open an experiment file"]')
+        overflow = section.evaluate("(el) => el.scrollWidth - el.clientWidth")
+        assert overflow <= 0, f"the opened file is {overflow} px wider than its column"
+
+        choose("other.json", '{"name": "web"}')
+        alert = section.get_by_role("alert")
+        alert.wait_for(timeout=5000)
+        said = "other.json was not used, and nothing on this page was changed."
+        assert said in alert.inner_text()
+        assert value.input_value() == "0.5"
+        assert sha in written.inner_text()
+        # The form still holds the first file's overrides, so the page still says what it left out.
+        assert "Took 1 config override from experiment.json" in section.inner_text()
+        assert "checkpoint.file_name: cobevt.zip" in left.inner_text()
+        assert "as experiment.json says" in written.inner_text()
+        region = '[aria-label="Open an experiment file"]'
+        _accessible_in_both_themes(page, region, danger=f'{region} [role="alert"]')
+        calls = page.evaluate("() => window.__experimentCalls")[before:]
+        assert calls == [], "reading a file asks the desktop app for nothing"
+
+        check("cd" * 32)
+        step = page.get_by_role("region", name="Step 6: Config overrides (optional)")
+        assert "This is another config than the one the overrides" in step.inner_text()
+        page.locator("#experiment-checkpoint").fill("/data/sets/checkpoints/right.zip")
+        assert "Not checked yet for these choices" in step.inner_text()
+        check(sha)
+        assert "This is another config" not in step.inner_text()
+        page.get_by_role("button", name="Check plan").click()
+        page.get_by_label("Plan notes").wait_for(timeout=5000)
+        calls = page.evaluate("() => window.__experimentCalls")
+        (mapping,) = [call for call in calls if call["command"] == "experiment_plan_request"]
+        sent = mapping["args"]["input"]
+        assert sent["experiment"]["config"] == config
+        assert sent["config_overrides"] == '[{"path":["post","score"],"value":0.5}]'
+        assert sent["bindings"]["option-checkpoint"] == "/data/sets/checkpoints/right.zip"
+    finally:
+        context.close()
 
 
 def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(

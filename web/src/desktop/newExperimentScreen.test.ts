@@ -130,6 +130,8 @@ const CHECK_COMMAND = "coperceive model overrides --option 'config_overrides=[..
 let holdCommand: Promise<void> | null = null;
 // What the cluster answers to the check; null refuses it.
 let overridesAnswer: string | null = null;
+// The sha256 of the config in the checkpoint, as that answer states it.
+let checkedConfig: string | null = null;
 
 (dom.window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
   invoke: async (command: string, args: Record<string, unknown> = {}) => {
@@ -179,14 +181,14 @@ let overridesAnswer: string | null = null;
           gres: "gpu:typea:1",
           constraint: null,
           notes: [NOTE],
-          overrides_check: overridesAnswer === null ? null : { answer: overridesAnswer, base_sha256: null },
+          overrides_check: overridesAnswer === null ? null : { answer: overridesAnswer, base_sha256: checkedConfig },
         };
       case "overrides_check_command":
         if (holdCommand) await holdCommand;
         return CHECK_COMMAND;
       case "overrides_check_run":
         if (overridesAnswer === null) throw "The plugin refused the config overrides: post.score is not a key.";
-        return { answer: overridesAnswer, base_sha256: null };
+        return { answer: overridesAnswer, base_sha256: checkedConfig };
       case "build_run_plan":
         return plan;
       case "save_run_plan":
@@ -691,6 +693,157 @@ test("config overrides are checked from their own dialog before the plan, and an
   } finally {
     overridesAnswer = null;
     holdCommand = null;
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+test("an experiment file fills the overrides, starts nothing, and its config is held against the check", async () => {
+  const parityCase = (
+    JSON.parse(readFileSync(new URL("cases.json", fixtures), "utf8")) as {
+      cases: { name: string; experiment: Record<string, Record<string, unknown>> }[];
+    }
+  ).cases.find((item) => item.name === "experiment_config_base_sha256");
+  assert.ok(parityCase);
+  const sha = "ab".repeat(32);
+  const overrides = [
+    { path: ["post", "score"], value: 0.5 },
+    { path: ["name"], value: "own" },
+  ];
+  const content = { ...parityCase.experiment, config: { base_sha256: sha, overrides } };
+
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  const open = async (name: string, text: string) => {
+    const input = field<HTMLInputElement>("#experiment-file");
+    Object.defineProperty(input, "files", { value: [new File([text], name)], configurable: true });
+    await act(async () => {
+      input.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+  };
+  const section = () => field('[aria-label="Open an experiment file"]');
+  const refused = () => section().querySelector('[role="alert"]')?.textContent ?? null;
+  const values = () =>
+    Array.from(document.querySelectorAll<HTMLInputElement>('[aria-label^="Override "][aria-label$=", value"]')).map((input) => input.value);
+  const written = () => document.querySelector('[aria-label="Config of the opened file"]')?.textContent ?? null;
+  const runCheck = async () => {
+    await click(button("Check overrides on the cluster…"));
+    await until("the command", () => dialog()?.querySelector("pre")?.textContent === CHECK_COMMAND);
+    const confirm = Array.from(dialog()?.querySelectorAll("button") ?? []).find((item) => item.textContent === "Check overrides");
+    assert.ok(confirm);
+    await click(confirm);
+    await until("the diff", () => document.querySelector('[aria-label="Checked config overrides"]') !== null);
+  };
+  const answer = (rows: typeof overrides) =>
+    JSON.stringify({ config: "cobevt.zip: config.yaml", base_sha256: checkedConfig, overrides: rows.map((row) => ({ ...row, base: 0 })) });
+  try {
+    await until("the dataset chooser", () => document.querySelector('select[aria-label="Dataset"]') !== null);
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the scenes", () => document.querySelectorAll("fieldset input[type=checkbox]").length === 3);
+    await change(field('select[aria-label="Model"]'), "opencood/cobevt-lidar-v2xset");
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/cobevt.zip");
+
+    // Reading the file asks the desktop shell for nothing at all.
+    calls.length = 0;
+    await open("experiment.json", JSON.stringify(content));
+    await until("the overrides", () => values().length === 2);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(values(), ["0.5", "own"]);
+    assert.match(written() ?? "", new RegExp(`Written for the config with sha256 ${sha}`));
+    assert.match(section().querySelector('[role="status"]')?.textContent ?? "", /Took 2 config overrides from experiment\.json/);
+    const listed = () =>
+      Array.from(document.querySelectorAll('[aria-label="Not taken from the file"] li')).map((item) => item.textContent);
+    const left = listed();
+    assert.ok(left.includes("checkpoint.file_name: cobevt.zip"), left.join());
+    assert.ok(left.includes('split.scene_ids: ["val03", "val07"]'), left.join());
+    assert.ok(!left.some((item) => item?.startsWith("config.")), left.join());
+    // This file has no fault, and the page says what a field missing in the list means.
+    assert.ok(!left.some((item) => item?.startsWith("fault")), left.join());
+    assert.match(section().textContent ?? "", /What is not listed is empty in the file: without fault it has no faults/);
+
+    // A file that is no experiment says why; the form keeps the rows and the config, and the
+    // page keeps saying which file they are from and what it did not take of it.
+    await open("package.json", '{"name": "web"}');
+    await until("the refusal", () => refused() !== null);
+    assert.match(refused() ?? "", /^package\.json was not used, and nothing on this page was changed\. It has no field dataset/);
+    assert.deepEqual([values(), written() !== null, calls], [["0.5", "own"], true, []]);
+    assert.deepEqual(listed(), left);
+    assert.match(section().querySelector('[role="status"]')?.textContent ?? "", /from experiment\.json into step 6/);
+    assert.match(written() ?? "", /, as experiment\.json says\./);
+
+    // The plan needs the check; one that finds another config says so before the plan does.
+    await click(button("Check plan"));
+    assert.match(field('[role="alert"].is-danger').textContent ?? "", /Check the config overrides on the cluster first/);
+    checkedConfig = "cd".repeat(32);
+    overridesAnswer = answer(overrides);
+    await runCheck();
+    const step = field('[aria-label="Step 6: Config overrides (optional)"]');
+    assert.match(step.textContent ?? "", /This is another config than the one the overrides were written for/);
+    assert.ok(step.classList.contains("is-current"), "not done");
+
+    // Another checkpoint keeps the config the file names and needs a check of its own.
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/right.zip");
+    assert.match(step.textContent ?? "", /Not checked yet for these choices/);
+    assert.ok(written());
+    checkedConfig = sha;
+    overridesAnswer = answer(overrides);
+    await runCheck();
+    assert.ok(!(step.textContent ?? "").includes("another config than"));
+    assert.ok(step.classList.contains("is-done"));
+    await click(button("Check plan"));
+    await until("the checked plan", () => document.querySelector('[aria-label="Plan"]') !== null);
+    const sent = called("experiment_plan_request").at(-1)?.args.input as {
+      experiment: { config: unknown };
+      config_overrides: string;
+    };
+    // In the order of their paths, as the one text of them has it.
+    assert.deepEqual(sent.experiment.config, { base_sha256: sha, overrides: [overrides[1], overrides[0]] });
+    assert.equal(sent.config_overrides, '[{"path":["name"],"value":"own"},{"path":["post","score"],"value":0.5}]');
+
+    // An edited value keeps the config; the button lets it go, and so does the last override.
+    await change(field('[aria-label="Override 1, value"]'), "0.6");
+    assert.ok(written());
+    await click(button("Allow any config"));
+    assert.equal(written(), null);
+    assert.equal(document.activeElement?.textContent, "Add override");
+    await open("experiment.json", JSON.stringify(content));
+    await until("the file's own value again", () => values()[0] === "0.5" && written() !== null);
+    assert.equal(refused(), null, "a file that is taken ends the refusal of the one before");
+    await click(field('[aria-label="Remove override 2"]'));
+    assert.ok(written());
+    await click(field('[aria-label="Remove override 1"]'));
+    assert.equal(written(), null);
+
+    // A file that names a config and overrides nothing: the check is still to make, and the
+    // step and the summary beside the steps say so in the same words.
+    const summary = () =>
+      Array.from(document.querySelectorAll("dt")).find((item) => item.textContent === "Config overrides")?.nextElementSibling
+        ?.textContent;
+    const stepValue = () => step.querySelector(".c-step-value")?.textContent;
+    assert.deepEqual([stepValue(), summary(), step.classList.contains("is-done")], ["none", "None", true]);
+    const none = { ...parityCase.experiment, config: { base_sha256: sha, overrides: [] } };
+    await open("named.json", JSON.stringify(none));
+    await until("the named config", () => written() !== null);
+    assert.match(written() ?? "", /, as named\.json says\./);
+    assert.deepEqual(
+      [stepValue(), summary(), step.classList.contains("is-done")],
+      ["none, for a named config (not checked)", "None, for a named config (not checked)", false],
+    );
+    overridesAnswer = answer([]);
+    await runCheck();
+    assert.deepEqual(
+      [stepValue(), summary(), step.classList.contains("is-done")],
+      ["none, for a named config (checked)", "None, for a named config (checked)", true],
+    );
+  } finally {
+    overridesAnswer = null;
+    checkedConfig = null;
     await act(async () => {
       root.unmount();
     });

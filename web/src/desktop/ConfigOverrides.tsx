@@ -27,23 +27,31 @@ const short = { width: "11rem", flex: "0 1 auto" } as const;
 
 export interface ConfigOverridesProps {
   rows: readonly OverrideRow[];
+  /** The sha256 of the config an opened experiment file's overrides were written for. */
+  baseSha256: string | null;
+  /** That file's name. */
+  fileName: string;
   read: ReadOverrides;
   /** Whether the chosen model's manifest declares the option. */
   takesOverrides: boolean;
   serverName: string;
   onChange: (rows: OverrideRow[]) => void;
+  /** Lets the run take any config again. */
+  onAnyConfig: () => void;
   /** The passed check's diff of exactly these choices; null when there is none. */
   diff: readonly string[] | null;
+  /** Whether that check found another config than `baseSha256`. */
+  otherConfig: boolean;
   /** The check's exact command, and running that confirmed command. */
   askCommand: () => Promise<string>;
   runCheck: (command: string) => Promise<void>;
 }
 
 export default function ConfigOverrides(props: ConfigOverridesProps) {
-  const { rows, read, takesOverrides, diff } = props;
+  const { rows, baseSha256, read, takesOverrides, diff } = props;
   const [asked, setAsked] = useState<ConfirmCommandText | null>(null);
   const addRef = useRef<HTMLButtonElement>(null);
-  const given = rows.length > 0;
+  const given = rows.length > 0 || baseSha256 !== null;
 
   const edit = (at: number, change: Partial<OverrideRow>) =>
     props.onChange(rows.map((row, index) => (index === at ? { ...row, ...change } : row)));
@@ -169,6 +177,26 @@ export default function ConfigOverrides(props: ConfigOverridesProps) {
           </div>
         );
       })}
+      {baseSha256 !== null ? (
+        <div role="group" aria-label="Config of the opened file" style={{ display: "grid", gap: "4px", justifyItems: "start" }}>
+          <span className="c-step-note" style={{ overflowWrap: "anywhere" }}>
+            Written for the config with sha256 <span className="c-mono">{baseSha256}</span>, as {props.fileName} says.
+            {takesOverrides
+              ? " Check plan refuses a checkpoint with another config. This stays when you edit an override or choose another model or checkpoint; it goes with the last override you remove."
+              : " This model takes no config overrides, so nothing is held against it; the plan notes that."}
+          </span>
+          <button
+            type="button"
+            className="c-secondary"
+            onClick={() => {
+              props.onAnyConfig();
+              addRef.current?.focus();
+            }}
+          >
+            Allow any config
+          </button>
+        </div>
+      ) : null}
       {read.problem ? (
         <span role="alert" className="c-step-note" style={{ color: "var(--danger)" }}>
           {read.problem}
@@ -206,7 +234,14 @@ export default function ConfigOverrides(props: ConfigOverridesProps) {
                 <li key={text}>{text.trim()}</li>
               ))}
             </ul>
-          ) : (
+          ) : null}
+          {diff && props.otherConfig ? (
+            <span className="c-step-note" style={{ color: "var(--danger)" }}>
+              This is another config than the one the overrides were written for, so Check plan refuses it. Choose the
+              checkpoint of the experiment in {props.fileName}, or allow any config.
+            </span>
+          ) : null}
+          {diff ? null : (
             <span className="c-step-note">Not checked yet for these choices: the plan needs the check first.</span>
           )}
         </div>

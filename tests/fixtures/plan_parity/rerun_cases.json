@@ -112,6 +112,10 @@
     {
       "case": "experiment_config_overrides",
       "app": "app/experiment_config_overrides.sbatch"
+    },
+    {
+      "case": "experiment_config_base_sha256",
+      "app": "app/experiment_config_base_sha256.sbatch"
     }
   ],
   "no_job_spec": [

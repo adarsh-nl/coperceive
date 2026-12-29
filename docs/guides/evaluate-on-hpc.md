@@ -22,8 +22,21 @@ Open **Servers** in the sidebar (`HpcServers`) to add or test your SSH profile:
 
 - **Results folder (`results_root`)**: required before checking a plan (`"Set the server profile's shared results folder first."`), and must be an absolute path without spaces, `#`, quotes, backslashes, or control characters (`src-tauri/src/hpc.rs`).
 - **Data roots (`data_roots`)** and **Code roots (`code_roots`)**: all checkpoint, split, raw, media, and custom-script paths must stay inside these folders.
+- **Per-user scratch folder (`scratch_template`)**: the folder on the compute node that each job makes for itself, for example `/scratch/$USER/$SLURM_JOB_ID`. See [The scratch folder](#the-scratch-folder) for what the app can check of it.
 - **Environment**: default modules, `conda`, `Python virtualenv`, or `Container (Apptainer/Singularity)` used unless overridden per plan.
 - **Plugin interpreter default (optional, `PR #244`)**: in **Settings → Model runs** (`ModelRunSettings.tsx`), choose a server and set **Plugin interpreter for built-in models** (e.g. `/path/to/envs/<env>/bin/python`). **New evaluation** prefills **Plugin interpreter (optional)** with this per-server value.
+
+### The scratch folder
+
+`$USER` and `$SLURM_JOB_ID` in the scratch folder are filled in inside the job, so before a job runs no folder of that name exists. **Test connection** and every plan check look, read-only and on the login node, at the part before `$SLURM_JOB_ID`, with your account name for `$USER`: for `/scratch/$USER/$SLURM_JOB_ID` that is `/scratch/<you>`. A job makes missing folders itself, so the check looks at the deepest folder of that path that exists. A folder that is literally called `$SLURM_JOB_ID` or `$USER` is never looked at.
+
+| What the login node has | What the app says |
+| --- | --- |
+| That folder, and your account can write to it | Passed, with the folder's name. **Test connection** also shows its free space. |
+| That folder, but your account cannot write to it, or a file in its place | Needs attention: the plan cannot be saved. Correct the scratch folder in the server profile. |
+| Nothing of the path (for example `/local/$SLURM_JOB_ID` where only compute nodes have `/local`) | Not checked: the plan can be saved, and **Test connection** marks the line "(not checked)" and does not count it as a failure. It may be a disk of the compute nodes, or a misspelt path; in the second case the job stops at its first step, before the model runs. |
+
+The login node speaks only for itself. If a compute node has another disk under the same name, the check can pass or fail where the job would not. The same holds on a cluster that makes the job's folder itself before the job starts: the job then needs no write access to the folder above it, but the login node cannot know that, so where it has that folder and your account cannot write to it, the app refuses the plan. `coperceive experiment plan` and `coperceive model run --slurm`, run on the cluster, do not test the scratch folder and can plan the run there.
 
 ---
 
@@ -301,6 +314,8 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"The <what> folder <path> lists no files, so it has no fingerprint and the plan cannot be saved (the submit step compares that fingerprint with the cluster again). Choose the folder that holds the scenes."`
 - `"The cluster no longer reports a sha256 for the <what>, so the plan cannot be saved (the submit step compares that sha256 with the cluster again)."`
 - `"The cluster's checks no longer pass (<label>): <detail>. Rebuild the plan, fix the item and try again."`
+- `"<folder> is not a folder your account can write to on the login node. A job that has to make its own folder there, from the template <template>, would stop at its first step."` (see [The scratch folder](#the-scratch-folder))
+- `"The login node cannot check <template>: nothing of <folder> exists there. ..."` (a note, not an error)
 - `"This plan claims a job was submitted; a plan is saved before submission."`
 - `"This plan belongs to a different server profile."`
 - `"This plan predates the model/raw fields; rebuild this plan before saving."`

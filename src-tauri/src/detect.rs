@@ -19,6 +19,7 @@ use crate::cluster_version::{ClusterVersionStatus, VersionVerdict, NOTHING_BLOCK
 use crate::hpc::{
     DiscoveredPartition, EnvironmentSetup, SchedulerAdapter, SchedulerKind, ServerProfile,
 };
+use crate::scratch_check::{not_checked_detail, scratch_check_script};
 use crate::server_profiles::{
     proposed_environment, DiscoveredEnvironment, DiscoveredServer, ServerEntry, SshHostSettings,
 };
@@ -31,6 +32,10 @@ pub struct CheckReport {
     pub name: String,
     pub label: String,
     pub ok: bool,
+    /// The login node could not look, so the check neither passed nor failed. `ok` is then
+    /// true, as in a plan's checks; the page says "not checked" and counts it apart.
+    #[serde(default)]
+    pub not_checked: bool,
     pub duration_ms: u64,
     pub detail: String,
     #[serde(default)]
@@ -43,6 +48,9 @@ pub struct ScratchReport {
     #[serde(default)]
     pub path: Option<String>,
     pub writable: bool,
+    /// Nothing of the path exists on the login node, so it could not be looked at there.
+    #[serde(default)]
+    pub not_checked: bool,
     #[serde(default)]
     pub free_bytes: Option<u64>,
     #[serde(default)]
@@ -159,21 +167,6 @@ pub fn coperceive_version_script() -> String {
     coperceive_probe_script(None)
 }
 
-/// Builds the fixed remote script that checks one scratch directory.
-pub fn scratch_check_script(path: &str) -> String {
-    let quoted = crate::ssh::shell_quote(path);
-    format!(
-        "sh -c '# coperceive-check:scratch\nDIR={quoted}\n\
-         if [ -d \"$DIR\" ] && [ -w \"$DIR\" ]; then\n\
-           echo WRITABLE\n\
-           df -Pk \"$DIR\" 2>/dev/null | tail -n 1\n\
-           quota -s 2>/dev/null | head -n 4\n\
-         else\n\
-           echo NOT_WRITABLE\n\
-         fi'"
-    )
-}
-
 /// Runs `ssh -G <alias>` and returns effective settings, for the add-server form.
 pub fn probe_ssh_alias(alias: &str, ssh_bin: &str) -> Result<SshHostSettings, String> {
     let alias = alias.trim();
@@ -223,6 +216,7 @@ fn skipped_check(name: &str, label: &str, reason: impl Into<String>) -> CheckRep
         name: name.to_string(),
         label: label.to_string(),
         ok: false,
+        not_checked: false,
         duration_ms: 0,
         detail: reason.into(),
         hint: Some("When sign-in works, run Test connection again.".to_string()),
@@ -283,20 +277,30 @@ fn infer_user(entry: &ServerEntry, settings: &SshHostSettings, home: Option<&str
         })
 }
 
-/// Parses the output of [`scratch_check_script`].
+/// Parses the output of [`scratch_check_script`] for the template `path`.
 pub fn parse_scratch_output(path: &str, output: &str) -> ScratchReport {
-    let mut lines = output.lines().map(str::trim).filter(|l| !l.is_empty());
+    let mut lines = output.lines().map(str::trim).filter(|l| !l.is_empty()).peekable();
     let first = lines.next().unwrap_or("");
+    // The folder that was looked at: the deepest one of the path that exists.
+    let at = lines
+        .next_if(|line| line.starts_with("AT="))
+        .map_or(path, |line| &line["AT=".len()..]);
+    if first == "NOT_CHECKED" {
+        return ScratchReport {
+            path: Some(path.to_string()),
+            not_checked: true,
+            detail: not_checked_detail(path),
+            ..Default::default()
+        };
+    }
     if first != "WRITABLE" {
         return ScratchReport {
             path: Some(path.to_string()),
-            writable: false,
-            free_bytes: None,
-            quota: None,
             detail: format!(
-                "Coperceive could not write to {path}. It may not exist for your account, or it \
+                "Coperceive could not write to {at}. It may not exist for your account, or it \
                  may be full or read-only."
             ),
+            ..Default::default()
         };
     }
     let mut free_bytes = None;
@@ -324,9 +328,15 @@ pub fn parse_scratch_output(path: &str, output: &str) -> ScratchReport {
         ),
         None => "Scratch folder is writable.".to_string(),
     };
+    let detail = if at == path {
+        detail
+    } else {
+        format!("{detail} That is {at} on the login node; each job makes its own folder from {path}.")
+    };
     ScratchReport {
         path: Some(path.to_string()),
         writable: true,
+        not_checked: false,
         free_bytes,
         quota,
         detail,
@@ -346,10 +356,31 @@ fn record(
         name: name.to_string(),
         label: label.to_string(),
         ok,
+        not_checked: false,
         duration_ms: started.elapsed().as_millis() as u64,
         detail: detail.into(),
         hint,
     });
+}
+
+/// The row of the scratch folder. A path the login node does not have is no failure.
+fn scratch_row(scratch: &ScratchReport, started: Instant) -> CheckReport {
+    let hint = if scratch.writable {
+        None
+    } else if scratch.not_checked {
+        Some("Compare the scratch folder in the server's settings with your cluster's guide.")
+    } else {
+        Some("Choose a scratch folder your account can write to in the server's settings.")
+    };
+    CheckReport {
+        name: "scratch".to_string(),
+        label: "Scratch folder".to_string(),
+        ok: scratch.writable || scratch.not_checked,
+        not_checked: scratch.not_checked,
+        duration_ms: started.elapsed().as_millis() as u64,
+        detail: scratch.detail.clone(),
+        hint: hint.map(str::to_string),
+    }
 }
 
 /// Runs the full read-only connection test for one server entry.
@@ -963,23 +994,7 @@ pub fn detect_server_with_versions(
         ) {
             Ok(result) if result.success => {
                 let scratch = parse_scratch_output(&path, &result.stdout);
-                record(
-                    &mut checks,
-                    "scratch",
-                    "Scratch folder",
-                    scratch_started,
-                    scratch.writable,
-                    scratch.detail.clone(),
-                    if scratch.writable {
-                        None
-                    } else {
-                        Some(
-                            "Choose a scratch folder your account can write to in the server's \
-                             settings."
-                                .to_string(),
-                        )
-                    },
-                );
+                checks.push(scratch_row(&scratch, scratch_started));
                 report.scratch = scratch;
             }
             Ok(result) => {
@@ -1646,8 +1661,8 @@ mod tests {
         let path = "/scratch/alice dir/it's; touch /tmp/x";
         let script = scratch_check_script(path);
         assert!(
-            script.contains("DIR='/scratch/alice dir/it'\\''s; touch /tmp/x'"),
-            "path must be single-quoted: {script}"
+            script.ends_with("' sh '/scratch/alice dir/it'\\''s; touch /tmp/x'"),
+            "the path must be one quoted word after the script, not part of it: {script}"
         );
         assert!(!script.contains("\n; touch /tmp/x"));
     }
@@ -1678,6 +1693,41 @@ mod tests {
         assert!(report.writable);
         assert_eq!(report.free_bytes, Some(500_000 * 1024));
         assert!(report.quota.as_deref().unwrap_or("").contains("Disk quotas"));
+    }
+
+    #[test]
+    fn scratch_output_names_the_folder_looked_at_and_what_was_not_checked() {
+        let template = "/scratch/alice/$SLURM_JOB_ID";
+        let good = parse_scratch_output(
+            template,
+            "WRITABLE\nAT=/scratch/alice\n/dev/sdb1 1024 10 500000 1% /scratch\n",
+        );
+        assert!(good.writable && !good.not_checked);
+        assert_eq!(good.path.as_deref(), Some(template));
+        assert_eq!((good.free_bytes, good.quota.clone()), (Some(500_000 * 1024), None));
+        assert!(good.detail.contains("That is /scratch/alice on the login node"), "{}", good.detail);
+        let bad = parse_scratch_output(template, "NOT_WRITABLE\nAT=/scratch\n");
+        assert!(!bad.writable && !bad.not_checked);
+        assert!(
+            bad.detail.starts_with("Coperceive could not write to /scratch."),
+            "{}",
+            bad.detail
+        );
+        let unknown = parse_scratch_output("/local/$SLURM_JOB_ID", "NOT_CHECKED\n");
+        assert!(!unknown.writable && unknown.not_checked);
+        assert!(
+            unknown.detail.contains("nothing of /local exists there"),
+            "{}",
+            unknown.detail
+        );
+        // The checklist's row: not checked is no failure, and only a real one is.
+        let row = |scratch: &ScratchReport| {
+            let row = scratch_row(scratch, Instant::now());
+            (row.ok, row.not_checked, row.hint.is_some())
+        };
+        assert_eq!(row(&good), (true, false, false));
+        assert_eq!(row(&bad), (false, false, true));
+        assert_eq!(row(&unknown), (true, true, true));
     }
 
     #[test]

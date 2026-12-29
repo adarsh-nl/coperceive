@@ -169,6 +169,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -262,6 +263,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -282,6 +284,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -302,6 +305,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -322,6 +326,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -342,6 +347,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -362,6 +368,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -475,6 +482,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -521,6 +529,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -705,6 +714,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -767,6 +777,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -889,6 +900,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -907,6 +919,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -968,7 +981,8 @@
       "cite": "docs/adr/0029-experiment-plans-score-their-selected-scenes.md; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines; src-tauri/src/experiment_plan.rs",
       "cases": [
         "experiment_preset_own_request",
-        "experiment_config_overrides"
+        "experiment_config_overrides",
+        "experiment_config_base_sha256"
       ]
     },
     {
@@ -980,7 +994,8 @@
       "cite": "docs/adr/0029-experiment-plans-score-their-selected-scenes.md; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines; src-tauri/src/experiment_plan.rs",
       "cases": [
         "experiment_preset_own_request",
-        "experiment_config_overrides"
+        "experiment_config_overrides",
+        "experiment_config_base_sha256"
       ]
     },
     {
@@ -1011,6 +1026,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -1029,6 +1045,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -1047,6 +1064,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     },
@@ -1065,6 +1083,7 @@
         "experiment_fault_v2",
         "experiment_fault_repair",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_overrides_repair"
       ]
     }

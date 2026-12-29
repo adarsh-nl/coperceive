@@ -47,7 +47,7 @@ that is off until the last part turns it on.
 | a3e2 | The builder's screen: the chooser data (the zoo models of the cluster's model list grouped by the dataset they were trained on, the prepared scenes of one of the scene indexes the HPC dataset view keeps for a server; not the Library's scene search index) and the chooser chain on it (dataset, split, model, checkpoint, preset, faults), the plan's notes and the shared dialog before submit, results fetched into a run record. Done: see "a3e2 in detail". | a3e |
 | a3f | Config overrides, plugin and CLI side: the plugin reads the checkpoint's own base config safely, checks each override against it and applies it; one canonical-JSON option on `model run` and from an experiment's `config.overrides`, unchanged in both renderers' job line (a parity case and its rerun entry), in `run.json` and the cache key; `coperceive model overrides` and `experiment plan` print the diff against the base config before a job is written. Done: see "a3f in detail". | a3d |
 | a3f2 | Config overrides in the app: the form that edits them, the CLI's check run on the cluster from its own dialog, and its diff in the job's confirmation; the app's mapping takes an experiment with overrides only with a passed check of exactly that run, with a parity case. Done: see "a3f2 in detail". | a3e2, a3f |
-| a3f3 | An experiment file (or a capsule) opened in the builder fills the overrides form and states the config they were written for (`config.base_sha256`), which the app already holds against the check. | a3f2 |
+| a3f3 | An experiment file (or a capsule) opened in the builder fills the overrides form and states the config they were written for (`config.base_sha256`), which the app holds against the check; the scratch check on the login node looks at the part of the path that is known there. Done: see "a3f3 in detail". | a3f2 |
 
 ## Decisions
 
@@ -426,8 +426,8 @@ Written on `7c45615`, which contains a3e2 and a3f.
   check and the job; the job's own check then decides, as for the CLI.
 - **The confirmation** of the job shows the answer the plan was let through with, in the
   lines `coperceive experiment plan` prints.
-- **Left to a3f3**: filling the form from an experiment file. An experiment that names a
-  `config.base_sha256` is checked by the mapping, but no screen of the app states one yet.
+- **Left to a3f3**: filling the form from an experiment file, and with it the first
+  experiment of the app's screens that names a `config.base_sha256` (done there).
 - **Parity**: `experiment_config_overrides`, with its rerun entry: the CLI's job through
   `coperceive experiment plan`, the app's through the check and the mapping.
 - **With a repair** ([the fault studio's repair](v02-b1-fault-studio.md), beside the
@@ -440,8 +440,71 @@ Written on `7c45615`, which contains a3e2 and a3f.
   The case `experiment_overrides_repair` holds both sides to this, under `no_job_spec` in
   `rerun_cases.json`.
 
+## a3f3 in detail
+
+**The experiment file**
+
+- **Only `config` fills the form** (`web/src/desktop/experimentFile.ts`,
+  `OpenExperimentFile.tsx`): the overrides, and `config.base_sha256`. The rest is listed by
+  name and value under "Not taken from the file"; an empty field is not listed, and the page
+  says that this means none (no fault, no preset). Filling more would be a guess or would
+  start something: a dataset and split are chosen from what this app indexed on one server,
+  and choosing them reads the cluster; the file names a checkpoint, not its path; a model
+  and a preset have to be in the cluster's lists; a fault spec is taken only as the text
+  coperceive wrote, which a plain experiment file does not have. A form filled in part and
+  without a list would let a user take its plan for the file's experiment.
+- **Refused as a whole or taken**: size, UTF-8, JSON, then every field by name and kind, as
+  the format's schema has them (a test compares the names with the schema). One unknown
+  field refuses the file: this app cannot say what it means. A capsule's other blocks are
+  checked by name only, because nothing of them is used. The app does not recompute the
+  experiment's id, so a file edited by hand is taken without a word where the CLI refuses
+  its old id; the id is listed as not taken, and the app's experiment has none. A refusal
+  stands beside what the last good file gave: its overrides are still in the form, so its
+  list of what was not taken stays too, and the step names that file.
+- **Reading starts nothing**: the page reads the file itself. No command of the shell is
+  called, so there is no new one to guard.
+- **When the named config stays.** On an edit of a row: the overrides still come from that
+  file, and an override that changes one value is still written for that config. On another
+  model, checkpoint or server: that is the case the hash is for. It goes with the last row,
+  with another file, and with "Allow any config". The step states this beside the hash.
+- **When the check is stale.** Its words are the command's, which the hash is no part of, so
+  a passed check stays one of the same config; the shell compares the hash at every plan.
+  The page says at once when the check found another config, but does not block: the refusal
+  with both hashes is the shell's, in the CLI's words. A file with a hash and no overrides
+  needs the check too, as for the CLI.
+- **Parity**: `experiment_config_base_sha256` is the overrides case with a hash that fits,
+  its script the same as without; `config_base_refusal` in `cases.json` is the wrong hash,
+  refused by both sides with the same words.
+
+**The scratch check** (`src-tauri/src/scratch_check.rs`)
+
+- **The defect**: the plan check asked for a folder called `$SLURM_JOB_ID`, letter by
+  letter. A stray folder of that name refused a good profile, and with none there the check
+  asked for a folder called `$USER`. Test connection expanded `$USER` only, asked for the
+  literal `$SLURM_JOB_ID` too, and had the path inside the script's own quotes. Both now
+  share one script, which gets the path as one quoted word.
+- **What a login node can say**: the part before `$SLURM_JOB_ID`, with `$USER` replaced by
+  text replacement and never by a shell. The job runs `mkdir -p`, so the deepest existing
+  folder of that part must be a writable folder. When only `/` exists, the path may belong
+  to the compute nodes: the check is then "not checked" (`not_checked`, a field that saved
+  plans have only when it is true). It does not stop the plan, because every cluster with
+  node-local scratch would be stopped, and it never reads as passed. Test connection's list
+  has the same field: such a row is no failure there and is counted apart.
+- **What it cannot say**: whether the cluster makes the job's folder itself. Where the login
+  node has the folder above it and the account cannot write there, the plan is refused, as
+  before, and the message says what was seen and that a job which has to make its own folder
+  would stop.
+- `coperceive` itself tests no scratch folder before a job (`plan_sbatch` checks the
+  template's text only), so there was nothing to correct on that side.
+
 ## Risks
 
+- **A login node's folder may not be the compute node's.** Where both have a folder of the
+  same name on different disks, the scratch check judges the login node's (a3f3). The job
+  makes its folder in its first step and stops there when it cannot.
+- **An opened file is not the plan's experiment.** The list of what was not taken is the only
+  guard: a user who does not read it can plan another split or checkpoint with the file's
+  overrides. The named config catches another checkpoint, not another split (a3f3).
 - **No in-domain run of the OPV2V models.** Each of the five loaded strictly through the
   plugin and ran end to end on two V2XSet scenes (a3a's check); AP on OPV2V test scenes is
   unverified. A run can still fail on the number of agents (two configs have no
@@ -499,3 +562,8 @@ In general terms; job ids, dates, hardware and measured values go into the pull 
    override; then the app's script and `coperceive experiment plan`'s for the same experiment
    compared. The SSH connection and the desktop window stay **unverified** there, with steps
    for the maintainer.
+7. a3f3: on a compute node, an experiment file with overrides of a real checkpoint read by
+   the page's own module, planned by the app's code path with the config's real sha256 and
+   compared with `coperceive experiment plan`'s script for the same file; the same file with
+   another sha256 refused by both; and the scratch check run with the unexpanded template of
+   that node. The file chooser of the desktop window stays **unverified** there.

@@ -20,6 +20,7 @@ use crate::hpc::{
     ArgumentKind, ArgumentRole, EnvironmentKind, EnvironmentSetup, PipelineSpec, ServerProfile,
     coperceive_argv, is_under, normalise_path, validate_scratch_template,
 };
+use crate::scratch_check::{plan_folders_script, scratch_plan_check};
 use crate::server_profiles::ServerEntry;
 use crate::slurm_adapter::RemoteRunner;
 use crate::ssh::shell_quote;
@@ -334,6 +335,10 @@ pub struct PlanCheck {
     pub name: String,
     pub label: String,
     pub ok: bool,
+    /// The login node could not look, so the check neither passed nor failed. `ok` is then
+    /// true, because it does not stop the plan; the page says "Not checked".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_checked: bool,
     #[serde(default)]
     pub detail: String,
     #[serde(default)]
@@ -483,6 +488,7 @@ fn check(name: &str, label: &str, ok: bool, detail: impl Into<String>) -> PlanCh
         name: name.to_string(),
         label: label.to_string(),
         ok,
+        not_checked: false,
         detail: detail.into(),
         hint: None,
         duration_ms: 0,
@@ -2128,24 +2134,6 @@ fn interpreter_plan_check(interpreter: &RunInterpreter) -> PlanCheck {
     check("interpreter", "Interpreter and its module", true, detail)
 }
 
-fn plan_paths_script(scratch: &str, results: &str) -> String {
-    format!(
-        "sh -c '# coperceive-check:plan-folders\n\
-         set -u\n\
-         S=$1\n\
-         R=$2\n\
-         if [ -n \"$S\" ] && [ -e \"$S\" ] && [ -w \"$S\" ]; then echo SCRATCH_OK=1;\n\
-         elif [ -n \"$S\" ] && [ ! -e \"$S\" ]; then\n\
-           P=$(dirname -- \"$S\")\n\
-           if [ -d \"$P\" ] && [ -w \"$P\" ]; then echo SCRATCH_OK=1; else echo SCRATCH_OK=0; fi\n\
-         else echo SCRATCH_OK=0; fi\n\
-         if [ -d \"$R\" ] && [ -w \"$R\" ]; then echo RESULTS_OK=1; else echo RESULTS_OK=0; fi' \
-         sh {} {}",
-        shell_quote(scratch),
-        shell_quote(results)
-    )
-}
-
 fn read_file_script(path: &str) -> String {
     format!(
         "sh -c '# coperceive-check:plan-read\ncat -- \"$1\"' sh {}",
@@ -2223,6 +2211,7 @@ fn run_check(
                 name: name.to_string(),
                 label: label.to_string(),
                 ok: true,
+                not_checked: false,
                 detail: String::new(),
                 hint: None,
                 duration_ms: started.elapsed().as_millis() as u64,
@@ -2239,6 +2228,7 @@ fn run_check(
                 name: name.to_string(),
                 label: label.to_string(),
                 ok: false,
+                not_checked: false,
                 detail: format!("The cluster returned: {detail}"),
                 hint: Some(
                     "Check that the path exists and that your account may read it, then try again."
@@ -2253,6 +2243,7 @@ fn run_check(
                 name: name.to_string(),
                 label: label.to_string(),
                 ok: false,
+                not_checked: false,
                 detail: error,
                 hint: Some(
                     "The cluster did not answer in time. Check the VPN and your connection, then \
@@ -3169,6 +3160,7 @@ pub fn build_run_plan(
                 name: "coperceive".to_string(),
                 label: "Coperceive on the cluster".to_string(),
                 ok: !version.is_empty(),
+                not_checked: false,
                 detail: if version.is_empty() {
                     "coperceive did not report a version.".to_string()
                 } else {
@@ -3187,6 +3179,7 @@ pub fn build_run_plan(
                 name: "coperceive".to_string(),
                 label: "Coperceive on the cluster".to_string(),
                 ok: false,
+                not_checked: false,
                 detail: "coperceive was not found on the login node.".to_string(),
                 hint: Some(
                     "Coperceive must be installed on the cluster for the run. Ask your \
@@ -3202,35 +3195,21 @@ pub fn build_run_plan(
     // 4. Scratch template and results root sanity.
     let started = std::time::Instant::now();
     match runner.run(
-        &plan_paths_script(&profile.scratch_template, &profile.results_root),
+        &plan_folders_script(&profile.scratch_template, &profile.results_root),
         CHECK_TIMEOUT,
         None,
     ) {
         Ok(result) if result.success => {
             let values = parse_key_values(&result.stdout);
             checks.push(PlanCheck {
-                name: "scratch".to_string(),
-                label: "Scratch folder".to_string(),
-                ok: values.get("SCRATCH_OK").map(String::as_str) == Some("1"),
-                detail: format!(
-                    "Template {} (expanded inside the job).",
-                    profile.scratch_template
-                ),
-                hint: if values.get("SCRATCH_OK").map(String::as_str) == Some("1") {
-                    None
-                } else {
-                    Some(
-                        "The scratch template is not writable for your account. Fix it in the \
-                         server profile."
-                            .to_string(),
-                    )
-                },
                 duration_ms: started.elapsed().as_millis() as u64,
+                ..scratch_plan_check(&profile.scratch_template, &values)
             });
             checks.push(PlanCheck {
                 name: "results".to_string(),
                 label: "Shared results folder".to_string(),
                 ok: values.get("RESULTS_OK").map(String::as_str) == Some("1"),
+                not_checked: false,
                 detail: format!("{}.", profile.results_root),
                 hint: if values.get("RESULTS_OK").map(String::as_str) == Some("1") {
                     None
@@ -3248,6 +3227,7 @@ pub fn build_run_plan(
                 name: "scratch".to_string(),
                 label: "Scratch and results folders".to_string(),
                 ok: false,
+                not_checked: false,
                 detail: format!(
                     "The cluster could not check the folders. {}",
                     result.stderr.trim()
@@ -3262,6 +3242,7 @@ pub fn build_run_plan(
                 name: "scratch".to_string(),
                 label: "Scratch and results folders".to_string(),
                 ok: false,
+                not_checked: false,
                 detail: error,
                 hint: None,
                 duration_ms: started.elapsed().as_millis() as u64,
@@ -4269,19 +4250,11 @@ fn revalidate_plan_on_server(
         &mut checks,
         "folders",
         "Scratch and results folders",
-        &plan_paths_script(&profile.scratch_template, &profile.results_root),
+        &plan_folders_script(&profile.scratch_template, &profile.results_root),
         CHECK_TIMEOUT,
     )?
     .unwrap_or_default();
-    checks.push(with_hint(
-        check(
-            "scratch",
-            "Scratch folder",
-            folders.get("SCRATCH_OK").map(String::as_str) == Some("1"),
-            format!("Template {}.", profile.scratch_template),
-        ),
-        "The scratch template must be writable for your account.",
-    ));
+    checks.push(scratch_plan_check(&profile.scratch_template, &folders));
     checks.push(with_hint(
         check(
             "results",
