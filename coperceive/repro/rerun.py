@@ -51,7 +51,7 @@ from coperceive.models.slurm import (
 )
 from coperceive.models.spec import ModelSpec, check_options, select_model
 from coperceive.repro.capsule_export import CHECKPOINT_LIMIT, FileDigest, digest_file
-from coperceive.repro.experiment import Binding, BindingRef, JobSpec, scratch_text
+from coperceive.repro.experiment import ArrayTaskRef, Binding, BindingRef, JobSpec, scratch_text
 from coperceive.repro.export import check_card, repo_commit
 from coperceive.repro.schema import CAPSULE_VERSION, ReproError
 from coperceive.robustness.spec import load_perturbation
@@ -133,6 +133,8 @@ class Rerun:
     unchecked: tuple[str, ...]
     # Whether the script is the one the capsule records; None for another run id.
     same_script: bool | None
+    # The task of a job array that the capsule's run was; None when it had a job of its own.
+    array: ArrayTaskRef | None = None
 
     def record(self) -> str:
         """The text of the rerun record: which capsule this run comes from, and every
@@ -168,6 +170,15 @@ class Rerun:
             "--accept-changed, and the rerun record says so"
             for check in self.accepted
         ]
+        if self.array is not None:
+            task = self.array
+            number = "" if task.job_id is None else f" (job {task.job_id})"
+            lines.append(
+                f"note: {self.rerun_of} was task {task.task_index} of the {task.tasks} tasks of "
+                f"the job array of the {task.kind} {task.run_id}{number}. This script runs that "
+                "one cell as a single job, with the same model command; it is not the array's "
+                "script and submits no other cell"
+            )
         lines.extend(f"note: not checked: {text}" for text in self.unchecked)
         if self.same_script is False:
             lines.append(
@@ -272,6 +283,7 @@ def _plan(request: RerunRequest) -> Rerun:
         accepted=tuple(check for check in (*checks, *later) if not check.matches),
         unchecked=tuple(unchecked),
         same_script=same,
+        array=job.array,
     )
 
 
@@ -296,8 +308,9 @@ def _read_capsule(path: Path) -> dict[str, object]:
         raise ReproError(
             f"The capsule {path} records no job, so there is no job script to write again. "
             "The common cause is a run an earlier version of the desktop app submitted; a run "
-            "made on one machine, or planned before job specs were written, has none either. "
-            "To run it again, plan it with coperceive model run --slurm."
+            "made on one machine, or planned before job specs were written (or, for a task of a "
+            "job array, before arrays kept them), has none either. To run it again, plan it with "
+            "coperceive model run --slurm."
         )
     return document
 

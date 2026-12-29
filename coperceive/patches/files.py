@@ -50,7 +50,7 @@ _ELSEWHERE = "keep the patches in a folder of your own (`--patches DIR` on the c
 #: Appended to a patch file's name while one writer changes it (see :func:`append_entry`).
 WRITING_SUFFIX = ".writing"
 #: The first letter of the id that :func:`append_entry` gives each kind of entry.
-_ID_PREFIX = {"edit": "e", "undo": "u", "redo": "r"}
+_ID_PREFIX = {"edit": "e", "review": "m", "undo": "u", "redo": "r"}
 #: In this process, one change of a patch file at a time and no read during a change (on
 #: Windows a file that is open for reading cannot be replaced). Re-entrant, because a writer
 #: reads the patch while it holds it. Other processes are kept out of a change by the
@@ -382,11 +382,11 @@ def append_entry(
     """Append one entry to the log of patch ``patch_id`` of ``scene``; return the new
     document and the checked patch.
 
-    ``entry`` is an edit, an ``undo`` or a ``redo`` without an ``id``. Its id is ``e<n>``,
-    ``u<n>`` or ``r<n>``, ``n`` being its place in the log counted from 1 (the next free
-    number when a hand-written entry took that id). The file changes only when its log
-    still has ``expected_entries`` entries, the new document passes the checker and the
-    patch with the new entry applies to ``scene``; otherwise nothing is written, and
+    ``entry`` is an edit, a ``review``, an ``undo`` or a ``redo`` without an ``id``. Its id is
+    ``e<n>``, ``m<n>``, ``u<n>`` or ``r<n>``, ``n`` being its place in the log counted from 1
+    (the next free number when a hand-written entry took that id). The file changes only when
+    its log still has ``expected_entries`` entries, the new document passes the checker and
+    the patch with the new entry applies to ``scene``; otherwise nothing is written, and
     :class:`PatchConflict` or :class:`PatchError` says why.
 
     One writer at a time: ``<patch id>.json.writing`` is created exclusively beside the
@@ -426,8 +426,8 @@ def _append(
         kind = entry.get("entry")
         if "id" in entry or not isinstance(kind, str) or kind not in _ID_PREFIX:
             raise PatchError(
-                "an entry to append is an edit, an undo or a redo without an id: the id is "
-                "given when it is appended."
+                "an entry to append is an edit, a review, an undo or a redo without an id: the "
+                "id is given when it is appended."
             )
     path = patch_location(scenes, scene.scene_id, patch_id, patches=patches)
     with _WRITES:

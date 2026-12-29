@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A model codebase registered by git address and full commit, and the command that clones
-//! it into the profile's results folder.
+//! A model codebase registered by git address and full commit, the command that clones it into
+//! the profile's results folder and the command that builds its compiled extensions beside it.
 //!
-//! Registering and cloning run no code from the repository; running a model from the clone
-//! later does, under the user's own account. The command is a fixed script plus four
-//! positional values quoted with [`crate::ssh::quote_remote_argv`], the same shape as
-//! `logs_dir_script` in `job_submit.rs`. The CLI builds the same text in
+//! Registering and cloning run no code from the repository; building runs its setup script, and
+//! running a model from the clone its package, under the user's own account. Each command is a
+//! fixed script plus positional values quoted with [`crate::ssh::quote_remote_argv`], the same
+//! shape as `logs_dir_script` in `job_submit.rs`. The CLI builds the same text in
 //! `coperceive/models/codebase.py`; `tests/fixtures/model_code/vectors.json` holds both to
 //! it, and to the same refusal messages.
 
@@ -164,9 +164,104 @@ pub const MESSAGES: [(&str, &str); 16] = [
     ),
 ];
 
+/// The build command's script, held to the CLI's `BUILD_SCRIPT` like [`CLONE_SCRIPT`]: `$1` is
+/// the clone folder, `$2` the build folder beside it, `$3` the commit, `$4` the interpreter,
+/// `$5` the setup script inside the clone. It checks the clone, copies its files into
+/// `$2/src`, runs the setup script there (this runs the repository's code) and checks the clone
+/// again. It never writes into the clone, never deletes and never builds over a build folder.
+pub const BUILD_SCRIPT: &str = concat!(
+    r#"set -eu; umask 022; t=$1; b=$2; c=$3; p=$4; f=$5; unset GIT_DIR GIT_WORK_TREE "#,
+    r#"GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR "#,
+    r#"GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT; export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= "#,
+    r#"GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_LFS_SKIP_SMUDGE=1 "#,
+    r#"GIT_OPTIONAL_LOCKS=0; ulimit -f 4194304 2>/dev/null || :; set -- git -c "#,
+    r#"core.hooksPath=/dev/null -c core.fsmonitor=false -c core.askPass= -c "#,
+    r#"credential.helper= -c http.extraHeader= -c protocol.allow=never -c "#,
+    r#"protocol.https.allow=always -c submodule.recurse=false -c http.lowSpeedLimit=1000 -c "#,
+    r#"http.lowSpeedTime=60; if command -v timeout >/dev/null 2>&1; then set -- timeout 600 "#,
+    r#""$@"; fi; n() { echo "coperceive: $t is not a clone made by coperceive model clone "#,
+    r#"($ph). Clone the codebase with coperceive model clone --run, then run this command "#,
+    r#"again; nothing was built." >&2; exit 3; }; k() { if [ -L "$t/.git" ]; then n; fi; [ "#,
+    r#"-d "$t/.git" ] || n; i=$(id -u); w=$(find "${t%/*/*/*/*}" "${t%/*/*/*}" "${t%/*/*}" "#,
+    r#""${t%/*}" -prune -type l -print -o -perm -020 -print -o -perm -002 -print -o -user "#,
+    r#""$i" -o -print && find -H "$t" -type l -user "$i" -o -perm -020 -print -o -perm -002 "#,
+    r#"-print -o -user "$i" -o -print) || w=unreadable; [ -z "$w" ] || { echo "coperceive: "#,
+    r#"$t, or a folder above it up to coperceive-models, can be changed by another account, "#,
+    r#"or a folder above it is a symbolic link ($ph). Do not use the folder $b; remove it if "#,
+    r#"it exists, make the folders real folders writable by you only (chmod go-w), then run "#,
+    r#"this command again." >&2; exit 8; }; h=$("$@" -C "$t" rev-parse --verify HEAD) || "#,
+    r#"h=unknown; [ "$h" = "$c" ] || { echo "coperceive: $t is at commit $h, not at commit "#,
+    r#"$c ($ph). Remove that folder and the folder $b if it exists, run coperceive model "#,
+    r#"clone --run again, then run this command again." >&2; exit 5; }; s=$("$@" -C "$t" "#,
+    r#"status --porcelain --untracked-files=all --ignored) || s=unreadable; [ -z "$s" ] || { "#,
+    r#"echo "coperceive: $t has changed, added, deleted or ignored files ($ph), so it is not "#,
+    r#"exactly commit $c. Remove that folder and the folder $b if it exists, run coperceive "#,
+    r#"model clone --run again, then run this command again." >&2; exit 6; }; }; ph="before "#,
+    r#"the build"; k "$@"; q() { echo "coperceive: the clone $t has no setup script $f. Give "#,
+    r#"the path of the setup script of the repository, inside the clone, with --setup, then "#,
+    r#"run this command again; nothing was built." >&2; exit 10; }; if [ -L "$t/$f" ]; then "#,
+    r#"q; fi; [ -f "$t/$f" ] || q; if [ -e "$b" ] || [ -L "$b" ]; then echo "coperceive: $b "#,
+    r#"exists already. Remove it to build again, then run this command again; nothing was "#,
+    r#"built." >&2; exit 13; fi; mkdir -- "$b"; "$p" -I -B -c "import shutil, sys; "#,
+    r#"shutil.copytree(sys.argv[1], sys.argv[2], symlinks=True, "#,
+    r#"ignore=shutil.ignore_patterns(sys.argv[3]))" "$t" "$b/src" .git || { ph="after the "#,
+    r#"failed copy"; k "$@"; echo "coperceive: copying the clone into $b/src with $p failed "#,
+    r#"(see the message above). Remove $b, check the interpreter, then run this command "#,
+    r#"again; $t is still exactly commit $c." >&2; exit 11; }; (cd "$b/src" || exit 1; "#,
+    r#"PYTHONDONTWRITEBYTECODE=1 "$p" "$f" build_ext --inplace) || { ph="after the failed "#,
+    r#"build"; k "$@"; echo "coperceive: the build in $b/src failed (see the messages "#,
+    r#"above). Remove $b, install what the build needs into the environment of $p, then run "#,
+    r#"this command again; $t is still exactly commit $c." >&2; exit 11; }; ph="after the "#,
+    r#"build"; k "$@"; m=$(find "$b/src" -type f -name "*.so" -print -o -type f -name "#,
+    r#""*.pyd" -print) || m=; [ -n "$m" ] || { echo "coperceive: the build made no compiled "#,
+    r#"module (no .so or .pyd file in $b/src). Check --setup and remove $b before you build "#,
+    r#"again." >&2; exit 12; }; echo "coperceive: compiled modules built in $b/src:"; echo "#,
+    r#""$m"; echo "coperceive: $t is still exactly commit $c.""#,
+);
+/// What the build folder's name adds to the clone folder's.
+pub const BUILD_SUFFIX: &str = ".build";
+const MAX_SETUP: usize = 200;
+
+/// The refusals of a build and of a clone folder, by key (the CLI's `BUILD_MESSAGES`);
+/// `{why}` of `record` is filled in by [`record_refused`].
+pub const BUILD_MESSAGES: [(&str, &str); 4] = [
+    (
+        "clone_folder",
+        "The code folder must be the clone folder that coperceive model clone printed: \
+         a full path ending in \
+         coperceive-models/<host>/<owner>/<repository>/<40-character commit>, written \
+         without '.' or '..' segments, a double '/' or a final '/'.",
+    ),
+    (
+        "setup",
+        "The setup script must be a path inside the clone, relative to its top folder, \
+         for example <package>/utils/setup.py: segments of ASCII letters, digits, '_', \
+         '.' and '-' that do not start with '.' or '-', separated by '/', ending in \
+         .py, at most 200 characters.",
+    ),
+    (
+        "build_python",
+        "No interpreter to build with: give --python with the full path of the \
+         interpreter the model runs with, or register it with coperceive model clone \
+         --python.",
+    ),
+    (
+        "record",
+        "The interpreter recorded beside the clone cannot be used: {why}. Run coperceive \
+         model clone --run again with --python (or without it, for the plugin manifest's own \
+         interpreter), or give the interpreter with --plugin-python.",
+    ),
+];
+
+/// The refusal of an interpreter record, in the CLI's words.
+pub fn record_refused(why: &str) -> String {
+    refuse("record").replace("{why}", why)
+}
+
 fn refuse(key: &str) -> String {
     MESSAGES
         .iter()
+        .chain(&BUILD_MESSAGES)
         .find(|(name, _)| *name == key)
         .map_or_else(|| key.to_string(), |(_, text)| (*text).to_string())
 }
@@ -220,19 +315,28 @@ pub fn register(
     })
 }
 
-/// Every refusal of a registration, with the field it belongs to (`url`, `commit`, `package`,
-/// `python`), so that a form can show them all at once. [`register`] stops at the first.
+/// Every refusal of a registration and its optional setup script, with the field it belongs to
+/// (`url`, `commit`, `package`, `python`, `setup`), so that a form can show them all at once.
+/// [`register`] and [`plan_build`] stop at the first. A setup script needs an interpreter: the
+/// build takes the registered one, never the record beside the clone the CLI falls back to.
 pub fn problems(
     url: &str,
     commit: &str,
     package: &str,
     python: Option<&str>,
+    setup: Option<&str>,
 ) -> Vec<(&'static str, String)> {
+    let setup = setup.filter(|setup| !setup.is_empty());
+    let python = match interpreter(python) {
+        Ok(None) if setup.is_some() => Err(refuse("build_python")),
+        checked => checked.map(|_| ()),
+    };
     [
         ("url", address(url).map(|_| ())),
         ("commit", check_commit(commit)),
         ("package", check_package(package)),
-        ("python", interpreter(python).map(|_| ())),
+        ("python", python),
+        ("setup", setup.map_or(Ok(()), check_setup)),
     ]
     .into_iter()
     .filter_map(|(field, checked)| checked.err().map(|message| (field, message)))
@@ -252,6 +356,21 @@ fn check_package(package: &str) -> Result<(), String> {
     let rest = |c: char| c.is_ascii_alphanumeric() || c == '_';
     if !token(package, start, rest) {
         return Err(refuse("package"));
+    }
+    Ok(())
+}
+
+/// A relative path of plain segments that ends in `.py`: it can neither leave the clone nor
+/// carry a shell character. A segment starts with a letter, a digit or `_`, so `.py` alone and
+/// hidden files are refused too.
+fn check_setup(setup: &str) -> Result<(), String> {
+    let plain = |segment: &str| {
+        let rest = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
+        segment.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && segment.chars().all(rest)
+    };
+    if setup.len() > MAX_SETUP || !setup.ends_with(".py") || !setup.split('/').all(plain) {
+        return Err(refuse("setup"));
     }
     Ok(())
 }
@@ -306,6 +425,68 @@ pub fn plan_clone(
         command: quote_remote_argv(&argv),
         registration,
         target,
+    })
+}
+
+/// A build of a clone's compiled extensions and its exact command, which nothing runs yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildPlan {
+    /// The clone folder; the build never writes into it.
+    pub folder: String,
+    /// `<clone folder>.build`; the setup script runs in its `src` folder.
+    pub build: String,
+    pub python: String,
+    pub setup: String,
+    pub command: String,
+}
+
+/// `[host, owner, name, commit]` of a clone folder [`plan_clone`] would build; any other folder
+/// is refused.
+pub fn clone_folder(folder: &str) -> Result<[String; 4], String> {
+    let bad = || refuse("clone_folder");
+    let parts: Vec<&str> = folder.split('/').collect();
+    let Some((root, [work, host, owner, name, commit])) = parts.split_last_chunk::<5>() else {
+        return Err(bad());
+    };
+    let known = *work == WORK_FOLDER && FORGES.iter().any(|(forge_host, _)| forge_host == host);
+    let url = format!("https://{host}/{owner}/{name}");
+    // `address` drops a final `.git`, which a clone folder never has.
+    let same = |found: (String, String, String, String)| found.2 == *owner && found.3 == *name;
+    if !known || !address(&url).is_ok_and(same) || check_commit(commit).is_err() {
+        return Err(bad());
+    }
+    let root = root.join("/");
+    let work = work_area(if root.is_empty() { "/" } else { &root }).map_err(|_| bad())?;
+    if folder != format!("{work}/{host}/{owner}/{name}/{commit}") {
+        return Err(bad());
+    }
+    Ok([host, owner, name, commit].map(|part| (*part).to_string()))
+}
+
+/// Checks everything, then builds the build command. Nothing runs. Without an interpreter it
+/// refuses: the record beside the clone is on the cluster, and the CLI's build there reads it.
+pub fn plan_build(folder: &str, setup: &str, python: Option<&str>) -> Result<BuildPlan, String> {
+    let [_, _, _, commit] = clone_folder(folder)?;
+    check_setup(setup)?;
+    let python = interpreter(python)?.ok_or_else(|| refuse("build_python"))?;
+    let build = format!("{folder}{BUILD_SUFFIX}");
+    let argv = [
+        "sh",
+        "-c",
+        BUILD_SCRIPT,
+        "sh",
+        folder,
+        &build,
+        &commit,
+        &python,
+        setup,
+    ];
+    Ok(BuildPlan {
+        command: quote_remote_argv(&argv.map(str::to_string)),
+        folder: folder.to_string(),
+        build,
+        python,
+        setup: setup.to_string(),
     })
 }
 
@@ -369,7 +550,7 @@ fn token(text: &str, first: impl Fn(char) -> bool, rest: impl Fn(char) -> bool) 
     chars.next().is_some_and(first) && text.chars().count() <= 100 && chars.all(rest)
 }
 
-fn interpreter(python: Option<&str>) -> Result<Option<String>, String> {
+pub(crate) fn interpreter(python: Option<&str>) -> Result<Option<String>, String> {
     let Some(python) = python.filter(|python| !python.is_empty()) else {
         return Ok(None);
     };
@@ -488,21 +669,81 @@ mod tests {
         }
     }
 
+    fn build(case: &Value) -> Result<BuildPlan, String> {
+        let (folder, setup) = (text(case, "folder"), text(case, "setup"));
+        plan_build(&folder, &setup, case["python"].as_str())
+    }
+
+    #[test]
+    fn the_build_script_and_its_messages_are_the_shared_ones() {
+        let vectors = vectors();
+        assert_eq!(vectors["build_script"], BUILD_SCRIPT);
+        let messages = vectors["build_messages"].as_object().expect("messages");
+        assert_eq!(messages.len(), BUILD_MESSAGES.len());
+        for (key, message) in BUILD_MESSAGES {
+            assert_eq!(messages[key], message, "{key}");
+        }
+        for unwanted in ['\'', '!', '\n'] {
+            assert!(!BUILD_SCRIPT.contains(unwanted), "{unwanted:?}");
+        }
+    }
+
+    #[test]
+    fn accepted_builds_give_the_shared_command() {
+        let vectors = vectors();
+        let accepted = vectors["build_accepted"].as_array().expect("accepted");
+        assert!(accepted.len() >= 5);
+        for case in accepted {
+            let plan = build(case).unwrap_or_else(|error| panic!("{}: {error}", case["name"]));
+            assert_eq!(plan.build, text(case, "build"), "{}", case["name"]);
+            let expected = format!("sh -c '{BUILD_SCRIPT}' sh {}", text(case, "args"));
+            assert_eq!(plan.command, expected, "{}", case["name"]);
+        }
+        // Every clone folder of the clone's own cases can be built in.
+        for case in vectors["accepted"].as_array().expect("accepted") {
+            let target = text(case, "target");
+            let parts = clone_folder(&target).expect("a clone folder");
+            assert_eq!(parts[3], text(case, "commit"), "{target}");
+        }
+    }
+
+    #[test]
+    fn refused_builds_give_the_shared_message() {
+        let vectors = vectors();
+        for case in vectors["build_refused"].as_array().expect("refused") {
+            match build(case) {
+                Ok(plan) => panic!("{} was accepted: {}", case["name"], plan.command),
+                Err(error) => assert_eq!(error, refuse(&text(case, "message")), "{}", case["name"]),
+            }
+        }
+    }
+
     #[test]
     fn a_form_gets_every_problem_with_its_field_and_the_shared_text() {
         let named = |field, key| (field, refuse(key));
         assert_eq!(
-            problems("git@github.com:o/r", "main", "a.b", Some("python3")),
+            problems(
+                "git@github.com:o/r",
+                "main",
+                "a.b",
+                Some("python3"),
+                Some("../s.py")
+            ),
             [
                 named("url", "url_scheme"),
                 named("commit", "commit"),
                 named("package", "package"),
                 named("python", "python"),
+                named("setup", "setup"),
             ]
         );
         let url = "https://github.com/o/r";
         let commit = "0123456789abcdef0123456789abcdef01234567";
-        assert!(problems(url, commit, "pkg", Some("")).is_empty());
+        assert!(problems(url, commit, "pkg", Some(""), Some("")).is_empty());
+        assert_eq!(
+            problems(url, commit, "pkg", None, Some("setup.py")),
+            [named("python", "build_python")]
+        );
         // The registration refuses a value exactly when the form names its problem.
         for case in vectors()["refused"].as_array().expect("refused") {
             let key = text(case, "message");
@@ -512,6 +753,7 @@ mod tests {
                 &commit,
                 &text(case, "package"),
                 case["python"].as_str(),
+                None,
             );
             if key != "results_root" {
                 assert!(

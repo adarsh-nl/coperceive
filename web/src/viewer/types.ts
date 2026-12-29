@@ -61,6 +61,12 @@ export type FrameFrustum = {
   /** False when this camera recorded no image at this sample (older servers omit it). */
   has_image?: boolean;
 };
+/** A camera of the strip: one without a focal length has no frustum, so no pose to look from. */
+export type StripCamera = Partial<FrameFrustum> & FrameSensorKey;
+/** Whether the camera has a frustum: only then can boxes and points be projected onto its image. */
+export function hasFrustum(camera: StripCamera): camera is FrameFrustum {
+  return isPose(camera.pose) && typeof camera.fov_y_rad === "number" && typeof camera.aspect === "number";
+}
 export type FrameSensor = { agent_id: string; sensor_id: string; count: number };
 export type FrameSensorKey = { agent_id: string; sensor_id: string };
 /** A box marked as a keyframe by an edit of the open annotation patch; `box` is the key that
@@ -78,6 +84,13 @@ export type FrameDocument = {
   boxes: FrameBox[];
   frustums: FrameFrustum[];
   point_sensors: FrameSensor[];
+  /** Cameras with images and no focal length. Absent on an older server. */
+  uncalibrated_cameras?: StripCamera[];
+  /** A live step only (live.ts): the boxes of detectors, rows like those of a run that is not evaluated. */
+  predictions?: unknown[];
+  /** Boxes of the step beyond the most a step shows, and those the server has let go of since. */
+  boxes_left_out?: number;
+  gone_boxes?: number;
   /** A live step only (live.ts): sweeps not drawn, because their agent has no pose at the step… */
   unposed_sensors?: FrameSensorKey[];
   /** …or because their points have left the live buffer. */

@@ -78,8 +78,20 @@ REPORT = {
 def exported(preset_id: str = DEFAULT, *, key: str = "fusion-a", ap: float = 0.71) -> Capsule:
     """A capsule as ``repro export --capsule`` writes it, scored under a built-in preset:
     no fault, no noise, the mean AP ``ap`` at the first threshold and 0.1 less at each next,
-    one data argument and a pipeline report."""
+    one data argument and a pipeline report. The run was task 2 of a sweep's job array, so
+    every field the leaderboard form clears holds a value."""
     card = exported_fixture()
+    card["run"]["run_id"] = card["job"]["run_id"] = "fusion-a-test-0123456789"
+    card["run"]["scheduler"]["array_task_id"] = 2
+    card["job"]["script_sha256"] = None
+    card["job"]["array"] = {
+        "kind": "sweep",
+        "run_id": "fusion-a-test",
+        "task_index": 2,
+        "tasks": 4,
+        "job_id": "1000000",
+        "script_sha256": "ab" * 32,
+    }
     card["pipeline"]["arguments"] = [dict(ARGUMENT)]
     card["pipeline_report"] = json.loads(json.dumps(REPORT))
     preset = get_preset(preset_id)
@@ -152,6 +164,28 @@ def test_the_leaderboard_form_names_no_site_and_no_scene_and_passes_every_rule()
     text = card_text(form)
     for name in ("scene_a", "scene_b", "synthetic-town/test", "scratch", "gpu-a"):
         assert name not in text, name
+
+
+def test_the_capsule_of_a_run_that_had_a_job_of_its_own_takes_the_same_form() -> None:
+    """:func:`exported` was one task of a job array. This run was a single Slurm job: its
+    capsule has no ``job.array``, no array task and the SHA-256 of its own job script. The
+    form clears the job all the same, and says nothing of an array task there never was."""
+    card = exported()
+    del card["job"]["array"]
+    card["job"]["script_sha256"] = "cd" * 32
+    card["run"]["scheduler"]["array_task_id"] = None
+    assert capsule_problems(restamp(card), form=False) == []
+    form = prepare(card)
+    assert capsule_problems(form) == [] and check_card(form) == []
+    for field, value in CLEARED:
+        assert _field(form, field) == value, field
+    of_an_array_task = set(cast(list[str], submitted()["unknown"]))
+    alone = set(cast(list[str], form["unknown"]))
+    assert of_an_array_task - alone == {"run.scheduler.array_task_id"}
+    # Which kind of job it was changes neither the experiment nor its scores.
+    assert form["experiment"] == submitted()["experiment"]
+    assert form["results"] == submitted()["results"]
+    assert "cd" * 32 not in card_text(form)
 
 
 def test_the_leaderboard_form_is_stable_and_preparing_it_again_changes_nothing() -> None:

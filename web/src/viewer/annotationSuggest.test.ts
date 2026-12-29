@@ -97,8 +97,8 @@ test("the form starts from the run of the Predictions card and says how to see i
   const evaluated = run("det-v1", ["single"], ["car"], [output("cav-b", "single")]);
   assert.match(lookHint(evaluated, "det-v1"), /^The 3D view draws .* look at each box there before you add it\.$/);
   assert.match(lookHint(evaluated, "det-v2"), /choose it as Run in the Predictions card/);
-  // A run without an evaluation is never drawn, also when it is the one chosen there.
-  assert.match(lookHint(run("det-v2", ["late"], ["car"]), "det-v2"), /cannot draw its boxes before you add them\. .* use Undo if it is wrong\.$/);
+  // A run without an evaluation is drawn too, and has no status to filter by.
+  assert.match(lookHint(run("det-v2", ["late"], ["car"]), "det-v2"), /lets through \(by source and score\): look at each box there before you add it\.$/);
 });
 
 test("empty limits are asked as none, and a number out of range is not asked at all", () => {

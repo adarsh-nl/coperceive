@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://coperceive.dev/spec/annotation-patch.schema.json",
   "title": "coperceive annotation patch",
-  "description": "Version 1 of an annotation patch: edits to the boxes of one prepared scene, kept beside the scenes. The log is append-only; an entry is one edit, an undo or a redo. Lengths are metres, times are integer microseconds, a rotation is a unit quaternion [qw, qx, qy, qz]. The reader also refuses what this schema cannot say: a whole number written with a fraction or an exponent, a number that is not finite, a quaternion whose norm is more than 1e-6 from 1, a scene id that is not one folder name, any string that holds an absolute path, a URL, an account, a host name or a numeric network address, an id used twice in the log, a group that is neither the edit's own id nor the group of the edit directly before it, and an undo or a redo with nothing to act on. When a patch is applied, its scene fingerprint must match (scene.annotations_sha256: the sha256 of the scene's row digests, sorted and joined by a newline) and every box key must name exactly one box.",
+  "description": "Version 1 of an annotation patch: edits to the boxes of one prepared scene, kept beside the scenes. The log is append-only; an entry is one edit, a review, an undo or a redo. Lengths are metres, times are integer microseconds, a rotation is a unit quaternion [qw, qx, qy, qz]. The reader also refuses what this schema cannot say: a whole number written with a fraction or an exponent, a number that is not finite, a quaternion whose norm is more than 1e-6 from 1, a scene id that is not one folder name, any string that holds an absolute path, a URL, an account, a host name or a numeric network address, an id used twice in the log, a group that is neither the edit's own id nor the group of the edit directly before it, and an undo or a redo with nothing to act on. When a patch is applied, its scene fingerprint must match (scene.annotations_sha256: the sha256 of the scene's row digests, sorted and joined by a newline) and every box key must name exactly one box.",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "format_version", "patch_id", "scene", "log"],
@@ -25,7 +25,7 @@
         "oneOf": [
           {"$ref": "#/$defs/set_center"}, {"$ref": "#/$defs/set_rotation"}, {"$ref": "#/$defs/set_size"},
           {"$ref": "#/$defs/set_class"}, {"$ref": "#/$defs/add"}, {"$ref": "#/$defs/delete_or_keyframe"},
-          {"$ref": "#/$defs/undo_or_redo"}
+          {"$ref": "#/$defs/review"}, {"$ref": "#/$defs/undo_or_redo"}
         ]
       }
     }
@@ -122,8 +122,35 @@
         "note": {"$ref": "#/$defs/note"}, "group": {"$ref": "#/$defs/group"}
       }
     },
+    "threshold": {"type": "number", "minimum": 0},
+    "review": {
+      "description": "An entry of the review queue marked as reviewed (reviewed false: the mark taken back). kind, time_us, agent_a, agent_b and boxes name the entry: boxes holds the one box of a presence record, agent_a's and then agent_b's box of a geometry or class record, and none for a timing record. thresholds are the limits of the analysis; boxes_sha256 and record_sha256 are digests of the boxes' values and of the record as the person saw them. The mark holds only while the queue finds the same. The last review of an entry counts.",
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "entry", "reviewed", "kind", "time_us", "agent_a", "agent_b", "boxes", "thresholds", "boxes_sha256", "record_sha256"],
+      "properties": {
+        "id": {"$ref": "#/$defs/name"}, "entry": {"const": "review"}, "reviewed": {"type": "boolean"},
+        "kind": {"enum": ["presence", "geometry", "class", "timing"]}, "time_us": {"$ref": "#/$defs/time_us"},
+        "agent_a": {"$ref": "#/$defs/text"}, "agent_b": {"$ref": "#/$defs/text"},
+        "boxes": {"type": "array", "items": {"$ref": "#/$defs/box", "not": {"required": ["track_id"]}}},
+        "thresholds": {
+          "type": "object", "additionalProperties": false,
+          "required": ["center_m", "yaw_deg", "size_m", "timing_ms", "match_center_m", "match_size_fraction"],
+          "properties": {
+            "center_m": {"$ref": "#/$defs/threshold"}, "yaw_deg": {"$ref": "#/$defs/threshold", "maximum": 180}, "size_m": {"$ref": "#/$defs/threshold"},
+            "timing_ms": {"$ref": "#/$defs/threshold"}, "match_center_m": {"$ref": "#/$defs/threshold"},
+            "match_size_fraction": {"$ref": "#/$defs/threshold"}
+          }
+        },
+        "boxes_sha256": {"$ref": "#/$defs/sha256"}, "record_sha256": {"$ref": "#/$defs/sha256"}, "note": {"$ref": "#/$defs/note"}
+      },
+      "oneOf": [
+        {"properties": {"kind": {"const": "presence"}, "boxes": {"minItems": 1, "maxItems": 1}}},
+        {"properties": {"kind": {"enum": ["geometry", "class"]}, "boxes": {"minItems": 2, "maxItems": 2}}},
+        {"properties": {"kind": {"const": "timing"}, "boxes": {"maxItems": 0}}}
+      ]
+    },
     "undo_or_redo": {
-      "description": "undo takes the most recent edit in effect, or step of edits with one group, out of effect; redo puts the most recently undone one back. A new edit ends the chance to redo.",
+      "description": "undo takes the most recent edit or review in effect, or step of edits with one group, out of effect; redo puts the most recently undone one back. A new edit or review ends the chance to redo.",
       "type": "object", "additionalProperties": false,
       "required": ["id", "entry"],
       "properties": {

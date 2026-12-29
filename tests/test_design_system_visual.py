@@ -1818,6 +1818,10 @@ _EXPERIMENT_BRIDGE = r"""
   };
   const script = "#!/bin/bash\n#SBATCH --job-name=coperceive-run-plan-7\n" +
     "srun python -m coperceive model run opencood --scene-ids=s3,s2\n";
+  const checkedOverrides = JSON.stringify({
+    format: "coperceive-config-overrides", format_version: 1, config: "config.yaml",
+    base_sha256: null, overrides: [{ path: ["post", "score"], base: 0.25, value: 0.5 }],
+  });
   window.__experimentScript = script;
   window.__experimentCalls = [];
   const saved = {};
@@ -1837,16 +1841,26 @@ _EXPERIMENT_BRIDGE = r"""
       scenes: [ready("s1"), ready("s2"), ready("s3"),
                { ...ready("s4"), state: "stale", reason: "raw changed" }],
     }),
-    experiment_plan_request: () => ({
-      request: { model: "cobevt-lidar-v2xset" }, gres: null, constraint: null,
-      notes: ["checkpoint.md5 is not checked when the app plans the run"],
-    }),
-    build_run_plan: () => plan,
-    save_run_plan: () => ({ ...plan, saved_path: "/data/results/plans/plan-7.json" }),
+    experiment_plan_request: (args) => {
+      planned = args.input.code ? { ...plan, ...ownCodePlan } : plan;
+      return {
+        request: { model: "cobevt-lidar-v2xset" }, gres: null, constraint: null,
+        notes: ["checkpoint.md5 is not checked when the app plans the run"],
+        overrides_check: args.input.config_overrides
+          ? { answer: checkedOverrides, base_sha256: null } : null,
+      };
+    },
+    overrides_check_command: () => "coperceive model overrides --json",
+    overrides_check_run: () => ({ answer: checkedOverrides, base_sha256: null }),
+    build_run_plan: () => planned,
+    save_run_plan: () => ({ ...planned, saved_path: "/data/results/plans/plan-7.json" }),
     preview_submission: () => ({
       plan_id: "plan-7", job_name: "coperceive-run-plan-7", partition: "gpu-a",
       walltime: "00:20:00", cpus_per_task: 8, gres: "gpu:1", constraint: null, script,
       preview_hash: "hash-of-render-7",
+      ...(planned.code ? { code: { ...planned.code, plugin_python: planned.plugin_python,
+                                   allow_partial_weights: false,
+                                   trust_checkpoint_pickle: false } } : {}),
     }),
     submit_run_plan: () => ({ job_id: "4242", state: "pending", queue_reason: "Priority",
                               plan_id: "plan-7" }),
@@ -1863,22 +1877,37 @@ _EXPERIMENT_BRIDGE = r"""
       return { codes: ownModels, problems: [] };
     },
     model_code_clone: () => {
-      const report = { state: "cloned", folder: ownFolder, atMs: 1700000000000,
+      const report = { step: "clone", state: "cloned", folder: ownFolder, atMs: 1700000000000,
                        message: ownFolder + " is at commit " + ownCommit + " with no changes." };
       ownModels = [{ ...ownModel, state: "cloned", report }];
       return ownModels;
     },
+    model_code_build: () => {
+      const report = { step: "build", state: "built", folder: ownFolder, atMs: 1700000001000,
+                       message: "The compiled modules are in " + ownFolder + ".build/src." };
+      ownModels = [{ ...ownModel, state: "built", report }];
+      return ownModels;
+    },
   };
-  // "Bring your own model": one registration and its clone command.
+  // "Bring your own model": one registration, its two commands and the plan of its run.
   const ownCommit = "0123456789abcdef0123456789abcdef01234567";
   const ownKey = "github.com/example-lab/example-model/" + ownCommit;
   const ownFolder = "/data/results/coperceive-models/" + ownKey;
   const ownModel = {
     key: ownKey, url: "https://github.com/example-lab/example-model.git", commit: ownCommit,
-    package: "example_pkg", python: "/opt/envs/a/bin/python",
+    package: "example_pkg", python: "/opt/envs/a/bin/python", setup: "example_pkg/setup.py",
     state: "not_cloned", report: null, folder: ownFolder, problem: null, running: null,
     cloneCommand: "sh -c 'the clone script' sh " + ownFolder,
+    buildCommand: "sh -c 'the build script' sh " + ownFolder + " " + ownFolder + ".build",
   };
+  const ownCodePlan = {
+    argv: ["model", "run", "--option", "code_dir=" + ownFolder, "--option", "code_build=true",
+           "--plugin-python", ownModel.python],
+    plugin_python: ownModel.python,
+    code: { url: ownModel.url, commit: ownCommit, package: "example_pkg", folder: ownFolder,
+            build: true, interpreter: "recorded" },
+  };
+  let planned = plan;
   let ownModels = [];
   window.__TAURI_INTERNALS__ = {
     invoke: async (command, args) => {
@@ -1924,6 +1953,7 @@ def test_own_model_is_registered_and_cloned_only_from_the_dialog(
         page.keyboard.press("Enter")
         clone = panel.get_by_role("button", name="Clone…")
         clone.wait_for(timeout=5000)
+        assert panel.get_by_role("button", name="Build…").is_disabled(), "nothing to build yet"
         overflow = panel.evaluate("(el) => el.scrollWidth - el.clientWidth")
         assert overflow <= 0, f"the panel is {overflow} px wider than its column"
 
@@ -1951,16 +1981,240 @@ def test_own_model_is_registered_and_cloned_only_from_the_dialog(
         context.close()
 
 
+def test_registered_code_is_built_and_run_by_keyboard(
+    visual_browser: Browser, app_url: str
+) -> None:
+    """From a registration to the confirmation of its run, with the keyboard: clone and build
+    (each from its dialog, which opens on Cancel), Use this code and its compiled modules, then
+    the job's dialog with the commit, package, interpreter, modules and both trust settings of
+    its script. No serious axe finding in the panel or in the two new dialogs. Every command is
+    answered in the page, and no job is submitted."""
+    root = Path(__file__).resolve().parents[1]
+    fixture = root / "tests" / "fixtures" / "plan_parity"
+    listing = json.loads((fixture / "model_list_no_raw.json").read_text(encoding="utf-8"))
+    axe = root / "web" / "node_modules" / "axe-core" / "axe.min.js"
+    if not axe.is_file():
+        _unavailable("axe-core is not installed in web/node_modules, so nothing can be checked")
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    context = visual_browser.new_context(viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+
+    def accessible(state: str, selector: str) -> None:
+        page.evaluate(axe.read_text(encoding="utf-8"))
+        found = page.evaluate("(selector) => axe.run(selector)", selector)
+        serious = [
+            (item["id"], [node["target"] for node in item["nodes"]])
+            for item in found["violations"]
+            if item["impact"] in ("serious", "critical")
+        ]
+        assert serious == [], f"{state}: {serious}"
+
+    try:
+        page.add_init_script(RICH_FIXTURE_INIT_SCRIPT)
+        page.goto(f"{app_url}/#/connect", wait_until="networkidle")
+        page.wait_for_selector(".c-sidebar", timeout=15000)
+        page.evaluate(_EXPERIMENT_BRIDGE, listing)
+        page.evaluate(
+            "() => window.dispatchEvent("
+            "new CustomEvent('coperceive-experiment-builder', { detail: true }))"
+        )
+        page.locator(".c-sidebar button", has_text="New experiment").first.click()
+        dataset = page.locator('select[aria-label="Dataset"]')
+        dataset.wait_for(timeout=10000)
+        dataset.select_option("v2xset|/data/sets/v2xset")
+        page.locator("fieldset label").first.wait_for(timeout=5000)
+        page.locator('select[aria-label="Model"]').select_option("opencood/cobevt-lidar-v2xset")
+        page.locator("#experiment-checkpoint").fill("/data/sets/checkpoints/cobevt.zip")
+        panel = page.get_by_label("Bring your own model")
+        panel.get_by_role("button", name="Bring your own model…").focus()
+        page.keyboard.press("Enter")
+        address = panel.get_by_label("Repository address")
+        address.wait_for(timeout=5000)
+        address.fill("https://github.com/example-lab/example-model")
+        page.keyboard.press("Enter")
+
+        dialog = page.locator('[role="alertdialog"]')
+        for step, said in (("Clone", "with no changes."), ("Build", "The compiled modules are in")):
+            button = panel.get_by_role("button", name=f"{step}…")
+            button.wait_for(timeout=5000)
+            button.focus()
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
+            if step == "Build":
+                assert "the build script" in dialog.locator("pre").inner_text()
+                assert "it can do anything your account can" in dialog.inner_text()
+                accessible("build dialog", '[role="alertdialog"]')
+            dialog.locator(".c-confirm-actions button", has_text=step).focus()
+            page.keyboard.press("Enter")
+            dialog.wait_for(state="detached", timeout=5000)
+            panel.get_by_role("status").filter(has_text=said).wait_for(timeout=5000)
+
+        use = panel.get_by_role("button", name="Use this code")
+        use.focus()
+        page.keyboard.press("Enter")
+        modules = panel.get_by_role("checkbox", name="Use the compiled modules of its build folder")
+        modules.wait_for(timeout=5000)
+        assert use.get_attribute("aria-pressed") == "true"
+        assert not modules.is_checked(), "only when asked"
+        modules.focus()
+        page.keyboard.press("Space")
+        assert modules.is_checked()
+        accessible("chosen code", '[aria-label="Bring your own model"]')
+
+        page.get_by_role("button", name="Check plan").focus()
+        page.keyboard.press("Enter")
+        save = page.get_by_role("button", name="Save plan and show the job script")
+        save.wait_for(timeout=5000)
+        calls = page.evaluate("() => window.__experimentCalls")
+        (mapping,) = [call for call in calls if call["command"] == "experiment_plan_request"]
+        code = mapping["args"]["input"]["code"]
+        assert (code["commit"], code["package"], code["build"]) == (commit, "example_pkg", True)
+        save.focus()
+        page.keyboard.press("Enter")
+        opener = page.get_by_role("button", name="Submit job…")
+        opener.wait_for(timeout=5000)
+        opener.focus()
+        page.keyboard.press("Enter")
+        dialog.wait_for(timeout=5000)
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
+        text = dialog.inner_text()
+        for fact in (
+            f"at commit {commit}. The job runs this repository's code under your account.",
+            "Package: example_pkg.",
+            "Interpreter: /opt/envs/a/bin/python, recorded with the clone.",
+            "Compiled modules: used",
+            "Weights: strict",
+            "Pickle: not allowed",
+        ):
+            assert fact in text, f"{fact} in {text}"
+        accessible("job dialog", '[role="alertdialog"]')
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="detached", timeout=5000)
+        assert page.evaluate(_CONFIRM_ACTIVE) == "Submit job…"
+        calls = page.evaluate("() => window.__experimentCalls")
+        assert not [call for call in calls if call["command"] == "submit_run_plan"]
+    finally:
+        context.close()
+
+
+# What a keyboard user is on: the accessible name of the element with the focus.
+_FOCUS_NAME = """
+() => {
+  const active = document.activeElement;
+  return active.getAttribute("aria-label") || (active.textContent || "").trim();
+}
+"""
+
+# The text colour of an element and the first background behind it that is not transparent.
+_TEXT_ON_BACKGROUND = """
+(selector) => {
+  const element = document.querySelector(selector);
+  let behind = element;
+  while (getComputedStyle(behind).backgroundColor === "rgba(0, 0, 0, 0)") {
+    behind = behind.parentElement;
+  }
+  return [getComputedStyle(element).color, getComputedStyle(behind).backgroundColor];
+}
+"""
+
+
+def _accessible_in_both_themes(page: Any, selector: str, danger: str | None = None) -> None:
+    """No serious or critical axe violation in ``selector`` in light and in dark, and the red
+    text of ``danger`` at 4.5:1 or more on what is behind it. The theme is put back."""
+    axe = Path(__file__).resolve().parents[1] / "web/node_modules/axe-core/axe.min.js"
+    before = page.evaluate("() => document.documentElement.dataset.theme || ''")
+    for theme in ("light", "dark"):
+        page.evaluate("(name) => { document.documentElement.dataset.theme = name; }", theme)
+        page.wait_for_timeout(250)
+        if danger is not None:
+            ratio = _contrast(*page.evaluate(_TEXT_ON_BACKGROUND, danger))
+            assert ratio >= 4.5, f"{theme}: the problem's contrast is {ratio:.2f}:1"
+        if axe.is_file():
+            page.evaluate(axe.read_text(encoding="utf-8"))
+            results = page.evaluate(
+                "(selector) => axe.run(selector, { runOnly: { type: 'tag',"
+                " values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })",
+                selector,
+            )
+            serious = [
+                found
+                for found in results.get("violations", [])
+                if found.get("impact") in ("serious", "critical")
+            ]
+            assert serious == [], f"{theme}: axe violations in {selector}: {serious}"
+    page.evaluate("(name) => { document.documentElement.dataset.theme = name; }", before)
+
+
+def _check_one_override_by_keyboard(page: Any, dialog: Any) -> None:
+    """The config overrides step without a mouse: a row is added, a key added and removed, a
+    wrong value named at its field, the check's dialog opened, left with Esc and confirmed. The
+    step with a problem, the dialog and the checked diff are accessible in both themes."""
+    step = '[aria-label="Step 6: Config overrides (optional)"]'
+
+    def press(*keys: str) -> str:
+        for key in keys:
+            page.keyboard.press(key)
+        return page.evaluate(_FOCUS_NAME)
+
+    page.get_by_role("button", name="Add override").focus()
+    assert press("Enter") == "Add override"
+    page.get_by_label("Override 1, key 1 of the path").wait_for(timeout=5000)
+    assert press(*["Shift+Tab"] * 5) == "Override 1, key 1 of the path"
+    page.keyboard.type("post")
+    assert press("Tab", "Enter", "Shift+Tab") == "Override 1, key 2 of the path"
+    page.keyboard.type("score")
+    assert press("Tab", "Enter", "Tab") == "Remove key from the end of override 1"
+    assert page.get_by_label("Override 1, key 3 of the path").count() == 1
+    assert press("Enter") == "Override 1, key 2 of the path", "the focus stays in the row"
+    assert page.get_by_label("Override 1, key 3 of the path").count() == 0
+    assert press(*["Tab"] * 4) == "Override 1, value"
+    page.keyboard.type("0,5")
+    value = page.get_by_label("Override 1, value")
+    assert value.get_attribute("aria-invalid") == "true"
+    keys = page.locator(f'{step} input[aria-label*="of the path"]')
+    marked = keys.evaluate_all("(all) => all.map((key) => key.getAttribute('aria-invalid'))")
+    assert marked == ["false", "false"], "only the field at fault is announced as invalid"
+    assert "Write a number with a point" in page.locator("#override-0-problem").inner_text()
+    _accessible_in_both_themes(page, step, danger="#override-0-problem")
+
+    page.keyboard.press("ControlOrMeta+a")
+    page.keyboard.type("0.5")
+    assert press("Tab", "Tab", "Tab") == "Check overrides on the cluster…"
+    page.keyboard.press("Enter")
+    dialog.wait_for(timeout=5000)
+    assert dialog.locator("pre").inner_text() == "coperceive model overrides --json"
+    assert page.evaluate(_FOCUS_NAME) == "Cancel"
+    _accessible_in_both_themes(page, '[role="alertdialog"]')
+    page.keyboard.press("Escape")
+    dialog.wait_for(state="detached", timeout=5000)
+    ran = "() => window.__experimentCalls.filter((c) => c.command === 'overrides_check_run').length"
+    assert page.evaluate(ran) == 0, "Esc runs nothing"
+    assert page.evaluate(_FOCUS_NAME) == "Check overrides on the cluster…"
+    page.keyboard.press("Enter")
+    dialog.wait_for(timeout=5000)
+    dialog.locator("pre").wait_for(timeout=5000)
+    assert press("Tab") == "Check overrides"
+    page.keyboard.press("Enter")
+    dialog.wait_for(state="detached", timeout=5000)
+    assert page.evaluate(ran) == 1
+    assert page.evaluate(_FOCUS_NAME) == "Check overrides on the cluster…"
+    diff = page.get_by_label("Checked config overrides")
+    assert "post.score: 0.25 -> 0.5" in diff.inner_text()
+    _accessible_in_both_themes(page, step)
+
+
 def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
     visual_browser: Browser, app_url: str
 ) -> None:
     """New experiment in a real browser: listed only once its Settings row is turned on, the
-    chooser chain from an indexed dataset to a model of the cluster's list, the plan's notes
-    before submit, and the shared confirmation dialog with the exact script and the focus on
-    Cancel. Esc submits nothing; the confirm button submits one job with the hash of the
-    script on screen, and Job watch follows it. Turned off on the screen, the workspace shows
-    New evaluation; turned off from another screen, the window stays there. Every desktop
-    command is answered in the page."""
+    chooser chain from an indexed dataset to a model of the cluster's list, one config
+    override typed and checked by keyboard only (both themes, axe), the plan's notes before
+    submit, and the shared confirmation dialog with the exact script and the focus on Cancel.
+    Esc submits nothing; the confirm button submits one job with the hash of the script on
+    screen, and Job watch follows it. Turned off on the screen, the workspace shows New
+    evaluation; turned off from another screen, the window stays there. Every desktop command
+    is answered in the page."""
     fixture = Path(__file__).resolve().parent / "fixtures" / "plan_parity"
     listing = json.loads((fixture / "model_list_no_raw.json").read_text(encoding="utf-8"))
     context = visual_browser.new_context(viewport={"width": 1280, "height": 800})
@@ -1997,6 +2251,8 @@ def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
         assert groups == ["Trained on v2xset (the scenes' dataset)", "Trained on opv2v"]
         model.select_option("opencood/cobevt-lidar-v2xset")
         page.locator("#experiment-checkpoint").fill("/data/sets/checkpoints/cobevt.zip")
+        dialog = page.locator('[role="alertdialog"]')
+        _check_one_override_by_keyboard(page, dialog)
         page.get_by_role("button", name="Check plan").click()
         notes = page.get_by_label("Plan notes")
         notes.wait_for(timeout=5000)
@@ -2007,6 +2263,7 @@ def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
         assert sent["experiment"]["split"]["scene_ids"] == ["s3", "s2"]
         assert sent["experiment"]["model"]["key"] == "cobevt-lidar-v2xset"
         assert sent["options"] == [], "the pickle box is off by default"
+        assert sent["config_overrides"] == '[{"path":["post","score"],"value":0.5}]'
         assert sent["bindings"] == {
             "scenes": "/data/results/coperceive-cache/v2xset/0123456789ab/test",
             "option-checkpoint": "/data/sets/checkpoints/cobevt.zip",
@@ -2015,7 +2272,6 @@ def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
         page.get_by_role("button", name="Save plan and show the job script").click()
         opener = page.get_by_role("button", name="Submit job…")
         opener.wait_for(timeout=5000)
-        dialog = page.locator('[role="alertdialog"]')
         assert dialog.count() == 0, "showing the script opens no dialog"
         opener.focus()
         page.keyboard.press("Enter")
@@ -2025,6 +2281,7 @@ def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
         assert dialog.locator("pre").inner_text() == script
         text = dialog.inner_text()
         assert "Note: checkpoint.md5 is not checked" in text
+        assert "post.score: 0.25 -> 0.5" in text, "the checked diff"
         assert "trust_checkpoint_pickle: pickled objects are refused" in text
         page.keyboard.press("Escape")
         dialog.wait_for(state="detached", timeout=5000)

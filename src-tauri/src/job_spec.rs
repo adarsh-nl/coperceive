@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 
 use crate::hpc::{EnvironmentKind, ServerProfile};
 use crate::job_submit::{SubmissionPreview, SubmitOptions};
+use crate::model_code_plan::NO_RECORDED_PYTHON_FLAG;
 use crate::run_plan::{quoted_command_with, strip_output_dir, RunPlan};
 use crate::ssh::shell_quote;
 
@@ -141,7 +142,12 @@ fn run_line(argv: &[String]) -> Result<RunLine<'_>, NoSpec> {
         .iter()
         .map(String::as_str);
     let mut line = RunLine { flags: BTreeMap::new(), options: Vec::new() };
+    let mut no_record = 0;
     while let Some(word) = words.next() {
+        if word == NO_RECORDED_PYTHON_FLAG {
+            no_record += 1;
+            continue;
+        }
         if word.starts_with("--repair") {
             return no(
                 "this run uses --repair, and the capsule format has no field for a repair method",
@@ -170,6 +176,20 @@ fn run_line(argv: &[String]) -> Result<RunLine<'_>, NoSpec> {
                 REBUILD,
             );
         }
+    }
+    // The format has no field for this word, and needs none: as in the CLI's spec, a clone
+    // folder (`option-code_dir`) without a `plugin_python` binding says the same, and a rerun
+    // writes the word again. Any other use of it would be lost, so it gives no spec.
+    let code_dir = line.options.iter().any(|(name, folder)| *name == "code_dir" && !folder.is_empty());
+    let said = code_dir && line.get("--plugin-python").is_empty();
+    if no_record > usize::from(said) {
+        return no(
+            format!(
+                "the run line passes {NO_RECORDED_PYTHON_FLAG:?} in a way this app has no place \
+                 for in the capsule format"
+            ),
+            REBUILD,
+        );
     }
     Ok(line)
 }
@@ -753,6 +773,16 @@ mod tests {
             (vec!["--option"], "--option"),
             (vec!["--raw-root=/x"], "--raw-root=/x"),
             (vec!["--repair=grid"], "--repair"),
+            (vec!["--no-recorded-python"], "--no-recorded-python"),
+            (vec!["--option", "code_dir=", "--no-recorded-python"], "--no-recorded-python"),
+            (
+                vec!["--option", "code_dir=/c", "--plugin-python", "/p", "--no-recorded-python"],
+                "--no-recorded-python",
+            ),
+            (
+                vec!["--option", "code_dir=/c", "--no-recorded-python", "--no-recorded-python"],
+                "--no-recorded-python",
+            ),
         ] {
             let argv = words(&more);
             let Err(NoSpec(reason, _)) = run_line(&argv) else {
@@ -760,6 +790,11 @@ mod tests {
             };
             assert!(reason.contains(named), "{more:?}: {reason}");
         }
+        // With a clone folder and no interpreter the word is what the spec says already.
+        let argv = words(&["--option", "code_dir=/c", "--no-recorded-python"]);
+        let line = run_line(&argv).ok().expect("the word of a run of registered code");
+        assert_eq!(line.options, vec![("a", "1=2"), ("code_dir", "/c")]);
+        assert_eq!(line.get("--plugin-python"), "");
         for line in ["#SBATCH --array=0-3%2", "#SBATCH --exclusive", "#SBATCH -w node"] {
             let script = format!("#!/bin/bash\n#SBATCH --time=01:00:00\n{line}\n");
             let Err(NoSpec(reason, _)) = header(&script) else {

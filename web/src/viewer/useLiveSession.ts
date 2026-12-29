@@ -26,6 +26,8 @@ type Props = {
   onRestart: () => void;
 };
 
+export type RecordingNames = { scene_id: string; run_id: string | null };
+
 export type LiveView = {
   /** The last answer and what this page did not get; null before the first. */
   steps: (LiveSteps & PageCounts) | null;
@@ -33,7 +35,8 @@ export type LiveView = {
   lost: string;
   retry: () => void;
   recordingProblem: string;
-  record: (action: "start" | "save" | "discard", sceneId?: string) => Promise<LiveRecording | null>;
+  /** `names`: of the new scene and of its predictions run; the server keeps those it has without it. */
+  record: (action: "start" | "save" | "discard", names?: RecordingNames) => Promise<LiveRecording | null>;
 };
 
 export function useLiveSession({ active, token, cacheRef, onSteps, onRestart }: Props): LiveView {
@@ -136,7 +139,7 @@ export function useLiveSession({ active, token, cacheRef, onSteps, onRestart }: 
   const retry = useCallback(() => setAttempt((current) => current + 1), []);
   const lastStep = steps?.last_step ?? 0;
   const record = useCallback<LiveView["record"]>(
-    async (action, sceneId) => {
+    async (action, names) => {
       const show = (recording: LiveRecording) => {
         recordingTurn.current += 1;
         setSteps((current) => (current ? { ...current, recording } : current));
@@ -146,7 +149,7 @@ export function useLiveSession({ active, token, cacheRef, onSteps, onRestart }: 
         const response = await fetch(`${apiBase()}/api/live/recording${action === "start" ? "" : `/${action}`}`, {
           method: "POST",
           headers: { ...authHeaders(token), "Content-Type": "application/json", "X-Coperceive-Request": "1" },
-          body: action === "discard" ? undefined : JSON.stringify({ scene_id: sceneId ?? null }),
+          body: action === "discard" ? undefined : JSON.stringify(names ?? {}),
         });
         if (!response.ok) throw new Error(await errorDetail(response));
         const body: unknown = await response.json();

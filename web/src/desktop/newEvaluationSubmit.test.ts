@@ -42,7 +42,7 @@ const { default: NewEvaluation } = await import("./NewEvaluation.tsx");
 const { emptyProfile } = await import("./hpc.ts");
 const { emptyEnvironmentOverride, submissionSummary } = await import("./runPlan.ts");
 import type { ServerEntry } from "./hpc.ts";
-import type { JobSubmitOutcome, PipelineEntry, RunPlan, SubmissionPreview } from "./runPlan.ts";
+import type { CodeFacts, JobSubmitOutcome, PipelineEntry, RunPlan, RunPlanRequest, SubmissionPreview } from "./runPlan.ts";
 
 const server: ServerEntry = {
   id: "server-1",
@@ -119,6 +119,74 @@ function previewNumber(n: number): SubmissionPreview {
   };
 }
 
+const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+const CODE_URL = "https://github.com/example-lab/example-model.git";
+const CODE_FOLDER = `/data/results/coperceive-models/github.com/example-lab/example-model/${COMMIT}`;
+const RECORDED = "/opt/envs/model/bin/python";
+/** The registered code "Bring your own model" lists, cloned and built. */
+const ownModel = {
+  key: `github.com/example-lab/example-model/${COMMIT}`,
+  url: CODE_URL,
+  commit: COMMIT,
+  package: "example_pkg",
+  python: RECORDED,
+  setup: "example_pkg/setup.py",
+  state: "built",
+  report: null,
+  folder: CODE_FOLDER,
+  cloneCommand: "clone",
+  buildCommand: "build",
+  problem: null,
+  running: null,
+};
+/** What the desktop shell plans for it: the run line and the code it read on the server. */
+const ownCodePlan: Partial<RunPlan> = {
+  argv: ["model", "run", "--option", `code_dir=${CODE_FOLDER}`, "--option", "code_package=example_pkg", "--no-recorded-python"],
+  plugin_python: "",
+  code: { url: CODE_URL, commit: COMMIT, package: "example_pkg", folder: CODE_FOLDER, build: false, interpreter: "manifest" },
+};
+/**
+ * What it returns with the job script. The plan file on the server was changed after the page
+ * read it: the script is of that file, so the dialog must say this and not what the page holds.
+ */
+const ownCodeFacts: CodeFacts = {
+  url: CODE_URL,
+  commit: COMMIT,
+  package: "example_pkg",
+  folder: CODE_FOLDER,
+  build: true,
+  interpreter: "recorded",
+  plugin_python: RECORDED,
+  allow_partial_weights: false,
+  trust_checkpoint_pickle: true,
+};
+/** An installed plugin whose model takes its code from a clone folder, and one that does not. */
+const plugin: PipelineEntry = {
+  ...pipeline,
+  id: "opencood",
+  name: "opencood",
+  source: "builtin",
+  registration_path: null,
+  plugin_manifest: "/opt/plugins/opencood/model.yaml",
+  builtin: {
+    name: "opencood",
+    manifest: "/opt/plugins/opencood/model.yaml",
+    error: null,
+    modules: [],
+    models: {
+      "vehicle-side": { gpu: true, raw_inputs: false, options: ["code_dir", "code_package", "code_build"] },
+      plain: { gpu: true, raw_inputs: false, options: [] },
+    },
+  },
+};
+// What the cluster lists and what is planned for it: the custom pipeline unless a test says so.
+let listed = pipeline;
+let planned = checkedPlan;
+let pythonSetting: string | null = null;
+// While set, these commands wait for it: a choice can change before their answer is in.
+let holdPlan: Promise<void> | null = null;
+let holdPython: Promise<void> | null = null;
+
 interface Call {
   command: string;
   args: Record<string, unknown>;
@@ -138,18 +206,25 @@ let submitAnswer: () => Promise<JobSubmitOutcome> = async () => {
       case "list_server_profiles":
         return [server];
       case "get_plugin_python_setting":
-        return null;
+        if (holdPython) await holdPython;
+        return pythonSetting;
       case "list_pipeline_options":
-        return [pipeline];
+        return [listed];
+      case "list_eval_presets":
+        return { presets: [], unavailable: null };
+      case "model_code_list":
+        return [ownModel];
       case "build_run_plan":
-        return checkedPlan;
+        if (holdPlan) await holdPlan;
+        return planned;
       case "save_run_plan":
-        return { ...checkedPlan, saved_path: "/data/results/plans/plan-1.json" };
+        return { ...planned, saved_path: "/data/results/plans/plan-1.json" };
       case "preview_submission": {
         renders += 1;
         // As the backend does, the preview names the node features the form asked for.
         const options = args.options as { constraint?: string | null } | undefined;
-        return { ...previewNumber(renders), ...jobSpec, constraint: options?.constraint ?? null };
+        const code = planned.code ? { code: ownCodeFacts } : {};
+        return { ...previewNumber(renders), ...jobSpec, constraint: options?.constraint ?? null, ...code };
       }
       case "submit_run_plan":
         return await submitAnswer();
@@ -525,6 +600,178 @@ test("a dialog whose page has lost its server submits nothing and says what to d
     assert.equal(dialog(), null);
     assert.ok((document.body.textContent ?? "").includes(said), "the page keeps the message");
     assert.deepEqual(submits(), []);
+  } finally {
+    await unmount();
+  }
+});
+
+/** Mounts the panel for the plugin whose model takes registered code. */
+async function panelForOwnCode() {
+  listed = plugin;
+  planned = { ...checkedPlan, ...ownCodePlan };
+  pythonSetting = "/opt/envs/default/bin/python";
+  calls.length = 0;
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewEvaluation));
+  });
+  await until("the panel's button", () => buttons("Bring your own model…").length === 1);
+  return {
+    type: async (selector: string, value: string) => {
+      const field = document.querySelector<HTMLInputElement>(selector);
+      assert.ok(field, selector);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set?.call(field, value);
+        field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+    },
+    interpreter: () => document.querySelector<HTMLInputElement>("#plan-plugin-python")?.value,
+    request: () => calls.filter((call) => call.command === "build_run_plan").at(-1)?.args.request as RunPlanRequest,
+    unmount: async () => {
+      listed = pipeline;
+      planned = checkedPlan;
+      pythonSetting = null;
+      holdPlan = null;
+      holdPython = null;
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    },
+  };
+}
+
+test("a run of registered code: chosen by hand, checked on the server, and said in the dialog from its script", async () => {
+  const { type, interpreter, request, unmount } = await panelForOwnCode();
+  try {
+    assert.deepEqual(calls.filter((call) => call.command === "model_code_list"), [], "closed, it asks nothing");
+    await type("#plan-split", "/data/scenes");
+    await click(button("Check plan"));
+    await until("the first plan", () => calls.some((call) => call.command === "build_run_plan"));
+    assert.equal(request().code, undefined, "no code unless the user chooses it");
+    assert.equal(request().plugin_python, pythonSetting);
+
+    await click(button("Bring your own model…"));
+    await until("the registered code", () => buttons("Use this code").length === 1);
+    await click(button("Use this code"));
+    assert.equal(interpreter(), "", "the recorded interpreter runs it, not the server's default");
+    assert.equal(button("Save plan to cluster").disabled, true, "the plan of the other code is gone");
+    await click(button("Check plan"));
+    await until("the plan", () => !button("Save plan to cluster").disabled);
+    assert.deepEqual(request().code, {
+      url: CODE_URL,
+      commit: COMMIT,
+      package: "example_pkg",
+      python: RECORDED,
+      build: false,
+    });
+    assert.equal(request().plugin_python, "");
+    await click(button("Save plan to cluster"));
+    await until("the submit card", () => buttons("Generate submission script").length === 1);
+    const saved = calls.filter((call) => call.command === "save_run_plan").at(-1)?.args.request as RunPlanRequest;
+    assert.deepEqual(saved, request(), "saved from the request that was checked");
+    await click(button("Generate submission script"));
+    await until("the job script", () => buttons("Submit job…").length === 1);
+    await click(button("Submit job…"));
+    const facts = Array.from(dialog()?.querySelectorAll("li") ?? []).map((item) => item.textContent ?? "");
+    assert.equal(facts.length, 7);
+    assert.ok(facts[1].startsWith(`Model code: ${CODE_URL} at commit ${COMMIT}.`), facts[1]);
+    assert.equal(facts[3], `Interpreter: ${RECORDED}, recorded with the clone.`);
+    // The page's plan has no compiled modules and no pickle trust; the file the job is made of
+    // says yes to both, and that is what is shown.
+    assert.match(facts[4], /^Compiled modules: used/);
+    assert.match(facts[5], /^Weights: strict/);
+    assert.match(facts[6], /^Pickle: allowed/);
+    assert.equal(document.activeElement?.textContent, "Cancel");
+    await click(document.activeElement as HTMLButtonElement);
+    assert.deepEqual(submits(), []);
+
+    // Another model that takes no registered code: the choice and its interpreter go with it.
+    await type("#plan-model", "plain");
+    await until("the panel to go", () => buttons("Bring your own model…").length === 0);
+    assert.equal(interpreter(), pythonSetting);
+    await click(button("Check plan"));
+    await until("the plain plan", () => request().model === "plain");
+    assert.equal(request().code, undefined);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a check that ends after other code was chosen does not bring its plan back", async () => {
+  const { type, request, unmount } = await panelForOwnCode();
+  try {
+    await type("#plan-split", "/data/scenes");
+    await click(button("Bring your own model…"));
+    await until("the registered code", () => buttons("Use this code").length === 1);
+    let release = () => {};
+    holdPlan = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await click(button("Check plan"));
+    await until("the check to be asked", () => calls.some((call) => call.command === "build_run_plan"));
+    assert.equal(request().code, undefined, "the check on its way is of a run without the code");
+    await click(button("Use this code"));
+    holdPlan = null;
+    release();
+    await until("Check plan to be free again", () => buttons("Check plan").some((item) => !item.disabled));
+    assert.equal(button("Save plan to cluster").disabled, true, "no plan of the earlier choice");
+    assert.doesNotMatch(document.body.textContent ?? "", /Plan checked\. Nothing was submitted\./);
+
+    // Checked again, the plan is the current choice's.
+    await click(button("Check plan"));
+    await until("the plan", () => !button("Save plan to cluster").disabled);
+    assert.equal(request().code?.commit, COMMIT);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a server default that arrives after the code was chosen does not take the recorded interpreter's place", async () => {
+  let release = () => {};
+  holdPython = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { type, interpreter, request, unmount } = await panelForOwnCode();
+  try {
+    await type("#plan-split", "/data/scenes");
+    await click(button("Bring your own model…"));
+    await until("the registered code", () => buttons("Use this code").length === 1);
+    await click(button("Use this code"));
+    await act(async () => {
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(interpreter(), "", "still the interpreter recorded with the clone");
+    await click(button("Check plan"));
+    await until("the plan", () => !button("Save plan to cluster").disabled);
+    assert.equal(request().plugin_python, "");
+    // The default was kept for a run without the code.
+    await click(button("Use this code"));
+    assert.equal(interpreter(), pythonSetting);
+  } finally {
+    await unmount();
+  }
+});
+
+test("the chosen code stays while the model's key is typed over", async () => {
+  const { type, interpreter, request, unmount } = await panelForOwnCode();
+  try {
+    await type("#plan-split", "/data/scenes");
+    await click(button("Bring your own model…"));
+    await until("the registered code", () => buttons("Use this code").length === 1);
+    await click(button("Use this code"));
+    const key = document.querySelector<HTMLInputElement>("#plan-model")?.value ?? "";
+    assert.equal(key, "vehicle-side");
+    await type("#plan-model", "vehicle-sid");
+    assert.equal(buttons("Use this code").length, 1, "the panel and its choice stay");
+    await type("#plan-model", key);
+    assert.equal(interpreter(), "");
+    await click(button("Check plan"));
+    await until("the plan", () => !button("Save plan to cluster").disabled);
+    assert.equal(request().code?.commit, COMMIT);
   } finally {
     await unmount();
   }

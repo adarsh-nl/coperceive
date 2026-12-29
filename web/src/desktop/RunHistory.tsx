@@ -22,6 +22,7 @@ import {
   type SubmissionPreview,
   type SubmitOptions,
 } from "./runPlan";
+import { runCodeFacts } from "./runCode";
 import { errorText } from "./errors";
 import BundlePanel from "./BundlePanel";
 import CapsulePanel from "./CapsulePanel";
@@ -400,6 +401,9 @@ export default function RunHistory() {
             <>
               <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
                 <li>{submissionSummary(rerun.preview)}</li>
+                {runCodeFacts(rerun.preview.code).map((fact) => (
+                  <li key={fact}>{fact}</li>
+                ))}
                 <li>
                   Same plan, same run folder: coperceive model run skips each scene that already has its boxes and runs the
                   missing ones, so a run that stopped part-way is completed (and scored, when the plan scores). If every

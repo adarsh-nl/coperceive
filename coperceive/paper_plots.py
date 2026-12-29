@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from coperceive.budget_figure import BudgetPlot, draw_budget
 from coperceive.comparison_figure import RunBars, draw_bars, plain, run_handles
 from coperceive.plot_style import paper_style, series_color
 
@@ -169,3 +170,15 @@ def write_degradation(
         axes.legend(frameon=False, fontsize=8)
     figure.tight_layout()
     return _save(figure, stem)
+
+
+@paper_style()
+def write_accuracy_bytes(plot: BudgetPlot, stem: Path) -> tuple[Path, Path, Path]:
+    """Accuracy against bytes per frame as ``stem.pdf``, ``stem.svg`` and ``stem.png``."""
+    figure = _figure()
+    draw_budget(figure, _axes(figure), plot)
+    pdf, svg = _save(figure, stem)
+    png = stem.with_suffix(".png")
+    # The version of matplotlib is left out of the file, as the date is out of the others.
+    figure.savefig(png, format="png", dpi=200, bbox_inches="tight", metadata={"Software": None})
+    return pdf, svg, png

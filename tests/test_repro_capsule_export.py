@@ -674,6 +674,43 @@ HOST = LEAKY_VALUES[1]
 NOT_WRITTEN = "The capsule was not written: "
 
 
+def test_a_run_of_registered_code_names_it_in_the_experiment_and_never_its_folder(
+    run_copy: Path,
+) -> None:
+    """``experiment.model.code`` is the clone folder's repository and commit when that is the
+    commit the worker says it imported; anything else is ``null`` and listed as unknown."""
+    commit = "0123456789" * 4
+    folder = f"/data/lab/runs/coperceive-models/github.com/example-lab/example-model/{commit}"
+    plain = _export(run_copy)
+    assert plain["experiment"]["model"]["code"] is None
+    assert "experiment.model.code" not in plain["unknown"]
+
+    options = {"code_dir": folder, "code_package": "example_pkg"}
+    _provenance_field("options", options)(run_copy)
+    _provenance_field("code_commit", commit)(run_copy)
+    capsule = _export(run_copy)
+    assert capsule["experiment"]["model"]["code"] == {
+        "forge": "github",
+        "owner": "example-lab",
+        "name": "example-model",
+        "commit": commit,
+        "package": "example_pkg",
+    }
+    assert "coperceive-models" not in json.dumps(capsule)
+    assert validate_card(capsule) == [] and check_card(capsule) == []
+    _provenance_field("options", {"code_dir": folder, "code_package": ""})(run_copy)
+    capsule = _export(run_copy)
+    assert "package" not in capsule["experiment"]["model"]["code"], "the plugin's default"
+    assert validate_card(capsule) == [] and check_card(capsule) == []
+
+    for code_commit, code_dir in ((None, folder), ("f" * 40, folder), (commit, "/data/other")):
+        _provenance_field("options", {**options, "code_dir": code_dir})(run_copy)
+        _provenance_field("code_commit", code_commit)(run_copy)
+        capsule = _export(run_copy)
+        assert capsule["experiment"]["model"]["code"] is None, (code_commit, code_dir)
+        assert "experiment.model.code" in capsule["unknown"], (code_commit, code_dir)
+
+
 def _provenance_field(key: str, value: object) -> Any:
     def change(root: Path) -> None:
         path = root / "predictions" / RUN / "run.json"

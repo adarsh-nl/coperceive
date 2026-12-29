@@ -175,6 +175,28 @@ test("a capsule of an app run without a job says it cannot run again and lists w
   ]);
 });
 
+test("a capsule of a task of a job array says which task it was and that a rerun is one job", () => {
+  const capsule = fullCapsule();
+  const job = capsule.job as Record<string, unknown>;
+  const run = capsule.run as Record<string, unknown>;
+  run.scheduler = { kind: "slurm", job_id: "4245", array_task_id: 3 };
+  job.script_sha256 = null;
+  job.array = { kind: "grid", run_id: "grid-1", task_index: 3, tasks: 4, job_id: "4242", script_sha256: HEX("9") };
+  let summary = capsuleSummary(capsule);
+  assert.ok(
+    lines(summary, "What ran").includes("It was task 3 of the 4 tasks, counted from 0, of the job array 4242 of the grid grid-1."),
+  );
+  assert.ok(lines(summary, "Fingerprints").includes("Job array script sha256 999999999999."));
+  assert.match(summary.rerun, /as a single job/);
+  assert.match(summary.rerun, /its other tasks are not run/);
+  // Exported without its job: the run still says that it was a task.
+  capsule.job = null;
+  summary = capsuleSummary(capsule);
+  assert.ok(lines(summary, "What ran").includes("It was task 3 of a job array, counted from 0."));
+  // A run with a job of its own says nothing about arrays.
+  assert.ok(!lines(capsuleSummary(fullCapsule()), "What ran").some((line) => line.includes("array")));
+});
+
 test("a capsule with missing blocks still gives a summary instead of failing", () => {
   const summary = capsuleSummary({ schema: "coperceive-repro-card", schema_version: 2 });
   assert.strictEqual(summary.version, 2);

@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::hpc::{EnvironmentKind, JobState, ServerProfile};
 use crate::job_spec;
+use crate::model_code_plan::{check_code_words, code_facts, still_registered, CodeFacts};
+use crate::model_code_run::SavedCode;
 use crate::run_plan::{
     environment_lines, model_run_output_checks, quoted_command_with, repair_words,
     requested_eval_preset, requested_perturb, requested_repair, requested_scene_ids,
@@ -105,6 +107,9 @@ pub struct SubmissionPreview {
     pub job_spec_note: String,
     /// Hash of `script` and `job_spec`; the confirm call must send it back unchanged.
     pub preview_hash: String,
+    /// The registered code the script runs, for the confirmation; None for the plugin's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<CodeFacts>,
 }
 
 /// What happened when the user confirmed a submission.
@@ -268,6 +273,7 @@ pub fn render_run_script(
         check_plugin_python_words(plan)?;
     }
     check_selection_words(plan)?;
+    check_code_words(plan)?;
     profile.validate()?;
     plan.environment.validate()?;
     validate_plan_destinations(profile)?;
@@ -564,6 +570,7 @@ pub fn render_run_script(
         job_spec: None,
         job_spec_path: None,
         job_spec_note: String::new(),
+        code: code_facts(plan),
     };
     if builtin {
         match job_spec::job_spec(profile, plan, options, &preview) {
@@ -1091,10 +1098,25 @@ pub(crate) fn parse_job_id(stdout: &str) -> Result<String, String> {
 /// Submits a saved plan after the user confirmed the previewed script.
 ///
 /// `confirmed` must be true and `preview_hash` must match the script rendered
-/// now; otherwise nothing is submitted.
+/// now; otherwise nothing is submitted. A plan of registered model code is refused here:
+/// it needs the server's list ([`submit_listed_plan`]).
 pub fn submit_saved_plan(
     runner: &dyn RemoteRunner,
     profile: &ServerProfile,
+    plan_id: &str,
+    options: &SubmitOptions,
+    preview_hash: &str,
+    confirmed: bool,
+) -> Result<JobSubmitOutcome, String> {
+    submit_listed_plan(runner, profile, &[], plan_id, options, preview_hash, confirmed)
+}
+
+/// [`submit_saved_plan`] for a server with `codes` in its "Bring your own model" list: a plan
+/// made from one of them is refused when it is gone or changed since.
+pub fn submit_listed_plan(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    codes: &[SavedCode],
     plan_id: &str,
     options: &SubmitOptions,
     preview_hash: &str,
@@ -1108,6 +1130,7 @@ pub fn submit_saved_plan(
         );
     }
     let plan = load_saved_plan(runner, profile, plan_id)?;
+    still_registered(codes, plan.code.as_ref())?;
     // The checkpoint and the test split must still be what the save recorded.
     verify_plan_inputs(runner, &plan)?;
     let preview = render_run_script(profile, &plan, options)?;
@@ -1364,6 +1387,7 @@ mod tests {
             repair: None,
             record_protocol: false,
             plugin_python: String::new(),
+            code: None,
             work_dir: String::new(),
             evaluate: false,
             staging_seconds: None,
@@ -2289,6 +2313,74 @@ mod tests {
             ),
         );
         runner
+    }
+
+    /// A plan made from the server's model code list is submitted only while that list still
+    /// says the same, and only with the run line it records.
+    #[test]
+    fn a_plan_of_registered_code_is_refused_when_its_registration_is_gone_or_changed() {
+        let profile = profile("ps");
+        let mut plan = builtin_plan(&profile);
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let folder =
+            format!("/data/runs/coperceive-models/github.com/example-lab/example-model/{commit}");
+        let url = "https://github.com/example-lab/example-model.git";
+        plan.code = serde_json::from_value(serde_json::json!({
+            "url": url, "commit": commit, "package": "example_pkg", "folder": folder,
+            "build": false, "interpreter": "manifest", "listed": true,
+        }))
+        .expect("the plan's code");
+        let options = [format!("code_dir={folder}"), "code_package=example_pkg".to_string()];
+        plan.argv.extend(options.into_iter().flat_map(|word| ["--option".to_string(), word]));
+        let refused = render_run_script(&profile, &plan, &SubmitOptions::default());
+        let error = refused.expect_err("a line that does not say what the plan records");
+        assert!(error.contains("do not agree. Rebuild this plan"), "{error}");
+        plan.argv.push("--no-recorded-python".to_string());
+        // The facts of the confirmation come with the script, from the plan as the server has
+        // it: one that was changed there after the page read it shows its own trust setting.
+        let read = |plan: &RunPlan| {
+            let runner = builtin_saved_runner(&profile, plan);
+            let loaded = load_saved_plan(&runner, &profile, &plan.id).expect("the saved plan");
+            let options = SubmitOptions::default();
+            let preview = render_run_script(&profile, &loaded, &options).expect("a script");
+            (preview.code.expect("the code's facts"), preview.script)
+        };
+        let (facts, script) = read(&plan);
+        assert_eq!((facts.code.commit.as_str(), facts.trust_checkpoint_pickle), (commit, false));
+        assert!(!script.contains("trust_checkpoint_pickle"));
+        let mut edited = plan.clone();
+        let end = edited.argv.pop().expect("the word for no recorded interpreter");
+        let trust = ["--option", "trust_checkpoint_pickle=true", end.as_str()].map(String::from);
+        edited.argv.extend(trust);
+        let (facts, script) = read(&edited);
+        assert!(facts.trust_checkpoint_pickle && script.contains("trust_checkpoint_pickle=true"));
+
+        let saved = |package: &str| SavedCode {
+            url: url.to_string(),
+            commit: commit.to_string(),
+            package: package.to_string(),
+            python: None,
+            setup: None,
+            report: None,
+        };
+        let hash = preview_for(&profile, &plan);
+        for (codes, why) in [
+            (vec![], "is no longer in this server's list"),
+            (vec![saved("other_pkg")], "has another package or interpreter"),
+            (vec![saved("example_pkg")], ""),
+        ] {
+            let runner = builtin_saved_runner(&profile, &plan);
+            let options = SubmitOptions::default();
+            let done =
+                submit_listed_plan(&runner, &profile, &codes, &plan.id, &options, &hash, true);
+            let calls = runner.calls();
+            let sent = calls.lock().unwrap().iter().any(|(cmd, _)| cmd.contains("sbatch"));
+            assert_eq!(sent, why.is_empty(), "{why}");
+            match done {
+                Ok(outcome) => assert_eq!(outcome.job_id, "424242"),
+                Err(error) => assert!(!why.is_empty() && error.contains(why), "{error}"),
+            }
+        }
     }
 
     fn preview_for(profile: &ServerProfile, plan: &RunPlan) -> String {
@@ -3331,6 +3423,63 @@ exit "${FAKE_EXIT:-0}"
         assert!(!text.contains("group-a") && !text.contains("wheels"), "{text}");
         let note = preview.job_spec_note;
         assert!(note.contains("leaves out --account and the wheelhouse"), "{note}");
+    }
+
+    /// A run of registered code: the clone folder is a binding, the package, the compiled
+    /// modules and the config overrides are texts, and only an interpreter that is passed is a
+    /// binding. Without one the run line ends with `--no-recorded-python`, which the spec says
+    /// by the clone folder alone, as the CLI's does.
+    #[test]
+    fn a_run_of_registered_code_has_a_spec_with_or_without_its_own_interpreter() {
+        let (profile, mut base) = plan_with_facts();
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let folder =
+            format!("/data/runs/coperceive-models/github.com/example-lab/example-model/{commit}");
+        base.code = serde_json::from_value(serde_json::json!({
+            "url": "https://github.com/example-lab/example-model.git", "commit": commit,
+            "package": "example_pkg", "folder": folder, "build": true,
+            "interpreter": "manifest", "listed": true,
+        }))
+        .expect("the plan's code");
+        let overrides = r#"config_overrides=[{"path":["name"],"value":"-x it's $HOME"}]"#;
+        let code_dir = format!("code_dir={folder}");
+        for option in [code_dir.as_str(), "code_package=example_pkg", "code_build=true", overrides] {
+            base.argv.extend(["--option".to_string(), option.to_string()]);
+        }
+        let facts = base.job_facts.as_mut().unwrap();
+        facts.option_paths.push((folder, "dir".to_string()));
+        for python in ["", "/opt/envs/own/bin/python3.9"] {
+            let mut plan = base.clone();
+            plan.plugin_python = python.to_string();
+            if python.is_empty() {
+                plan.argv.push("--no-recorded-python".to_string());
+            } else {
+                plan.argv.extend(["--plugin-python", python].map(String::from));
+            }
+            let preview =
+                render_run_script(&profile, &plan, &SubmitOptions::default()).expect("render");
+            assert_eq!(preview.job_spec_note, "", "{python}");
+            let text = preview.job_spec.expect("a spec");
+            assert!(!text.contains("/data") && !text.contains("/opt"), "{text}");
+            assert!(!text.contains("recorded-python") && !text.contains(commit), "{text}");
+            let job: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                job["options"].as_array().unwrap()[1..],
+                [
+                    serde_json::json!({"name": "code_dir", "value": {"binding": "option-code_dir"}}),
+                    serde_json::json!({"name": "code_package", "value": "example_pkg"}),
+                    serde_json::json!({"name": "code_build", "value": "true"}),
+                    serde_json::json!({
+                        "name": "config_overrides", "value": overrides.split_once('=').unwrap().1
+                    }),
+                ]
+            );
+            let rows = job["bindings"].as_array().unwrap();
+            let row = |name: &str| rows.iter().find(|row| row["name"] == name);
+            assert_eq!(row("option-code_dir").expect("the clone folder")["kind"], "dir");
+            let given = row("plugin_python").map(|row| row["file_name"].clone());
+            assert_eq!(given, (!python.is_empty()).then(|| "python3.9".into()), "{python}");
+        }
     }
 
     /// An option value that is spelled as a path is a binding of the kind the cluster reported

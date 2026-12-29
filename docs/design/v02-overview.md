@@ -56,7 +56,7 @@ is excluded from the MkDocs build, `mkdocs.yml:40`). Each item has its own desig
 | A7 | `--manifest`, `--plugin-python`, registered pipelines, strict weights | register URL and commit, safe clone, plugin package seam, dialog | 3 |
 | A8 | artefact list in the protocol, used by feature capture from A8a on | forward hooks in the plugin, capped format, run-linked storage, routes, overlay | 3 |
 | A9 | `--agents` can drop an agent, unrecorded | one run per dropped or perturbed agent, box deltas, per-agent metrics, information measure | 2 to 3 |
-| A10 | with part a10a, measured feature bytes per agent and frame and a bit width at the transmission point (`transmit_bits` of the OpenCOOD plugin) | accuracy against bytes per frame across runs, with existing checkpoint pairs labelled as different training runs (a10b) | 2 |
+| A10 | with part a10a, measured feature bytes per agent and frame and a bit width at the transmission point (`transmit_bits` of the OpenCOOD plugin); with part a10b, accuracy against bytes per frame across runs (`coperceive eval budget`), different training runs never joined | the app's screen (b7b) | 2 |
 | B1 | fault spec, CLI sweep, one text line in the viewer | studio panel, server-applied preview, cluster recompute, to-sweep, repair hook | 4 |
 | B2 | frame ranking with rule tags, CLI, schema | run-wide cause groups, two-run frame delta, routes, viewer lists, export | 2 |
 | B3 | same-time pairing, per-scene agreement distributions, "Seen by" mode | per-object records, timing mismatch, score, CLI, route, overlay | 2 |
@@ -94,7 +94,7 @@ checks the versions it knows strictly and treats a higher one as an envelope. Ad
 |---|---|---|---|
 | Experiment | block of the capsule schema (`schema_version` 2), one schema file with `$defs` (D-14) | planned: user's machine; beside the job spec | new, A1 |
 | Run | `run.json`: `coperceive-predictions`, `format_version` 1 (`coperceive/evaluation/predictions.py:29`) | cluster results area; predictions root | exists |
-| Job spec | JSON: resolved bindings, a pinned time limit (D-15) | CLI: beside the script in `<out>/.slurm/`; app: planned (stores no script today) | new, A1 |
+| Job spec | JSON: resolved bindings, a pinned time limit (D-15) | CLI: beside the script in `<out>/.slurm/`; app: in the run's output folder, `<results>/runs/<plan id>/.slurm/`, written as the job is submitted (B6) | new, A1 |
 | Capsule | `coperceive-repro-card`, `schema_version` 2; the v1 file stays frozen (D-14) | a user-kept file; a bundle; planned: the run folder | new, A1 |
 | Predictions | `boxes.parquet` (Arrow schema, no version field) inside a run | run folder under the predictions root | exists |
 | Metrics, scene | `metrics.json`: `coperceive-eval`, `format_version` 1 (`coperceive/evaluation/evaluate.py:78`) | run folder, per scene | exists |
