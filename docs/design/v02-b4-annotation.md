@@ -711,7 +711,7 @@ out of date. `review-basis` gives the basis as it is now without reading a table
 shown and when the window comes to the front, not on a timer. During a run, or while such a check is on, the question waits and is asked for every
 row afterwards, because a row that was already passed can have changed. A change made in the card marks its row at once; after one that was not
 confirmed, or refused because the patch had changed, the page asks for the rows again. An old row keeps its number
-and place with the words "out of date": removing it would lose the order a person is working through. `images.parquet` is left out,
+and place, with "Out of date" at the front of its line, because the narrow card cuts a long line off at its end: removing it would lose the order a person is working through. `images.parquet` is left out,
 because choosing other camera images rewrites it and moves no box.
 
 **What ends a run.** All scenes read; **Stop**; the server not reachable or refusing access; the card not offered any more (setting off, a live

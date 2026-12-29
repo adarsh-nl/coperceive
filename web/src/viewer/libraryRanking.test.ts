@@ -268,7 +268,7 @@ test("when the card goes away the run ends, its rows stay, and nothing more is a
 test("a line and its text say the patch, what is out of date, and when there is nothing to compare", () => {
   assert.equal(sceneLine(ranked(row("a", 2.5)), 0), "1. a · score 2.5 · 1 of 5 reviewed · patch review-1");
   const old = ranked(row("a", 2), { outOfDate: "scene" });
-  assert.match(sceneLine(old, 2), /^3\. a .* · out of date$/);
+  assert.equal(sceneLine(old, 2), "3. Out of date: a · score 2 · 1 of 5 reviewed · patch review-1");
   assert.match(sceneText(old), /out of date: the scene was prepared again.*Rank the scene again/);
   const stored = ranked(row("a", 2, { patch_id: null }));
   assert.match(sceneLine(stored, 0), /· as stored$/);
@@ -280,6 +280,7 @@ test("a line and its text say the patch, what is out of date, and when there is 
   assert.match(sceneText(alone), /^Nothing to compare: fewer than two agents have boxes/);
   const failed = ranked(row("a", 0, { error: "no poses", progress: null, score: null }));
   assert.equal(sceneLine(failed, 0), "a · could not be compared");
+  assert.equal(sceneLine({ ...failed, outOfDate: "scene" }, 0), "Out of date: a · could not be compared");
   assert.equal(sceneText(failed), "This scene could not be compared: no poses");
   assert.match(sceneText({ ...failed, outOfDate: "scene" }), /: no poses \(Out of date: it changed after that\. Rank the scene again\.\)$/);
   const without = { shown: true, typedId: null, patchId: "review-1", rows: new Map([["a", stored]]), running: null, ended: null };

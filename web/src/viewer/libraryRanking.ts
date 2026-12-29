@@ -81,14 +81,14 @@ export function startLabel(scenes: readonly string[], state: RankingState, patch
 /** Six digits, as the command prints a score. */
 const scoreText = (score: number) => String(Number(score.toPrecision(6)));
 
-/** One line of the list. */
+/** One line of the list. The card is narrow and cuts a long line off at its end, so what must be seen comes first. */
 export function sceneLine({ sceneId, row, problem, outOfDate }: RankedScene, at: number): string {
-  const old = outOfDate === null ? "" : " · out of date";
-  if (problem !== null || !row?.progress) return `${sceneId} · could not be compared${old}`;
+  const old = outOfDate === null ? "" : "Out of date: ";
+  if (problem !== null || !row?.progress) return `${old}${sceneId} · could not be compared`;
   const { reviewed, entries } = row.progress;
   const done = row.agents_with_boxes < 2 ? "nothing to compare" : `${reviewed} of ${entries} reviewed`;
   const counted = row.patch_id === null ? "as stored" : `patch ${row.patch_id}`;
-  return `${at + 1}. ${sceneId} · score ${scoreText(row.score ?? 0)} · ${done} · ${counted}${old}`;
+  return `${at + 1}. ${old}${sceneId} · score ${scoreText(row.score ?? 0)} · ${done} · ${counted}`;
 }
 
 /** What the chosen scene of the list says. */

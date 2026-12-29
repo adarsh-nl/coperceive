@@ -115,7 +115,7 @@ export default function AnnotationLibraryPanel({ ranking, sceneId, scenes, openI
                 onKeyDown={onKeyDown}
               >
                 {items.map((item, index) => (
-                  <option key={item.sceneId} value={item.sceneId}>
+                  <option key={item.sceneId} value={item.sceneId} title={sceneLine(item, index)}>
                     {sceneLine(item, index)}
                   </option>
                 ))}

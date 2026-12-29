@@ -7311,7 +7311,7 @@ def test_the_scenes_are_ranked_after_a_click_and_one_opens_with_its_patch_and_qu
 
         entries.select_option(index=0)
         _press(session, "Mark as reviewed")
-        session.wait_for(lambda: "out of date" in line_of(SCENE_NEAR), "the old numbers marked")
+        session.wait_for(lambda: "Out of date: " in line_of(SCENE_NEAR), "the old numbers marked")
         assert "0 of 5 reviewed" in line_of(SCENE_NEAR)
         assert "its patch changed after they were counted" in card.inner_text()
         _press(session, "Rank 2 of 4 scenes")
@@ -7325,9 +7325,10 @@ def test_the_scenes_are_ranked_after_a_click_and_one_opens_with_its_patch_and_qu
         delete: dict[str, object] = {"entry": "edit", "op": "delete", **gone}
         append_entry(viewer.scenes, scene, "review-1", delete, expected_entries=0)
         _come_to_the_front(page)
-        session.wait_for(lambda: "out of date" in line_of(SCENE_EDIT), "its numbers marked")
-        assert "out of date" not in line_of(SCENE_NEAR)
-        card.screenshot(path=str(shots / "scenes-to-review.png"))
+        session.wait_for(lambda: "Out of date: " in line_of(SCENE_EDIT), "its numbers marked")
+        assert "Out of date: " not in line_of(SCENE_NEAR)
+        ranked.evaluate("list => list.scrollIntoView({block: 'center'})")
+        page.screenshot(path=str(shots / "scenes-to-review.png"))
 
         ranked.select_option(value=SCENE_SMALL)
         _press(session, "Open scene")
@@ -7339,7 +7340,7 @@ def test_the_scenes_are_ranked_after_a_click_and_one_opens_with_its_patch_and_qu
 
         # Started now, the patch is opened from the same line, which still says "as stored".
         _press(session, "Start a patch")
-        session.wait_for(lambda: "out of date" in line_of(SCENE_SMALL), "the old line marked")
+        session.wait_for(lambda: "Out of date: " in line_of(SCENE_SMALL), "the old line marked")
         assert "as stored" in line_of(SCENE_SMALL)
         assert "it had no patch review-1 then" in card.inner_text()
         failed = json.dumps({"detail": "a failure made by the test"})
@@ -7368,7 +7369,7 @@ def test_the_scenes_are_ranked_after_a_click_and_one_opens_with_its_patch_and_qu
         session.wait_status(f"{SCENE_NEAR} at 0 µs")
         none = f"Opened scene {SCENE_NEAR}. It has no patch review-1, so none was opened"
         session.wait_for(lambda: none in card.inner_text(), "that the patch is gone")
-        session.wait_for(lambda: "out of date" in line_of(SCENE_NEAR), "its line marked")
+        session.wait_for(lambda: "Out of date: " in line_of(SCENE_NEAR), "its line marked")
         assert _scene_files(viewer) == scene_files
         assert session.errors == [], session.errors
     finally:
@@ -7462,7 +7463,7 @@ def test_what_was_typed_and_a_late_refusal_stay_with_the_scene_they_belong_to(
         _press(session, "Rank 4 scenes")
         session.wait_for(lambda: "Finished: 4 scenes read" in card.inner_text(), "the run over")
         listed = card.get_by_label("Scenes, highest score first").locator("option")
-        assert "out of date" not in "".join(listed.all_inner_texts())
+        assert "Out of date: " not in "".join(listed.all_inner_texts())
         holding = True
         cx.fill("34")
         _press(session, "Apply changes")
@@ -7476,7 +7477,7 @@ def test_what_was_typed_and_a_late_refusal_stay_with_the_scene_they_belong_to(
         session.wait_for(lambda: unsure in card.inner_text(), "that it is not confirmed")
 
         def old_lines() -> list[str]:
-            return [line for line in listed.all_inner_texts() if "out of date" in line]
+            return [line for line in listed.all_inner_texts() if "Out of date: " in line]
 
         session.wait_for(lambda: len(old_lines()) == 1, "its line checked")
         assert SCENE_EDIT in old_lines()[0] and len(viewer.log()) == 3
