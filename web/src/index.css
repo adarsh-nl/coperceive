@@ -3449,6 +3449,13 @@ main > .tab-panel:not([hidden]) {
 .viewer .marker.marker-gap { top: 2px; width: 2px; height: 10px; margin-left: -1px; transform: none; border-radius: 1px; background: var(--eval-fp); }
 /* Agent disagreement: a hollow notch taller than the other marks, in the text colour of either theme. */
 .viewer .marker.marker-disagree { top: -1px; width: 4px; height: 16px; margin-left: -2px; transform: none; border-radius: 1px; background: transparent; border: 1.5px solid var(--text); box-sizing: border-box; }
+/* Feature maps: a band along the bottom of the track where samples have a map, and an open diamond where
+   they stop (its title says why). Shape and place tell them apart from the other marks, not colour. */
+.viewer .marker.marker-feature { top: 11px; height: 3px; margin-left: 0; transform: none; border-radius: 1px; background: var(--text); opacity: 0.55; }
+.viewer .marker.marker-feature-stop { top: 2.5px; width: 9px; height: 9px; margin-left: -4.5px; transform: rotate(45deg); border-radius: 0; background: var(--bg, transparent); border: 1.5px solid var(--text); box-sizing: border-box; }
+.viewer .feature-ramp { display: flex; align-items: center; gap: 0.4rem; font-size: 0.75rem; color: var(--muted); }
+.viewer .feature-ramp-strip { flex: 1; height: 8px; border-radius: 2px; border: 1px solid var(--line-subtle); }
+.viewer .feature-choice { display: flex; align-items: center; gap: 0.5rem; font-size: 0.8rem; }
 .disagree .eval-legend li { align-items: flex-start; }
 .mark-sample, .mark-none { flex: none; display: inline-block; width: 28px; height: 12px; }
 .disagree-nav { display: flex; flex-wrap: wrap; gap: 6px; }

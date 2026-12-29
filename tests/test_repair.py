@@ -722,6 +722,48 @@ def test_the_slurm_script_passes_the_repair_through_as_given(
         assert done.returncode == 0, done.stderr
 
 
+def test_the_slurm_run_line_writes_the_repair_before_the_feature_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One fixed order of the job line's words: the fault, the repair, then the capture."""
+    _register(monkeypatch, echo_test=_Echo)
+    scene = replace(cooperative_scene(), scene_id="coop")
+    scenes, out = tmp_path / "scenes", tmp_path / "predictions"
+    write_scene(scene, scenes / "coop")
+    manifest = load_manifest(FAKE)
+    options = RunOptions(
+        perturbation=NOISE,
+        repair=RepairSelection("echo-test", (("window", "2"),)),
+        capture_features=True,
+        capture_max_bytes=500000,
+    )
+    plan = plan_sbatch(
+        manifest,
+        select_model(manifest, "default"),
+        scenes_root=scenes,
+        scenes={"coop": scene},
+        run_id="r1",
+        out_root=out,
+        options=options,
+        python=Path("/opt/venv/bin/python"),
+        logs_dir=tmp_path / "logs",
+        results_dir=tmp_path / "results",
+        partition="test-partition",
+        scratch_template="/scratch/$USER/$SLURM_JOB_ID",
+    )
+    (line,) = [text for text in plan.script.splitlines() if " -m coperceive model run " in text]
+    words = shlex.split(line)
+    assert words[words.index("--perturb") :] == [
+        "--perturb",
+        NOISE.canonical(),
+        "--repair=echo-test",
+        "--repair-option=window=2",
+        "--capture-features",
+        "--capture-max-bytes",
+        "500000",
+    ]
+
+
 def test_a_sweep_repairs_every_cell_and_records_the_method(tmp_path: Path) -> None:
     scenes = tmp_path / "scenes"
     write_scene(replace(cooperative_scene(), scene_id="coop"), scenes / "coop")

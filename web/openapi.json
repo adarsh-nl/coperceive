@@ -2352,6 +2352,109 @@
         }
       }
     },
+    "/api/scenes/{scene_id}/predictions/{run_id}/features": {
+      "get": {
+        "summary": "Scene Feature Index",
+        "description": "The run's feature maps for this scene (``model run --capture-features``): which\nsamples have one, why they stop, and where each frame's planes lie in the world.",
+        "operationId": "scene_feature_index_api_scenes__scene_id__predictions__run_id__features_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureIndexView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/{scene_id}/predictions/{run_id}/features/{time_us}": {
+      "get": {
+        "summary": "Scene Feature Planes",
+        "description": "One frame's planes as bytes, in the order the index lists them, one byte per cell\nrow by row; checked against the frame's own index before it is sent.",
+        "operationId": "scene_feature_planes_api_scenes__scene_id__predictions__run_id__features__time_us__get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "time_us",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Time Us"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/predictions/{run_id}/failures": {
       "get": {
         "summary": "Run Failures View",
@@ -6670,6 +6773,230 @@
         ],
         "title": "FaultRepair",
         "description": "A method ``--repair`` accepts. A package's method has no version or modalities here:\nlisting never imports it."
+      },
+      "FeatureFrameView": {
+        "properties": {
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "corners": {
+            "items": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Corners"
+          },
+          "planes": {
+            "items": {
+              "$ref": "#/components/schemas/FeaturePlaneView"
+            },
+            "type": "array",
+            "title": "Planes"
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "time_us",
+          "agent_id",
+          "corners",
+          "planes",
+          "bytes"
+        ],
+        "title": "FeatureFrameView"
+      },
+      "FeatureIndexView": {
+        "properties": {
+          "format": {
+            "type": "string",
+            "const": "coperceive-feature-view",
+            "title": "Format"
+          },
+          "format_version": {
+            "type": "integer",
+            "const": 1,
+            "title": "Format Version"
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "unavailable",
+              "not_captured"
+            ],
+            "title": "Status"
+          },
+          "stop": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "budget",
+                  "stopped",
+                  "unavailable",
+                  "not_captured",
+                  "not_in_capture"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "max_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Bytes"
+          },
+          "model_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Class"
+          },
+          "agent_layer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Layer"
+          },
+          "fused_layer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fused Layer"
+          },
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/FeatureFrameView"
+            },
+            "type": "array",
+            "title": "Frames"
+          }
+        },
+        "type": "object",
+        "required": [
+          "format",
+          "format_version",
+          "run_id",
+          "scene_id",
+          "status",
+          "stop",
+          "reason",
+          "max_bytes",
+          "model_class",
+          "agent_layer",
+          "fused_layer",
+          "frames"
+        ],
+        "title": "FeatureIndexView"
+      },
+      "FeaturePlaneView": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "fused"
+            ],
+            "title": "Kind"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "rows": {
+            "type": "integer",
+            "title": "Rows"
+          },
+          "cols": {
+            "type": "integer",
+            "title": "Cols"
+          },
+          "scale": {
+            "type": "number",
+            "title": "Scale"
+          },
+          "non_finite": {
+            "type": "integer",
+            "title": "Non Finite"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "agent_id",
+          "rows",
+          "cols",
+          "scale",
+          "non_finite",
+          "offset"
+        ],
+        "title": "FeaturePlaneView"
       },
       "GeometryRecord": {
         "properties": {
