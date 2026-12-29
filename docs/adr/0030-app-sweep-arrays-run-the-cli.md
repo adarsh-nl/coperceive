@@ -20,6 +20,8 @@ A second renderer in the app would have to copy each of these, and every copy is
 - **Two steps, each confirmed.** The command without `--submit` writes the files and submits nothing; the same command with `--submit` submits the array once and records its job id. Each runs only after the shared confirmation dialog showed that exact command, and only if the command built again from the request is the confirmed text.
 - **No listed differences.** The app's job array is the command line's job array byte for byte. `tests/fixtures/plan_parity/sweep_array_cases.json` holds the app's command for each case; the Rust test holds the renderer to it word for word, and `tests/test_sweep_array_app_parity.py` runs it and the same sweep as a user types it, and requires the same files and the same printed lines.
 
+- **Scoring is the same kind of step.** The app renders `coperceive robustness sweep ... --slurm --score-only --submit` from the same request, and the cluster's coperceive writes that job too. The app reads the scores back from `sweep.json` and trusts nothing in it: scores of other cells than the array's are refused as a whole.
+
 ## Consequences
 
 - The app needs coperceive 0.2.0 or later on the cluster to write a sweep's array; with an older one it says so and runs nothing more.

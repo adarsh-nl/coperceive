@@ -4,10 +4,11 @@
  * cluster's own coperceive after the user confirmed each exact command, then the state of
  * every task, read only, laid out by the sweep's fault values (the results matrix). A
  * completed cell opens its run in the viewer, whose Failures section lists that run's
- * failure groups once the run is scored (the page says when it is not yet). Submitted
- * sweeps are kept on this computer to be followed again.
+ * failure groups once the run is scored (the page says when it is not yet). Each cell shows
+ * its score once the sweep is scored, and a finished sweep is scored from here
+ * (`SweepScoresView.tsx`). Submitted sweeps are kept on this computer to be followed again.
  */
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { PageLayout, usePageHeader } from "./components/Page";
@@ -47,7 +48,9 @@ import {
   type ArrayTasksWatch,
   type SavedSweep,
 } from "./sweepResults";
-import { OpenRunButton, SavedSweepList, SweepMatrixTable } from "./SweepResultsView";
+import { CellScore, OpenRunButton, SavedSweepList, SweepMatrixTable } from "./SweepResultsView";
+import { SweepScoresPanel } from "./SweepScoresView";
+import { useSweepScores } from "./useSweepScores";
 
 const EMPTY_FORM: SweepForm = {
   manifest: "",
@@ -170,18 +173,19 @@ function FollowedArray({ entry }: { entry: Followed }) {
   const { plan } = entry;
   const states = useMemo(() => new Map((watch?.tasks ?? []).map((task) => [task.index, task])), [watch]);
   const laidOut = useMemo(() => sweepMatrix(plan.cells) !== null, [plan.cells]);
+  const scores = useSweepScores(entry.profileId, entry.request.run_id, plan.cells, states);
+  const refreshButton = useRef<HTMLButtonElement>(null);
 
   const refresh = async () => {
     if (!plan.job_id) return;
     setBusy("status");
     setError("");
-    try {
-      setWatch(await sweepArrayStatus(entry.profileId, plan.job_id, plan.limits.job_name, plan.limits.tasks));
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy("");
-    }
+    const asked = sweepArrayStatus(entry.profileId, plan.job_id, plan.limits.job_name, plan.limits.tasks);
+    // Both have ended before the buttons work again, also when one of them failed.
+    const [answer] = await Promise.allSettled([asked, scores.read()]);
+    if (answer.status === "fulfilled") setWatch(answer.value);
+    else setError(errorText(answer.reason));
+    setBusy("");
   };
 
   const open = async (cellRunId: string) => {
@@ -228,18 +232,41 @@ function FollowedArray({ entry }: { entry: Followed }) {
           <div role="status" aria-label="Opened run">
             {note ? <p className="c-page-note">{note}</p> : null}
           </div>
-          <SweepMatrixTable cells={plan.cells} states={states} submitted busy={busy} onOpen={(id) => void open(id)} />
+          <SweepScoresPanel
+            scores={scores}
+            entry={entry}
+            states={states}
+            busy={busy !== ""}
+            focusAfter={refreshButton}
+          />
+          <SweepMatrixTable
+            cells={plan.cells}
+            states={states}
+            submitted
+            busy={busy}
+            onOpen={(id) => void open(id)}
+            score={scores.text}
+          />
         </>
       }
       openButton={
         laidOut
           ? undefined
           : (cell) => (
-              <OpenRunButton cell={cell} task={states.get(cell.index)} busy={busy} onOpen={(id) => void open(id)} />
+              <div className="c-sweep-cell">
+                <CellScore text={scores.text(cell)} />
+                <OpenRunButton cell={cell} task={states.get(cell.index)} busy={busy} onOpen={(id) => void open(id)} />
+              </div>
             )
       }
     >
-      <button type="button" className="c-secondary" disabled={busy !== ""} onClick={() => void refresh()}>
+      <button
+        ref={refreshButton}
+        type="button"
+        className="c-secondary"
+        disabled={busy !== ""}
+        onClick={() => void refresh()}
+      >
         {busy === "status" ? "Asking the scheduler…" : "Refresh task states"}
       </button>
       <p className="c-step-note" style={{ margin: 0 }}>
