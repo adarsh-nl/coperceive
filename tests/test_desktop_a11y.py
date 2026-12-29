@@ -1473,7 +1473,9 @@ def test_training_starts_by_keyboard_after_two_confirmed_commands(desktop_server
             page.keyboard.press("Tab")
             page.keyboard.press("Enter")
             run_id = written["args"]["request"]["run_id"]
-            page.get_by_role("heading", name=f"Training {run_id}").wait_for(timeout=5000)
+            # Exact: the written script's heading starts with the same words.
+            submitted = page.get_by_role("heading", name=f"Training {run_id}", exact=True)
+            submitted.wait_for(timeout=5000)
             assert f"Training {run_id} was submitted as job 4242." in state.inner_text()
             (sent,) = _calls(page, "training_submit")
             assert sent["args"]["scriptSha256"] == "a" * 64
