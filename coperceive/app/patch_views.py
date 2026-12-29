@@ -238,6 +238,35 @@ class PatchQueueProgress(BaseModel):
     unused_marks: int
 
 
+class LibraryBasis(BaseModel):
+    """What the numbers of one scene of the list were made from, as digests: the scene's
+    files, the file of the patch asked for (null when none was) and the thresholds. A part
+    that differs now says that the numbers are out of date, and why."""
+
+    scene: str
+    patch: str | None
+    thresholds: str
+
+
+class LibraryScene(BaseModel):
+    """One scene of the list of scenes to review, with the numbers of ``coperceive patches
+    queue``. ``patch_id`` is the patch they are for: ``asked_patch_id`` where the scene has a
+    patch of that id, else null (the boxes as stored). ``error`` says why a scene has no
+    numbers. With ``agents_with_boxes`` below 2 there was nothing to compare."""
+
+    directory: str
+    asked_patch_id: str | None
+    error: str | None
+    patch_id: str | None
+    log_entries: int
+    agents_with_boxes: int
+    score: float | None
+    stored_score: float | None
+    progress: PatchQueueProgress | None
+    thresholds: dict[str, float]
+    basis: LibraryBasis
+
+
 class PatchQueueKey(BaseModel):
     """What names an entry of the review queue. A box is ``{"row": ...}`` or
     ``{"added_by": ...}``, agent A's first."""

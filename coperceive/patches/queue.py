@@ -400,6 +400,51 @@ def review_entry(
     }
 
 
+@dataclass(frozen=True)
+class FolderQueue:
+    """The queue of one scene folder, or ``error``: why there is none, without a path.
+    ``has_patch``: the scene has a patch of the id asked for, usable or not."""
+
+    queue: ReviewQueue | None
+    error: str | None
+    has_patch: bool
+
+
+def folder_queue(
+    scenes: Path,
+    folder: Path,
+    limits: DisagreementThresholds,
+    *,
+    patch_id: str | None = None,
+    patches: Path | None = None,
+) -> FolderQueue:
+    """The queue of the scene ``folder`` of ``scenes``, read from disk: with the patch
+    ``patch_id`` applied and with its marks where the scene has one, else as it is stored.
+    Both :func:`library_queue` and the app's list of scenes are made of this."""
+    kept_in = scenes / PATCHES_DIR if patches is None else patches
+    has_patch = False
+    try:
+        scene = read_scene(folder, points=False)
+        patch = None
+        # Finding a patch's place looks at every scene of the folder: only where one can be.
+        if patch_id is not None and os.path.lexists(kept_in / scene.scene_id):
+            try:
+                patch = read_patch_file(scenes, scene.scene_id, patch_id, patches=patches)[2]
+            except PatchMissing:
+                pass
+            except PatchError:
+                has_patch = True  # a patch of that id is there, but cannot be used
+                raise
+            else:
+                has_patch = True
+        queue = review_queue(analyse(scene, patch, limits, adapter_name(folder)), patch)
+    except (OSError, ValueError, KeyError, CoperceiveError) as error:
+        kind_of = "" if isinstance(error, PatchError) else f"{type(error).__name__}: "
+        roots = (folder, scenes) if patches is None else (folder, scenes, patches)
+        return FolderQueue(None, without_paths(f"{kind_of}{error}", *roots), has_patch)
+    return FolderQueue(queue, None, has_patch)
+
+
 def library_queue(
     scenes: Path,
     folders: Sequence[Path],
@@ -416,34 +461,19 @@ def library_queue(
     marks; the others are as they are stored, and ``scenes_with_patch`` counts the former. A
     scene that cannot be read, or whose patch cannot be used, is a row of ``unreadable`` and
     does not stop the run."""
-    kept_in = scenes / PATCHES_DIR if patches is None else patches
     found: list[tuple[float, str, dict[str, object]]] = []
     having = 0
     unreadable: list[dict[str, str]] = []
     for folder in folders:
-        try:
-            scene = read_scene(folder, points=False)
-            patch = None
-            # Finding a patch's place looks at every scene of the folder: only where one can be.
-            if patch_id is not None and os.path.lexists(kept_in / scene.scene_id):
-                try:
-                    patch = read_patch_file(scenes, scene.scene_id, patch_id, patches=patches)[2]
-                except PatchMissing:
-                    pass
-                except PatchError:
-                    having += 1  # a patch of that id is there, but cannot be used
-                    raise
-                else:
-                    having += 1
-            queue = review_queue(analyse(scene, patch, limits, adapter_name(folder)), patch)
-        except (OSError, ValueError, KeyError, CoperceiveError) as error:
-            kind_of = "" if isinstance(error, PatchError) else f"{type(error).__name__}: "
-            shown = f"{kind_of}{error}"
-            roots = (folder, scenes) if patches is None else (folder, scenes, patches)
-            unreadable.append({"directory": folder.name, "error": without_paths(shown, *roots)})
+        made = folder_queue(scenes, folder, limits, patch_id=patch_id, patches=patches)
+        having += made.has_patch
+        if made.queue is None:
+            unreadable.append({"directory": folder.name, "error": made.error or ""})
             continue
-        document = queue_document(queue, kind=kind, unreviewed=unreviewed, max_entries=max_entries)
-        found.append((queue.score, folder.name, document))
+        document = queue_document(
+            made.queue, kind=kind, unreviewed=unreviewed, max_entries=max_entries
+        )
+        found.append((made.queue.score, folder.name, document))
     found.sort(key=lambda item: (-item[0], item[1]))
     return {
         "format": FORMAT,
