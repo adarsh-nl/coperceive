@@ -20,6 +20,9 @@ use crate::hpc::{
     ArgumentKind, ArgumentRole, EnvironmentKind, EnvironmentSetup, PipelineSpec, ServerProfile,
     coperceive_argv, is_under, normalise_path, validate_scratch_template,
 };
+use crate::model_code_plan::{
+    code_run, push_interpreter, with_code, CheckedCode, CodeChoice, CodeRun, PlanCode,
+};
 use crate::server_profiles::ServerEntry;
 use crate::slurm_adapter::RemoteRunner;
 use crate::ssh::shell_quote;
@@ -289,6 +292,17 @@ pub struct RunPlanRequest {
     /// them (`model run` keeps its options in the order given). Empty: the app's own order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub option_order: Vec<String>,
+    /// The registered model codebase the run imports ("Bring your own model").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<CodeChoice>,
+    /// Never take the interpreter recorded beside the clone (`--no-recorded-python`): a
+    /// capsule's job names its interpreter or had none.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_recorded_python: bool,
+    /// What an experiment's config overrides were checked with, for a run of registered code:
+    /// the plan is refused when its own folder or interpreter differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_code: Option<CheckedCode>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -436,6 +450,10 @@ pub struct RunPlan {
     pub capture_features: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_max_bytes: Option<u64>,
+    /// The clone folder the model's code is imported from, and what was found beside it when
+    /// the plan was made. None (and not written) for a run of the plugin's own code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<PlanCode>,
     /// Work directory (inside the run output) and the staging seconds the job
     /// measured. Empty/None on plans saved before these fields existed.
     #[serde(default)]
@@ -913,7 +931,7 @@ pub fn requested_capture(
 
 /// Appends `--capture-features` and, with a budget, `--capture-max-bytes <bytes>`, as the
 /// CLI's job line writes them; nothing without capture, so the line is unchanged. Called
-/// before [`push_plugin_python`], whose flag stays last.
+/// before [`push_interpreter`], whose words stay last.
 pub fn push_capture(argv: &mut Vec<String>, capture: bool, max_bytes: Option<u64>) {
     if capture {
         argv.push(CAPTURE_FLAG.to_string());
@@ -922,6 +940,24 @@ pub fn push_capture(argv: &mut Vec<String>, capture: bool, max_bytes: Option<u64
             argv.push(bytes.to_string());
         }
     }
+}
+
+/// [`code_run`] of a built-in model, with its row in the plan's checks.
+fn own_code(
+    runner: &dyn RemoteRunner,
+    request: &RunPlanRequest,
+    choice: Option<&BuiltinChoice>,
+    given: &str,
+    checks: &mut Vec<PlanCheck>,
+) -> Result<Option<CodeRun>, String> {
+    let Some(choice) = choice else {
+        return Ok(None);
+    };
+    let own = code_run(runner, request, &choice.model.options, given)?;
+    if let Some(own) = &own {
+        checks.push(check("model-code", "Model code", true, own.summary()));
+    }
+    Ok(own)
 }
 
 /// Appends `--plugin-python <path>` last, as the CLI's job line ends with it
@@ -1098,7 +1134,7 @@ fn builtin_selection(request: &RunPlanRequest, builtin: bool) -> Result<Selectio
 
 /// The words a request's scene selection, fault spec, repair and recorded protocol add to
 /// the run line, as `plan_sbatch` writes them for `--scene-ids`, `--perturb`, `--repair` and
-/// `--protocol` (coperceive/models/slurm.py). Called before [`push_plugin_python`], which stays last.
+/// `--protocol` (coperceive/models/slurm.py). Called before [`push_interpreter`], which stays last.
 /// `build_builtin_argv` already writes `--protocol legacy`; `default_protocol` adds
 /// `--protocol default`.
 fn push_selection(
@@ -2763,6 +2799,7 @@ pub fn build_run_plan(
 ) -> Result<RunPlan, String> {
     let profile = &entry.profile;
     profile.validate()?;
+    let request = &with_code(request, &profile.results_root)?;
     let mut pipeline = request.pipeline.clone();
     if !pipeline.script.starts_with('/') && !pipeline.script.starts_with('~') {
         let root = profile
@@ -2872,6 +2909,8 @@ pub fn build_run_plan(
     environment.validate()?;
 
     let mut checks: Vec<PlanCheck> = Vec::new();
+    let own = own_code(runner, request, builtin_choice.as_ref(), &plugin_python, &mut checks)?;
+    let plugin_python = own.as_ref().map_or(plugin_python, |own| own.plugin_python.clone());
 
     // 1. Checkpoint and split: existence, readability, sha256 and symlink escape.
     let checkpoint_values = if needs_checkpoint {
@@ -3371,7 +3410,7 @@ pub fn build_run_plan(
                     default_protocol,
                 );
                 push_capture(&mut argv, capture_features, capture_max_bytes);
-                push_plugin_python(&mut argv, &plugin_python).map(|()| argv)
+                push_interpreter(&mut argv, &plugin_python, own.is_some()).map(|()| argv)
             })?
         }
         _ => build_pipeline_argv(&pipeline, &request.values, &output_dir)?,
@@ -3443,6 +3482,7 @@ pub fn build_run_plan(
         plugin_python,
         capture_features,
         capture_max_bytes,
+        code: own.map(|own| own.code),
         work_dir: if builtin { WORK_IN_SCRATCH.to_string() } else { String::new() },
         evaluate: builtin && request.evaluate,
         staging_seconds: None,
@@ -4484,6 +4524,7 @@ pub fn save_run_plan(
     validate_plan_id(&plan.id)?;
     let profile = &entry.profile;
     profile.validate()?;
+    let request = &with_code(request, &profile.results_root)?;
     let remote_home = remote_home(runner);
     let save_pipeline = resolve_pipeline_for_save(runner, profile, request)?;
     let plans_dir = format!("{}/plans", profile.results_root.trim_end_matches('/'));
@@ -4554,13 +4595,20 @@ pub fn save_run_plan(
     } else {
         request.eval_protocol.trim()
     };
-    // The form's value; a request without one (an older client) keeps the plan's.
-    let plugin_python = if save_pipeline.builtin.is_none() {
+    // The form's value; a request without one (an older client) keeps the plan's. A run from
+    // a clone folder never does: the interpreter recorded there is read again.
+    let given = if save_pipeline.builtin.is_none() {
         String::new()
-    } else if request.plugin_python.trim().is_empty() {
-        requested_plugin_python(&plan.plugin_python)?
     } else {
         requested_plugin_python(&request.plugin_python)?
+    };
+    let own = own_code(runner, request, save_pipeline.builtin.as_ref(), &given, &mut checks)?;
+    let plugin_python = match &own {
+        Some(own) => own.plugin_python.clone(),
+        None if given.is_empty() && save_pipeline.builtin.is_some() => {
+            requested_plugin_python(&plan.plugin_python)?
+        }
+        None => given,
     };
     if save_pipeline.builtin.is_some() && !EVAL_PROTOCOLS.contains(&eval_protocol) {
         return Err(format!(
@@ -4634,7 +4682,7 @@ pub fn save_run_plan(
                 default_protocol,
             );
             push_capture(&mut argv, capture_features, capture_max_bytes);
-            push_plugin_python(&mut argv, &plugin_python).map(|()| argv)
+            push_interpreter(&mut argv, &plugin_python, own.is_some()).map(|()| argv)
         })?
     } else {
         // A custom pipeline follows the output contract: force the output directory
@@ -4751,6 +4799,7 @@ pub fn save_run_plan(
     validated.plugin_python = plugin_python;
     validated.capture_features = capture_features;
     validated.capture_max_bytes = capture_max_bytes;
+    validated.code = own.map(|own| own.code);
     validated.work_dir = if save_pipeline.source == "builtin" {
         WORK_IN_SCRATCH.to_string()
     } else {
@@ -5073,6 +5122,9 @@ mod tests {
             capture_features: false,
             capture_max_bytes: None,
             option_order: Vec::new(),
+            code: None,
+            no_recorded_python: false,
+            checked_code: None,
         }
     }
 
@@ -5175,6 +5227,8 @@ mod tests {
         interpreters: Vec<(String, String)>,
         /// The run's python's answer to `coperceive-check:plan-python`.
         python_facts: String,
+        /// The answer to `coperceive-check:model-code`: the clone folder and its record.
+        model_code: Mutex<String>,
         /// The timeout the `plan-python` check ran under.
         facts_timeout: Mutex<Option<Duration>>,
         calls: Mutex<Vec<String>>,
@@ -5188,6 +5242,7 @@ mod tests {
                 directories: vec!["/data/scenes/val".to_string()],
                 interpreters: Vec::new(),
                 python_facts: "ROOT=/data/code/coperceive\nSAMPLES=1490\n".to_string(),
+                model_code: Mutex::default(),
                 facts_timeout: Mutex::new(None),
                 calls: Mutex::new(Vec::new()),
                 written: Mutex::new(None),
@@ -5263,6 +5318,9 @@ mod tests {
                 } else {
                     format!("PYTHON={program}\nPYVENV_CFG=\n")
                 });
+            }
+            if remote_cmd.contains("coperceive-check:model-code") {
+                return ok(self.model_code.lock().unwrap().clone());
             }
             if remote_cmd.contains("coperceive-check:plan-python") {
                 *self.facts_timeout.lock().unwrap() = Some(timeout);
@@ -5361,6 +5419,125 @@ mod tests {
         req.plugin_python = "   ".to_string();
         let blank = build_run_plan(&cluster, &entry(), &req).expect("blank");
         assert!(blank.plugin_python.is_empty() && !blank.argv.contains(&"--plugin-python".to_string()));
+    }
+
+    /// Model code is planned from the registration and what the server says of the clone; a
+    /// save asks again, and never keeps the interpreter the earlier plan found.
+    #[test]
+    fn a_run_of_registered_code_takes_the_recorded_interpreter_when_planned_and_when_saved() {
+        let mut cluster = GriffinCluster::new();
+        let options = "\"options\": [\"code_dir\", \"code_package\", \"code_build\", ";
+        cluster.model_list = Ok(MODEL_LIST_JSON.replace("\"options\": [", options));
+        let says = |record: &str| {
+            *cluster.model_code.lock().unwrap() = format!(
+                "\ncoperceive-model-code\nCLONE=1\nBUILT=1\n{record}\ncoperceive-model-code-end\n"
+            );
+        };
+        let mut req = griffin_request();
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        req.code = Some(CodeChoice {
+            url: "https://github.com/example-lab/example-model".to_string(),
+            commit: commit.to_string(),
+            package: "example_pkg".to_string(),
+            python: None,
+            build: true,
+        });
+        says("RECORD=1\n/opt/envs/a/bin/python\n");
+        let built = build_run_plan(&cluster, &entry(), &req).expect("build");
+        let words = |plan: &RunPlan| plan.argv.join(" ");
+        assert!(words(&built).ends_with(" --plugin-python /opt/envs/a/bin/python"));
+        let folder = format!(
+            "{}/coperceive-models/github.com/example-lab/example-model/{commit}",
+            entry().profile.results_root.trim_end_matches('/')
+        );
+        let passed = format!(
+            " --option code_dir={folder} --option code_package=example_pkg --option code_build=true "
+        );
+        assert!(words(&built).contains(&passed), "{}", words(&built));
+        let code = built.code.clone().expect("recorded in the plan");
+        assert_eq!((code.commit.as_str(), code.build, code.listed), (commit, true, true));
+        assert!(built.checks.iter().any(|row| row.name == "model-code" && row.ok));
+
+        says("RECORD=0");
+        let saved = save_run_plan(&cluster, &entry(), &built, &req).expect("save");
+        assert!(words(&saved).ends_with(" --no-recorded-python"), "{}", words(&saved));
+        assert!(saved.plugin_python.is_empty() && !words(&saved).contains("--plugin-python"));
+
+        says("WHY=mode /data/x");
+        let error = save_run_plan(&cluster, &entry(), &built, &req).expect_err("a bad record");
+        assert!(error.contains("/data/x is writable by the group or by others"), "{error}");
+        *cluster.model_code.lock().unwrap() = String::new();
+        let error = build_run_plan(&cluster, &entry(), &req).expect_err("no answer");
+        assert!(error.contains("so the plan stops"), "{error}");
+
+        // The interpreter field wins, and a plan without model code asks nothing of all this.
+        says("RECORD=1\n/opt/envs/a/bin/python\n");
+        req.plugin_python = "/opt/envs/b/bin/python".to_string();
+        let given = build_run_plan(&cluster, &entry(), &req).expect("given");
+        assert!(words(&given).ends_with(" --plugin-python /opt/envs/b/bin/python"));
+        cluster.calls.lock().unwrap().clear();
+        let plain = build_run_plan(&cluster, &entry(), &griffin_request()).expect("plain");
+        assert!(plain.code.is_none() && !words(&plain).contains("recorded-python"));
+        let calls = cluster.calls.lock().unwrap();
+        assert!(!calls.iter().any(|call| call.contains("model-code")), "{calls:?}");
+    }
+
+    /// Registered code, config overrides and a feature capture on one run line, in the order
+    /// `tests/test_plan_parity.py` holds the CLI's job line to: the options, the capture, then
+    /// the word that says where the interpreter comes from. A capsule's job names the clone
+    /// folder itself and takes no record; its line keeps the same order.
+    #[test]
+    fn registered_code_overrides_and_a_feature_capture_share_the_run_line_in_the_clis_order() {
+        let mut cluster = GriffinCluster::new();
+        let options = "\"options\": [\"code_dir\", \"code_package\", \"code_build\", \
+                       \"config_overrides\", ";
+        cluster.model_list = Ok(MODEL_LIST_JSON.replace("\"options\": [", options));
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let folder = format!(
+            "{}/coperceive-models/github.com/example-lab/example-model/{commit}",
+            entry().profile.results_root.trim_end_matches('/')
+        );
+        let overrides = r#"config_overrides=[{"path":["a"],"value":2}]"#;
+        let mut chosen = griffin_request();
+        chosen.capture_features = true;
+        chosen.capture_max_bytes = Some(1024);
+        let mut again = chosen.clone();
+        chosen.values.insert("extras".to_string(), serde_json::json!([overrides]));
+        chosen.code = Some(CodeChoice {
+            url: "https://github.com/example-lab/example-model".to_string(),
+            commit: commit.to_string(),
+            package: "example_pkg".to_string(),
+            python: None,
+            build: false,
+        });
+        let code_dir = format!("code_dir={folder}");
+        let recorded = serde_json::json!([code_dir, "code_package=example_pkg", overrides]);
+        again.values.insert("extras".to_string(), recorded);
+        again.no_recorded_python = true;
+        let record = "RECORD=1\n/opt/envs/a/bin/python\n";
+        for (req, record, end) in [
+            (&chosen, record, "--plugin-python /opt/envs/a/bin/python"),
+            (&chosen, "RECORD=0", "--no-recorded-python"),
+            (&again, record, "--no-recorded-python"),
+        ] {
+            *cluster.model_code.lock().unwrap() = format!(
+                "\ncoperceive-model-code\nCLONE=1\nBUILT=0\n{record}\ncoperceive-model-code-end\n"
+            );
+            let built = build_run_plan(&cluster, &entry(), req).expect("build");
+            let saved = save_run_plan(&cluster, &entry(), &built, req).expect("save");
+            for plan in [&built, &saved] {
+                assert_eq!(plan.code.as_ref().map(|code| code.commit.as_str()), Some(commit));
+                assert_eq!((plan.capture_features, plan.capture_max_bytes), (true, Some(1024)));
+                let at = plan.argv.iter().position(|word| *word == code_dir).expect("code_dir");
+                assert_eq!(
+                    plan.argv[at..].join(" "),
+                    format!(
+                        "{code_dir} --option code_package=example_pkg --option {overrides} \
+                         --capture-features --capture-max-bytes 1024 {end}"
+                    )
+                );
+            }
+        }
     }
 
     #[test]

@@ -699,7 +699,9 @@ coperceive model run opencood \
 
     Any other model class is reported as not available, by name: the plugin does not guess
     from attribute names. So is a checkpoint whose config sets `fusion.args.proj_first` to
-    false.
+    false. [Config overrides](../guides/experiments.md#config-overrides) count: that setting
+    and the grid are read from the config with the overrides set. The same class names are
+    looked for in [registered code](../guides/own-model.md#save-feature-maps).
 - **Agents and frame.** A frame's planes are in the order the agents were sent (the ego, then
   the others by distance) and carry the scene's agent ids. The grid is the checkpoint
   config's `preprocess.cav_lidar_range` in the ego's body frame, already converted from

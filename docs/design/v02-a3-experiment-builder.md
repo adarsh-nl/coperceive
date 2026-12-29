@@ -46,7 +46,8 @@ that is off until the last part turns it on.
 | a3e | The app's side of an experiment, without a screen: an experiment (or a capsule) and its bindings mapped onto the plan request New evaluation sends (`src-tauri/src/experiment_plan.rs`), the scene selection, fault spec text and named protocol in the app's plans, parity cases for experiment-derived plans, and the setting, off. Done: see "a3e in detail". | a3a, a3c, a3d |
 | a3e2 | The builder's screen: the chooser data (the zoo models of the cluster's model list grouped by the dataset they were trained on, the prepared scenes of one of the scene indexes the HPC dataset view keeps for a server; not the Library's scene search index) and the chooser chain on it (dataset, split, model, checkpoint, preset, faults), the plan's notes and the shared dialog before submit, results fetched into a run record. Done: see "a3e2 in detail". | a3e |
 | a3f | Config overrides, plugin and CLI side: the plugin reads the checkpoint's own base config safely, checks each override against it and applies it; one canonical-JSON option on `model run` and from an experiment's `config.overrides`, unchanged in both renderers' job line (a parity case and its rerun entry), in `run.json` and the cache key; `coperceive model overrides` and `experiment plan` print the diff against the base config before a job is written. Done: see "a3f in detail". | a3d |
-| a3f2 | Config overrides in the app: the form that edits them and the diff in the confirmation dialog, both from the CLI's check (`model overrides --json` on the cluster). | a3e2, a3f |
+| a3f2 | Config overrides in the app: the form that edits them, the CLI's check run on the cluster from its own dialog, and its diff in the job's confirmation; the app's mapping takes an experiment with overrides only with a passed check of exactly that run, with a parity case. Done: see "a3f2 in detail". | a3e2, a3f |
+| a3f3 | An experiment file (or a capsule) opened in the builder fills the overrides form and states the config they were written for (`config.base_sha256`), which the app already holds against the check. | a3f2 |
 
 ## Decisions
 
@@ -242,8 +243,8 @@ Written on `2916ccf`, which contains, among others, A1a and A1b, A2a to A2c, A3a
   that config's hash, so the hash is a note and `coperceive experiment plan` checks it. A
   hash with neither a preset nor a protocol (an experiment scored under a config file) is
   refused: the app does not take the `eval_config` binding.
-- **Refused, with the CLI's reason where the CLI has one:** config overrides (the CLI
-  plans them since a3f; the app's side is a3f2), an
+- **Refused, with the CLI's reason where the CLI has one:** config overrides (until a3f2; since
+  then only without a passed check of the run), an
   evaluation config named only by its hash, a preset the cluster does not list or lists with
   another hash or another config hash, an unknown protocol, an empty scene list, a scene id
   with a comma, a scene count that is not the list's, a selected scene with no folder,
@@ -385,9 +386,80 @@ Written on `4bd653d`, which contains a3d (#357).
 - **Parity**: the case `config_overrides` (the OpenCOOD case with a text override holding a
   space, a quote, `$`, backticks, a leading `-` and a non-ASCII letter) and its rerun entry.
   The app passes the option as an extra model option without a change. The app's mapping
-  of an experiment (a3e) still refuses an experiment with overrides, because it cannot
-  check them against the checkpoint's own config; its refusal names `coperceive
-  experiment plan`. The form and the diff in the app are a3f2.
+  of an experiment (a3e) refused an experiment with overrides until a3f2, because it could
+  not check them against the checkpoint's own config.
+
+## a3f2 in detail
+
+Written on `7c45615`, which contains a3e2 and a3f.
+
+- **One writer of the text in the app** (`web/src/desktop/overridesText.ts`): a row is its
+  keys, a kind and the text typed. Python has whole numbers and floats and JavaScript has one
+  kind of number, so a number is never a JavaScript number on its way to the job: a JSON
+  reader keeps each number's text, and the writer spells floats as Python does (`1e-05`,
+  `1.0`, `-0.0`). `tests/fixtures/config_overrides/vectors.json` holds this module and
+  `coperceive/models/overrides.py` to the same texts, refusals and diff lines, and a Python
+  test holds its two text rules and its limits to the format's. One difference is left: the
+  app refuses a whole number that no float holds (beyond about 1.8e308), coperceive takes
+  it. The desktop shell writes no such text: it holds the text to what the experiment's
+  `config.overrides` says, and coperceive itself refuses one that is not canonical.
+- **The check is the CLI's** (`src-tauri/src/overrides_check.rs`): `coperceive model
+  overrides --json`, with the options of the job's run line. Listing models or a dataset's
+  status runs without a dialog; this command starts a plugin's Python and opens a
+  checkpoint, so it is shown first and runs only when it is still the one shown, like the
+  capsule command, whose time limit (120 s) it shares. That is how long the app waits: it
+  then stops its own ssh, and on the cluster coperceive ends the plugin's check after the
+  same time. The answer is limited to 1 MiB and read strictly: another format, an unknown
+  key, or other overrides than the ones asked for (`1` for `1.0` included) do not count as
+  checked. Only the plugin's refusal is called a refusal; a failure of ssh or of the server's
+  coperceive says that nothing was checked and what to do.
+- **The cost on a login node**: one start of coperceive and one of the plugin's interpreter,
+  one member of the checkpoint's zip read in memory, no weights and no model code. The app
+  runs it only when the user asks, never while they type.
+- **A plan needs a passed check.** The shell keeps the last passed check of each server in
+  memory with the words it ran; the page cannot supply one. The mapping compares those words
+  with the ones it would run for the plan at hand, so another text, model, manifest,
+  checkpoint, option, interpreter or coperceive command makes the check stale, while another
+  scene selection or GPU request does not. It is needed when the CLI runs its check: for
+  overrides, or a `config.base_sha256`, on a model that takes overrides. The hash is
+  compared as the CLI compares it. The checkpoint file itself can still change between the
+  check and the job; the job's own check then decides, as for the CLI.
+- **The confirmation** of the job shows the answer the plan was let through with, in the
+  lines `coperceive experiment plan` prints.
+- **Left to a3f3**: filling the form from an experiment file. An experiment that names a
+  `config.base_sha256` is checked by the mapping, but no screen of the app states one yet.
+- **Parity**: `experiment_config_overrides`, with its rerun entry: the CLI's job through
+  `coperceive experiment plan`, the app's through the check and the mapping.
+- **With a repair** ([the fault studio's repair](v02-b1-fault-studio.md), beside the
+  experiment): the words stand in the order `plan_sbatch` writes them, the overrides as the
+  last `--option`, then the fault spec, then the repair. A repair is no part of the check, so
+  adding or changing one does not make a passed check stale. The run has no job spec and no
+  capsule, because the capsule format has no field for a repair; the overrides do not change
+  that. The CLI's form is `coperceive model run --slurm --evaluate`, which checks the form of
+  the overrides text only; the app still asks for the check against the checkpoint's config.
+  The case `experiment_overrides_repair` holds both sides to this, under `no_job_spec` in
+  `rerun_cases.json`.
+- **With registered code** ([bring your own model](v02-a7-own-model.md), section 5c): allowed,
+  because the CLI allows it and checks with the job's own words. `coperceive experiment plan`
+  takes the options of the experiment, the clone folder among them, and the interpreter
+  recorded with the clone, and gives the same options and interpreter to its check and to the
+  job line. The app does the same. Before it writes the check's command, again before it runs
+  the confirmed one, and when it maps the plan, it reads the clone's state and the recorded
+  interpreter on the login node. The command then names `code_dir`, `code_package`,
+  `code_build` when chosen, and the interpreter as `--plugin-python`. Without a record it names
+  none, and coperceive finds none either: the manifest's interpreter checks and runs. The check
+  itself imports none of the registered code. The order of the options is the CLI's: the
+  checkpoint, the code, the user's options, the overrides last.
+- **What makes that check stale**: another commit, package or build choice, and a record that
+  changed on the server, because each changes the words that are compared. The page also asks
+  again when the registration names another interpreter. The page cannot say which folder or
+  interpreter was read: the shell reads them itself. The mapped request also carries the
+  folder and the interpreter the overrides were checked with, and building and saving
+  the plan, which read the record again, refuse any other. A clone folder given by hand as an
+  option is refused for a run with overrides, with what to do, because the app reads no
+  record for it there; the CLI takes it. The case
+  `own_code_overrides`, with its rerun entry, holds both sides to the same job, and the Rust
+  parity test holds the check's options and interpreter to the job line's.
 
 ## Risks
 
@@ -443,3 +515,8 @@ In general terms; job ids, dates, hardware and measured values go into the pull 
    same subset, with the diff shown and the changed value visible in the run record: the
    same experiment planned clean and with the override, both submitted as GPU jobs, and the
    boxes and scores of the two runs compared (measured values only).
+6. a3f2: on a compute node, the exact command the app builds for two overrides of a real
+   checkpoint, its time and memory, the diff the app shows for that answer and one refused
+   override; then the app's script and `coperceive experiment plan`'s for the same experiment
+   compared. The SSH connection and the desktop window stay **unverified** there, with steps
+   for the maintainer.

@@ -45,6 +45,8 @@ use coperceive_desktop::hpc::{
     DiscoveredPartition, EnvironmentKind, EnvironmentSetup, JobDefaults,
 };
 use coperceive_desktop::job_submit::{load_saved_plan, render_run_script, SubmitOptions};
+use coperceive_desktop::model_code_plan::CodeChoice;
+use coperceive_desktop::overrides_check::{check_command, read_code, run_check};
 use coperceive_desktop::run_plan::{
     build_run_plan, check_repair_reads, list_builtin_pipelines, requested_repair, save_run_plan,
     EvalPresetChoice, PipelineEntry, RepairChoice, RunPlanRequest, BUILTIN_REPAIR,
@@ -73,6 +75,10 @@ struct FakeCluster {
     facts_asked: Mutex<Vec<String>>,
     /// `coperceive eval presets list --json`: the presets of cases.json.
     eval_presets: String,
+    /// The clone folder of the case's `code`, with the interpreter recorded beside it.
+    model_code: String,
+    /// The check of config overrides the app ran, when the case has some.
+    overrides_checked: Mutex<Option<String>>,
     written: Mutex<Option<String>>,
 }
 
@@ -99,6 +105,9 @@ impl RemoteRunner for FakeCluster {
         }
         if command.contains("coperceive-check:eval-presets") {
             return answered(self.eval_presets.clone());
+        }
+        if command.contains("coperceive-check:model-code") {
+            return answered(self.model_code.clone());
         }
         if command.contains("coperceive-check:plan-python") {
             let asked = command.trim_end_matches("; fi").rsplit(' ').next().unwrap_or("");
@@ -146,6 +155,24 @@ impl RemoteRunner for FakeCluster {
                 "MODULE=/usr/share/lmod/lmod/libexec/lmod\nLMOD=/usr/share/lmod/lmod/libexec/lmod\n\
                  APPTAINER=\nSINGULARITY=\nPYTHON3=/usr/bin/python3\nCOPERCEIVE=\nHOME=/home/tester\n",
             );
+        }
+        if command.contains(" model overrides ") {
+            // The check of config overrides: every one accepted, over a base value of 0.
+            *self.overrides_checked.lock().unwrap() = Some(command.to_string());
+            let (_, rest) = command
+                .split_once("'config_overrides=")
+                .expect("the overrides");
+            let (text, _) = rest.split_once("' --json").expect("one quoted word");
+            let mut rows: Vec<Value> = serde_json::from_str(&text.replace("'\\''", "'")).unwrap();
+            for row in &mut rows {
+                row["base"] = 0.into();
+            }
+            let answer = serde_json::json!({
+                "format": "coperceive-config-overrides", "format_version": 1,
+                "config": "cobevt.zip: config.yaml", "base_sha256": "ab".repeat(32),
+                "overrides": rows,
+            });
+            return answered(answer.to_string());
         }
         if command.contains("--version") {
             return answered("coperceive 0.1.1\n");
@@ -260,8 +287,15 @@ fn fake_cluster(cases: &Value, case: &Value) -> FakeCluster {
                    "config": {"ranking_scope": "per_frame", "gt_scope": "connected_union"}})
         })
         .collect();
+    let record = match case["recorded_python"].as_str() {
+        Some(python) => format!("RECORD=1\n{python}\n"),
+        None => "RECORD=0".to_string(),
+    };
     FakeCluster {
         model_list,
+        model_code: format!(
+            "\ncoperceive-model-code\nCLONE=1\nBUILT=1\n{record}\ncoperceive-model-code-end\n"
+        ),
         scenes: format!("{root}/scenes"),
         pyvenv_cfg: text(case, "pyvenv_cfg").to_string(),
         python_facts: format!(
@@ -273,6 +307,7 @@ fn fake_cluster(cases: &Value, case: &Value) -> FakeCluster {
         eval_presets: json!({"format": "coperceive-eval-preset-list", "format_version": 1,
                              "presets": presets})
         .to_string(),
+        overrides_checked: Mutex::new(None),
         written: Mutex::new(None),
     }
 }
@@ -301,7 +336,7 @@ fn render(cases: &Value, case: &Value, entry: &ServerEntry) -> Result<String, St
     // bindings, and the run's own resources from the experiment's input.
     let own = |key: &str| case["slurm"][key].as_str().map(str::to_string);
     let (request, gres, constraint) = if case["experiment"].is_object() {
-        let planned = experiment_request(cases, case, entry, &pipeline)?;
+        let planned = experiment_request(cases, case, entry, &pipeline, &cluster)?;
         (planned.request, planned.gres, planned.constraint)
     } else {
         (
@@ -341,8 +376,38 @@ fn render(cases: &Value, case: &Value, entry: &ServerEntry) -> Result<String, St
     };
     let preview = render_run_script(profile, &loaded, &options)
         .map_err(|e| format!("render_run_script: {e}"))?;
+    if let Some(check) = cluster.overrides_checked.lock().unwrap().as_deref() {
+        same_words_as_the_check(check, &preview.script)?;
+    }
     // The plan id is random (run_plan.rs, new_plan_id); the case fixes it.
     Ok(preview.script.replace(&loaded.id, text(cases, "run_id")))
+}
+
+/// The check of config overrides ran with the job's own words: every model option of the run
+/// line, in its order, and its interpreter (a registered codebase's are among them).
+fn same_words_as_the_check(check: &str, script: &str) -> Result<(), String> {
+    let line = script
+        .lines()
+        .find(|line| line.contains(" -m coperceive model run "))
+        .ok_or("the script has no run line")?;
+    let (options, python) = check
+        .rsplit_once(" --json")
+        .ok_or("the check has no --json")?;
+    let mut rest = line;
+    for option in options.split(" --option ").skip(1) {
+        let words = format!(" --option {option}");
+        let at = rest
+            .find(&format!("{words} "))
+            .ok_or_else(|| format!("the run line lacks {option}, or has it earlier: {line}"))?;
+        rest = &rest[at + words.len()..];
+    }
+    if rest.contains(" --option ") {
+        return Err(format!("the run line has an option the check had not: {rest}"));
+    }
+    if !line.ends_with(python) || line.contains("--plugin-python") == python.is_empty() {
+        return Err(format!("the check ran with {python:?}, the job with: {line}"));
+    }
+    Ok(())
 }
 
 /// What NewEvaluation.tsx sends for a built-in model and the case's inputs.
@@ -401,7 +466,15 @@ fn form_request(
         repair: None,
         record_protocol: false,
         option_order: Vec::new(),
+        code: model_code(case),
+        no_recorded_python: false,
+        checked_code: None,
     }
+}
+
+/// The registered codebase of a case, as "Bring your own model" sends it.
+fn model_code(case: &Value) -> Option<CodeChoice> {
+    serde_json::from_value(case["code"].clone()).expect("cases.json: code")
 }
 
 /// An experiment case's request: the case's experiment, with the bindings of its inputs
@@ -413,6 +486,7 @@ fn experiment_request(
     case: &Value,
     entry: &ServerEntry,
     pipeline: &PipelineEntry,
+    cluster: &FakeCluster,
 ) -> Result<ExperimentPlan, String> {
     let root = text(case, "root");
     let mut bindings = BTreeMap::new();
@@ -453,7 +527,7 @@ fn experiment_request(
         })
         .collect();
     let own = |key: &str| case["slurm"][key].as_str().map(str::to_string);
-    let input = ExperimentInput {
+    let mut input = ExperimentInput {
         experiment: case["experiment"].clone(),
         perturbation: case["perturbation"].as_str().map(str::to_string),
         capsule: None,
@@ -461,9 +535,28 @@ fn experiment_request(
         options: strings(&case["extras"]),
         gres: own("gres"),
         constraint: own("constraint"),
+        config_overrides: case["config_overrides"].as_str().map(str::to_string),
+        overrides_check: None,
         // The repair the screen sends beside the experiment (the CLI's --repair).
         repair: serde_json::from_value(case["repair"].clone()).expect("cases.json: repair"),
+        code: model_code(case),
+        code_run: None,
     };
+    if input.config_overrides.is_some() {
+        // The check the user confirms first; the plan is refused without it.
+        let unchecked = experiment_plan_request(&entry.id, pipeline, &presets, &input);
+        assert!(unchecked.is_err_and(|error| error.contains("Check the overrides on the cluster")));
+        let manifest = pipeline.plugin_manifest.as_deref().unwrap_or("");
+        read_code(cluster, &entry.profile, &mut input)?;
+        let command = check_command(&entry.profile, &input, manifest)?;
+        input.overrides_check = Some(run_check(
+            cluster,
+            &entry.profile,
+            &input,
+            manifest,
+            &command,
+        )?);
+    }
     experiment_plan_request(&entry.id, pipeline, &presets, &input)
         .map_err(|e| format!("experiment_plan_request: {e}"))
 }
@@ -529,7 +622,19 @@ fn rerun_paths(case: &Value, job: &Value) -> BTreeMap<String, String> {
                 .as_str()
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("{root}/ckpts")),
-            "plugin_python" => text(case, "plugin_python").to_string(),
+            "plugin_python" => case["recorded_python"]
+                .as_str()
+                .unwrap_or_else(|| text(case, "plugin_python"))
+                .to_string(),
+            "option-code_dir" => {
+                let code = model_code(case).expect("cases.json: code");
+                format!(
+                    "{}/coperceive-models/{}/{}",
+                    text(&case["profile"], "results_root"),
+                    code.url.trim_start_matches("https://"),
+                    code.commit
+                )
+            }
             _ => continue,
         };
         paths.insert(name.to_string(), path);

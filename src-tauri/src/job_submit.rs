@@ -14,6 +14,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::hpc::{EnvironmentKind, JobState, ServerProfile};
+use crate::model_code_plan::{check_code_words, code_facts, still_registered, CodeFacts};
+use crate::model_code_run::SavedCode;
 use crate::run_plan::{
     environment_lines, model_run_output_checks, quoted_command_with, repair_words,
     requested_capture, requested_eval_preset, requested_perturb, requested_repair,
@@ -93,6 +95,9 @@ pub struct SubmissionPreview {
     pub script: String,
     /// Hash of `script`; the confirm call must send it back unchanged.
     pub preview_hash: String,
+    /// The registered code the script runs, for the confirmation; None for the plugin's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<CodeFacts>,
 }
 
 /// What happened when the user confirmed a submission.
@@ -254,6 +259,7 @@ pub fn render_run_script(
     }
     check_selection_words(plan)?;
     check_capture_words(plan)?;
+    check_code_words(plan)?;
     profile.validate()?;
     plan.environment.validate()?;
     validate_plan_destinations(profile)?;
@@ -542,6 +548,7 @@ pub fn render_run_script(
         constraint: constraint.map(str::to_string),
         script,
         preview_hash,
+        code: code_facts(plan),
     })
 }
 
@@ -1096,10 +1103,25 @@ pub(crate) fn parse_job_id(stdout: &str) -> Result<String, String> {
 /// Submits a saved plan after the user confirmed the previewed script.
 ///
 /// `confirmed` must be true and `preview_hash` must match the script rendered
-/// now; otherwise nothing is submitted.
+/// now; otherwise nothing is submitted. A plan of registered model code is refused here:
+/// it needs the server's list ([`submit_listed_plan`]).
 pub fn submit_saved_plan(
     runner: &dyn RemoteRunner,
     profile: &ServerProfile,
+    plan_id: &str,
+    options: &SubmitOptions,
+    preview_hash: &str,
+    confirmed: bool,
+) -> Result<JobSubmitOutcome, String> {
+    submit_listed_plan(runner, profile, &[], plan_id, options, preview_hash, confirmed)
+}
+
+/// [`submit_saved_plan`] for a server with `codes` in its "Bring your own model" list: a plan
+/// made from one of them is refused when it is gone or changed since.
+pub fn submit_listed_plan(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    codes: &[SavedCode],
     plan_id: &str,
     options: &SubmitOptions,
     preview_hash: &str,
@@ -1113,6 +1135,7 @@ pub fn submit_saved_plan(
         );
     }
     let plan = load_saved_plan(runner, profile, plan_id)?;
+    still_registered(codes, plan.code.as_ref())?;
     // The checkpoint and the test split must still be what the save recorded.
     verify_plan_inputs(runner, &plan)?;
     let preview = render_run_script(profile, &plan, options)?;
@@ -1324,6 +1347,7 @@ mod tests {
             plugin_python: String::new(),
             capture_features: false,
             capture_max_bytes: None,
+            code: None,
             work_dir: String::new(),
             evaluate: false,
             staging_seconds: None,
@@ -2393,6 +2417,111 @@ mod tests {
             ),
         );
         runner
+    }
+
+    /// A plan made from the server's model code list is submitted only while that list still
+    /// says the same, and only with the run line it records.
+    #[test]
+    fn a_plan_of_registered_code_is_refused_when_its_registration_is_gone_or_changed() {
+        let profile = profile("ps");
+        let mut plan = builtin_plan(&profile);
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let folder =
+            format!("/data/runs/coperceive-models/github.com/example-lab/example-model/{commit}");
+        let url = "https://github.com/example-lab/example-model.git";
+        plan.code = serde_json::from_value(serde_json::json!({
+            "url": url, "commit": commit, "package": "example_pkg", "folder": folder,
+            "build": false, "interpreter": "manifest", "listed": true,
+        }))
+        .expect("the plan's code");
+        let options = [format!("code_dir={folder}"), "code_package=example_pkg".to_string()];
+        plan.argv.extend(options.into_iter().flat_map(|word| ["--option".to_string(), word]));
+        let refused = render_run_script(&profile, &plan, &SubmitOptions::default());
+        let error = refused.expect_err("a line that does not say what the plan records");
+        assert!(error.contains("do not agree. Rebuild this plan"), "{error}");
+        plan.argv.push("--no-recorded-python".to_string());
+        // The facts of the confirmation come with the script, from the plan as the server has
+        // it: one that was changed there after the page read it shows its own trust setting.
+        let read = |plan: &RunPlan| {
+            let runner = builtin_saved_runner(&profile, plan);
+            let loaded = load_saved_plan(&runner, &profile, &plan.id).expect("the saved plan");
+            let options = SubmitOptions::default();
+            let preview = render_run_script(&profile, &loaded, &options).expect("a script");
+            (preview.code.expect("the code's facts"), preview.script)
+        };
+        let (facts, script) = read(&plan);
+        assert_eq!((facts.code.commit.as_str(), facts.trust_checkpoint_pickle), (commit, false));
+        assert!(!script.contains("trust_checkpoint_pickle"));
+        let mut edited = plan.clone();
+        let end = edited.argv.pop().expect("the word for no recorded interpreter");
+        let trust = ["--option", "trust_checkpoint_pickle=true", end.as_str()].map(String::from);
+        edited.argv.extend(trust);
+        let (facts, script) = read(&edited);
+        assert!(facts.trust_checkpoint_pickle && script.contains("trust_checkpoint_pickle=true"));
+
+        let saved = |package: &str| SavedCode {
+            url: url.to_string(),
+            commit: commit.to_string(),
+            package: package.to_string(),
+            python: None,
+            setup: None,
+            report: None,
+        };
+        let hash = preview_for(&profile, &plan);
+        for (codes, why) in [
+            (vec![], "is no longer in this server's list"),
+            (vec![saved("other_pkg")], "has another package or interpreter"),
+            (vec![saved("example_pkg")], ""),
+        ] {
+            let runner = builtin_saved_runner(&profile, &plan);
+            let options = SubmitOptions::default();
+            let done =
+                submit_listed_plan(&runner, &profile, &codes, &plan.id, &options, &hash, true);
+            let calls = runner.calls();
+            let sent = calls.lock().unwrap().iter().any(|(cmd, _)| cmd.contains("sbatch"));
+            assert_eq!(sent, why.is_empty(), "{why}");
+            match done {
+                Ok(outcome) => assert_eq!(outcome.job_id, "424242"),
+                Err(error) => assert!(!why.is_empty() && error.contains(why), "{error}"),
+            }
+        }
+    }
+
+    /// Registered code and a feature capture on one saved run line: the script has both, the
+    /// confirmation has the code's facts, and each check still sees when its own words are not
+    /// the plan's.
+    #[test]
+    fn a_saved_plan_of_registered_code_with_a_capture_is_submitted_as_saved_and_checked_for_both() {
+        let profile = profile("ps");
+        let mut plan = builtin_plan(&profile);
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let folder =
+            format!("/data/runs/coperceive-models/github.com/example-lab/example-model/{commit}");
+        plan.code = serde_json::from_value(serde_json::json!({
+            "url": "https://github.com/example-lab/example-model.git", "commit": commit,
+            "package": "example_pkg", "folder": folder, "build": false, "interpreter": "manifest",
+        }))
+        .expect("the plan's code");
+        let options = [format!("code_dir={folder}"), "code_package=example_pkg".to_string()];
+        plan.argv.extend(options.into_iter().flat_map(|word| ["--option".to_string(), word]));
+        let mut good = with_capture(plan, Some(1024));
+        good.argv.push("--no-recorded-python".to_string());
+        let render = |plan: &RunPlan| render_run_script(&profile, plan, &SubmitOptions::default());
+        let preview = render(&good).expect("both, as the plan records them");
+        let words = " --option code_package=example_pkg --capture-features \
+                     --capture-max-bytes 1024 --no-recorded-python";
+        assert!(preview.script.lines().any(|line| line.ends_with(words)), "{}", preview.script);
+        assert_eq!(preview.code.expect("the code's facts").code.commit, commit);
+
+        let mut uncaptured = good.clone();
+        uncaptured.capture_features = false;
+        uncaptured.capture_max_bytes = None;
+        let error = render(&uncaptured).expect_err("a capture the plan does not record");
+        assert!(error.contains("does not pass --capture-features and"), "{error}");
+        let mut uncoded = good.clone();
+        uncoded.code.as_mut().expect("the code").package = "other_pkg".to_string();
+        let error = render(&uncoded).expect_err("another package than the run line's");
+        assert!(error.contains("do not agree. Rebuild this plan"), "{error}");
     }
 
     fn preview_for(profile: &ServerProfile, plan: &RunPlan) -> String {

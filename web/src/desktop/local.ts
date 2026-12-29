@@ -29,7 +29,7 @@ import type {
   SubmissionPreview,
   SubmitOptions,
 } from "./runPlan";
-import type { ExperimentInput, ExperimentPlan } from "./experimentBuilder";
+import type { ExperimentInput, ExperimentPlan, OverridesCheck } from "./experimentBuilder";
 import { apiBase, authHeaders, errorDetail } from "../api/client";
 import type { components } from "../api/schema";
 import { formatViewLocation } from "../viewer/viewLocation";
@@ -401,6 +401,39 @@ export async function experimentPlanRequest(
     return await invoke<ExperimentPlan>("experiment_plan_request", { profileId, input });
   }
   throw new Error("Planning an experiment is only available in the desktop app.");
+}
+
+/**
+ * The exact command that checks an experiment's config overrides against its checkpoint's
+ * own config; `manifest` is the chosen model's, from the cluster's list. Runs nothing.
+ */
+export async function overridesCheckCommand(
+  profileId: string,
+  input: ExperimentInput,
+  manifest: string,
+): Promise<string> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<string>("overrides_check_command", { profileId, input, manifest });
+  }
+  throw new Error("Checking config overrides is only available in the desktop app.");
+}
+
+/**
+ * Runs the confirmed check on the login node (read only). The desktop shell refuses a
+ * command that is not the one it made, and keeps a passed check for the plan.
+ */
+export async function overridesCheckRun(
+  profileId: string,
+  input: ExperimentInput,
+  manifest: string,
+  command: string,
+): Promise<OverridesCheck> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<OverridesCheck>("overrides_check_run", { profileId, input, manifest, command });
+  }
+  throw new Error("Checking config overrides is only available in the desktop app.");
 }
 
 /** Saves a checked plan under the profile's results_root. Nothing is submitted. */
