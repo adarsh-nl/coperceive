@@ -442,10 +442,17 @@ its log before it runs anything. The message says to delete the record
 `<run-id>.array.json` once no task of the array is waiting or running, and then to emit the
 job again: while the record holds a job id, the array's files are not written again.
 
-A job array has no job spec (`<run-id>.job.json`). The capsule format describes one run:
-one run id, one fault spec and the hash of a script that runs only that run. The array's
-run id names no run, and a per-cell job spec would hash a script that never ran. A run that
-came from an array therefore has no job spec, and a capsule of it cannot be used to run it
+A job array keeps the job specs of all its cells in one more file,
+`<run-id>.array.jobs.jsonl`, and says so after the script's path. It is what a capsule of a
+cell's run needs: `coperceive repro export <cell run id> --capsule` finds the cell's line, and
+`coperceive repro rerun` of that capsule gives a single job that runs that one cell with the
+same model command. The capsule says which task of which array the run was
+([Repro card](spec/repro-card.md#the-job-spec-file)). The job itself never reads this file.
+Copy the whole `.slurm` folder along with the runs. The array's record must hold the job number
+of the array that made the run, because planning the array again replaces its files. Without the
+record, or with a record that holds `null` or another number, the export is refused. An array
+written by an earlier version of coperceive has no job specs. In these cases run a cell again,
+or export its capsule with `--allow-no-job-spec`, which describes the run and cannot run it
 again.
 
 The array's files are `<run-id>.array.*`, so a single `model run --slurm` refuses a run id
@@ -469,10 +476,13 @@ when it starts:
   time estimate then follows their timings, but a submitted array keeps its own time limit.
 - A second `--submit` is refused.
 - Another sweep under the same `--run-id` is refused. Use another `--run-id`, or delete the
-  record once the job has ended.
+  record once the job has ended. Export the capsules of its runs first: they need that record.
 
 An array you submit yourself with `sbatch` has no job id in the record: `status` does not
-report it and its files are not protected from a later emission.
+report it and its files are not protected from a later emission. Put the number `sbatch`
+printed into `<run-id>.array.json` right away, in place of `null` (`"job_id": "<digits>"`):
+`status`, the protection of the files and the capsules of the runs then work as after
+`--submit`. Do not do it once the array was planned again: the files are then another plan's.
 
 `--submit` leaves the file `<run-id>.array.submitting` beside the record from just before
 `sbatch` until the job id is in the record. If the record cannot be written after `sbatch`

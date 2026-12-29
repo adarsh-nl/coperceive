@@ -38,6 +38,8 @@ export interface ConfigOverridesProps {
   onChange: (rows: OverrideRow[]) => void;
   /** Lets the run take any config again. */
   onAnyConfig: () => void;
+  /** Whether the run imports registered code, whose clone the check's command names. */
+  ownCode: boolean;
   /** The passed check's diff of exactly these choices; null when there is none. */
   diff: readonly string[] | null;
   /** Whether that check found another config than `baseSha256`. */
@@ -256,6 +258,9 @@ export default function ConfigOverrides(props: ConfigOverridesProps) {
               coperceive starts the model plugin&apos;s own Python there, which reads the one config file inside the
               checkpoint&apos;s archive. It loads no weights, uses no GPU and submits no job. The app waits at
               most 120 s for the answer; coperceive itself ends the plugin&apos;s check after 120 s.
+              {props.ownCode
+                ? " The command names the code chosen for this run and the interpreter its job gets; the check imports none of that code."
+                : null}
             </p>
           }
           command={asked}

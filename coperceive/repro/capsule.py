@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterable, Mapping
 from typing import cast
 
@@ -26,6 +27,8 @@ _CHECKPOINT_KEYS = ("file_name", "sha256", "md5", "size_bytes")
 #: The model option that carries an experiment's config overrides into its job (the model
 #: plugin spec's config overrides; ``coperceive.models.overrides`` owns the format).
 OVERRIDES_OPTION = "config_overrides"
+#: The run id of a cell of a sweep (10 hex digits) or of a grid of experiments (12).
+_CELL_RUN_ID = re.compile(r"(.+)-[0-9a-f]{10}(?:[0-9a-f]{2})?")
 
 
 def canonical_json(value: object, what: str = "value") -> str:
@@ -101,6 +104,7 @@ def capsule_problems(card: Mapping[str, object]) -> list[str]:
     experiment = _object(card.get("experiment"))
     problems = [
         *_binding_problems(card.get("job"), _object(card.get("run"))),
+        *_array_problems(card.get("job"), _object(card.get("run"))),
         *_agreement_problems(card, experiment),
         *_split_problems(_object(experiment.get("split"))),
         *training_problems(experiment, _object(card.get("run"))),
@@ -161,6 +165,57 @@ def _binding_problems(job: object, run: Mapping[str, object]) -> list[str]:
             "job spec of the same run."
         )
     return problems
+
+
+def _array_problems(job: object, run: Mapping[str, object]) -> list[str]:
+    """The rules of a run that was one task of a job array: the run and its job both say so
+    and name the same task, the task is one of the array's, and the run's id is a cell id of
+    the sweep or grid. A capsule without a job may still say which task the run was."""
+    if not isinstance(job, dict):
+        return []
+    block = cast(dict[str, object], job)
+    task = _object(run.get("scheduler")).get("array_task_id")
+    array = _object(block.get("array"))
+    if not array:
+        if task is None:
+            return []
+        return [
+            f"run.scheduler.array_task_id is {task}, but job has no array block: the run was a "
+            "task of a job array, and this job spec is not that task's. Export the capsule "
+            "again from the run."
+        ]
+    problems: list[str] = []
+    index, tasks, base = array.get("task_index"), array.get("tasks"), str(array.get("run_id"))
+    if cast(int, index) >= cast(int, tasks):
+        problems.append(
+            f"job.array.task_index is {index}, but the array has {tasks} tasks, counted from 0. "
+            "Export the capsule again instead of editing it."
+        )
+    if array_run_id(str(block.get("run_id"))) != base:
+        problems.append(
+            f"job.run_id is {block.get('run_id')}, which is not a cell of the {array.get('kind')} "
+            f"{base} that job.array names (a cell's id is that id, '-' and 10 or 12 hex digits). "
+            "Export the capsule again instead of editing it."
+        )
+    if task != index:
+        problems.append(
+            f"run.scheduler.array_task_id is {task} and job.array.task_index is {index}: the job "
+            "spec is another task's. Export the capsule again from the run."
+        )
+    if block.get("script_sha256") is not None:
+        problems.append(
+            "job.script_sha256 is set, but the run was a task of a job array, so no script of "
+            "this job alone was written; job.array.script_sha256 is the script that ran. Export "
+            "the capsule again instead of editing it."
+        )
+    return problems
+
+
+def array_run_id(run_id: str) -> str | None:
+    """The run id of the sweep or grid that ``run_id`` is a cell of by its form (``<id>-``
+    and the 10 hex digits of a sweep's cell or the 12 of a grid's); ``None`` for another."""
+    match = _CELL_RUN_ID.fullmatch(run_id)
+    return None if match is None else match.group(1)
 
 
 def _agreement_problems(card: Mapping[str, object], experiment: Mapping[str, object]) -> list[str]:

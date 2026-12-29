@@ -17,6 +17,7 @@ use coperceive_desktop::platform;
 use coperceive_desktop::controller::{self, ControllerConfig};
 use coperceive_desktop::detect::{self, DetectOptions, DetectionReport};
 use coperceive_desktop::experiment_plan;
+use coperceive_desktop::model_code_plan::still_registered;
 use coperceive_desktop::overrides_check;
 use coperceive_desktop::run_plan::{self, PipelineEntry, RunPlan, RunPlanRequest};
 use coperceive_desktop::job_submit::{
@@ -3474,9 +3475,9 @@ fn cluster_progress_payload(
 }
 
 /// Stops a running `remote_scan`, `dataset_index`, `dataset_detect`,
-/// `model_code_clone` or `check_scene` started with this request id: its local
-/// ssh (for a scene check, the bundled Python) is killed within 25 ms and the
-/// command returns its "Stopped …" message (`check_scene`: "The check was
+/// `model_code_clone`, `model_code_build` or `check_scene` started with this
+/// request id: its local ssh (for a scene check, the bundled Python) is killed
+/// within 25 ms and the command returns its "Stopped …" message (`check_scene`: "The check was
 /// stopped. Nothing was saved."). An id whose command has not registered yet
 /// (the async command had not started running) is kept, so that command starts
 /// cancelled; the last `cluster_datasets::EARLY_CANCELS_KEPT` such ids are
@@ -3670,7 +3671,8 @@ async fn list_eval_presets(profile_id: String) -> Result<run_plan::EvalPresetCho
 /// plugin the experiment names and, when it names a preset, the cluster's evaluation
 /// presets, both read-only over SSH; nothing is planned, saved or submitted. Refused while
 /// the experiment builder setting is off, as it is by default. Config overrides need the
-/// check `overrides_check_run` kept.
+/// check `overrides_check_run` kept; for a run of registered code the clone and its recorded
+/// interpreter are read again, so a check from before they changed does not count.
 #[tauri::command]
 async fn experiment_plan_request(
     app_state: tauri::State<'_, Arc<AppState>>,
@@ -3684,6 +3686,9 @@ async fn experiment_plan_request(
         let entry = find_server_entry(&profile_id)?;
         input.overrides_check = app_state.overrides_checks.of(&profile_id, &entry.profile);
         let runner = plan_runner(&entry)?;
+        if input.overrides_check.is_some() {
+            overrides_check::read_code(&runner, &entry.profile, &mut input)?;
+        }
         let plugin = experiment["model"]["plugin"]
             .as_str()
             .unwrap_or("")
@@ -3717,16 +3722,35 @@ fn experiment_builder_on() -> Result<(), String> {
 }
 
 /// The command that checks an experiment's config overrides against its checkpoint's own
-/// config, as the confirmation dialog shows it. Runs nothing.
+/// config, as the confirmation dialog shows it. It does not run the command; for a run of
+/// registered code it reads the clone's state on the login node, because the command names
+/// the interpreter recorded there.
 #[tauri::command]
 async fn overrides_check_command(
     profile_id: String,
-    input: experiment_plan::ExperimentInput,
+    mut input: experiment_plan::ExperimentInput,
     manifest: String,
 ) -> Result<String, String> {
     experiment_builder_on()?;
-    let entry = find_server_entry(&profile_id)?;
-    overrides_check::check_command(&entry.profile, &input, &manifest)
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        read_listed_code(&profile_id, &entry, &mut input)?;
+        overrides_check::check_command(&entry.profile, &input, &manifest)
+    })
+    .await
+    .map_err(|error| format!("Could not write the check of the config overrides: {error}"))?
+}
+
+/// The registered code of a check, read on the server and held to the server's list, as a
+/// plan's is. Asks the server nothing for a run of the plugin's own code.
+fn read_listed_code(
+    profile_id: &str,
+    entry: &ServerEntry,
+    input: &mut experiment_plan::ExperimentInput,
+) -> Result<(), String> {
+    overrides_check::read_code(&plan_runner(entry)?, &entry.profile, input)?;
+    let code = input.code_run.as_ref().map(|run| &run.code);
+    still_registered(&registered_code(profile_id), code)
 }
 
 /// Runs the confirmed check on the login node (read only) and keeps it when it passed, for
@@ -3735,7 +3759,7 @@ async fn overrides_check_command(
 async fn overrides_check_run(
     app_state: tauri::State<'_, Arc<AppState>>,
     profile_id: String,
-    input: experiment_plan::ExperimentInput,
+    mut input: experiment_plan::ExperimentInput,
     manifest: String,
     command: String,
 ) -> Result<overrides_check::Passed, String> {
@@ -3743,6 +3767,7 @@ async fn overrides_check_run(
     let app_state = app_state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
+        read_listed_code(&profile_id, &entry, &mut input)?;
         let runner = plan_runner(&entry)?;
         let passed =
             overrides_check::run_check(&runner, &entry.profile, &input, &manifest, &command)?;
@@ -3769,6 +3794,11 @@ async fn read_custom_pipeline(
     .map_err(|error| format!("Could not read the pipeline registration: {error}"))?
 }
 
+/// The model code in the server's list now, which a plan made from it is held to.
+fn registered_code(profile_id: &str) -> Vec<coperceive_desktop::model_code_run::SavedCode> {
+    coperceive_desktop::model_code_run::saved(&state::load_state(), profile_id)
+}
+
 /// Builds and checks a run plan. Nothing is submitted: the plan only renders the
 /// argv, environment, checks and the contract-check script for the user to see.
 #[tauri::command]
@@ -3780,7 +3810,9 @@ async fn build_run_plan(
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
-        run_plan::build_run_plan(&runner, &entry, &request)
+        let plan = run_plan::build_run_plan(&runner, &entry, &request)?;
+        still_registered(&registered_code(&profile_id), plan.code.as_ref())?;
+        Ok(plan)
     })
     .await
     .map_err(|error| format!("Could not build the run plan: {error}"))?
@@ -3798,6 +3830,7 @@ async fn save_run_plan(
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
+        still_registered(&registered_code(&profile_id), plan.code.as_ref())?;
         run_plan::save_run_plan(&runner, &entry, &plan, &request)
     })
     .await
@@ -3816,6 +3849,7 @@ async fn preview_submission(
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
         let plan = job_submit::load_saved_plan(&runner, &entry.profile, &plan_id)?;
+        still_registered(&registered_code(&profile_id), plan.code.as_ref())?;
         job_submit::render_run_script(&entry.profile, &plan, &options)
     })
     .await
@@ -3835,9 +3869,10 @@ async fn submit_run_plan(
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
-        job_submit::submit_saved_plan(
+        job_submit::submit_listed_plan(
             &runner,
             &entry.profile,
+            &registered_code(&profile_id),
             &plan_id,
             &options,
             &preview_hash,
@@ -5622,6 +5657,7 @@ fn main() {
             model_code_commands::model_code_register,
             model_code_commands::model_code_remove,
             model_code_commands::model_code_clone,
+            model_code_commands::model_code_build,
             dataset_prepare,
             dataset_prepare_submit,
             dataset_status,

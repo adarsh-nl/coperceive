@@ -9,7 +9,8 @@ planner, so both write the same job script and job spec; it submits nothing. ``s
 plans the same way and calls ``sbatch`` only after a confirmation, and always for a run
 id that has not run. ``status`` asks Slurm through the Slurm adapter of
 ``coperceive.hpc``; ``fetch`` copies a finished run's small files and writes its run
-record (the ``run`` block of a capsule) beside them.
+record (the ``run`` block of a capsule) beside them, and does the same for every finished cell
+of a grid (``coperceive.models.experiment_fetch``).
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import cast
 
 from coperceive.errors import CoperceiveError
@@ -58,7 +59,7 @@ from coperceive.models.spec import (
     manifest_sha256,
     select_model,
 )
-from coperceive.repro.capsule import experiment_id, scene_ids_sha256
+from coperceive.repro.capsule import array_run_id, experiment_id, scene_ids_sha256
 from coperceive.repro.experiment import Experiment, RunRecord
 from coperceive.repro.schema import ReproError, fits, validate_card, validate_experiment
 from coperceive.robustness.spec import PerturbationSpec
@@ -184,15 +185,37 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
             "folder its job script names (a training's: its run folder) to <to>/<run_id>/ "
             "and writes run-record.json (the run block of a capsule), experiment.json and, "
             "for a model run, job.json beside them. A run whose job has not ended is refused "
-            "with its state; files are never written over."
+            "with its state; files are never written over. With the run id of a grid, it does "
+            "this for every cell whose task has completed, from <out>/<cell run id>/ to "
+            "<to>/<cell run id>/, and says for each cell whether it was fetched, was already "
+            "there, is not finished or failed. Run it again to fetch the cells that end later; "
+            "a file that differs from the run's is named and kept."
         ),
     )
-    _run_arguments(fetch)
+    _run_arguments(fetch, "The run id that submit printed, or the run id of a grid.")
     fetch.add_argument(
         "--to",
         required=True,
         metavar="DIR",
         help="Folder to copy the run into (a leading ~ is expanded).",
+    )
+    fetch.add_argument(
+        "--predictions",
+        action="store_true",
+        help=(
+            "For a grid: also copy each cell's predicted boxes (boxes.parquet), which are left "
+            "out otherwise. The fetch of one run always copies them."
+        ),
+    )
+    fetch.add_argument(
+        "--job-id",
+        default=None,
+        metavar="ID",
+        help=(
+            "For a grid whose script you submitted by hand, so that its record has no job "
+            "number: the number sbatch printed. The cells then come without job.json, unless "
+            "you put that number into the record."
+        ),
     )
     fetch.set_defaults(func=fetch_command)
     grid = commands.add_parser(
@@ -315,8 +338,10 @@ def _plan_arguments(parser: argparse.ArgumentParser, *, grid: bool = False) -> N
     )
 
 
-def _run_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("run_id", metavar="RUN_ID", help="The run id that submit printed.")
+def _run_arguments(
+    parser: argparse.ArgumentParser, run_id_help: str = "The run id that submit printed."
+) -> None:
+    parser.add_argument("run_id", metavar="RUN_ID", help=run_id_help)
     parser.add_argument(
         "--out",
         required=True,
@@ -851,7 +876,9 @@ def read_submission(out: Path, run_id: str) -> dict[str, object]:
     if not path.is_file():
         raise ExperimentError(
             f"No submission of run {run_id} under {out}: {path} does not exist. status and "
-            "fetch follow runs that 'coperceive experiment submit' started."
+            "fetch follow runs that 'coperceive experiment submit' started. For the cells of a "
+            "grid, give the grid's own run id and the --out it was planned with: fetch takes "
+            "them all, and grid-status shows their states."
         )
     try:
         record: object = json.loads(path.read_text(encoding="utf-8"))
@@ -923,7 +950,27 @@ def _status(args: argparse.Namespace) -> None:
 
 def _fetch(args: argparse.Namespace) -> None:
     out = Path(args.out).expanduser()
-    record = read_submission(out, str(args.run_id))
+    given = validate_run_id(str(args.run_id))
+    if not submission_path(out, given).is_file():
+        from coperceive.models.experiment_fetch import fetch_grid
+        from coperceive.models.experiment_grid import grid_record_path
+
+        if grid_record_path(out, given).is_file():
+            fetch_grid(args, out, given)
+            return
+        grid = array_run_id(given)
+        if grid is not None and grid_record_path(out, grid).is_file():
+            command = ["coperceive", "experiment", "fetch", grid, f"--out={out}", f"--to={args.to}"]
+            raise ExperimentError(
+                f"{given} is a cell of the grid {grid}, whose cells are fetched together: run "
+                f"{shlex.join(command)}"
+            )
+    if args.predictions or args.job_id is not None:
+        raise ExperimentError(
+            f"--predictions and --job-id are for a grid, and there is no grid {given} under "
+            f"{out}. The fetch of one run copies its boxes and knows its job: leave them out."
+        )
+    record = read_submission(out, given)
     run_id, job_id = str(record["run_id"]), str(record["job_id"])
     state, word = _job_state(record)
     if state not in _ENDED:
@@ -956,7 +1003,7 @@ def _fetch(args: argparse.Namespace) -> None:
         provenance: dict[str, object] = {}
         run = training_run_record(record, state, source)
     else:
-        provenance = _provenance(source / "run.json", job_id)
+        provenance = run_provenance(source / "run.json", job_id)
         run = run_record(run_id, job_id, provenance, source)
     experiment = cast(dict[str, object], record.get("experiment"))
     spec = job_spec_path(out, run_id)
@@ -986,15 +1033,25 @@ def _fetch(args: argparse.Namespace) -> None:
         f"run {run_id}: {run.status}, scenes {counts.scenes} frames {counts.frames_run} "
         f"cached {counts.cache_hits} boxes {counts.boxes_written}"
     )
-    for warning in _fetch_warnings(record, experiment, provenance, run):
+    for warning in fetch_warnings(record, experiment, provenance, run):
         print(f"warning: {warning}", file=sys.stderr)
 
 
 def copy_small_files(source: Path, target: Path) -> tuple[int, list[tuple[str, str]]]:
-    """Copy the regular files of ``source`` whose kind is in ``FETCH_SUFFIXES`` and whose
-    size is at most ``FETCH_MAX_BYTES`` to the same place under ``target``. A link is
-    never followed. Returns the number copied and each file left out with the reason."""
-    copied = 0
+    """Copy the ``small_files`` of ``source`` to the same place under ``target``. Returns
+    the number copied and each file left out with the reason."""
+    files, skipped = small_files(source)
+    for name in files:
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / name, target / name)
+    return len(files), skipped
+
+
+def small_files(source: Path) -> tuple[list[PurePosixPath], list[tuple[str, str]]]:
+    """The regular files under ``source`` whose kind is in ``FETCH_SUFFIXES`` and whose size
+    is at most ``FETCH_MAX_BYTES``, relative to it, and each file left out with the reason.
+    A link is never followed."""
+    found: list[PurePosixPath] = []
     skipped: list[tuple[str, str]] = []
     for directory, folders, files in os.walk(source):
         base = Path(directory)
@@ -1008,10 +1065,8 @@ def copy_small_files(source: Path, target: Path) -> tuple[int, list[tuple[str, s
             if reason is not None:
                 skipped.append((relative.as_posix(), reason))
             else:
-                (target / relative).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(path, target / relative)
-                copied += 1
-    return copied, skipped
+                found.append(PurePosixPath(relative.as_posix()))
+    return found, skipped
 
 
 def _not_fetched(path: Path) -> str | None:
@@ -1027,7 +1082,7 @@ def _not_fetched(path: Path) -> str | None:
     return None
 
 
-def _provenance(path: Path, job_id: str) -> dict[str, object]:
+def run_provenance(path: Path, job_id: str) -> dict[str, object]:
     if not path.is_file() or _not_fetched(path) is not None:
         raise ExperimentError(
             f"Job {job_id} left no run.json that fetch copies ({path} is missing, a link or "
@@ -1046,11 +1101,16 @@ def _provenance(path: Path, job_id: str) -> dict[str, object]:
 
 
 def run_record(
-    run_id: str, job_id: str, provenance: Mapping[str, object], folder: Path
+    run_id: str,
+    job_id: str,
+    provenance: Mapping[str, object],
+    folder: Path,
+    array_task_id: int | None = None,
 ) -> RunRecord:
     """The ``run`` block of a capsule, built field by field from ``run.json``'s provenance
-    and the run's files in ``folder`` (the ones fetch copies). A value that the format
-    cannot hold is ``None``, never copied."""
+    and the run's files in ``folder`` (the ones fetch copies). ``array_task_id`` is the task
+    of a job array the run was. A value that the format cannot hold is ``None``, never
+    copied."""
 
     def text(key: str, kind: str) -> object:
         value = provenance.get(key)
@@ -1078,7 +1138,7 @@ def run_record(
         "status": status,
         "started_utc": text("started_utc", "utc_or_null"),
         "ended_utc": text("ended_utc", "utc_or_null"),
-        "scheduler": {"kind": "slurm", "job_id": job_id, "array_task_id": None},
+        "scheduler": {"kind": "slurm", "job_id": job_id, "array_task_id": array_task_id},
         "hardware": {"gpu": text("gpu", "label_or_null")},
         # The job ran the tree on its PYTHONPATH, which may have changed since it was
         # planned; the job spec beside the record holds the commit it was planned with.
@@ -1127,7 +1187,7 @@ def _box_digests(folder: Path) -> list[dict[str, object]] | None:
     return digests
 
 
-def _fetch_warnings(
+def fetch_warnings(
     record: Mapping[str, object],
     experiment: Mapping[str, object],
     provenance: Mapping[str, object],
@@ -1179,8 +1239,12 @@ def _fetch_warnings(
     return warnings
 
 
+def json_text(document: object) -> str:
+    return json.dumps(document, indent=2, sort_keys=True) + "\n"
+
+
 def _write_json(path: Path, document: object) -> None:
-    path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    path.write_text(json_text(document), encoding="utf-8")
 
 
 __all__ = [
@@ -1192,8 +1256,12 @@ __all__ = [
     "confirmed",
     "copy_small_files",
     "experiment_from_document",
+    "fetch_warnings",
+    "json_text",
     "load_experiment",
     "model_run_argv",
     "parse_bindings",
+    "run_provenance",
     "run_record",
+    "small_files",
 ]

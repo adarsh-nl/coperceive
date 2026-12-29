@@ -170,7 +170,11 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -264,7 +268,11 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -285,7 +293,11 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -306,7 +318,11 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -327,7 +343,11 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -348,7 +368,11 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -369,7 +393,11 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -483,7 +511,11 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -530,7 +562,11 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -715,7 +751,11 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -778,7 +818,11 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_recorded",
+        "own_code_no_record",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -901,7 +945,9 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -920,7 +966,9 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -934,7 +982,9 @@
         "evaluate_after_run",
         "experiment_fault_v2",
         "experiment_fault_repair",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -1008,7 +1058,9 @@
       "cases": [
         "experiment_fault_v2",
         "experiment_fault_repair",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -1027,7 +1079,9 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -1046,7 +1100,9 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -1065,7 +1121,9 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     },
     {
@@ -1084,7 +1142,9 @@
         "experiment_fault_repair",
         "experiment_config_overrides",
         "experiment_config_base_sha256",
-        "experiment_overrides_repair"
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
       ]
     }
   ],

@@ -35,13 +35,14 @@ const React = await import("react");
 const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { OwnModels } = await import("./OwnModels.tsx");
-const { LIMIT_MINUTES, stateLabel, stateSource } = await import("./ownModelData.ts");
+const { LIMIT_MINUTES, buildBlocked, stateLabel, stateSource } = await import("./ownModelData.ts");
 const { _setInvokeForTesting, _setListenForTesting } = await import("./clusterDatasets.ts");
+import type { CodeUse } from "./OwnModels.tsx";
 import type { CodeState, OwnModel } from "./ownModelData.ts";
 
 const source = (path: string) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
 const vectors = JSON.parse(source("tests/fixtures/model_code/vectors.json")) as {
-  limits: { clone: number };
+  limits: Record<"clone" | "build", number>;
   messages: Record<string, string>;
 };
 
@@ -49,6 +50,7 @@ const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const KEY = `github.com/example-lab/example-model/${COMMIT}`;
 const FOLDER = `/data/lab/runs/coperceive-models/${KEY}`;
 const CLONE = `sh -c 'the clone script, with "$1" and <b>no</b> markup' sh ${FOLDER}`;
+const BUILD = `sh -c 'the build script' sh ${FOLDER} ${FOLDER}.build`;
 
 function model(overrides: Partial<OwnModel> = {}): OwnModel {
   return {
@@ -57,18 +59,20 @@ function model(overrides: Partial<OwnModel> = {}): OwnModel {
     commit: COMMIT,
     package: "example_pkg",
     python: "/opt/envs/a/bin/python",
+    setup: "example_pkg/setup.py",
     state: "not_cloned",
     report: null,
     folder: FOLDER,
     cloneCommand: CLONE,
+    buildCommand: BUILD,
     problem: null,
     running: null,
     ...overrides,
   };
 }
 
-function after(state: CodeState, message: string): OwnModel {
-  return model({ state, report: { state, folder: FOLDER, atMs: 1_700_000_000_000, message } });
+function after(step: "clone" | "build", state: CodeState, message: string): OwnModel {
+  return model({ state, report: { step, state, folder: FOLDER, atMs: 1_700_000_000_000, message } });
 }
 
 let calls: { command: string; args: Record<string, unknown> }[] = [];
@@ -94,16 +98,18 @@ async function settled(work: () => void = () => undefined) {
   });
 }
 
-async function mount(given: typeof answers) {
+async function mount(given: typeof answers, use: CodeUse | null = null) {
   calls = [];
   answers = given;
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
   const server = { id: "server-1", name: "Cluster A" };
-  await settled(() => root.render(React.createElement(OwnModels, { server })));
+  const show = (now: CodeUse | null) => settled(() => root.render(React.createElement(OwnModels, { server, use: now })));
+  await show(use);
   return {
     host,
+    show,
     close: async () => {
       await settled(() => root.unmount());
       host.remove();
@@ -119,7 +125,7 @@ async function press(label: string, within: ParentNode = document) {
   await settled(() => found.click());
 }
 const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]');
-const sent = () => calls.filter(({ command }) => command === "model_code_clone");
+const sent = () => calls.filter(({ command }) => /_(clone|build)$/.test(command));
 
 async function type(host: Element, label: RegExp, value: string) {
   const found = [...host.querySelectorAll("label")].find((item) => label.test(item.textContent ?? ""));
@@ -138,7 +144,8 @@ test("nothing is asked until the panel is opened, and it says how such a model i
   assert.equal(button("Bring your own model…", host)?.getAttribute("aria-expanded"), "false");
   await press("Bring your own model…");
   assert.deepEqual(calls, [{ command: "model_code_list", args: { profileId: "server-1" } }]);
-  assert.match(host.textContent ?? "", /done with the command line for\s+now: coperceive model build and coperceive model run/);
+  assert.match(host.textContent ?? "", /choose a model of the OpenCOOD plugin to run it\./);
+  assert.doesNotMatch(host.textContent ?? "", /command line/);
   assert.match(host.textContent ?? "", /No model code is registered for Cluster A\./);
   await close();
   assert.deepEqual(listeners, []);
@@ -162,7 +169,7 @@ test("a refused registration shows the shell's own text at each field and keeps 
     command: "model_code_register",
     args: {
       profileId: "server-1",
-      code: { url: "https://user:token@github.com/o/r", commit: "main", package: "example_pkg", python: "" },
+      code: { url: "https://user:token@github.com/o/r", commit: "main", package: "example_pkg", python: "", setup: "" },
     },
   });
   for (const [input, text] of [[url, vectors.messages.url_credentials], [commit, vectors.messages.commit]] as const) {
@@ -175,6 +182,8 @@ test("a refused registration shows the shell's own text at each field and keeps 
   assert.equal(host.querySelectorAll('[aria-invalid="true"]').length, 0);
   assert.equal(commit.value, "", "a saved registration leaves an empty form");
   assert.ok(host.textContent?.includes(`Folder: ${FOLDER}`));
+  assert.ok(button("Build…", host)?.disabled, "there is nothing to build before the clone");
+  assert.match(host.textContent ?? "", /Clone it before you build it\./);
   await close();
 });
 
@@ -222,28 +231,52 @@ test("the dialog shows the exact clone command, starts on Cancel, and only Clone
   await press("Stop waiting");
   assert.deepEqual(calls.at(-1), { command: "cancel_cluster_command", args: { requestId } });
   const words = "Stopped. The state on the cluster is not known.";
-  await settled(() => end([after("unknown", words)]));
+  await settled(() => end([after("clone", "unknown", words)]));
   assert.equal(host.querySelector('[role="alert"]')?.textContent, words);
   assert.match(host.querySelector('[role="group"]')?.textContent ?? "", /Unknown/);
   assert.equal(document.activeElement?.textContent, "Clone…");
   await close();
 });
 
-test("a refusal of the shell is an alert, and the list is read again", async () => {
+test("building says that it runs the repository's code, and a refusal reads the list again", async () => {
   const { host, close } = await mount({
-    model_code_list: () => [model()],
-    model_code_clone: () => Promise.reject("The clone command changed since the dialog opened."),
+    model_code_list: () => [after("clone", "cloned", "at the commit")],
+    model_code_build: () => Promise.reject("The build command changed since the dialog opened."),
   });
   await press("Bring your own model…");
-  await press("Clone…");
-  await press("Clone", dialog()!);
-  assert.equal(host.querySelector('[role="alert"]')?.textContent, "The clone command changed since the dialog opened.");
-  assert.deepEqual(calls.map(({ command }) => command), ["model_code_list", "model_code_clone", "model_code_list"]);
+  await press("Build…");
+  const said = dialog()?.textContent ?? "";
+  assert.equal(dialog()?.querySelector("pre")?.textContent, BUILD);
+  for (const fact of [
+    "it runs the repository's setup script under your account",
+    "Setup script: example_pkg/setup.py",
+    "it can do anything your account can",
+    "in a CPU job instead",
+    "up to 30 minutes",
+  ]) {
+    assert.ok(said.includes(fact), `${fact} in ${said}`);
+  }
+  await press("Build", dialog()!);
+  assert.equal(host.querySelector('[role="alert"]')?.textContent, "The build command changed since the dialog opened.");
+  assert.deepEqual(calls.map(({ command }) => command), ["model_code_list", "model_code_build", "model_code_list"]);
+  await close();
+});
+
+test("a build that failed is an alert, although the clone is still good", async () => {
+  const words = "The build command stopped with exit code 11: no compiler.";
+  const { host, close } = await mount({
+    model_code_list: () => [after("clone", "cloned", "at the commit")],
+    model_code_build: () => [after("build", "cloned", words)],
+  });
+  await press("Bring your own model…");
+  await press("Build…");
+  await press("Build", dialog()!);
+  assert.equal(host.querySelector('[role="alert"]')?.textContent, words);
   await close();
 });
 
 test("a command of an earlier screen is shown as running, can be stopped, and its end is read", async () => {
-  let list = [model({ running: { requestId: "earlier" } })];
+  let list = [model({ running: { step: "clone", requestId: "earlier" } })];
   const { host, close } = await mount({ model_code_list: () => list, cancel_cluster_command: () => null });
   await press("Bring your own model…");
   assert.match(host.textContent ?? "", /started earlier is still running/);
@@ -258,7 +291,7 @@ test("a command of an earlier screen is shown as running, can be stopped, and it
   await press("Stop waiting", host);
   assert.deepEqual(calls.at(-1), { command: "cancel_cluster_command", args: { requestId: "earlier" } });
   assert.ok(button("Stopping…", host)?.disabled);
-  list = [after("cloned", "at the commit")];
+  list = [after("clone", "cloned", "at the commit")];
   await settled(() => {
     for (const listener of listeners) listener({ requestId: "earlier", kind: "model-code", event: "ended" });
   });
@@ -273,7 +306,7 @@ test("closing the panel during a command keeps Stop, and an end elsewhere leaves
   let requestId = "";
   let end: (list: OwnModel[]) => void = () => undefined;
   const { host, close } = await mount({
-    model_code_list: () => [model({ running: requestId ? { requestId } : null })],
+    model_code_list: () => [model({ running: requestId ? { step: "clone", requestId } : null })],
     model_code_clone: (args) => {
       requestId = String(args.requestId);
       return new Promise((resolve) => (end = resolve));
@@ -300,6 +333,38 @@ test("closing the panel during a command keeps Stop, and an end elsewhere leaves
   await close();
 });
 
+test("the run takes the code the user chooses, its compiled modules only when asked", async () => {
+  const chosen: unknown[] = [];
+  const use = (choice: CodeUse["choice"]): CodeUse => ({ choice, onChoose: (next) => chosen.push(next) });
+  const code = {
+    url: "https://github.com/example-lab/example-model.git",
+    commit: COMMIT,
+    package: "example_pkg",
+    python: "/opt/envs/a/bin/python",
+  };
+  const { host, show, close } = await mount(
+    { model_code_list: () => [after("build", "built", "built")], model_code_remove: () => [] },
+    use(null),
+  );
+  await press("Bring your own model…");
+  assert.equal(button("Use this code", host)?.getAttribute("aria-pressed"), "false");
+  assert.equal(host.querySelector('input[type="checkbox"]'), null);
+  await press("Use this code");
+  assert.deepEqual(chosen.pop(), { ...code, build: false });
+  await show(use({ ...code, build: false }));
+  assert.equal(button("Use this code", host)?.getAttribute("aria-pressed"), "true");
+  assert.ok(host.textContent?.includes(`This run imports ${code.url} at commit ${COMMIT}.`));
+  const box = host.querySelector<HTMLInputElement>('input[type="checkbox"]');
+  assert.ok(box && !box.checked, "off by default");
+  await settled(() => box.click());
+  assert.deepEqual(chosen.pop(), { ...code, build: true });
+  await press("Use this code");
+  assert.equal(chosen.pop(), null, "pressed again: the plugin's own code");
+  await press("Remove from list");
+  assert.deepEqual(chosen, [null], "a run cannot keep code that left the list");
+  await close();
+});
+
 test("removing changes the list only and says so", async () => {
   const { host, close } = await mount({ model_code_list: () => [model()], model_code_remove: () => [] });
   await press("Bring your own model…");
@@ -310,14 +375,20 @@ test("removing changes the list only and says so", async () => {
   await close();
 });
 
-test("each state has its own words, and the time limit is the shared one", () => {
-  const labels = (["not_cloned", "cloned", "attention", "unknown"] as const).map(
+test("each state has its own words, and the time limits are the shared ones", () => {
+  const labels = (["not_cloned", "cloned", "built", "attention", "unknown"] as const).map(
     (state) => stateLabel(model({ state })).label,
   );
-  assert.equal(new Set(labels).size, 4);
+  assert.equal(new Set(labels).size, 5);
   assert.match(stateSource(model()), /^This app has no result of a command for this folder/);
-  assert.match(stateSource(after("cloned", "exact")), /^Last clone command, .*: exact$/);
-  assert.deepEqual({ clone: LIMIT_MINUTES * 60 }, vectors.limits);
+  assert.match(stateSource(after("build", "built", "exact")), /^Last build command, .*: exact$/);
+  assert.equal(buildBlocked(model({ state: "unknown" })), null);
+  assert.match(buildBlocked(model({ state: "attention" })) ?? "", /^Do what the last command says, then choose Clone/);
+  assert.match(buildBlocked(model({ setup: null, state: "cloned" })) ?? "", /without a setup script/);
+  assert.deepEqual(
+    { clone: LIMIT_MINUTES.clone * 60, build: LIMIT_MINUTES.build * 60 },
+    vectors.limits,
+  );
 });
 
 test("the shell has every command the panel calls, with these arguments", () => {
@@ -328,6 +399,7 @@ test("the shell has every command the panel calls, with these arguments", () => 
     model_code_register: ["profile_id: String", "code: SavedCode"],
     model_code_remove: ["profile_id: String", "key: String"],
     model_code_clone: ["profile_id: String", "key: String", "command: String", "request_id: Option<String>"],
+    model_code_build: ["profile_id: String", "key: String", "command: String", "request_id: Option<String>"],
   };
   for (const [name, parameters] of Object.entries(wanted)) {
     const found = new RegExp(`#\\[tauri::command\\]\\s*pub async fn ${name}\\(([^)]*)\\)`).exec(rust);

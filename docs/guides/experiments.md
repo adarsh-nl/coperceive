@@ -170,6 +170,22 @@ coperceive experiment fetch <run_id> --out /home/<you>/predictions --to /home/<y
 
 `fetch` never writes over files: a `<to>/<run_id>/` that holds files is refused. It reads `run.json` and the box files and builds the run record before it writes anything, so a run it refuses (no readable `run.json`, no run status, a box file that is not Parquet) leaves no folder behind. If it stops while it writes (a full disk, say), it says so: remove `<to>/<run_id>/` and fetch again. It warns when the checkpoint md5 the run recorded is not the experiment's, when the loaded model is not the model the key stands for in the manifest's `zoo` block, and when the plugin reports a code commit that is not `model.code`'s. A job that ended without bringing its run home is refused with the job's log file names.
 
+**The cells of a grid.** Give `fetch` the grid's own run id. It asks the scheduler for the state of every task, as `grid-status` does, and goes through the cells in order:
+
+```bash
+coperceive experiment fetch <grid run-id> --out /home/<you>/predictions --to /home/<you>/runs
+```
+
+| Printed | What happened |
+| --- | --- |
+| `fetched` | The task completed. The run's small files came from `<out>/<cell run id>/`, where the task copied its run, to `<to>/<cell run id>/`, with `run-record.json`, `experiment.json` and `job.json` beside them (see below for a cell without `job.json`). |
+| `already there` | Every file is in `<to>` and is the same. |
+| `not finished` | The task is pending, running or in a state Slurm did not name. Fetch again later. |
+| `failed` | The task failed or was cancelled. Nothing is copied; the line names the folder that holds what it brought home, if anything. |
+| `not fetched` | The task completed and its run could not be taken; the line says why. The command then ends with an error, after it has gone through the other cells. |
+
+Run the same command again to fetch the cells that ended since: a file that is already home is compared, never written over. When a file in `<to>` differs from the run's, the cell is named and left exactly as it is; move that folder away, or fetch into another `--to`. The same size limit and file kinds hold as for one run, and no link is followed. The predicted boxes (`boxes.parquet`) of a grid can be large, so they stay behind unless you add `--predictions`; the run record holds their sha256 either way. For a grid whose script you submitted by hand, the record has no job number: add `--job-id` with the number `sbatch` printed. The cells then come without `job.json`, because nothing says that the files of the grid are still the ones that ran. If you have not planned the grid again since, put the number into `<out>/.slurm/<run-id>.array.json` instead, in place of `null` (`"job_id": "<digits>"`); fetching again adds the `job.json` files. A cell also comes without `job.json`, with a warning, when its run recorded other options or faults than the grid's files plan, or when an earlier coperceive made it and did not record the job array. `fetch` takes the cells of a grid only; the runs of a robustness sweep are in its `--out` folder.
+
 `<to>` is a predictions root like any other: `coperceive eval report <run_id> --root <scenes> --predictions <to>` prints the run's table ([Evaluate predictions](evaluate.md)).
 
 ## Train
@@ -260,7 +276,7 @@ The step **Config overrides (optional)** edits what `config.overrides` holds ([C
 
 - **Add override** adds a row. Type the path key by key, one key per field (**Add key**), never as a dotted text, and choose what the value is: number, text, true or false, null, or a list written as JSON. A number is kept as you type it, because the config tells `1` from `1.0`: for a whole number of the config write no point. A row that a job cannot carry says what is wrong with it, and nothing is sent while one does;
 - **Check overrides on the cluster…** shows the exact command first, `coperceive model overrides ... --json` with the manifest, the model, the checkpoint, the options and the interpreter of the run, with the focus on **Cancel**. When you confirm it, it runs once on the login node over SSH. It starts the model plugin's own Python there, which reads the one config file inside the checkpoint's archive: no weights are loaded, no GPU is used and no job is submitted. The app waits at most 120 s for the answer; coperceive itself ends the plugin's check after 120 s. An answer over 1 MiB, or one that is not about exactly these overrides (`1` is not `1.0`), does not count as checked. When the check fails, the dialog stays open with the reason: the plugin's own words for a refused override, or what to do about the connection or the server's coperceive when nothing was checked;
-- a passed check lists each path with the config's own value and the new one. **Check plan** needs a passed check of exactly these choices: another override, model, checkpoint, option, interpreter or server makes it stale. The confirmation of the job shows the same lines, ending with coperceive's own reminder that the job checks the overrides again when it loads the model.
+- a passed check lists each path with the config's own value and the new one. **Check plan** needs a passed check of exactly these choices: another override, model, checkpoint, option, interpreter or server makes it stale. For a run of [registered code](own-model.md#run-it-from-the-app) the command names the clone folder and the interpreter recorded with it, as the job does, and another commit, package, build choice or recorded interpreter makes the check stale too. The confirmation of the job shows the same lines, ending with coperceive's own reminder that the job checks the overrides again when it loads the model.
 
 The app writes the same canonical text for the job as `coperceive experiment plan` (the two are compared in the tests, byte for byte), as the last model option of the run line. It refuses a number too large for a floating-point value (such as `1e400`), as coperceive does; it also refuses a whole number beyond that range (about 1.8e308), which coperceive takes. The app keeps the last passed check per server until it is closed.
 
@@ -269,10 +285,10 @@ The app writes the same canonical text for the job as `coperceive experiment pla
 **Fill the config overrides from an experiment file (optional)**, above the steps, opens an `experiment.json` or a run's capsule from your computer. The file is only read on the page: no command runs, nothing is sent, and nothing is checked yet.
 
 - **What it fills**: the rows of **Config overrides**, replacing the ones there, and the sha256 of the config they were written for (`config.base_sha256`), which the step shows. A number stays spelled as in the file. Edit the rows as usual, then check them.
-- **What it does not fill**: everything else. Each other value the file states (dataset, split, scenes, model, checkpoint, preset, protocol, fault, seeds, hashes) is listed under **Not taken from the file** by its name in the format. What is not listed is empty in the file: without `fault` it has no faults, without `eval.preset` no preset. Choose the same in the steps yourself if you want that experiment: the plan runs what the page shows. A capsule's record of its own run is not read; to repeat that job as it was, [run it again](evaluate-on-hpc.md#run-a-job-again).
+- **What it does not fill**: everything else. Each other value the file states (dataset, split, scenes, model, checkpoint, preset, protocol, fault, seeds, hashes) is listed under **Not taken from the file** by its name in the format. What is not listed is empty in the file: without `fault` it has no faults, without `eval.preset` no preset. Choose the same in the steps yourself if you want that experiment: the plan runs what the page shows. A repository the file names (`model.code`) is listed too and never chosen by the file: choose it under [Bring your own model](own-model.md#run-it-from-the-app), or the run uses the plugin's own code. A capsule's record of its own run is not read; to repeat that job as it was, [run it again](evaluate-on-hpc.md#run-a-job-again).
 - **What it refuses**, with the reason and without changing the form: a file over 1 MiB, one that is not UTF-8 or not JSON, one that is no experiment, a repro card of another version than 2, a field this app does not know, a missing field or one of the wrong type, an experiment that trains a model, and overrides a job cannot carry. The list and the overrides of a file opened before stay. The app reads the experiment's own fields as strictly as `coperceive experiment plan` does, but it does not recompute the experiment's `id`, and of a capsule's other blocks it checks only the names: `coperceive` can still refuse a capsule that the app has read.
 
-The config of the file is then held against the checkpoint you choose, as `coperceive experiment plan` holds it: the experiment the app plans names it, **Check plan** needs a passed check of the checkpoint's config, and it refuses a checkpoint whose config has another sha256, naming both. The step says so as soon as the check has found another config. The named config stays when you edit a row or choose another model, checkpoint or server; it goes when you remove the last row, open another file, or press **Allow any config**. A model that takes no config overrides has nothing to hold it against, and the plan's notes say so.
+The config of the file is then held against the checkpoint you choose, as `coperceive experiment plan` holds it: the experiment the app plans names it, **Check plan** needs a passed check of the checkpoint's config, and it refuses a checkpoint whose config has another sha256, naming both. This is the same for a run of registered code, whose check runs with the clone folder and the interpreter of the job. The step says so as soon as the check has found another config. The named config stays when you edit a row or choose another model, checkpoint or server; it goes when you remove the last row, open another file, or press **Allow any config**. A model that takes no config overrides has nothing to hold it against, and the plan's notes say so.
 
 ### The app's job
 
@@ -358,8 +374,11 @@ coperceive experiment grid-status --out /home/<you>/predictions --run-id <run-id
 prints each cell's state as `robustness status` does, with its values, for example
 `cell 2: completed <cell run id>; model=fcooper-lidar-opv2v, max_agents=2`. Read a finished
 cell with `coperceive eval report <cell run id> --root <scenes> --predictions <out>`. The
-cells of a grid have no submission record, so `experiment status` and `fetch` do not take
-them, and an array task has no job spec. The desktop app does not write or submit grids yet.
+cells of a grid have no submission record, so `experiment status` does not take them;
+[`experiment fetch`](#fetch) takes the grid's run id and brings every finished cell home. A
+cell's run has a capsule like any run (`coperceive repro export <cell run id> --capsule`), and
+`coperceive repro rerun` of it is a single job that runs that one cell. The desktop app does
+not write or submit grids yet.
 
 ## More detail
 

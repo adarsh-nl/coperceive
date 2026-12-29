@@ -72,12 +72,14 @@ import {
   jobStateLabel,
   submissionSummary,
   walltimeProblem,
+  type CodeChoice,
   type EvalPresetChoices,
   type JobSubmitOutcome,
   type PipelineEntry,
   type RunPlan,
   type SubmissionPreview,
 } from "./runPlan";
+import { takesOwnCode } from "./runCode";
 import type { ServerEntry } from "./hpc";
 import { errorText } from "./errors";
 
@@ -113,6 +115,9 @@ export default function NewExperiment() {
   const [checkpoint, setCheckpoint] = useState("");
   const [trustPickle, setTrustPickle] = useState(false);
   const [pluginPython, setPluginPython] = useState("");
+  // The server's default interpreter (Settings), and the registered code this run imports.
+  const [pythonDefault, setPythonDefault] = useState("");
+  const [ownCode, setOwnCode] = useState<CodeChoice | null>(null);
   const [overrides, setOverrides] = useState<OverrideRow[]>([]);
   // The sha256 of the config the overrides of an opened experiment file were written for.
   const [baseSha256, setBaseSha256] = useState<string | null>(null);
@@ -160,6 +165,8 @@ export default function NewExperiment() {
   const preset = fittingPresets.find((entry) => entry.id === presetId) ?? null;
   const takesCheckpoint = modelTakes(model, "checkpoint");
   const takesPickle = modelTakes(model, TRUST_PICKLE_OPTION);
+  const takesCode = takesOwnCode(model?.pipeline.builtin?.models[model.key]?.options);
+  const code = takesCode ? ownCode : null;
   const fault = withFaults && faultText.trim() !== "" ? readFaultText(faultText) : null;
 
   const repair = withFaults ? readRepair(repairFields) : null;
@@ -178,6 +185,7 @@ export default function NewExperiment() {
           checkpoint,
           trustCheckpointPickle: trustPickle,
           pluginPython,
+          code,
           preset,
           faultText: withFaults ? faultText : null,
           repair: withFaults ? repairFields : null,
@@ -225,6 +233,20 @@ export default function NewExperiment() {
     setBaseSha256(base);
   };
 
+  // The interpreter recorded with the clone runs registered code, unless the field names one.
+  const codeChosen = useRef(false);
+  const chooseCode = (choice: CodeChoice | null) => {
+    changed();
+    codeChosen.current = choice !== null;
+    if ((choice === null) !== (ownCode === null)) setPluginPython(choice ? "" : pythonDefault);
+    setOwnCode(choice);
+  };
+  // Another model that takes no registered code: the choice and its interpreter go with it.
+  useEffect(() => {
+    if (model && !takesCode && ownCode) chooseCode(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [model, takesCode]);
+
   const chooseRepair = choose(setRepairFields);
   const setOption = (at: number, part: Partial<RepairFields["options"][number]>) =>
     chooseRepair({
@@ -251,6 +273,8 @@ export default function NewExperiment() {
     setSplitName("");
     setModelId("");
     setPresetId("");
+    setOwnCode(null);
+    codeChosen.current = false;
     void listPipelineOptions(profileId)
       .then((listed) => {
         if (current) setPipelines(listed);
@@ -267,13 +291,15 @@ export default function NewExperiment() {
       .catch((e) => {
         if (current) setPresets({ presets: [], unavailable: errorText(e) });
       });
+    const starts = (interpreter: string) => {
+      if (!current) return;
+      setPythonDefault(interpreter);
+      // Code chosen before this answer keeps the field empty: its recorded interpreter runs it.
+      if (!codeChosen.current) setPluginPython(interpreter);
+    };
     void getPluginPythonSetting(profileId)
-      .then((value) => {
-        if (current) setPluginPython(typeof value === "string" ? value : "");
-      })
-      .catch(() => {
-        if (current) setPluginPython("");
-      });
+      .then((value) => starts(typeof value === "string" ? value : ""))
+      .catch(() => starts(""));
     return () => {
       current = false;
     };
@@ -417,8 +443,11 @@ export default function NewExperiment() {
       : "Build an experiment on one of your servers",
   });
 
-  // The dialog states the choices the plan was made from, never the ones on screen.
-  const facts = checked ? confirmationFacts(checked.choices, checked.mapped.notes, checked.mapped.overrides_check) : [];
+  // The dialog states the choices the plan was made from, never the ones on screen, with the
+  // check its config overrides passed and the registered code of the script it shows.
+  const facts = checked
+    ? confirmationFacts(checked.choices, checked.mapped.notes, checked.mapped.overrides_check, confirming?.code)
+    : [];
   const datasetName = dataset ? `${dataset.adapter} · ${dataset.rawRoot}` : "";
   const sceneValue =
     scenes.state === "ready" ? `${sceneIds.length} of ${scenes.sceneIds.length} prepared scenes` : "";
@@ -622,7 +651,13 @@ export default function NewExperiment() {
                 ) : null}
               </Step>
 
-              {profile ? <OwnModels key={profile.id} server={{ id: profile.id, name: profile.profile.name }} /> : null}
+              {profile ? (
+                <OwnModels
+                  key={profile.id}
+                  server={{ id: profile.id, name: profile.profile.name }}
+                  use={takesCode ? { choice: ownCode, onChoose: chooseCode } : null}
+                />
+              ) : null}
 
               <Step
                 index={5}
@@ -668,7 +703,7 @@ export default function NewExperiment() {
                   id="experiment-plugin-python"
                   className="c-path-input"
                   value={pluginPython}
-                  placeholder="from the model's manifest"
+                  placeholder={code ? "the one recorded with the clone" : "from the model's manifest"}
                   onChange={(event) => choose(setPluginPython)(event.target.value)}
                 />
               </Step>
@@ -690,6 +725,7 @@ export default function NewExperiment() {
                   read={readOverrides(overrides)}
                   takesOverrides={modelTakes(model, OVERRIDES_OPTION)}
                   serverName={profile?.profile.name ?? ""}
+                  ownCode={code !== null}
                   onChange={(rows) => chooseOverrides(rows)}
                   onAnyConfig={() => choose(setBaseSha256)(null)}
                   diff={diff}

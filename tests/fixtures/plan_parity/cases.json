@@ -1406,6 +1406,306 @@
       },
       "perturbation": "{\"agents\":{\"-rsu 'a' $HOME `id`\":{\"pose_offset_x\":0.5,\"pose_offset_yaw\":10.0}},\"format\":\"coperceive-fault-spec\",\"format_version\":2,\"seed\":7}",
       "config_overrides": "[{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` \u00e9\"},{\"path\":[\"postprocess\",\"target_args\",\"score_threshold\"],\"value\":0.3}]"
+    },
+    {
+      "name": "own_code_recorded",
+      "about": "The case no_raw_root run from a registered model codebase (\"Bring your own model\"): the clone folder, package and compiled modules as options, and the interpreter recorded beside the clone, which both sides read where the run is planned and pass as --plugin-python. The checkpoint's pickle is trusted explicitly.",
+      "root": "/data/v2xset",
+      "model": "cobevt-lidar-v2xset",
+      "plugin": "opencood",
+      "manifest": "plugins/opencood/coperceive_opencood_model/model.yaml",
+      "model_list": "model_list_no_raw.json",
+      "profile": {
+        "partition": "gpu-typea",
+        "discovered_gpu_types": [
+          "typea"
+        ],
+        "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+        "results_root": "/home/tester/results",
+        "modules": [
+          "python/3.9.18"
+        ],
+        "coperceive_command": [
+          "/opt/venv/bin/python",
+          "-m",
+          "coperceive"
+        ],
+        "kind": "modules"
+      },
+      "cli_logs": "/home/tester/logs",
+      "python": "/opt/venv/bin/python",
+      "pyvenv_cfg": "home = /software/python/3.9.18/bin\ninclude-system-site-packages = false\nversion = 3.9.18\n",
+      "coperceive_root": "/opt/coperceive",
+      "samples": 1490,
+      "raw_root": false,
+      "media_root": false,
+      "ckpt_root": false,
+      "checkpoint": "/data/v2xset/checkpoints/cobevt.zip",
+      "code": {
+        "url": "https://github.com/example-lab/example-model",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "package": "example_pkg",
+        "build": true
+      },
+      "recorded_python": "/opt/envs/own/bin/python",
+      "extras": [
+        "trust_checkpoint_pickle=true"
+      ]
+    },
+    {
+      "name": "own_code_no_record",
+      "about": "A registered model codebase cloned without an interpreter: nothing is recorded beside the clone, so both run lines end with --no-recorded-python and the job never looks for a record. No compiled modules were asked for, so neither line names code_build.",
+      "root": "/data/v2xset",
+      "model": "cobevt-lidar-v2xset",
+      "plugin": "opencood",
+      "manifest": "plugins/opencood/coperceive_opencood_model/model.yaml",
+      "model_list": "model_list_no_raw.json",
+      "profile": {
+        "partition": "gpu-typea",
+        "discovered_gpu_types": [
+          "typea"
+        ],
+        "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+        "results_root": "/home/tester/results",
+        "modules": [
+          "python/3.9.18"
+        ],
+        "coperceive_command": [
+          "/opt/venv/bin/python",
+          "-m",
+          "coperceive"
+        ],
+        "kind": "modules"
+      },
+      "cli_logs": "/home/tester/logs",
+      "python": "/opt/venv/bin/python",
+      "pyvenv_cfg": "home = /software/python/3.9.18/bin\ninclude-system-site-packages = false\nversion = 3.9.18\n",
+      "coperceive_root": "/opt/coperceive",
+      "samples": 1490,
+      "raw_root": false,
+      "media_root": false,
+      "ckpt_root": false,
+      "checkpoint": "/data/v2xset/checkpoints/cobevt.zip",
+      "code": {
+        "url": "https://github.com/example-lab/example-model",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "package": "example_pkg",
+        "build": false
+      },
+      "recorded_python": null
+    },
+    {
+      "name": "own_code_experiment",
+      "about": "An experiment whose model.code names a registered codebase, without a fault spec: the app writes the code options from the registration, the CLI takes the clone folder as the binding option-code_dir. The compiled modules are used and no interpreter is recorded.",
+      "root": "/data/v2xset",
+      "model": "cobevt-lidar-v2xset",
+      "plugin": "opencood",
+      "manifest": "plugins/opencood/coperceive_opencood_model/model.yaml",
+      "model_list": "model_list_no_raw.json",
+      "profile": {
+        "partition": "gpu-typea",
+        "discovered_gpu_types": [
+          "typea"
+        ],
+        "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+        "results_root": "/home/tester/results",
+        "modules": [
+          "python/3.9.18"
+        ],
+        "coperceive_command": [
+          "/opt/venv/bin/python",
+          "-m",
+          "coperceive"
+        ],
+        "kind": "modules"
+      },
+      "cli_logs": "/home/tester/logs",
+      "python": "/opt/venv/bin/python",
+      "pyvenv_cfg": "home = /opt/python/3.9.18/bin\ninclude-system-site-packages = false\nversion = 3.9.18\n",
+      "coperceive_root": "/opt/coperceive",
+      "samples": 298,
+      "raw_root": false,
+      "media_root": false,
+      "ckpt_root": false,
+      "checkpoint": "/data/v2xset/checkpoints/cobevt.zip",
+      "slurm": {
+        "gres": "gpu:typea:1",
+        "constraint": "feata|featb"
+      },
+      "experiment": {
+        "dataset": {
+          "id": null,
+          "version": null,
+          "manifest_sha256": null,
+          "adapter": null
+        },
+        "split": {
+          "name": "test",
+          "scene_count": 2,
+          "scene_ids": [
+            "val00",
+            "val01"
+          ],
+          "scene_ids_sha256": null,
+          "listing_sha256": null
+        },
+        "model": {
+          "plugin": "opencood",
+          "plugin_version": null,
+          "key": "cobevt-lidar-v2xset",
+          "manifest_sha256": null,
+          "code": {
+            "forge": "github",
+            "owner": "example-lab",
+            "name": "example-model",
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "package": "example_pkg"
+          }
+        },
+        "checkpoint": {
+          "file_name": "cobevt.zip",
+          "sha256": null,
+          "md5": null,
+          "size_bytes": 11
+        },
+        "config": {
+          "base_sha256": null,
+          "overrides": []
+        },
+        "eval": {
+          "preset": null,
+          "protocol": null,
+          "config_sha256": null
+        },
+        "fault": null,
+        "seeds": {
+          "fault": null,
+          "model": null
+        }
+      },
+      "code": {
+        "url": "https://github.com/example-lab/example-model",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "package": "example_pkg",
+        "build": true
+      },
+      "recorded_python": null
+    },
+    {
+      "name": "own_code_overrides",
+      "about": "The own_code_experiment case with config overrides as well (config.overrides, and config_overrides, the one canonical text of them: the text of the config_overrides case), an interpreter recorded with the clone and the checkpoint's pickle trusted. Both run lines have the options in the order coperceive experiment plan writes: the checkpoint and the clone folder (paths), the package and the compiled modules, the trust, the overrides last, and end with the recorded interpreter. Each side checks the overrides with those same options and that same interpreter before the job is written: coperceive experiment plan starts the plugin's check, the app runs coperceive model overrides --json on the cluster; here both checks are answered by the tests. The values are synthetic.",
+      "root": "/data/v2xset",
+      "model": "cobevt-lidar-v2xset",
+      "plugin": "opencood",
+      "manifest": "plugins/opencood/coperceive_opencood_model/model.yaml",
+      "model_list": "model_list_no_raw.json",
+      "profile": {
+        "partition": "gpu-typea",
+        "discovered_gpu_types": [
+          "typea"
+        ],
+        "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+        "results_root": "/home/tester/results",
+        "modules": [
+          "python/3.9.18"
+        ],
+        "coperceive_command": [
+          "/opt/venv/bin/python",
+          "-m",
+          "coperceive"
+        ],
+        "kind": "modules"
+      },
+      "cli_logs": "/home/tester/logs",
+      "python": "/opt/venv/bin/python",
+      "pyvenv_cfg": "home = /opt/python/3.9.18/bin\ninclude-system-site-packages = false\nversion = 3.9.18\n",
+      "coperceive_root": "/opt/coperceive",
+      "samples": 298,
+      "raw_root": false,
+      "media_root": false,
+      "ckpt_root": false,
+      "checkpoint": "/data/v2xset/checkpoints/cobevt.zip",
+      "slurm": {
+        "gres": "gpu:typea:1",
+        "constraint": "feata|featb"
+      },
+      "experiment": {
+        "dataset": {
+          "id": null,
+          "version": null,
+          "manifest_sha256": null,
+          "adapter": null
+        },
+        "split": {
+          "name": "test",
+          "scene_count": 2,
+          "scene_ids": [
+            "val00",
+            "val01"
+          ],
+          "scene_ids_sha256": null,
+          "listing_sha256": null
+        },
+        "model": {
+          "plugin": "opencood",
+          "plugin_version": null,
+          "key": "cobevt-lidar-v2xset",
+          "manifest_sha256": null,
+          "code": {
+            "forge": "github",
+            "owner": "example-lab",
+            "name": "example-model",
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "package": "example_pkg"
+          }
+        },
+        "checkpoint": {
+          "file_name": "cobevt.zip",
+          "sha256": null,
+          "md5": null,
+          "size_bytes": 11
+        },
+        "config": {
+          "base_sha256": null,
+          "overrides": [
+            {
+              "path": [
+                "name"
+              ],
+              "value": "-x it's $HOME `id` \u00e9"
+            },
+            {
+              "path": [
+                "postprocess",
+                "target_args",
+                "score_threshold"
+              ],
+              "value": 0.3
+            }
+          ]
+        },
+        "eval": {
+          "preset": null,
+          "protocol": null,
+          "config_sha256": null
+        },
+        "fault": null,
+        "seeds": {
+          "fault": null,
+          "model": null
+        }
+      },
+      "code": {
+        "url": "https://github.com/example-lab/example-model",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "package": "example_pkg",
+        "build": true
+      },
+      "recorded_python": "/opt/envs/own/bin/python",
+      "extras": [
+        "trust_checkpoint_pickle=true"
+      ],
+      "config_overrides": "[{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` \u00e9\"},{\"path\":[\"postprocess\",\"target_args\",\"score_threshold\"],\"value\":0.3}]"
     }
   ],
   "refusals": [

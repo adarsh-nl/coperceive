@@ -350,6 +350,9 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"The saved plan's interpreter <value> contains a line break or another control character, which cannot go into the job script. Fix the server profile, then rebuild this plan."`
 - `"The saved plan records the interpreter as found by <source>, which this app does not write. Rebuild this plan before submitting."`
 - `"This saved plan's run line does not pass --plugin-python as the plan records it (<path>). Rebuild this plan before submitting."`
+- `"This saved plan's run line and the model code it records do not agree. Rebuild this plan before submitting."`
+- `"The model code <url> at commit <commit> is no longer in this server's list. Register it again under "Bring your own model", then check the plan again. Nothing was submitted."`
+- `"The model code <url> at commit <commit> has another package or interpreter in this server's list now. Choose it again under "Bring your own model", then check the plan again. Nothing was submitted."`
 - `"This saved built-in plan does not run coperceive model run. Rebuild this plan before submitting."`
 - `"This saved plan passes <flag> in the <flag>=VALUE form, which coperceive does not write. Rebuild this plan before submitting."`
 - `"This saved plan runs model run with <flag> <value>, but the plan's <what> is <expected>. Rebuild this plan before submitting."`
