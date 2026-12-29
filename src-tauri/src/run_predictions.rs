@@ -37,7 +37,8 @@ use crate::ssh::{shell_quote, SshTarget};
 /// differ from the command's on the cluster. `transmitted.json`
 /// (`coperceive/models/transmitted.py` `SIZES_FILE`) holds the bytes of features each agent
 /// sent; the server uses it only when it is the file whose hash `run.json` lists. Nothing
-/// else under the run directory is copied.
+/// else under the run directory is copied; the feature maps of a run made with
+/// `--capture-features` stay on the cluster.
 pub const RUN_FILE: &str = "run.json";
 pub const RUN_FILES: [&str; 2] = [RUN_FILE, "perturbation.json"];
 pub const SCENE_FILES: [&str; 5] = [
@@ -788,6 +789,9 @@ mod tests {
             std::fs::write(run.join("Town03-000").join(name), name.as_bytes()).unwrap();
         }
         std::fs::write(run.join("perturbed/Town03-000/frames.json"), b"{}").unwrap();
+        // Saved feature maps are not part of the copy (the viewer says so).
+        std::fs::create_dir_all(run.join("Town03-000/features")).unwrap();
+        std::fs::write(run.join("Town03-000/features/index.json"), b"{}").unwrap();
         let args = vec![
             "-c".to_string(),
             COPY_SCRIPT.to_string(),

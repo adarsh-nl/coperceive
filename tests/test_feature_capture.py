@@ -41,6 +41,7 @@ from coperceive.models.protocol import (
     decode,
     encode,
 )
+from coperceive.models.slurm import SlurmError
 from coperceive.models.spec import load_manifest
 from coperceive.store import write_scene
 from coperceive.viewdata import pose_times
@@ -948,7 +949,6 @@ def test_the_command_captures_and_says_what_it_kept(
     [
         (("--capture-max-bytes", "100"), "--capture-max-bytes needs --capture-features"),
         (("--capture-features", "--capture-max-bytes", "0"), "bytes above 0"),
-        (("--capture-features", "--slurm"), "Run the same command without --slurm"),
     ],
 )
 def test_the_command_refuses_options_it_cannot_honour(
@@ -965,18 +965,62 @@ def test_the_command_refuses_options_it_cannot_honour(
     assert not out.exists()
 
 
-def test_every_command_that_plans_a_job_refuses_capture(
-    roots: tuple[Path, Path, Scene], capsys: pytest.CaptureFixture[str]
-) -> None:
-    _, out, _ = roots
-    # The planner that model run --slurm and the experiment commands share refuses it.
-    args = run_arguments(_command(roots, "--capture-features", "--slurm")[2:])
+def _planned(roots: tuple[Path, Path, Scene], tmp_path: Path, *extra: str) -> str:
+    """The job script ``model run --slurm`` writes for ``extra``; nothing is submitted."""
+    args = run_arguments(
+        _command(roots, *extra, "--slurm", "--slurm-partition", "cpu-a")[2:]
+        + ["--slurm-scratch-template", "/scratch/$USER/$SLURM_JOB_ID"]
+        + ["--slurm-logs", str(tmp_path / "logs"), "--slurm-results", str(tmp_path / "res")]
+    )
     manifest, options = prepare_run(args)
-    with pytest.raises(BatchError, match="Run the same command without --slurm"):
-        plan_slurm(args, manifest, options)
-    assert not out.exists()
-    # An experiment has no capture field, and experiment plan has no such option.
-    with pytest.raises(SystemExit) as stopped:
-        main(["experiment", "plan", "experiment.json", "--capture-features"])
-    assert stopped.value.code == 2
-    assert "unrecognized arguments: --capture-features" in capsys.readouterr().err
+    return plan_slurm(args, manifest, options).plan.script
+
+
+def test_a_planned_job_passes_feature_capture_to_its_run_line(
+    roots: tuple[Path, Path, Scene], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The planner that model run --slurm and the experiment commands share writes it.
+    _, out, _ = roots
+    plain = _planned(roots, tmp_path)
+    assert "--capture-features" not in plain and "--capture-max-bytes" not in plain
+    script = _planned(roots, tmp_path, "--capture-features", "--capture-max-bytes", "500000")
+    (line,) = [line for line in script.splitlines() if " -m coperceive model run " in line]
+    assert line.endswith(" --capture-features --capture-max-bytes 500000"), line
+    default = _planned(roots, tmp_path, "--capture-features")
+    (line,) = [line for line in default.splitlines() if " -m coperceive model run " in line]
+    assert line.endswith(" --capture-features"), line
+    # A budget without the option is refused when the job is planned, as model run does.
+    with pytest.raises(SlurmError, match="--capture-max-bytes needs --capture-features"):
+        _planned(roots, tmp_path, "--capture-max-bytes", "100")
+    assert not (out / "r1").exists()  # planning runs nothing
+    # An experiment has no capture field, and neither experiment plan nor the two commands
+    # that write a job array (an experiment grid, a robustness sweep) has such an option.
+    for command in (
+        ["experiment", "plan", "experiment.json"],
+        ["experiment", "grid", "grid.json"],
+        ["robustness", "sweep", "sweep.json", "--scenes", "scenes", "--out", "runs"],
+    ):
+        with pytest.raises(SystemExit) as stopped:
+            main([*command, "--capture-features"])
+        assert stopped.value.code == 2
+        assert "unrecognized arguments: --capture-features" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_a_finished_run_id_is_planned_again_with_and_without_feature_capture(
+    roots: tuple[Path, Path, Scene],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    captured: bool,
+) -> None:
+    """The boxes are the same either way, so capture is no other setting of the run id: the
+    planner's check of the finished scenes refuses nothing and warns of nothing."""
+    _, out, _ = roots
+    _run(roots, capture_features=captured)
+    record = (out / "r1" / "run.json").read_bytes()
+    for extra in ((), ("--capture-features",)):
+        script = _planned(roots, tmp_path, *extra)
+        (line,) = [line for line in script.splitlines() if " -m coperceive model run " in line]
+        assert line.endswith(" --capture-features") == bool(extra), line
+    assert "does not record" not in capsys.readouterr().err
+    assert (out / "r1" / "run.json").read_bytes() == record

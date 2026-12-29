@@ -472,6 +472,9 @@ server, with no Slurm job and no remote viewer session:
   `transmitted.json` (the bytes of features each agent sent, when the run measured them) is
   read by **What agents send** and **Accuracy against bytes**, and only when its hash is the
   one in `run.json`. A run copied before the app fetched it: choose **Open predictions** again.
+  A run's saved feature maps (its scenes' `features` folders, from
+  `coperceive model run --capture-features`) are left out: the viewer's
+  [Feature maps](../viewer.md#feature-maps) block then says this copy has none.
   The copy is byte-exact, capped at 512 MiB (a larger run is refused, not cut; in a
   scored run `outcomes.json` can be the largest of these files, so a scored run with
   many scenes reaches the cap sooner), and lands in the server's predictions root
