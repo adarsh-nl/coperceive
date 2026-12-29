@@ -660,6 +660,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/scenes/{scene_id}/review-progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Review Progress
+         * @description One scene of the list of scenes to review: the score and the counts that
+         *     ``coperceive patches queue`` gives for it, with the patch ``patch_id`` applied where
+         *     the scene has one. The scene is read from disk; the open scene stays as it is.
+         */
+        get: operations["scene_review_progress_api_scenes__scene_id__review_progress_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/review-basis": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Review Basis
+         * @description What the numbers of ``review-progress`` depend on now, without reading a table.
+         */
+        get: operations["scene_review_basis_api_scenes__scene_id__review_basis_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scenes/{scene_id}/patches/{patch_id}/copies": {
         parameters: {
             query?: never;
@@ -2549,6 +2591,51 @@ export interface components {
             name: string;
             /** Args */
             args?: string[];
+        };
+        /**
+         * LibraryBasis
+         * @description What the numbers of one scene of the list were made from, as digests: the scene's
+         *     files, the file of the patch asked for (null when none was) and the thresholds. A part
+         *     that differs now says that the numbers are out of date, and why.
+         */
+        LibraryBasis: {
+            /** Scene */
+            scene: string;
+            /** Patch */
+            patch: string | null;
+            /** Thresholds */
+            thresholds: string;
+        };
+        /**
+         * LibraryScene
+         * @description One scene of the list of scenes to review, with the numbers of ``coperceive patches
+         *     queue``. ``patch_id`` is the patch they are for: ``asked_patch_id`` where the scene has a
+         *     patch of that id, else null (the boxes as stored). ``error`` says why a scene has no
+         *     numbers. With ``agents_with_boxes`` below 2 there was nothing to compare.
+         */
+        LibraryScene: {
+            /** Directory */
+            directory: string;
+            /** Asked Patch Id */
+            asked_patch_id: string | null;
+            /** Error */
+            error: string | null;
+            /** Patch Id */
+            patch_id: string | null;
+            /** Log Entries */
+            log_entries: number;
+            /** Agents With Boxes */
+            agents_with_boxes: number;
+            /** Score */
+            score: number | null;
+            /** Stored Score */
+            stored_score: number | null;
+            progress: components["schemas"]["PatchQueueProgress"] | null;
+            /** Thresholds */
+            thresholds: {
+                [key: string]: number;
+            };
+            basis: components["schemas"]["LibraryBasis"];
         };
         /** LiveAgent */
         LiveAgent: {
@@ -5175,6 +5262,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PatchHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_review_progress_api_scenes__scene_id__review_progress_get: {
+        parameters: {
+            query?: {
+                patch_id?: string | null;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryScene"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_review_basis_api_scenes__scene_id__review_basis_get: {
+        parameters: {
+            query?: {
+                patch_id?: string | null;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryBasis"];
                 };
             };
             /** @description Validation Error */

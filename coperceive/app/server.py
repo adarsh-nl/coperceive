@@ -11,6 +11,7 @@ import functools
 import hmac
 import io
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -55,6 +56,8 @@ from coperceive.app.lease import renews as lease_renews
 from coperceive.app.live_routes import add_live_routes
 from coperceive.app.patch_views import (
     Kind,
+    LibraryBasis,
+    LibraryScene,
     PatchAcceptRequest,
     PatchCopyRequest,
     PatchedFrames,
@@ -123,7 +126,8 @@ from coperceive.patches.files import (
     create_patch,
     read_patch_file,
 )
-from coperceive.patches.format import BoxKey, Patch, PatchError, box_key
+from coperceive.patches.format import BoxKey, Patch, PatchError, box_key, patch_id_problem
+from coperceive.patches.library import library_basis, library_scene
 from coperceive.patches.plan import Plan, copy_plan, fill_plan, plan_edits
 from coperceive.patches.queue import ReviewQueue, queue_document, review_entry, review_queue
 from coperceive.patches.suggest import Ask, Suggestions, suggest, suggestion_edits
@@ -938,6 +942,8 @@ def create_app(
     app.state.patched_frames = PatchedFrames()
     # The agents' disagreement in that scene with and without the patch, for the review queue.
     app.state.review_queues = ReviewQueues()
+    # Held while one scene of the list of scenes to review is analysed: one at a time.
+    app.state.library_lock = threading.Lock()
     # The converted messages of a `coperceive ros2 live` session (coperceive/app/live_routes.py).
     app.state.live = live
     static_dir = _STATIC if static is None else Path(static).resolve()
@@ -1214,6 +1220,21 @@ def create_app(
             return history_view(scene_id, document, patch)
 
         return _patch_call(write)
+
+    @app.get("/api/scenes/{scene_id}/review-progress", response_model=LibraryScene)
+    def scene_review_progress(scene_id: str, patch_id: str | None = None) -> dict[str, object]:
+        """One scene of the list of scenes to review: the score and the counts that
+        ``coperceive patches queue`` gives for it, with the patch ``patch_id`` applied where
+        the scene has one. The scene is read from disk; the open scene stays as it is."""
+        folder = _library_folder(app, scene_id, patch_id)
+        with app.state.library_lock:
+            return library_scene(app.state.root, folder, _LIMITS, patch_id)
+
+    @app.get("/api/scenes/{scene_id}/review-basis", response_model=LibraryBasis)
+    def scene_review_basis(scene_id: str, patch_id: str | None = None) -> dict[str, object]:
+        """What the numbers of ``review-progress`` depend on now, without reading a table."""
+        folder = _library_folder(app, scene_id, patch_id)
+        return library_basis(app.state.root, folder, _LIMITS, patch_id)
 
     @app.get("/api/scenes/{scene_id}/patches/{patch_id}/copies", response_model=PatchPlan)
     def plan_box_copies(
@@ -2054,6 +2075,31 @@ def _patch_scene(app: FastAPI, scene_id: str) -> Scene:
             "scene id, or prepare the scene again.",
         )
     return scene
+
+
+def _library_folder(app: FastAPI, scene_id: str, patch_id: str | None) -> Path:
+    """The folder of a scene to rank, as the command names it, in an app that keeps patches."""
+    reason = _patches_unavailable(app)
+    if reason is not None:
+        raise HTTPException(status_code=400, detail=reason)
+    problem = None if patch_id is None else patch_id_problem(patch_id)
+    if problem is not None:
+        raise HTTPException(
+            status_code=400, detail=f"{patch_id!r} cannot be a patch id: it {problem}."
+        )
+    folder = cast(Path, app.state.root) / scene_id
+    try:
+        _scene_dir(app.state.root, scene_id)  # 400 for a bad id, 404 for a missing scene
+    except HTTPException as exc:
+        if exc.status_code == 400 and not _scene_id_refused(scene_id) and os.path.islink(folder):
+            raise HTTPException(
+                status_code=400,
+                detail="this scene's folder is a link to a place outside the scenes folder, "
+                "which the app does not read. Put the scene's own folder there instead, or "
+                "rank it with `coperceive patches queue`, which follows such a link.",
+            ) from exc
+        raise
+    return folder
 
 
 def _patch_call(action: Callable[[], dict[str, object]]) -> dict[str, object]:
