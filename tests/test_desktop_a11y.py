@@ -1357,8 +1357,8 @@ OWN_MODEL_INIT_JS = r"""
   let end = () => {};
   const list = () => !listed ? [] : [{
     key, url: "https://github.com/example-lab/example-model.git", commit, package: "example_pkg",
-    python: null, state: report ? report.state : "not_cloned", report, folder,
-    cloneCommand: command, problem: null, running,
+    python: null, setup: null, state: report ? report.state : "not_cloned", report, folder,
+    cloneCommand: command, buildCommand: null, problem: null, running,
   }];
   const heard = new Map();
   const progress = new Set();
@@ -1372,7 +1372,7 @@ OWN_MODEL_INIT_JS = r"""
   window.__ownLine = (line) => send({ event: "output", line });
   window.__ownEnd = (state, message) => {
     running = null;
-    report = { state, folder, atMs: 1700000000000, message };
+    report = { step: "clone", state, folder, atMs: 1700000000000, message };
     end(list());
     send({ event: "ended" });
   };
@@ -1406,7 +1406,7 @@ OWN_MODEL_INIT_JS = r"""
     }
     if (cmd === "model_code_clone") {
       window.__ownRequest = args.requestId;
-      running = { requestId: args.requestId };
+      running = { step: "clone", requestId: args.requestId };
       return new Promise((resolve) => { end = resolve; });
     }
     return base(cmd, args);

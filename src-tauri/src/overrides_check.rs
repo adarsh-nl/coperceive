@@ -9,9 +9,16 @@
 //! and writes nothing. It therefore runs only after the user confirmed its exact text, with
 //! a time limit and an answer limit.
 //!
+//! A run of registered code ("Bring your own model") is checked with what its job gets: the
+//! clone folder, the package and the compiled modules as options, and the interpreter
+//! recorded beside the clone, which the app reads on the login node ([`read_code`]). The CLI
+//! checks such an experiment with the same words when it plans it.
+//!
 //! A passed check is kept in the app, not in the page, and [`Passed::covers`] only the very
-//! same words: another text, model, manifest, checkpoint, option, interpreter or coperceive
-//! command needs a new check before the experiment is planned.
+//! same words: another text, model, manifest, checkpoint, option, registered code, interpreter
+//! or coperceive command needs a new check before the experiment is planned. The plan request
+//! then carries the folder and the interpreter of the check, so a record that changes before
+//! the plan is built or saved stops the plan (`crate::model_code_plan::CheckedCode`).
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -23,6 +30,7 @@ use serde_json::Value;
 
 use crate::experiment_plan::ExperimentInput;
 use crate::hpc::{coperceive_argv, ServerProfile};
+use crate::model_code_plan::chosen_run;
 use crate::run_plan::{validate_plugin_python, PLUGIN_PYTHON_FLAG};
 use crate::slurm_adapter::RemoteRunner;
 use crate::ssh::{classify_ssh_error, quote_remote_argv, seconds_text, StreamError, StreamLimits};
@@ -37,9 +45,9 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_ANSWER_BYTES: usize = 1 << 20;
 const FORMAT: &str = "coperceive-config-overrides";
 
-const CHANGED: &str = "The command changed after it was shown (the overrides, the checkpoint or \
-     the server profile was edited). Nothing was run. Check the overrides again to see the new \
-     command.";
+const CHANGED: &str = "The command changed after it was shown (the overrides, the checkpoint, the \
+     registered code or its recorded interpreter, or the server profile was edited). Nothing was \
+     run. Check the overrides again to see the new command.";
 const TOO_OLD: &str = "The cluster's coperceive cannot check config overrides: it has no `model \
      overrides` command. Update coperceive on the cluster (the profile's coperceive command) to \
      0.2.0 or later, then try again.";
@@ -88,6 +96,22 @@ impl PassedChecks {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// Reads what the registered code of `input` is on the server now: its clone folder, and the
+/// interpreter its job runs with. One read-only question to the login node; none for a run of
+/// the plugin's own code.
+pub fn read_code(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    input: &mut ExperimentInput,
+) -> Result<(), String> {
+    let given = input.bindings.get("plugin_python").map_or("", String::as_str);
+    input.code_run = match &input.code {
+        Some(code) => Some(chosen_run(runner, code, &profile.results_root, given)?),
+        None => None,
+    };
+    Ok(())
 }
 
 /// The words of the check after the profile's coperceive command: the options are the ones
@@ -365,6 +389,47 @@ pub(crate) mod tests {
         }
     }
 
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// The login node of the clone's server: `python` (empty: none) is recorded beside it.
+    struct LoginNode(String);
+
+    impl RemoteRunner for LoginNode {
+        fn run(
+            &self,
+            command: &str,
+            _: Duration,
+            _: Option<&str>,
+        ) -> Result<CommandResult, String> {
+            assert!(command.contains("coperceive-check:model-code"), "{command}");
+            let record = match self.0.as_str() {
+                "" => "RECORD=0".to_string(),
+                python => format!("RECORD=1\n{python}\n"),
+            };
+            Ok(CommandResult {
+                success: true,
+                stdout: format!(
+                    "\ncoperceive-model-code\nCLONE=1\nBUILT=1\n{record}\n\
+                     coperceive-model-code-end\n"
+                ),
+                stderr: String::new(),
+            })
+        }
+    }
+
+    /// Makes `input` a run of registered code, read on a server where the interpreter
+    /// `recorded` (empty: none) stands beside the clone.
+    pub(crate) fn own_code(input: &mut ExperimentInput, recorded: &str) {
+        let choice = json!({"url": "https://github.com/example-lab/example-model",
+                            "commit": COMMIT, "package": "example_pkg"});
+        input.code = Some(serde_json::from_value(choice).unwrap());
+        input.experiment["model"]["code"] = json!({
+            "forge": "github", "owner": "example-lab", "name": "example-model",
+            "commit": COMMIT, "package": "example_pkg"
+        });
+        read_code(&LoginNode(recorded.to_string()), &profile(), input).expect("read");
+    }
+
     /// What the cluster's coperceive answers for the overrides of `input`.
     fn answer(input: &ExperimentInput, base_sha256: Option<&str>) -> Value {
         let text = input.overrides().unwrap();
@@ -406,6 +471,148 @@ pub(crate) mod tests {
         assert_eq!(asked[0].0, command);
         assert_eq!(asked[0].1.total, Duration::from_secs(120));
         assert_eq!(asked[0].1.max_stdout, 1024 * 1024);
+    }
+
+    /// The job of registered code takes the clone's options before the user's own and the
+    /// interpreter recorded beside the clone; the check runs with those very words.
+    #[test]
+    fn the_check_of_registered_code_runs_with_the_jobs_options_and_interpreter() {
+        let command = |given: Option<&str>, build: bool, recorded: &str| {
+            let mut own = input();
+            own.bindings.remove("plugin_python");
+            if let Some(path) = given {
+                own.bindings
+                    .insert("plugin_python".to_string(), path.to_string());
+            }
+            own_code(&mut own, recorded);
+            own.code.as_mut().unwrap().build = build;
+            read_code(&LoginNode(recorded.to_string()), &profile(), &mut own).unwrap();
+            check_command(&profile(), &own, MANIFEST).unwrap()
+        };
+        let folder = format!(
+            "{}/coperceive-models/github.com/example-lab/example-model/{COMMIT}",
+            profile().results_root
+        );
+        let quoted = TEXT.replace('\'', "'\\''");
+        let expected = |build: &str, python: &str| {
+            format!(
+                "/opt/venv/bin/coperceive model overrides --manifest {MANIFEST} \
+                 --model cobevt-lidar-v2xset \
+                 --option 'checkpoint=/data/my checkpoints/cobevt.zip' \
+                 --option code_dir={folder} --option code_package=example_pkg{build} \
+                 --option trust_checkpoint_pickle=true \
+                 --option 'config_overrides={quoted}' --json{python}"
+            )
+        };
+        let recorded = "/opt/envs/own/bin/python";
+        assert_eq!(
+            command(None, true, recorded),
+            expected(
+                " --option code_build=true",
+                " --plugin-python /opt/envs/own/bin/python"
+            )
+        );
+        // No record: coperceive finds none either, and the manifest's interpreter runs both.
+        assert_eq!(command(None, false, ""), expected("", ""));
+        // The interpreter the run names wins over the record, as on the job's line.
+        assert_eq!(
+            command(Some("/opt/b/python"), false, recorded),
+            expected("", " --plugin-python /opt/b/python")
+        );
+    }
+
+    #[test]
+    fn code_the_app_cannot_answer_for_is_not_checked() {
+        let refused = |change: fn(&mut ExperimentInput)| {
+            let mut changed = input();
+            own_code(&mut changed, "");
+            change(&mut changed);
+            check_command(&profile(), &changed, MANIFEST).unwrap_err()
+        };
+        let error = refused(|g| g.code_run = None);
+        assert!(
+            error.contains("has not read the registered model code"),
+            "{error}"
+        );
+        let error = refused(|g| {
+            g.code = None;
+            g.options.push("code_dir=/data/checkout".to_string());
+        });
+        assert!(error.contains("choose it there"), "{error}");
+        let error = refused(|g| {
+            g.code = None;
+            g.bindings
+                .insert("option-code_dir".to_string(), "/data/checkout".to_string());
+        });
+        assert!(error.contains("choose it there"), "{error}");
+        // The page cannot say what stands on the server.
+        let sent = json!({"code_run": {"code": {}, "plugin_python": "/opt/x"}});
+        let read: ExperimentInput = serde_json::from_value(sent).unwrap();
+        assert_eq!(read.code_run, None);
+        // A clone that is not there is said when the command is asked for.
+        struct NoClone;
+        impl RemoteRunner for NoClone {
+            fn run(&self, _: &str, _: Duration, _: Option<&str>) -> Result<CommandResult, String> {
+                Ok(CommandResult {
+                    success: true,
+                    stdout: "\ncoperceive-model-code\nCLONE=0\nBUILT=0\nRECORD=0\n\
+                             coperceive-model-code-end\n"
+                        .to_string(),
+                    stderr: String::new(),
+                })
+            }
+        }
+        let mut own = input();
+        own_code(&mut own, "");
+        own.bindings.remove("plugin_python");
+        let error = read_code(&NoClone, &profile(), &mut own).unwrap_err();
+        assert!(error.contains("is not a git clone"), "{error}");
+    }
+
+    #[test]
+    fn a_passed_check_of_registered_code_is_stale_when_the_code_or_its_interpreter_changes() {
+        let recorded = "/opt/envs/own/bin/python";
+        let mut own = input();
+        own.bindings.remove("plugin_python");
+        own_code(&mut own, recorded);
+        let kept = passed(&own, MANIFEST, None);
+        assert!(kept.covers(&own, MANIFEST));
+        let read = |change: fn(&mut ExperimentInput), recorded: &str, root: &str| {
+            let mut changed = own.clone();
+            change(&mut changed);
+            let mut profile = profile();
+            if !root.is_empty() {
+                profile.results_root = root.to_string();
+            }
+            read_code(&LoginNode(recorded.to_string()), &profile, &mut changed).unwrap();
+            kept.covers(&changed, MANIFEST)
+        };
+        assert!(read(|_| (), recorded, ""), "read again, nothing changed");
+        assert!(!read(|_| (), "/opt/envs/other/bin/python", ""), "record");
+        assert!(!read(|_| (), "", ""), "record gone");
+        assert!(!read(|_| (), recorded, "/data/other/results"), "folder");
+        let changes: [fn(&mut ExperimentInput); 5] = [
+            |g| g.code.as_mut().unwrap().commit = "f".repeat(40),
+            |g| g.code.as_mut().unwrap().package = "other_pkg".to_string(),
+            |g| g.code.as_mut().unwrap().build = true,
+            |g| {
+                g.code.as_mut().unwrap().url =
+                    "https://github.com/example-lab/another-model".to_string();
+            },
+            |g| g.code = None,
+        ];
+        for (at, change) in changes.iter().enumerate() {
+            assert!(!read(*change, recorded, ""), "change {at}");
+        }
+        // The command that was shown is not run once the record names another interpreter.
+        let shown = check_command(&profile(), &own, MANIFEST).unwrap();
+        let mut moved = own.clone();
+        let node = LoginNode("/opt/envs/other/bin/python".to_string());
+        read_code(&node, &profile(), &mut moved).unwrap();
+        let runner = cluster(result(true, "", ""));
+        let error = run_check(&runner, &profile(), &moved, MANIFEST, &shown).unwrap_err();
+        assert_eq!(error, CHANGED);
+        assert!(runner.asked.lock().unwrap().is_empty(), "nothing was run");
     }
 
     #[test]
