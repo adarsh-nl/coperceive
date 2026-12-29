@@ -23,6 +23,7 @@ import { capsuleSummary } from "./capsule";
 import CapsuleSummaryView from "./CapsuleSummaryView";
 import { bindingHint, givenBindings, missingPaths, rerunPaths } from "./capsuleRerun";
 import { jobStateLabel, submissionSummary, type JobSubmitOutcome } from "./runPlan";
+import { runCodeFacts } from "./runCode";
 import { errorText } from "./errors";
 
 const heading = { margin: "0.5rem 0 0", fontSize: "12px", fontWeight: 600 } as const;
@@ -226,6 +227,9 @@ export default function CapsuleRerunPanel({
           details={
             <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
               <li>{submissionSummary(planned.preview)}</li>
+              {runCodeFacts(planned.preview.code).map((fact) => (
+                <li key={fact}>{fact}</li>
+              ))}
               {planned.notes.map((note) => (
                 <li key={note}>{note}.</li>
               ))}

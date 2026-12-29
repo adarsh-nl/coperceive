@@ -112,6 +112,22 @@
     {
       "case": "experiment_config_overrides",
       "app": "app/experiment_config_overrides.sbatch"
+    },
+    {
+      "case": "own_code_recorded",
+      "app": "app/own_code_recorded.sbatch"
+    },
+    {
+      "case": "own_code_no_record",
+      "app": "app/own_code_no_record.sbatch"
+    },
+    {
+      "case": "own_code_experiment",
+      "app": "app/own_code_experiment.sbatch"
+    },
+    {
+      "case": "own_code_overrides",
+      "app": "app/own_code_overrides.sbatch"
     }
   ],
   "no_job_spec": [

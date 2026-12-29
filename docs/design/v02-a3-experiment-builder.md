@@ -439,6 +439,27 @@ Written on `7c45615`, which contains a3e2 and a3f.
   the overrides text only; the app still asks for the check against the checkpoint's config.
   The case `experiment_overrides_repair` holds both sides to this, under `no_job_spec` in
   `rerun_cases.json`.
+- **With registered code** ([bring your own model](v02-a7-own-model.md), section 5c): allowed,
+  because the CLI allows it and checks with the job's own words. `coperceive experiment plan`
+  takes the options of the experiment, the clone folder among them, and the interpreter
+  recorded with the clone, and gives the same options and interpreter to its check and to the
+  job line. The app does the same. Before it writes the check's command, again before it runs
+  the confirmed one, and when it maps the plan, it reads the clone's state and the recorded
+  interpreter on the login node. The command then names `code_dir`, `code_package`,
+  `code_build` when chosen, and the interpreter as `--plugin-python`. Without a record it names
+  none, and coperceive finds none either: the manifest's interpreter checks and runs. The check
+  itself imports none of the registered code. The order of the options is the CLI's: the
+  checkpoint, the code, the user's options, the overrides last.
+- **What makes that check stale**: another commit, package or build choice, and a record that
+  changed on the server, because each changes the words that are compared. The page also asks
+  again when the registration names another interpreter. The page cannot say which folder or
+  interpreter was read: the shell reads them itself. The mapped request also carries the
+  folder and the interpreter the overrides were checked with, and building and saving
+  the plan, which read the record again, refuse any other. A clone folder given by hand as an
+  option is refused for a run with overrides, with what to do, because the app reads no
+  record for it there; the CLI takes it. The case
+  `own_code_overrides`, with its rerun entry, holds both sides to the same job, and the Rust
+  parity test holds the check's options and interpreter to the job line's.
 
 ## Risks
 
