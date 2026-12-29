@@ -1019,7 +1019,8 @@ def plan_slurm_array(options: SweepOptions) -> ArrayEmission:
             "leave out --slurm-array to write one script per cell"
         )
     slowest = max(plans, key=lambda plan: clock_seconds(plan.time)).time
-    array = ArrayJob(tuple(tasks), min(limit, len(tasks)), slowest)
+    specs = tuple((plan.job_spec, plan.job_spec_note) for plan in plans)
+    array = ArrayJob(tuple(tasks), min(limit, len(tasks)), slowest, job_specs=specs)
     plan = _plan(options, model, scenes, options.run_id, None, array)
     submitted = submitted_record(options.out, options.run_id, plan)
     limits = array_limits(plan, submitted)
@@ -1033,9 +1034,9 @@ def _task_argv(cell: SweepCell) -> tuple[str, ...]:
 
 
 def write_slurm_array(options: SweepOptions, emission: ArrayEmission) -> tuple[Path, ...]:
-    """Write the array's script, its file lists, the task map and the record under
-    ``<out>/.slurm/``, the record last; returns the script, the task map and the record.
-    When this same array was already submitted (``emission.submitted``) nothing is written:
+    """Write the array's script, its file lists, the task map, the cells' job specs and the
+    record under ``<out>/.slurm/``, the record last; returns the script, the task map and the
+    record. When this same array was already submitted (``emission.submitted``) nothing is written:
     its files stay as they were submitted.
     """
     record = record_for(emission.plan, options.run_id, made_from=emission.made_from)
@@ -1055,7 +1056,8 @@ def check_not_submitted(options: SweepOptions, emission: ArrayEmission) -> None:
         raise SweepError(
             f"This sweep was already submitted as job array {emission.submitted.job_id}; a "
             "second submission would run every cell again. See it with robustness status, or "
-            f"delete {record_path(options.out, options.run_id)} to submit again."
+            f"delete {record_path(options.out, options.run_id)} to submit again. Export the "
+            "capsules of its runs first: they need that record."
         )
 
 

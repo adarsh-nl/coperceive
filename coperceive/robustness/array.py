@@ -284,7 +284,8 @@ def submitted_record(out: Path, run_id: str, plan: SlurmPlan) -> ArrayRecord | N
         "tasks reads the task map when it starts, so its files are not replaced: the cells "
         f"planned now are not the tasks of {out / record.task_map}, or that file or the "
         f"script is missing or damaged. Use another --run-id, or delete "
-        f"{record_path(out, run_id)} once that job has ended."
+        f"{record_path(out, run_id)} once that job has ended. Export the capsules of its runs "
+        "first: they need that record."
     )
 
 
@@ -398,8 +399,11 @@ def run_scheduler(argv: Sequence[str], *, stdin: str | None = None) -> str:
     return done.stdout
 
 
-def array_status(out: Path, run_id: str, adapter: SlurmAdapter | None = None) -> ArrayStatus:
+def array_status(
+    out: Path, run_id: str, adapter: SlurmAdapter | None = None, *, job_id: str | None = None
+) -> ArrayStatus:
     """Ask the scheduler for the state of every cell of the array recorded for ``run_id``.
+    ``job_id`` is the array's job number when its record has none (submitted by hand).
 
     A cell's state is the scheduler's word for its task, mapped as ``experiment status`` maps
     a whole job's; a word outside that mapping, and no answer, is ``unknown``.
@@ -412,7 +416,8 @@ def array_status(out: Path, run_id: str, adapter: SlurmAdapter | None = None) ->
             f"{record_path(out, run_id)}). Emit one with robustness sweep --slurm --slurm-array, "
             "or check --out and --run-id."
         )
-    if record.job_id is None:
+    number = record.job_id or job_id
+    if number is None:
         raise SlurmError(
             f"The job array of run id {run_id!r} under {out} was written but not submitted, so "
             "the scheduler has nothing to report. Submit it by running the same sweep command "
@@ -420,13 +425,11 @@ def array_status(out: Path, run_id: str, adapter: SlurmAdapter | None = None) ->
         )
     tasks = read_tasks(out, record)
     try:
-        answer = (adapter or SlurmAdapter(run_scheduler)).array_task_states(
-            record.job_id, len(tasks)
-        )
+        answer = (adapter or SlurmAdapter(run_scheduler)).array_task_states(number, len(tasks))
     except SchedulerError as error:
         raise SlurmError(str(error)) from None
     cells: list[CellStatus] = []
     for index, task in enumerate(tasks):
         state, reported = answer.states.get(index, (JobState.UNKNOWN, None))
         cells.append(CellStatus(index, task.run_id, state, reported))
-    return ArrayStatus(record.job_id, tuple(cells), answer.unanswered)
+    return ArrayStatus(number, tuple(cells), answer.unanswered)

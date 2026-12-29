@@ -27,6 +27,7 @@ import contextlib
 import io
 import json
 import math
+import re
 import shlex
 import sys
 from collections.abc import Mapping, Sequence
@@ -37,6 +38,7 @@ from typing import cast
 
 import yaml
 
+from coperceive.models.array_jobs import jobs_lines
 from coperceive.models.batch import RunOptions
 from coperceive.models.commands import plan_job, prepare_run, run_arguments
 from coperceive.models.experiment_commands import (
@@ -66,11 +68,13 @@ from coperceive.models.slurm import (
     write_text_atomic,
 )
 from coperceive.models.spec import Manifest, select_model
+from coperceive.repro.capsule import array_run_id
 from coperceive.repro.experiment import CheckpointRef, Experiment
-from coperceive.repro.schema import fits
+from coperceive.repro.schema import fits, validate_experiment
 from coperceive.robustness.array import (
     ArrayLimits,
     ArrayRecord,
+    ArrayStatus,
     array_limits,
     array_status,
     check_no_open_submission,
@@ -89,6 +93,7 @@ RECORD_FORMAT = "coperceive-experiment-grid-record"
 RECORD_VERSION = 1
 RECORD_SUFFIX = ".grid.json"
 _GRID_MAX_BYTES = 1024 * 1024
+_JOB_ID = re.compile(r"[0-9]{1,18}")
 _GRID_KEYS = ("format", "format_version", "experiment", "axes")
 _AXIS_KEYS = ("name", "values", "agent", "sensor")
 
@@ -572,6 +577,8 @@ def plan_grid(args: argparse.Namespace) -> GridPlan:
         grid.has_model_axis,
         option,
         tuple(transient),
+        "grid",
+        tuple((plan.job_spec, plan.job_spec_note) for plan in plans),
     )
     shared_args = argparse.Namespace(**{**vars(first_args), "run_id": run_id})
     shared = replace(first_options, perturbation=None)
@@ -669,8 +676,20 @@ def write_grid_record(planned: GridPlan, record: ArrayRecord) -> Path:
     return path
 
 
-def read_grid_labels(out: Path, run_id: str) -> dict[str, str]:
-    """Each cell's run id and its axis values as words, from the grid's record."""
+@dataclass(frozen=True)
+class GridRecordCell:
+    """One cell as the grid's record names it: its run id, its axis values as words, the
+    method its model key stands for (``None``: the manifest names none) and its experiment."""
+
+    run_id: str
+    label: str
+    method: str | None
+    experiment: Mapping[str, object]
+
+
+def read_grid_cells(out: Path, run_id: str) -> tuple[GridRecordCell, ...]:
+    """The cells of the grid's record, in order. The record is the user's file: an id that is
+    not a cell's of this grid and an experiment block that is not one are refused."""
     path = grid_record_path(out, run_id)
     damaged = ExperimentError(
         f"{path} is not a {RECORD_FORMAT} version {RECORD_VERSION} record; it was changed or "
@@ -706,18 +725,31 @@ def read_grid_labels(out: Path, run_id: str) -> dict[str, str]:
                 sensor if isinstance(sensor, str) else None,
             ).label
         )
-    labels: dict[str, str] = {}
+    found: list[GridRecordCell] = []
     for item in cast(list[object], cells) if isinstance(cells, list) else [None]:
         cell: Mapping[str, object] = {}
         if isinstance(item, dict):
             cell = cast(Mapping[str, object], item)
         run, raw = cell.get("run_id"), cell.get("values")
         values = cast(list[object], raw) if isinstance(raw, list) else None
+        model, experiment = cell.get("model"), cell.get("experiment")
         if not isinstance(run, str) or values is None or len(values) != len(names):
             raise damaged
-        pairs = zip(names, values, strict=True)
-        labels[run] = ", ".join(f"{name}={value}" for name, value in pairs)
-    return labels
+        if array_run_id(run) != run_id or validate_experiment(experiment):
+            raise damaged
+        known: Mapping[str, object] = {}
+        if isinstance(model, dict):
+            known = cast(Mapping[str, object], model)
+        method = known.get("method")
+        found.append(
+            GridRecordCell(
+                run,
+                ", ".join(f"{name}={value}" for name, value in zip(names, values, strict=True)),
+                method if isinstance(method, str) else None,
+                cast(Mapping[str, object], experiment),
+            )
+        )
+    return tuple(found)
 
 
 # --- the commands -------------------------------------------------------------------------
@@ -773,6 +805,8 @@ def run_grid(args: argparse.Namespace) -> None:
         print(f"{done} {path}")
     print(f"{done} {grid_record_path(out, run_id)}")
     print(script.read_text(encoding="utf-8"), end="")
+    if planned.submitted is None and planned.plan.array is not None:
+        print("\n".join(jobs_lines(out, run_id, planned.plan.array)))
     status = f"coperceive experiment grid-status --out {shlex.quote(str(out))} --run-id {run_id}"
     if args.submit:
         command = shlex.join(["sbatch", str(script.resolve())])
@@ -799,11 +833,10 @@ def _announce(job_id: str) -> None:
     print(f"job {job_id}", flush=True)
 
 
-def grid_status(args: argparse.Namespace) -> None:
-    """``coperceive experiment grid-status``: the scheduler's state of every cell."""
-    out = Path(args.out).expanduser()
-    run_id = validate_run_id(str(args.run_id))
-    labels = read_grid_labels(out, run_id)
+def grid_array_status(out: Path, run_id: str, job_id: str | None = None) -> ArrayStatus:
+    """The scheduler's state of every cell of the grid. ``job_id`` is the array's job number
+    as given on the command line, for a grid whose script was submitted by hand."""
+    cells = read_grid_cells(out, run_id)
     # The array's own messages name the sweep command; a grid's name the grid command.
     check_no_open_submission(out, run_id)
     record = read_array_record(out, run_id)
@@ -813,22 +846,37 @@ def grid_status(args: argparse.Namespace) -> None:
             f"({record_path(out, run_id)}). Plan the grid again with the same coperceive "
             "experiment grid command, or check --out and --run-id."
         )
-    if record.job_id is None:
+    other = job_id is not None and record.job_id not in (None, job_id)
+    if job_id is not None and (other or not _JOB_ID.fullmatch(job_id)):
+        known = "" if record.job_id is None else f"; the grid's record says {record.job_id}"
+        raise ExperimentError(
+            f"--job-id {job_id} is not the job number of this grid's array{known}. Give the "
+            "number sbatch printed, digits only, or leave it out when the record has it."
+        )
+    if record.job_id is None and job_id is None:
         raise ExperimentError(
             f"The grid {run_id!r} under {out} was written but not submitted, so the scheduler "
             "has nothing to report. Submit it by running the same coperceive experiment grid "
-            "command with --submit."
+            "command with --submit. If you submitted its script by hand, experiment fetch takes "
+            "the number sbatch printed as --job-id."
         )
-    status = array_status(out, run_id)
-    if sorted(labels) != sorted(cell.run_id for cell in status.cells):
+    status = array_status(out, run_id, job_id=job_id)
+    if [cell.run_id for cell in cells] != [cell.run_id for cell in status.cells]:
         raise ExperimentError(
             f"{grid_record_path(out, run_id)} does not name the tasks of the job array in "
             f"{out / SLURM_DIR}, so the two belong to different grids. Plan the grid again "
             "under another --run-id."
         )
-    lines = list(status.lines())
-    for position, cell in enumerate(status.cells, start=1):
-        lines[position] = f"{lines[position]}; {labels[cell.run_id]}"
+    return status
+
+
+def grid_status(args: argparse.Namespace) -> None:
+    """``coperceive experiment grid-status``: the scheduler's state of every cell."""
+    out = Path(args.out).expanduser()
+    run_id = validate_run_id(str(args.run_id))
+    lines = list(grid_array_status(out, run_id).lines())
+    for position, cell in enumerate(read_grid_cells(out, run_id), start=1):
+        lines[position] = f"{lines[position]}; {cell.label}"
     for line in lines:
         print(line)
 
@@ -844,13 +892,15 @@ __all__ = [
     "GridAxis",
     "GridCell",
     "GridPlan",
+    "GridRecordCell",
     "cell_experiment",
     "expand",
+    "grid_array_status",
     "grid_document",
     "grid_status",
     "load_grid",
     "parse_grid",
     "plan_grid",
-    "read_grid_labels",
+    "read_grid_cells",
     "run_grid",
 ]

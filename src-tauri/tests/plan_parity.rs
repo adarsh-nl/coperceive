@@ -30,7 +30,8 @@
 //! The rerun column (`rerun_cases.json`, `app`): the app runs a capsule of each case again
 //! from the job spec the CLI wrote for it (`rerun_app_jobs.json`, which
 //! tests/test_repro_rerun_parity.py holds to the CLI's), through `plan_capsule_rerun`, and the
-//! render must be the case's committed script byte for byte, under a new plan id.
+//! render must be the case's committed script byte for byte, under a new plan id. A capsule of
+//! one task of a job array (`array_cell_cases.json`) runs again as such a single job.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -780,6 +781,38 @@ fn the_app_reruns_a_job_that_gives_a_plain_option_first_in_the_jobs_order() {
     let script = render_rerun(&cases, case, &entry_for(&cases, case, true), &job)
         .unwrap_or_else(|refusal| panic!("{name}: the app refused the rerun: {refusal}"));
     assert!(script == expected, "{name}: {}", first_difference(&expected, &script));
+}
+
+/// A run that was one task of a job array runs again as a single job: the app's rerun of its
+/// job spec, which says what array it came from, is the script of a run that had a job of its
+/// own, with the cell's own fault, options and config overrides on the run line and nothing
+/// else changed (tests/test_array_cell_parity.py holds the job specs to the CLI's array).
+#[test]
+fn the_app_reruns_a_task_of_a_job_array_as_a_single_job() {
+    let cases = read_cases();
+    let jobs = read_parity("rerun_app_jobs.json");
+    let fixture = read_parity("array_cell_cases.json");
+    let cells = fixture["cells"].as_array().expect("array_cell_cases.json: cells");
+    assert!(!cells.is_empty());
+    for cell in cells {
+        let (name, case_name) = (text(cell, "name"), text(cell, "case"));
+        let case = find_case(&cases, case_name);
+        let planned = jobs["jobs"][case_name].to_string();
+        let own = planned.replace(text(&cases, "run_id"), text(cell, "run_id"));
+        let mut job: Value = serde_json::from_str(&own).unwrap();
+        for (key, value) in cell["job"].as_object().expect("array_cell_cases.json: job") {
+            job[key.as_str()] = value.clone();
+        }
+        job["array"] = cell["array"].clone();
+        let committed =
+            fs::read_to_string(parity_dir().join("app").join(format!("{case_name}.sbatch"))).unwrap();
+        let line = &cell["app_run_line"];
+        assert_eq!(committed.matches(text(line, "from")).count(), 1, "{name}: the run line");
+        let expected = committed.replace(text(line, "from"), text(line, "to"));
+        let script = render_rerun(&cases, case, &entry_for(&cases, case, true), &job)
+            .unwrap_or_else(|refusal| panic!("{name}: the app refused the rerun: {refusal}"));
+        assert!(script == expected, "{name}: {}", first_difference(&expected, &script));
+    }
 }
 
 /// A path you type reaches the job as one quoted word, whatever it holds (spaces, both

@@ -387,8 +387,24 @@ class Binding:
 
 
 @dataclass(frozen=True)
+class ArrayTaskRef:
+    """The task of a job array that a run was: the sweep's or grid's run id, the task's index
+    among the array's tasks, the array's job number and the hash of its script, the one
+    that ran."""
+
+    kind: str
+    run_id: str
+    task_index: int
+    tasks: int
+    job_id: str | None
+    script_sha256: str
+
+
+@dataclass(frozen=True)
 class JobSpec:
-    """The planned cluster job: the ``job`` block, also written beside the job script."""
+    """The planned cluster job: the ``job`` block, also written beside the job script.
+    ``array`` is set only for a run that was one task of a job array and is absent from the
+    JSON otherwise; the other fields then plan that one run as a single job."""
 
     renderer: Renderer
     run_id: str
@@ -403,6 +419,7 @@ class JobSpec:
     bindings: tuple[Binding, ...]
     script_sha256: str | None
     kind: str = JOB_KIND
+    array: ArrayTaskRef | None = field(default=None, metadata={OMIT_NONE: True})
 
     def problems(self) -> list[str]:
         """What the schema refuses in this job. Empty means a job spec can be written."""
