@@ -43,7 +43,7 @@ const { emptyProfile } = await import("./hpc.ts");
 const { writeCachedIndex } = await import("./indexCache.ts");
 import type { ClusterIndexDocument } from "./clusterDatasets.ts";
 import type { ServerEntry } from "./hpc.ts";
-import type { BuiltinPlugin, PipelineEntry, RunPlan } from "./runPlan.ts";
+import type { BuiltinPlugin, CodeFacts, PipelineEntry, RunPlan } from "./runPlan.ts";
 
 const fixtures = new URL("../../../tests/fixtures/plan_parity/", import.meta.url);
 const listing = JSON.parse(readFileSync(new URL("model_list_no_raw.json", fixtures), "utf8")) as {
@@ -118,6 +118,53 @@ const plan = {
 } as unknown as RunPlan;
 const SCRIPT = "#!/bin/bash\n#SBATCH --job-name=coperceive-run-plan-7\necho '<b>model run</b>'\n";
 
+const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+const CODE_URL = "https://github.com/example-lab/example-model.git";
+const CODE_FOLDER = `/home/tester/results/coperceive-models/github.com/example-lab/example-model/${COMMIT}`;
+const RECORDED = "/opt/envs/model/bin/python";
+/** The registered code "Bring your own model" lists, cloned and built. */
+const ownModel = {
+  key: `github.com/example-lab/example-model/${COMMIT}`,
+  url: CODE_URL,
+  commit: COMMIT,
+  package: "example_pkg",
+  python: RECORDED,
+  setup: "example_pkg/setup.py",
+  state: "built",
+  report: null,
+  folder: CODE_FOLDER,
+  cloneCommand: "clone",
+  buildCommand: "build",
+  problem: null,
+  running: null,
+};
+/** What the desktop shell plans for it: the run line and the code it read on the server. */
+const ownCodePlan: Partial<RunPlan> = {
+  argv: ["model", "run", "--option", `code_dir=${CODE_FOLDER}`, "--option", "code_package=example_pkg", "--no-recorded-python"],
+  plugin_python: "",
+  code: { url: CODE_URL, commit: COMMIT, package: "example_pkg", folder: CODE_FOLDER, build: false, interpreter: "manifest" },
+};
+/**
+ * What it returns with the job script. The plan file on the server was changed after the page
+ * read it: the script is of that file, so the dialog must say this and not what the page holds.
+ */
+const ownCodeFacts: CodeFacts = {
+  url: CODE_URL,
+  commit: COMMIT,
+  package: "example_pkg",
+  folder: CODE_FOLDER,
+  build: true,
+  interpreter: "recorded",
+  plugin_python: RECORDED,
+  allow_partial_weights: false,
+  trust_checkpoint_pickle: true,
+};
+// A test's own plan and server default; the plain ones otherwise.
+let planned = plan;
+let pythonSetting: string | null = null;
+// While set, get_plugin_python_setting waits for it: code can be chosen before the answer is in.
+let holdPython: Promise<void> | null = null;
+
 interface Call {
   command: string;
   args: Record<string, unknown>;
@@ -138,7 +185,10 @@ let overridesAnswer: string | null = null;
       case "list_server_profiles":
         return [server, otherServer];
       case "get_plugin_python_setting":
-        return null;
+        if (holdPython) await holdPython;
+        return pythonSetting;
+      case "model_code_list":
+        return [ownModel];
       case "list_pipeline_options":
         return [pipeline];
       case "list_eval_presets":
@@ -188,9 +238,9 @@ let overridesAnswer: string | null = null;
         if (overridesAnswer === null) throw "The plugin refused the config overrides: post.score is not a key.";
         return { answer: overridesAnswer, base_sha256: null };
       case "build_run_plan":
-        return plan;
+        return planned;
       case "save_run_plan":
-        return { ...plan, saved_path: "/home/tester/results/plans/plan-7.json" };
+        return { ...planned, saved_path: "/home/tester/results/plans/plan-7.json" };
       case "preview_submission":
         return {
           plan_id: "plan-7",
@@ -202,6 +252,7 @@ let overridesAnswer: string | null = null;
           constraint: null,
           script: SCRIPT,
           preview_hash: "hash-of-render-1",
+          ...(planned.code ? { code: ownCodeFacts } : {}),
         };
       case "submit_run_plan":
         return { job_id: "4242", state: "pending", queue_reason: "Priority", plan_id: "plan-7" };
@@ -505,6 +556,205 @@ test("a repair method and its options are sent beside the experiment and said in
     await checkAgain();
     assert.deepEqual([sent().repair, sent().perturbation], [null, null]);
   } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+test("an experiment with registered code names it, and the dialog says what its script runs", async () => {
+  planned = { ...plan, ...ownCodePlan };
+  pythonSetting = "/opt/envs/default/bin/python";
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  try {
+    await until("the dataset chooser", () => document.querySelector('select[aria-label="Dataset"]') !== null);
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the scenes", () => document.querySelectorAll("fieldset input[type=checkbox]").length === 3);
+    await click(button("Bring your own model…"));
+    await until("the registered code", () => (document.body.textContent ?? "").includes(CODE_FOLDER));
+    assert.ok(
+      !Array.from(document.querySelectorAll("button")).some((item) => item.textContent === "Use this code"),
+      "no model is chosen yet, so nothing could take the code",
+    );
+    await change(field('select[aria-label="Model"]'), "opencood/cobevt-lidar-v2xset");
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/cobevt.zip");
+    const interpreter = () => field<HTMLInputElement>("#experiment-plugin-python").value;
+    assert.equal(interpreter(), pythonSetting);
+    await click(button("Use this code"));
+    assert.equal(interpreter(), "", "the interpreter recorded with the clone runs it, not the server's default");
+    await click(button("Use this code"));
+    assert.equal(interpreter(), pythonSetting);
+    await click(button("Use this code"));
+    await click(box("Use the compiled modules of its build folder"));
+
+    await click(button("Check plan"));
+    await until("the checked plan", () => document.querySelector('[aria-label="Plan"]') !== null);
+    const input = called("experiment_plan_request").at(-1)?.args.input as {
+      experiment: { model: { code: unknown } };
+      bindings: Record<string, string>;
+      options: string[];
+      code: unknown;
+    };
+    assert.deepEqual(input.code, { url: CODE_URL, commit: COMMIT, package: "example_pkg", python: RECORDED, build: true });
+    assert.deepEqual(input.experiment.model.code, {
+      forge: "github",
+      owner: "example-lab",
+      name: "example-model",
+      commit: COMMIT,
+      package: "example_pkg",
+    });
+    assert.equal(input.bindings.plugin_python, undefined);
+    assert.deepEqual(input.options, [], "pickled objects are never trusted by themselves");
+
+    await click(button("Save plan and show the job script"));
+    await until("the job script", () => document.querySelector('pre[aria-label="Experiment job script"]') !== null);
+    await click(button("Submit job…"));
+    const text = dialog()?.textContent ?? "";
+    for (const fact of [
+      `Model code: ${CODE_URL} at commit ${COMMIT}.`,
+      "Package: example_pkg.",
+      `Interpreter: ${RECORDED}, recorded with the clone.`,
+      `Compiled modules: used, from the build folder ${CODE_FOLDER}.build.`,
+      "Weights: strict;",
+      // The form's box is off and the plan file says yes: the dialog shows what the script runs.
+      "Pickle: allowed (trust_checkpoint_pickle=true)",
+    ]) {
+      assert.ok(text.includes(fact), `${fact} in ${text}`);
+    }
+    assert.ok(!text.includes("loaded without trust_checkpoint_pickle"), text);
+    assert.equal(document.activeElement?.textContent, "Cancel");
+  } finally {
+    planned = plan;
+    pythonSetting = null;
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+test("config overrides of a run of registered code are checked with that code, and another choice of it needs a new check", async () => {
+  planned = { ...plan, ...ownCodePlan };
+  overridesAnswer = JSON.stringify({
+    format: "coperceive-config-overrides",
+    format_version: 1,
+    config: "cobevt.zip: config.yaml",
+    base_sha256: null,
+    overrides: [{ path: ["post"], base: 0.25, value: 0.5 }],
+  });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  const checkedDiff = () => document.querySelector('[aria-label="Checked config overrides"]')?.textContent ?? null;
+  const checkOverrides = async () => {
+    await click(button("Check overrides on the cluster…"));
+    await until("the command", () => dialog()?.querySelector("pre")?.textContent === CHECK_COMMAND);
+    const said = dialog()?.textContent ?? "";
+    const confirm = Array.from(dialog()?.querySelectorAll("button") ?? []).find(
+      (item) => item.textContent === "Check overrides",
+    );
+    assert.ok(confirm);
+    await click(confirm);
+    await until("the diff", () => checkedDiff() !== null && dialog() === null);
+    return said;
+  };
+  try {
+    calls.length = 0;
+    await until("the dataset chooser", () => document.querySelector('select[aria-label="Dataset"]') !== null);
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the scenes", () => document.querySelectorAll("fieldset input[type=checkbox]").length === 3);
+    await change(field('select[aria-label="Model"]'), "opencood/cobevt-lidar-v2xset");
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/cobevt.zip");
+    await click(button("Add override"));
+    await change(field('[aria-label="Override 1, key 1 of the path"]'), "post");
+    await change(field('[aria-label="Override 1, value"]'), "0.5");
+    const words = "The command names the code chosen for this run";
+    assert.ok(!(await checkOverrides()).includes(words), "the plugin's own code");
+
+    // The passed check was of the plugin's own code: not of the registered one.
+    await click(button("Bring your own model…"));
+    await until("the registered code", () => (document.body.textContent ?? "").includes(CODE_FOLDER));
+    await click(button("Use this code"));
+    assert.equal(checkedDiff(), null);
+    assert.ok((await checkOverrides()).includes(words));
+    const code = { url: CODE_URL, commit: COMMIT, package: "example_pkg", python: RECORDED, build: false };
+    for (const command of ["overrides_check_command", "overrides_check_run"]) {
+      assert.deepEqual((called(command).at(-1)?.args.input as { code: unknown } | undefined)?.code, code, command);
+    }
+    await click(box("Use the compiled modules of its build folder"));
+    assert.equal(checkedDiff(), null, "the check ran without the compiled modules");
+    await click(button("Check plan"));
+    assert.match(field('[role="alert"].is-danger').textContent ?? "", /Check the config overrides on the cluster first/);
+    await checkOverrides();
+
+    // Both go into one plan, and the dialog of its job says both.
+    await click(button("Check plan"));
+    await until("the checked plan", () => document.querySelector('[aria-label="Plan"]') !== null);
+    const input = called("experiment_plan_request").at(-1)?.args.input as { code: unknown; config_overrides: string };
+    assert.deepEqual(input.code, { ...code, build: true });
+    assert.equal(input.config_overrides, '[{"path":["post"],"value":0.5}]');
+    await click(button("Save plan and show the job script"));
+    await until("the job script", () => document.querySelector('pre[aria-label="Experiment job script"]') !== null);
+    await click(button("Submit job…"));
+    const text = dialog()?.textContent ?? "";
+    for (const fact of [
+      `Model code: ${CODE_URL} at commit ${COMMIT}.`,
+      `Interpreter: ${RECORDED}, recorded with the clone.`,
+      "post: 0.25 -> 0.5",
+    ]) {
+      assert.ok(text.includes(fact), `${fact} in ${text}`);
+    }
+  } finally {
+    planned = plan;
+    overridesAnswer = null;
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+test("a server default that arrives after the code was chosen leaves the recorded interpreter to run it", async () => {
+  pythonSetting = "/opt/envs/default/bin/python";
+  let release = () => {};
+  holdPython = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  try {
+    await until("the dataset chooser", () => document.querySelector('select[aria-label="Dataset"]') !== null);
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the scenes", () => document.querySelectorAll("fieldset input[type=checkbox]").length === 3);
+    await change(field('select[aria-label="Model"]'), "opencood/cobevt-lidar-v2xset");
+    await click(button("Bring your own model…"));
+    await until("the registered code", () => (document.body.textContent ?? "").includes(CODE_FOLDER));
+    await click(button("Use this code"));
+    await act(async () => {
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const interpreter = () => field<HTMLInputElement>("#experiment-plugin-python").value;
+    assert.equal(interpreter(), "", "still the interpreter recorded with the clone");
+    // The default was kept for a run without the code.
+    await click(button("Use this code"));
+    assert.equal(interpreter(), pythonSetting);
+  } finally {
+    holdPython = null;
+    pythonSetting = null;
     await act(async () => {
       root.unmount();
     });

@@ -25,6 +25,8 @@ use serde_json::Value;
 
 use crate::hpc::ServerProfile;
 use crate::job_submit::{load_saved_plan, render_run_script, SubmissionPreview, SubmitOptions};
+use crate::model_code::register;
+use crate::model_code_plan::{CheckedCode, CodeChoice, CodeRun};
 use crate::overrides_check::{Passed, OPTION as CONFIG_OVERRIDES};
 use crate::run_plan::{
     build_run_plan, list_builtin_pipelines, read_eval_presets, save_run_plan, EvalPresetChoice,
@@ -73,6 +75,15 @@ pub struct ExperimentInput {
     /// format has no field for one, so it stands beside the experiment, as the resources do.
     #[serde(default)]
     pub repair: Option<RepairChoice>,
+    /// The registered codebase the run imports. The experiment names the same one
+    /// (`model.code`); how it is used on this server (its folder, its build) stands here.
+    #[serde(default)]
+    pub code: Option<CodeChoice>,
+    /// What that code is on this server now: its folder and the interpreter its job runs
+    /// with. The app reads it there (`overrides_check::read_code`) before it checks config
+    /// overrides or holds a plan to the check; one that the page sends is ignored.
+    #[serde(skip)]
+    pub code_run: Option<CodeRun>,
 }
 
 /// The model of an experiment's run line, its `--option` values in order and its interpreter.
@@ -226,14 +237,45 @@ impl ExperimentInput {
     }
 
     /// The model options of the experiment's run line, as New evaluation's plan writes them:
-    /// the checkpoint and `ckpt_root`, then the others, the overrides last.
+    /// the checkpoint and `ckpt_root`, a registered codebase, then the others, the overrides
+    /// last. The interpreter is the job's too: the one the run names, or the one recorded
+    /// with the clone (empty when there is none).
     pub(crate) fn model_options(&self) -> Result<ModelOptions, String> {
         let (experiment, _) = self.resolved()?;
         let paths = Paths::of(&self.bindings)?;
+        let (code, plugin_python) = match (&self.code, &self.code_run) {
+            (None, _) => {
+                let by_hand = |option: &String| {
+                    option
+                        .split_once('=')
+                        .is_some_and(|(name, _)| name.trim() == "code_dir")
+                };
+                if paths.options.contains_key("code_dir") || self.options.iter().any(by_hand) {
+                    return Err(
+                        "The run gives its code folder as the option code_dir, and the app \
+                         checks config overrides only for code it can hold to its registration. \
+                         Register the code under \"Bring your own model\" and choose it there, \
+                         or plan this experiment with coperceive experiment plan."
+                            .to_string(),
+                    );
+                }
+                (Vec::new(), paths.plugin_python)
+            }
+            (Some(_), Some(run)) => (run.code.options(), run.plugin_python.clone()),
+            (Some(_), None) => {
+                return Err(
+                    "The app has not read the registered model code on the server, so it cannot \
+                     say what the check of the config overrides runs with. Check the overrides \
+                     again."
+                        .to_string(),
+                )
+            }
+        };
         let mut options: Vec<String> = ["checkpoint", "ckpt_root"]
             .iter()
             .filter_map(|name| Some(format!("{name}={}", paths.options.get(*name)?)))
             .collect();
+        options.extend(code);
         options.extend(experiment_extras(
             &paths.options,
             &self.options,
@@ -245,7 +287,7 @@ impl ExperimentInput {
                 .unwrap_or("")
                 .to_string(),
             options,
-            plugin_python: paths.plugin_python,
+            plugin_python,
         })
     }
 }
@@ -310,8 +352,9 @@ fn checked_overrides(
         .filter(|passed| passed.covers(input, manifest))
         .ok_or(
             "The config overrides are not checked against this checkpoint's own config, or the \
-             overrides, the model, the checkpoint, an option or the interpreter changed since \
-             the check. Check the overrides on the cluster, then check the plan again.",
+             overrides, the model, its registered code, the checkpoint, an option or the \
+             interpreter changed since the check. Check the overrides on the cluster, then check \
+             the plan again.",
         )?;
     if named.is_some() && passed.base_sha256 != *named {
         return Err(format!(
@@ -390,6 +433,7 @@ pub fn experiment_plan_request(
         )
     })?;
     refuse_unsupported(&block)?;
+    check_code(block.model.code.as_ref(), input.code.as_ref())?;
     let (eval_preset, config_checked) = checked_preset(&block.eval, presets)?;
     let protocol = match block.eval.protocol.as_deref() {
         Some(name) if !EVAL_PROTOCOLS.contains(&name) => {
@@ -444,6 +488,9 @@ pub fn experiment_plan_request(
         repair: input.repair.clone(),
         record_protocol: protocol.is_some(),
         option_order: Vec::new(),
+        code: input.code.clone(),
+        no_recorded_python: false,
+        checked_code: checked_code(input).filter(|_| overrides_check.is_some()),
     };
     let mut notes = unchecked_notes(
         &block,
@@ -451,6 +498,10 @@ pub fn experiment_plan_request(
         overrides_check.is_some(),
         "coperceive experiment plan",
     );
+    if input.code.is_some() {
+        // Held to the registration by `check_code`.
+        notes.retain(|note| !note.starts_with("model.code "));
+    }
     notes.extend(input.repair.as_ref().map(repair_note));
     Ok(ExperimentPlan {
         request,
@@ -459,6 +510,48 @@ pub fn experiment_plan_request(
         notes,
         overrides_check,
     })
+}
+
+/// The registered code the overrides of `input` were checked with, for the plan's own read of
+/// the server to be held to.
+fn checked_code(input: &ExperimentInput) -> Option<CheckedCode> {
+    let run = input.code.as_ref().and(input.code_run.as_ref())?;
+    Some(CheckedCode {
+        folder: run.code.folder.clone(),
+        plugin_python: run.plugin_python.clone(),
+    })
+}
+
+/// Refuses a registered codebase that is not the one the experiment names (`model.code`), so
+/// that the record of a run never names other code than it ran.
+fn check_code(named: Option<&Value>, chosen: Option<&CodeChoice>) -> Result<(), String> {
+    let Some(chosen) = chosen else {
+        return Ok(());
+    };
+    let code = register(
+        &chosen.url,
+        &chosen.commit,
+        &chosen.package,
+        chosen.python.as_deref(),
+    )?;
+    let same = |field: &str, value: &str| {
+        named.and_then(|named| named.get(field)).and_then(Value::as_str) == Some(value)
+    };
+    if same("forge", &code.forge)
+        && same("owner", &code.owner)
+        && same("name", &code.name)
+        && same("commit", &code.commit)
+        && same("package", &code.package)
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "The run uses the model code {} at commit {}, but the experiment's model.code does not \
+         name it with that package. Choose the code the experiment names, or build the \
+         experiment again with this one.",
+        code.clone_url(),
+        code.commit
+    ))
 }
 
 /// What a `model run` job cannot honour, refused with the CLI's reason
@@ -1366,6 +1459,9 @@ pub fn rerun_plan_request(
         record_protocol,
         // `model run` keeps its options in the order given, so the job's order is kept.
         option_order: job.options.iter().map(|row| row.name.clone()).collect(),
+        code: None,
+        no_recorded_python: true,
+        checked_code: None,
     };
     let slurm = &job.slurm;
     let options = SubmitOptions {
@@ -2156,6 +2252,92 @@ mod tests {
         assert!(!same_overrides("[0.3]", &[json!(0.30001)]));
     }
 
+    /// An experiment that runs registered code and overrides its config, with the check passed
+    /// while the interpreter `recorded` (empty: none) stood beside the clone.
+    fn own_code_overridden(recorded: &str) -> ExperimentInput {
+        use crate::overrides_check::tests::{own_code, passed};
+        let mut given = overridden();
+        given.bindings.remove("plugin_python");
+        own_code(&mut given, recorded);
+        let manifest = opencood().plugin_manifest.unwrap();
+        given.overrides_check = Some(passed(&given, &manifest, None));
+        given
+    }
+
+    /// Both reach the request: the code as its choice, which the plan writes before the other
+    /// options, and the overrides last. The request holds the plan to what was checked.
+    #[test]
+    fn registered_code_and_overrides_together_reach_the_request() {
+        for recorded in ["/opt/envs/own/bin/python", ""] {
+            let given = own_code_overridden(recorded);
+            let planned = plan(&given).unwrap();
+            assert_eq!(planned.request.code, given.code);
+            assert_eq!(planned.request.plugin_python, "", "the plan reads the record");
+            assert_eq!(
+                planned.request.values["extras"],
+                json!([
+                    "trust_checkpoint_pickle=true",
+                    format!("config_overrides={OVERRIDES}")
+                ])
+            );
+            let folder = given.code_run.as_ref().unwrap().code.folder.clone();
+            assert_eq!(
+                planned.request.checked_code,
+                Some(CheckedCode {
+                    folder,
+                    plugin_python: recorded.to_string()
+                })
+            );
+            assert!(planned.overrides_check.is_some());
+            assert!(!planned
+                .notes
+                .iter()
+                .any(|note| note.starts_with("model.code ")));
+        }
+        // Without overrides nothing was checked, so nothing is held.
+        let mut plain = own_code_overridden("");
+        plain.experiment["config"]["overrides"] = json!([]);
+        plain.config_overrides = None;
+        assert_eq!(plan(&plain).unwrap().request.checked_code, None);
+    }
+
+    #[test]
+    fn a_check_with_other_code_or_another_interpreter_lets_no_plan_through() {
+        let recorded = "/opt/envs/own/bin/python";
+        let changes: [fn(&mut ExperimentInput); 6] = [
+            // The registered code as the experiment names it, too.
+            |g| {
+                g.code.as_mut().unwrap().package = "other_pkg".to_string();
+                g.code_run.as_mut().unwrap().code.package = "other_pkg".to_string();
+                g.experiment["model"]["code"]["package"] = json!("other_pkg");
+            },
+            |g| g.code_run.as_mut().unwrap().code.folder.push_str("-moved"),
+            |g| g.code_run.as_mut().unwrap().code.build = true,
+            |g| g.code_run.as_mut().unwrap().plugin_python = "/opt/envs/b/bin/python".into(),
+            |g| g.code_run.as_mut().unwrap().plugin_python.clear(),
+            // Not read on the server: nothing says what the job would run.
+            |g| g.code_run = None,
+        ];
+        for (at, change) in changes.iter().enumerate() {
+            let mut changed = own_code_overridden(recorded);
+            change(&mut changed);
+            let error = plan(&changed).expect_err("stale");
+            assert!(error.contains("its registered code"), "{at}: {error}");
+        }
+        // A check of the plugin's own code is none of the registered code, nor the other way.
+        let mut plain = own_code_overridden(recorded);
+        (plain.code, plain.code_run) = (None, None);
+        plain.experiment["model"]["code"] = Value::Null;
+        let mut other = plain.clone();
+        plan(&plain).expect_err("the check ran with the clone's options");
+        check(&mut other, None);
+        plan(&other).expect("the plugin's own code");
+        let own = own_code_overridden(recorded);
+        (other.code, other.code_run) = (own.code, own.code_run);
+        other.experiment = own.experiment;
+        plan(&other).expect_err("the check ran without them");
+    }
+
     #[test]
     fn a_model_without_the_option_takes_no_overrides() {
         let mut without = opencood();
@@ -2263,6 +2445,39 @@ mod tests {
         assert!(error.contains("has no checkpoint option"), "{error}");
         sized.experiment["checkpoint"]["size_bytes"] = Value::Null;
         experiment_plan_request("p", &no_checkpoint, &presets(), &sized).expect("no checkpoint");
+    }
+
+    #[test]
+    fn registered_code_runs_only_as_the_experiment_names_it() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let mut own = input(experiment());
+        own.code = Some(CodeChoice {
+            url: "https://github.com/example-lab/example-model".to_string(),
+            commit: commit.to_string(),
+            package: "example_pkg".to_string(),
+            python: None,
+            build: true,
+        });
+        let plan = |own: &ExperimentInput| {
+            experiment_plan_request("p", &opencood(), &presets(), own)
+        };
+        let error = plan(&own).unwrap_err();
+        assert!(error.contains("the experiment's model.code does not name it"), "{error}");
+        own.experiment["model"]["code"] = json!({
+            "forge": "github", "owner": "example-lab", "name": "example-model",
+            "commit": commit, "package": "example_pkg",
+        });
+        let planned = plan(&own).expect("the same code");
+        assert_eq!(planned.request.code, own.code);
+        assert!(!planned.notes.iter().any(|note| note.starts_with("model.code ")));
+        for field in ["owner", "name", "commit", "package"] {
+            let mut other = own.clone();
+            other.experiment["model"]["code"][field] = json!("other");
+            assert!(plan(&other).is_err(), "{field}");
+        }
+        own.code = None;
+        let named = plan(&own).expect("planned without it").notes;
+        assert!(named.iter().any(|note| note.starts_with("model.code ")), "{named:?}");
     }
 
     #[test]

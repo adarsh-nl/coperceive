@@ -1,5 +1,5 @@
 {
-  "about": "One set of cases for registering a model codebase and building its clone command, read by both test suites: tests/test_model_codebase.py (coperceive/models/codebase.py) and the unit tests of src-tauri/src/model_code.rs. Both must accept the same values, build the same clone folder and the same command text, and refuse the same values with the same message. `script` is the fixed clone script; an accepted case's command is \"sh -c '\" + script + \"' sh \" + args. `limits` and `exit_codes` hold the seconds the command may take and the codes the script itself exits with; `stopped` is the sentence for such a code, around the script's own reason. Every name, address and folder here is a placeholder.",
+  "about": "One set of cases for registering a model codebase and building its clone command, read by both test suites: tests/test_model_codebase.py (coperceive/models/codebase.py) and the unit tests of src-tauri/src/model_code.rs. Both must accept the same values, build the same clone folder and the same command text, and refuse the same values with the same message. `script` is the fixed clone script; an accepted case's command is \"sh -c '\" + script + \"' sh \" + args. The keys that start with `build` hold the build command the same way, and `limits` and `exit_codes` the seconds each command may take and the codes each script itself exits with; `stopped` is the sentence for such a code, around the script's own reason. `records` are the states of the interpreter record beside a clone: what is there (`mode` is a decimal file mode, `owner_mode` that of the owner folder), and the interpreter a run takes from it or, as `why`, the reason it is refused with. `{interpreter}` is a path the test makes in the state `interpreter` names; when no job can run with it, `refused` is what the run is refused with. Every name, address and folder here is a placeholder.",
   "script": "set -eu; umask 022; t=$1; u=$2; c=$3; p=$4; unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT; export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_LFS_SKIP_SMUDGE=1; ulimit -f 4194304 2>/dev/null || :; set -- git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.askPass= -c credential.helper= -c http.extraHeader= -c protocol.allow=never -c protocol.https.allow=always -c submodule.recurse=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60; if command -v timeout >/dev/null 2>&1; then set -- timeout 600 \"$@\"; fi; if [ -e \"$t\" ] || [ -L \"$t\" ]; then [ -d \"$t/.git\" ] || { echo \"coperceive: $t exists and is not a git clone. Move it away, then run this command again.\" >&2; exit 3; }; echo \"coperceive: checking the clone that is already in $t\"; else mkdir -p -- \"${t%/*}\"; \"$@\" clone --quiet --no-checkout --no-recurse-submodules --filter=blob:none -- \"$u\" \"$t\" || { echo \"coperceive: cloning $u failed, took longer than 600 seconds or reached the file size limit (see the message above). Nothing was run; check the address and the network of this machine, then run this command again.\" >&2; exit 7; }; \"$@\" -C \"$t\" checkout --quiet --detach \"$c\" || { echo \"coperceive: commit $c could not be checked out from $u (it is not in the repository, or downloading or writing its files failed). Nothing was run; remove the folder $t, check the commit and the network, then run this command again.\" >&2; exit 4; }; fi; i=$(id -u); w=$(find \"${t%/*/*/*/*}\" \"${t%/*/*/*}\" \"${t%/*/*}\" \"${t%/*}\" -prune -type l -print -o -perm -020 -print -o -perm -002 -print -o -user \"$i\" -o -print && find -H \"$t\" -type l -user \"$i\" -o -perm -020 -print -o -perm -002 -print -o -user \"$i\" -o -print) || w=unreadable; [ -z \"$w\" ] || { echo \"coperceive: $t, or a folder above it up to coperceive-models, can be changed by another account (writable by the group or by others, or owned by another account), or a folder above it is a symbolic link. Nothing in it was run; remove that folder, make the folders above it real folders (not symbolic links) writable by you only (chmod go-w), then run this command again.\" >&2; exit 8; }; h=$(\"$@\" -C \"$t\" rev-parse --verify HEAD) || h=unknown; [ \"$h\" = \"$c\" ] || { echo \"coperceive: $t is at commit $h, not at the registered commit $c. Remove that folder and run this command again; nothing in it was run.\" >&2; exit 5; }; s=$(\"$@\" -C \"$t\" status --porcelain --untracked-files=all --ignored) || s=unreadable; [ -z \"$s\" ] || { echo \"coperceive: $t has changed, added, deleted or ignored files, so it is not exactly the registered commit. Remove that folder and run this command again; nothing in it was run.\" >&2; exit 6; }; echo \"$p\" > \"$t.python\" || { echo \"coperceive: the interpreter could not be recorded in $t.python. Make that path a file you can write, then run this command again; nothing in the clone was run.\" >&2; exit 9; }; echo \"coperceive: $t is at commit $c with no changes.\"",
   "messages": {
     "url_empty": "No repository address was given. Give the repository's https address, for example https://github.com/<owner>/<repository>.",
@@ -824,8 +824,445 @@
       "message": "results_root"
     }
   ],
+  "build_script": "set -eu; umask 022; t=$1; b=$2; c=$3; p=$4; f=$5; unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT; export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_LFS_SKIP_SMUDGE=1 GIT_OPTIONAL_LOCKS=0; ulimit -f 4194304 2>/dev/null || :; set -- git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.askPass= -c credential.helper= -c http.extraHeader= -c protocol.allow=never -c protocol.https.allow=always -c submodule.recurse=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60; if command -v timeout >/dev/null 2>&1; then set -- timeout 600 \"$@\"; fi; n() { echo \"coperceive: $t is not a clone made by coperceive model clone ($ph). Clone the codebase with coperceive model clone --run, then run this command again; nothing was built.\" >&2; exit 3; }; k() { if [ -L \"$t/.git\" ]; then n; fi; [ -d \"$t/.git\" ] || n; i=$(id -u); w=$(find \"${t%/*/*/*/*}\" \"${t%/*/*/*}\" \"${t%/*/*}\" \"${t%/*}\" -prune -type l -print -o -perm -020 -print -o -perm -002 -print -o -user \"$i\" -o -print && find -H \"$t\" -type l -user \"$i\" -o -perm -020 -print -o -perm -002 -print -o -user \"$i\" -o -print) || w=unreadable; [ -z \"$w\" ] || { echo \"coperceive: $t, or a folder above it up to coperceive-models, can be changed by another account, or a folder above it is a symbolic link ($ph). Do not use the folder $b; remove it if it exists, make the folders real folders writable by you only (chmod go-w), then run this command again.\" >&2; exit 8; }; h=$(\"$@\" -C \"$t\" rev-parse --verify HEAD) || h=unknown; [ \"$h\" = \"$c\" ] || { echo \"coperceive: $t is at commit $h, not at commit $c ($ph). Remove that folder and the folder $b if it exists, run coperceive model clone --run again, then run this command again.\" >&2; exit 5; }; s=$(\"$@\" -C \"$t\" status --porcelain --untracked-files=all --ignored) || s=unreadable; [ -z \"$s\" ] || { echo \"coperceive: $t has changed, added, deleted or ignored files ($ph), so it is not exactly commit $c. Remove that folder and the folder $b if it exists, run coperceive model clone --run again, then run this command again.\" >&2; exit 6; }; }; ph=\"before the build\"; k \"$@\"; q() { echo \"coperceive: the clone $t has no setup script $f. Give the path of the setup script of the repository, inside the clone, with --setup, then run this command again; nothing was built.\" >&2; exit 10; }; if [ -L \"$t/$f\" ]; then q; fi; [ -f \"$t/$f\" ] || q; if [ -e \"$b\" ] || [ -L \"$b\" ]; then echo \"coperceive: $b exists already. Remove it to build again, then run this command again; nothing was built.\" >&2; exit 13; fi; mkdir -- \"$b\"; \"$p\" -I -B -c \"import shutil, sys; shutil.copytree(sys.argv[1], sys.argv[2], symlinks=True, ignore=shutil.ignore_patterns(sys.argv[3]))\" \"$t\" \"$b/src\" .git || { ph=\"after the failed copy\"; k \"$@\"; echo \"coperceive: copying the clone into $b/src with $p failed (see the message above). Remove $b, check the interpreter, then run this command again; $t is still exactly commit $c.\" >&2; exit 11; }; (cd \"$b/src\" || exit 1; PYTHONDONTWRITEBYTECODE=1 \"$p\" \"$f\" build_ext --inplace) || { ph=\"after the failed build\"; k \"$@\"; echo \"coperceive: the build in $b/src failed (see the messages above). Remove $b, install what the build needs into the environment of $p, then run this command again; $t is still exactly commit $c.\" >&2; exit 11; }; ph=\"after the build\"; k \"$@\"; m=$(find \"$b/src\" -type f -name \"*.so\" -print -o -type f -name \"*.pyd\" -print) || m=; [ -n \"$m\" ] || { echo \"coperceive: the build made no compiled module (no .so or .pyd file in $b/src). Check --setup and remove $b before you build again.\" >&2; exit 12; }; echo \"coperceive: compiled modules built in $b/src:\"; echo \"$m\"; echo \"coperceive: $t is still exactly commit $c.\"",
+  "build_messages": {
+    "clone_folder": "The code folder must be the clone folder that coperceive model clone printed: a full path ending in coperceive-models/<host>/<owner>/<repository>/<40-character commit>, written without '.' or '..' segments, a double '/' or a final '/'.",
+    "setup": "The setup script must be a path inside the clone, relative to its top folder, for example <package>/utils/setup.py: segments of ASCII letters, digits, '_', '.' and '-' that do not start with '.' or '-', separated by '/', ending in .py, at most 200 characters.",
+    "build_python": "No interpreter to build with: give --python with the full path of the interpreter the model runs with, or register it with coperceive model clone --python.",
+    "record": "The interpreter recorded beside the clone cannot be used: {why}. Run coperceive model clone --run again with --python (or without it, for the plugin manifest's own interpreter), or give the interpreter with --plugin-python."
+  },
+  "build_accepted": [
+    {
+      "name": "plain values",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "build": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567.build",
+      "args": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567 /data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567.build 0123456789abcdef0123456789abcdef01234567 /opt/envs/model-a/bin/python example_pkg/utils/setup.py"
+    },
+    {
+      "name": "setup script at the top of the repository, clone under the root",
+      "folder": "/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567",
+      "setup": "setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "build": "/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567.build",
+      "args": "/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567 /coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567.build 0123456789abcdef0123456789abcdef01234567 /opt/envs/model-a/bin/python setup.py"
+    },
+    {
+      "name": "non-ASCII and shell pattern characters in the folder are quoted",
+      "folder": "/data/\u00e9quipe/run[1]*;&|<>(a)~/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "build": "/data/\u00e9quipe/run[1]*;&|<>(a)~/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567.build",
+      "args": "'/data/\u00e9quipe/run[1]*;&|<>(a)~/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567' '/data/\u00e9quipe/run[1]*;&|<>(a)~/coperceive-models/github.com/o/r/0123456789abcdef0123456789abcdef01234567.build' 0123456789abcdef0123456789abcdef01234567 /opt/envs/model-a/bin/python example_pkg/utils/setup.py"
+    },
+    {
+      "name": "a single quote, '#' and a leading dash in the interpreter's folders are quoted",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/l'env#1/-bin/python",
+      "build": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567.build",
+      "args": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567 /data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567.build 0123456789abcdef0123456789abcdef01234567 '/opt/l'\\''env#1/-bin/python' example_pkg/utils/setup.py"
+    },
+    {
+      "name": "dots, digits, '_' and '-' inside the setup path's segments",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "1a-b/c.d_/_build-ext.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "build": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567.build",
+      "args": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567 /data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567.build 0123456789abcdef0123456789abcdef01234567 /opt/envs/model-a/bin/python 1a-b/c.d_/_build-ext.py"
+    }
+  ],
+  "build_refused": [
+    {
+      "name": "empty folder",
+      "folder": "",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "relative folder",
+      "folder": "data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "leading dash",
+      "folder": "-/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "final slash",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567/",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "double slash",
+      "folder": "/data//lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "a '.' segment",
+      "folder": "/data/./lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "a '..' segment",
+      "folder": "/data/../lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "a space",
+      "folder": "/data/my lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "a dollar sign",
+      "folder": "/data/$HOME/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "a backtick",
+      "folder": "/data/`id`/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "a single quote",
+      "folder": "/data/l'ab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "a double quote",
+      "folder": "/data/l\"ab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "an exclamation mark",
+      "folder": "/data/lab!/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "a line feed at the end",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567\n",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "another host",
+      "folder": "/data/lab/runs/coperceive-models/forge.example/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "another work folder",
+      "folder": "/data/lab/runs/models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "a short commit",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef0123456",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "an upper-case commit",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789ABCDEF0123456789ABCDEF01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "an owner with a dot",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example.lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "a folder below the clone",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567/example_pkg",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "clone_folder"
+    },
+    {
+      "name": "no setup script",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a full path",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "/opt/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a path out of the clone",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "../setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a path out of the clone, later",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "a/../../setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a '.' segment in the setup path",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "./setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a double slash in the setup path",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "a//setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a leading dash in the setup path",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "-c.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a leading dash in a later segment",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "a/-c.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a hidden file",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "a/.setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "only the ending",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": ".py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "another ending",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "setup.sh",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a space in the setup path",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "my setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a dollar sign in the setup path",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "$x/setup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a backtick in the setup path",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "`id`.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a single quote in the setup path",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "a'b.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a double quote in the setup path",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "a\"b.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "an exclamation mark in the setup path",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "a!b.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a semicolon in the setup path",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "a;b.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a line feed in the setup path",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "a.py\n",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a non-ASCII letter in the setup path",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "s\u00e9tup.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "201 characters",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.py",
+      "python": "/opt/envs/model-a/bin/python",
+      "message": "setup"
+    },
+    {
+      "name": "a command name as the interpreter",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "python3",
+      "message": "python"
+    },
+    {
+      "name": "a leading dash in the interpreter",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "-python",
+      "message": "python"
+    },
+    {
+      "name": "a space in the interpreter",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/my env/python",
+      "message": "python"
+    },
+    {
+      "name": "a dollar sign in the interpreter",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/$X/python",
+      "message": "python"
+    },
+    {
+      "name": "a backtick in the interpreter",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/`id`/python",
+      "message": "python"
+    },
+    {
+      "name": "a double quote in the interpreter",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/a\"b/python",
+      "message": "python"
+    },
+    {
+      "name": "a backslash in the interpreter",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/a\\b/python",
+      "message": "python"
+    },
+    {
+      "name": "an exclamation mark in the interpreter",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/a!b/python",
+      "message": "python"
+    },
+    {
+      "name": "a line feed in the interpreter",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/python\n",
+      "message": "python"
+    },
+    {
+      "name": "a no-break space in the interpreter",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "/opt/a\u00a0b/python",
+      "message": "python"
+    },
+    {
+      "name": "no interpreter",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": null,
+      "message": "build_python"
+    },
+    {
+      "name": "an empty interpreter",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "example_pkg/utils/setup.py",
+      "python": "",
+      "message": "build_python"
+    },
+    {
+      "name": "the folder is judged first",
+      "folder": "",
+      "setup": "",
+      "python": "x",
+      "message": "clone_folder"
+    },
+    {
+      "name": "then the setup script",
+      "folder": "/data/lab/runs/coperceive-models/github.com/example-lab/example-model/0123456789abcdef0123456789abcdef01234567",
+      "setup": "",
+      "python": "x",
+      "message": "setup"
+    }
+  ],
   "limits": {
-    "clone": 2460
+    "clone": 2460,
+    "build": 1800
   },
   "exit_codes": {
     "clone": [
@@ -836,12 +1273,173 @@
       7,
       8,
       9
+    ],
+    "build": [
+      3,
+      5,
+      6,
+      8,
+      10,
+      11,
+      12,
+      13
     ]
   },
   "stopped": {
     "clone": [
       "The clone command stopped with exit code ",
       " Nothing from the repository was run."
+    ],
+    "build": [
+      "The build command stopped with exit code ",
+      ""
     ]
-  }
+  },
+  "records": [
+    {
+      "name": "no record",
+      "text": null,
+      "kind": "file",
+      "mode": 420,
+      "python": null,
+      "why": null
+    },
+    {
+      "name": "a full path",
+      "text": "{interpreter}\n",
+      "interpreter": "runs",
+      "kind": "file",
+      "mode": 420,
+      "python": "{interpreter}",
+      "why": null
+    },
+    {
+      "name": "extra slashes and a '.' segment in the path",
+      "text": "/.//{interpreter}\n",
+      "interpreter": "runs",
+      "kind": "file",
+      "mode": 420,
+      "python": "{interpreter}",
+      "why": null
+    },
+    {
+      "name": "an interpreter that is gone",
+      "text": "{interpreter}\n",
+      "interpreter": "missing",
+      "kind": "file",
+      "mode": 420,
+      "python": "{interpreter}",
+      "why": null,
+      "refused": "--plugin-python: no interpreter at {interpreter}"
+    },
+    {
+      "name": "a folder in place of the interpreter",
+      "text": "{interpreter}\n",
+      "interpreter": "folder",
+      "kind": "file",
+      "mode": 420,
+      "python": "{interpreter}",
+      "why": null,
+      "refused": "--plugin-python: no interpreter at {interpreter}"
+    },
+    {
+      "name": "an interpreter that is not executable",
+      "text": "{interpreter}\n",
+      "interpreter": "not_executable",
+      "kind": "file",
+      "mode": 420,
+      "python": "{interpreter}",
+      "why": null,
+      "refused": "--plugin-python: {interpreter} is not executable"
+    },
+    {
+      "name": "an empty line, for the plugin's own interpreter",
+      "text": "\n",
+      "kind": "file",
+      "mode": 420,
+      "python": null,
+      "why": null
+    },
+    {
+      "name": "an empty file",
+      "text": "",
+      "kind": "file",
+      "mode": 420,
+      "python": null,
+      "why": "{record} is not one line"
+    },
+    {
+      "name": "a line that does not end",
+      "text": "/opt/envs/model-a/bin/python",
+      "kind": "file",
+      "mode": 420,
+      "python": null,
+      "why": "{record} is not one line"
+    },
+    {
+      "name": "two lines",
+      "text": "/opt/a/bin/python\n/opt/b/bin/python\n",
+      "kind": "file",
+      "mode": 420,
+      "python": null,
+      "why": "{record} is not one line"
+    },
+    {
+      "name": "a relative path",
+      "text": "bin/python\n",
+      "kind": "file",
+      "mode": 420,
+      "python": null,
+      "why": "{record} does not hold a full interpreter path"
+    },
+    {
+      "name": "a space in the path",
+      "text": "/opt/my envs/bin/python\n",
+      "kind": "file",
+      "mode": 420,
+      "python": null,
+      "why": "{record} does not hold a full interpreter path"
+    },
+    {
+      "name": "a record the group can write",
+      "text": "/opt/a/bin/python\n",
+      "kind": "file",
+      "mode": 436,
+      "python": null,
+      "why": "{record} is writable by the group or by others"
+    },
+    {
+      "name": "a record others can write",
+      "text": "/opt/a/bin/python\n",
+      "kind": "file",
+      "mode": 422,
+      "python": null,
+      "why": "{record} is writable by the group or by others"
+    },
+    {
+      "name": "a folder in place of the record",
+      "text": null,
+      "kind": "dir",
+      "mode": 493,
+      "python": null,
+      "why": "{record} is not a plain file"
+    },
+    {
+      "name": "a symbolic link in place of the record",
+      "text": "/opt/a/bin/python\n",
+      "kind": "link",
+      "mode": 420,
+      "python": null,
+      "why": "{record} is not a plain file"
+    },
+    {
+      "name": "a folder above it that the group can write",
+      "text": "/opt/a/bin/python\n",
+      "kind": "file",
+      "mode": 420,
+      "owner_mode": 509,
+      "python": null,
+      "why": "{owner} is writable by the group or by others"
+    }
+  ]
 }

@@ -24,7 +24,7 @@ import {
   type ExperimentInput,
 } from "./experimentBuilder.ts";
 import { zooModelGroups, type ZooModelChoice } from "./experimentChoices.ts";
-import type { BuiltinPlugin, EvalPresetChoice, PipelineEntry } from "./runPlan.ts";
+import type { BuiltinPlugin, CodeChoice, EvalPresetChoice, PipelineEntry } from "./runPlan.ts";
 
 const fixtures = new URL("../../../tests/fixtures/plan_parity/", import.meta.url);
 const listing = JSON.parse(readFileSync(new URL("model_list_no_raw.json", fixtures), "utf8")) as {
@@ -114,7 +114,13 @@ function withoutNulls(value: unknown): unknown {
   return value;
 }
 
-for (const name of ["experiment_preset_own_request", "experiment_fault_v2", "experiment_config_overrides"]) {
+for (const name of [
+  "experiment_preset_own_request",
+  "experiment_fault_v2",
+  "experiment_config_overrides",
+  "own_code_experiment",
+  "own_code_overrides",
+]) {
   test(`the screen's choices for the parity case ${name} are that case's experiment`, () => {
     const parityCase = parity.cases.find((item: any) => item.name === name);
     const wanted = parityCase.experiment;
@@ -130,6 +136,7 @@ for (const name of ["experiment_preset_own_request", "experiment_fault_v2", "exp
       faultText: parityCase.perturbation ?? null,
       gres: parityCase.slurm.gres,
       constraint: parityCase.slurm.constraint,
+      code: parityCase.code ?? null,
       overrides: parityCase.config_overrides ? rowsOf(parityCase.config_overrides) : [],
     });
     // The one text of the overrides, byte for byte the CLI's (1.0 and 1e-05 included).
@@ -156,6 +163,7 @@ for (const name of ["experiment_preset_own_request", "experiment_fault_v2", "exp
       "option-checkpoint": parityCase.checkpoint,
     });
     assert.deepEqual(made.options, extras);
+    assert.deepEqual(made.code, parityCase.code);
     assert.equal(made.perturbation, parityCase.perturbation ?? null);
     assert.deepEqual([made.gres, made.constraint], [parityCase.slurm.gres, parityCase.slurm.constraint]);
     // What the screen does not know stays unstated (a note of the mapping, never a guess).
@@ -362,6 +370,64 @@ test("overrides and a repair together are the parity case's, and the repair need
   const places = ["Faults for", "Repair: ", "A repaired run has no capsule", "post.score: 0.25 -> 0.5", "Note: n."].map(at);
   assert.deepEqual(places, [...places].sort((a, b) => a - b));
   assert.ok(!facts.join("\n").includes("the run's capsule records them"));
+});
+
+test("registered code and overrides together: any change of the code is another check, and the confirmation says both", () => {
+  const both = parity.cases.find((item: any) => item.name === "own_code_overrides");
+  const overridden = { overrides: rowsOf(both.config_overrides), trustCheckpointPickle: true };
+  const code: CodeChoice = both.code;
+  const key = (change: Partial<BuilderChoices> = {}) =>
+    overridesCheckKey("s", "/m.yaml", input({ ...overridden, code, ...change }));
+  assert.equal(key(), key({ code: { ...code } }));
+  const changes = [
+    key({ code: null }),
+    key({ code: { ...code, url: "https://github.com/example-lab/another-model" } }),
+    key({ code: { ...code, commit: "f".repeat(40) } }),
+    key({ code: { ...code, package: "other_pkg" } }),
+    key({ code: { ...code, build: !code.build } }),
+    key({ code: { ...code, python: "/opt/envs/other/bin/python" } }),
+    key({ pluginPython: "/opt/envs/other/bin/python" }),
+  ];
+  assert.equal(new Set([key(), ...changes]).size, 8, "each change is another check");
+
+  const answer = JSON.stringify({
+    format: "coperceive-config-overrides",
+    format_version: 1,
+    config: "cobevt.zip: config.yaml",
+    base_sha256: null,
+    overrides: [{ path: ["post", "score"], base: 0.25, value: 0.5 }],
+  });
+  const facts = confirmationFacts(
+    choices({ ...overridden, code }),
+    ["n"],
+    { answer, base_sha256: null },
+    {
+      url: code.url,
+      commit: code.commit,
+      package: code.package,
+      folder: "/data/results/coperceive-models/clone",
+      build: true,
+      interpreter: "recorded",
+      plugin_python: both.recorded_python,
+      allow_partial_weights: false,
+      trust_checkpoint_pickle: true,
+    },
+  );
+  const at = (start: string) => {
+    const found = facts.findIndex((fact) => fact.startsWith(start));
+    assert.ok(found >= 0, `${start} in ${facts.join("\n")}`);
+    return found;
+  };
+  const places = [
+    `Model code: ${code.url} at commit ${code.commit}.`,
+    `Interpreter: ${both.recorded_python}, recorded with the clone.`,
+    "Compiled modules: used",
+    "Pickle: allowed",
+    "No faults are injected.",
+    "post.score: 0.25 -> 0.5",
+    "Note: n.",
+  ].map(at);
+  assert.deepEqual(places, [...places].sort((a, b) => a - b));
 });
 
 test("the confirmation states the checked diff and the last line of the command line", () => {

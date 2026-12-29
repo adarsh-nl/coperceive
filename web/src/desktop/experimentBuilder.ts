@@ -14,7 +14,15 @@
  */
 import { diffLines, readOverrides, type OverrideRow } from "./overridesText.ts";
 import type { ZooModelChoice } from "./experimentChoices.ts";
-import { pluginPythonProblem, type EvalPresetChoice, type RepairChoice, type RunPlanRequest } from "./runPlan.ts";
+import { experimentCode, runCodeFacts } from "./runCode.ts";
+import {
+  pluginPythonProblem,
+  type CodeChoice,
+  type CodeFacts,
+  type EvalPresetChoice,
+  type RepairChoice,
+  type RunPlanRequest,
+} from "./runPlan.ts";
 import { faultSpecSummary } from "../viewer/perturbationSummary.ts";
 
 /** The input of the desktop shell's `experiment_plan_request` (`ExperimentInput` in Rust). */
@@ -33,6 +41,8 @@ export interface ExperimentInput {
   config_overrides: string | null;
   /** The run's repair method, beside the experiment (its format has no field for one). */
   repair: RepairChoice | null;
+  /** The registered codebase `experiment.model.code` names; absent for the plugin's own. */
+  code?: CodeChoice;
 }
 
 /** A check of config overrides that passed: the cluster's answer, as printed. */
@@ -65,6 +75,8 @@ export interface BuilderChoices {
   checkpoint: string;
   trustCheckpointPickle: boolean;
   pluginPython: string;
+  /** The registered codebase the run imports; left out or null for the plugin's own. */
+  code?: CodeChoice | null;
   /** The evaluation preset; the run is scored under the default AP protocol either way. */
   preset: EvalPresetChoice | null;
   /** The fault spec text as coperceive wrote it, as pasted; null for no faults. */
@@ -282,7 +294,13 @@ export function experimentInput(choices: BuilderChoices): ExperimentInput | { er
       scene_ids_sha256: null,
       listing_sha256: null,
     },
-    model: { plugin: choices.model.plugin, key: choices.model.key, plugin_version: null, manifest_sha256: null, code: null },
+    model: {
+      plugin: choices.model.plugin,
+      key: choices.model.key,
+      plugin_version: null,
+      manifest_sha256: null,
+      code: choices.code ? experimentCode(choices.code) : null,
+    },
     checkpoint: { file_name: takesCheckpoint ? baseName(checkpoint) : null, sha256: null, md5: null, size_bytes: null },
     // The text carries the numbers as typed; this copy says the same values.
     config: { base_sha256: null, overrides: JSON.parse(overrides.text || "[]") as unknown },
@@ -303,6 +321,7 @@ export function experimentInput(choices: BuilderChoices): ExperimentInput | { er
     constraint: choices.constraint.trim() === "" ? null : choices.constraint.trim(),
     config_overrides: overrides.text || null,
     repair,
+    ...(choices.code ? { code: choices.code } : {}),
   };
 }
 
@@ -318,19 +337,23 @@ export function needsOverridesCheck(choices: BuilderChoices): boolean {
 export function overridesCheckKey(profileId: string, manifest: string, input: ExperimentInput): string {
   const { "option-checkpoint": checkpoint, plugin_python: python } = input.bindings;
   const { model } = input.experiment;
-  return JSON.stringify([profileId, manifest, model, checkpoint, python, input.options, input.config_overrides]);
+  // The registered code with its build and interpreter, which `model` does not say.
+  const code = input.code ?? null;
+  return JSON.stringify([profileId, manifest, model, code, checkpoint, python, input.options, input.config_overrides]);
 }
 
 /**
  * The facts the confirmation shows beside the job script: what the experiment runs, the
  * checkpoint (whose size and hashes the experiment does not state, so no note names them)
  * and the trust setting it is loaded with, its faults and their repair, the config overrides
- * as the check the plan passed states them, and every note of the mapping.
+ * as the check the plan passed states them, and every note of the mapping. For a run of a
+ * registered codebase, `code` (read with the script) gives the code and the trust settings.
  */
 export function confirmationFacts(
   choices: BuilderChoices,
   notes: readonly string[],
   check: OverridesCheck | null = null,
+  code: CodeFacts | null = null,
 ): string[] {
   const checkpoint = modelTakes(choices.model, "checkpoint") ? baseName(choices.checkpoint) : null;
   const repair = readRepair(choices.repair);
@@ -342,7 +365,9 @@ export function confirmationFacts(
     `Scenes: ${choices.sceneIds.length} prepared scene${choices.sceneIds.length === 1 ? "" : "s"} of ${choices.adapter}${choices.split ? ` ${choices.split}` : ""}.`,
     `Evaluation preset: ${choices.preset ? choices.preset.id : "none (scored under the AP protocol alone)"}; default AP protocol.`,
   ];
-  if (modelTakes(choices.model, TRUST_PICKLE_OPTION)) {
+  if (code) {
+    facts.push(...runCodeFacts(code));
+  } else if (modelTakes(choices.model, TRUST_PICKLE_OPTION)) {
     facts.push(
       choices.trustCheckpointPickle
         ? `The checkpoint is loaded with ${TRUST_PICKLE_OPTION}=true: its pickled objects run as code. Only for a checkpoint you trust.`
