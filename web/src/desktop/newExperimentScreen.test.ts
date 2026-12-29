@@ -688,7 +688,7 @@ test("config overrides of a run of registered code are checked with that code, a
     assert.ok((await checkOverrides()).includes(words));
     const code = { url: CODE_URL, commit: COMMIT, package: "example_pkg", python: RECORDED, build: false };
     for (const command of ["overrides_check_command", "overrides_check_run"]) {
-      assert.deepEqual((called(command).at(-1)?.args.input as { code: unknown }).code, code, command);
+      assert.deepEqual((called(command).at(-1)?.args.input as { code: unknown } | undefined)?.code, code, command);
     }
     await click(box("Use the compiled modules of its build folder"));
     assert.equal(checkedDiff(), null, "the check ran without the compiled modules");
