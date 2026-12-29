@@ -858,6 +858,23 @@ class _SceneRun:
         self.noise: dict[str, object] = {}
 
 
+def check_capture(spec: ModelSpec, options: RunOptions) -> None:
+    """Refuse feature-capture options that cannot be honoured, before anything is written:
+    by ``model run`` here and when a job that runs it is planned."""
+    if options.capture_max_bytes is not None and (
+        not options.capture_features or options.capture_max_bytes < 1
+    ):
+        raise BatchError(
+            "--capture-max-bytes needs --capture-features and a whole number of bytes above 0"
+        )
+    if options.capture_features and FEATURES_DIR in spec.outputs.artifacts:
+        raise BatchError(
+            f"model {spec.key} declares an artefact named {FEATURES_DIR!r}, the folder feature "
+            "capture uses in the work directory. Run it without --capture-features, or rename "
+            "the artefact in the plugin's manifest."
+        )
+
+
 def run_batch(
     manifest: Manifest,
     scenes_root: Path,
@@ -877,19 +894,8 @@ def run_batch(
         raise BatchError(
             f"model run --protocol must be default or legacy, got {options.eval_protocol!r}"
         )
-    if options.capture_max_bytes is not None and (
-        not options.capture_features or options.capture_max_bytes < 1
-    ):
-        raise BatchError(
-            "--capture-max-bytes needs --capture-features and a whole number of bytes above 0"
-        )
     spec = select_model(manifest, options.model)
-    if options.capture_features and FEATURES_DIR in spec.outputs.artifacts:
-        raise BatchError(
-            f"model {spec.key} declares an artefact named {FEATURES_DIR!r}, the folder feature "
-            "capture uses in the work directory. Run it without --capture-features, or rename "
-            "the artefact in the plugin's manifest."
-        )
+    check_capture(spec, options)
     if options.perturbation is not None:
         try:
             # Before anything is written or any child starts. The warning for a manifest

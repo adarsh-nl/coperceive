@@ -98,6 +98,10 @@
       "app": "app/no_modules.sbatch"
     },
     {
+      "case": "capture_features",
+      "app": "app/capture_features.sbatch"
+    },
+    {
       "case": "experiment_preset_own_request",
       "app": "app/experiment_preset_own_request.sbatch"
     },

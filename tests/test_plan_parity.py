@@ -231,6 +231,13 @@ def _cli_script(
         *inputs,
         *(["--evaluate"] if case.get("evaluate") else []),
         *(["--eval-preset", case["eval_preset"]] if "eval_preset" in case else []),
+        # Feature capture (the app plan's capture_features and capture_max_bytes).
+        *(["--capture-features"] if case.get("capture_features") else []),
+        *(
+            ["--capture-max-bytes", str(case["capture_max_bytes"])]
+            if "capture_max_bytes" in case
+            else []
+        ),
         *override,
         "--out",
         str(out),
@@ -1013,6 +1020,45 @@ def test_both_sides_pass_the_plugin_interpreter_last_and_change_nothing_else(
         assert line == f"{base_line} --plugin-python {case['plugin_python']}", (side, line)
 
 
+def test_both_jobs_pass_feature_capture_on_the_run_line_and_change_nothing_else(
+    tmp_path: Path,
+) -> None:
+    """``capture_features``: each side's script differs from its ``no_raw_root`` script by
+    the run line alone, which ends with ``--capture-features --capture-max-bytes <bytes>``
+    on both sides (the field-by-field comparison above checks the two lines agree). The
+    CLI's job brings the run folder home whole, so its features folders come with it."""
+    case = _case("capture_features")
+    plain = _case("no_raw_root")
+    budget = case["capture_max_bytes"]
+    expected = {
+        **plain,
+        "name": case["name"],
+        "about": case["about"],
+        "capture_features": True,
+        "capture_max_bytes": budget,
+    }
+    assert case == expected
+    assert "capture_features" not in [e["case"] for e in LEDGER["pending_app_cases"]]
+    sides = {
+        "cli": (_cli_script(case, tmp_path / "capture"), _cli_script(plain, tmp_path / "plain")),
+        "app": (_app_script("capture_features"), _app_script("no_raw_root")),
+    }
+    for side, (captured, without) in sides.items():
+        runtime = {"$STAGING": "0"} if side == "cli" else {}
+        _, _, ns = _parse(_run_line(captured), runtime)
+        assert ns.capture_features is True and ns.capture_max_bytes == budget, side
+        _, _, plain_ns = _parse(_run_line(without), runtime)
+        assert plain_ns.capture_features is False and plain_ns.capture_max_bytes is None, side
+        pairs = zip(_lines(captured), _lines(without), strict=True)
+        differing = [(a, b) for a, b in pairs if a != b]
+        assert len(differing) == 1, (side, differing)
+        ((line, plain_line),) = differing
+        flags = f"--capture-features --capture-max-bytes {budget}"
+        assert line == f"{plain_line} {flags}", (side, line)
+    home = [line for line in sides["cli"][0].splitlines() if line.startswith("rsync -a ")]
+    assert any(line.startswith('rsync -a "$SCRATCH/out/$RUN_ID/" ') for line in home), home
+
+
 @pytest.mark.parametrize(
     ("name", "ends"),
     [
@@ -1033,6 +1079,28 @@ def test_both_sides_end_a_run_of_registered_code_as_its_record_says(
         assert words[-len(ends) :] == ends, (side, words)
         assert len([word for word in words if word.endswith("-python")]) == 1, (side, words)
         assert ("code_build=true" in words) == case["code"]["build"], (side, words)
+
+
+@pytest.mark.parametrize(
+    ("name", "end"),
+    [
+        ("own_code_recorded", ["--plugin-python", "/opt/envs/own/bin/python"]),
+        ("own_code_no_record", ["--no-recorded-python"]),
+    ],
+)
+def test_the_cli_writes_feature_capture_before_the_end_of_a_run_of_registered_code(
+    name: str, end: list[str], tmp_path: Path
+) -> None:
+    """A run of registered code that also saves feature maps: the capture words come after the
+    options and before what the plan says of the interpreter, and nothing else changes. The
+    app's run line is held to the same order by its own tests (``run_plan.rs``)."""
+    case = _case(name)
+    captured = {**case, "capture_features": True, "capture_max_bytes": 1024}
+    words = shlex.split(_run_line(_cli_script(captured, tmp_path / "capture")))
+    plain = shlex.split(_run_line(_cli_script(case, tmp_path / "plain")))
+    assert plain[-len(end) :] == end, plain
+    flags = ["--capture-features", "--capture-max-bytes", "1024"]
+    assert words == [*plain[: -len(end)], *flags, *end]
 
 
 @pytest.mark.parametrize("state", ["missing", "not_executable"])

@@ -148,6 +148,10 @@ export interface RunPlanRequest {
   environment_override: EnvironmentSetup | null;
   /** "Score the run after it finishes" (built-in models): the job runs eval run after the model. */
   evaluate?: boolean;
+  /** "Save feature maps" (built-in models): `--capture-features` on the run line. */
+  capture_features?: boolean;
+  /** Its budget in bytes (`--capture-max-bytes`); absent = the default budget. */
+  capture_max_bytes?: number;
   /** An experiment's selected scenes (`--scene-ids`); absent for every scene of the folder. */
   scene_ids?: string[];
   /** An experiment's fault spec, exactly as coperceive wrote it (`--perturb`). */
@@ -217,6 +221,9 @@ export interface RunPlan {
   evaluate?: boolean;
   /** The `--plugin-python` the run line passes; empty or absent = the manifest's environment. */
   plugin_python?: string;
+  /** The run saves feature maps; absent = off. `capture_max_bytes` absent = the default budget. */
+  capture_features?: boolean;
+  capture_max_bytes?: number;
   /** The clone folder the run imports; absent for the plugin's own code. */
   code?: PlanCode | null;
   work_dir: string;

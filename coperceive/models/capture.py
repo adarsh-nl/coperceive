@@ -41,6 +41,7 @@ INDEX_SUFFIX = ".features.json"
 PLANES_SUFFIX = ".features.bin"
 DEFAULT_MAX_BYTES = 256 * 1024 * 1024
 MAX_INDEX_BYTES = 65536
+MAX_SCENE_INDEX_BYTES = 1 << 26
 MAX_PLANES = 65
 MAX_PLANE_SIDE = 4096
 MAX_PLANE_CELLS = 1 << 20
@@ -214,6 +215,60 @@ def parse_frame_index(data: bytes) -> FrameIndex:
     )
 
 
+@dataclass(frozen=True)
+class StoredFrame:
+    """One frame of a scene index: its time, the two file names and their checksums."""
+
+    time_us: int
+    index: str
+    index_sha256: str
+    planes: str
+    planes_sha256: str
+    bytes: int
+
+
+_STORED_KEYS = frozenset({"time_us", "index", "index_sha256", "planes", "planes_sha256", "bytes"})
+
+
+def parse_scene_index(data: bytes, scene_id: str) -> tuple[StoredFrame, ...]:
+    """Check a scene's ``features/index.json`` as :meth:`FeatureStore.finish_scene` writes
+    it: the format, the scene, and each frame's two names (derived from its time, never a
+    path), in strictly increasing time; :class:`FeatureError` names the first thing wrong."""
+    if len(data) > MAX_SCENE_INDEX_BYTES:
+        raise FeatureError(f"a scene index is at most {MAX_SCENE_INDEX_BYTES} bytes")
+    try:
+        loaded: object = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise FeatureError(f"the scene index is not JSON: {type(exc).__name__}") from None
+    keys = frozenset({"format", "format_version", "scene_id", "frames"})
+    doc = _obj(loaded, "the scene index", keys)
+    version = doc["format_version"]
+    if doc["format"] != INDEX_FORMAT or type(version) is not int or version != FORMAT_VERSION:
+        raise FeatureError(f"the scene index is not {INDEX_FORMAT} version {FORMAT_VERSION}")
+    if doc["scene_id"] != scene_id:
+        raise FeatureError("the scene index names another scene")
+    listed = cast(list[object], doc["frames"]) if isinstance(doc["frames"], list) else None
+    if not listed:
+        raise FeatureError("the scene index must list at least one frame")
+    frames: list[StoredFrame] = []
+    for i, item in enumerate(listed):
+        raw = _obj(item, f"frames[{i}]", _STORED_KEYS)
+        time_us = _int(raw["time_us"], f"frames[{i}].time_us", 0, 2**63 - 1)
+        if frames and time_us <= frames[-1].time_us:
+            raise FeatureError("the scene index must list its frames in increasing time")
+        names = (f"{time_us}{INDEX_SUFFIX}", f"{time_us}{PLANES_SUFFIX}")
+        if (raw["index"], raw["planes"]) != names:
+            raise FeatureError(f"frames[{i}] must name {names[0]} and {names[1]}")
+        digests = (raw["index_sha256"], raw["planes_sha256"])
+        if not all(isinstance(d, str) and _SHA256.fullmatch(d) for d in digests):
+            raise FeatureError(f"frames[{i}] must give two SHA-256 digests")
+        most = MAX_INDEX_BYTES + MAX_PLANES * MAX_PLANE_CELLS
+        size = _int(raw["bytes"], f"frames[{i}].bytes", 2, most)
+        index_sha, planes_sha = str(digests[0]), str(digests[1])
+        frames.append(StoredFrame(time_us, names[0], index_sha, names[1], planes_sha, size))
+    return tuple(frames)
+
+
 def read_planes(index: FrameIndex, data: bytes) -> tuple[NDArray[np.uint8], ...]:
     """The planes of ``index`` from its planes file, each ``(rows, cols)``, in index order."""
     if len(data) != index.planes_bytes:
@@ -233,12 +288,13 @@ def read_planes(index: FrameIndex, data: bytes) -> tuple[NDArray[np.uint8], ...]
 # -- files the parent takes from a child -------------------------------------------------------
 
 
-def _read_regular(directory: Path, name: str, limit: int) -> bytes:
+def read_regular(directory: Path, name: str, limit: int) -> bytes:
     """The bytes of the regular file ``name`` directly inside ``directory``, at most ``limit``.
 
-    A link (the file, or any directory below the resolved work directory) and anything that
-    is not a regular file is refused before it is opened, so a child cannot make the parent
-    read elsewhere or wait on a pipe.
+    ``directory`` must be a resolved path: a link (the file, or any folder on the way to it)
+    and anything that is not a regular file is refused before it is opened, so a child
+    cannot make the parent read elsewhere or wait on a pipe, and the viewer's routes serve
+    nothing from outside the run folder.
     """
     try:
         direct = directory.resolve() == directory
@@ -363,7 +419,8 @@ class FeatureStore:
             scene_dir = confine(self.run_dir, check_scene_id(scene_id))
             if frames == 0:
                 return kept if size == 0 and scene_dir.is_dir() else None
-            digest = _sha256(_read_regular(scene_dir / FEATURES_DIR, SCENE_INDEX, 1 << 26))
+            data = read_regular(scene_dir / FEATURES_DIR, SCENE_INDEX, MAX_SCENE_INDEX_BYTES)
+            digest = _sha256(data)
         except _REFUSED:
             return None
         return kept if digest == kept.get("index_sha256") else None
@@ -467,11 +524,11 @@ class FeatureStore:
             return
         try:
             source = self._source / scene_id
-            index_bytes = _read_regular(source, wanted[1], MAX_INDEX_BYTES)
+            index_bytes = read_regular(source, wanted[1], MAX_INDEX_BYTES)
             index = parse_frame_index(index_bytes)
             if index.scene_id != scene_id or index.time_us != time_us:
                 raise FeatureError("the frame index names another scene or time")
-            planes_bytes = _read_regular(source, wanted[0], index.planes_bytes)
+            planes_bytes = read_regular(source, wanted[0], index.planes_bytes)
             read_planes(index, planes_bytes)
             needed = len(index_bytes) + len(planes_bytes)
             if needed > self.remaining:
