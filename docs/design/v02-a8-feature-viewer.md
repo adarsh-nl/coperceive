@@ -77,6 +77,36 @@ The viewer side is behind a setting (Settings → Viewer → Feature maps (previ
 - A live ROS 2 session has no Feature maps block and nothing is asked for it. Its detected boxes are drawn as predictions, but they come from messages; maps are files in the folder of a run that `model run` made, and the session has no such folder. A recording of the session does have a run folder, but its boxes are the detector's, so the block says that such a run has no maps and that a model has to be run on the scene.
 - The setting is read by the viewer and written only by the main window (the viewer window's state patch refuses the key), as the job notification setting. The browser viewer (the sidecar opened without the desktop app) has no settings to read, so it offers no Feature maps block until a8b2 removes the setting.
 
+## 3c. Decisions of a8c
+
+**What a weight plane says** (`plugins/opencood/coperceive_opencood_model/opencood_weights.py`; the definitions are in the [spec](../spec/feature-capture.md#fusion-weights)).
+
+- The question is "how much of the fused value at a cell comes from this agent". Only attentive fusion answers it exactly: its fused value is a weighted sum of the agents' values at the cell. CoBEVT and F-Cooper answer a nearby question. Options were to show weights for attentive fusion only, to give all three one name, or to name each for what it is. The last was taken: the index carries the measure, and the legend's sentence follows it.
+- **Attentive fusion.** The softmax is a function call inside the attention module, so no module outputs the weights. Options were to patch the function (refused: it would change the user's library while it runs), or to work the weights out from the module's inputs, which a forward hook receives, and its scale. Only the kept row is computed, so the cost is one row of the attention, not the whole matrix. Each frame checks itself: the weighted sum of the values must give the module's own output, or the frame says the weights are not available. A changed attention in registered code is therefore refused, not drawn wrongly.
+- **CoBEVT.** The softmax is a module of its own, so its output is read as it is. A token is a cell in one agent slot, and the reduction is: mean over heads, sum over the window's cells per agent slot, mean over the slots of the cell. The last block is used because it is the closest to the fused map, and its window attention because the weights stay near the cell. Attention rollout over all blocks was rejected: it treats the feed-forward layers as if they were not there and gives a number nobody could check by hand. Empty agent slots have weight 0 by the model's own mask; without the mask they take attention, the shares of the real agents do not add up to 1, and the weights are reported as not available.
+- **F-Cooper.** A maximum has no weights. The share of the channels an agent wins is well defined and adds up to 1, so it is offered under its own name. Ties are split equally: a cell that is empty for all agents gives equal shares, which is honest, since the fused 0 comes from no one in particular.
+- A share is not the agent's use to the detector. The block says so under every legend and links to the agent-contribution guide. That sentence is one for all three measures, so it says only what holds for all: a share describes one step inside the model. "Where the fusion takes its values from" would be wrong for CoBEVT, where the features also reach the fused value around this attention.
+
+**The format.** Version 2 of the frame index: the same top-level keys, `model.weights`, and `weight` planes after the fused one. The range is fixed (byte 255 is a share of 1), so maps compare between agents and frames. A new top-level key was not used: an old reader checks the keys before the version and would have complained about a key instead of saying it is too old. The scene index and the block in `run.json` did not change and keep version 1. The request carries the highest version the parent reads, so either side can be older.
+
+**No option.** The weights are stored whenever the model has them. They need less than twice the bytes of the maps alone (`2A + 1` planes instead of `A + 1`), the budget counts them, and an option would need a flag in the CLI, the app, the job spec and the rerun path for a saving that `--capture-max-bytes` already bounds.
+
+**Failures.** Weights never end capture. A model or frame without them stores its other planes and the reason, the command prints one line, and the viewer shows it. The line is `fusion weights not available: …` only when no frame kept by this invocation has weights; otherwise it counts, `fusion weights missing for 1 of 144 frames; …`, with the reason at the first of them. The block's `status` stays about the maps.
+
+**The viewer.** The weights are more entries of the same **Map** list, after the maps before fusion, on the same quad, with a ramp whose ends read 0 and 1. Maps saved without weights say so and how to get them. A choice that no sample of the run on screen has, such as a share after a change to a run without shares, falls back to the fused map, so the list always names what is drawn. New code is in `web/src/viewer/fusionWeights.ts`.
+
+**The real run.** Attentive fusion (`pointpillar-attentive-lidar-opv2v`) and CoBEVT (`cobevt-lidar-v2xset`), with their real checkpoints, ran on two V2XSet test scenes with capture and without it, and on the first of them with the ego alone. A separate check then read the files of the run.
+
+| Check | Attentive fusion | CoBEVT |
+| --- | --- | --- |
+| Frames stored, with 2 or more agents | @@ATT_FRAMES@@ | @@COB_FRAMES@@ |
+| Smallest and largest share | @@ATT_RANGE@@ | @@COB_RANGE@@ |
+| Largest distance of a cell's sum from 1 | @@ATT_SUM@@ | @@COB_SUM@@ |
+| Every cell is 1 with the ego alone | @@ATT_ALONE@@ | @@COB_ALONE@@ |
+| Mean share of the ego | @@ATT_EGO@@ | @@COB_EGO@@ |
+| Bytes per frame with weights (measured), and without them (computed: the same frame less its weight planes) | @@ATT_BYTES@@ | @@COB_BYTES@@ |
+| Boxes byte-equal to the run without capture | @@ATT_BOXES@@ | @@COB_BOXES@@ |
+
 ## 4. Names read from the installation at the pinned commit
 
 Read from the user's OpenCOOD installation at the commit the zoo design note pins (`31ba160`); nothing was copied.
@@ -85,6 +115,9 @@ Read from the user's OpenCOOD installation at the commit the zoo design note pin
 | --- | --- |
 | Fusion module after the backbone (`point_pillar_cobevt`, `point_pillar_fcooper`) | classes `PointPillarCoBEVT`, `PointPillarFCooper`; attributes `backbone` (returns a mapping with `spatial_features_2d`), `shrink_conv` and `naive_compressor` (present only when the config asks for them, applied in that order), `fusion_net` |
 | Fusion inside the backbone (`point_pillar_intermediate`) | class `PointPillarIntermediate`; `backbone.blocks`, `backbone.compression_modules` (only with compression), `backbone.fuse_modules`; the first scale is captured |
+| Fusion weights, attentive | `backbone.fuse_modules[0]` of class `AttFusion`; its `att` of class `ScaledDotProductAttention` with `sqrt_dim`, called with query, key and value of shape (cells, agents, channels), the ego first |
+| Fusion weights, CoBEVT | `fusion_net` of class `SwapFusionEncoder`; its `layers` of class `SwapFusionBlockMask` (`SwapFusionBlock` without the mask); `window_attention.fn` of class `Attention` with `window_size` (agent slots, rows, columns) and the module `attend`, whose output is the softmax |
+| Fusion weights, F-Cooper | `fusion_net` of class `SpatialFusion`, called with the agents' features first |
 | Early fusion (`point_pillar`) | none: no per-agent features exist; reported as not available |
 | All | `EarlyFusionDataset` (a value of the config key `fusion.core_method`, already read by the plugin's engine); config keys `preprocess.cav_lidar_range` (six numbers, x y z minimum then maximum) and `fusion.args.proj_first` (absent means true); the scatter step lays rows along y and columns along x; one feature row per agent in the order of the frame's agents |
 
@@ -99,6 +132,7 @@ The order of a frame's agents is taken from the order in which the plugin's own 
 - **Size.** Shapes are measured only for the three models of the real run (per frame, all planes together: 26,374 to 34,934 bytes for CoBEVT, about 107,000 to 142,000 bytes for F-Cooper and attentive fusion); the budget bounds a run whatever they are.
 - **A partial scene is not obvious in a viewer.** a8b shows where maps exist on the timeline (a band) and where and why they stop (a diamond, its tooltip and the block's note).
 - **Cluster runs in the desktop app.** Until a8b2, the app's copy of a cluster run brings `run.json` but not the `features` folders. The index route then answers 404 with that reason and what to do (copy the run folder with them), and the setting stays off by default.
+- **A share read as a proof.** A reader may take a large share for a useful agent. The legend, the viewer page and the format page say it is not, and link to the measurement that is.
 - **Two writers of one format.** The plugin writes (Python 3.7, numpy only) and the parent reads; the round-trip test runs the real writer against the real reader.
 - **Same-user child.** The child runs as the user: it can read and write what the user can. The parent writes only inside `<run>/<scene>/features/`, only under the two names it derives, and only bytes that pass the size limits and the index's hash; the content of a planes file is the child's. The parent's checks constrain where and how much it writes and keep it from waiting on or crashing over a child's files; they are not a sandbox.
 - **One stop ends capture for the invocation.** A frame that cannot be labelled or stored ends capture for the remaining frames and scenes instead of being skipped; this keeps "partial" to one boundary per invocation. If real scenes show isolated unmatched frames, a later part skips them and counts them.

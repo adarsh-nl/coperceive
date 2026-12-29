@@ -109,6 +109,8 @@ The experiment names the code in `model.code`, and so does the capsule of the fi
 
 A run of registered code can also save [feature maps](../models/opencood.md#capture-feature-maps): **Save feature maps** in New evaluation, or `--capture-features` on the command line. Whether there are any depends on the model class the code builds, which is known only once the job has loaded the model. The plugin looks for its feature modules by class name (`PointPillarCoBEVT`, `PointPillarFCooper` and `PointPillarIntermediate`), so code derived from OpenCOOD that kept such a class and its modules has maps wherever OpenCOOD's own model would (not with early fusion, for example). Any other class has none: the run is not refused, it finishes with the same boxes, and `run.json` and the viewer say why there are no maps. The plugin knows these classes from OpenCOOD itself. It cannot tell a class of your code that kept the name and changed what the modules compute, so check in that case that the maps show what you expect.
 
+Each agent's [share in the fusion](../models/opencood.md#capture-feature-maps) is looked for by class name too. For attentive fusion the shares are checked on every frame against the fusion module's own output, so a changed attention gives no shares instead of wrong ones. For CoBEVT and F-Cooper only the size of the map and the sum over the agents are checked: if your code kept those names and changed the fusion, for example the order of the attention's tokens, the shares can be wrong without a message, so compare them with your module before you use them.
+
 ## Run a model from the clone
 
 Give the OpenCOOD plugin the clone folder and the package with two options:

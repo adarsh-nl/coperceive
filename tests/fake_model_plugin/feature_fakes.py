@@ -12,6 +12,7 @@ nothing here comes from OpenCOOD.
 
 from __future__ import annotations
 
+import builtins
 from collections.abc import Callable
 from typing import Any
 
@@ -41,6 +42,34 @@ class FakeTensor:
 
     def mean(self, dim: int) -> FakeTensor:
         return FakeTensor(self.array.mean(axis=dim))
+
+    def sum(self, dim: int, keepdim: bool = False) -> FakeTensor:
+        return FakeTensor(self.array.sum(axis=dim, keepdims=keepdim))
+
+    def max(self) -> FakeTensor:
+        return FakeTensor(self.array.max())
+
+    def softmax(self, dim: int) -> FakeTensor:
+        powers = np.exp(self.array - self.array.max(axis=dim, keepdims=True))
+        return FakeTensor(powers / powers.sum(axis=dim, keepdims=True))
+
+    def reshape(self, *shape: int) -> FakeTensor:
+        return FakeTensor(self.array.reshape(*shape))
+
+    def eq(self, other: FakeTensor) -> FakeTensor:
+        return FakeTensor(self.array == other.array)
+
+    def __mul__(self, other: FakeTensor) -> FakeTensor:
+        return FakeTensor(self.array * other.array)
+
+    def __sub__(self, other: FakeTensor) -> FakeTensor:
+        return FakeTensor(self.array - other.array)
+
+    def __truediv__(self, other: Any) -> FakeTensor:
+        return FakeTensor(self.array / (other.array if isinstance(other, FakeTensor) else other))
+
+    def __float__(self) -> builtins.float:
+        return builtins.float(self.array)
 
     def cpu(self) -> FakeTensor:
         return self
@@ -73,7 +102,7 @@ class FakeModule:
     """A callable layer with forward hooks: ``hooks`` and ``pre_hooks`` hold the ones
     registered now."""
 
-    def __init__(self, function: Callable[[Any], Any]) -> None:
+    def __init__(self, function: Callable[..., Any]) -> None:
         self.function = function
         self.hooks: dict[int, Hook] = {}
         self.pre_hooks: dict[int, Callable[[Any, Any], Any]] = {}
@@ -89,14 +118,14 @@ class FakeModule:
         self.pre_hooks[self._next] = hook
         return _Handle(self.pre_hooks, self._next)
 
-    def __call__(self, value: Any) -> Any:
+    def __call__(self, *values: Any) -> Any:
         for pre_hook in list(self.pre_hooks.values()):
-            changed = pre_hook(self, (value,))
+            changed = pre_hook(self, values)
             if changed is not None:
-                (value,) = changed
-        output = self.function(value)
+                values = changed
+        output = self.function(*values)
         for hook in list(self.hooks.values()):
-            replaced = hook(self, (value,), output)
+            replaced = hook(self, values, output)
             if replaced is not None:
                 output = replaced
         return output
@@ -130,6 +159,86 @@ class FakeCompressor(FakeModule):
         return FakeTensor([[agent[0], -agent[0]] for agent in tensor.array])
 
 
+# Fusions that weigh their agents, named as the classes the plugin reads weights from.
+
+
+class ScaledDotProductAttention(FakeModule):
+    """Attention among the rows of each cell; ``weights`` keeps the last pass's own."""
+
+    def __init__(self, channels: int) -> None:
+        self.sqrt_dim = channels**0.5
+        self.weights: Any = None
+        super().__init__(self._attend)
+
+    def _attend(self, query: FakeTensor, key: FakeTensor, value: FakeTensor) -> FakeTensor:
+        scores = FakeTensor(query.array @ key.array.transpose(0, 2, 1) / self.sqrt_dim)
+        self.weights = scores.softmax(dim=2).array
+        return FakeTensor(self.weights @ value.array)
+
+
+class AttFusion(FakeModule):
+    """Every agent attends to every agent at its own cell; the first agent's row is kept."""
+
+    def __init__(self, channels: int = 2) -> None:
+        self.att = ScaledDotProductAttention(channels)
+        super().__init__(self._fuse)
+
+    def _fuse(self, tensor: FakeTensor) -> FakeTensor:
+        agents, channels, rows, cols = tensor.shape
+        cells = FakeTensor(tensor.array.reshape(agents, channels, -1).transpose(2, 0, 1))
+        kept = self.att(cells, cells, cells).array[:, 0]
+        return FakeTensor(kept.T.reshape(1, channels, rows, cols))
+
+
+class Attention(FakeModule):
+    """Window attention over ``(agent slots, window rows, window columns)`` tokens, with the
+    scores a test chose: ``(windows, heads, tokens, tokens)``. The features pass unchanged."""
+
+    def __init__(self, scores: Any, window_size: tuple[int, int, int]) -> None:
+        self.window_size = list(window_size)
+        self.scores = FakeTensor(scores)
+        self.attend = FakeModule(lambda tensor: tensor.softmax(dim=3))
+        super().__init__(self._attend_and_pass)
+
+    def _attend_and_pass(self, tensor: FakeTensor) -> FakeTensor:
+        self.attend(self.scores)
+        return tensor
+
+
+class _Residual:
+    def __init__(self, fn: Attention) -> None:
+        self.fn = fn
+
+
+class SwapFusionBlockMask:
+    def __init__(self, scores: Any, window_size: tuple[int, int, int]) -> None:
+        self.window_attention = _Residual(Attention(scores, window_size))
+
+
+class SwapFusionBlock:
+    """The block of a config without the agent mask."""
+
+
+class SwapFusionEncoder(FakeModule):
+    """Runs each block's window attention; the fused map is the largest value over agents."""
+
+    def __init__(self, *blocks: Any) -> None:
+        self.layers = list(blocks)
+        super().__init__(self._fuse)
+
+    def _fuse(self, tensor: FakeTensor) -> FakeTensor:
+        for block in self.layers:
+            tensor = block.window_attention.fn(tensor)
+        return FakeTensor(tensor.array.max(axis=0, keepdims=True))
+
+
+class SpatialFusion(FakeModule):
+    """The largest value over the agents, channel by channel."""
+
+    def __init__(self) -> None:
+        super().__init__(lambda tensor: FakeTensor(tensor.array.max(axis=0, keepdims=True)))
+
+
 class PointPillarCoBEVT:
     """A backbone, optionally a shrink layer (x2) and a compressor (x3), then a fusion."""
 
@@ -139,7 +248,7 @@ class PointPillarCoBEVT:
             self.shrink_conv = _scaled(2.0)
         if compress:
             self.naive_compressor = FakeCompressor(3.0)
-        self.fusion_net = _fused()
+        self.fusion_net: FakeModule = _fused()
 
     def __call__(self, tensor: FakeTensor) -> dict[str, Any]:
         features = self.backbone(tensor)["spatial_features_2d"]
@@ -155,19 +264,20 @@ class PointPillarFCooper(PointPillarCoBEVT):
 
 
 class _FusingBackbone:
-    def __init__(self, *, compress: bool) -> None:
+    def __init__(self, *, compress: bool, attention: bool) -> None:
         self.blocks = [_scaled(2.0), _scaled(1.0)]
-        self.fuse_modules = [_fused(), _fused()]
+        self.fuse_modules = [AttFusion() if attention else _fused(), _fused()]
         if compress:
             self.compression_modules = [FakeCompressor(5.0, stages=True)]
 
 
 class PointPillarIntermediate:
     """A backbone that fuses inside itself at each scale (``psm`` is the first scale's map,
-    ``psm_1`` the second's); each scale's features also feed the next block."""
+    ``psm_1`` the second's); each scale's features also feed the next block. With
+    ``attention`` the first scale weighs its agents (``AttFusion``)."""
 
-    def __init__(self, *, compress: bool = False) -> None:
-        self.backbone = _FusingBackbone(compress=compress)
+    def __init__(self, *, compress: bool = False, attention: bool = False) -> None:
+        self.backbone = _FusingBackbone(compress=compress, attention=attention)
 
     def __call__(self, tensor: FakeTensor) -> dict[str, Any]:
         features = self.backbone.blocks[0](tensor)
