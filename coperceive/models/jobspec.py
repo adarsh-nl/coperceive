@@ -37,6 +37,7 @@ from coperceive.models.spec import Manifest, ModelSpecError, manifest_sha256
 from coperceive.repro.experiment import (
     Binding,
     BindingRef,
+    Capture,
     Estimate,
     EstimateModel,
     Flags,
@@ -171,6 +172,7 @@ def _job_spec(
             frame_timeout_s=options.frame_timeout_s,
             run_timeout_s=options.run_timeout_s,
             eval_preset=options.eval_preset,
+            capture=Capture(options.capture_max_bytes) if options.capture_features else None,
         ),
         perturbation=None if options.perturbation is None else options.perturbation.canonical(),
         slurm=Slurm(

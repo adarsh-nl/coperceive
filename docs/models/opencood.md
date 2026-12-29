@@ -699,7 +699,9 @@ coperceive model run opencood \
 
     Any other model class is reported as not available, by name: the plugin does not guess
     from attribute names. So is a checkpoint whose config sets `fusion.args.proj_first` to
-    false.
+    false. [Config overrides](../guides/experiments.md#config-overrides) count: that setting
+    and the grid are read from the config with the overrides set. The same class names are
+    looked for in [registered code](../guides/own-model.md#save-feature-maps).
 - **Agents and frame.** A frame's planes are in the order the agents were sent (the ego, then
   the others by distance) and carry the scene's agent ids. The grid is the checkpoint
   config's `preprocess.cav_lidar_range` in the ego's body frame, already converted from
@@ -710,8 +712,16 @@ coperceive model run opencood \
 - **Budget, cache and jobs.** A run folder stores at most 256 MiB of feature files unless
   `--capture-max-bytes` says otherwise, counting what earlier commands with the same run id
   stored; when that is reached, capture stops at a frame boundary and the run goes on. With the option the per-scene result cache is not read,
-  because features come only from a model that runs. `--slurm` refuses the option; to
-  capture on a cluster, run the command without `--slurm` inside your own job.
+  because features come only from a model that runs. With `--slurm` the job's run line
+  gets `--capture-features` (and `--capture-max-bytes` when given), and the run folder comes
+  home with its `features` folders. That job sees no scene an earlier command stored: its
+  budget and the listing in `run.json` are for its own scenes only, so use a new run id for
+  other scenes. The desktop app's job takes the same options: **New evaluation →
+  Save feature maps**, with an optional budget in MiB. An experiment, an experiment grid and
+  a robustness sweep have no capture option, so their jobs and job arrays save no maps.
+- **Seeing them.** In the desktop app, with **Settings → Viewer → Feature maps (preview)** on, the viewer's
+  [Feature maps](../viewer.md#feature-maps) block draws a frame's map under the scene and
+  marks on the timeline where maps exist and why they stop.
 - **Unverified until a real run:** the size of the maps of models other than the CoBEVT V2XSet
   entry, F-Cooper and attentive fusion (those three were measured in a real run), and the time the
   hooks add per frame.

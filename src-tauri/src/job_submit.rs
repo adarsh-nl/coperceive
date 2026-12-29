@@ -18,9 +18,10 @@ use crate::model_code_plan::{check_code_words, code_facts, still_registered, Cod
 use crate::model_code_run::SavedCode;
 use crate::run_plan::{
     environment_lines, model_run_output_checks, quoted_command_with, repair_words,
-    requested_eval_preset, requested_perturb, requested_repair, requested_scene_ids,
-    strip_output_dir, validate_plan_id, validate_plugin_python, verify_plan_inputs, RunPlan,
-    EVAL_PROTOCOLS, PLUGIN_PYTHON_FLAG, WORK_IN_SCRATCH,
+    requested_capture, requested_eval_preset, requested_perturb, requested_repair,
+    requested_scene_ids, strip_output_dir, validate_plan_id, validate_plugin_python,
+    verify_plan_inputs, RunPlan, CAPTURE_FLAG, CAPTURE_MAX_BYTES_FLAG, EVAL_PROTOCOLS,
+    PLUGIN_PYTHON_FLAG, WORK_IN_SCRATCH,
 };
 use crate::slurm_adapter::{RemoteRunner, map_slurm_state};
 use crate::ssh::shell_quote;
@@ -257,6 +258,7 @@ pub fn render_run_script(
         check_plugin_python_words(plan)?;
     }
     check_selection_words(plan)?;
+    check_capture_words(plan)?;
     check_code_words(plan)?;
     profile.validate()?;
     plan.environment.validate()?;
@@ -900,6 +902,45 @@ fn check_plugin_python_words(plan: &RunPlan) -> Result<(), String> {
     }
 }
 
+/// A saved plan's feature capture, checked again before submitting: a budget only with the
+/// capture, never 0, only on a built-in model run, and the run line passing exactly what the
+/// plan records (`--capture-features`, then `--capture-max-bytes <bytes>` with a budget),
+/// each once, or neither flag. A plan edited by hand cannot put another word in the job.
+fn check_capture_words(plan: &RunPlan) -> Result<(), String> {
+    let builtin = plan.pipeline.source == "builtin";
+    requested_capture(plan.capture_features, plan.capture_max_bytes, builtin)
+        .map_err(|error| format!("{error} Rebuild this plan before submitting."))?;
+    if !builtin {
+        return Ok(()); // a custom pipeline's own arguments are its own
+    }
+    let count = |flag: &str| {
+        plan.argv
+            .iter()
+            .filter(|word| word.starts_with(flag))
+            .count()
+    };
+    let budget = plan.capture_max_bytes.map(|bytes| bytes.to_string());
+    let given = plan
+        .argv
+        .windows(2)
+        .find(|pair| pair[0] == CAPTURE_MAX_BYTES_FLAG)
+        .map(|pair| pair[1].clone());
+    let matches = count(CAPTURE_FLAG) == usize::from(plan.capture_features)
+        && count(CAPTURE_MAX_BYTES_FLAG) == usize::from(budget.is_some())
+        && given == budget;
+    if matches {
+        Ok(())
+    } else {
+        Err(format!(
+            "This saved plan's run line does not pass {CAPTURE_FLAG} and {CAPTURE_MAX_BYTES_FLAG} \
+             as the plan records them (capture {}, budget {:?}). Rebuild this plan before \
+             submitting.",
+            if plan.capture_features { "on" } else { "off" },
+            plan.capture_max_bytes
+        ))
+    }
+}
+
 /// A saved plan's scene selection, fault spec and recorded protocol are checked again, and
 /// against its run line: the scoring step is built from the plan's fields, so a run line
 /// that said otherwise would run other scenes than it scores. Each of `--scene-ids`,
@@ -1304,6 +1345,8 @@ mod tests {
             repair: None,
             record_protocol: false,
             plugin_python: String::new(),
+            capture_features: false,
+            capture_max_bytes: None,
             code: None,
             work_dir: String::new(),
             evaluate: false,
@@ -1781,6 +1824,75 @@ mod tests {
         plan
     }
 
+    fn with_capture(mut plan: RunPlan, budget: Option<u64>) -> RunPlan {
+        plan.capture_features = true;
+        plan.capture_max_bytes = budget;
+        crate::run_plan::push_capture(&mut plan.argv, true, budget);
+        plan
+    }
+
+    #[test]
+    fn feature_capture_reaches_the_run_line_as_the_plan_records_it_and_nothing_else() {
+        let profile = profile("ps");
+        let plain = render_run_script(&profile, &builtin_plan(&profile), &SubmitOptions::default())
+            .expect("no capture");
+        assert!(!plain.script.contains("--capture"), "{}", plain.script);
+        for (budget, tail) in [
+            (None, " --capture-features".to_string()),
+            (
+                Some(67_108_864),
+                " --capture-features --capture-max-bytes 67108864".to_string(),
+            ),
+        ] {
+            let plan = with_capture(builtin_plan(&profile), budget);
+            let script = render_run_script(&profile, &plan, &SubmitOptions::default())
+                .expect("capture")
+                .script;
+            let run_line = script
+                .lines()
+                .find(|line| line.contains(" model run --manifest "))
+                .expect("run line");
+            assert!(run_line.ends_with(&tail), "{run_line}");
+            let others: Vec<&str> = script
+                .lines()
+                .filter(|line| !line.contains(" model run --manifest "))
+                .collect();
+            let plain_others: Vec<&str> = plain
+                .script
+                .lines()
+                .filter(|line| !line.contains(" model run --manifest "))
+                .collect();
+            assert_eq!(others, plain_others, "only the run line changes");
+        }
+        // A plan edited by hand is refused before anything is submitted.
+        let mut unrecorded = builtin_plan(&profile);
+        unrecorded.argv.push("--capture-features".to_string());
+        let mut orphan = builtin_plan(&profile);
+        orphan.capture_max_bytes = Some(10);
+        let zero = with_capture(builtin_plan(&profile), Some(0));
+        let mut changed = with_capture(builtin_plan(&profile), Some(10));
+        changed.capture_max_bytes = Some(11);
+        let mut twice = with_capture(builtin_plan(&profile), None);
+        twice.argv.push("--capture-features".to_string());
+        let mut custom = plan(&profile);
+        custom.capture_features = true;
+        for (case, broken) in [
+            ("a flag the plan does not record", unrecorded),
+            ("a budget without capture", orphan),
+            ("a budget of 0", zero),
+            ("another budget on the line", changed),
+            ("the flag twice", twice),
+            ("a custom pipeline", custom),
+        ] {
+            let error =
+                render_run_script(&profile, &broken, &SubmitOptions::default()).expect_err(case);
+            assert!(
+                error.ends_with("Rebuild this plan before submitting."),
+                "{case}: {error}"
+            );
+        }
+    }
+
     /// Interpreter paths a job script must carry as one inert word: a space, quotes,
     /// and command substitution.
     const AWKWARD_PLUGIN_PYTHONS: [&str; 4] = [
@@ -1894,6 +2006,30 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_plan_with_a_selection_a_capture_and_an_interpreter_is_submitted_as_saved() {
+        let profile = profile("ps");
+        let plan = with_plugin_python(
+            with_capture(with_selection(builtin_plan(&profile)), Some(1024)),
+            "/opt/envs/a/bin/python",
+        );
+        let script = render_run_script(&profile, &plan, &SubmitOptions::default())
+            .expect("every check takes the words in the order the plan was saved with")
+            .script;
+        let run_line = script
+            .lines()
+            .find(|line| line.contains(" model run --manifest "))
+            .expect("run line");
+        assert!(
+            run_line.ends_with(&format!(
+                " --scene-ids 'val 1,val2' --perturb {} --capture-features --capture-max-bytes \
+                 1024 --plugin-python /opt/envs/a/bin/python",
+                shell_quote(&plan.perturb)
+            )),
+            "{run_line}"
+        );
+    }
+
+    #[test]
     fn a_saved_plans_repair_reaches_the_run_line_quoted_and_only_as_the_plan_records_it() {
         let profile = profile("ps");
         let mut good = with_selection(builtin_plan(&profile));
@@ -1948,6 +2084,58 @@ mod tests {
         assert!(render(&custom)
             .expect_err("custom")
             .contains("which takes none"));
+    }
+
+    /// A repair and a feature capture on one saved run line, in the words and the order
+    /// `tests/test_repair.py` holds the CLI's job line to: the fault spec, the repair, then the
+    /// capture. Each check takes its own words and still sees when they are not the plan's.
+    #[test]
+    fn a_saved_plan_with_a_repair_and_a_capture_is_submitted_as_saved_and_checked_for_both() {
+        let profile = profile("ps");
+        let mut repaired = with_selection(builtin_plan(&profile));
+        repaired.repair = Some(crate::run_plan::RepairChoice {
+            name: "echo-test".to_string(),
+            options: vec!["window=2".to_string()],
+        });
+        repaired.argv.extend(repair_words(repaired.repair.as_ref()));
+        let good = with_capture(repaired, Some(500_000));
+        let render = |plan: &RunPlan| render_run_script(&profile, plan, &SubmitOptions::default());
+        let script = render(&good)
+            .expect("both, as the plan records them")
+            .script;
+        let words = format!(
+            " --perturb {} --repair=echo-test --repair-option=window=2 --capture-features \
+             --capture-max-bytes 500000",
+            shell_quote(&good.perturb)
+        );
+        assert!(
+            script.lines().any(|line| line.ends_with(&words)),
+            "{script}"
+        );
+        let changes: [(fn(&mut RunPlan), &str); 4] = [
+            (|p| p.repair = None, "does not pass --repair as"),
+            (
+                |p| p.argv.push("--repair-option=window=3".to_string()),
+                "does not pass --repair as",
+            ),
+            (
+                |p| {
+                    p.capture_features = false;
+                    p.capture_max_bytes = None;
+                },
+                "does not pass --capture-features and --capture-max-bytes",
+            ),
+            (
+                |p| p.capture_max_bytes = Some(1),
+                "does not pass --capture-features and --capture-max-bytes",
+            ),
+        ];
+        for (change, expected) in changes {
+            let mut plan = good.clone();
+            change(&mut plan);
+            let error = render(&plan).expect_err(expected);
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
     }
 
     #[test]
@@ -2297,6 +2485,43 @@ mod tests {
                 Err(error) => assert!(!why.is_empty() && error.contains(why), "{error}"),
             }
         }
+    }
+
+    /// Registered code and a feature capture on one saved run line: the script has both, the
+    /// confirmation has the code's facts, and each check still sees when its own words are not
+    /// the plan's.
+    #[test]
+    fn a_saved_plan_of_registered_code_with_a_capture_is_submitted_as_saved_and_checked_for_both() {
+        let profile = profile("ps");
+        let mut plan = builtin_plan(&profile);
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let folder =
+            format!("/data/runs/coperceive-models/github.com/example-lab/example-model/{commit}");
+        plan.code = serde_json::from_value(serde_json::json!({
+            "url": "https://github.com/example-lab/example-model.git", "commit": commit,
+            "package": "example_pkg", "folder": folder, "build": false, "interpreter": "manifest",
+        }))
+        .expect("the plan's code");
+        let options = [format!("code_dir={folder}"), "code_package=example_pkg".to_string()];
+        plan.argv.extend(options.into_iter().flat_map(|word| ["--option".to_string(), word]));
+        let mut good = with_capture(plan, Some(1024));
+        good.argv.push("--no-recorded-python".to_string());
+        let render = |plan: &RunPlan| render_run_script(&profile, plan, &SubmitOptions::default());
+        let preview = render(&good).expect("both, as the plan records them");
+        let words = " --option code_package=example_pkg --capture-features \
+                     --capture-max-bytes 1024 --no-recorded-python";
+        assert!(preview.script.lines().any(|line| line.ends_with(words)), "{}", preview.script);
+        assert_eq!(preview.code.expect("the code's facts").code.commit, commit);
+
+        let mut uncaptured = good.clone();
+        uncaptured.capture_features = false;
+        uncaptured.capture_max_bytes = None;
+        let error = render(&uncaptured).expect_err("a capture the plan does not record");
+        assert!(error.contains("does not pass --capture-features and"), "{error}");
+        let mut uncoded = good.clone();
+        uncoded.code.as_mut().expect("the code").package = "other_pkg".to_string();
+        let error = render(&uncoded).expect_err("another package than the run line's");
+        assert!(error.contains("do not agree. Rebuild this plan"), "{error}");
     }
 
     fn preview_for(profile: &ServerProfile, plan: &RunPlan) -> String {

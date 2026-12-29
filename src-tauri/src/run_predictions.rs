@@ -35,7 +35,7 @@ use crate::ssh::{shell_quote, SshTarget};
 /// take each object's distance from `outcomes.json` and the run's fault from `run.json`
 /// or, when that has none, the run's `perturbation.json`; without them the groups would
 /// differ from the command's on the cluster. Nothing else under the run directory is
-/// copied.
+/// copied; the feature maps of a run made with `--capture-features` stay on the cluster.
 pub const RUN_FILE: &str = "run.json";
 pub const RUN_FILES: [&str; 2] = [RUN_FILE, "perturbation.json"];
 pub const SCENE_FILES: [&str; 4] = [
@@ -785,6 +785,9 @@ mod tests {
             std::fs::write(run.join("Town03-000").join(name), name.as_bytes()).unwrap();
         }
         std::fs::write(run.join("perturbed/Town03-000/frames.json"), b"{}").unwrap();
+        // Saved feature maps are not part of the copy (the viewer says so).
+        std::fs::create_dir_all(run.join("Town03-000/features")).unwrap();
+        std::fs::write(run.join("Town03-000/features/index.json"), b"{}").unwrap();
         let args = vec![
             "-c".to_string(),
             COPY_SCRIPT.to_string(),

@@ -487,6 +487,10 @@ pub fn experiment_plan_request(
         perturb,
         repair: input.repair.clone(),
         record_protocol: protocol.is_some(),
+        // An experiment names no feature capture, so its job saves none, as the job
+        // `coperceive experiment plan` writes.
+        capture_features: false,
+        capture_max_bytes: None,
         option_order: Vec::new(),
         code: input.code.clone(),
         no_recorded_python: false,
@@ -1178,7 +1182,10 @@ enum OptionValue {
     Binding { binding: String },
 }
 
+/// The flags a job was planned with. A flag this app does not know refuses the job, so that
+/// a run is never written again without one of its settings.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Flags {
     evaluate: bool,
     eval_protocol: Option<String>,
@@ -1190,6 +1197,16 @@ struct Flags {
     run_timeout_s: Option<f64>,
     #[serde(default)]
     eval_preset: Option<String>,
+    /// `--capture-features`, absent without it.
+    #[serde(default)]
+    capture: Option<Capture>,
+}
+
+/// The feature capture of a job; `max_bytes` is `--capture-max-bytes`, null for the default.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Capture {
+    max_bytes: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1460,6 +1477,8 @@ pub fn rerun_plan_request(
         // A run with a repair method has no job spec, so no capsule's job names one.
         repair: None,
         record_protocol,
+        capture_features: job.flags.capture.is_some(),
+        capture_max_bytes: job.flags.capture.as_ref().and_then(|capture| capture.max_bytes),
         // `model run` keeps its options in the order given, so the job's order is kept.
         option_order: job.options.iter().map(|row| row.name.clone()).collect(),
         code: None,
@@ -2946,6 +2965,23 @@ mod tests {
         }
         let error = rerun_refusal(|c| c["job"]["flags"]["eval_protocol"] = json!("other"));
         assert!(error.contains("protocol \"other\""), "{error}");
+    }
+
+    #[test]
+    fn a_job_that_saves_feature_maps_is_written_again_with_them_and_their_budget() {
+        let capture = |card: &Value| {
+            let request = rerun_of(card, rerun_paths()).unwrap().request;
+            (request.capture_features, request.capture_max_bytes)
+        };
+        let mut card = rerun_card();
+        assert_eq!(capture(&card), (false, None));
+        card["job"]["flags"]["capture"] = json!({"max_bytes": null});
+        assert_eq!(capture(&card), (true, None));
+        card["job"]["flags"]["capture"] = json!({"max_bytes": 67_108_864});
+        assert_eq!(capture(&card), (true, Some(67_108_864)));
+        // A flag this app does not know is refused, never left out of the job.
+        let error = rerun_refusal(|c| c["job"]["flags"]["later_flag"] = json!(true));
+        assert!(error.contains("later_flag"), "{error}");
     }
 
     #[test]

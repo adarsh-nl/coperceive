@@ -40,6 +40,7 @@ from coperceive.models.batch import (
     BatchError,
     RunOptions,
     check_agent_list,
+    check_capture,
     select_agents,
 )
 from coperceive.models.faults import FaultRefused, check_fault_target, fault_ego
@@ -1174,6 +1175,10 @@ def plan_sbatch(
     # required option with no value (a manifest option with no default) is refused here,
     # naming the option, instead of on the compute node after the job was submitted.
     effective = check_options(spec, options.options)
+    try:
+        check_capture(spec, options)  # as model run refuses it, before the job exists
+    except BatchError as error:
+        raise SlurmError(str(error)) from None
     if options.perturbation is not None:
         try:
             # A fault that cannot reach the model is refused here, not on the compute node.
@@ -1620,6 +1625,10 @@ def _run_command(
         argv.append(shlex.quote(f"--repair={options.repair.name}"))
         for key, value in options.repair.options:
             argv.append(shlex.quote(f"--repair-option={key}={value}"))
+    if options.capture_features:
+        argv.append("--capture-features")
+    if options.capture_max_bytes is not None:
+        argv.extend(["--capture-max-bytes", str(options.capture_max_bytes)])
     if options.plugin_python is not None:
         # Exactly as given: the node sees the path the user checked on the login node.
         argv.extend(["--plugin-python", shlex.quote(str(options.plugin_python))])

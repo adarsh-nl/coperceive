@@ -280,6 +280,14 @@ pub struct RunPlanRequest {
     /// experiment that names its protocol does (`coperceive experiment plan`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub record_protocol: bool,
+    /// New evaluation's "Save feature maps" (built-in models): `--capture-features` on the
+    /// run line, as the CLI's `model run --capture-features --slurm` job writes it. Absent
+    /// (an older client) = off.
+    #[serde(default)]
+    pub capture_features: bool,
+    /// Its byte budget, `--capture-max-bytes`; absent = the CLI's default budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_max_bytes: Option<u64>,
     /// The `--option` names in the order the run line passes them, as a capsule's job gave
     /// them (`model run` keeps its options in the order given). Empty: the app's own order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -435,6 +443,13 @@ pub struct RunPlan {
     /// given; empty when the manifest's `environment` decides (and on older plans).
     #[serde(default)]
     pub plugin_python: String,
+    /// The run saves feature maps (`--capture-features`), with `capture_max_bytes` as its
+    /// `--capture-max-bytes`. Off and absent are not written, so a plan without capture is
+    /// saved as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capture_features: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_max_bytes: Option<u64>,
     /// The clone folder the model's code is imported from, and what was found beside it when
     /// the plan was made. None (and not written) for a run of the plugin's own code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -875,6 +890,56 @@ pub fn requested_eval_preset(value: &str, scored: bool) -> Result<String, String
         );
     }
     Ok(id.to_string())
+}
+
+/// The flags `coperceive model run` takes for feature capture.
+pub const CAPTURE_FLAG: &str = "--capture-features";
+pub const CAPTURE_MAX_BYTES_FLAG: &str = "--capture-max-bytes";
+
+/// The feature capture a request or a saved plan asks for, checked as `coperceive model
+/// run` checks it before it runs or plans anything: a budget needs the capture and is a
+/// whole number of bytes above 0. Only a built-in model run captures; a custom pipeline
+/// has no such option.
+pub fn requested_capture(
+    capture: bool,
+    max_bytes: Option<u64>,
+    builtin: bool,
+) -> Result<(bool, Option<u64>), String> {
+    if max_bytes.is_some() && !capture {
+        return Err(
+            "A feature-map budget applies only when the run saves feature maps. Turn on \
+                    \"Save feature maps\", or clear the budget."
+                .to_string(),
+        );
+    }
+    if max_bytes == Some(0) {
+        return Err(
+            "The feature-map budget must be a whole number of bytes above 0, for \
+                    example 268435456 (256 MiB). Change it, or clear it for the default."
+                .to_string(),
+        );
+    }
+    if capture && !builtin {
+        return Err(
+            "Only a built-in model run can save feature maps (coperceive model run \
+                    --capture-features). Turn off \"Save feature maps\" for this pipeline."
+                .to_string(),
+        );
+    }
+    Ok((capture, max_bytes))
+}
+
+/// Appends `--capture-features` and, with a budget, `--capture-max-bytes <bytes>`, as the
+/// CLI's job line writes them; nothing without capture, so the line is unchanged. Called
+/// before [`push_interpreter`], whose words stay last.
+pub fn push_capture(argv: &mut Vec<String>, capture: bool, max_bytes: Option<u64>) {
+    if capture {
+        argv.push(CAPTURE_FLAG.to_string());
+        if let Some(bytes) = max_bytes {
+            argv.push(CAPTURE_MAX_BYTES_FLAG.to_string());
+            argv.push(bytes.to_string());
+        }
+    }
 }
 
 /// [`code_run`] of a built-in model, with its row in the plan's checks.
@@ -2796,6 +2861,8 @@ pub fn build_run_plan(
     if let Some(choice) = &builtin_choice {
         check_repair_reads(selection.repair.as_ref(), choice.modalities())?;
     }
+    let (capture_features, capture_max_bytes) =
+        requested_capture(request.capture_features, request.capture_max_bytes, builtin)?;
     if builtin {
         let eval_protocol = request.eval_protocol.trim();
         if !EVAL_PROTOCOLS.contains(&eval_protocol) {
@@ -3342,6 +3409,7 @@ pub fn build_run_plan(
                     selection.repair.as_ref(),
                     default_protocol,
                 );
+                push_capture(&mut argv, capture_features, capture_max_bytes);
                 push_interpreter(&mut argv, &plugin_python, own.is_some()).map(|()| argv)
             })?
         }
@@ -3412,6 +3480,8 @@ pub fn build_run_plan(
         repair: selection.repair,
         record_protocol: selection.record_protocol,
         plugin_python,
+        capture_features,
+        capture_max_bytes,
         code: own.map(|own| own.code),
         work_dir: if builtin { WORK_IN_SCRATCH.to_string() } else { String::new() },
         evaluate: builtin && request.evaluate,
@@ -4553,6 +4623,11 @@ pub fn save_run_plan(
     if let Some(choice) = &save_pipeline.builtin {
         check_repair_reads(selection.repair.as_ref(), choice.modalities())?;
     }
+    let (capture_features, capture_max_bytes) = requested_capture(
+        request.capture_features,
+        request.capture_max_bytes,
+        save_pipeline.builtin.is_some(),
+    )?;
     let argv: Vec<String> = if let Some(choice) = &save_pipeline.builtin {
         let model = request.model.trim();
         let raw = request.raw_root.trim();
@@ -4606,6 +4681,7 @@ pub fn save_run_plan(
                 selection.repair.as_ref(),
                 default_protocol,
             );
+            push_capture(&mut argv, capture_features, capture_max_bytes);
             push_interpreter(&mut argv, &plugin_python, own.is_some()).map(|()| argv)
         })?
     } else {
@@ -4721,6 +4797,8 @@ pub fn save_run_plan(
     validated.repair = selection.repair;
     validated.record_protocol = selection.record_protocol;
     validated.plugin_python = plugin_python;
+    validated.capture_features = capture_features;
+    validated.capture_max_bytes = capture_max_bytes;
     validated.code = own.map(|own| own.code);
     validated.work_dir = if save_pipeline.source == "builtin" {
         WORK_IN_SCRATCH.to_string()
@@ -5041,11 +5119,59 @@ mod tests {
             perturb: String::new(),
             repair: None,
             record_protocol: false,
+            capture_features: false,
+            capture_max_bytes: None,
             option_order: Vec::new(),
             code: None,
             no_recorded_python: false,
             checked_code: None,
         }
+    }
+
+    #[test]
+    fn feature_capture_is_checked_as_model_run_checks_it() {
+        assert_eq!(requested_capture(false, None, true), Ok((false, None)));
+        assert_eq!(requested_capture(true, None, true), Ok((true, None)));
+        assert_eq!(requested_capture(true, Some(1), true), Ok((true, Some(1))));
+        for (capture, budget, builtin, says) in [
+            (
+                false,
+                Some(10),
+                true,
+                "applies only when the run saves feature maps",
+            ),
+            (true, Some(0), true, "whole number of bytes above 0"),
+            (
+                true,
+                None,
+                false,
+                "Only a built-in model run can save feature maps",
+            ),
+        ] {
+            let error = requested_capture(capture, budget, builtin).expect_err(says);
+            assert!(error.contains(says), "{error}");
+        }
+        let mut argv = vec!["run".to_string()];
+        push_capture(&mut argv, false, None);
+        assert_eq!(argv, ["run"]);
+        push_capture(&mut argv, true, Some(5));
+        assert_eq!(
+            argv,
+            ["run", "--capture-features", "--capture-max-bytes", "5"]
+        );
+        // Off is not written into a saved plan, so a plan without capture keeps its JSON.
+        let plain = serde_json::to_value(RunPlan::default()).expect("json");
+        assert!(plain.get("capture_features").is_none());
+        assert!(plain.get("capture_max_bytes").is_none());
+        let on = RunPlan {
+            capture_features: true,
+            capture_max_bytes: Some(5),
+            ..RunPlan::default()
+        };
+        let json = serde_json::to_value(&on).expect("json");
+        assert_eq!(json["capture_features"], serde_json::json!(true));
+        assert_eq!(json["capture_max_bytes"], serde_json::json!(5));
+        assert_eq!(serde_json::from_value::<RunPlan>(json).expect("back"), on);
     }
 
     fn checked_runner() -> FakeRunner {
@@ -5354,6 +5480,64 @@ mod tests {
         assert!(plain.code.is_none() && !words(&plain).contains("recorded-python"));
         let calls = cluster.calls.lock().unwrap();
         assert!(!calls.iter().any(|call| call.contains("model-code")), "{calls:?}");
+    }
+
+    /// Registered code, config overrides and a feature capture on one run line, in the order
+    /// `tests/test_plan_parity.py` holds the CLI's job line to: the options, the capture, then
+    /// the word that says where the interpreter comes from. A capsule's job names the clone
+    /// folder itself and takes no record; its line keeps the same order.
+    #[test]
+    fn registered_code_overrides_and_a_feature_capture_share_the_run_line_in_the_clis_order() {
+        let mut cluster = GriffinCluster::new();
+        let options = "\"options\": [\"code_dir\", \"code_package\", \"code_build\", \
+                       \"config_overrides\", ";
+        cluster.model_list = Ok(MODEL_LIST_JSON.replace("\"options\": [", options));
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let folder = format!(
+            "{}/coperceive-models/github.com/example-lab/example-model/{commit}",
+            entry().profile.results_root.trim_end_matches('/')
+        );
+        let overrides = r#"config_overrides=[{"path":["a"],"value":2}]"#;
+        let mut chosen = griffin_request();
+        chosen.capture_features = true;
+        chosen.capture_max_bytes = Some(1024);
+        let mut again = chosen.clone();
+        chosen.values.insert("extras".to_string(), serde_json::json!([overrides]));
+        chosen.code = Some(CodeChoice {
+            url: "https://github.com/example-lab/example-model".to_string(),
+            commit: commit.to_string(),
+            package: "example_pkg".to_string(),
+            python: None,
+            build: false,
+        });
+        let code_dir = format!("code_dir={folder}");
+        let recorded = serde_json::json!([code_dir, "code_package=example_pkg", overrides]);
+        again.values.insert("extras".to_string(), recorded);
+        again.no_recorded_python = true;
+        let record = "RECORD=1\n/opt/envs/a/bin/python\n";
+        for (req, record, end) in [
+            (&chosen, record, "--plugin-python /opt/envs/a/bin/python"),
+            (&chosen, "RECORD=0", "--no-recorded-python"),
+            (&again, record, "--no-recorded-python"),
+        ] {
+            *cluster.model_code.lock().unwrap() = format!(
+                "\ncoperceive-model-code\nCLONE=1\nBUILT=0\n{record}\ncoperceive-model-code-end\n"
+            );
+            let built = build_run_plan(&cluster, &entry(), req).expect("build");
+            let saved = save_run_plan(&cluster, &entry(), &built, req).expect("save");
+            for plan in [&built, &saved] {
+                assert_eq!(plan.code.as_ref().map(|code| code.commit.as_str()), Some(commit));
+                assert_eq!((plan.capture_features, plan.capture_max_bytes), (true, Some(1024)));
+                let at = plan.argv.iter().position(|word| *word == code_dir).expect("code_dir");
+                assert_eq!(
+                    plan.argv[at..].join(" "),
+                    format!(
+                        "{code_dir} --option code_package=example_pkg --option {overrides} \
+                         --capture-features --capture-max-bytes 1024 {end}"
+                    )
+                );
+            }
+        }
     }
 
     #[test]
@@ -8487,6 +8671,41 @@ mod tests {
         }
     }
 
+    /// A selection and a feature capture on one run line, in the order of the CLI's job
+    /// line (coperceive/models/slurm.py): the selection and `--perturb`, then the capture
+    /// words, then `--plugin-python` last.
+    #[test]
+    fn a_selection_and_a_feature_capture_share_the_run_line_in_the_clis_order() {
+        let cluster = GriffinCluster::new();
+        let mut req = griffin_request();
+        req.scene_ids = vec!["val 1".to_string(), "val-2".to_string()];
+        req.perturb = "{\"agents\":{\"a'$`b\":{\"drop\":true}},\"seed\":3}".to_string();
+        req.capture_features = true;
+        req.capture_max_bytes = Some(1024);
+        req.plugin_python = "/opt/envs/x/bin/python".to_string();
+        let built = build_run_plan(&cluster, &entry(), &req).expect("build");
+        let saved = save_run_plan(&cluster, &entry(), &built, &req).expect("save");
+        for plan in [&built, &saved] {
+            assert!(plan.capture_features);
+            assert_eq!(plan.capture_max_bytes, Some(1024));
+            let n = plan.argv.len();
+            assert_eq!(
+                &plan.argv[n - 9..],
+                [
+                    "--scene-ids",
+                    "val 1,val-2",
+                    "--perturb",
+                    req.perturb.as_str(),
+                    "--capture-features",
+                    "--capture-max-bytes",
+                    "1024",
+                    "--plugin-python",
+                    "/opt/envs/x/bin/python",
+                ]
+            );
+        }
+    }
+
     #[test]
     fn the_builtin_repair_is_refused_for_a_model_the_cluster_lists_without_lidar() {
         let mut cluster = GriffinCluster::new();
@@ -8570,6 +8789,49 @@ mod tests {
             .get("repair")
             .is_none());
         assert!(serde_json::to_value(&req).unwrap().get("repair").is_none());
+    }
+
+    /// A repair and a feature capture in one request, in the words and the order
+    /// `tests/test_repair.py` holds the CLI's job line to: the fault spec, the repair, the
+    /// capture, and `--plugin-python` last.
+    #[test]
+    fn a_repair_comes_before_a_feature_capture_on_the_run_line_on_build_and_save() {
+        let cluster = GriffinCluster::new();
+        let mut req = repaired_request();
+        req.repair = Some(RepairChoice {
+            name: "echo-test".to_string(),
+            options: vec!["window=2".to_string()],
+        });
+        req.capture_features = true;
+        req.capture_max_bytes = Some(500_000);
+        req.plugin_python = "/opt/envs/x/bin/python".to_string();
+        let built = build_run_plan(&cluster, &entry(), &req).expect("build");
+        let saved = save_run_plan(&cluster, &entry(), &built, &req).expect("save");
+        for plan in [&built, &saved] {
+            assert_eq!(plan.repair, req.repair);
+            assert_eq!(
+                (plan.capture_features, plan.capture_max_bytes),
+                (true, Some(500_000))
+            );
+            let at = plan
+                .argv
+                .iter()
+                .position(|word| word == "--perturb")
+                .expect("--perturb");
+            assert_eq!(
+                &plan.argv[at + 1..],
+                [
+                    "pose_noise_xy=0.5,seed=0",
+                    "--repair=echo-test",
+                    "--repair-option=window=2",
+                    "--capture-features",
+                    "--capture-max-bytes",
+                    "500000",
+                    "--plugin-python",
+                    "/opt/envs/x/bin/python",
+                ]
+            );
+        }
     }
 
     #[test]
