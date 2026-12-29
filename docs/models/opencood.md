@@ -719,9 +719,10 @@ coperceive model run opencood \
   other scenes. The desktop app's job takes the same options: **New evaluation →
   Save feature maps**, with an optional budget in MiB. An experiment, an experiment grid and
   a robustness sweep have no capture option, so their jobs and job arrays save no maps.
-- **Seeing them.** In the desktop app, with **Settings → Viewer → Feature maps (preview)** on, the viewer's
-  [Feature maps](../viewer.md#feature-maps) block draws a frame's map under the scene and
-  marks on the timeline where maps exist and why they stop.
+- **Seeing them.** The viewer's [Feature maps](../viewer.md#feature-maps) block draws a
+  frame's map under the scene and marks on the timeline where maps exist and why they stop.
+  For a cluster run opened in the desktop app it first
+  [fetches the maps of the scene](../viewer.md#fetch-the-maps-of-a-cluster-run).
 - **Unverified until a real run:** the size of the maps of models other than the CoBEVT V2XSet
   entry, F-Cooper and attentive fusion (those three were measured in a real run), and the time the
   hooks add per frame.

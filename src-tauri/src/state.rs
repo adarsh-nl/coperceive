@@ -517,12 +517,6 @@ pub struct AppPersistentState {
     #[serde(default)]
     pub welcome_card_dismissed: bool,
 
-    /// Settings → Viewer → "Feature maps (preview)": the viewer's panel that draws a run's
-    /// captured feature maps. Off by default while the feature lands in parts; only the
-    /// main window changes it.
-    #[serde(default)]
-    pub feature_maps: bool,
-
     /// Settings → Viewer → "Point size": the lidar point size in CSS pixels a
     /// view starts with, 1–4. 2 by default. The viewer toolbar's Point size
     /// slider keeps a per-view override (`coperceive-view` in localStorage).
@@ -692,9 +686,6 @@ pub struct ViewerPreferences {
     /// Settings → Viewer → "Edit boxes (preview)"; the viewer window only reads it.
     #[serde(default)]
     pub annotation_editing: bool,
-    /// Settings → Viewer → "Feature maps (preview)"; the viewer only reads it.
-    #[serde(default)]
-    pub feature_maps: bool,
     /// Settings → Viewer → "Fault studio (preview)"; the viewer window only reads it.
     #[serde(default)]
     pub fault_studio: bool,
@@ -715,7 +706,6 @@ pub fn viewer_preferences(persistent: &AppPersistentState) -> ViewerPreferences 
         viewer_point_size: persistent.viewer_point_size,
         default_viewpoint: persistent.default_viewpoint.clone(),
         annotation_editing: persistent.annotation_editing,
-        feature_maps: persistent.feature_maps,
         fault_studio: persistent.fault_studio,
     }
 }
@@ -825,9 +815,6 @@ pub fn apply_state_patch(
         }
         if let Some(notify) = val.get("notify_job_finished").and_then(|v| v.as_bool()) {
             persistent.notify_job_finished = notify;
-        }
-        if let Some(on) = val.get("feature_maps").and_then(|v| v.as_bool()) {
-            persistent.feature_maps = on;
         }
         if let Some(on) = val.get("experiment_builder").and_then(|v| v.as_bool()) {
             persistent.experiment_builder = on;
@@ -998,7 +985,6 @@ impl Default for AppPersistentState {
             viewer_style: default_viewer_style(),
             cinema_drift: true,
             welcome_card_dismissed: false,
-            feature_maps: false,
             viewer_point_size: default_viewer_point_size(),
             default_viewpoint: None,
         }
@@ -1902,7 +1888,6 @@ pub mod tests {
             viewer_style: "cinema".into(),
             cinema_drift: false,
             welcome_card_dismissed: true,
-            feature_maps: true,
             viewer_point_size: 3,
             default_viewpoint: Some("bird".into()),
         };
@@ -2461,19 +2446,22 @@ pub mod tests {
         assert!(s.auto_next_scene);
     }
 
-    /// The feature-map panel is a preview: off in `Default` and for a state file written
-    /// before the setting existed, read by the viewer, and changed only from the main window.
+    /// Feature maps had a preview setting while the feature landed in parts. A state file that
+    /// still holds its key is read like any other, whatever the value, and the key is gone
+    /// after the next save; no window can set it any more.
     #[test]
-    fn feature_maps_are_off_until_the_main_window_turns_them_on() {
-        let mut s = AppPersistentState::default();
-        assert!(!s.feature_maps);
-        let older: AppPersistentState = serde_json::from_str("{}").expect("an older state file");
-        assert!(!older.feature_maps);
-        let on = serde_json::json!({ "feature_maps": true });
-        assert!(apply_state_patch(&mut s, &on, StatePatchScope::ViewerOnly).is_err());
-        assert!(!viewer_preferences(&s).feature_maps);
-        apply_state_patch(&mut s, &on, StatePatchScope::Full).expect("the main window");
-        assert!(s.feature_maps && viewer_preferences(&s).feature_maps);
+    fn a_state_file_with_the_former_feature_maps_setting_is_read_and_the_key_dropped() {
+        for value in ["true", "false", "\"later\""] {
+            let text = format!("{{\"feature_maps\": {value}, \"show_stream_stats\": true}}");
+            let mut s: AppPersistentState = serde_json::from_str(&text).expect("an older state file");
+            assert!(s.show_stream_stats, "the other settings are kept");
+            let on = serde_json::json!({ "feature_maps": true });
+            assert!(apply_state_patch(&mut s, &on, StatePatchScope::ViewerOnly).is_err());
+            let saved = serde_json::to_value(&s).expect("serialize");
+            assert!(saved.get("feature_maps").is_none());
+            let viewer = serde_json::to_value(viewer_preferences(&s)).expect("serialize");
+            assert!(viewer.get("feature_maps").is_none());
+        }
     }
 
     /// The job notification setting is opt-in: off in `Default`, off for a state file

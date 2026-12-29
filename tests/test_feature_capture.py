@@ -27,6 +27,7 @@ from coperceive.models.capture import (
     MAX_INDEX_BYTES,
     FeatureError,
     FeatureStore,
+    describe,
     discard_scene,
     parse_frame_index,
     read_planes,
@@ -942,6 +943,31 @@ def test_the_command_captures_and_says_what_it_kept(
     block = _block(out)
     assert block["max_bytes"] == 500000 and block["frames"] == len(pose_times(scene))
     assert f"feature capture complete: {block['frames']} frames, {block['bytes']} bytes" in text
+
+
+def test_a_run_in_which_no_scene_completed_says_that_no_scene_was_captured(
+    roots: tuple[Path, Path, Scene],
+) -> None:
+    said = "feature capture: no scene was captured, because no scene ran to its end"
+    report = _run(roots, capture_features=True, options={"misbehave": "fail"})
+    assert report.completed == () and _block(roots[1])["scenes"] == {}
+    assert report.features == said
+    stopped: dict[str, object] = {"status": "partial", "reason": "capture stopped: why"}
+    empty: dict[str, object] = {"scenes": {}, "frames": 0, "bytes": 0}
+    assert describe({**stopped, **empty}) == f"{said} (capture stopped: why)"
+
+
+def test_a_run_that_only_skipped_finished_scenes_says_so_and_not_that_they_failed(
+    roots: tuple[Path, Path, Scene],
+) -> None:
+    _run(roots)  # finished without the option, so without maps
+    again = _run(roots, capture_features=True)
+    assert again.skipped == ("coop",) and again.failed == ()
+    assert _block(roots[1])["scenes"] == {}
+    assert again.features == (
+        "feature capture: no scene was captured, because every selected scene already had its "
+        "boxes; run them again with --force"
+    )
 
 
 @pytest.mark.parametrize(

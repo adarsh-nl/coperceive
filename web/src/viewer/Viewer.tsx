@@ -142,7 +142,7 @@ import {
   type FeatureIndex,
   type PlaneChoice,
 } from "./featureMaps";
-import { useFeatureMaps } from "./featureMapsSetting";
+import FeatureFetchControls from "./FeatureFetchControls";
 import ContributionPanel from "./ContributionPanel";
 import { useContribution } from "./useContribution";
 import FaultStudioPanel from "./FaultStudioPanel";
@@ -4484,17 +4484,17 @@ export default function Viewer({
     };
   }, [disagreeDrawn]);
 
-  // Feature maps (GET .../predictions/{run}/features): offered when Settings → Viewer → Feature
-  // maps (preview) is on, read when the user turns them on, for the run chosen in Predictions.
-  const [featureSetting] = useFeatureMaps();
+  // Feature maps (GET .../predictions/{run}/features): read when the user turns them on, for
+  // the run chosen in Predictions, and again when maps fetched from the cluster have arrived.
   const [featureOn, setFeatureOn] = useState(false);
   const [featureChoice, setFeatureChoice] = useState<PlaneChoice>(FUSED);
   const [featureAnswer, setFeatureAnswer] = useState<{ key: string; index: FeatureIndex | null; note: string } | null>(null);
   const [featureBytes, setFeatureBytes] = useState<{ key: string; bytes: Uint8Array | null; note: string } | null>(null);
+  const [featureArrivals, setFeatureArrivals] = useState(0);
   const featureCache = useRef(createPlanesCache());
   const featureScene = summary?.scene_id ?? "";
   // The predictions of a live session come from a detector's messages: no run folder, so no maps.
-  const featureRun = featureSetting && featureOn && !poster && featureScene && !isLiveScene(featureScene) && run ? run.run_id : "";
+  const featureRun = featureOn && !poster && featureScene && !isLiveScene(featureScene) && run ? run.run_id : "";
   const featureKey = featureRun ? `${featureScene}|${featureRun}` : "";
   useEffect(() => {
     if (!featureKey) return;
@@ -4516,7 +4516,7 @@ export default function Viewer({
       if (!controller.signal.aborted) answer(null, featureFailure(error instanceof Error ? error.message : ""));
     });
     return () => controller.abort();
-  }, [featureKey, featureScene, featureRun, effectiveToken]);
+  }, [featureKey, featureScene, featureRun, featureArrivals, effectiveToken]);
   const liveFeature = featureAnswer && featureAnswer.key === featureKey ? featureAnswer : null;
   const featureIndex = liveFeature?.index ?? null;
   const featureFrame =
@@ -6071,12 +6071,22 @@ export default function Viewer({
               onJump={(time) => summary && goToViewLocation({ scene: summary.scene_id, timeUs: time })}
             />
           )}
-          {poster || liveShown || !featureSetting ? null : (
+          {poster || liveShown ? null : (
             <FeatureMapsPanel
               on={featureOn}
               onToggle={() => setFeatureOn((current) => !current)}
               index={featureIndex}
               note={featurePanelNote}
+              missing={
+                featureIndex?.stop === "not_here" ? (
+                  <FeatureFetchControls
+                    key={featureKey}
+                    runId={featureIndex.run_id}
+                    sceneId={featureIndex.scene_id}
+                    onArrived={() => setFeatureArrivals((count) => count + 1)}
+                  />
+                ) : null
+              }
               choice={featureChoice}
               onChoice={setFeatureChoice}
               plane={featureDrawn ? featurePlane : null}

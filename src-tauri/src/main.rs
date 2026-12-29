@@ -37,6 +37,7 @@ use coperceive_desktop::slurm_adapter::SshRunner;
 use coperceive_desktop::state::{self, AppPersistentState};
 use coperceive_desktop::sweep_array;
 
+mod feature_fetch_commands;
 mod model_code_commands;
 
 pub struct AppState {
@@ -86,6 +87,8 @@ pub struct AppState {
     pub overrides_checks: coperceive_desktop::overrides_check::PassedChecks,
     /// The servers with a clone of registered model code running.
     pub model_code_steps: coperceive_desktop::model_code_run::RunningSteps,
+    /// The fetch of a scene's feature maps the viewer asked for; see `feature_fetch_commands`.
+    pub feature_fetch: coperceive_desktop::feature_fetch::FetchDesk,
     /// The shared link (`coperceive://open?…`) the main window has not taken yet; see
     /// `receive_view_links`.
     pub view_link: coperceive_desktop::view_link::Pending,
@@ -119,6 +122,7 @@ impl Default for AppState {
             cluster_updates: coperceive_desktop::cluster_update::RunningUpdates::default(),
             overrides_checks: coperceive_desktop::overrides_check::PassedChecks::default(),
             model_code_steps: coperceive_desktop::model_code_run::RunningSteps::default(),
+            feature_fetch: coperceive_desktop::feature_fetch::FetchDesk::default(),
             view_link: coperceive_desktop::view_link::Pending::default(),
         }
     }
@@ -1393,6 +1397,34 @@ mod viewer_bridge {
     }
 
     #[tauri::command]
+    pub async fn viewer_request_feature_fetch(
+        window: tauri::WebviewWindow,
+        app: tauri::AppHandle,
+        state: tauri::State<'_, Arc<AppState>>,
+        run_id: String,
+        scene_id: String,
+    ) -> Result<(), String> {
+        ensure_viewer_window(&window)?;
+        let st = state.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            feature_fetch_commands::ask_in_main_window(&app, &st, &run_id, &scene_id)
+        })
+        .await
+        .map_err(|e| format!("The request could not finish: {e}. Try again."))?
+    }
+
+    #[tauri::command]
+    pub async fn viewer_feature_fetch_state(
+        window: tauri::WebviewWindow,
+        state: tauri::State<'_, Arc<AppState>>,
+        run_id: String,
+        scene_id: String,
+    ) -> Result<coperceive_desktop::feature_fetch::Standing, String> {
+        ensure_viewer_window(&window)?;
+        Ok(feature_fetch_commands::standing(&state, &run_id, &scene_id))
+    }
+
+    #[tauri::command]
     pub async fn viewer_show_library(
         window: tauri::WebviewWindow,
         app: tauri::AppHandle,
@@ -1529,6 +1561,8 @@ fn build_viewer_bridge_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             viewer_bridge::viewer_get_dataset_scenes,
             viewer_bridge::viewer_set_title,
             viewer_bridge::viewer_prepare_scene,
+            viewer_bridge::viewer_request_feature_fetch,
+            viewer_bridge::viewer_feature_fetch_state,
             viewer_bridge::viewer_show_library,
             viewer_bridge::viewer_open_folder_dialog,
             viewer_bridge::viewer_pick_save_path,
@@ -4122,11 +4156,17 @@ async fn show_cluster_run(
         let run_id = run_id.to_string();
         let local_root = local_root.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            run_predictions::copy_run_scored(&runner, &store, &run_id, &local_root)
+            let copied = run_predictions::copy_run_scored(&runner, &store, &run_id, &local_root)?;
+            // Without the note the run opens as well; only its feature maps cannot be fetched.
+            if let Err(why) = coperceive_desktop::feature_fetch::remember_store(&local_root, &run_id, &store) {
+                eprintln!("[viewer] {why}");
+            }
+            Ok::<_, String>(copied)
         })
         .await
         .map_err(|error| format!("Could not copy the predictions: {error}"))??
     };
+    state.feature_fetch.reopened(run_id);
     let scored = !copied.scored.is_empty();
     let scenes = copied.scenes;
     let scene = scenes.first().cloned().ok_or_else(|| {
@@ -5653,6 +5693,9 @@ fn main() {
             cluster_coperceive_status,
             cluster_update_check,
             cluster_update_run,
+            feature_fetch_commands::feature_fetch_plan,
+            feature_fetch_commands::feature_fetch_run,
+            feature_fetch_commands::feature_fetch_dismiss,
             model_code_commands::model_code_list,
             model_code_commands::model_code_register,
             model_code_commands::model_code_remove,

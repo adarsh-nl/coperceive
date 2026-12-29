@@ -84,11 +84,18 @@ class FeatureIndexView(BaseModel):
     # the scene.
     status: Literal["complete", "partial", "unavailable", "not_captured"]
     # Why maps stop, when they do: the byte budget, another reason capture stopped, a model
-    # that cannot be captured, a run made without capture (not_captured), or a run that
-    # captured but lists nothing for this scene (not_in_capture: the scene did not complete,
-    # or it was skipped or not selected while the run captured).
-    stop: Literal["budget", "stopped", "unavailable", "not_captured", "not_in_capture"] | None
+    # that cannot be captured, a run made without capture (not_captured), a run that captured
+    # but lists nothing for this scene (not_in_capture: the scene did not complete, or it was
+    # skipped or not selected while the run captured), or maps the run saved that this copy of
+    # it does not have (not_here: the scene has no features folder; status is still the run's).
+    stop: (
+        Literal["budget", "stopped", "unavailable", "not_captured", "not_in_capture", "not_here"]
+        | None
+    )
     reason: str | None
+    # The samples run.json lists maps for in this scene, and the size of their files.
+    saved_frames: int
+    saved_bytes: int
     max_bytes: int | None
     model_class: str | None
     agent_layer: str | None
@@ -164,17 +171,24 @@ def _scene_entry(block: Mapping[str, object] | None, scene_id: str) -> Mapping[s
     return cast(Mapping[str, object], entry) if isinstance(entry, Mapping) else None
 
 
+def _not_here(run_dir: Path, scene_id: str, entry: Mapping[str, object] | None) -> bool:
+    """Whether the run saved maps for the scene and this copy of it has no features folder (a
+    copy of a cluster run the desktop app made, before the scene's maps are fetched)."""
+    if entry is None or entry.get("index") is None or entry.get("frames") == 0:
+        return False
+    folder = run_dir / scene_id / FEATURES_DIR
+    return not (folder.is_symlink() or folder.exists())
+
+
 def _stored(run_dir: Path, scene_id: str, entry: Mapping[str, object]) -> tuple[StoredFrame, ...]:
     """The scene index's frames, after its bytes matched the hash ``run.json`` lists."""
     if entry.get("index") is None or entry.get("frames") == 0:
         return ()
-    folder = run_dir / scene_id / FEATURES_DIR
-    if not (folder.is_symlink() or folder.exists()):
+    if _not_here(run_dir, scene_id, entry):
         raise EvalViewError(
-            f"Run {run_dir.name!r} lists feature maps for scene {scene_id!r}, but this copy of "
-            "the run has no features folder for it (a copy of a cluster run made by the "
-            "desktop app brings none). Copy the run folder with its features folders to see "
-            "them.",
+            f"Run {run_dir.name!r} saved feature maps for scene {scene_id!r}, but this copy of "
+            "the run has no features folder for it. Copy the scene's features folder into this "
+            "copy of the run to see them.",
             status=404,
         )
     try:
@@ -261,10 +275,9 @@ def scene_features(root: Path, run_id: str, scene_id: str) -> dict[str, object]:
         raise _refused(FeatureError("run.json gives the scene an unknown capture status"))
     reason = entry.get("reason") if entry is not None else None
     reason = reason if isinstance(reason, str) else None
-    indexes = [
-        _frame_index(run_dir, scene_id, frame)
-        for frame in (() if entry is None else _stored(run_dir, scene_id, entry))
-    ]
+    absent = _not_here(run_dir, scene_id, entry)
+    stored = () if entry is None or absent else _stored(run_dir, scene_id, entry)
+    indexes = [_frame_index(run_dir, scene_id, frame) for frame in stored]
     model = dict(indexes[0].model) if indexes else {}
     limit = block.get("max_bytes") if block is not None else None
 
@@ -272,14 +285,20 @@ def scene_features(root: Path, run_id: str, scene_id: str) -> dict[str, object]:
         value = model.get(key)
         return value if isinstance(value, str) else None
 
+    def count(key: str) -> int:
+        value = entry.get(key) if entry is not None else None
+        return value if type(value) is int else 0
+
     return {
         "format": VIEW_FORMAT,
         "format_version": 1,
         "run_id": run_id,
         "scene_id": scene_id,
         "status": status,
-        "stop": _stop(status, reason, captured=block is not None),
+        "stop": "not_here" if absent else _stop(status, reason, captured=block is not None),
         "reason": reason,
+        "saved_frames": count("frames"),
+        "saved_bytes": count("bytes") + count("index_bytes"),
         "max_bytes": limit if type(limit) is int else None,
         "model_class": text("class"),
         "agent_layer": text("agent_layer"),

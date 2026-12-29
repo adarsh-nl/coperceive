@@ -14,7 +14,6 @@
 import { DEFAULT_ANNOTATION_EDITING } from "../viewer/annotationEditSetting";
 import { DEFAULT_CAMERA_STRIP } from "../viewer/cameraStripSetting";
 import { DEFAULT_FAULT_STUDIO } from "../viewer/faultStudioSetting";
-import { DEFAULT_FEATURE_MAPS } from "../viewer/featureMapsSetting";
 import { DEFAULT_STREAMING_SETTINGS } from "../viewer/streamingSettings";
 import { DEFAULT_THEME_CHOICE } from "../viewer/themeSetting";
 import { DEFAULT_VIEWER_DEFAULTS } from "../viewer/viewerDefaults";
@@ -38,7 +37,6 @@ export const SETTINGS_DEFAULTS = {
     default_viewpoint: DEFAULT_VIEWER_DEFAULTS.defaultViewpoint,
     theme_choice: DEFAULT_THEME_CHOICE,
     annotation_editing: DEFAULT_ANNOTATION_EDITING,
-    feature_maps: DEFAULT_FEATURE_MAPS,
     fault_studio: DEFAULT_FAULT_STUDIO,
   },
   datasets: {

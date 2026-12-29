@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useId } from "react";
+import { useId, type ReactNode } from "react";
 import { EyeToggle } from "./controls";
 import { FUSED, RAMP, legendText, planeChoices, type FeatureIndex, type FeaturePlane, type PlaneChoice } from "./featureMaps";
 
@@ -10,6 +10,8 @@ type Props = {
   index: FeatureIndex | null;
   /** What the sample on screen shows, or what went wrong. */
   note: string;
+  /** How to get maps the run saved that are not on this computer; null when there are none. */
+  missing: ReactNode;
   choice: PlaneChoice;
   onChoice: (choice: PlaneChoice) => void;
   /** The plane drawn now, for the legend; null when none is drawn. */
@@ -29,14 +31,14 @@ function RampStrip() {
   );
 }
 
-export default function FeatureMapsPanel({ on, onToggle, index, note, choice, onChoice, plane, name }: Props) {
+export default function FeatureMapsPanel({ on, onToggle, index, note, missing, choice, onChoice, plane, name }: Props) {
   const selectId = useId();
   const choices = index ? planeChoices(index) : [];
   return (
     <details open>
       <summary>
         Feature maps
-        {on && index ? <span className="summary-meta num">{index.frames.length} stored</span> : null}
+        {on && index && index.stop !== "not_here" ? <span className="summary-meta num">{index.frames.length} stored</span> : null}
       </summary>
       <div className="stack feature-maps">
         <EyeToggle on={on} label="Show feature maps" onChange={onToggle} />
@@ -50,6 +52,7 @@ export default function FeatureMapsPanel({ on, onToggle, index, note, choice, on
             <p className="muted panel-note" role="status">
               {note || "Reading the run's feature maps…"}
             </p>
+            {missing}
             {choices.length > 1 ? (
               <label className="feature-choice" htmlFor={selectId}>
                 Map
