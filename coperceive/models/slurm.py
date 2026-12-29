@@ -34,6 +34,7 @@ from typing import cast
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.predictions import list_runs, read_run_meta
 from coperceive.model import Scene
+from coperceive.models.array_jobs import ARRAY_JOBS_SUFFIX, array_jobs_text
 from coperceive.models.batch import (
     EXIT_EVAL,
     BatchError,
@@ -619,7 +620,7 @@ class SlurmPlan:
     # The text of `<run_id>.job.json`, the job spec `write_plan` puts beside the script
     # (docs/spec/repro-card.md, `job`). None when a value of the job does not fit that
     # format; `job_spec_note` is then the one line that says which. The script is the same.
-    # A job array has none and no note: the format describes one run (see `plan_sbatch`).
+    # A job array has none and no note: each of its tasks has its own, in `array.job_specs`.
     job_spec: str | None = None
     job_spec_note: str = ""
     # What the opening comment of the script was written from: the sample count and one
@@ -670,7 +671,9 @@ class ArrayJob:
     (``ArrayTask.checkpoint``) and the shared run line points this option at it.
     ``transient``: ``(model, artifact)`` pairs no task copies home, besides those of the
     shared plan's own models; in an array whose tasks choose their model, those of every
-    task's model."""
+    task's model. ``kind`` says what the tasks are cells of. ``job_specs``: each task's own
+    ``SlurmPlan.job_spec`` and ``job_spec_note``, in task order, which ``write_plan`` keeps in
+    one file for the capsules of the runs; neither changes the script or the task map."""
 
     tasks: tuple[ArrayTask, ...]
     limit: int
@@ -678,6 +681,8 @@ class ArrayJob:
     model_per_task: bool = False
     checkpoint_option: str | None = None
     transient: tuple[tuple[str, str], ...] = ()
+    kind: str = "sweep"
+    job_specs: tuple[tuple[str | None, str], ...] = ()
 
 
 def clock_seconds(text: str) -> int:
@@ -700,6 +705,10 @@ def check_array(array: ArrayJob) -> None:
         )
     if array.time is not None:
         clock_seconds(array.time)
+    if len(array.job_specs) not in (0, len(array.tasks)):
+        raise SlurmError(
+            f"the array has {len(array.job_specs)} job specs for {len(array.tasks)} tasks"
+        )
     seen: set[str] = set()
     for index, task in enumerate(array.tasks):
         validate_run_id(task.run_id)
@@ -1133,14 +1142,15 @@ def plan_sbatch(
     what every task shares.
 
     ``pinned`` is the time limit and estimate of a job spec. With it, ``--time`` and the
-    opening comment are written from those values and not estimated again. A job array has
-    no job spec, so the two are never given together.
+    opening comment are written from those values and not estimated again. A job spec
+    plans one run, also when that run was a task of a job array, so the two are never given
+    together.
     """
     run_id = validate_run_id(run_id)
     if array is not None and pinned is not None:
         raise SlurmError(
             "A job array cannot take a pinned time limit: a pinned limit comes from the job "
-            "spec of one run, and a job array has none. Plan the array without it, or rerun "
+            "spec of one run. Plan the array without it, or rerun "
             "the one run whose capsule holds the limit."
         )
     if array is not None:
@@ -1451,9 +1461,8 @@ def plan_sbatch(
         array=array,
     )
     if array is not None:
-        # No job spec for a job array. The format describes one run: one run id, one fault
-        # spec and the hash of a script that runs only that run. The array's run id names
-        # no run, and each cell's own job spec would hash a script that never ran.
+        # No job spec for the array itself: the format describes one run, and the array's run
+        # id names none. Its tasks' job specs are in ``array.job_specs``.
         return plan
     # The job spec is made from the finished plan and never changes it: a job whose values
     # do not fit the format keeps its script and gets a note in place of the spec.
@@ -1650,7 +1659,7 @@ def job_spec_path(out_root: Path, run_id: str) -> Path:
 class PlanFiles:
     """What ``write_plan_files`` wrote: the job script, and the job spec beside it. Without
     a job spec, ``job_spec`` is ``None`` and ``job_spec_note`` is the one line that says why
-    (empty for a job array, which never has one)."""
+    (empty for a job array, whose tasks' job specs are in one file of their own)."""
 
     script: Path
     job_spec: Path | None
@@ -1660,7 +1669,8 @@ class PlanFiles:
 def write_plan(plan: SlurmPlan, out_root: Path, run_id: str) -> Path:
     """``<out_root>/.slurm/<run_id>.sbatch`` plus the two ``--files-from`` lists, and the
     job spec ``<run_id>.job.json`` when the plan has one; for a job array
-    ``<run_id>.array.sbatch``, its lists and the task map ``<run_id>.array.tasks.txt``.
+    ``<run_id>.array.sbatch``, its lists, the task map ``<run_id>.array.tasks.txt`` and the
+    tasks' job specs ``<run_id>.array.jobs.jsonl``.
     Returns the script's path; ``write_plan_files`` also says what became of the job spec."""
     return write_plan_files(plan, out_root, run_id).script
 
@@ -1672,8 +1682,9 @@ def write_plan_files(plan: SlurmPlan, out_root: Path, run_id: str) -> PlanFiles:
     result carries one line to show.
 
     A task of an array reads the lists and the task map when it starts, so each file of an
-    array is moved into place whole: the lists and the task map first, the script last. An
-    array has no job spec, and no job spec file is written or removed for it.
+    array is moved into place whole: the lists and the task map first, then the script. The
+    job specs of its tasks come after it, in one file (``coperceive.models.array_jobs``);
+    without them, that file of an earlier plan is removed.
     """
     run_id = validate_run_id(run_id)
     directory = out_root / SLURM_DIR
@@ -1687,8 +1698,15 @@ def write_plan_files(plan: SlurmPlan, out_root: Path, run_id: str) -> PlanFiles:
             write_text_atomic(
                 directory / f"{stem}.raw.txt", "".join(f"{item}\n" for item in plan.raw_files)
             )
-        write_text_atomic(directory / f"{stem}.tasks.txt", array_task_map(plan.array))
+        task_map = array_task_map(plan.array)
+        write_text_atomic(directory / f"{stem}.tasks.txt", task_map)
         write_text_atomic(directory / f"{stem}.sbatch", plan.script)
+        jobs = directory / f"{stem}{ARRAY_JOBS_SUFFIX}"
+        if plan.array.job_specs:
+            text = array_jobs_text(run_id, plan.array, plan.script, task_map)
+            write_text_atomic(jobs, text)
+        else:
+            jobs.unlink(missing_ok=True)
         return PlanFiles(script=directory / f"{stem}.sbatch", job_spec=None, job_spec_note="")
     check_single_run_id(run_id)
     (directory / f"{run_id}.scenes.txt").write_text(

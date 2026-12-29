@@ -251,7 +251,14 @@
                       "model": {"$ref": "#/$defs/name"}, "source": {"enum": ["manifest", "earlier-run"]},
                       "staging_s": {"$ref": "#/$defs/seconds"}, "conversion_s": {"$ref": "#/$defs/seconds"}, "per_sample_s": {"$ref": "#/$defs/seconds"}}}}}}}},
         "bindings": {"type": "array", "items": {"$ref": "#/$defs/binding"}},
-        "script_sha256": {"$ref": "#/$defs/sha256_or_null"}
+        "script_sha256": {"$ref": "#/$defs/sha256_or_null"},
+        "array": {
+          "description": "Only in the job of a run that was one task of a job array; left out otherwise, so a job written without it keeps its JSON and its capsule its id. run_id is the run id of the sweep or grid, task_index the run's task (counted from 0) of its tasks, job_id the array's job number (null: not known) and script_sha256 the hash of the array's script, the one that ran. The other keys of job then describe this run alone, as a single job with the array's time limit. No script of that single job was written, so job.script_sha256 is null.",
+          "type": "object", "additionalProperties": false, "required": ["kind", "run_id", "task_index", "tasks", "job_id", "script_sha256"],
+          "properties": {
+            "kind": {"enum": ["sweep", "grid"]}, "run_id": {"type": "string", "maxLength": 255, "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._-]+$(?!\\n)"},
+            "task_index": {"$ref": "#/$defs/count"}, "tasks": {"type": "integer", "minimum": 1},
+            "job_id": {"type": ["string", "null"], "pattern": "^[0-9]{1,18}$(?!\\n)"}, "script_sha256": {"$ref": "#/$defs/sha256"}}}
       }
     },
     "binding": {

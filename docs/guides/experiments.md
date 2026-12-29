@@ -170,6 +170,22 @@ coperceive experiment fetch <run_id> --out /home/<you>/predictions --to /home/<y
 
 `fetch` never writes over files: a `<to>/<run_id>/` that holds files is refused. It reads `run.json` and the box files and builds the run record before it writes anything, so a run it refuses (no readable `run.json`, no run status, a box file that is not Parquet) leaves no folder behind. If it stops while it writes (a full disk, say), it says so: remove `<to>/<run_id>/` and fetch again. It warns when the checkpoint md5 the run recorded is not the experiment's, when the loaded model is not the model the key stands for in the manifest's `zoo` block, and when the plugin reports a code commit that is not `model.code`'s. A job that ended without bringing its run home is refused with the job's log file names.
 
+**The cells of a grid.** Give `fetch` the grid's own run id. It asks the scheduler for the state of every task, as `grid-status` does, and goes through the cells in order:
+
+```bash
+coperceive experiment fetch <grid run-id> --out /home/<you>/predictions --to /home/<you>/runs
+```
+
+| Printed | What happened |
+| --- | --- |
+| `fetched` | The task completed. The run's small files came from `<out>/<cell run id>/`, where the task copied its run, to `<to>/<cell run id>/`, with `run-record.json`, `experiment.json` and `job.json` beside them (see below for a cell without `job.json`). |
+| `already there` | Every file is in `<to>` and is the same. |
+| `not finished` | The task is pending, running or in a state Slurm did not name. Fetch again later. |
+| `failed` | The task failed or was cancelled. Nothing is copied; the line names the folder that holds what it brought home, if anything. |
+| `not fetched` | The task completed and its run could not be taken; the line says why. The command then ends with an error, after it has gone through the other cells. |
+
+Run the same command again to fetch the cells that ended since: a file that is already home is compared, never written over. When a file in `<to>` differs from the run's, the cell is named and left exactly as it is; move that folder away, or fetch into another `--to`. The same size limit and file kinds hold as for one run, and no link is followed. The predicted boxes (`boxes.parquet`) of a grid can be large, so they stay behind unless you add `--predictions`; the run record holds their sha256 either way. For a grid whose script you submitted by hand, the record has no job number: add `--job-id` with the number `sbatch` printed. The cells then come without `job.json`, because nothing says that the files of the grid are still the ones that ran. If you have not planned the grid again since, put the number into `<out>/.slurm/<run-id>.array.json` instead, in place of `null` (`"job_id": "<digits>"`); fetching again adds the `job.json` files. A cell also comes without `job.json`, with a warning, when its run recorded other options or faults than the grid's files plan, or when an earlier coperceive made it and did not record the job array. `fetch` takes the cells of a grid only; the runs of a robustness sweep are in its `--out` folder.
+
 `<to>` is a predictions root like any other: `coperceive eval report <run_id> --root <scenes> --predictions <to>` prints the run's table ([Evaluate predictions](evaluate.md)).
 
 ## Train
@@ -348,8 +364,11 @@ coperceive experiment grid-status --out /home/<you>/predictions --run-id <run-id
 prints each cell's state as `robustness status` does, with its values, for example
 `cell 2: completed <cell run id>; model=fcooper-lidar-opv2v, max_agents=2`. Read a finished
 cell with `coperceive eval report <cell run id> --root <scenes> --predictions <out>`. The
-cells of a grid have no submission record, so `experiment status` and `fetch` do not take
-them, and an array task has no job spec. The desktop app does not write or submit grids yet.
+cells of a grid have no submission record, so `experiment status` does not take them;
+[`experiment fetch`](#fetch) takes the grid's run id and brings every finished cell home. A
+cell's run has a capsule like any run (`coperceive repro export <cell run id> --capsule`), and
+`coperceive repro rerun` of it is a single job that runs that one cell. The desktop app does
+not write or submit grids yet.
 
 ## More detail
 

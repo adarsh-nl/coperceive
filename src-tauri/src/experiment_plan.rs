@@ -1144,7 +1144,10 @@ pub struct CapsuleRerun {
     pub notes: Vec<String>,
 }
 
-/// The keys of a capsule's `job` block that a rerun reads (docs/spec/repro-card.md).
+/// The keys of a capsule's `job` block that a rerun reads (docs/spec/repro-card.md). Of a run
+/// that was one task of a job array the block plans that one run, as any other job, and its
+/// `array` key only says which task it was: the page shows it (`capsule.ts`) and the rerun is
+/// a single job.
 #[derive(Debug, Deserialize)]
 struct Job {
     kind: String,
