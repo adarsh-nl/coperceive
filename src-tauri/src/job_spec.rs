@@ -25,7 +25,9 @@ use serde_json::{json, Value};
 use crate::hpc::{EnvironmentKind, ServerProfile};
 use crate::job_submit::{SubmissionPreview, SubmitOptions};
 use crate::model_code_plan::NO_RECORDED_PYTHON_FLAG;
-use crate::run_plan::{quoted_command_with, strip_output_dir, RunPlan};
+use crate::run_plan::{
+    quoted_command_with, strip_output_dir, RunPlan, CAPTURE_FLAG, CAPTURE_MAX_BYTES_FLAG,
+};
 use crate::ssh::shell_quote;
 
 /// Written on the cluster by the run's own python (tests/test_app_job_spec.py runs it).
@@ -33,7 +35,8 @@ const FILES_CODE: &str = include_str!("job_spec_files.py");
 /// `JOB_SPEC_LIMIT` in coperceive/repro/capsule_export.py: a larger one is never read.
 const SPEC_LIMIT: usize = 1 << 20;
 /// The flags of the app's run line that take a value and that the format has a place for.
-/// `--option` is read apart, because it is given once for each option.
+/// `--option` is read apart, because it is given once for each option, and so are the two
+/// flags of the feature capture, because the budget goes with the flag before it.
 const RUN_FLAGS: [&str; 12] = [
     "--manifest",
     "--scenes",
@@ -126,6 +129,8 @@ fn no<T>(reason: impl Into<String>, remedy: &'static str) -> Result<T, NoSpec> {
 struct RunLine<'a> {
     flags: BTreeMap<&'a str, &'a str>,
     options: Vec<(&'a str, &'a str)>,
+    /// The run saves feature maps, within this budget in bytes (None is the default one).
+    capture: Option<Option<u64>>,
 }
 
 impl<'a> RunLine<'a> {
@@ -141,7 +146,7 @@ fn run_line(argv: &[String]) -> Result<RunLine<'_>, NoSpec> {
     let mut words = argv[start.map_or(argv.len(), |at| at + 2)..]
         .iter()
         .map(String::as_str);
-    let mut line = RunLine { flags: BTreeMap::new(), options: Vec::new() };
+    let mut line = RunLine { flags: BTreeMap::new(), options: Vec::new(), capture: None };
     let mut no_record = 0;
     while let Some(word) = words.next() {
         if word == NO_RECORDED_PYTHON_FLAG {
@@ -154,9 +159,24 @@ fn run_line(argv: &[String]) -> Result<RunLine<'_>, NoSpec> {
                 "plan it without --repair",
             );
         }
-        let known = word == "--option" || RUN_FLAGS.contains(&word);
+        // The capture is where `push_capture` puts it: once, its budget right behind it, and
+        // only the interpreter's words after it. A rerun writes it there again.
+        let ended = no_record > 0 || line.flags.contains_key("--plugin-python");
+        let placed = match word {
+            CAPTURE_FLAG => line.capture.is_none() && !ended,
+            CAPTURE_MAX_BYTES_FLAG => line.capture == Some(None) && !ended,
+            "--plugin-python" => true,
+            _ => line.capture.is_none(),
+        };
+        let known =
+            matches!(word, "--option" | CAPTURE_MAX_BYTES_FLAG) || RUN_FLAGS.contains(&word);
         let value = if known { words.next() } else { None };
         let kept = match value {
+            _ if !placed => false,
+            Some(value) if word == CAPTURE_MAX_BYTES_FLAG => {
+                line.capture = capture_budget(value).map(Some);
+                line.capture.is_some()
+            }
             Some(value) if word == "--option" => match value.split_once('=') {
                 Some((name, text)) if line.options.iter().all(|(given, _)| *given != name) => {
                     line.options.push((name, text));
@@ -165,6 +185,10 @@ fn run_line(argv: &[String]) -> Result<RunLine<'_>, NoSpec> {
                 _ => false,
             },
             Some(value) => line.flags.insert(word, value).is_none(),
+            None if word == CAPTURE_FLAG => {
+                line.capture = Some(None);
+                true
+            }
             None => false,
         };
         if !kept {
@@ -192,6 +216,12 @@ fn run_line(argv: &[String]) -> Result<RunLine<'_>, NoSpec> {
         );
     }
     Ok(line)
+}
+
+/// The bytes of `--capture-max-bytes`: a whole number above 0, spelled as the app and the CLI
+/// write it, because a rerun writes it that way again.
+fn capture_budget(text: &str) -> Option<u64> {
+    text.parse().ok().filter(|bytes: &u64| *bytes > 0 && bytes.to_string() == text)
 }
 
 /// The `#SBATCH --key=value` lines of `script`; one that is not in [`HEADER_KEYS`], or is
@@ -394,6 +424,10 @@ fn build(
     });
     if !plan.eval_preset.is_empty() {
         flags["eval_preset"] = json!(fitting("the evaluation preset", &plan.eval_preset, is_name)?);
+    }
+    // Absent without the capture, as in the CLI's spec.
+    if let Some(max_bytes) = line.capture {
+        flags["capture"] = json!({"max_bytes": max_bytes});
     }
     for scene in &plan.scene_ids {
         fitting("a selected scene id", scene, is_name)?;
@@ -766,7 +800,7 @@ mod tests {
         let line = run_line(&argv).ok().expect("known words");
         assert_eq!((line.get("--model"), line.options), ("m", vec![("a", "1=2")]));
         for (more, named) in [
-            (vec!["--capture-features"], "--capture-features"),
+            (vec!["--no-cache"], "--no-cache"),
             (vec!["--array", "x.txt"], "--array"),
             (vec!["--model", "n"], "--model"),
             (vec!["--option", "a=2"], "--option"),
@@ -801,6 +835,68 @@ mod tests {
                 panic!("{line} was dropped");
             };
             assert!(reason.contains(line), "{reason}");
+        }
+    }
+
+    /// The two flags of a feature capture are read only in the form and the place the run line
+    /// has them in, so a rerun writes the same words. Everything else gives no job spec.
+    #[test]
+    fn a_feature_capture_is_read_only_as_the_run_line_writes_it() {
+        let words = |more: &[&str]| -> Vec<String> {
+            ["python", "-m", "coperceive", "model", "run", "--option", "code_dir=/c"]
+                .iter()
+                .chain(more)
+                .map(|word| word.to_string())
+                .collect()
+        };
+        let read = |more: &[&str]| -> Result<Option<Option<u64>>, String> {
+            run_line(&words(more)).map(|line| line.capture).map_err(|NoSpec(reason, _)| reason)
+        };
+        assert_eq!(read(&[]), Ok(None));
+        let befores: [&[&str]; 2] = [&[], &["--perturb", "{}"]];
+        let afters: [&[&str]; 3] = [&[], &["--plugin-python", "/p"], &["--no-recorded-python"]];
+        for budget in [None, Some(1), Some(67_108_864), Some(u64::MAX)] {
+            for before in befores {
+                for after in afters {
+                    let mut argv = words(before);
+                    crate::run_plan::push_capture(&mut argv, true, budget);
+                    argv.extend(after.iter().map(|word| word.to_string()));
+                    let line = run_line(&argv).ok().expect("the app's own words");
+                    assert_eq!(line.capture, Some(budget), "{argv:?}");
+                }
+            }
+        }
+        let (on, bytes) = (CAPTURE_FLAG, CAPTURE_MAX_BYTES_FLAG);
+        for (more, named) in [
+            // A budget without the capture, or before it.
+            (vec![bytes, "5"], bytes),
+            (vec![bytes, "5", on], bytes),
+            // Twice.
+            (vec![on, on], on),
+            (vec![on, bytes, "5", on], on),
+            (vec![on, bytes, "5", bytes, "5"], bytes),
+            // Not a whole number above 0 as the run line spells it.
+            (vec![on, bytes], bytes),
+            (vec![on, bytes, "0"], bytes),
+            (vec![on, bytes, "-5"], bytes),
+            (vec![on, bytes, "+5"], bytes),
+            (vec![on, bytes, "05"], bytes),
+            (vec![on, bytes, "5.0"], bytes),
+            (vec![on, bytes, "5 "], bytes),
+            (vec![on, bytes, ""], bytes),
+            (vec![on, bytes, "18446744073709551616"], bytes),
+            (vec![on, "--capture-max-bytes=5"], "--capture-max-bytes=5"),
+            (vec!["--capture-features=1"], "--capture-features=1"),
+            // Not in its place.
+            (vec!["--plugin-python", "/p", on], on),
+            (vec!["--no-recorded-python", on], on),
+            (vec![on, "--plugin-python", "/p", bytes, "5"], bytes),
+            (vec![on, "--perturb", "{}"], "--perturb"),
+            (vec![on, bytes, "5", "--option", "a=1"], "--option"),
+            (vec![on, "--repair=grid"], "--repair"),
+        ] {
+            let reason = read(&more).expect_err("a capture that is not the app's own");
+            assert!(reason.contains(named), "{more:?}: {reason}");
         }
     }
 

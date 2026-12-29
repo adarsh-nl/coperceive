@@ -104,6 +104,8 @@ export interface AppPersistentState {
   default_viewpoint?: string | null;
   /** Settings → Viewer → Edit boxes (preview), main window only (default off). */
   annotation_editing?: boolean;
+  /** Settings → Viewer → Feature maps (preview): off by default; main window only. */
+  feature_maps?: boolean;
   /** Settings → Viewer → Fault studio (preview), main window only (default off). */
   fault_studio?: boolean;
 }
@@ -124,6 +126,8 @@ export interface ViewerPreferences {
   default_viewpoint?: string | null;
   /** Edit boxes (preview); the viewer window only reads it. */
   annotation_editing?: boolean;
+  /** Settings → Viewer → Feature maps (preview); the viewer window only reads it. */
+  feature_maps?: boolean;
   /** Fault studio (preview); the viewer window only reads it. */
   fault_studio?: boolean;
 }

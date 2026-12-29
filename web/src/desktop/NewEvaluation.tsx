@@ -72,6 +72,7 @@ import {
 import { OwnModels } from "./OwnModels";
 import { runCodeFacts, takesOwnCode } from "./runCode";
 import { errorText } from "./errors";
+import { captureBudgetBytes, captureBudgetProblem, captureLabel } from "./featureCapture";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { JobSpecDetails } from "./JobSpecDetails";
 import { InspectorSection, MiniBar, PageLayout, usePageHeader } from "./components/Page";
@@ -211,6 +212,9 @@ export default function NewEvaluation() {
   // The plugin's interpreter (--plugin-python); starts from the server's default
   // (Settings → Model runs), empty = the manifest's environment.
   const [pluginPython, setPluginPython] = useState("");
+  // "Save feature maps": off by default; the budget in MiB, empty for the default.
+  const [captureFeatures, setCaptureFeatures] = useState(false);
+  const [captureBudget, setCaptureBudget] = useState("");
   // That default, and the registered code this run imports ("Bring your own model").
   const [pythonDefault, setPythonDefault] = useState("");
   const [ownCode, setOwnCode] = useState<CodeChoice | null>(null);
@@ -567,6 +571,11 @@ export default function NewEvaluation() {
         setError(interpreterProblem);
         return;
       }
+      const budgetProblem = captureFeatures ? captureBudgetProblem(captureBudget) : null;
+      if (budgetProblem) {
+        setError(budgetProblem);
+        return;
+      }
     }
     if (needsCkptRoot && !ckptRoot.trim()) {
       setError(
@@ -600,6 +609,11 @@ export default function NewEvaluation() {
         plugin_python: selectedPipeline.source === "builtin" && pluginPython.trim() ? pluginPython : "",
         environment_override: overrideEnv ? environment : null,
         evaluate: selectedPipeline.source === "builtin" && evaluate,
+        // --capture-features, and --capture-max-bytes only when a budget is typed.
+        capture_features: selectedPipeline.source === "builtin" && captureFeatures,
+        ...(selectedPipeline.source === "builtin" && captureFeatures && captureBudgetBytes(captureBudget) !== undefined
+          ? { capture_max_bytes: captureBudgetBytes(captureBudget) }
+          : {}),
         ...(code ? { code } : {}),
       };
       const built = await buildRunPlan(selectedProfile.id, request);
@@ -699,6 +713,8 @@ export default function NewEvaluation() {
                     <dd className={pluginPython.trim() ? "c-mono" : undefined}>
                       {code && !pluginPython.trim() ? "Recorded with the clone" : pluginPythonLabel(pluginPython)}
                     </dd>
+                    <dt>Feature maps</dt>
+                    <dd>{captureLabel(captureFeatures, captureBudget)}</dd>
                     {code ? (
                       <>
                         <dt>Model code</dt>
@@ -973,6 +989,42 @@ export default function NewEvaluation() {
                               (code
                                 ? "Empty: the interpreter recorded with the clone on the server, or the plugin manifest's own when none is recorded. A full path here is used instead of it."
                                 : "A full path on the cluster, passed as --plugin-python. Empty: the model's manifest environment. The default is per server (Settings → Model runs).")}
+                          </span>
+                        </div>
+                        <div style={field}>
+                          <label style={{ display: "flex", gap: "0.5rem", alignItems: "center", fontSize: "0.82rem", color: "var(--text)" }}>
+                            <input
+                              id="plan-capture-features"
+                              type="checkbox"
+                              checked={captureFeatures}
+                              onChange={(event) => setCaptureFeatures(event.target.checked)}
+                            />
+                            <strong>Save feature maps</strong>
+                          </label>
+                          <span className="c-step-note">
+                            Passes --capture-features: per frame, one bird's-eye-view map per agent before fusion and one of the fused features, beside the run's boxes. Only OpenCOOD intermediate-fusion models save them; the boxes do not change.
+                            {code
+                              ? " Registered code saves them only when its model class has the name of an OpenCOOD class the plugin knows. If not, the job still runs, and the run records why it has no maps."
+                              : null}
+                          </span>
+                          <label style={labelStyle} htmlFor="plan-capture-budget">
+                            Feature-map budget in MiB (optional)
+                          </label>
+                          <input
+                            id="plan-capture-budget"
+                            className="c-path-input"
+                            inputMode="numeric"
+                            value={captureBudget}
+                            disabled={!captureFeatures}
+                            onChange={(event) => setCaptureBudget(event.target.value)}
+                            placeholder="256"
+                            aria-invalid={captureFeatures && captureBudgetProblem(captureBudget) ? true : undefined}
+                            aria-describedby="plan-capture-budget-note"
+                            spellCheck={false}
+                          />
+                          <span className="c-step-note" id="plan-capture-budget-note">
+                            {(captureFeatures ? captureBudgetProblem(captureBudget) : null) ??
+                              "Passed as --capture-max-bytes. When the run's maps reach it, saving stops at a frame and the run goes on. Empty: 256 MiB."}
                           </span>
                         </div>
                       </>

@@ -468,6 +468,9 @@ server, with no Slurm job and no remote viewer session:
   `outcomes.json` (each object's distance) and `perturbation.json` (the run's fault,
   when `run.json` records none) are what the viewer's Failures section needs to give
   the same failure groups as `coperceive eval failures --from-scores` on the cluster.
+  A run's saved feature maps (its scenes' `features` folders, from
+  `coperceive model run --capture-features`) are left out: the viewer's
+  [Feature maps](../viewer.md#feature-maps) block then says this copy has none.
   The copy is byte-exact, capped at 512 MiB (a larger run is refused, not cut; in a
   scored run `outcomes.json` can be the largest of these files, so a scored run with
   many scenes reaches the cap sooner), and lands in the server's predictions root

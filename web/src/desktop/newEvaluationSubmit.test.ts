@@ -700,6 +700,33 @@ test("a run of registered code: chosen by hand, checked on the server, and said 
   }
 });
 
+test("a run of registered code can also save feature maps, and the page says when it has none", async () => {
+  const { type, request, unmount } = await panelForOwnCode();
+  const page = () => document.body.textContent ?? "";
+  try {
+    await type("#plan-split", "/data/scenes");
+    assert.doesNotMatch(page(), /Registered code saves them only when/);
+    await click(button("Bring your own model…"));
+    await until("the registered code", () => buttons("Use this code").length === 1);
+    await click(button("Use this code"));
+    assert.match(page(), /do not change\. Registered code saves them only when its model class has the name of an OpenCOOD class/);
+    await act(async () => {
+      document.querySelector<HTMLInputElement>("#plan-capture-features")?.click();
+    });
+    await type("#plan-capture-budget", "64");
+    await click(button("Check plan"));
+    await until("the plan", () => !button("Save plan to cluster").disabled);
+    assert.equal(request().code?.commit, COMMIT);
+    assert.equal(request().capture_features, true);
+    assert.equal(request().capture_max_bytes, 64 * 1024 * 1024);
+    // The review has a row for each.
+    assert.match(page(), /Feature mapsSaved, at most 64 MiB/);
+    assert.ok(page().includes(`Model code${CODE_URL} at ${COMMIT}`));
+  } finally {
+    await unmount();
+  }
+});
+
 test("a check that ends after other code was chosen does not bring its plan back", async () => {
   const { type, request, unmount } = await panelForOwnCode();
   try {

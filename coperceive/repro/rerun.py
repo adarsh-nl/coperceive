@@ -420,6 +420,8 @@ def _options(job: JobSpec, bound: Mapping[str, str]) -> RunOptions:
         eval_config=path("eval_config"),
         eval_preset=flags.eval_preset,
         plugin_python=path("plugin_python"),
+        capture_features=flags.capture is not None,
+        capture_max_bytes=None if flags.capture is None else flags.capture.max_bytes,
     )
 
 

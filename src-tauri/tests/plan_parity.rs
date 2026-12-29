@@ -494,6 +494,10 @@ fn form_request(
         environment_override: None,
         // New evaluation's "Score the run after it finishes".
         evaluate: case["evaluate"].as_bool().unwrap_or(false),
+        // New evaluation's "Save feature maps" and its budget (the CLI's --capture-features
+        // and --capture-max-bytes).
+        capture_features: case["capture_features"].as_bool().unwrap_or(false),
+        capture_max_bytes: case["capture_max_bytes"].as_u64(),
         // New evaluation selects no scenes, passes no fault spec and records the protocol
         // only when it is not the default.
         scene_ids: Vec::new(),

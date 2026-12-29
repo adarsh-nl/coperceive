@@ -315,10 +315,19 @@ class JobOption:
 
 
 @dataclass(frozen=True)
+class Capture:
+    """``--capture-features``: ``max_bytes`` is ``--capture-max-bytes``, ``None`` when the
+    job uses the default budget."""
+
+    max_bytes: int | None
+
+
+@dataclass(frozen=True)
 class Flags:
-    """The job's flags. ``eval_preset`` is the evaluation preset of ``--eval-preset``; it is
-    absent from the JSON when none was given, so a job spec written before it existed keeps
-    its JSON and every id that hashes it."""
+    """The job's flags. ``eval_preset`` is the evaluation preset of ``--eval-preset`` and
+    ``capture`` the feature capture of ``--capture-features``; each is absent from the JSON
+    when not given, so a job spec written before it existed keeps its JSON and every id
+    that hashes it."""
 
     evaluate: bool
     eval_protocol: str | None
@@ -329,6 +338,7 @@ class Flags:
     frame_timeout_s: float | None
     run_timeout_s: float | None
     eval_preset: str | None = field(default=None, metadata={OMIT_NONE: True})
+    capture: Capture | None = field(default=None, metadata={OMIT_NONE: True})
 
 
 @dataclass(frozen=True)
