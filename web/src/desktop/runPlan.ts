@@ -89,6 +89,35 @@ export interface RepairChoice {
   options: string[];
 }
 
+/** A registered codebase a run imports ("Bring your own model"), as the shell takes it. */
+export interface CodeChoice {
+  url: string;
+  commit: string;
+  package: string;
+  /** The interpreter of the registration; the run takes the one recorded on the server. */
+  python?: string;
+  /** Use the compiled modules of its build folder. */
+  build: boolean;
+}
+
+/** The code a planned run imports, as the shell recorded it in the plan. */
+export interface PlanCode {
+  url: string;
+  commit: string;
+  package: string;
+  folder: string;
+  build: boolean;
+  /** Where the run's interpreter (`plugin_python`) comes from. */
+  interpreter: "given" | "recorded" | "manifest";
+}
+
+/** What a rendered job script runs of it: the plan's code and its run line's trust settings. */
+export interface CodeFacts extends PlanCode {
+  plugin_python: string;
+  allow_partial_weights: boolean;
+  trust_checkpoint_pickle: boolean;
+}
+
 export interface RunPlanRequest {
   profile_id: string;
   pipeline: PipelineSpec;
@@ -119,6 +148,10 @@ export interface RunPlanRequest {
   environment_override: EnvironmentSetup | null;
   /** "Score the run after it finishes" (built-in models): the job runs eval run after the model. */
   evaluate?: boolean;
+  /** "Save feature maps" (built-in models): `--capture-features` on the run line. */
+  capture_features?: boolean;
+  /** Its budget in bytes (`--capture-max-bytes`); absent = the default budget. */
+  capture_max_bytes?: number;
   /** An experiment's selected scenes (`--scene-ids`); absent for every scene of the folder. */
   scene_ids?: string[];
   /** An experiment's fault spec, exactly as coperceive wrote it (`--perturb`). */
@@ -127,6 +160,8 @@ export interface RunPlanRequest {
   repair?: RepairChoice;
   /** The run line names the default protocol too, as an experiment that names it does. */
   record_protocol?: boolean;
+  /** The registered codebase the run imports; absent for the plugin's own. */
+  code?: CodeChoice;
 }
 
 export interface PlanArtifact {
@@ -184,6 +219,11 @@ export interface RunPlan {
   evaluate?: boolean;
   /** The `--plugin-python` the run line passes; empty or absent = the manifest's environment. */
   plugin_python?: string;
+  /** The run saves feature maps; absent = off. `capture_max_bytes` absent = the default budget. */
+  capture_features?: boolean;
+  capture_max_bytes?: number;
+  /** The clone folder the run imports; absent for the plugin's own code. */
+  code?: PlanCode | null;
   work_dir: string;
   staging_seconds: number | null;
   output_dir: string;
@@ -555,6 +595,8 @@ export interface SubmissionPreview {
   constraint?: string | null;
   script: string;
   preview_hash: string;
+  /** The registered code the script runs, read with it; absent for the plugin's own. */
+  code?: CodeFacts | null;
 }
 
 /** The line above a generated script: what the job asks the scheduler for. */

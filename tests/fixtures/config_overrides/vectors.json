@@ -1,0 +1,1114 @@
+{
+  "about": [
+    "Config overrides: what the command line (coperceive/models/overrides.py) and the desktop app (web/src/desktop/overridesText.ts) must agree on. tests/test_config_overrides.py and web/src/desktop/overridesText.test.ts both read this file.",
+    "texts: rows of a path and a value written as JSON text (a number as typed), and the one canonical text of the run's option. refused: rows both sides refuse, with a part of each side's message. diff: an answer of `coperceive model overrides --json` as text, and the lines both sides show for it. All values are synthetic."
+  ],
+  "texts": [
+    {
+      "name": "one decimal",
+      "rows": [
+        {
+          "path": [
+            "postprocess",
+            "target_args",
+            "score_threshold"
+          ],
+          "value": "0.3"
+        }
+      ],
+      "text": "[{\"path\":[\"postprocess\",\"target_args\",\"score_threshold\"],\"value\":0.3}]"
+    },
+    {
+      "name": "sorted by path, awkward text",
+      "rows": [
+        {
+          "path": [
+            "postprocess",
+            "target_args",
+            "score_threshold"
+          ],
+          "value": "0.5"
+        },
+        {
+          "path": [
+            "name"
+          ],
+          "value": "\"-x it's $HOME `id` é\""
+        }
+      ],
+      "text": "[{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` é\"},{\"path\":[\"postprocess\",\"target_args\",\"score_threshold\"],\"value\":0.5}]"
+    },
+    {
+      "name": "a whole number is not a decimal",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "b"
+          ],
+          "value": "1.0"
+        },
+        {
+          "path": [
+            "c"
+          ],
+          "value": "1.50"
+        }
+      ],
+      "text": "[{\"path\":[\"a\"],\"value\":1},{\"path\":[\"b\"],\"value\":1.0},{\"path\":[\"c\"],\"value\":1.5}]"
+    },
+    {
+      "name": "exponents",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "1e-3"
+        },
+        {
+          "path": [
+            "b"
+          ],
+          "value": "1e-5"
+        },
+        {
+          "path": [
+            "c"
+          ],
+          "value": "1E5"
+        },
+        {
+          "path": [
+            "d"
+          ],
+          "value": "1.5e+16"
+        },
+        {
+          "path": [
+            "e"
+          ],
+          "value": "1e15"
+        },
+        {
+          "path": [
+            "f"
+          ],
+          "value": "0.0001"
+        },
+        {
+          "path": [
+            "g"
+          ],
+          "value": "0.00001234"
+        },
+        {
+          "path": [
+            "h"
+          ],
+          "value": "1e16"
+        },
+        {
+          "path": [
+            "i"
+          ],
+          "value": "123456789012345680.0"
+        },
+        {
+          "path": [
+            "j"
+          ],
+          "value": "1e22"
+        },
+        {
+          "path": [
+            "k"
+          ],
+          "value": "5e-324"
+        },
+        {
+          "path": [
+            "l"
+          ],
+          "value": "1.7976931348623157e308"
+        }
+      ],
+      "text": "[{\"path\":[\"a\"],\"value\":0.001},{\"path\":[\"b\"],\"value\":1e-05},{\"path\":[\"c\"],\"value\":100000.0},{\"path\":[\"d\"],\"value\":1.5e+16},{\"path\":[\"e\"],\"value\":1000000000000000.0},{\"path\":[\"f\"],\"value\":0.0001},{\"path\":[\"g\"],\"value\":1.234e-05},{\"path\":[\"h\"],\"value\":1e+16},{\"path\":[\"i\"],\"value\":1.2345678901234568e+17},{\"path\":[\"j\"],\"value\":1e+22},{\"path\":[\"k\"],\"value\":5e-324},{\"path\":[\"l\"],\"value\":1.7976931348623157e+308}]"
+    },
+    {
+      "name": "negative zero",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "-0"
+        },
+        {
+          "path": [
+            "b"
+          ],
+          "value": "-0.0"
+        },
+        {
+          "path": [
+            "c"
+          ],
+          "value": "-0e5"
+        },
+        {
+          "path": [
+            "d"
+          ],
+          "value": "1e-400"
+        }
+      ],
+      "text": "[{\"path\":[\"a\"],\"value\":0},{\"path\":[\"b\"],\"value\":-0.0},{\"path\":[\"c\"],\"value\":-0.0},{\"path\":[\"d\"],\"value\":0.0}]"
+    },
+    {
+      "name": "negative numbers",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "-3"
+        },
+        {
+          "path": [
+            "b"
+          ],
+          "value": "-0.25"
+        },
+        {
+          "path": [
+            "c"
+          ],
+          "value": "-1e-7"
+        },
+        {
+          "path": [
+            "d"
+          ],
+          "value": "-140.8"
+        }
+      ],
+      "text": "[{\"path\":[\"a\"],\"value\":-3},{\"path\":[\"b\"],\"value\":-0.25},{\"path\":[\"c\"],\"value\":-1e-07},{\"path\":[\"d\"],\"value\":-140.8}]"
+    },
+    {
+      "name": "large whole numbers",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "9007199254740993"
+        },
+        {
+          "path": [
+            "b"
+          ],
+          "value": "18446744073709551616"
+        },
+        {
+          "path": [
+            "c"
+          ],
+          "value": "-123456789012345678901234567890"
+        }
+      ],
+      "text": "[{\"path\":[\"a\"],\"value\":9007199254740993},{\"path\":[\"b\"],\"value\":18446744073709551616},{\"path\":[\"c\"],\"value\":-123456789012345678901234567890}]"
+    },
+    {
+      "name": "a decimal with more digits than a float holds",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "0.1000000000000000055511151231257827"
+        },
+        {
+          "path": [
+            "b"
+          ],
+          "value": "0.30000000000000004"
+        },
+        {
+          "path": [
+            "c"
+          ],
+          "value": "2.675"
+        }
+      ],
+      "text": "[{\"path\":[\"a\"],\"value\":0.1},{\"path\":[\"b\"],\"value\":0.30000000000000004},{\"path\":[\"c\"],\"value\":2.675}]"
+    },
+    {
+      "name": "true, false, null and text",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "true"
+        },
+        {
+          "path": [
+            "b"
+          ],
+          "value": "false"
+        },
+        {
+          "path": [
+            "c"
+          ],
+          "value": "null"
+        },
+        {
+          "path": [
+            "d"
+          ],
+          "value": "\"\""
+        },
+        {
+          "path": [
+            "e"
+          ],
+          "value": "\"1.0\""
+        }
+      ],
+      "text": "[{\"path\":[\"a\"],\"value\":true},{\"path\":[\"b\"],\"value\":false},{\"path\":[\"c\"],\"value\":null},{\"path\":[\"d\"],\"value\":\"\"},{\"path\":[\"e\"],\"value\":\"1.0\"}]"
+    },
+    {
+      "name": "lists",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "[ -140.8, -38.4, -3, 140.8, 38.4, 1 ]"
+        },
+        {
+          "path": [
+            "b"
+          ],
+          "value": "[\"x\", true, null, [1, 2.0]]"
+        },
+        {
+          "path": [
+            "c"
+          ],
+          "value": "[]"
+        }
+      ],
+      "text": "[{\"path\":[\"a\"],\"value\":[-140.8,-38.4,-3,140.8,38.4,1]},{\"path\":[\"b\"],\"value\":[\"x\",true,null,[1,2.0]]},{\"path\":[\"c\"],\"value\":[]}]"
+    },
+    {
+      "name": "keys with a dot, a space and digits",
+      "rows": [
+        {
+          "path": [
+            "a.b",
+            "c d"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "a",
+            "1"
+          ],
+          "value": "2"
+        },
+        {
+          "path": [
+            "A"
+          ],
+          "value": "3"
+        },
+        {
+          "path": [
+            "a-b"
+          ],
+          "value": "4"
+        }
+      ],
+      "text": "[{\"path\":[\"A\"],\"value\":3},{\"path\":[\"a\",\"1\"],\"value\":2},{\"path\":[\"a-b\"],\"value\":4},{\"path\":[\"a.b\",\"c d\"],\"value\":1}]"
+    },
+    {
+      "name": "paths sorted by code point",
+      "rows": [
+        {
+          "path": [
+            "😀"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "～"
+          ],
+          "value": "2"
+        },
+        {
+          "path": [
+            "é"
+          ],
+          "value": "3"
+        },
+        {
+          "path": [
+            "z"
+          ],
+          "value": "4"
+        }
+      ],
+      "text": "[{\"path\":[\"z\"],\"value\":4},{\"path\":[\"é\"],\"value\":3},{\"path\":[\"～\"],\"value\":2},{\"path\":[\"😀\"],\"value\":1}]"
+    },
+    {
+      "name": "a path that starts like another",
+      "rows": [
+        {
+          "path": [
+            "ab",
+            "c"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "a",
+            "b"
+          ],
+          "value": "2"
+        },
+        {
+          "path": [
+            "a",
+            "bc"
+          ],
+          "value": "3"
+        }
+      ],
+      "text": "[{\"path\":[\"a\",\"b\"],\"value\":2},{\"path\":[\"a\",\"bc\"],\"value\":3},{\"path\":[\"ab\",\"c\"],\"value\":1}]"
+    },
+    {
+      "name": "a slash inside a word",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "\"and/or\""
+        }
+      ],
+      "text": "[{\"path\":[\"a\"],\"value\":\"and/or\"}]"
+    }
+  ],
+  "refused": [
+    {
+      "name": "a number no float holds",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "1e400"
+        }
+      ],
+      "cli": "is a number, true, false, text or a list of these",
+      "app": "too large"
+    },
+    {
+      "name": "the same in a list",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "[1, -1e999]"
+        }
+      ],
+      "cli": "is a number, true, false, text or a list of these",
+      "app": "too large"
+    },
+    {
+      "name": "a section",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "[{\"b\": 1}]"
+        }
+      ],
+      "cli": "is a number, true, false, text or a list of these",
+      "app": "not a section"
+    },
+    {
+      "name": "a path in text",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "\"see /etc\""
+        }
+      ],
+      "cli": "is a number, true, false, text or a list of these",
+      "app": "no path"
+    },
+    {
+      "name": "a home folder in text",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "\"~/x\""
+        }
+      ],
+      "cli": "is a number, true, false, text or a list of these",
+      "app": "no path"
+    },
+    {
+      "name": "an address in text",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "\"10.0.0.1:80\""
+        }
+      ],
+      "cli": "is a number, true, false, text or a list of these",
+      "app": "address"
+    },
+    {
+      "name": "a backslash",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "\"a\\\\b\""
+        }
+      ],
+      "cli": "is a number, true, false, text or a list of these",
+      "app": "backslash"
+    },
+    {
+      "name": "an at sign",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "\"a@b\""
+        }
+      ],
+      "cli": "is a number, true, false, text or a list of these",
+      "app": "@"
+    },
+    {
+      "name": "a line break",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "\"a\\nb\""
+        }
+      ],
+      "cli": "is a number, true, false, text or a list of these",
+      "app": "line break"
+    },
+    {
+      "name": "a double quote",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "\"say \\\"hi\\\"\""
+        }
+      ],
+      "cli": "no double quote",
+      "app": "double quote"
+    },
+    {
+      "name": "no key",
+      "rows": [
+        {
+          "path": [],
+          "value": "1"
+        }
+      ],
+      "cli": "1 to 16 keys",
+      "app": "1 to 16 keys"
+    },
+    {
+      "name": "too many keys",
+      "rows": [
+        {
+          "path": [
+            "k",
+            "k",
+            "k",
+            "k",
+            "k",
+            "k",
+            "k",
+            "k",
+            "k",
+            "k",
+            "k",
+            "k",
+            "k",
+            "k",
+            "k",
+            "k",
+            "k"
+          ],
+          "value": "1"
+        }
+      ],
+      "cli": "1 to 16 keys",
+      "app": "1 to 16 keys"
+    },
+    {
+      "name": "an empty key",
+      "rows": [
+        {
+          "path": [
+            "a",
+            ""
+          ],
+          "value": "1"
+        }
+      ],
+      "cli": "every key of path",
+      "app": "is empty"
+    },
+    {
+      "name": "a key with a slash",
+      "rows": [
+        {
+          "path": [
+            "a/b"
+          ],
+          "value": "1"
+        }
+      ],
+      "cli": "every key of path",
+      "app": "not a name"
+    },
+    {
+      "name": "a key that starts with a space",
+      "rows": [
+        {
+          "path": [
+            " a"
+          ],
+          "value": "1"
+        }
+      ],
+      "cli": "every key of path",
+      "app": "not a name"
+    },
+    {
+      "name": "a key of 256 letters",
+      "rows": [
+        {
+          "path": [
+            "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+          ],
+          "value": "1"
+        }
+      ],
+      "cli": "every key of path",
+      "app": "not a name"
+    },
+    {
+      "name": "a path twice",
+      "rows": [
+        {
+          "path": [
+            "a",
+            "b"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "a",
+            "b"
+          ],
+          "value": "2"
+        }
+      ],
+      "cli": "given twice",
+      "app": "given twice"
+    },
+    {
+      "name": "a path inside another",
+      "rows": [
+        {
+          "path": [
+            "a",
+            "b",
+            "c"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "a"
+          ],
+          "value": "2"
+        }
+      ],
+      "cli": "inside a",
+      "app": "inside a"
+    },
+    {
+      "name": "more than 64",
+      "rows": [
+        {
+          "path": [
+            "k00"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k01"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k02"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k03"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k04"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k05"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k06"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k07"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k08"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k09"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k10"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k11"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k12"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k13"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k14"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k15"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k16"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k17"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k18"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k19"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k20"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k21"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k22"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k23"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k24"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k25"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k26"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k27"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k28"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k29"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k30"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k31"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k32"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k33"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k34"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k35"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k36"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k37"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k38"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k39"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k40"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k41"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k42"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k43"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k44"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k45"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k46"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k47"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k48"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k49"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k50"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k51"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k52"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k53"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k54"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k55"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k56"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k57"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k58"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k59"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k60"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k61"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k62"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k63"
+          ],
+          "value": "1"
+        },
+        {
+          "path": [
+            "k64"
+          ],
+          "value": "1"
+        }
+      ],
+      "cli": "at most 64",
+      "app": "at most 64"
+    },
+    {
+      "name": "longer than one option value",
+      "rows": [
+        {
+          "path": [
+            "a"
+          ],
+          "value": "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\""
+        }
+      ],
+      "cli": "2048",
+      "app": "2048"
+    }
+  ],
+  "diff": [
+    {
+      "name": "values of every kind",
+      "answer": "{\n  \"base_sha256\": \"abababababababababababababababababababababababababababababababab\",\n  \"config\": \"cobevt.zip: cobevt-lidar/config.yaml\",\n  \"format\": \"coperceive-config-overrides\",\n  \"format_version\": 1,\n  \"overrides\": [\n    {\n      \"base\": \"caf\\u00e9 a\\\\b\",\n      \"path\": [\n        \"name\"\n      ],\n      \"value\": \"-x it's $HOME `id` \\u00e9\"\n    },\n    {\n      \"base\": [\n        0.4,\n        0.4,\n        4\n      ],\n      \"path\": [\n        \"model\",\n        \"args\",\n        \"voxel_size\"\n      ],\n      \"value\": [\n        0.8,\n        0.8,\n        4\n      ]\n    },\n    {\n      \"base\": 0.2,\n      \"path\": [\n        \"postprocess\",\n        \"target_args\",\n        \"score_threshold\"\n      ],\n      \"value\": 0.3\n    },\n    {\n      \"base\": 1e-05,\n      \"path\": [\n        \"train_params\",\n        \"eps\"\n      ],\n      \"value\": 1e-10\n    },\n    {\n      \"base\": 60,\n      \"path\": [\n        \"train_params\",\n        \"epoches\"\n      ],\n      \"value\": 9007199254740993\n    },\n    {\n      \"base\": 1.0,\n      \"path\": [\n        \"x\"\n      ],\n      \"value\": true\n    }\n  ]\n}",
+      "lines": [
+        "config overrides, checked against the checkpoint's own config (cobevt.zip: cobevt-lidar/config.yaml, sha256 abababababababababababababababababababababababababababababababab):",
+        "  name: \"café a\\\\b\" -> \"-x it's $HOME `id` é\"",
+        "  model.args.voxel_size: [0.4, 0.4, 4] -> [0.8, 0.8, 4]",
+        "  postprocess.target_args.score_threshold: 0.2 -> 0.3",
+        "  train_params.eps: 1e-05 -> 1e-10",
+        "  train_params.epoches: 60 -> 9007199254740993",
+        "  x: 1.0 -> true",
+        "  checked again when the job loads the model: a value that the config's own parser computes is refused then"
+      ]
+    },
+    {
+      "name": "no override, no hash",
+      "answer": "{\n  \"base_sha256\": null,\n  \"config\": \"config.yaml\",\n  \"format\": \"coperceive-config-overrides\",\n  \"format_version\": 1,\n  \"overrides\": []\n}",
+      "lines": [
+        "config overrides, checked against the checkpoint's own config (config.yaml):",
+        "  none: the run uses the checkpoint's own config"
+      ]
+    }
+  ]
+}

@@ -81,7 +81,18 @@ function unknownLines(card: Doc): string[] {
   return lines;
 }
 
-function whatRan(experiment: Doc, run: Doc): string[] {
+/** Which task of a job array the run was: from the job block, or without one from the run. */
+function arrayTaskLine(array: Doc | null, taskId: number | null): string | null {
+  if (!array) return taskId !== null ? `It was task ${taskId} of a job array, counted from 0.` : null;
+  const job = text(array.job_id);
+  const kind = array.kind === "grid" ? "grid" : "sweep";
+  return (
+    `It was task ${count(array.task_index) ?? "unknown"} of the ${plural(count(array.tasks) ?? 0, "task")}, counted from 0, ` +
+    `of the job array${job ? ` ${job}` : ""} of the ${kind} ${text(array.run_id) ?? "without an id"}.`
+  );
+}
+
+function whatRan(card: Doc, experiment: Doc, run: Doc): string[] {
   const model = object(experiment.model);
   const key = text(model?.key);
   const plugin = text(model?.plugin);
@@ -117,6 +128,8 @@ function whatRan(experiment: Doc, run: Doc): string[] {
       ? `Slurm job ${jobId}${gpu ? ` on ${gpu}` : ""}.`
       : `Run without a scheduler job id${gpu ? `, on ${gpu}` : ""}.`,
   );
+  const task = arrayTaskLine(object(object(card.job)?.array), count(scheduler?.array_task_id));
+  if (task) lines.push(task);
   return lines;
 }
 
@@ -185,6 +198,8 @@ function fingerprints(card: Doc, experiment: Doc, run: Doc, job: Doc | null): st
   if (listing) lines.push(`Staged scene files sha256 ${short(listing)}.`);
   const script = text(job?.script_sha256);
   if (script) lines.push(`Job script sha256 ${short(script)}.`);
+  const arrayScript = text(object(job?.array)?.script_sha256);
+  if (arrayScript) lines.push(`Job array script sha256 ${short(arrayScript)}.`);
   const predictions = text(card.predictions_sha256);
   if (predictions) lines.push(`Predictions file sha256 ${short(predictions)}.`);
   return lines;
@@ -232,13 +247,15 @@ export function capsuleSummary(card: Doc): CapsuleSummary {
   return {
     version: 2,
     sections: [
-      { title: "What ran", lines: whatRan(experiment, run) },
+      { title: "What ran", lines: whatRan(card, experiment, run) },
       { title: "On what data", lines: onWhatData(card, experiment) },
       { title: "Which code", lines: whichCode(card, experiment, run, job) },
       { title: "Fingerprints", lines: fingerprints(card, experiment, run, job) },
       { title: "Results", lines: results(card) },
     ],
-    rerun: job
+    rerun: object(job?.array)
+      ? "It records the job of this one run, so it can be run again as a single job. The array's script is not written again, and its other tasks are not run."
+      : job
       ? "It records the planned job, so the same job script can be written again from it."
       : "It records no job, so it describes the run but cannot run it again (runs submitted from the desktop app have no job spec).",
     unknown: unknownLines(card),

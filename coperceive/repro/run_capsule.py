@@ -50,7 +50,8 @@ from coperceive.evaluation.predictions import (
     check_run_id,
     read_run_meta,
 )
-from coperceive.repro.capsule_export import SLURM_FOLDER
+from coperceive.repro.capsule import array_run_id
+from coperceive.repro.capsule_export import array_task, check_submitted_as, planned_spec_path
 from coperceive.repro.export import check_card, version_1_card_id
 from coperceive.repro.schema import CAPSULE_VERSION, SCHEMA_VERSION
 
@@ -189,8 +190,9 @@ def _refused(run_id: str, source: str, problem: str) -> dict[str, object]:
 def _missing(root: Path, run_id: str, source: str) -> dict[str, object]:
     """The answer for a run without the document: the command that writes one. It follows
     the exporter's own rules: a capsule needs the provenance ``coperceive model run``
-    records in ``run.json``, and the job spec planning wrote beside the job script unless
-    ``--allow-no-job-spec`` is given (the job spec's place is only looked up, never read)."""
+    records in ``run.json``, and the job spec planning wrote beside the job script (of a task
+    of a job array, the array's file, whose record names the array that made the run) unless
+    ``--allow-no-job-spec`` is given. The job spec's place is only looked up, never read."""
     try:
         meta = read_run_meta(root, run_id)
     except PredictionError:
@@ -205,12 +207,20 @@ def _missing(root: Path, run_id: str, source: str) -> dict[str, object]:
         reason = "no_provenance"
     elif source == "bundle":
         reason = "bundle"
-    elif (root / SLURM_FOLDER / f"{run_id}.job.json").exists():
-        reason = "job_spec"
     else:
-        reason = "no_job_spec"
+        reason = "job_spec" if _has_spec(root, run_id, meta.provenance) else "no_job_spec"
     command = make_command(run_id, reason, bundle=source == "bundle")
     return _body(run_id, source, "missing", command=command, missing_reason=reason)
+
+
+def _has_spec(root: Path, run_id: str, provenance: Mapping[str, object]) -> bool:
+    try:
+        path, task = planned_spec_path(root, run_id, provenance), array_task(provenance)
+        if task is not None:
+            check_submitted_as(root, array_run_id(run_id) or run_id, task.job_id)
+    except CoperceiveError:  # not shown to be the task's: only a description can be exported
+        return False
+    return path is not None and path.exists()
 
 
 def _read(

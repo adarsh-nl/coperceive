@@ -53,7 +53,7 @@ A sweep's cells are named by a digest of all of this. A cell without a record is
 
 ## Skipped scenes
 
-`completed_scenes` is every finished scene of the folder, without those that failed in this invocation. When a run only skips scenes, the `checkpoint` and `environment` records are kept as they were: they describe the boxes, also when the file is gone or has changed. What the plugin reported (`eval_noise`, `trained_with_noise`, `loaded_model`, `code_commit`) stays with them when the file is gone, which is normal after a job: its checkpoint was a copy in the scratch folder. When the file is there with other content, the first three are left out, as before.
+`completed_scenes` is every finished scene of the folder, without those that failed in this invocation. When a run only skips scenes, the `checkpoint` and `environment` records are kept as they were: they describe the boxes, also when the file is gone or has changed. What the plugin reported (`eval_noise`, `trained_with_noise`, `loaded_model`, `code_commit`) stays with them when the file is gone, which is normal after a job: its checkpoint was a copy in the scratch folder. When the file is there with other content, the first three are left out, as before. The job number and the job array's task (`slurm_job_id`, `slurm_array`) are kept as well: they name the job that made the boxes.
 
 ## The run's own copy of the fault spec
 

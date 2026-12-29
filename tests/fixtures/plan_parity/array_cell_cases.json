@@ -1,0 +1,95 @@
+{
+  "about": [
+    "Rerun parity of one cell of a job array: a run that was one task of a sweep's or a grid's job array is run again from its capsule as a single job, by coperceive repro rerun and by the desktop app.",
+    "Each cell is a case of cases.json planned as task array.task_index of a real job array: a sweep over definition, or a grid over axes whose base experiment is the case's with config_overrides and model base_model. Its job spec is the case's in rerun_app_jobs.json with the cell's run id, the keys of job in place of the case's, and the array block. tests/test_array_cell_parity.py plans the array with the command line and holds the job spec it keeps for the task to that, then runs a capsule of it again with coperceive repro rerun and holds the script to the app's through allowed_differences.json.",
+    "The app's script is the case's committed app render with app_run_line.from replaced by app_run_line.to. src-tauri/tests/plan_parity.rs runs the same job spec again in the app and holds the render to it byte for byte, so nothing but the run line differs from a run that had a job of its own.",
+    "The run ids, the array's job number and its script's hash are placeholders; the values are synthetic."
+  ],
+  "cells": [
+    {
+      "name": "sweep_cell_with_a_fault",
+      "case": "no_raw_root",
+      "run_id": "sweep-1790000000-0123456789",
+      "definition": "pose_noise_xy: [0.0, 1.5]\nseeds: [7]",
+      "array": {
+        "kind": "sweep",
+        "run_id": "sweep-1790000000",
+        "task_index": 1,
+        "tasks": 2,
+        "job_id": "4242",
+        "script_sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "job": {
+        "perturbation": "pose_noise_xy=1.5,seed=7"
+      },
+      "app_run_line": {
+        "from": "--work \"$SCRATCH_DIR/work\"",
+        "to": "--work \"$SCRATCH_DIR/work\" --perturb pose_noise_xy=1.5,seed=7"
+      }
+    },
+    {
+      "name": "grid_cell_of_the_second_model",
+      "case": "experiment_fault_v2",
+      "run_id": "grid-1790000000-0123456789ab",
+      "axes": [
+        {
+          "name": "model",
+          "values": [
+            "cobevt-lidar-opv2v",
+            "cobevt-lidar-v2xset"
+          ]
+        }
+      ],
+      "base_model": "cobevt-lidar-opv2v",
+      "options": [
+        "trust_checkpoint_pickle=true"
+      ],
+      "config_overrides": [
+        {
+          "path": [
+            "name"
+          ],
+          "value": "-x it's $HOME `id` é"
+        },
+        {
+          "path": [
+            "postprocess",
+            "target_args",
+            "score_threshold"
+          ],
+          "value": 0.3
+        }
+      ],
+      "array": {
+        "kind": "grid",
+        "run_id": "grid-1790000000",
+        "task_index": 1,
+        "tasks": 2,
+        "job_id": "4242",
+        "script_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      },
+      "job": {
+        "options": [
+          {
+            "name": "checkpoint",
+            "value": {
+              "binding": "option-checkpoint"
+            }
+          },
+          {
+            "name": "trust_checkpoint_pickle",
+            "value": "true"
+          },
+          {
+            "name": "config_overrides",
+            "value": "[{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` é\"},{\"path\":[\"postprocess\",\"target_args\",\"score_threshold\"],\"value\":0.3}]"
+          }
+        ]
+      },
+      "app_run_line": {
+        "from": "--work \"$SCRATCH_DIR/work\"",
+        "to": "--work \"$SCRATCH_DIR/work\" --option trust_checkpoint_pickle=true --option 'config_overrides=[{\"path\":[\"name\"],\"value\":\"-x it'\\''s $HOME `id` é\"},{\"path\":[\"postprocess\",\"target_args\",\"score_threshold\"],\"value\":0.3}]'"
+      }
+    }
+  ]
+}

@@ -307,6 +307,7 @@ def provenance_json(
     ``eval_noise``, ``trained_with_noise`` and ``loaded_model`` only when the child
     reported them, ``trained_with_noise`` possibly as null; ``repair`` only with --repair;
     ``feature_capture`` only for a run with stored features or one that asked for them;
+    ``slurm_array`` only inside a Slurm job, null when the job is not a task of a job array;
     ``transmitted_features`` only for a run with a scene whose sizes the child reported;
     ``code_commit`` only when the child's ``hello`` carried it, possibly as null:
     ``code_commit`` is ``{"code_commit": ...}`` then, else empty or ``None``; ``agents`` and
@@ -338,6 +339,8 @@ def provenance_json(
         "dependencies": {k: dict(v) for k, v in dependencies.items()},
         "slurm_job_id": parent_env.get("SLURM_JOB_ID"),
     }
+    if parent_env.get("SLURM_JOB_ID"):
+        body["slurm_array"] = _slurm_array(parent_env)
     if agents:
         body["agents"] = agents.get("agents")
     if source:
@@ -367,6 +370,27 @@ def provenance_json(
     if code_commit:
         body["code_commit"] = code_commit.get("code_commit")
     return body
+
+
+def _slurm_array(parent_env: Mapping[str, str]) -> dict[str, object] | None:
+    """The job array this process is a task of, as Slurm names it to each task: the array's
+    job number and the task's index. ``None`` in a single job, which a run made before this
+    was recorded cannot say (it has no such key)."""
+    job, task = (parent_env.get(f"SLURM_ARRAY_{name}_ID", "") for name in ("JOB", "TASK"))
+    if not all(value.isascii() and value.isdigit() for value in (job, task)):
+        return None
+    return {"job_id": job, "task_id": int(task)}
+
+
+def _keep_job(provenance: dict[str, object], stored: Mapping[str, object] | None) -> None:
+    """For a run that only skipped finished scenes (scoring a sweep whose cells a job array
+    ran): the job that made their boxes, as the stored run names it, not this process's. No
+    job when the stored run does not say how its boxes were made (imported boxes)."""
+    stored = stored or {}
+    provenance["slurm_job_id"] = stored.get("slurm_job_id")
+    provenance.pop("slurm_array", None)
+    if "slurm_array" in stored:
+        provenance["slurm_array"] = stored["slurm_array"]
 
 
 def _restored_code_commit(
@@ -834,6 +858,23 @@ class _SceneRun:
         self.noise: dict[str, object] = {}
 
 
+def check_capture(spec: ModelSpec, options: RunOptions) -> None:
+    """Refuse feature-capture options that cannot be honoured, before anything is written:
+    by ``model run`` here and when a job that runs it is planned."""
+    if options.capture_max_bytes is not None and (
+        not options.capture_features or options.capture_max_bytes < 1
+    ):
+        raise BatchError(
+            "--capture-max-bytes needs --capture-features and a whole number of bytes above 0"
+        )
+    if options.capture_features and FEATURES_DIR in spec.outputs.artifacts:
+        raise BatchError(
+            f"model {spec.key} declares an artefact named {FEATURES_DIR!r}, the folder feature "
+            "capture uses in the work directory. Run it without --capture-features, or rename "
+            "the artefact in the plugin's manifest."
+        )
+
+
 def run_batch(
     manifest: Manifest,
     scenes_root: Path,
@@ -853,19 +894,8 @@ def run_batch(
         raise BatchError(
             f"model run --protocol must be default or legacy, got {options.eval_protocol!r}"
         )
-    if options.capture_max_bytes is not None and (
-        not options.capture_features or options.capture_max_bytes < 1
-    ):
-        raise BatchError(
-            "--capture-max-bytes needs --capture-features and a whole number of bytes above 0"
-        )
     spec = select_model(manifest, options.model)
-    if options.capture_features and FEATURES_DIR in spec.outputs.artifacts:
-        raise BatchError(
-            f"model {spec.key} declares an artefact named {FEATURES_DIR!r}, the folder feature "
-            "capture uses in the work directory. Run it without --capture-features, or rename "
-            "the artefact in the plugin's manifest."
-        )
+    check_capture(spec, options)
     if options.perturbation is not None:
         try:
             # Before anything is written or any child starts. The warning for a manifest
@@ -1015,6 +1045,8 @@ def run_batch(
             source={"source": source} if same_source or redone else None,
             other_settings=other_settings - set(completed),
         )
+        if idle:
+            _keep_job(provenance, stored)
         return run_meta_for(
             manifest, spec, run_id=run_id, created_utc=created_utc, provenance=provenance
         )

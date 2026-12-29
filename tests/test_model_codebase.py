@@ -28,16 +28,22 @@ import pytest
 from coperceive.cli import main
 from coperceive.models import codebase, commands
 from coperceive.models.codebase import (
+    BUILD_MESSAGES,
+    BUILD_SCRIPT,
     CLONE_SCRIPT,
     MESSAGES,
     ClonePlan,
     CodeError,
     from_repository,
+    plan_build,
     plan_clone,
     register,
+    registered_python,
     shell_quote,
     work_area,
 )
+from coperceive.models.runner import check_plugin_python
+from coperceive.models.spec import ModelSpecError
 from coperceive.repro.experiment import Experiment, Repository
 from coperceive.repro.schema import validate_experiment
 from coperceive.repro.scrub import leaks
@@ -50,6 +56,9 @@ VECTORS: dict[str, Any] = json.loads(
 )
 ACCEPTED: list[dict[str, Any]] = VECTORS["accepted"]
 REFUSED: list[dict[str, Any]] = VECTORS["refused"]
+BUILD_ACCEPTED: list[dict[str, Any]] = VECTORS["build_accepted"]
+BUILD_REFUSED: list[dict[str, Any]] = VECTORS["build_refused"]
+RECORDS: list[dict[str, Any]] = VECTORS["records"]
 FIELDS = ("url", "commit", "package", "python", "results_root")
 FAKE_SWITCHES = (
     "FAKE_GIT_CLONE_FAIL",
@@ -170,10 +179,75 @@ def test_refused_cases_give_the_shared_message(case: dict[str, Any]) -> None:
     assert str(caught.value) == VECTORS["messages"][case["message"]]
 
 
-def test_the_limit_and_the_exit_codes_are_the_shared_ones() -> None:
-    assert VECTORS["limits"] == {"clone": commands.CLONE_LIMIT}
-    codes = {int(code) for code in re.findall(r"exit (\d+)", CLONE_SCRIPT)}
-    assert VECTORS["exit_codes"] == {"clone": sorted(codes)}
+def test_the_build_script_its_messages_limits_and_exit_codes_are_the_shared_ones() -> None:
+    assert VECTORS["build_script"] == BUILD_SCRIPT
+    assert VECTORS["build_messages"] == dict(BUILD_MESSAGES)
+    assert VECTORS["limits"] == {"clone": commands.CLONE_LIMIT, "build": commands.BUILD_LIMIT}
+    for step, script in (("clone", CLONE_SCRIPT), ("build", BUILD_SCRIPT)):
+        # Exit 1 is only the subshell of the build that cannot enter its own folder.
+        codes = {int(code) for code in re.findall(r"exit (\d+)", script)} - {1}
+        assert VECTORS["exit_codes"][step] == sorted(codes), step
+
+
+@pytest.mark.parametrize("case", BUILD_ACCEPTED, ids=lambda case: str(case["name"]))
+def test_accepted_builds_give_the_shared_command(case: dict[str, Any]) -> None:
+    plan = plan_build(case["folder"], case["setup"], case["python"])
+    assert plan.build == case["build"]
+    assert plan.command == f"sh -c '{BUILD_SCRIPT}' sh {case['args']}"
+
+
+@pytest.mark.parametrize("case", BUILD_REFUSED, ids=lambda case: str(case["name"]))
+def test_refused_builds_give_the_shared_message(case: dict[str, Any]) -> None:
+    message = {**VECTORS["messages"], **VECTORS["build_messages"]}[case["message"]]
+    with pytest.raises(CodeError) as caught:
+        plan_build(case["folder"], case["setup"], case["python"])
+    assert str(caught.value) == message
+
+
+@pytest.mark.parametrize("case", RECORDS, ids=lambda case: str(case["name"]))
+def test_each_state_of_the_interpreter_record_is_read_as_the_app_reads_it(
+    case: dict[str, Any], tmp_path: Path
+) -> None:
+    """The app reads the record over SSH with a script of its own (``RECORD_SCRIPT`` in
+    ``src-tauri/src/model_code_plan.rs``); its test reads the same states, and refuses the
+    recorded interpreters that ``check_plugin_python`` refuses here."""
+    owner = tmp_path / "coperceive-models" / "github.com" / "example-lab"
+    folder = owner / "example-model" / ("0123456789" * 4)
+    folder.mkdir(parents=True)
+    for above in (folder.parent, *folder.parent.parents[:3]):
+        above.chmod(0o755)
+    record = Path(f"{folder}.python")
+    interpreter = tmp_path / "interpreter"
+    if case.get("interpreter") == "folder":
+        interpreter.mkdir()
+    elif case.get("interpreter") in ("runs", "not_executable"):
+        interpreter.write_text("", encoding="utf-8")
+        interpreter.chmod(0o755 if case["interpreter"] == "runs" else 0o644)
+    if case["kind"] == "dir":
+        record.mkdir()
+    elif case["text"] is not None:
+        written = tmp_path / "elsewhere" if case["kind"] == "link" else record
+        text = case["text"].replace("{interpreter}", str(interpreter))
+        written.write_text(text, encoding="utf-8")
+        written.chmod(case["mode"])
+        if case["kind"] == "link":
+            record.symlink_to(written)
+    owner.chmod(case.get("owner_mode", 0o755))
+    if case["why"] is None:
+        python = registered_python(str(folder))
+        # As a Path, which is how the job line writes it.
+        assert (python and str(Path(python))) == (case["python"] and str(interpreter))
+        if "refused" in case:
+            with pytest.raises(ModelSpecError) as refused:
+                check_plugin_python(interpreter)
+            assert str(refused.value) == case["refused"].format(interpreter=interpreter)
+        elif python is not None:
+            assert check_plugin_python(Path(python)) == interpreter
+        return
+    why = case["why"].format(record=record, owner=owner)
+    with pytest.raises(CodeError) as caught:
+        registered_python(str(folder))
+    assert str(caught.value) == VECTORS["build_messages"]["record"].format(why=why)
 
 
 def test_the_refused_cases_cover_the_shell_matrix_and_every_message() -> None:
@@ -551,18 +625,25 @@ def test_the_cli_passes_on_a_refused_clone(
     assert "stopped with exit code 6" in capfd.readouterr().err
 
 
+@pytest.mark.parametrize("step", ["clone", "build"])
 def test_the_cli_says_the_shared_sentence_for_an_exit_code(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+    step: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
 ) -> None:
     def stopped(command: str, limit: int, what: str = "clone") -> int:
-        assert (what, limit) == ("clone", VECTORS["limits"]["clone"])
+        assert (what, limit) == (step, VECTORS["limits"][step])
         return 8
 
     monkeypatch.setattr(commands, "_run_clone", stopped)
+    case = BUILD_ACCEPTED[0]
+    options = ("--code-dir", case["folder"], "--setup", case["setup"], "--python", case["python"])
+    argv = _cli(tmp_path, "--run") if step == "clone" else ["model", "build", *options, "--run"]
     with pytest.raises(SystemExit) as caught:
-        main(_cli(tmp_path, "--run"))
+        main(argv)
     assert caught.value.code == 8
-    start, end = VECTORS["stopped"]["clone"]
+    start, end = VECTORS["stopped"][step]
     assert f"{start}8; the line above says why.{end}\n" == capfd.readouterr().err
 
 
