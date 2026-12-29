@@ -25,6 +25,7 @@ import CameraStrip, { CameraSplit, loadImage } from "./cameras";
 import { createFrameCache, isAbortError, type FrameCache, type FrameSource } from "./cache";
 import AnnotationEditPanel from "./AnnotationEditPanel";
 import { useAnnotationEditing } from "./annotationEditSetting";
+import { useSceneLibrary } from "./sceneLibrary";
 import { EyeToggle, IconMoon, IconSun, Menu, Segmented, Slider, SwatchToggle } from "./controls";
 import { otherSeenLabel, seenDash, seenKind, type SeenKind } from "./seenBy";
 import { effectiveCinemaDrift, useViewerStyle, VIEWER_STYLE_TOKENS, type ViewerStyle } from "./viewerStyle";
@@ -4011,6 +4012,7 @@ export default function Viewer({
   // A live session: its steps join the timeline as they are read. A replay of earlier steps
   // is not disturbed: what comes meanwhile joins when it pauses.
   const liveShown = isLiveScene(sceneId);
+  const sceneLibrary = useSceneLibrary(boxEditing && !liveShown, effectiveToken);
   const waitingSteps = useRef<number[]>([]);
   const addLiveSteps = (times: number[], max: number) => {
     const shown = summaryRef.current;
@@ -6572,6 +6574,8 @@ export default function Viewer({
                 <AnnotationEditPanel
                   key={summary.scene_id}
                   sceneId={summary.scene_id}
+                  library={sceneLibrary}
+                  scenes={scenes}
                   frame={cameraFrame && cameraFrame.scene_id === summary.scene_id ? cameraFrame : null}
                   agents={summary.agents}
                   times={summary.times_us}

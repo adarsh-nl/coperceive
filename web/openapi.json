@@ -1542,6 +1542,118 @@
         }
       }
     },
+    "/api/scenes/{scene_id}/review-progress": {
+      "get": {
+        "summary": "Scene Review Progress",
+        "description": "One scene of the list of scenes to review: the score and the counts that\n``coperceive patches queue`` gives for it, with the patch ``patch_id`` applied where\nthe scene has one. The scene is read from disk; the open scene stays as it is.",
+        "operationId": "scene_review_progress_api_scenes__scene_id__review_progress_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Patch Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryScene"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/{scene_id}/review-basis": {
+      "get": {
+        "summary": "Scene Review Basis",
+        "description": "What the numbers of ``review-progress`` depend on now, without reading a table.",
+        "operationId": "scene_review_basis_api_scenes__scene_id__review_basis_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Patch Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryBasis"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/scenes/{scene_id}/patches/{patch_id}/copies": {
       "get": {
         "summary": "Plan Box Copies",
@@ -7182,6 +7294,144 @@
           "name"
         ],
         "title": "JobRequest"
+      },
+      "LibraryBasis": {
+        "properties": {
+          "scene": {
+            "type": "string",
+            "title": "Scene"
+          },
+          "patch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch"
+          },
+          "thresholds": {
+            "type": "string",
+            "title": "Thresholds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene",
+          "patch",
+          "thresholds"
+        ],
+        "title": "LibraryBasis",
+        "description": "What the numbers of one scene of the list were made from, as digests: the scene's\nfiles, the file of the patch asked for (null when none was) and the thresholds. A part\nthat differs now says that the numbers are out of date, and why."
+      },
+      "LibraryScene": {
+        "properties": {
+          "directory": {
+            "type": "string",
+            "title": "Directory"
+          },
+          "asked_patch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asked Patch Id"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "patch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch Id"
+          },
+          "log_entries": {
+            "type": "integer",
+            "title": "Log Entries"
+          },
+          "agents_with_boxes": {
+            "type": "integer",
+            "title": "Agents With Boxes"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "stored_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stored Score"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PatchQueueProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "thresholds": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Thresholds"
+          },
+          "basis": {
+            "$ref": "#/components/schemas/LibraryBasis"
+          }
+        },
+        "type": "object",
+        "required": [
+          "directory",
+          "asked_patch_id",
+          "error",
+          "patch_id",
+          "log_entries",
+          "agents_with_boxes",
+          "score",
+          "stored_score",
+          "progress",
+          "thresholds",
+          "basis"
+        ],
+        "title": "LibraryScene",
+        "description": "One scene of the list of scenes to review, with the numbers of ``coperceive patches\nqueue``. ``patch_id`` is the patch they are for: ``asked_patch_id`` where the scene has a\npatch of that id, else null (the boxes as stored). ``error`` says why a scene has no\nnumbers. With ``agents_with_boxes`` below 2 there was nothing to compare."
       },
       "LiveAgent": {
         "properties": {

@@ -39,6 +39,8 @@ type Props = {
   change: (send: (expected: number) => Promise<Answer<PatchHistory>>) => Promise<PatchHistory | null>;
   /** A change was written: clear the note and say so. */
   onDone: (text: string) => void;
+  /** Nothing was sent, but the patch has another log than the one last read: read it again. */
+  onBehind: (text: string) => Promise<void>;
   onError: (text: string) => void;
 };
 
@@ -54,7 +56,7 @@ type Shown = { plan: PatchPlan; request: Request; left: ReadonlySet<string> };
  * step of undo.
  */
 export default function AnnotationPropagatePanel(props: Props) {
-  const { sceneId, open, frame, selected, signature, copyTo, names, token, note, busy, run, change, onDone, onError } = props;
+  const { sceneId, open, frame, selected, signature, copyTo, names, token, note, busy, run, change, onDone, onBehind, onError } = props;
   const [shown, setShown] = useState<Shown | null>(null);
   const [pairKey, setPairKey] = useState("");
   const titleId = useId();
@@ -106,7 +108,7 @@ export default function AnnotationPropagatePanel(props: Props) {
       const plan = answer.body;
       if (plan.entries !== open.entries) {
         const message = `Patch ${open.patch_id} changed after it was read: its log has ${plural(plan.entries, "entry", "entries")} now, and the viewer had read ${open.entries}. Nothing was written.`;
-        await change(async () => ({ ok: false, status: 409, message }));
+        await onBehind(message);
         return;
       }
       if (!again) focusNext.current = "plan";
