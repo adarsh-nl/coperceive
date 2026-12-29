@@ -408,7 +408,8 @@ export default function AnnotationEditPanel(props: Props) {
   };
   useEffect(() => {
     const wanted = handover.take(sceneId);
-    if (wanted) openListed(wanted);
+    // After this effect, not inside it: opening sets this panel's state.
+    if (wanted) queueMicrotask(() => openListed(wanted));
   });
   const openScene = (wanted: Wanted) => {
     if (busy) return;
