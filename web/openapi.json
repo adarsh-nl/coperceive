@@ -459,6 +459,45 @@
         }
       }
     },
+    "/api/communication-budget": {
+      "post": {
+        "summary": "Communication Budget",
+        "description": "Accuracy against measured bytes per frame of two or more evaluated runs: the\ndocument, table, plot and files of ``coperceive eval budget`` with the same runs. In\n``table``, ``caption``, ``lines``, ``remarks`` and ``left_out`` a character that does\nnot print is replaced, as in the command's table; ``document`` has the names as they\nare. Writes nothing beside the scenes or the runs.",
+        "operationId": "communication_budget_api_communication_budget_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "summary": "Health",
@@ -2804,7 +2843,7 @@
     "/api/scenes/{scene_id}/payload-sizes": {
       "get": {
         "summary": "Scene Payload Sizes",
-        "description": "What each agent would send per sample: its raw points as stored and its boxes.\n\nBoxes are the run's own-sensor (``single``) output with ``run_id``, else the scene's\nannotations. Only the tables are read (``point_index.parquet``, never ``points.bin``).",
+        "description": "What each agent would send per sample: its raw points as stored, its boxes, or the\nfeatures it transmitted.\n\nBoxes are the run's own-sensor (``single``) output with ``run_id``, else the scene's\nannotations. Features need ``run_id``: they are the bytes in the run's\n``transmitted.json`` for the scene, used only when it is the file whose hash\n``run.json`` lists. Points are counted from ``point_index.parquet``; ``points.bin``\nis never read.",
         "operationId": "scene_payload_sizes_api_scenes__scene_id__payload_sizes_get",
         "parameters": [
           {
@@ -4402,6 +4441,190 @@
           "b"
         ],
         "title": "BoxComparisonRuns"
+      },
+      "BudgetRequest": {
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetRun"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Runs"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold",
+            "description": "As --threshold."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "runs"
+        ],
+        "title": "BudgetRequest"
+      },
+      "BudgetRun": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payload",
+            "description": "What its agents sent, as --payload RUN=KIND: features, boxes, raw_points or none. Null where run.json says it."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id"
+        ],
+        "title": "BudgetRun"
+      },
+      "BudgetTable": {
+        "properties": {
+          "header": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Header"
+          },
+          "rows": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "header",
+          "rows"
+        ],
+        "title": "BudgetTable"
+      },
+      "BudgetView": {
+        "properties": {
+          "document": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Document",
+            "description": "docs/spec/communication-budget.schema.json, version 1."
+          },
+          "table": {
+            "$ref": "#/components/schemas/BudgetTable",
+            "description": "The cells of the command's table."
+          },
+          "caption": {
+            "type": "string",
+            "title": "Caption"
+          },
+          "lines": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Lines",
+            "description": "The runs that a line of the plot joins, in order."
+          },
+          "remarks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Remarks",
+            "description": "The document's warnings, then left_out, then the document's notes."
+          },
+          "left_out": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Left Out",
+            "description": "A sentence per run that was also scored on scenes that are not open here."
+          },
+          "figure_png": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Figure Png",
+            "description": "The command's plot, base64; null without one."
+          },
+          "no_figure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Figure",
+            "description": "Why there is no plot."
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Files",
+            "description": "The names in the archive."
+          },
+          "archive_name": {
+            "type": "string",
+            "title": "Archive Name"
+          },
+          "archive": {
+            "type": "string",
+            "title": "Archive",
+            "description": "The files of eval budget --out in one zip, base64."
+          }
+        },
+        "type": "object",
+        "required": [
+          "document",
+          "table",
+          "caption",
+          "lines",
+          "remarks",
+          "left_out",
+          "figure_png",
+          "no_figure",
+          "files",
+          "archive_name",
+          "archive"
+        ],
+        "title": "BudgetView"
       },
       "ClassRecord": {
         "properties": {
@@ -10181,6 +10404,9 @@
           },
           "boxes": {
             "$ref": "#/components/schemas/PayloadBoxes"
+          },
+          "features": {
+            "$ref": "#/components/schemas/PayloadFeatures"
           }
         },
         "type": "object",
@@ -10189,7 +10415,8 @@
           "agent_type",
           "display_name",
           "raw_points",
-          "boxes"
+          "boxes",
+          "features"
         ],
         "title": "PayloadAgent"
       },
@@ -10303,6 +10530,100 @@
         ],
         "title": "PayloadBoxesFrom"
       },
+      "PayloadFeatures": {
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "bytes": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Bytes"
+          },
+          "missing": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "not_recorded",
+                    "not_answered",
+                    "receiver"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Missing"
+          }
+        },
+        "type": "object",
+        "required": [
+          "note",
+          "bytes",
+          "missing"
+        ],
+        "title": "PayloadFeatures"
+      },
+      "PayloadFeaturesFrom": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "bits": {
+            "type": "integer",
+            "title": "Bits"
+          },
+          "layers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Layers"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "bits",
+          "layers"
+        ],
+        "title": "PayloadFeaturesFrom"
+      },
+      "PayloadFeaturesText": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "PayloadFeaturesText"
+      },
       "PayloadPoints": {
         "properties": {
           "note": {
@@ -10393,12 +10714,16 @@
           },
           "boxes": {
             "$ref": "#/components/schemas/PayloadSerialisation"
+          },
+          "features": {
+            "$ref": "#/components/schemas/PayloadFeaturesText"
           }
         },
         "type": "object",
         "required": [
           "raw_points",
-          "boxes"
+          "boxes",
+          "features"
         ],
         "title": "PayloadSerialisations"
       },
@@ -10428,6 +10753,16 @@
           "boxes_from": {
             "$ref": "#/components/schemas/PayloadBoxesFrom"
           },
+          "features_from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PayloadFeaturesFrom"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "serialisations": {
             "$ref": "#/components/schemas/PayloadSerialisations"
           },
@@ -10446,6 +10781,7 @@
           "scene_id",
           "times_us",
           "boxes_from",
+          "features_from",
           "serialisations",
           "agents"
         ],
