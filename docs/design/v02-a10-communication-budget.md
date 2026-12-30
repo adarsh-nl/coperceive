@@ -19,9 +19,9 @@ Nothing measured what an intermediate-fusion model's agents send, and OpenCOOD h
 | Part | Content | State |
 | --- | --- | --- |
 | **a10a** | This note; the transmission points per model family; the record, its measured length and the bit width (`transmit_bits`); the `result` key, `transmitted.json` and the `run.json` entry; docs | merged |
-| **a10b** | Accuracy against bytes per frame over two or more evaluated runs: a report, a table and a plot, with the evaluation-preset warning, and boxes and raw points as the late- and early-fusion payloads (section 9) | done: `coperceive eval budget`; command line only, its screen is b7b |
+| **a10b** | Accuracy against bytes per frame over two or more evaluated runs: a report, a table and a plot, with the evaluation-preset warning, and boxes and raw points as the late- and early-fusion payloads (section 9) | done: `coperceive eval budget`; its screen is b7b |
 
-B7's part b7b shows both in the app; it reads a10a's files and a10b's document.
+B7's part [b7b](v02-b7-bandwidth.md#b7b-features-and-the-report-in-the-app) shows both in the app; it reads a10a's files and a10b's document.
 
 ## 3. Where an agent transmits
 
@@ -65,7 +65,7 @@ The option is an ordinary `--option`, so `model run --slurm` writes it into the 
 
 - **The app checks the key and not the value.** The cluster's model listing gives the app the names of a model's options without their types and choices, so `transmit_bits=3` is refused by `model run` on the node, after the job has waited in the queue. That is so for every option; sending the choices would extend the listing's format for all models and belongs to its own change.
 - **New experiment has no field for model options** other than the checkpoint's; a bit width is run from New evaluation or the CLI.
-- **The app does not fetch `transmitted.json` yet.** It copies a fixed list of files back from a run; B7's part b7b, which shows the sizes, adds this one.
+- **The app fetches `transmitted.json`** with the fixed list of files it copies back from a run; B7's part b7b, which shows the sizes, added it.
 
 ## 7. Risks
 
@@ -75,9 +75,11 @@ The option is an ordinary `--option`, so `model run --slurm` writes it into the 
 - **Time.** The features go to the CPU and back once per frame and scale; the run is slower, and `timings` include it.
 - **Another OpenCOOD commit, or a user's own code folder,** may name modules differently: the class is then refused, or its missing modules are. A class with the same name and modules whose forward pass differs is not detected: the hook then measures a tensor that may not be what that model's agents transmit. The hooked layers are in every sizes file, and the docs tell the user to compare them with the forward pass.
 
-## 8. What stays unverified until a real run
+## 8. What was checked with real checkpoints, and what stays unverified
 
-The bytes of any real checkpoint, the change in accuracy at each width, equal boxes at 32 bits on a GPU, the time added per frame, and the compressed attentive-fusion model. A sweep over ratios on equal training, and the accuracy of the OPV2V entries on OPV2V scenes, need checkpoints and prepared scenes that do not exist yet.
+Checked on a GPU with real CoBEVT, F-Cooper and attentive-fusion checkpoints on prepared V2XSet test scenes: the bytes of every frame, that the boxes at 32 bits equal those without the option, and the time of single runs at some widths.
+
+Unverified: the change in accuracy at each width over a whole test set, the time the option adds beyond single runs, and the compressed attentive-fusion model. A sweep over ratios on equal training, and the accuracy of the OPV2V entries on OPV2V scenes, need checkpoints and prepared scenes that do not exist yet.
 
 ## 9. a10b: accuracy against bytes per frame
 
@@ -93,4 +95,4 @@ The bytes of any real checkpoint, the change in accuracy at each width, equal bo
 - **Joined points.** The rule is equality of a stated list of records, which the spec gives, with the checkpoint's hash in place of its path. The versions of Python, PyTorch, CUDA and Coperceive, the GPU and the folder of the installed OpenCOOD are left out: a sweep on two GPU types or from a job's own copy would otherwise fall apart. The price is that two OpenCOOD installations without a recorded version or commit cannot be told apart.
 - **A run that sent nothing on a logarithmic axis** gets a place of its own left of a dashed line with the tick `0 B`. Leaving it out would hide the baseline, and a linear axis would press every other point together.
 - **A single-agent baseline over scenes with different egos** cannot be one run today: `model run --agents` refuses a scene without the named agent. It has to be a run of a model whose output is `single`, scored with ego-only ground truth.
-- **Not done here:** the app's screen (b7b), which also has to fetch `transmitted.json`; message headers and the link (B7).
+- **Not done here:** the app's screen, which is b7b; message headers and the link are measured nowhere.

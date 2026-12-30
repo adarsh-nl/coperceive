@@ -46,6 +46,7 @@ import { createMeasureLayer, type MeasureLayer } from "./measureLayer";
 import { pickScene } from "./scenePick";
 import { MEASURE_IDLE, useMeasure, type MeasureHandlers } from "./useMeasure";
 import PayloadPanel from "./PayloadPanel";
+import AccuracyBytesPanel from "./AccuracyBytesPanel";
 import FailuresPanel from "./FailuresPanel";
 import LivePanel from "./LivePanel";
 import { growTimes, isLiveScene, LIVE_SCENE_ID, LIVE_SCENE_LABEL, livePredictions, summaryPath } from "./live";
@@ -6629,6 +6630,7 @@ export default function Viewer({
                   setFrameIndex(index);
                 }}
               />
+              <AccuracyBytesPanel runs={runs} token={effectiveToken} onOpen={() => setPlaying(false)} />
               <FailuresPanel run={runs === null ? undefined : (run?.run_id ?? null)} runs={runs ?? []} token={effectiveToken} />
               </>
               )}

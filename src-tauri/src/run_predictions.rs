@@ -34,15 +34,19 @@ use crate::ssh::{shell_quote, SshTarget};
 /// groups of the viewer's Failures section (`coperceive eval failures --from-scores`)
 /// take each object's distance from `outcomes.json` and the run's fault from `run.json`
 /// or, when that has none, the run's `perturbation.json`; without them the groups would
-/// differ from the command's on the cluster. Nothing else under the run directory is
-/// copied; the feature maps of a run made with `--capture-features` stay on the cluster.
+/// differ from the command's on the cluster. `transmitted.json`
+/// (`coperceive/models/transmitted.py` `SIZES_FILE`) holds the bytes of features each agent
+/// sent; the server uses it only when it is the file whose hash `run.json` lists. Nothing
+/// else under the run directory is copied; the feature maps of a run made with
+/// `--capture-features` stay on the cluster.
 pub const RUN_FILE: &str = "run.json";
 pub const RUN_FILES: [&str; 2] = [RUN_FILE, "perturbation.json"];
-pub const SCENE_FILES: [&str; 4] = [
+pub const SCENE_FILES: [&str; 5] = [
     "boxes.parquet",
     "metrics.json",
     "matches.parquet",
     "outcomes.json",
+    "transmitted.json",
 ];
 
 /// The largest copy Open predictions makes (512 MiB); a larger run is refused, not
@@ -61,7 +65,7 @@ const COPY_SCRIPT: &str = "# coperceive-predictions-copy
 cd -- \"$1\" 2>/dev/null || { echo \"no prediction store at $1\" >&2; exit 3; }
 [ -d \"$2\" ] || { echo \"no run directory $2 in $1\" >&2; exit 3; }
 [ -f \"$2/run.json\" ] || { echo \"no run.json in $1/$2\" >&2; exit 4; }
-for f in \"$2/run.json\" \"$2/perturbation.json\" \"$2\"/*/boxes.parquet \"$2\"/*/metrics.json \"$2\"/*/matches.parquet \"$2\"/*/outcomes.json; do
+for f in \"$2/run.json\" \"$2/perturbation.json\" \"$2\"/*/boxes.parquet \"$2\"/*/metrics.json \"$2\"/*/matches.parquet \"$2\"/*/outcomes.json \"$2\"/*/transmitted.json; do
   [ -f \"$f\" ] || continue
   n=$(wc -c < \"$f\" | tr -d ' ')
   printf 'F %s %s\\n' \"$n\" \"$f\"
@@ -809,6 +813,7 @@ mod tests {
                 "Town03-000/metrics.json",
                 "Town03-000/matches.parquet",
                 "Town03-000/outcomes.json",
+                "Town03-000/transmitted.json",
             ]
         );
         assert_eq!(files[5].bytes, b"outcomes.json");

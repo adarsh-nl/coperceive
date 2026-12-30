@@ -250,6 +250,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/communication-budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Communication Budget
+         * @description Accuracy against measured bytes per frame of two or more evaluated runs: the
+         *     document, table, plot and files of ``coperceive eval budget`` with the same runs. In
+         *     ``table``, ``caption``, ``lines``, ``remarks`` and ``left_out`` a character that does
+         *     not print is replaced, as in the command's table; ``document`` has the names as they
+         *     are. Writes nothing beside the scenes or the runs.
+         */
+        post: operations["communication_budget_api_communication_budget_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -989,10 +1013,14 @@ export interface paths {
         };
         /**
          * Scene Payload Sizes
-         * @description What each agent would send per sample: its raw points as stored and its boxes.
+         * @description What each agent would send per sample: its raw points as stored, its boxes, or the
+         *     features it transmitted.
          *
          *     Boxes are the run's own-sensor (``single``) output with ``run_id``, else the scene's
-         *     annotations. Only the tables are read (``point_index.parquet``, never ``points.bin``).
+         *     annotations. Features need ``run_id``: they are the bytes in the run's
+         *     ``transmitted.json`` for the scene, used only when it is the file whose hash
+         *     ``run.json`` lists. Points are counted from ``point_index.parquet``; ``points.bin``
+         *     is never read.
          */
         get: operations["scene_payload_sizes_api_scenes__scene_id__payload_sizes_get"];
         put?: never;
@@ -1583,6 +1611,84 @@ export interface components {
         BoxComparisonRuns: {
             a: components["schemas"]["BoxComparisonRun"];
             b: components["schemas"]["BoxComparisonRun"];
+        };
+        /** BudgetRequest */
+        BudgetRequest: {
+            /** Runs */
+            runs: components["schemas"]["BudgetRun"][];
+            /**
+             * Threshold
+             * @description As --threshold.
+             */
+            threshold?: number | null;
+        };
+        /** BudgetRun */
+        BudgetRun: {
+            /** Run Id */
+            run_id: string;
+            /**
+             * Payload
+             * @description What its agents sent, as --payload RUN=KIND: features, boxes, raw_points or none. Null where run.json says it.
+             */
+            payload?: string | null;
+        };
+        /** BudgetTable */
+        BudgetTable: {
+            /** Header */
+            header: string[];
+            /** Rows */
+            rows: string[][];
+        };
+        /** BudgetView */
+        BudgetView: {
+            /**
+             * Document
+             * @description docs/spec/communication-budget.schema.json, version 1.
+             */
+            document: {
+                [key: string]: unknown;
+            };
+            /** @description The cells of the command's table. */
+            table: components["schemas"]["BudgetTable"];
+            /** Caption */
+            caption: string;
+            /**
+             * Lines
+             * @description The runs that a line of the plot joins, in order.
+             */
+            lines: string[][];
+            /**
+             * Remarks
+             * @description The document's warnings, then left_out, then the document's notes.
+             */
+            remarks: string[];
+            /**
+             * Left Out
+             * @description A sentence per run that was also scored on scenes that are not open here.
+             */
+            left_out: string[];
+            /**
+             * Figure Png
+             * @description The command's plot, base64; null without one.
+             */
+            figure_png: string | null;
+            /**
+             * No Figure
+             * @description Why there is no plot.
+             */
+            no_figure: string | null;
+            /**
+             * Files
+             * @description The names in the archive.
+             */
+            files: string[];
+            /** Archive Name */
+            archive_name: string;
+            /**
+             * Archive
+             * @description The files of eval budget --out in one zip, base64.
+             */
+            archive: string;
         };
         /** ClassRecord */
         ClassRecord: {
@@ -3673,6 +3779,7 @@ export interface components {
             display_name: string | null;
             raw_points: components["schemas"]["PayloadPoints"];
             boxes: components["schemas"]["PayloadBoxes"];
+            features: components["schemas"]["PayloadFeatures"];
         };
         /** PayloadBoxes */
         PayloadBoxes: {
@@ -3697,6 +3804,29 @@ export interface components {
             /** Source */
             source: string | null;
         };
+        /** PayloadFeatures */
+        PayloadFeatures: {
+            /** Note */
+            note: string | null;
+            /** Bytes */
+            bytes: (number | null)[];
+            /** Missing */
+            missing: (("not_recorded" | "not_answered" | "receiver") | null)[];
+        };
+        /** PayloadFeaturesFrom */
+        PayloadFeaturesFrom: {
+            /** Run Id */
+            run_id: string;
+            /** Bits */
+            bits: number;
+            /** Layers */
+            layers: string[];
+        };
+        /** PayloadFeaturesText */
+        PayloadFeaturesText: {
+            /** Text */
+            text: string;
+        };
         /** PayloadPoints */
         PayloadPoints: {
             /** Note */
@@ -3719,6 +3849,7 @@ export interface components {
         PayloadSerialisations: {
             raw_points: components["schemas"]["PayloadSerialisation"];
             boxes: components["schemas"]["PayloadSerialisation"];
+            features: components["schemas"]["PayloadFeaturesText"];
         };
         /** PayloadSizes */
         PayloadSizes: {
@@ -3737,6 +3868,7 @@ export interface components {
             /** Times Us */
             times_us: number[];
             boxes_from: components["schemas"]["PayloadBoxesFrom"];
+            features_from: components["schemas"]["PayloadFeaturesFrom"] | null;
             serialisations: components["schemas"]["PayloadSerialisations"];
             /** Agents */
             agents: components["schemas"]["PayloadAgent"][];
@@ -4583,6 +4715,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LiveRecording"];
+                };
+            };
+        };
+    };
+    communication_budget_api_communication_budget_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
