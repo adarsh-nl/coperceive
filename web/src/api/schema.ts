@@ -2386,9 +2386,13 @@ export interface components {
              */
             status: "complete" | "partial" | "unavailable" | "not_captured";
             /** Stop */
-            stop: ("budget" | "stopped" | "unavailable" | "not_captured" | "not_in_capture") | null;
+            stop: ("budget" | "stopped" | "unavailable" | "not_captured" | "not_in_capture" | "not_here") | null;
             /** Reason */
             reason: string | null;
+            /** Saved Frames */
+            saved_frames: number;
+            /** Saved Bytes */
+            saved_bytes: number;
             /** Max Bytes */
             max_bytes: number | null;
             /** Model Class */
