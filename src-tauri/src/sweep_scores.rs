@@ -792,6 +792,8 @@ mod tests {
         assert!(said(ok(greeted)).contains("not JSON"));
     }
 
+    // Runs the script with a real `sh` and makes a link, as on the cluster.
+    #[cfg(unix)]
     #[test]
     fn the_read_script_says_what_the_path_is_and_stops_at_the_limit() {
         let folder = std::env::temp_dir().join(format!("sweep-scores-{}", std::process::id()));
