@@ -36,6 +36,7 @@ use coperceive_desktop::sidecar::SidecarSession;
 use coperceive_desktop::slurm_adapter::SshRunner;
 use coperceive_desktop::state::{self, AppPersistentState};
 use coperceive_desktop::sweep_array;
+use coperceive_desktop::training;
 
 mod feature_fetch_commands;
 mod model_code_commands;
@@ -4304,6 +4305,115 @@ async fn open_sweep_cell(
     Ok(OpenedSweepCell { run, scored })
 }
 
+/// Runs `action` with a server's profile and connection, off the window's thread; `what`
+/// names it in the error of an action that stopped.
+async fn on_server<T: Send + 'static>(
+    profile_id: String,
+    what: &'static str,
+    action: impl FnOnce(
+            &dyn coperceive_desktop::slurm_adapter::RemoteRunner,
+            &coperceive_desktop::hpc::ServerProfile,
+        ) -> Result<T, String>
+        + Send
+        + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        action(&runner, &entry.profile)
+    })
+    .await
+    .map_err(|error| format!("Could not {what}: {error}. Try again."))?
+}
+
+/// The command line of a training, as the confirmation dialog shows it: without
+/// `script_sha256` it writes the job script, with it it submits that script. Runs nothing.
+#[tauri::command]
+async fn training_command(
+    profile_id: String,
+    request: training::TrainingRequest,
+    script_sha256: Option<String>,
+) -> Result<String, String> {
+    let entry = find_server_entry(&profile_id)?;
+    training::training_command(&entry.profile, &request, script_sha256.as_deref())
+}
+
+/// Runs the confirmed command that writes a training's job script. Nothing is submitted.
+#[tauri::command]
+async fn training_write(
+    profile_id: String,
+    request: training::TrainingRequest,
+    command: String,
+) -> Result<training::TrainingPlan, String> {
+    on_server(
+        profile_id,
+        "write the job script",
+        move |runner, profile| training::write_training(runner, profile, &request, &command),
+    )
+    .await
+}
+
+/// Runs the confirmed command that submits a training once and returns its job id.
+#[tauri::command]
+async fn training_submit(
+    profile_id: String,
+    request: training::TrainingRequest,
+    script_sha256: String,
+    command: String,
+) -> Result<String, String> {
+    on_server(profile_id, "submit the training", move |runner, profile| {
+        training::submit_training(runner, profile, &request, &script_sha256, &command)
+    })
+    .await
+}
+
+/// The request that continues a training from one of its checkpoints. Runs nothing.
+#[tauri::command]
+async fn training_resume_request(
+    profile_id: String,
+    request: training::TrainingRequest,
+    checkpoint: training::TrainingCheckpoint,
+    epochs: u64,
+    run_id: String,
+) -> Result<training::TrainingRequest, String> {
+    let entry = find_server_entry(&profile_id)?;
+    training::resume_request(&entry.profile, &request, &checkpoint, epochs, &run_id)
+}
+
+/// A training's checkpoints, read only; null while it has not made its run folder.
+#[tauri::command]
+async fn training_checkpoints(
+    profile_id: String,
+    request: training::TrainingRequest,
+    out: String,
+) -> Result<Option<training::CheckpointListing>, String> {
+    on_server(
+        profile_id,
+        "read the checkpoints",
+        move |runner, profile| training::list_checkpoints(runner, profile, &request, &out),
+    )
+    .await
+}
+
+/// The state of a training's job, read only (`squeue`, then `sacct`).
+#[tauri::command]
+async fn training_status(
+    profile_id: String,
+    run_id: String,
+    job_id: String,
+    job_name: String,
+) -> Result<JobWatchStatus, String> {
+    if !job_name.starts_with("train-") || !job_name.ends_with(&format!("-{run_id}")) {
+        return Err("This is not the job of a training the app started. Nothing was asked.".into());
+    }
+    on_server(
+        profile_id,
+        "read the job's state",
+        move |runner, profile| job_watch::watch_named(runner, profile, &run_id, &job_id, &job_name),
+    )
+    .await
+}
+
 /// Build a repro card for one finished run. The card is the same JSON
 /// `coperceive repro export` writes.
 #[tauri::command]
@@ -5736,6 +5846,12 @@ fn main() {
             pick_capsule_file,
             import_capsule,
             plan_capsule_rerun,
+            training_command,
+            training_write,
+            training_submit,
+            training_resume_request,
+            training_checkpoints,
+            training_status,
             sweep_array_command,
             sweep_array_write,
             sweep_array_submit,
