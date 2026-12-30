@@ -356,7 +356,24 @@ The right panel has a section **Failures**, closed until you choose **Show** (it
 - **Bins and weights** takes the bucket edges of each cause and the JSON of a weights file, for this request only. The answer echoes them; they are never saved. Edges apply to a cause that is grouped.
 - **Show list** sends the request, each time you choose it: with the request unchanged it asks again, for example after a failed answer. Notes and warnings of the command (stored scores that disagree with `metrics.json`, a scene without `outcomes.json`, two runs scored with another config or preset) are shown above the results; a request the command refuses is shown with its message.
 - **A row opens its frame**: its scene at its time, with the run and the row's output chosen, and for **Worse than another run** the other run as the compared run. It goes there as a [link to a place](#link-to-a-place) does: one entry in the browser's history, so Back returns to the sample before. When the row is in another scene, the section keeps its request and its rows while that scene opens, so you can work down one list across scenes; a scene without the run starts the section afresh.
+- **Export list (CSV)** and **Export groups (CSV)**, below the rows, save what the section shows: every row of the list, or every bucket of every table, in the order shown. The desktop app asks where to save, one file at a time; a browser downloads the file. A line under the buttons says what was saved, or why not and what to do. A button is there only when it has something to save, so not while a list loads, after a refused request, or for a list without rows. The file is named after the run and the list, for example `failures-my-run-tag_ghost_box.csv` or `failures-my-run-groups.csv`; a character other than an ASCII letter, a digit, `.`, `_` or `-` becomes `_`, and long names are cut.
 - **Where adding an agent made it worse.** Compare a run with the run made without one agent (`coperceive eval contribution plan` prints the commands; such a run is named `<run>-without-<agent>`). When the other run's fault spec leaves out exactly one agent and this run applied none, the section names that agent. It does not check that both runs used one model, checkpoint and options; `coperceive eval contribution report` does.
+
+Both CSV files have a header line, CRLF line ends and the numbers of `coperceive eval failures --json`, not rounded as on screen. Every line repeats the run and the request it answers, also when you have changed the form since:
+
+| Columns | File | What they hold |
+| --- | --- | --- |
+| `run_id` | both | the run |
+| `weights` | both | the weights JSON of the request, empty for the defaults |
+| `list`, `against`, `against_without_agent` | list | `ranking` (Worst frames), `tag:<tag>`, `bucket:<cause>=<bucket>`, `fusion-worse` or `run-delta` (Worse than another run); the other run; the agent the other run leaves out, when the section names one |
+| `ranked_by`, `top`, `total` | list | what `value` measures, the rows asked for, and how many rows there are in all |
+| `edges` | both | the bucket edges, joined by `;`: of the cause in the groups file, and of the bucket's cause in a list of a bucket's frames |
+| `rank`, `frame_id`, `scene_id`, `time_us`, `agent_id`, `source`, `value`, `badness` | list | the row |
+| `reference` | list | the badness compared with: the single output's or the other run's; empty in the other lists |
+| `tags`, `object_ids` | list | joined by `;` |
+| `cause`, `needs`, `unit`, `bucket`, `misses`, `false_positives`, `badness`, `frames` | groups | the bucket; `needs` says whether the cause is read from `stored scores` or `scene tables` |
+
+A text cell that a spreadsheet would read as a formula gets a leading `'`, as in [What agents send](#what-agents-send).
 
 ## Capsule
 

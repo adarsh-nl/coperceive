@@ -4201,6 +4201,231 @@ def test_a_failure_row_in_another_scene_keeps_the_list_it_was_chosen_from(
         page.close()
 
 
+def test_the_failure_list_and_groups_are_saved_as_shown(
+    browser: Browser, failures_viewer_url: str
+) -> None:
+    """Export list (CSV) and Export groups (CSV) save the rows and the buckets on screen, in
+    their order, with the request they answer (not the form, edited since) and the numbers as
+    the route gives them. Neither is offered while the answer is on its way or after a refused
+    request, and a list without rows offers the groups only. Saving asks the route nothing, and
+    the list saves the same after one of its rows has opened another scene."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, failures_viewer_url)
+    held: list[Route] = []
+
+    def answer(route: Route) -> None:
+        if held:
+            route.continue_()
+        else:
+            held.append(route)
+
+    def lines(download: Any) -> list[dict[str, str]]:
+        text = Path(download.value.path()).read_bytes().decode("utf-8")
+        assert text.endswith("\r\n") and "\n" not in text.replace("\r\n", ""), text[:200]
+        return list(csv.DictReader(io.StringIO(text, newline="")))
+
+    try:
+        page.route(lambda url: "/failures" in url, answer)
+        page.goto(
+            f"{failures_viewer_url}/#/viewer?scene={SCENE_FULL}&predictions={FEWER_RUN}",
+            wait_until="networkidle",
+        )
+        run = page.locator("#prediction-run")
+        session.wait_for(
+            lambda: run.count() == 1 and run.inner_text().strip() == FEWER_RUN, "the run"
+        )
+        card = page.locator(".failures-card")
+        card.scroll_into_view_if_needed()
+        exports = card.get_by_role("button", name=re.compile("^Export "))
+        card.get_by_role("button", name="Show", exact=True).click()
+        reading = card.get_by_text(f"Reading the failures of run {FEWER_RUN}")
+        session.wait_for(lambda: len(held) == 1 and reading.count() == 1, "the held request")
+        assert exports.count() == 0, "offered while the answer is on its way"
+        held[0].fulfill(
+            status=400,
+            content_type="application/json",
+            body=json.dumps({"detail": "the test refused this request"}),
+        )
+        session.wait_for(lambda: card.get_by_role("alert").count() == 1, "the refusal")
+        assert exports.count() == 0, "offered after a refused request"
+
+        rows = card.locator(".failures-rows button")
+        head = card.locator(".failures-list-head").first
+        card.get_by_label("List", exact=True).select_option("run-delta")
+        card.get_by_label("Compared with run", exact=True).select_option(REFERENCE_RUN)
+        card.get_by_label("Rows", exact=True).fill("3")
+        # With this weight the run is worse at two times of each scene, by 6 and by 4: 4 rows,
+        # of which 3 are asked for and the first two tie. With the defaults one time is unchanged.
+        weights = '{"class_weights": {"car": 3}}'
+        card.get_by_text("Bins and weights", exact=True).click()
+        card.get_by_label("Weights (JSON").fill(weights)
+        card.get_by_role("button", name="Show list", exact=True).click()
+        session.wait_for(
+            lambda: head.count() == 1 and "worse than run" in head.inner_text(),
+            "the two-run list",
+        )
+        assert exports.all_inner_texts() == ["Export list (CSV)", "Export groups (CSV)"]
+        asked = [url for url in session.requests if "/failures" in url]
+        document: Any = page.request.get(f"{failures_viewer_url}{asked[-1]}").json()["failures"]
+        card.get_by_label("Rows", exact=True).fill("7")  # not asked for: the file must say 3
+
+        with page.expect_download() as download:
+            exports.first.click()
+        name = f"failures-{FEWER_RUN}-run-delta-vs-{REFERENCE_RUN}.csv"
+        assert download.value.suggested_filename == name
+        saved = card.locator(".failures-saved")
+        note = f"Your browser saves the failure list as {name}."
+        session.wait_for(lambda: saved.inner_text() == note, "the note of the saved list")
+        listed = lines(download)
+        assert len(listed) == rows.count() == 3
+        assert document["list"]["total"] == 4
+        assert [line["value"] for line in listed] == ["6", "6", "4"]
+        for index, line in enumerate(listed):
+            shown, row = rows.nth(index), document["list"]["rows"][index]
+            assert shown.inner_text().startswith(f"{line['rank']}. "), line
+            assert line["scene_id"] == shown.get_attribute("data-scene"), line
+            assert line["time_us"] == shown.get_attribute("data-time-us"), line
+            output = f"{line['agent_id']}|{line['source']}"
+            assert output == shown.get_attribute("data-output"), line
+            for key in ("value", "badness", "reference"):
+                assert float(line[key]) == row[key], (key, line)
+            assert line["object_ids"] == ";".join(row["object_ids"]), line
+            keys = ("run_id", "list", "against", "weights", "top", "total")
+            asked_for = [FEWER_RUN, "run-delta", REFERENCE_RUN, weights, "3", "4"]
+            assert [line[key] for key in keys] == asked_for, line
+
+        with page.expect_download() as download:
+            exports.last.press("Enter")
+        assert download.value.suggested_filename == f"failures-{FEWER_RUN}-groups.csv"
+        buckets = [
+            (cause, bucket)
+            for cause, block in document["groups"]["causes"].items()
+            for bucket in block["buckets"]
+        ]
+        table = card.locator(".failures-groups tbody tr")
+        grouped = lines(download)
+        assert len(grouped) == table.count() == len(buckets) > 0
+        for index, line in enumerate(grouped):
+            cause, bucket = buckets[index]
+            cells = table.nth(index).locator("th, td").all_text_contents()
+            shown_counts = [cells[0], cells[1], cells[2], cells[4]]
+            keys = ("bucket", "misses", "false_positives", "frames")
+            assert [line[key] for key in keys] == shown_counts, line
+            assert line["cause"] == cause and float(line["badness"]) == bucket["badness"], line
+            assert line["weights"] == weights, line
+        assert [url for url in session.requests if "/failures" in url] == asked
+
+        # The second row opens the other scene. The list stays on screen and is saved the same.
+        assert (listed[1]["scene_id"], listed[1]["time_us"]) == (SCENE_FULL_OTHER, "200000")
+        rows.nth(1).click()
+        session.wait_status(f"{SCENE_FULL_OTHER} at 200000 µs")
+        session.wait_for(
+            lambda: f"/api/scenes/{SCENE_FULL_OTHER}/predictions" in session.requests,
+            "the run list of the other scene",
+        )
+        session.wait_for(lambda: run.inner_text().strip() == FEWER_RUN, "the run, kept")
+        with page.expect_download() as download:
+            exports.first.click()
+        assert lines(download) == listed
+        assert [url for url in session.requests if "/failures" in url] == asked
+
+        # No frame carries this tag without a latency run, so the list is empty.
+        card.get_by_label("List", exact=True).select_option("tag")
+        card.get_by_label("Tag", exact=True).select_option("latency_sensitive")
+        card.get_by_role("button", name="Show list", exact=True).click()
+        session.wait_for(
+            lambda: head.count() == 1 and "latency_sensitive" in head.inner_text(),
+            "the empty list",
+        )
+        assert rows.count() == 0
+        assert exports.all_inner_texts() == ["Export groups (CSV)"]
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_the_desktop_app_saves_one_failure_file_at_a_time(session: _Session) -> None:
+    """The app keeps one chosen destination, so while the save dialog is open both export
+    buttons are off, also after a new list and after hiding and showing the section. The save
+    that then fails still says so under the list shown by then, and the next Show list clears
+    that sentence."""
+    page = session.page
+    page.add_init_script(
+        """
+        window.__COPERCEIVE_DESKTOP__ = true;
+        window.__TEST_DIALOGS__ = [];
+        window.__TAURI_INTERNALS__ = {
+            transformCallback: () => 0,
+            invoke: async (cmd, args) => {
+                if (cmd === 'pick_save_path') {
+                    return new Promise((choose) => {
+                        window.__TEST_DIALOGS__.push({ name: args.defaultName, choose });
+                    });
+                }
+                if (cmd === 'save_exported_file') throw 'the folder is read-only';
+                return null;
+            }
+        };
+        """
+    )
+    page.reload(wait_until="networkidle")
+    session.wait_status(SCENE_FULL)
+    session.wait_for(lambda: page.locator("#prediction-run").count() == 1, "the run list")
+    card = page.locator(".failures-card")
+    card.scroll_into_view_if_needed()
+    rows = card.locator(".failures-rows button")
+    exports = card.get_by_role("button", name=re.compile("^Export "))
+    saved = card.locator(".failures-saved")
+
+    def dialogs() -> list[str]:
+        names: list[str] = page.evaluate("window.__TEST_DIALOGS__.map((dialog) => dialog.name)")
+        return names
+
+    def answered(count: int) -> None:
+        """The rows of the ``count``-th request of this page are shown."""
+        session.wait_for(
+            lambda: len([url for url in session.requests if "/failures" in url]) == count
+            and rows.count() > 0,
+            f"the answer to request {count}",
+        )
+
+    def off() -> list[bool]:
+        return [exports.nth(index).is_disabled() for index in range(exports.count())]
+
+    card.get_by_role("button", name="Show", exact=True).click()
+    answered(1)
+    assert off() == [False, False]
+    exports.first.click()
+    session.wait_for(lambda: len(dialogs()) == 1, "the save dialog")
+    assert dialogs() == ["failures-synthetic-ranking.csv"]
+    assert off() == [True, True], "a second save is offered while the dialog is open"
+
+    card.get_by_role("button", name="Show list", exact=True).click()
+    answered(2)
+    assert off() == [True, True], "a second save is offered after a new list"
+    card.get_by_role("button", name="Hide", exact=True).click()
+    card.get_by_role("button", name="Show", exact=True).click()
+    answered(3)
+    assert off() == [True, True], "a second save is offered after hiding the section"
+    assert saved.inner_text() == ""
+
+    page.evaluate("() => { window.__TEST_DIALOGS__[0].choose('/exports/list.csv'); }")
+    refused = (
+        "The failure list was not saved: the folder is read-only. Export it again and choose "
+        "another folder, or ask for fewer rows if it is too large."
+    )
+    session.wait_for(lambda: saved.inner_text() == refused, "the sentence of the refused save")
+    assert off() == [False, False]
+    card.get_by_role("button", name="Show list", exact=True).click()
+    answered(4)
+    assert saved.inner_text() == ""
+
+    exports.last.click()
+    session.wait_for(lambda: len(dialogs()) == 2, "the second save dialog")
+    assert dialogs()[1] == "failures-synthetic-groups.csv"
+    assert session.errors == [], session.errors
+
+
 # ---- Agent disagreement ------------------------------------------------------------------
 
 SCENE_DISAGREE = "disagree-000"  # tests/disagreement_fixture.py: one record kind per sample
