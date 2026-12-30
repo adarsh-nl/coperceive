@@ -4,8 +4,8 @@
 its log, writes its loss and validation curves to a small file you can read while it runs,
 and lists its checkpoints. With `--slurm` it writes the job script instead of training here.
 The OpenCOOD plugin trains with your own OpenCOOD installation
-([OpenCOOD plugin](../models/opencood.md#train)). The desktop app has no training screen
-yet; this page is about the command line.
+([OpenCOOD plugin](../models/opencood.md#train)). The desktop app starts, resumes
+and follows the same training ([below](#from-the-desktop-app)).
 
 ## Steps
 
@@ -171,6 +171,36 @@ block, as `experiment plan` does for an evaluation
 ([Run an experiment on a cluster](experiments.md#train)). It prints the `model train`
 command line it stands for, then exactly what `model train --slurm` prints, and submits
 only with `--submit` after you confirm.
+
+## From the desktop app
+
+**HPC Workspace → Training** builds the `coperceive experiment train` command for your
+training and runs it with the server's coperceive, so the job script is the one the command
+line writes.
+
+1. Choose the server and **Read the cluster's models**, then the plugin and model, or open an
+   experiment file or a capsule, which then says the model, epochs, seed and config changes.
+   Give the config and the data folders as absolute paths inside the server's data or code
+   folders, and the time limit.
+2. **Write job script…** shows the exact command; Cancel has the focus. It writes the script
+   on the server and submits nothing. The page shows the script and any `note:` line. A
+   training the cluster's coperceive refuses is refused here, with its message.
+3. **Submit training…** shows the script again and the same command with `--submit` and the
+   sha256 of that script: if the script would now be another one, nothing is submitted. If
+   the connection is lost here, note the run id and submit again: a run id is never submitted
+   twice, and the app finds the job or says where to look for it.
+4. **Refresh** reads the job's state and the checkpoints with their validation values; the
+   best one is marked. Nothing is read until you ask. `train.log` and `curves.jsonl` are in
+   the run folder the page names. A job that stopped before the training started has no such
+   folder; its messages are in the Slurm log, `~/logs/<job name>-<job id>.err` on the server
+   (the script's `#SBATCH --error` line), which the page names.
+5. **Resume** beside a checkpoint asks for the epochs in all, the time limit and the plugin
+   options, then goes through steps 2 and 3 as a new run. The earlier run's options are filled
+   in, except `trust_checkpoint_pickle=true`, which OpenCOOD needs: give it for each resume.
+
+Runs go to `<results folder>/training/train-<number>/`. The last 20 trainings you submitted
+are shown again after a restart. The app does not draw the curves or evaluate a checkpoint
+yet: package one on the server ([above](#package-a-checkpoint-for-evaluation)).
 
 ## Exit codes
 
