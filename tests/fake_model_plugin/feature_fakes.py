@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -102,8 +102,8 @@ class FakeModule:
     """A callable layer with forward hooks: ``hooks`` and ``pre_hooks`` hold the ones
     registered now."""
 
-    def __init__(self, function: Callable[..., Any]) -> None:
-        self.function = function
+    def __init__(self, function: Callable[[Any], Any]) -> None:
+        self.function: Callable[..., Any] = function
         self.hooks: dict[int, Hook] = {}
         self.pre_hooks: dict[int, Callable[[Any, Any], Any]] = {}
         self._next = 0
@@ -168,7 +168,7 @@ class ScaledDotProductAttention(FakeModule):
     def __init__(self, channels: int) -> None:
         self.sqrt_dim = channels**0.5
         self.weights: Any = None
-        super().__init__(self._attend)
+        super().__init__(cast(Callable[[Any], Any], self._attend))  # three inputs, not one
 
     def _attend(self, query: FakeTensor, key: FakeTensor, value: FakeTensor) -> FakeTensor:
         scores = FakeTensor(query.array @ key.array.transpose(0, 2, 1) / self.sqrt_dim)

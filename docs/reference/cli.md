@@ -965,7 +965,8 @@ options:
                         perturbed/<scene>/repair.json in the run.
   --repair-option K=V  An option of the repair method; repeatable. Needs --repair.
   --capture-features  Also save feature maps: per frame, one reduced bird's-eye-view map per
-                        agent before fusion and one of the fused features, under
+                        agent before fusion and one of the fused features, and for models whose
+                        fusion has one, each agent's share in the fusion, under
                         <run>/<scene>/features/. Off by default; only for a plugin and model that
                         support it (OpenCOOD intermediate fusion). The run's boxes do not change,
                         and the result cache is not read. With --slurm the job's run line gets the

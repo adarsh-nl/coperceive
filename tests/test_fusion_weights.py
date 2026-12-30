@@ -54,7 +54,8 @@ FUSED_SHARE = {"measure": "fused_share", "layer": "backbone.fuse_modules.0.att",
 
 
 def _close(found: Any, expected: Any) -> bool:
-    return bool(np.allclose(found, expected, rtol=0.0, atol=1e-6))
+    gap: Any = np.abs(np.asarray(found, dtype=np.float64) - np.asarray(expected, dtype=np.float64))
+    return bool((gap <= 1e-6).all())
 
 
 # -- attentive fusion: the weights of the fused value ----------------------------------------
@@ -106,8 +107,9 @@ def test_an_attention_that_is_not_the_known_one_gives_no_weights() -> None:
     """The class names fit but the module computes something else: the weights worked out from
     its inputs do not give its output, so they are not shown."""
     model = fakes.PointPillarIntermediate(attention=True)
-    attention = model.backbone.fuse_modules[0].att
-    attend = attention.function
+    fusion: Any = model.backbone.fuse_modules[0]
+    attention: Any = fusion.att
+    attend: Any = attention.function
 
     def louder(*values: Any) -> Any:
         return fakes.FakeTensor(attend(*values).array * 1.5)
@@ -277,7 +279,8 @@ def test_a_fusion_the_plugin_does_not_know_has_no_weights(model: Any, reason: st
 
 def test_the_weights_hook_changes_no_output_and_is_removed_with_the_others() -> None:
     model = fakes.PointPillarIntermediate(attention=True)
-    attention = model.backbone.fuse_modules[0].att
+    fusion: Any = model.backbone.fuse_modules[0]
+    attention: Any = fusion.att
     plain = model(fakes.features_for(2, 3))
     assert features.ModelHooks(model).weights is None  # not asked for: no third hook
     assert attention.hooks == {}
@@ -312,7 +315,7 @@ def test_the_weights_worked_out_are_the_ones_torch_uses() -> None:
     class AttFusion(torch.nn.Module):
         def forward(self, tensor: Any) -> Any:
             layers: Any = self
-            agents, channels, rows, cols = tensor.shape
+            _, channels, rows, cols = tensor.shape
             cells = tensor.flatten(2).permute(2, 0, 1)
             fused = layers.att(cells, cells, cells)[:, 0]
             return fused.T.reshape(1, channels, rows, cols)
@@ -549,7 +552,7 @@ def test_a_run_stores_the_weights_and_the_routes_serve_them(scenes: Path) -> Non
         assert [plane["agent_id"] for plane in shares] == agents
         data = client.get(f"/api/scenes/coop/predictions/w/features/{frame['time_us']}").content
         assert len(data) == frame["bytes"]
-        cells = [
+        cells: list[Any] = [
             np.frombuffer(data, np.uint8, plane["rows"] * plane["cols"], plane["offset"])
             for plane in shares
         ]

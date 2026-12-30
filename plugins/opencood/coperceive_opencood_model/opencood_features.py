@@ -215,7 +215,9 @@ def frame_documents(
                 "non_finite": non_finite,
             }
         )
-    for i, agent_id in enumerate(agent_ids if shares is not None else []):
+    for i, agent_id in enumerate(agent_ids):
+        if shares is None:
+            break
         quantised = fusion_weights.quantise_share(shares[i])
         chunks.append(quantised.tobytes())
         planes.append(

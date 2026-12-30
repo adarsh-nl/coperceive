@@ -186,7 +186,8 @@ def checked(planes: Any, agent_count: int) -> Any:
 
 def quantise_share(plane: Any) -> Any:
     """``uint8`` steps of 1/255 on the fixed range 0 to 1, rounding halves to even."""
-    return np.rint(np.clip(plane, 0.0, 1.0) * 255.0).astype(np.uint8)
+    values: Any = np.asarray(plane)
+    return np.rint(values.clip(0.0, 1.0) * 255.0).astype(np.uint8)
 
 
 def missing(reason: str) -> dict[str, Any]:

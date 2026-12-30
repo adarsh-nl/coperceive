@@ -2363,6 +2363,7 @@ export interface components {
             planes: components["schemas"]["FeaturePlaneView"][];
             /** Bytes */
             bytes: number;
+            weights: components["schemas"]["FeatureWeightsView"] | null;
         };
         /** FeatureIndexView */
         FeatureIndexView: {
@@ -2406,7 +2407,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "agent" | "fused";
+            kind: "agent" | "fused" | "weight";
             /** Agent Id */
             agent_id: string | null;
             /** Rows */
@@ -2419,6 +2420,18 @@ export interface components {
             non_finite: number;
             /** Offset */
             offset: number;
+        };
+        /**
+         * FeatureWeightsView
+         * @description What a frame's ``weight`` planes hold, or why it has none (``reason``).
+         */
+        FeatureWeightsView: {
+            /** Measure */
+            measure: ("fused_share" | "attention_share" | "channel_share") | null;
+            /** Layer */
+            layer: string | null;
+            /** Reason */
+            reason: string | null;
         };
         /** GeometryRecord */
         GeometryRecord: {

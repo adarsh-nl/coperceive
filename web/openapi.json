@@ -6916,6 +6916,16 @@
           "bytes": {
             "type": "integer",
             "title": "Bytes"
+          },
+          "weights": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FeatureWeightsView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -6924,7 +6934,8 @@
           "agent_id",
           "corners",
           "planes",
-          "bytes"
+          "bytes",
+          "weights"
         ],
         "title": "FeatureFrameView"
       },
@@ -7062,7 +7073,8 @@
             "type": "string",
             "enum": [
               "agent",
-              "fused"
+              "fused",
+              "weight"
             ],
             "title": "Kind"
           },
@@ -7109,6 +7121,56 @@
           "offset"
         ],
         "title": "FeaturePlaneView"
+      },
+      "FeatureWeightsView": {
+        "properties": {
+          "measure": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "fused_share",
+                  "attention_share",
+                  "channel_share"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Measure"
+          },
+          "layer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Layer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "measure",
+          "layer",
+          "reason"
+        ],
+        "title": "FeatureWeightsView",
+        "description": "What a frame's ``weight`` planes hold, or why it has none (``reason``)."
       },
       "GeometryRecord": {
         "properties": {
