@@ -131,11 +131,11 @@ pub struct SweepArrayPlan {
     pub warnings: Vec<String>,
 }
 
-fn pattern(text: &str) -> Regex {
+pub(crate) fn pattern(text: &str) -> Regex {
     Regex::new(text).expect("a fixed pattern")
 }
 
-fn no_control(text: &str) -> bool {
+pub(crate) fn no_control(text: &str) -> bool {
     !text.chars().any(char::is_control)
 }
 
@@ -563,7 +563,7 @@ pub fn parse_task_map(text: &str, run_id: &str) -> Result<Vec<ArrayCell>, String
 
 /// The last line coperceive printed on standard error: its refusal comes last, after any
 /// text the login shell printed on start.
-fn last_error_line(result: &CommandResult) -> String {
+pub(crate) fn last_error_line(result: &CommandResult) -> String {
     result
         .stderr
         .lines()
@@ -578,7 +578,7 @@ fn last_error_line(result: &CommandResult) -> String {
 }
 
 /// `line` as a sentence: a full stop is added unless it already ends one.
-fn sentence(line: &str) -> String {
+pub(crate) fn sentence(line: &str) -> String {
     if line.ends_with(['.', '!', '?']) {
         line.to_string()
     } else {
@@ -683,7 +683,7 @@ fn written(
 }
 
 /// The job id in `already submitted as job array <id>;` or `job <id>`.
-fn job_id_in(stdout: &str, prefix: &str) -> Option<String> {
+pub(crate) fn job_id_in(stdout: &str, prefix: &str) -> Option<String> {
     stdout.lines().find_map(|line| {
         let rest = line.strip_prefix(prefix)?;
         let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
