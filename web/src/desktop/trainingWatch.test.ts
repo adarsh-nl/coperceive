@@ -226,22 +226,6 @@ test("a job that still waits keeps what was found, and a job that wrote nothing 
   assert.match(page(), /No checkpoint: the job made no run folder\./);
 });
 
-test("a training that does not name its model says so before any command is shown", async () => {
-  shell.state = "running";
-  shell.checkpoints = async () => oneCheckpoint;
-  await open([saved("train-1790000008", "700008")]);
-  await minute();
-  const sent = shell.commands.length;
-  const evaluate = document.querySelector<HTMLButtonElement>('button[aria-label="Evaluate ckpt-1.bin"]');
-  assert.ok(evaluate);
-  await act(async () => evaluate.click());
-  await settle();
-  assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /does not name its model/);
-  assert.equal(document.querySelector('[role="alertdialog"]'), null);
-  assert.deepEqual(shell.commands.slice(sent), []);
-  shell.checkpoints = async () => noCheckpoint;
-});
-
 test("a job the scheduler has forgotten is not asked for every minute", async () => {
   shell.state = "forgotten";
   await open([saved("train-1790000002", "700002")]);
@@ -252,6 +236,7 @@ test("a job the scheduler has forgotten is not asked for every minute", async ()
 
 test("a lost connection does not end the reads: the job's end is still seen when it is back", async () => {
   shell.state = "running";
+  shell.checkpoints = async () => noCheckpoint;
   await open([saved("train-1790000009", "700009")]);
   await minute();
   shell.state = "lost";

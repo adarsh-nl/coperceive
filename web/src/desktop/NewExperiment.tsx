@@ -18,7 +18,6 @@ import IdentifierInput from "./IdentifierInput";
 import JobWatch from "./JobWatch";
 import { Step } from "./NewEvaluation";
 import { OwnModels } from "./OwnModels";
-import { HandedOverNote, useHandedOver } from "./evaluationHandover";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { InspectorSection, PageLayout, usePageHeader } from "./components/Page";
 import { datasetStatus } from "./clusterDatasets";
@@ -225,22 +224,6 @@ export default function NewExperiment() {
     if (model && !takesCode && ownCode) chooseCode(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model, takesCode]);
-
-  // A checkpoint handed over from the Training page: its model is on the list once the dataset
-  // to evaluate on is chosen, which only the user can say.
-  const handed = useHandedOver("experiment", {
-    profileId,
-    chooseServer: choose(setProfileId),
-    ready: (wanted) => models.some((entry) => entry.plugin === wanted.plugin && entry.key === wanted.model),
-    fill: (wanted) => {
-      changed();
-      if (ownCode) chooseCode(null);
-      setModelId(`${wanted.plugin}/${wanted.model}`);
-      setTrustPickle(false);
-      setCheckpoint(wanted.checkpoint);
-      if (wanted.pluginPython) setPluginPython(wanted.pluginPython);
-    },
-  });
 
   const chooseRepair = choose(setRepairFields);
   const setOption = (at: number, part: Partial<RepairFields["options"][number]>) =>
@@ -477,11 +460,6 @@ export default function NewExperiment() {
         }
       >
         <div className="c-steps">
-          <HandedOverNote
-            page="experiment"
-            handed={handed}
-            next="Choose the dataset and scenes to evaluate on: the model and checkpoint are then filled in. A model this page does not list can be evaluated in New evaluation."
-          />
           {error ? (
             <div role="alert" className="c-banner is-danger" style={{ margin: "0 0 12px" }}>
               {error}

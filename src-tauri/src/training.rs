@@ -27,14 +27,14 @@ use crate::sweep_array::{job_id_in, last_error_line, no_control, pattern, senten
 const MAX_EXPERIMENT_BYTES: usize = 64 * 1024;
 /// The largest answer or file the app reads back (1 MiB); a larger one is refused.
 const MAX_READ_BYTES: usize = 1024 * 1024;
-pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 const TOO_OLD: &str = "The cluster's coperceive cannot start a training from the app: it does \
      not know this `experiment train` command. Update coperceive on the cluster (the profile's \
      coperceive command) to 0.2.0 or later, then try again.";
-pub(crate) const CHANGED: &str = "The command changed after it was shown (the training or the \
-     server profile was edited). Nothing was run. Open the dialog again to see the new command.";
+const CHANGED: &str = "The command changed after it was shown (the training or the server \
+     profile was edited). Nothing was run. Open the dialog again to see the new command.";
 
 /// What the user chose for one training. Every value is checked before it reaches the
 /// command, and again by the cluster's coperceive.
@@ -362,7 +362,7 @@ pub fn training_command(
 
 /// coperceive's refusal: its last message with the indented lines that belong to it (one
 /// for each problem), without what the login shell printed before.
-pub(crate) fn refusal(result: &CommandResult) -> String {
+fn refusal(result: &CommandResult) -> String {
     let stops = |line: &&str| !line.trim().is_empty();
     let lines: Vec<&str> = result.stderr.lines().filter(stops).collect();
     match lines.iter().rposition(|line| !line.starts_with(' ')) {
@@ -537,7 +537,7 @@ pub fn submit_training(
 }
 
 /// A checkpoint's file name as the app accepts it from the cluster: one path segment.
-pub(crate) fn plain_name(name: &str) -> bool {
+fn plain_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && name.len() <= 255 && !name.contains('/') && no_control(name)
 }
 
@@ -620,7 +620,7 @@ pub(crate) fn run_folder_command(
 }
 
 /// Whether a refusal says that the cluster's coperceive does not know the command or an option.
-pub(crate) fn is_unknown_command(result: &CommandResult) -> bool {
+fn is_unknown_command(result: &CommandResult) -> bool {
     result.stderr.contains("invalid choice:") || result.stderr.contains("unrecognized arguments")
 }
 
@@ -1215,7 +1215,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn checkpoint(name: &str) -> TrainingCheckpoint {
+    fn checkpoint(name: &str) -> TrainingCheckpoint {
         TrainingCheckpoint {
             epoch: 2,
             name: name.to_string(),

@@ -39,7 +39,6 @@ const React = await import("react");
 const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { default: NewEvaluation } = await import("./NewEvaluation.tsx");
-const { handOver } = await import("./evaluationHandover.tsx");
 const { emptyProfile } = await import("./hpc.ts");
 const { emptyEnvironmentOverride, submissionSummary } = await import("./runPlan.ts");
 import type { ServerEntry } from "./hpc.ts";
@@ -182,7 +181,6 @@ const plugin: PipelineEntry = {
 };
 // What the cluster lists and what is planned for it: the custom pipeline unless a test says so.
 let listed = pipeline;
-let alsoListed: PipelineEntry[] = [];
 let planned = checkedPlan;
 let pythonSetting: string | null = null;
 // While set, these commands wait for it: a choice can change before their answer is in.
@@ -209,7 +207,7 @@ let submitAnswer: () => Promise<JobSubmitOutcome> = async () => {
         if (holdPython) await holdPython;
         return pythonSetting;
       case "list_pipeline_options":
-        return [listed, ...alsoListed];
+        return [listed];
       case "list_eval_presets":
         return { presets: [], unavailable: null };
       case "model_code_list":
@@ -431,37 +429,6 @@ test("the run's own node features are on the dialog's line and in the confirmed 
     assert.deepEqual(submits()[0].args.options, rendered?.args.options, "as the script on screen was rendered");
     assert.equal(submits()[0].args.previewHash, previewNumber(2).preview_hash);
   } finally {
-    await unmount();
-  }
-});
-
-test("a checkpoint handed over from Training closes the plan here and says what becomes of its job", async () => {
-  submitAnswer = async () => ({ job_id: "4242", state: "pending", queue_reason: "Priority", plan_id: "plan-1" });
-  alsoListed = [plugin];
-  const unmount = await panelWithJobScript();
-  try {
-    const wanted = {
-      profileId: "server-1", plugin: "opencood", model: "plain", checkpoint: "/data/results/training-packages/train-1-ckpt-2.zip",
-      pluginPython: "", source: "epoch 2 of training train-1", ownCode: false,
-    };
-    const note = () => document.querySelector('[aria-label="Checkpoint from a training"]')?.textContent ?? "";
-    await click(button("Submit job…"));
-    const confirm = Array.from(dialog()?.querySelectorAll("button") ?? []).find((item) => item.textContent === "Submit job");
-    assert.ok(confirm, "the confirm button names the action");
-    await click(confirm);
-    await until("the watched job", () => /Submitted as job 4242/.test(document.body.textContent ?? ""));
-    await act(async () => handOver("evaluation", wanted));
-    await until("the form is filled in", () => note().includes("are filled in."));
-    assert.doesNotMatch(document.body.textContent ?? "", /Submitted as job 4242/);
-    assert.match(note(), /The plan that was open here is closed\. Its job 4242 is not affected and is in Run history; this page no longer watches it/);
-    assert.equal(submits().length, 1, "nothing more was submitted");
-
-    // Handed over again with no plan open: there is nothing to say about one.
-    await act(async () => handOver("evaluation", wanted));
-    await until("the form is filled in again", () => note().includes("are filled in."));
-    assert.doesNotMatch(note(), /The plan that was open here/);
-  } finally {
-    alsoListed = [];
     await unmount();
   }
 });

@@ -160,7 +160,7 @@ From v0.2, **Settings → General → Notify me when a cluster job finishes** (o
 
 **It only works while Coperceive is open, and only for a job whose view you opened in this session and left open:**
 
-- a run, from **Submit job** until you build another plan in **New evaluation**, submit the same plan again, or choose **Evaluate…** beside a training's checkpoint and it opens in New evaluation (its **Job watch** panel is what watches it, and it watches one job at a time);
+- a run, from **Submit job** until you build another plan in **New evaluation** or submit the same plan again (its **Job watch** panel is what watches it, and it watches one job at a time);
 - a prepare job, while the dataset you submitted it from stays open in **Datasets**;
 - a training, from **Submit training** on. One submitted before a restart counts again once you open **Training**, if the app then still sees it waiting or running.
 
@@ -291,7 +291,6 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"Choose the raw root on the cluster before checking the plan."`
 - `"The cluster did not report where the <what> resolves to, so coperceive cannot check that it stays inside your folders. Choose a path inside the profile's folders, or ask your administrators for a shell with realpath/readlink -f."`
 - `"The checkpoint resolves to <real_path>, which is outside this server's data and code folders. Pick a checkpoint inside them."`
-- `"The checkpoint resolves to <real_path>, which is outside this server's data and code folders and outside <results folder>/training-packages, where the app packages the checkpoints of trainings. If the results folder is reached through a link, give it by its real path in the server's settings, then choose the checkpoint by its real path here."` (for a checkpoint chosen in that folder)
 - `"The test split resolves to <real_path>, which is outside this server's data and code folders. Pick a split inside them."`
 - `"The contract-check script contains <forbidden>, but this server's compute nodes have no internet. Remove installs/downloads from the pipeline."`
 - `"Could not list the installed models on the cluster: <stderr>"`
@@ -302,7 +301,7 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"Choose the installed pipeline to run."`
 - `"The pipeline argument <name> collides with coperceive's own --output-dir; rename it."`
 - `"The <what> <path> is no longer on the cluster. Fix the path and rebuild the plan."`
-- `"The test split resolves to <real_path>, which is outside this server's data and code folders. Pick one inside them."` (a checkpoint is refused with the messages above)
+- `"The <what> resolves to <real_path>, which is outside this server's data and code folders. Pick one inside them."`
 - `"The <what> folder <path> lists no files, so it has no fingerprint and the plan cannot be saved (the submit step compares that fingerprint with the cluster again). Choose the folder that holds the scenes."`
 - `"The cluster no longer reports a sha256 for the <what>, so the plan cannot be saved (the submit step compares that sha256 with the cluster again)."`
 - `"The cluster's checks no longer pass (<label>): <detail>. Rebuild the plan, fix the item and try again."`

@@ -768,42 +768,33 @@ def test_a_training_without_a_run_folder_is_said_in_the_words_the_app_reads(
     assert CASES["app"]["no_run_folder"] in _refused([*argv, "--json"], capsys)
 
 
-def test_the_apps_curve_and_package_commands_work_on_a_training(
+def test_the_apps_curve_command_works_on_a_training(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Plan parity, app side: the commands the app renders to read a training's curve and to
-    package a checkpoint (the Rust test holds them word for word), run on a run of the fake
-    trainer in the app's folders. The second package command uses the first one's archive."""
+    """Plan parity, app side: the command the app renders to read a training's curve (the Rust
+    test holds it word for word), run on a run of the fake trainer in the app's folder."""
     app = CASES["app"]
     _path, paths = _plain(tmp_path)
-    out, to = tmp_path / "results" / "training", tmp_path / "results" / "training-packages"
+    out = tmp_path / "results" / "training"
     train = ["model", "train", f"--manifest={FAKE}", f"--out={out}", "--epochs=2"]
     train += [f"--run-id={app['curve']['run_id']}", f"--config={paths['config']}"]
     train += [f"--train-root={paths['train_root']}", f"--validate-root={paths['validate_root']}"]
     main(train)
     capsys.readouterr()
 
-    def rendered(name: str) -> list[str]:
-        here = {
-            f"--manifest={app['manifest']}": f"--manifest={FAKE}",
-            f"--out={app['out']}": f"--out={out}",
-            f"--to={app['package']['to']}": f"--to={to}",
-        }
-        words: list[str] = app[name]["argv"][len(app["profile"]["environment"]["coperceive_command"]) :]
-        return [here.get(word, word) for word in words]
-
-    main(rendered("curve"))
+    here = {
+        f"--manifest={app['manifest']}": f"--manifest={FAKE}",
+        f"--out={app['out']}": f"--out={out}",
+    }
+    skip = len(app["profile"]["environment"]["coperceive_command"])
+    words: list[str] = app["curve"]["argv"][skip:]
+    main([here.get(word, word) for word in words])
     view = json.loads(capsys.readouterr().out)
     assert (view["run_id"], view["train_points"], view["validation_points"]) == (
         app["curve"]["run_id"],
         4,
         2,
     )
-    archive = to / f"{app['package']['run_id']}-ckpt-2.zip"
-    for word in ("wrote", "reused"):
-        main(rendered("package"))
-        assert capsys.readouterr().out.splitlines()[0] == f"{word} {archive}"
-    assert archive.is_file()
 
 
 # -- the format --------------------------------------------------------------------------------

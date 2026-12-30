@@ -708,8 +708,7 @@ def _add_train_parsers(new_parser: Callable[..., argparse.ArgumentParser]) -> No
             "checkpoint is packaged, as model checkpoints names it. Beside it, "
             "<run-id>-<checkpoint>.provenance.json says what was packaged from which run, "
             "without a path. A checkpoint that is missing or not whole is refused, and no "
-            "file is written over. The checkpoint is read and copied on this machine: for one "
-            "of many gigabytes, run the command in a job."
+            "file is written over."
         ),
     )
     _plugin_arguments(package)
@@ -726,12 +725,6 @@ def _add_train_parsers(new_parser: Callable[..., argparse.ArgumentParser]) -> No
         required=True,
         metavar="DIR",
         help="Folder for the archive and its provenance file (a leading ~ is expanded).",
-    )
-    package.add_argument(
-        "--reuse",
-        action="store_true",
-        help="When the archive is already there and holds exactly this checkpoint, use it "
-        "instead of refusing; any other file is still refused.",
     )
     package.set_defaults(func=package_command)
 
@@ -1594,12 +1587,7 @@ def _package(args: argparse.Namespace) -> None:
     manifest = _manifest(args)
     run_id = _check_run_id(str(args.run_id))
     packaged = package_checkpoint(
-        manifest,
-        Path(args.out),
-        run_id,
-        Path(args.to).expanduser(),
-        checkpoint=args.checkpoint,
-        reuse=args.reuse,
+        manifest, Path(args.out), run_id, Path(args.to).expanduser(), checkpoint=args.checkpoint
     )
     for line in packaged.lines:
         print(line)
