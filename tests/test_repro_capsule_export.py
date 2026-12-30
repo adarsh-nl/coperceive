@@ -361,6 +361,33 @@ def test_the_run_block_records_the_model_the_plugin_says_it_loaded(run_copy: Pat
     assert "run.loaded_model" in capsule["unknown"]
 
 
+def test_the_run_block_records_the_coperceive_commit_the_run_recorded(run_copy: Path) -> None:
+    """The commit leaves ``unknown`` only when the run says it; a run of a coperceive that did
+    not record it gives the block it always gave."""
+    path = run_copy / "predictions" / RUN / "run.json"
+    commit, changed = "run.code.coperceive_commit", "run.code.coperceive_changed"
+
+    def exported(**recorded: object) -> tuple[Capsule, set[str]]:
+        run = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("coperceive_commit", "coperceive_changed"):
+            run["provenance"].pop(key, None)
+        run["provenance"].update(recorded, git_commit=None)
+        path.write_text(json.dumps(run), encoding="utf-8")
+        capsule = _export(run_copy)
+        assert validate_card(capsule) == [] and check_card(capsule) == []
+        return capsule["run"]["code"], {commit, changed} & set(capsule["unknown"])
+
+    plain = {"coperceive_commit": None, "plugin_commit": None}
+    assert exported() == (plain, {commit})
+    assert exported(coperceive_commit=None, coperceive_changed=None) == (plain, {commit})
+    assert exported(coperceive_commit="/srv/lab", coperceive_changed=True) == (plain, {commit})
+    known = {**plain, "coperceive_commit": "c3" * 20}
+    assert exported(coperceive_commit="c3" * 20, coperceive_changed=None) == (known, {changed})
+    for value in (True, False):
+        code = {**known, "coperceive_changed": value}
+        assert exported(coperceive_commit="c3" * 20, coperceive_changed=value) == (code, set())
+
+
 def test_the_capsule_is_the_same_file_when_exported_twice(
     finished_run: Path, tmp_path: Path
 ) -> None:

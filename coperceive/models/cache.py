@@ -5,7 +5,8 @@
 ``result.json`` (the child's results for every frame of the scene, the manifest digest,
 the effective options, the child's environment and the inputs the scene used) and the
 artefacts the model declared. A lookup is a hit only when the recorded manifest digest
-and options equal the current ones; an entry that fails to decode is deleted.
+and options equal the current ones; an entry that fails to decode is deleted. The entry also
+names the coperceive code that computed it, which no lookup compares.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import cast
 
 from coperceive.adapters.paths import PathError, confine
+from coperceive.code_state import CodeState, recorded_code, running_code
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.predictions import (
     PredictionError,
@@ -155,6 +157,14 @@ class SceneCache:
             skip_artifacts=skip_artifacts,
         )
 
+    def code_of(self, scene: Scene, environment: Mapping[str, str]) -> CodeState:
+        """The coperceive code that computed the scene's entry; nothing for an older entry."""
+        path = self.path_for(self.key_for(scene, environment)) / RESULT_FILE
+        try:
+            return recorded_code(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return CodeState()
+
     # -- entries -------------------------------------------------------------------------
 
     def get(
@@ -234,6 +244,7 @@ class SceneCache:
                 {"time_us": time_us, "line": encode(result).decode("utf-8").rstrip("\n")}
                 for time_us, result in results
             ],
+            **running_code().provenance(),
             "written_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
         (directory / RESULT_FILE).write_text(

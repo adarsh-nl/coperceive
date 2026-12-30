@@ -580,7 +580,8 @@ def _add_train_parsers(new_parser: Callable[..., argparse.ArgumentParser]) -> No
             "Start the training entry of a plugin whose manifest has a train block, in the "
             "plugin's interpreter. The run folder <out>/<run-id> gets the training's own "
             "log (train.log), the curve file (curves.jsonl: one JSON object per training "
-            "step and per validated epoch) and the checkpoints. With --slurm the job script "
+            "step and per validated epoch), the coperceive version and commit that trained "
+            "(coperceive-code.json) and the checkpoints. With --slurm the job script "
             "is written and printed instead and nothing runs; --submit also submits it. "
             "Resume is the same command with --resume-from."
         ),
