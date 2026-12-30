@@ -43,5 +43,6 @@ pub mod state;
 pub mod sweep_array;
 pub mod test_seams;
 pub mod token;
+pub mod training;
 pub mod updater;
 pub mod view_link;
