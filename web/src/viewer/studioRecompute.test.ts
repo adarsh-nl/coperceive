@@ -260,6 +260,11 @@ test("the clean run had the same options, but for those that change no box", () 
   const overrides = '[{"path":["train_params","max_cav"],"value":2}]';
   assert.deepEqual(differ(clean({ config_overrides: overrides, score_threshold: 0 })), ["config_overrides", "score_threshold"]);
   assert.deepEqual(differ(clean({ transmit_bits: 8 })), ["transmit_bits"]);
+  // 32 bits only counts the bytes, so it is a pair with a run that did not count them.
+  const counted = run("counted", { perturbation: RECORDED, options: { ...given, transmit_bits: 32 } });
+  assert.deepEqual(differ(clean({ transmit_bits: 32 })), []);
+  assert.deepEqual(differ(clean({ transmit_bits: 0 }), counted), []);
+  assert.deepEqual(differ(clean({ transmit_bits: 8 }), counted), ["transmit_bits"]);
   assert.deepEqual(differ(clean({}, { agents: ["car-1", "car-2"] })), ["--agents"]);
   assert.deepEqual(differ(clean({}, { agents: null })), []);
   // Another source of the model gives other boxes; a run of an earlier version records none.

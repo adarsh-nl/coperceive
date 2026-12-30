@@ -147,7 +147,8 @@ const LOADING_OPTIONS = ["device", "max_checkpoint_bytes", "trust_checkpoint_pic
  * these differ: their boxes, or which of them count as hits, can differ for these. A path is
  * left out only when the run records what it led to and that is equal: the checkpoint's MD5,
  * the commit of the code folder. The same code folder at another commit is other code. An
- * empty option is one not given.
+ * empty option is one not given. transmit_bits=32 only counts the bytes sent and changes no
+ * box, so it equals 0, the default; a lower width rounds what is sent.
  */
 export function otherOptions(a: RunInfo, b: RunInfo): string[] {
   const [one, two] = [a.run.provenance, b.run.provenance];
@@ -155,10 +156,14 @@ export function otherOptions(a: RunInfo, b: RunInfo): string[] {
   if (one?.checkpoint?.md5 && one.checkpoint.md5 === two?.checkpoint?.md5) left.add("checkpoint");
   if (one?.code_commit && one.code_commit === two?.code_commit) left.add("code_dir");
   const otherCode = Boolean(one?.code_commit && two?.code_commit && one.code_commit !== two.code_commit);
-  const given = (value: unknown) => (value === undefined || value === "" ? null : value);
+  const given = (options: Record<string, unknown> | undefined, name: string) => {
+    const value = options?.[name];
+    if (name === "transmit_bits" && (value === 0 || value === 32)) return null;
+    return value === undefined || value === "" ? null : value;
+  };
   const names = [...new Set([...Object.keys(one?.options ?? {}), ...Object.keys(two?.options ?? {})])].sort();
   const differ = names.filter(
-    (name) => (name === "code_dir" && otherCode) || (!left.has(name) && !same(given(one?.options?.[name]), given(two?.options?.[name]))),
+    (name) => (name === "code_dir" && otherCode) || (!left.has(name) && !same(given(one?.options, name), given(two?.options, name))),
   );
   if (!same(one?.agents ?? null, two?.agents ?? null)) differ.push("--agents");
   if (one?.source && two?.source && one.source !== two.source) differ.push("--source");
