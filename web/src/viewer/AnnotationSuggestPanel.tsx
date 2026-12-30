@@ -35,10 +35,11 @@ type Props = {
   token: string;
   note: string;
   busy: boolean;
-  /** `run`, `change`, `onDone` and `onError` as for AnnotationPropagatePanel. */
+  /** `run`, `change`, `onDone`, `onBehind` and `onError` as for AnnotationPropagatePanel. */
   run: (work: () => Promise<void>) => Promise<void>;
   change: (send: (expected: number) => Promise<Answer<PatchHistory>>) => Promise<PatchHistory | null>;
   onDone: (text: string) => void;
+  onBehind: (text: string) => Promise<void>;
   onError: (text: string) => void;
 };
 
@@ -78,7 +79,7 @@ function Choice({
  * the boxes of one Add are one step of undo, and each records the run it came from.
  */
 export default function AnnotationSuggestPanel(props: Props) {
-  const { sceneId, open, frame, agents, names, runs, runNote, shownRun, token, note, busy, run, change, onDone, onError } = props;
+  const { sceneId, open, frame, agents, names, runs, runNote, shownRun, token, note, busy, run, change, onDone, onBehind, onError } = props;
   const [kept, setKept] = useState<SuggestFields>(EMPTY);
   const [errors, setErrors] = useState<SuggestErrors>({});
   const [shown, setShown] = useState<Shown | null>(null);
@@ -138,7 +139,7 @@ export default function AnnotationSuggestPanel(props: Props) {
       const plan = answer.body;
       if (plan.entries !== open.entries) {
         const message = `Patch ${open.patch_id} changed after it was read: its log has ${plural(plan.entries, "entry", "entries")} now, and the viewer had read ${open.entries}. Nothing was written.`;
-        await change(async () => ({ ok: false, status: 409, message }));
+        await onBehind(message);
         return;
       }
       focusNext.current = "plan";

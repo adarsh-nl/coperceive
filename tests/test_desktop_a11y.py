@@ -1315,6 +1315,337 @@ def test_sweeps_per_agent_cells_open_from_the_task_table(desktop_server_url: str
             browser.close()
 
 
+# A server that writes and submits a training; `window.__trainingServer` says how its job and
+# its run folder stand ("queued", "lost", "stopped" before its run folder, "failed", "trained").
+TRAINING_INIT_JS = r"""
+(() => {
+  const manifest = "/plugins/faketrain/model.yaml";
+  const entry = {
+    id: "builtin:faketrain", name: "faketrain", description: "", source: "builtin", spec: null,
+    registration_path: null, plugin_manifest: manifest,
+    builtin: { name: "faketrain", manifest, error: null, modules: [],
+               models: { default: { gpu: true, options: ["mode"] } } },
+  };
+  const out = "/scratch/coperceive/results/training";
+  const script = (run) => "#!/bin/bash\n#SBATCH --job-name=train-faketrain-" + run +
+    "\n#SBATCH --error=/scratch/coperceive/logs/%x-%j.err\ntrue\n";
+  const command = ({ request, scriptSha256 }) =>
+    "coperceive experiment train '" + request.experiment + "' --run-id=" + request.run_id +
+    (request.resume_from ? " --bind=resume_from=" + request.resume_from : "") +
+    (scriptSha256 ? " --submit --yes --script-sha256=" + scriptSha256 : "");
+  const checkpoint = (epoch, validation) => ({
+    epoch, name: "ckpt-" + epoch + ".bin", size_bytes: 3145728,
+    modified_utc: "2026-01-02T03:0" + epoch + ":00Z", validation,
+  });
+  window.__trainingServer = "queued";
+  window.__trainingCommand = command;
+  window.__rerunCalls = [];
+  const base = window.__TAURI_INTERNALS__.invoke;
+  window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+    const server = window.__trainingServer;
+    window.__rerunCalls.push({ cmd, args });
+    if (cmd === "list_pipeline_options") return [entry];
+    if (cmd === "training_command") {
+      if (args.request.time_limit === "2 hours") {
+        throw 'The time limit "2 hours" is not one a job takes. Give it as HH:MM:SS.';
+      }
+      return command(args);
+    }
+    if (cmd === "training_write") {
+      return { out, job_name: "train-faketrain-" + args.request.run_id,
+               script: script(args.request.run_id), script_sha256: "a".repeat(64),
+               lines: ["experiment exp-0123456789ab", "--time from the command line"] };
+    }
+    if (cmd === "training_submit") return "4242";
+    if (cmd === "training_resume_request") {
+      const experiment = JSON.parse(args.request.experiment);
+      experiment.train = { ...experiment.train, epochs: args.epochs, resume: true };
+      return { ...args.request, run_id: args.runId, experiment: JSON.stringify(experiment),
+               resume_from: out + "/" + args.request.run_id + "/" + args.checkpoint.name };
+    }
+    if (cmd === "training_status") {
+      if (server === "lost") throw "Could not read the job's state: ssh timed out. Try again.";
+      const live = server === "queued", bad = server === "failed" || server === "stopped";
+      return { job_id: "4242", plan_id: args.runId, job_name: args.jobName,
+               state: live ? "pending" : bad ? "failed" : "completed",
+               queue_reason: live ? "Priority" : null, elapsed: live ? null : "00:10:00",
+               time_left: null, node: null, exit_code: bad ? 3 : null };
+    }
+    if (cmd === "training_checkpoints") {
+      if (server === "queued" || server === "stopped") return null;
+      if (server === "lost") throw "Could not read the checkpoints: ssh timed out.";
+      const checkpoints =
+        server === "failed" ? [] : [checkpoint(1, 0.5), checkpoint(2, 0.9), checkpoint(3, null)];
+      return { metric: "score", better: "higher", checkpoints,
+               best: checkpoints.length ? "ckpt-2.bin" : null,
+               reason: "validation score 0.9 at epoch 2, higher is better" };
+    }
+    return base(cmd, args);
+  };
+})();
+"""
+
+
+def _open_training_page(p: Any, url: str) -> tuple[Any, Any, Any]:
+    browser = p.chromium.launch()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900}, color_scheme="dark")
+    ctx.add_init_script("window.__AUDIT_THEME__ = 'dark';")
+    ctx.add_init_script(TAURI_INIT_JS)
+    ctx.add_init_script(TRAINING_INIT_JS)
+    page = ctx.new_page()
+    page.goto(f"{url}/#/connect", wait_until="networkidle")
+    page.get_by_role("button", name=re.compile(r"^Training\b")).first.click()
+    page.get_by_role("button", name="Read the cluster's models").click()
+    return browser, ctx, page
+
+
+def _start_training(page: Any) -> str:
+    """Fill the form, write the job script and submit it, all by keyboard; the run id."""
+    page.get_by_label("Plugin", exact=True).select_option(value="faketrain")
+    page.get_by_label("Model", exact=True).select_option(value="default")
+    page.get_by_label("Epochs (optional)", exact=True).fill("2")
+    page.get_by_label("Config changes (optional)", exact=True).fill("schedule.rate=2.0")
+    page.get_by_label("Training config", exact=True).fill("/scratch/coperceive/data/train.cfg")
+    page.get_by_label("Training data folder", exact=True).fill("/scratch/coperceive/data/train")
+    page.get_by_label("Plugin options (optional)", exact=True).fill("mode=x y")
+    page.get_by_label("Time limit", exact=True).fill("02:00:00")
+    for button in ("Write job script…", "Submit training…"):
+        page.get_by_role("button", name=button).focus()
+        page.keyboard.press("Enter")
+        page.get_by_role("alertdialog").wait_for(timeout=5000)
+        assert _active(page) == "Cancel"
+        page.keyboard.press("Tab")
+        page.keyboard.press("Enter")
+        page.get_by_role("alertdialog").wait_for(state="detached", timeout=5000)
+    (sent,) = _calls(page, "training_submit")
+    return cast(str, sent["args"]["request"]["run_id"])
+
+
+def _no_axe_violations(page: Any) -> None:
+    for theme in ("dark", "light"):
+        page.evaluate(f"document.documentElement.dataset.theme = {json.dumps(theme)};")
+        page.wait_for_timeout(100)
+        violations = _axe_serious_violations(page)
+        assert violations == [], f"axe serious/critical violations ({theme}): {violations}"
+
+
+def test_training_starts_by_keyboard_after_two_confirmed_commands(desktop_server_url: str) -> None:
+    """Training: a refused field is said and nothing runs, each command is confirmed first
+    (focus on Cancel, Escape runs nothing), the script is on the page before Submit and in the
+    second dialog, and the submission names the sha256 of that script. An experiment file
+    takes the place of the form's choices. No serious axe finding."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        _require_or_skip(f"Playwright unavailable: {exc}")
+        return
+
+    with sync_playwright() as p:
+        browser, ctx, page = _open_training_page(p, desktop_server_url)
+        try:
+            write = page.get_by_role("button", name="Write job script…")
+            state = page.get_by_role("status", name="New training")
+            assert write.is_disabled()
+            assert "Choose a plugin from the cluster's list." in state.inner_text()
+            page.get_by_label("Plugin", exact=True).select_option(value="faketrain")
+            page.get_by_label("Model", exact=True).select_option(value="default")
+            page.get_by_label("Config changes (optional)", exact=True).fill("schedule.rate=fast")
+            assert 'The config change "schedule.rate=fast" is not' in state.inner_text()
+            page.get_by_label("Config changes (optional)", exact=True).fill("schedule.rate=2.0")
+            page.get_by_label("Time limit", exact=True).fill("2 hours")
+            write.focus()
+            page.keyboard.press("Enter")
+            refused = page.get_by_role("alert").filter(has_text='The time limit "2 hours"')
+            refused.wait_for(timeout=5000)
+            dialog = page.get_by_role("alertdialog")
+            assert dialog.count() == 0 and _calls(page, "training_write") == []
+
+            page.get_by_label("Time limit", exact=True).fill("02:00:00")
+            write.focus()
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            assert refused.count() == 0 and _active(page) == "Cancel"
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="detached", timeout=5000)
+            assert _calls(page, "training_write") == []
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            asked = _calls(page, "training_command")[-1]["args"]
+            typed = '"overrides":[{"path":["schedule","rate"],"value":2.0}]'
+            assert typed in asked["request"]["experiment"]
+            shown = page.evaluate("(args) => window.__trainingCommand(args)", asked)
+            assert shown in dialog.inner_text() and "submits nothing" in dialog.inner_text()
+            page.keyboard.press("Tab")
+            page.keyboard.press("Enter")
+            script = page.get_by_role("region", name="Job script", exact=True)
+            script.wait_for(timeout=5000)
+            assert "#SBATCH --job-name=train-faketrain-train-" in script.inner_text()
+            assert "nothing is submitted" in state.inner_text()
+            (written,) = _calls(page, "training_write")
+            assert written["args"]["command"] == shown
+            assert _calls(page, "training_submit") == []
+            _no_axe_violations(page)
+
+            page.get_by_role("button", name="Submit training…").focus()
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            assert _active(page) == "Cancel"
+            assert "#SBATCH --job-name=" in dialog.inner_text()
+            assert "--submit --yes --script-sha256=" + "a" * 64 in dialog.inner_text()
+            page.keyboard.press("Tab")
+            page.keyboard.press("Enter")
+            run_id = written["args"]["request"]["run_id"]
+            # Exact: the written script's heading starts with the same words.
+            submitted = page.get_by_role("heading", name=f"Training {run_id}", exact=True)
+            submitted.wait_for(timeout=5000)
+            assert f"Training {run_id} was submitted as job 4242." in state.inner_text()
+            (sent,) = _calls(page, "training_submit")
+            assert sent["args"]["scriptSha256"] == "a" * 64
+            assert sent["args"]["request"] == written["args"]["request"]
+            assert page.get_by_role("button", name="Submit training…").count() == 0
+
+            # An experiment file: its own text is sent, and the form's choices are gone.
+            text = json.dumps(
+                {
+                    "model": {"plugin": "faketrain", "key": "default"},
+                    "config": {"overrides": []},
+                    "train": {"epochs": 5, "seed": None, "resume": False},
+                }
+            )
+            page.get_by_label("Experiment file (optional)", exact=True).set_input_files(
+                {"name": "mine.json", "mimeType": "application/json", "buffer": text.encode()}
+            )
+            chosen = page.get_by_role("group", name="Chosen experiment")
+            chosen.wait_for(timeout=5000)
+            assert "mine.json: faketrain default, epochs 5, seed none" in chosen.inner_text()
+            assert page.get_by_label("Model", exact=True).count() == 0
+            write.focus()
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            request = _calls(page, "training_command")[-1]["args"]["request"]
+            assert request["experiment"] == text and request["run_id"] != run_id
+        finally:
+            ctx.close()
+            browser.close()
+
+
+def test_training_checkpoints_resume_and_restart_by_keyboard(desktop_server_url: str) -> None:
+    """Training, after a submission: no checkpoint yet is said as such, a lost connection
+    keeps what the page shows, a failed job says where its logs are (only the scheduler's when
+    it stopped before its run folder), the checkpoint table marks the best one, Resume goes
+    through the same two confirmed steps as a run of its own, the trainings are there again
+    after a restart, and a resume of a resume asks for the consent to unpickle again. No
+    serious axe finding."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        _require_or_skip(f"Playwright unavailable: {exc}")
+        return
+
+    with sync_playwright() as p:
+        browser, ctx, page = _open_training_page(p, desktop_server_url)
+        try:
+            run_id = _start_training(page)
+            followed = page.get_by_role("region", name=f"Training {run_id}")
+            state = followed.get_by_role("status", name=f"State of {run_id}")
+            refresh = followed.get_by_role("button", name=f"Refresh {run_id}")
+            assert state.inner_text() == "" and _calls(page, "training_status") == []
+
+            def ask(server: str) -> None:
+                page.evaluate("(state) => { window.__trainingServer = state; }", server)
+                refresh.focus()
+                page.keyboard.press("Enter")
+
+            ask("queued")
+            state.get_by_text("No checkpoint yet").wait_for(timeout=5000)
+            assert "waiting in the queue: Priority" in state.inner_text()
+            asked = _calls(page, "training_status")[-1]["args"]
+            assert (asked["jobId"], asked["jobName"]) == ("4242", f"train-faketrain-{run_id}")
+            folder = _calls(page, "training_checkpoints")[-1]["args"]["out"]
+            assert folder == "/scratch/coperceive/results/training"
+            ask("lost")
+            followed.get_by_role("alert").first.wait_for(timeout=5000)
+            assert followed.get_by_role("alert").count() == 2
+            assert "waiting in the queue: Priority" in state.inner_text()
+            ask("stopped")
+            state.get_by_text("FAILED").wait_for(timeout=5000)
+            slurm_log = f"/scratch/coperceive/logs/train-faketrain-{run_id}-4242.err"
+            assert "It ended before the training started." in state.inner_text()
+            assert slurm_log in state.inner_text() and "train.log" not in state.inner_text()
+            assert "No checkpoint: the job made no run folder." in state.inner_text()
+            ask("failed")
+            state.get_by_text("the job finished no epoch").wait_for(timeout=5000)
+            log = f"/scratch/coperceive/results/training/{run_id}/train.log"
+            assert "exit code 3" in state.inner_text() and log in state.inner_text()
+            assert slurm_log in state.inner_text()
+            assert followed.get_by_role("alert").count() == 0
+            assert followed.get_by_role("table").count() == 0
+            ask("trained")
+            table = followed.get_by_role("table", name=f"Checkpoints of {run_id}")
+            table.wait_for(timeout=5000)
+            rows = table.get_by_role("row")
+            assert rows.count() == 4
+            cells = rows.nth(2).get_by_role("cell").all_inner_texts()
+            assert cells[:2] == ["2", "ckpt-2.bin (best)"] and cells[4] == "0.9"
+            assert rows.nth(3).get_by_role("cell").nth(4).inner_text() == "None"
+            assert "Best checkpoint: ckpt-2.bin" in state.inner_text()
+            assert page.get_by_role("button", name=re.compile("Evaluate")).count() == 0
+
+            table.get_by_role("button", name="Resume from ckpt-2.bin").focus()
+            page.keyboard.press("Enter")
+            assert followed.get_by_label("Epochs in all", exact=True).input_value() == "3"
+            options = followed.get_by_label("Plugin options of the resume", exact=True)
+            assert options.input_value() == "mode=x y"
+            followed.get_by_label("Epochs in all", exact=True).fill("4")
+            options.fill("mode=x y\ntrust_checkpoint_pickle=true")
+            _no_axe_violations(page)
+            followed.get_by_role("button", name="Write the resume's job script…").focus()
+            page.keyboard.press("Enter")
+            dialog = page.get_by_role("alertdialog")
+            dialog.wait_for(timeout=5000)
+            assert _active(page) == "Cancel"
+            made = _calls(page, "training_resume_request")[-1]["args"]
+            assert (made["epochs"], made["checkpoint"]["name"]) == (4, "ckpt-2.bin")
+            assert made["request"]["options"] == ["mode=x y", "trust_checkpoint_pickle=true"]
+            assert f"--bind=resume_from=/scratch/coperceive/results/training/{run_id}/" in (
+                dialog.inner_text()
+            )
+            page.keyboard.press("Tab")
+            page.keyboard.press("Enter")
+            submit = page.get_by_role("button", name="Submit training…")
+            submit.wait_for(timeout=5000)
+            submit.focus()
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            page.keyboard.press("Tab")
+            page.keyboard.press("Enter")
+            dialog.wait_for(state="detached", timeout=5000)
+            resumed = _calls(page, "training_submit")[-1]["args"]["request"]["run_id"]
+            assert resumed == made["runId"] != run_id
+
+            page.reload(wait_until="networkidle")
+            page.get_by_role("button", name=re.compile(r"^Training\b")).first.click()
+            headings = page.get_by_role("heading", name=re.compile(r"^Training train-"))
+            headings.first.wait_for(timeout=5000)
+            assert headings.all_inner_texts() == [f"Training {resumed}", f"Training {run_id}"]
+            again = page.get_by_role("region", name=f"Training {resumed}")
+            assert "Continues from" in again.inner_text()
+            page.evaluate("() => { window.__trainingServer = 'trained'; }")
+            again.get_by_role("button", name=f"Refresh {resumed}").focus()
+            page.keyboard.press("Enter")
+            again.get_by_role("table").wait_for(timeout=5000)
+            # The consent given for the first resume is kept with it and not filled in again.
+            sent = page.evaluate("() => localStorage.getItem('coperceive-trainings')")
+            assert json.loads(sent)[0]["request"]["options"][1] == "trust_checkpoint_pickle=true"
+            again.get_by_role("button", name="Resume from ckpt-2.bin").focus()
+            page.keyboard.press("Enter")
+            options = again.get_by_label("Plugin options of the resume", exact=True)
+            assert options.input_value() == "mode=x y"
+        finally:
+            ctx.close()
+            browser.close()
+
+
 def test_e2e_step_5h_clears_a_server_field_that_stays_empty_after_a_redraw(
     desktop_server_url: str,
 ) -> None:

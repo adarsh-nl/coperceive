@@ -1418,7 +1418,7 @@ options:
 usage: coperceive experiment train [-h] [--bind NAME=PATH] [--run-id RUN_ID] [--option K=V]
        [--slurm-time HH:MM:SS] [--stage-data] [--slurm-partition SLURM_PARTITION] [--slurm-gres
        SLURM_GRES] [--slurm-constraint SLURM_CONSTRAINT] [--slurm-scratch-template
-       SLURM_SCRATCH_TEMPLATE] [--submit] [--yes] FILE
+       SLURM_SCRATCH_TEMPLATE] [--submit] [--yes] [--script-sha256 SHA256] FILE
 
 An experiment with a train block (the epochs, the seed, a resume) is planned as 'coperceive model
 train --slurm' would plan it: the command checks the experiment and the bound paths, prints the
@@ -1428,7 +1428,8 @@ writes. With --submit it then submits the script after a confirmation and writes
 submitted is refused; with --submit, so is one whose run folder exists.
 
 positional arguments:
-  FILE                  The experiment file (JSON).
+  FILE                  The experiment file (JSON), or the experiment itself as JSON text (it
+                        starts with '{'), as the desktop app passes it.
 
 options:
   -h, --help  show this help message and exit
@@ -1452,6 +1453,9 @@ options:
                         terminal (the answer defaults to no), --yes elsewhere.
   --yes  With --submit: submit without asking. Read the script first: it runs as
                         printed.
+  --script-sha256 SHA256
+                        With --submit: submit only when the script planned now has this sha256 (as
+                        sha256sum prints it for a script you wrote without --submit and read).
 ```
 
 ## `coperceive patches`
