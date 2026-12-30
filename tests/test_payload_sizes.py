@@ -38,12 +38,17 @@ from coperceive.model import (
     Sensor,
     StampedPose,
 )
+from coperceive.models.transmitted import FrameSizes, SceneSizes, TransmittedStore
 from coperceive.payload_sizes import (
     NO_ANNOTATIONS,
     NO_POINT_INDEX,
+    NO_RUN,
     NO_SWEEPS,
+    NOT_ANSWERED,
     NOT_COVERED,
+    NOT_IN_RUN,
     NOT_RECORDED,
+    RECEIVER,
     BoxValues,
     PayloadError,
     measure_payloads,
@@ -54,6 +59,8 @@ from coperceive.remote_view.scenes import DiskCache, RemoteScenes
 from coperceive.se3 import SE3
 from coperceive.store import read_scene, write_scene
 from fastapi.testclient import TestClient
+
+from tests.budget_fixture import edit_run
 
 SCENE = "payload-000"
 TIMES = [0, 100_000, 200_000]
@@ -436,6 +443,103 @@ def test_a_damaged_point_index_is_refused(root: Path) -> None:
         with pytest.raises(PayloadError, match="row 0 has no agent, no time") as caught:
             measure_payloads(root / SCENE, SCENE)
         assert caught.value.status == 422
+
+
+def _sent(tmp_path: Path, *frames: FrameSizes, scene: str = SCENE, **more: object) -> Path:
+    """The run ``det`` with transmitted sizes, stored and listed as ``model run`` does."""
+    predictions = _run(tmp_path)
+    store = TransmittedStore(predictions / "det", None)
+    store.put(SceneSizes(scene, 8, ("fused", "head"), frames))
+    edit_run(tmp_path, "det", transmitted_features=store.provenance(), **more)
+    return predictions
+
+
+def _of_run(root: Path, predictions: Path) -> dict[str, Any]:
+    return measure_payloads(root / SCENE, SCENE, predictions_root=predictions, run_id="det")
+
+
+def test_features_are_the_sizes_the_run_transmitted(root: Path, tmp_path: Path) -> None:
+    predictions = _sent(
+        tmp_path,
+        FrameSizes(0, "car-a", {"rsu-b": 500}),
+        FrameSizes(100_000, "car-a", {"rsu-b": 700}),
+    )
+    body = _of_run(root, predictions)
+    assert body["features_from"] == {"run_id": "det", "bits": 8, "layers": ["fused", "head"]}
+    assert _agent(body, "rsu-b")["features"] == {
+        "note": None,
+        "bytes": [500, 700, None],
+        "missing": [None, None, NOT_RECORDED],
+    }
+    # drone-c is there at 0 us and the measured frame does not name it: it sent nothing. At
+    # 200 000 us the run has no frame, which is not 0.
+    assert _agent(body, "drone-c")["features"] == {
+        "note": None,
+        "bytes": [0, None, None],
+        "missing": [None, NOT_RECORDED, NOT_ANSWERED],
+    }
+    # The receiver sent nothing: no value, never 0, and a code of its own at each measured
+    # sample instead of a note that the agent is not measured.
+    assert _agent(body, "car-a")["features"] == {
+        "note": None,
+        "bytes": [None] * 3,
+        "missing": [RECEIVER, RECEIVER, NOT_ANSWERED],
+    }
+    assert PayloadSizes.model_validate(body).model_dump() == body
+    answer = _client(root, predictions).get(URL, params={"run_id": "det"})
+    assert answer.status_code == 200 and answer.json() == body
+
+
+def test_a_receiver_that_changes_is_missing_only_where_it_receives(
+    root: Path, tmp_path: Path
+) -> None:
+    predictions = _sent(
+        tmp_path,
+        FrameSizes(0, "car-a", {"rsu-b": 500}),
+        FrameSizes(100_000, "rsu-b", {"car-a": 600}),
+        agents=["car-a", "rsu-b"],
+    )
+    body = _of_run(root, predictions)
+    assert _agent(body, "car-a")["features"] == {
+        "note": None,
+        "bytes": [None, 600, None],
+        "missing": [RECEIVER, None, NOT_ANSWERED],
+    }
+    assert _agent(body, "rsu-b")["features"]["missing"] == [None, RECEIVER, NOT_RECORDED]
+    assert _agent(body, "drone-c")["features"]["note"] == NOT_IN_RUN
+
+
+def test_without_usable_sizes_features_say_why_and_the_rest_is_measured(
+    root: Path, tmp_path: Path
+) -> None:
+    def notes(body: dict[str, Any]) -> str:
+        found = {row["features"]["note"] for row in body["agents"]}
+        assert len(found) == 1 and body["features_from"] is None
+        for row in body["agents"]:
+            assert row["features"]["bytes"] == [None] * 3
+        assert _agent(body, "car-a")["raw_points"]["bytes"] == [80, 64, None]
+        assert _agent(body, "car-a")["boxes"]["bytes"][0] == 2 * struct.calcsize(RECORD)
+        return found.pop()
+
+    assert notes(measure_payloads(root / SCENE, SCENE)) == NO_RUN
+    frame = FrameSizes(0, "car-a", {"rsu-b": 500})
+    plain = _run(tmp_path / "plain")
+    assert notes(_of_run(root, plain)).startswith("Run det has no transmitted sizes.")
+    other = _sent(tmp_path / "other", frame, scene="another")
+    assert "for other scenes and none for this one" in notes(_of_run(root, other))
+    # The bytes of an agent that the scene no longer has would drop out of the total unseen.
+    again = _sent(tmp_path / "again", FrameSizes(0, "car-a", {"rsu-b": 500, "van-z": 300}))
+    assert "name agent van-z, which this scene does not have" in notes(_of_run(root, again))
+    predictions = _sent(tmp_path / "bound", frame)
+    path = predictions / "det" / SCENE / "transmitted.json"
+    stored = path.read_text(encoding="utf-8")
+    path.write_text(stored.replace("500", "501"), encoding="utf-8")
+    assert "is not the file run.json lists" in notes(_of_run(root, predictions))
+    path.unlink()
+    missing = notes(_of_run(root, predictions))
+    assert "transmitted.json is missing" in missing
+    # A run copied from a cluster needs a new copy, not a new GPU run: that step comes first.
+    assert missing.index("choose Open predictions for its job again") < missing.index("--force")
 
 
 def test_serialise_boxes_packs_one_record_per_box() -> None:
