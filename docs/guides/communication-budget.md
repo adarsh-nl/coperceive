@@ -1,6 +1,6 @@
 # Communication budget
 
-How much accuracy do the bytes buy? This report sets the accuracy of two or more evaluated runs beside the bytes per frame their agents sent: features (intermediate fusion), boxes (late fusion), raw points (early fusion) or nothing (a single agent). Every size is measured. A size that cannot be measured is left empty, with the reason. It is a command; the app does not show this report yet.
+How much accuracy do the bytes buy? This report sets the accuracy of two or more evaluated runs beside the bytes per frame their agents sent: features (intermediate fusion), boxes (late fusion), raw points (early fusion) or nothing (a single agent). Every size is measured. A size that cannot be measured is left empty, with the reason. It is a command, and the viewer shows the same report ([In the app](#in-the-app)).
 
 ## A complete example
 
@@ -16,7 +16,7 @@ Run names, paths and every number in this example are made up.
     done
     ```
 
-2. Evaluate every run in the same way. Here `late` is a late-fusion run on the same scenes that you already have. It needs a `fused` output, which is scored, and the `single` boxes of every other agent, which are what is sent. The built-in plugins do not write such a run today: it comes from `coperceive predictions import` or from your own plugin.
+2. Evaluate every run in the same way. Here `late` is a late-fusion run on the same scenes that you already have. It needs a `fused` output, which is scored, and the `single` boxes of every other agent, which are what is sent. The built-in plugins do not write such a run today. Merge the boxes of your single-agent runs yourself and import them with `coperceive predictions import`: each agent's own boxes with source `single`, and the merged boxes with source `fused`. Your own plugin can write the same. A frame in which no agent has a `single` box leaves the whole run without a size, because the boxes do not say whether that frame was processed.
 
     ```bash
     for run in cobevt-32 cobevt-8 cobevt-2 late; do
@@ -42,6 +42,17 @@ The command prints the table and writes the [files](../spec/communication-budget
 
 In the plot, a line joins the three `cobevt` points. `late` is another checkpoint and stands alone.
 
+## In the app
+
+The viewer shows the same report, made by the same code.
+
+1. Open a scene that the runs were scored on. In the right panel, under **Accuracy against bytes**, choose **Open**.
+2. Tick the runs. For a run like `late`, choose what its agents sent in the list beside it; this is `--payload`. **Accuracy at** is `--threshold`.
+3. Choose **Compare**. You get the plot, the caption, every warning and note, and the table; or the reason why the runs cannot be compared, in the command's words.
+4. **Save the files** gives you one zip with the files that `--out` writes, for the report on the screen. The bytes are the same as the command's.
+
+A run on a cluster has its `transmitted.json` copied with the run when you choose **Open predictions**. If the report says that the file is missing, the run was copied by an earlier version of the app: choose **Open predictions** again. Scenes that are not open in the app are left out and named, never counted as 0.
+
 ## Read it with care
 
 - **Only the width is a sweep.** Runs of one checkpoint whose recorded settings differ in `transmit_bits` alone are joined by a line ([what is compared](../spec/communication-budget.md#lines)). Models with different trained compression are different training runs: their points are never joined, and a difference between them is not the effect of the bytes alone.
@@ -50,6 +61,7 @@ In the plot, a line joins the three `cobevt` points. `late` is another checkpoin
 - **A run whose plugin added noise to its own inputs** (`eval_noise` in `run.json`) is named in the caption, the table and the plot.
 - **A run with a fault spec** is labelled. Its features are what the model really used; its boxes and raw points are not measured, because the stored files are not what the faults left.
 - For boxes and raw points, every other agent with a pose at the frame counts, limited to those of `model run --agents` when the run records them. A model may have left out a distant agent that is counted here.
+- **Camera images are not a payload here.** Leave out a run that fuses the images of several agents. Do not pass `raw_points` for it: that measures lidar points.
 
 ## When the command refuses
 

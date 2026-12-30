@@ -7,6 +7,7 @@ import NewExperiment from "./NewExperiment";
 import { EXPERIMENT_BUILDER_EVENT } from "./experimentBuilderFlag";
 import RunHistory from "./RunHistory";
 import SweepArray from "./SweepArray";
+import Training from "./Training";
 import DatasetView, { type SubmittedJob } from "./hpc/DatasetView";
 import type { ServerEntry } from "./hpc";
 import {
@@ -19,7 +20,7 @@ import {
 } from "./clusterDatasets";
 import { listServerProfiles } from "./local";
 
-export type WorkspaceTab = "servers" | "evaluation" | "experiment" | "history" | "sweeps" | "dataset";
+export type WorkspaceTab = "servers" | "evaluation" | "experiment" | "history" | "sweeps" | "training" | "dataset";
 
 export interface ActiveDatasetPayload {
   profile: ServerEntry;
@@ -153,6 +154,7 @@ export default function HpcWorkspace() {
       <div className="c-hpc-tab" hidden={tab !== "experiment"}>{visited.has("experiment") ? <NewExperiment /> : null}</div>
       <div className="c-hpc-tab" hidden={tab !== "history"}>{visited.has("history") ? <RunHistory /> : null}</div>
       <div className="c-hpc-tab" hidden={tab !== "sweeps"}>{visited.has("sweeps") ? <SweepArray /> : null}</div>
+      <div className="c-hpc-tab" hidden={tab !== "training"}>{visited.has("training") ? <Training /> : null}</div>
     </div>
   );
 }

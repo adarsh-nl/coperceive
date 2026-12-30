@@ -61,7 +61,7 @@ from coperceive.models.curve import (
 from coperceive.models.faults import FaultRefused, check_fault_target
 from coperceive.models.inputs import InputError
 from coperceive.models.overrides import Diff, OverridesError
-from coperceive.models.package import PackageError, package_checkpoint
+from coperceive.models.package import PackageError, package_checkpoint, validation_values
 from coperceive.models.registry import (
     PluginInfo,
     RegistryError,
@@ -1492,13 +1492,16 @@ def _checkpoints(args: argparse.Namespace) -> None:
     metric = train.curve.validation_metric
     best, reason = best_checkpoint(found, points, metric, train.curve.better)
     if args.json:
+        values = validation_values(points, metric)
         document = {
             "format": CHECKPOINTS_FORMAT,
             "format_version": 1,
             "run_id": run_id,
             "metric": metric,
             "better": train.curve.better,
-            "checkpoints": [dataclasses.asdict(item) for item in found],
+            "checkpoints": [
+                {**dataclasses.asdict(item), "validation": values.get(item.epoch)} for item in found
+            ],
             "best": None if best is None else best.name,
             "reason": reason,
         }

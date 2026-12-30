@@ -9,10 +9,12 @@ value is invented.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
 import shlex
+import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -22,6 +24,7 @@ import pytest
 from coperceive import code_state
 from coperceive.cli import main
 from coperceive.code_state import CodeState
+from coperceive.models import experiment_train
 from coperceive.models.experiment_train import model_train_argv, override_text
 from coperceive.models.spec import load_manifest, manifest_sha256
 from coperceive.repro.capsule import (
@@ -120,8 +123,8 @@ def _experiment(
 
 
 def _paths(tmp_path: Path, logical: Mapping[str, str]) -> dict[str, Path]:
-    """The case's logical paths under ``tmp_path``, with the config, data folders and a
-    resume checkpoint made."""
+    """The case's logical paths under ``tmp_path``, with the config, data folders, a resume
+    checkpoint and a plugin interpreter made."""
     paths = {name: tmp_path / "site" / value.lstrip("/") for name, value in logical.items()}
     paths["config"].parent.mkdir(parents=True, exist_ok=True)
     paths["config"].write_text("iterations=2\nscores=0.5,0.9,0.7,0.8\n", encoding="utf-8")
@@ -131,6 +134,10 @@ def _paths(tmp_path: Path, logical: Mapping[str, str]) -> dict[str, Path]:
     if "resume_from" in paths:
         paths["resume_from"].parent.mkdir(parents=True, exist_ok=True)
         paths["resume_from"].write_bytes(b"x" * 20)
+    if "plugin_python" in paths:
+        paths["plugin_python"].parent.mkdir(parents=True, exist_ok=True)
+        paths["plugin_python"].write_text("#!/bin/sh\n", encoding="utf-8")
+        paths["plugin_python"].chmod(0o755)
     paths["logs"] = tmp_path / "site" / "logs"
     return paths
 
@@ -196,7 +203,7 @@ def test_the_training_job_is_the_one_model_train_writes(
     script.unlink()
     by_hand = ["model", "train", "--manifest", str(FAKE), "--model", "default"]
     by_hand += ["--out", str(paths["out"]), "--run-id", "r1", "--slurm"]
-    for key in ("config", "train_root", "validate_root", "resume_from", "logs"):
+    for key in ("config", "train_root", "validate_root", "resume_from", "plugin_python", "logs"):
         flag = {"logs": "--slurm-logs"}.get(key, "--" + key.replace("_", "-"))
         by_hand += [flag, str(paths[key])] if key in paths else []
     if case["train"]["epochs"] is not None:
@@ -410,8 +417,100 @@ def test_submit_with_yes_submits_once_and_records_the_training(
     assert record["kind"] == "train" and record["job_id"] == JOB_ID
     assert record["results"] == str(paths["out"].resolve())
     assert record["experiment"]["train"] == {"epochs": 2, "seed": None, "resume": False}
+    assert not (paths["out"] / ".slurm" / "r1.train.submitting").exists()
     assert "Run r1 was submitted already" in _refused(argv, capsys)
     assert _calls(tmp_path) == [f"sbatch {script}"]
+
+
+def _sbatch(tmp_path: Path, *lines: str) -> None:
+    """Another stand-in ``sbatch``; it still records how it was called."""
+    calls = shlex.quote(str(tmp_path / "calls.txt"))
+    body = "\n".join(["#!/bin/bash", f'echo "sbatch $*" >> {calls}', *lines, ""])
+    (tmp_path / "bin" / "sbatch").write_text(body, encoding="utf-8")
+
+
+def test_a_submission_that_died_before_its_record_is_never_submitted_again(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The command is killed after ``sbatch`` queued the job and before the record is
+    written. Trying again, or writing the script again, is refused and says where to look;
+    the run id submits again only once its marker is deleted."""
+    path, paths = _plain(tmp_path)
+    write = _train_argv(path, paths, "--slurm-time=01:00:00")
+    argv = [*write, "--submit", "--yes"]
+    _sbatch(tmp_path, 'kill -KILL "$PPID"', f"echo 'Submitted batch job {JOB_ID}'")
+    done = subprocess.run(
+        [sys.executable, "-m", "coperceive", *argv], capture_output=True, check=False, cwd=REPO
+    )
+    assert done.returncode == -9, done.stderr
+    slurm = paths["out"] / ".slurm"
+    marker = slurm / "r1.train.submitting"
+    assert marker.is_file() and not (slurm / "r1.submission.json").exists()
+    _sbatch(tmp_path, f"echo 'Submitted batch job {JOB_ID}'")
+    for again in (argv, write):
+        error = _refused(again, capsys)
+        assert error.startswith("A submission of run r1 was started and has not finished")
+        assert "squeue" in error and f"delete {marker} and submit again" in error
+    assert len(_calls(tmp_path)) == 1
+
+    marker.unlink()
+    main(argv)
+    assert len(_calls(tmp_path)) == 2 and not marker.exists()
+    capsys.readouterr()
+    assert "Run r1 was submitted already" in _refused(argv, capsys)
+
+
+def test_a_refusal_of_sbatch_can_be_tried_again_and_an_unread_answer_cannot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, paths = _plain(tmp_path)
+    argv = _train_argv(path, paths, "--slurm-time=01:00:00", "--submit", "--yes")
+    marker = paths["out"] / ".slurm" / "r1.train.submitting"
+    _sbatch(tmp_path, "echo 'invalid partition' >&2", "exit 1")
+    assert "sbatch failed: invalid partition" in _refused(argv, capsys)
+    assert not marker.exists()
+    _sbatch(tmp_path, "echo 'queued it'")  # it ended well, so a job may be there
+    error = _refused(argv, capsys)
+    assert "unexpected sbatch output: 'queued it'. A submission of run r1 was started" in error
+    assert marker.is_file()
+    assert "has not finished" in _refused(argv, capsys)
+    assert len(_calls(tmp_path)) == 2
+
+
+def test_nothing_is_submitted_when_the_log_folder_cannot_be_made(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, paths = _plain(tmp_path)
+    argv = _train_argv(path, paths, "--slurm-time=01:00:00", "--submit", "--yes")
+    paths["logs"].write_text("a file\n", encoding="utf-8")
+    error = _refused(argv, capsys)
+    assert f"Nothing was submitted: the Slurm log folder {paths['logs'].resolve()}" in error
+    assert not (paths["out"] / ".slurm" / "r1.train.submitting").exists()
+    assert _calls(tmp_path) == []
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_of_two_submissions_at_once_one_reaches_the_scheduler(
+    finished: bool,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another command submits the same run after this one has checked the run id: it has
+    finished (its record is there) or is still at it (its marker is there)."""
+    path, paths = _plain(tmp_path)
+    slurm = paths["out"] / ".slurm"
+    record, marker = slurm / "r1.submission.json", slurm / "r1.train.submitting"
+
+    def meanwhile(_command: str, _yes: bool) -> bool:
+        (record if finished else marker).write_text("{}", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(experiment_train, "confirmed", meanwhile)
+    argv = _train_argv(path, paths, "--slurm-time=01:00:00", "--submit", "--yes")
+    said = "was submitted already" if finished else "was started and has not finished"
+    assert said in _refused(argv, capsys)
+    assert _calls(tmp_path) == [] and marker.exists() == (not finished)
 
 
 def test_submit_never_trains_into_a_run_folder_that_exists(
@@ -588,6 +687,105 @@ def test_a_checkpoint_of_epoch_0_is_recorded(
     run = RunRecord.from_json(document)
     assert run.training is not None
     assert [(c.epoch, c.file_name) for c in run.training.checkpoints][0] == (0, "ckpt-0.bin")
+
+
+# -- the desktop app's side ---------------------------------------------------------------------
+
+
+def _app_argv(case: Mapping[str, Any], paths: Mapping[str, Path]) -> list[str]:
+    """The command the app renders for ``case``, its logical paths on this machine, without
+    the server's coperceive command."""
+    app = CASES["app"]
+    logical = {**case["paths"], "out": app["out"]}
+    here = {f"--bind={key}={path}": f"--bind={key}={paths[key]}" for key, path in logical.items()}
+    here[f"--bind=manifest={app['manifest']}"] = f"--bind=manifest={FAKE}"
+    argv = case["app"]["argv"][len(app["profile"]["environment"]["coperceive_command"]) :]
+    assert set(here) <= set(argv)
+    return [str(here.get(word, word)) for word in argv]
+
+
+@pytest.mark.parametrize("name", [case["name"] for case in CASES["cases"]])
+def test_the_apps_training_is_the_command_lines_job(
+    name: str, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Plan parity, app side: the command the app renders (the Rust test holds it word for
+    word) writes the script and prints the lines of the same experiment typed by hand from a
+    file. The app's submission is that command with the script's sha256: it submits exactly
+    the script the first step wrote, once."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # neither names a log folder
+    case = next(item for item in CASES["cases"] if item["name"] == name)
+    paths = _paths(tmp_path, {**case["paths"], "out": CASES["app"]["out"]})
+    del paths["logs"]
+    run_id = case["app"]["run_id"]
+    argv = _app_argv(case, paths)
+    main(argv)
+    printed = capsys.readouterr().out
+    script = paths["out"] / ".slurm" / f"{run_id}.train.sbatch"
+    first = script.read_bytes()
+    named = f"--plugin-python {shlex.quote(str(paths.get('plugin_python')))} "
+    assert (named in first.decode("utf-8")) == ("plugin_python" in case["paths"])
+    script.unlink()
+
+    checkpoint = case.get("checkpoint")
+    experiment = _experiment(case["train"], overrides=case["overrides"], checkpoint=checkpoint)
+    flags = [f"{_FLAGS[key]}={value}" for key, value in case["slurm"].items()]
+    flags += [f"--option={item}" for item in case["options"]]
+    flags += ["--stage-data"] if case["stage_data"] else []
+    main(_train_argv(_write(tmp_path, experiment), paths, *flags, run_id=run_id))
+    assert (script.read_bytes(), capsys.readouterr().out) == (first, printed)
+    assert _calls(tmp_path) == [] and not (tmp_path / "home" / "logs").exists()
+
+    sha256 = hashlib.sha256(first).hexdigest()
+    main([*argv, "--submit", "--yes", f"--script-sha256={sha256}"])
+    assert f"\njob {JOB_ID}\n" in capsys.readouterr().out
+    assert script.read_bytes() == first
+    assert _calls(tmp_path) == [f"sbatch {script.resolve()}"]
+    record = json.loads((paths["out"] / ".slurm" / f"{run_id}.submission.json").read_text("utf-8"))
+    assert (record["script_sha256"], record["job_id"]) == (sha256, JOB_ID)
+    assert record["job_name"] == f"train-faketrain-{run_id}"
+    assert (tmp_path / "home" / "logs").is_dir()  # Slurm does not make its log folder
+
+
+def test_a_script_other_than_the_one_that_was_read_is_not_submitted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, paths = _plain(tmp_path)
+    argv = _train_argv(path, paths, "--slurm-time=01:00:00")
+    main(argv)
+    script = paths["out"] / ".slurm" / "r1.train.sbatch"
+    read = hashlib.sha256(script.read_bytes()).hexdigest()
+    longer = _train_argv(path, paths, "--slurm-time=02:00:00")
+    error = _refused([*longer, "--submit", "--yes", f"--script-sha256={read}"], capsys)
+    assert error.startswith("Nothing was submitted: the job script planned now has sha256 ")
+    assert read in error and "read it, then submit again." in error
+    for wrong in (["--submit", "--yes", "--script-sha256=abc"], [f"--script-sha256={read}"]):
+        assert "only with --submit" in _refused([*argv, *wrong], capsys)
+    assert _calls(tmp_path) == []
+    assert not (paths["out"] / ".slurm" / "r1.submission.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("given", "message"),
+    [
+        ("{not json", "starts with '{' but is not JSON"),
+        ('{"train": {}}', "The experiment on the command line: the experiment does not fit"),
+    ],
+)
+def test_an_experiment_on_the_command_line_is_checked_like_a_file(
+    given: str, message: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _path, paths = _plain(tmp_path)
+    argv = _train_argv(Path("unused"), paths, "--slurm-time=01:00:00")
+    argv[argv.index("unused")] = given
+    assert message in _refused(argv, capsys)
+    assert not (paths["out"] / ".slurm").exists()
+
+
+def test_a_training_without_a_run_folder_is_said_in_the_words_the_app_reads(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["model", "checkpoints", f"--manifest={FAKE}", f"--out={tmp_path}", "--run-id=r9"]
+    assert CASES["app"]["no_run_folder"] in _refused([*argv, "--json"], capsys)
 
 
 # -- the format --------------------------------------------------------------------------------

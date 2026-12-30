@@ -364,6 +364,7 @@ def test_train_then_list_then_resume_without_a_repeated_point(
     document = json.loads(capsys.readouterr().out)
     assert document["format"] == "coperceive-training-checkpoints"
     assert [item["epoch"] for item in document["checkpoints"]] == [1, 2, 3, 4]
+    assert [item["validation"] for item in document["checkpoints"]] == [0.5, 0.9, 0.9, 0.2]
     assert document["best"] == "ckpt-2.bin" and "earliest wins" in document["reason"]
     assert str(inputs["out"]) not in json.dumps(document)
 

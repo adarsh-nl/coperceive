@@ -13,6 +13,7 @@ follows the job and ``experiment fetch`` writes the run record of the training
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -38,6 +39,7 @@ from coperceive.models.experiment_commands import (
     ExperimentError,
     confirmed,
     default_run_id,
+    experiment_from_document,
     file_sha256,
     guarded,
     load_experiment,
@@ -45,7 +47,7 @@ from coperceive.models.experiment_commands import (
     submission_path,
 )
 from coperceive.models.package import validation_values
-from coperceive.models.slurm import submit, validate_run_id
+from coperceive.models.slurm import JobIdUnreadError, SlurmError, submit, validate_run_id
 from coperceive.models.spec import (
     CONFIG_OVERRIDES,
     Manifest,
@@ -79,6 +81,7 @@ _SLURM_FLAGS = (
     ("slurm_time", "--slurm-time"),
 )
 _KEY = re.compile(r"[A-Za-z0-9_]+")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def add_train_parser(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -97,7 +100,14 @@ def add_train_parser(add_parser: Callable[..., argparse.ArgumentParser]) -> None
             "folder exists."
         ),
     )
-    train.add_argument("experiment", metavar="FILE", help="The experiment file (JSON).")
+    train.add_argument(
+        "experiment",
+        metavar="FILE",
+        help=(
+            "The experiment file (JSON), or the experiment itself as JSON text (it starts "
+            "with '{'), as the desktop app passes it."
+        ),
+    )
     train.add_argument(
         "--bind",
         action="append",
@@ -143,11 +153,34 @@ def add_train_parser(add_parser: Callable[..., argparse.ArgumentParser]) -> None
         action="store_true",
         help="With --submit: submit without asking. Read the script first: it runs as printed.",
     )
+    train.add_argument(
+        "--script-sha256",
+        default=None,
+        metavar="SHA256",
+        help=(
+            "With --submit: submit only when the script planned now has this sha256 (as "
+            "sha256sum prints it for a script you wrote without --submit and read)."
+        ),
+    )
     train.set_defaults(func=train_command)
 
 
 def train_command(args: argparse.Namespace) -> None:
     guarded(_train, args)
+
+
+def given_experiment(given: str) -> Experiment:
+    """The experiment ``given`` names: a file, or the experiment itself as JSON text."""
+    if not given.lstrip().startswith("{"):
+        return load_experiment(Path(given))
+    try:
+        document: object = json.loads(given)
+    except ValueError as exc:
+        raise ExperimentError(
+            f"The experiment on the command line starts with '{{' but is not JSON ({exc}). "
+            "Give one JSON object in quotes, or the path of an experiment file."
+        ) from None
+    return experiment_from_document(document, "The experiment on the command line")
 
 
 def parse_train_bindings(values: Sequence[str]) -> dict[str, Path]:
@@ -345,20 +378,44 @@ def check_train_bound(
     return notes
 
 
-def _planned(
-    args: argparse.Namespace, *, new_run: bool
-) -> tuple[Experiment, PlannedTrain, Manifest, ModelSpec, TrainRequest]:
-    experiment = load_experiment(Path(args.experiment))
-    check_trainable(experiment)
-    bindings = parse_train_bindings(list(args.bind))
-    run_id = validate_run_id(str(args.run_id) if args.run_id else default_run_id(experiment))
-    out = bindings["out"]
-    record = submission_path(out, run_id)
+def submitting_path(out: Path, run_id: str) -> Path:
+    """The marker of a submission that was started: there from just before ``sbatch`` until
+    the submission record is written, or until ``sbatch`` has refused the job."""
+    return submission_path(out, run_id).with_name(f"{run_id}.train.submitting")
+
+
+def _refuse_submitted(record: Path, run_id: str) -> None:
     if record.exists():
         raise ExperimentError(
             f"Run {run_id} was submitted already ({record}); its job script stays as it is. "
             "Choose another --run-id, or leave it out for a new one."
         )
+
+
+def _open_submission(marker: Path, run_id: str) -> ExperimentError:
+    """The refusal while the marker is there: a job may be queued that no record names."""
+    return ExperimentError(
+        f"A submission of run {run_id} was started and has not finished ({marker} is there), "
+        "so its job may be queued without a record, and nothing is submitted a second time. "
+        "If the command that started it may still be running, wait a minute and try again. "
+        f"Otherwise look with squeue and sacct for a job whose name ends in -{run_id}. If "
+        "there is one, that is the training: leave the file, and follow the job or cancel it "
+        f"with scancel. If there is none, delete {marker} and submit again."
+    )
+
+
+def _planned(
+    args: argparse.Namespace, *, new_run: bool
+) -> tuple[Experiment, PlannedTrain, Manifest, ModelSpec, TrainRequest]:
+    experiment = given_experiment(str(args.experiment))
+    check_trainable(experiment)
+    bindings = parse_train_bindings(list(args.bind))
+    run_id = validate_run_id(str(args.run_id) if args.run_id else default_run_id(experiment))
+    out = bindings["out"]
+    _refuse_submitted(submission_path(out, run_id), run_id)
+    marker = submitting_path(out, run_id)
+    if marker.exists():
+        raise _open_submission(marker, run_id)
     if new_run and (out / run_id).exists():
         raise ExperimentError(
             f"{out / run_id} exists: --submit always starts a new run and never trains into "
@@ -392,6 +449,12 @@ def _train(args: argparse.Namespace) -> None:
         raise ExperimentError(
             "--yes answers the question of --submit; add --submit, or leave out --yes."
         )
+    wanted = args.script_sha256
+    if wanted is not None and (not args.submit or _SHA256.fullmatch(wanted) is None):
+        raise ExperimentError(
+            "--script-sha256 takes the 64 hexadecimal digits sha256sum prints for the script "
+            "you read, and only with --submit. Correct it, or leave it out."
+        )
     if not args.submit:
         _planned(args, new_run=False)
         return
@@ -399,9 +462,45 @@ def _train(args: argparse.Namespace) -> None:
     run_id = request.run_id
     # Absolute: a relative path that starts with '-' would be an option to sbatch.
     script = job.script.resolve()
+    planned_sha256 = hashlib.sha256(job.plan.script.encode("utf-8")).hexdigest()
+    if wanted is not None and wanted != planned_sha256:
+        raise ExperimentError(
+            f"Nothing was submitted: the job script planned now has sha256 {planned_sha256}, "
+            f"not {wanted}. Something it is planned from changed since you read it, for "
+            f"example the plugin's manifest. The new script is in {script}: read it, then "
+            "submit again."
+        )
     if not confirmed(shlex.join(["sbatch", str(script)]), bool(args.yes)):
         raise ExperimentError("Nothing was submitted.")
-    job_id = submit(script)
+    try:
+        # Slurm does not make this folder: without it the job ends at once and leaves no log.
+        job.logs_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ExperimentError(
+            f"Nothing was submitted: the Slurm log folder {job.logs_dir} cannot be made "
+            f"({exc}). Make it, or correct what is in its place, then submit again."
+        ) from None
+    path = submission_path(request.out_root, run_id)
+    marker = submitting_path(request.out_root, run_id)
+    try:
+        marker.touch(exist_ok=False)  # of two commands at once, one makes it
+    except FileExistsError:
+        raise _open_submission(marker, run_id) from None
+    except OSError as exc:
+        raise ExperimentError(
+            f"Nothing was submitted: {marker} cannot be written ({exc}). Free space or fix "
+            "the folder, then submit again."
+        ) from None
+    try:
+        # Another command may have submitted this run since _planned looked.
+        _refuse_submitted(path, run_id)
+        job_id = submit(script)
+    except JobIdUnreadError as exc:
+        raise ExperimentError(f"{exc}. {_open_submission(marker, run_id)}") from None
+    except (ExperimentError, SlurmError):
+        with contextlib.suppress(OSError):
+            marker.unlink()
+        raise
     print(f"job {job_id}")
     assert manifest.source is not None
     record = {
@@ -413,7 +512,7 @@ def _train(args: argparse.Namespace) -> None:
         "job_name": job.plan.job_name,
         "submitted_utc": utc_now(),
         "script": str(script),
-        "script_sha256": hashlib.sha256(job.plan.script.encode("utf-8")).hexdigest(),
+        "script_sha256": planned_sha256,
         "logs": str(job.logs_dir),
         # A training writes into <out>/<run_id> directly; fetch reads the run from there.
         "results": str(request.out_root.resolve()),
@@ -421,7 +520,6 @@ def _train(args: argparse.Namespace) -> None:
         "model_method": spec.zoo.method if spec.zoo is not None else None,
         "experiment": experiment.to_json(),
     }
-    path = submission_path(request.out_root, run_id)
     try:
         path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     except OSError as exc:
@@ -430,6 +528,8 @@ def _train(args: argparse.Namespace) -> None:
             "experiment status and fetch read that file; cancel the job with scancel "
             f"{job_id} if you cannot write it."
         ) from None
+    with contextlib.suppress(OSError):  # the record alone refuses this run id from now on
+        marker.unlink()
     print(f"wrote {path}")
 
 
@@ -526,8 +626,10 @@ __all__ = [
     "add_train_parser",
     "check_train_bound",
     "check_trainable",
+    "given_experiment",
     "model_train_argv",
     "override_text",
     "parse_train_bindings",
+    "submitting_path",
     "training_run_record",
 ]
