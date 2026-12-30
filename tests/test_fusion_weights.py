@@ -552,11 +552,12 @@ def test_a_run_stores_the_weights_and_the_routes_serve_them(scenes: Path) -> Non
         assert [plane["agent_id"] for plane in shares] == agents
         data = client.get(f"/api/scenes/coop/predictions/w/features/{frame['time_us']}").content
         assert len(data) == frame["bytes"]
-        cells: list[Any] = [
-            np.frombuffer(data, np.uint8, plane["rows"] * plane["cols"], plane["offset"])
+        cells: list[list[int]] = [
+            list(data[plane["offset"] : plane["offset"] + plane["rows"] * plane["cols"]])
             for plane in shares
         ]
-        total = np.sum([plane.astype(int) for plane in cells], axis=0)
+        assert all(len(plane) == shares[0]["rows"] * shares[0]["cols"] for plane in cells)
+        total = np.sum(np.array(cells, dtype=np.int64), axis=0)
         assert int(np.abs(total - 255).max()) <= len(agents) // 2  # half a step per agent
     assert len(body["frames"]) == len(pose_times(replace(cooperative_scene(), scene_id="coop")))
 
