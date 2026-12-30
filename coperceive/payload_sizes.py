@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """What each agent of a scene would send per sample, measured from files that exist.
 
-Sizes in bytes of two stated serialisations (``docs/viewer.md``, "What agents send"):
+Sizes in bytes of three alternatives (``docs/viewer.md``, "What agents send"):
 raw points as the store keeps them (16 bytes a point, the ``nbytes`` of
 ``point_index.parquet``; ``points.bin`` is not opened), and the agent's own boxes packed as
 :data:`BOX_RECORD` (a run's ``single`` output, or the scene's annotations without a run).
+Features are the bytes a run's plugin counted, read from the ``transmitted.json`` that the
+run's ``run.json`` lists (``docs/spec/transmitted-features.md``).
 A value that cannot be measured is ``None`` with the agent's ``note`` or the sample's
 ``missing`` code saying why; nothing is filled in. A sample counts as 0 boxes only when the
 source holds boxes of some agent there (:func:`measure_payloads`). Nothing here writes;
@@ -16,9 +18,10 @@ from __future__ import annotations
 import math
 import struct
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import pyarrow.parquet as pq
 
@@ -33,6 +36,7 @@ from coperceive.evaluation.predictions import (
     read_boxes,
     read_run_meta,
 )
+from coperceive.models.transmitted import SceneSizes, TransmittedError, read_listed_sizes
 from coperceive.se3 import SE3
 from coperceive.store import read_scene
 from coperceive.viewdata import pose_times
@@ -58,6 +62,13 @@ BOXES_TEXT = (
     "quaternion as stored (10 float32), score (float32; not a number for an annotation) and "
     "the class as a uint16 index into the sorted class list, little-endian, no header."
 )
+FEATURES_TEXT = (
+    "Features that the agents of an intermediate-fusion run sent to the receiving agent, in the "
+    "bytes that the run's plugin counted while the model ran (transmitted.json). Nothing is "
+    "worked out here."
+)
+NO_RUN = "No prediction run is shown, and only a run has transmitted features."
+NOT_IN_RUN = "The run was made without this agent, so it sent nothing that could be measured."
 NO_POINT_INDEX = "This scene has no point index, so no sweep can be measured."
 NO_SWEEPS = "No lidar sweep of this agent is stored in the scene."
 NO_ANNOTATIONS = "This agent has no boxes in the scene's annotations."
@@ -66,6 +77,11 @@ NOT_RECORDED = "not_recorded"
 NOT_COVERED = "not_covered"
 """``missing`` code: the agent has a pose and no box, and the source holds no box of any agent
 at that sample (for a run, no ``single`` box: its other outputs do not count)."""
+NOT_ANSWERED = "not_answered"
+"""``missing`` code of features: the run has no transmitted sizes at the sample."""
+RECEIVER = "receiver"
+"""``missing`` code of features: the agent received at the sample. It sends nothing there, so it
+has no size; unlike every other code this is not a measurement that is missing."""
 
 
 class PayloadError(CoperceiveError):
@@ -127,7 +143,8 @@ def measure_payloads(
 
     ``points_dir`` is the folder whose ``point_index.parquet`` is read (default
     ``scene_dir``). With ``run_id`` the boxes are the run's ``single`` output under
-    ``predictions_root``; without it, the scene's annotations.
+    ``predictions_root``; without it, the scene's annotations. Features need ``run_id``;
+    without usable sizes every agent's ``note`` says why, and the other two are still measured.
 
     An agent with a pose and no box at a sample sends 0 bytes only where the source holds
     boxes of some agent at that time: an annotation, or for a run a ``single`` row (a
@@ -156,6 +173,8 @@ def measure_payloads(
         covered = {ann.time_us for ann in scene.annotations}
         boxes_from: dict[str, object] = {"kind": "annotations", "run_id": None, "source": None}
         absent = {agent: NO_ANNOTATIONS for agent in agents}
+        features: SceneSizes | str = NO_RUN
+        taking_part: list[object] | None = None
     else:
         if predictions_root is None:
             raise PayloadError("no predictions root", status=404)
@@ -169,13 +188,22 @@ def measure_payloads(
             )
             for agent in agents
         }
+        provenance = read_run_meta(predictions_root, run_id).provenance or {}
+        features = _run_features(provenance, predictions_root, run_id, scene_id, agents)
+        listed = provenance.get("agents")
+        taking_part = cast(list[object], listed) if isinstance(listed, list) else None
     grouped: dict[tuple[str, int], list[BoxValues]] = defaultdict(list)
     for owner, box in zip(owners, boxes, strict=True):
         grouped[owner].append(box)
     with_boxes = {agent for agent, _ in owners}
+    features_from: dict[str, object] | None = None
+    if isinstance(features, SceneSizes):
+        layers = list(features.layers)
+        features_from = {"run_id": run_id, "bits": features.bits, "layers": layers}
     rows: list[dict[str, object]] = []
     for agent in scene.agents:
         agent_id = agent.agent_id
+        left_in = taking_part is None or agent_id in taking_part
         rows.append(
             {
                 "agent_id": agent_id,
@@ -191,6 +219,13 @@ def measure_payloads(
                     classes,
                     None if agent_id in with_boxes else absent[agent_id],
                 ),
+                "features": _features_column(
+                    features,
+                    agent_id,
+                    times,
+                    posed[agent_id],
+                    None if left_in else NOT_IN_RUN,
+                ),
             }
         )
     return {
@@ -199,9 +234,11 @@ def measure_payloads(
         "scene_id": scene_id,
         "times_us": times,
         "boxes_from": boxes_from,
+        "features_from": features_from,
         "serialisations": {
             "raw_points": {"bytes_per_item": POINT_BYTES, "text": POINTS_TEXT},
             "boxes": {"bytes_per_item": BOX_RECORD.size, "text": BOXES_TEXT},
+            "features": {"text": FEATURES_TEXT},
         },
         "agents": rows,
     }
@@ -296,6 +333,82 @@ def _boxes_column(
         counts.append(len(boxes))
         missing.append(None)
     return {"note": note, "bytes": sizes, "boxes": counts, "missing": missing}
+
+
+def _run_features(
+    provenance: Mapping[str, object],
+    root: Path,
+    run_id: str,
+    scene_id: str,
+    agents: Sequence[str],
+) -> SceneSizes | str:
+    """The sizes that ``run.json`` lists for the scene, or a sentence: why there are none. Sizes
+    that name an agent the scene lacks are not used: its bytes would be missing unseen."""
+    block = provenance.get("transmitted_features")
+    if block is None:
+        return (
+            f"Run {run_id} has no transmitted sizes. A run has them when its plugin measured its "
+            "features (the OpenCOOD plugin: --option transmit_bits=32, which changes no box)."
+        )
+    scenes = cast(dict[str, object], block).get("scenes") if isinstance(block, dict) else None
+    entries = cast(dict[str, object], scenes) if isinstance(scenes, dict) else {}
+    if scene_id not in entries:
+        return (
+            f"Run {run_id} has transmitted sizes for other scenes and none for this one. Run the "
+            "model again on this scene with the option that measures them."
+        )
+    try:
+        sizes = read_listed_sizes(root / run_id, scene_id, entries[scene_id])
+    except TransmittedError as error:
+        return (
+            f"The transmitted sizes of run {run_id} cannot be used: {error}. If the run is on a "
+            "cluster, choose Open predictions for its job again: the app copies the file with the "
+            "run. Otherwise open a complete copy of the run, or run the model again with --force."
+        )
+    named = {agent for frame in sizes.frames for agent in (frame.receiver, *frame.agents)}
+    if gone := sorted(named - set(agents)):
+        return (
+            f"The transmitted sizes of run {run_id} name agent {gone[0]}, which this scene "
+            "does not have: the scene was prepared again after the run. Run the model again with "
+            "--force."
+        )
+    return sizes
+
+
+def _features_column(
+    found: SceneSizes | str,
+    agent_id: str,
+    times: Sequence[int],
+    posed: set[int],
+    left_out: str | None,
+) -> dict[str, object]:
+    """One agent's features. The receiver of a frame has no size there and the code
+    :data:`RECEIVER`. An agent with a pose that a measured frame does not name sent nothing in
+    it, which is 0 bytes; a sample without a frame was not measured."""
+    sizes: list[int | None] = [None] * len(times)
+    missing: list[str | None] = [None] * len(times)
+    if isinstance(found, str):
+        return {"note": found, "bytes": sizes, "missing": missing}
+    by_time = {frame.time_us: frame for frame in found.frames}
+    frames = [by_time.get(time_us) for time_us in times]
+    named = any(
+        frame is not None and (agent_id in frame.agents or frame.receiver == agent_id)
+        for frame in frames
+    )
+    if left_out is not None and not named:
+        return {"note": left_out, "bytes": sizes, "missing": missing}
+    for index, (time_us, frame) in enumerate(zip(times, frames, strict=True)):
+        if frame is not None and agent_id in frame.agents:
+            sizes[index] = frame.agents[agent_id]
+        elif frame is not None and frame.receiver == agent_id:
+            missing[index] = RECEIVER
+        elif time_us not in posed:
+            missing[index] = NOT_RECORDED
+        elif frame is None:
+            missing[index] = NOT_ANSWERED
+        else:
+            sizes[index] = 0
+    return {"note": None, "bytes": sizes, "missing": missing}
 
 
 def _run_boxes(
