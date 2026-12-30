@@ -4391,8 +4391,10 @@ def test_the_desktop_app_saves_one_failure_file_at_a_time(session: _Session) -> 
     def answered(count: int) -> None:
         """The rows of the ``count``-th request of this page are shown."""
         session.wait_for(
-            lambda: len([url for url in session.requests if "/failures" in url]) == count
-            and rows.count() > 0,
+            lambda: (
+                len([url for url in session.requests if "/failures" in url]) == count
+                and rows.count() > 0
+            ),
             f"the answer to request {count}",
         )
 
