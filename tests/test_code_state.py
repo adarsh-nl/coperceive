@@ -11,6 +11,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -160,7 +161,7 @@ def test_a_slow_or_missing_git_costs_a_bounded_time_and_never_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     commit = _repository(tmp_path)
-    real = subprocess.run
+    real: Any = subprocess.run
     limits: list[float] = []
 
     def slow_status(command: list[str], **options: Any) -> Any:
@@ -202,7 +203,7 @@ def test_an_installed_package_has_a_commit_only_when_pip_built_it_from_git(
     (info / "METADATA").write_text(about, encoding="utf-8")
     if direct_url is not None:
         (info / "direct_url.json").write_text(json.dumps(direct_url), encoding="utf-8")
-    monkeypatch.syspath_prepend(str(site))
+    monkeypatch.setattr(sys, "path", [str(site), *sys.path])
     monkeypatch.setattr(code_state, "__file__", str(site / "coperceive" / "code_state.py"))
     # Whether installed files were edited since is not known.
     assert running_code.__wrapped__() == CodeState(commit, None)

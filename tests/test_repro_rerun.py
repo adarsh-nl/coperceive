@@ -468,7 +468,10 @@ def test_a_rerun_with_another_coperceive_than_the_runs_says_so_and_records_it(
         return json.loads(path.read_text(encoding="utf-8"))
 
     def bound_to(commit: str) -> None:
-        monkeypatch.setattr(rerun, "tree_code", lambda _root: CodeState(commit, False))
+        def tree_code(_root: Path) -> CodeState:
+            return CodeState(commit, False)
+
+        monkeypatch.setattr(rerun, "tree_code", tree_code)
 
     capsys.readouterr()
     bound_to("b" * 40)
